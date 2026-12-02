@@ -1,0 +1,2496 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+
+	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/auth"
+	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/config"
+	"anicli-tui/internal/inspect"
+	"anicli-tui/internal/lists"
+	"anicli-tui/internal/mal"
+	"anicli-tui/internal/paths"
+	"anicli-tui/internal/transfer"
+)
+
+type Tab int
+
+const (
+	TabBrowser Tab = iota
+	TabSearch
+	TabCatalog
+	TabMAL
+	TabLists
+	TabTransfers
+	TabSettings
+)
+
+const tabCount = 7
+
+type ModalKind int
+
+const (
+	ModalNone ModalKind = iota
+	ModalHelp
+	ModalInspect
+	ModalSize
+	ModalStream
+	ModalSaveList
+	ModalEditSetting
+	ModalMALLogin
+	ModalMALEdit
+)
+
+type TransferJob struct {
+	ID      int
+	Kind    string // "download", "stream", "covers"
+	Label   string
+	Tracker *transfer.Tracker
+	Cancel  context.CancelFunc
+	Done    bool
+}
+
+// --- Async Bubble Tea messages ---
+
+type msgInitDone struct {
+	client   *anitsu.Client
+	session  auth.Session
+	listing  *anitsu.DirectoryListing
+	userName string
+	err      error
+}
+
+type msgDirLoaded struct {
+	path    string
+	listing *anitsu.DirectoryListing
+	err     error
+}
+
+type msgCatalogLoaded struct {
+	entries []catalog.Entry
+	err     error
+}
+
+type msgServerSearchDone struct {
+	seq     int
+	query   string
+	results []anitsu.SearchResult
+	err     error
+}
+
+type msgSearchDebounce struct {
+	seq   int
+	query string
+}
+
+type msgListsLoaded struct {
+	saved []lists.SavedList
+	err   error
+}
+
+type msgListItemsLoaded struct {
+	path  string
+	items []string
+	err   error
+}
+
+type msgLoginStarted struct {
+	url      string
+	verifier string
+	cb       *auth.CallbackServer
+	note     string
+}
+
+type msgLoginCode struct {
+	code string
+	err  error
+}
+
+type msgLoginComplete struct {
+	session auth.Session
+	client  *anitsu.Client
+	err     error
+}
+
+type msgToast struct {
+	text  string
+	isErr bool
+}
+
+type msgInspectDone struct {
+	seq    int
+	target string
+	info   inspect.VideoInfo
+	err    error
+}
+
+type msgSizeDone struct {
+	seq      int
+	forModal bool // true = ModalSize, false = ModalStream live preview
+	sum      inspect.SizeSummary
+	err      error
+}
+
+type cachedFolderSize struct {
+	Bytes  int64
+	Files  int
+	Videos int
+}
+
+type msgTick time.Time
+
+type Model struct {
+	ctx      context.Context
+	width    int
+	height   int
+	settings config.Settings
+
+	// Auth state
+	loggedIn      bool
+	authLoading   bool
+	userName      string
+	client        *anitsu.Client
+	loginURL      string
+	loginVerifier string
+	loginNote     string
+	loginCB       *auth.CallbackServer
+	loginInput    textinput.Model
+
+	// Navigation
+	tab           Tab
+	prevTab       Tab
+	modal         ModalKind
+	statusMsg     string
+	statusIsErr   bool
+	statusUntil   time.Time
+	filterActive  bool
+	filterInput   textinput.Model
+	browserFilter string
+	catFilter     string
+
+	// Global Search (Buscar tab: local catalog + Anitsu /api/search)
+	gSearchFocused bool
+	gSearchInput   textinput.Model
+	gSearchSeq     int
+	gSearchQuery   string
+	gSearchLoading bool
+	gSearchErr     string
+	gSearchServer  []anitsu.SearchResult
+	gSearchHits    []catalog.UnifiedHit
+	gSearchCur     int
+	gSearchOff     int
+
+	// Acervo (Browser)
+	curPath      string
+	dirLoading   bool
+	allFiles     []anitsu.FileInfo
+	visFiles     []anitsu.FileInfo
+	browserCur   int
+	browserOff   int
+	selected     map[string]bool // remotePath -> true
+	lastClickRow int
+	lastClickAt  time.Time
+
+	// Catálogo
+	catLoading bool
+	catLoaded  bool
+	catAll     []catalog.Entry
+	catVis     []catalog.Entry
+	catLetter  rune // 0 = all
+	catCur     int
+	catOff     int
+
+	// Listas
+	savedLists  []lists.SavedList
+	listCur     int
+	listOff     int
+	listPreview []string
+	listPath    string
+
+	// Transferências
+	jobsMu    sync.Mutex
+	jobs      []*TransferJob
+	nextJobID int
+	transfCur int
+	transfOff int
+
+	// Configurações
+	cfgCur int
+	cfgOff int
+
+	// Modal scroll, Video Inspector & Size Analyzer
+	modalScroll    int
+	inspectSeq     int
+	inspectLoading bool
+	inspectTarget  string
+	inspectInfo    *inspect.VideoInfo
+	inspectErr     string
+
+	sizeSeq     int
+	sizeLoading bool
+	sizeSummary *inspect.SizeSummary
+	sizeErr     string
+	folderSizes map[string]cachedFolderSize // normalized remote folder -> cached total size
+
+	streamSizeSeq     int
+	streamSizeLoading bool
+	streamSizeSum     *inspect.SizeSummary
+
+	// Stream Modal inputs
+	streamTargets      []string
+	streamFromList     bool
+	streamPerEntry     bool
+	streamCovers       bool
+	streamFocus        int // 0=container, 1=remote, 2=pass, 3=covers, 4=perEntry
+	streamContainerIn  textinput.Model
+	streamRemoteIn     textinput.Model
+	streamPassIn       textinput.Model
+
+	// Save List Modal input
+	saveListTargets []string
+	saveListIn      textinput.Model
+
+	// Edit Setting Modal input
+	editSettingKey string
+	editSettingIn  textinput.Model
+
+	// MyAnimeList (MAL) state & modals
+	malConnected     bool
+	malLoading       bool
+	malClient        *mal.Client
+	malUser          string
+	malRaw           []mal.UserAnimeItem
+	malMatched       []mal.MatchedAnime
+	malVis           []mal.MatchedAnime
+	malIndex         mal.Index
+	malStatusFilter  string
+	malAvailOnly     bool
+	malFilter        string
+	malCur           int
+	malOff           int
+
+	malLoginStep     int // 0=credentials, 1=authorize/paste
+	malLoginFocus    int
+	malLoginURL      string
+	malLoginVerifier string
+	malLoginState    string
+	malLoginNote     string
+	malLoginCB       *mal.CallbackServer
+	malClientIDIn    textinput.Model
+	malSecretIn      textinput.Model
+	malRedirectIn    textinput.Model
+	malCodeIn        textinput.Model
+
+	malEditID        int64
+	malEditTitle     string
+	malEditTotalEps  int
+	malEditFocus     int // 0=status, 1=score, 2=eps
+	malEditStatusIdx int
+	malEditScoreIn   textinput.Model
+	malEditEpsIn     textinput.Model
+}
+
+func Run(ctx context.Context) error {
+	m := NewModel(ctx)
+	defer func() {
+		if m.loginCB != nil {
+			m.loginCB.Close()
+		}
+		if m.malLoginCB != nil {
+			m.malLoginCB.Close()
+		}
+	}()
+	p := tea.NewProgram(
+		m,
+		tea.WithAltScreen(),
+		tea.WithMouseCellMotion(),
+		tea.WithContext(ctx),
+	)
+	_, err := p.Run()
+	return err
+}
+
+func NewModel(ctx context.Context) *Model {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	settings, _ := config.Load()
+
+	loginIn := textinput.New()
+	loginIn.Placeholder = "Cole a URL localhost:3000/auth/callback?code=... ou código"
+	loginIn.CharLimit = 512
+
+	filterIn := textinput.New()
+	filterIn.Placeholder = "Filtrar..."
+	filterIn.CharLimit = 128
+
+	gSearchIn := textinput.New()
+	gSearchIn.Placeholder = "Digite o nome do anime, mangá ou pasta..."
+	gSearchIn.CharLimit = 160
+
+	scIn := textinput.New()
+	scIn.Placeholder = "(automático: primeira pasta comum)"
+	scIn.CharLimit = 160
+
+	srIn := textinput.New()
+	srIn.Placeholder = "gdrive:Animes/Backups"
+	srIn.CharLimit = 256
+
+	spIn := textinput.New()
+	spIn.Placeholder = "(vazio = env/padrão)"
+	spIn.EchoMode = textinput.EchoPassword
+	spIn.EchoCharacter = '•'
+	spIn.CharLimit = 256
+
+	slIn := textinput.New()
+	slIn.Placeholder = "nome-da-lista"
+	slIn.CharLimit = 120
+
+	esIn := textinput.New()
+	esIn.CharLimit = 512
+
+	malCID, malSec, malRedir, malCode, malScore, malEps := newMALInputs()
+
+	return &Model{
+		ctx:               ctx,
+		width:             80,
+		height:            24,
+		settings:          settings,
+		authLoading:       true,
+		tab:               TabBrowser,
+		selected:          make(map[string]bool),
+		folderSizes:       make(map[string]cachedFolderSize),
+		loginInput:        loginIn,
+		filterInput:       filterIn,
+		gSearchInput:      gSearchIn,
+		streamContainerIn: scIn,
+		streamRemoteIn:    srIn,
+		streamPassIn:      spIn,
+		saveListIn:        slIn,
+		editSettingIn:     esIn,
+		malClientIDIn:     malCID,
+		malSecretIn:       malSec,
+		malRedirectIn:     malRedir,
+		malCodeIn:         malCode,
+		malEditScoreIn:    malScore,
+		malEditEpsIn:      malEps,
+		lastClickRow:      -1,
+	}
+}
+
+func (m *Model) Init() tea.Cmd {
+	return tea.Batch(
+		m.cmdInitAuth(),
+		m.cmdInitMAL(),
+		m.cmdLoadLists(),
+		tickCmd(),
+	)
+}
+
+func tickCmd() tea.Cmd {
+	return tea.Tick(200*time.Millisecond, func(t time.Time) tea.Msg {
+		return msgTick(t)
+	})
+}
+
+func (m *Model) cmdInitAuth() tea.Cmd {
+	baseURL := m.settings.BaseURL
+	ctx := m.ctx
+	return func() tea.Msg {
+		sess, err := auth.LoadSession()
+		if err != nil {
+			return msgInitDone{err: err}
+		}
+		if auth.NeedsRefresh(sess, time.Now().Unix()) {
+			if refreshed, rerr := auth.Refresh(ctx, sess); rerr == nil {
+				sess = refreshed
+				_ = auth.SaveSession(sess)
+			}
+		}
+		client, err := anitsu.NewClientWithSession(baseURL, sess, true)
+		if err != nil {
+			return msgInitDone{err: err}
+		}
+		listing, err := client.List(ctx, "")
+		if err != nil {
+			return msgInitDone{err: err}
+		}
+		return msgInitDone{
+			client:   client,
+			session:  sess,
+			listing:  listing,
+			userName: auth.DisplayUser(sess),
+		}
+	}
+}
+
+func (m *Model) cmdLoadDir(path string) tea.Cmd {
+	client := m.client
+	ctx := m.ctx
+	return func() tea.Msg {
+		if client == nil {
+			return msgDirLoaded{path: path, err: errors.New("não autenticado")}
+		}
+		l, err := client.List(ctx, path)
+		return msgDirLoaded{path: path, listing: l, err: err}
+	}
+}
+
+func (m *Model) cmdLoadCatalog(force bool) tea.Cmd {
+	ctx := m.ctx
+	return func() tea.Msg {
+		entries, err := catalog.LoadOrFetch(ctx, force, nil)
+		return msgCatalogLoaded{entries: entries, err: err}
+	}
+}
+
+func (m *Model) cmdServerSearch(seq int, query string) tea.Cmd {
+	client := m.client
+	ctx := m.ctx
+	return func() tea.Msg {
+		if client == nil {
+			return msgServerSearchDone{seq: seq, query: query, err: errors.New("não autenticado")}
+		}
+		res, err := client.Search(ctx, query)
+		if err != nil {
+			return msgServerSearchDone{seq: seq, query: query, err: err}
+		}
+		return msgServerSearchDone{seq: seq, query: query, results: res.Results}
+	}
+}
+
+func cmdSearchDebounce(seq int, query string) tea.Cmd {
+	return tea.Tick(350*time.Millisecond, func(time.Time) tea.Msg {
+		return msgSearchDebounce{seq: seq, query: query}
+	})
+}
+
+func (m *Model) cmdInspectVideo(seq int, remotePath string) tea.Cmd {
+	client := m.client
+	ctx := m.ctx
+	return func() tea.Msg {
+		if client == nil {
+			return msgInspectDone{seq: seq, target: remotePath, err: errors.New("não autenticado")}
+		}
+		info, err := inspect.InspectRemote(ctx, client, remotePath)
+		return msgInspectDone{seq: seq, target: remotePath, info: info, err: err}
+	}
+}
+
+func (m *Model) openInspectModal(remotePath string) tea.Cmd {
+	if strings.TrimSpace(remotePath) == "" {
+		return nil
+	}
+	m.inspectSeq++
+	m.inspectTarget = remotePath
+	m.inspectLoading = true
+	m.inspectInfo = nil
+	m.inspectErr = ""
+	m.modalScroll = 0
+	m.modal = ModalInspect
+	return m.cmdInspectVideo(m.inspectSeq, remotePath)
+}
+
+func (m *Model) cmdComputeSize(seq int, forModal bool, targets []string) tea.Cmd {
+	client := m.client
+	ctx := m.ctx
+	tCopy := append([]string(nil), targets...)
+	return func() tea.Msg {
+		if client == nil {
+			return msgSizeDone{seq: seq, forModal: forModal, err: errors.New("não autenticado")}
+		}
+		sum, err := inspect.ComputeSize(ctx, client, tCopy, nil)
+		return msgSizeDone{seq: seq, forModal: forModal, sum: sum, err: err}
+	}
+}
+
+func (m *Model) openSizeModal(targets []string) tea.Cmd {
+	if len(targets) == 0 {
+		return nil
+	}
+	m.sizeSeq++
+	m.sizeLoading = true
+	m.sizeSummary = nil
+	m.sizeErr = ""
+	m.modalScroll = 0
+	m.modal = ModalSize
+	return m.cmdComputeSize(m.sizeSeq, true, targets)
+}
+
+func (m *Model) cacheSizesFromSummary(sum inspect.SizeSummary) {
+	if m.folderSizes == nil {
+		m.folderSizes = make(map[string]cachedFolderSize)
+	}
+	if len(sum.Targets) == 1 && sum.TotalFiles > 0 {
+		k := strings.Trim(sum.Targets[0], "/")
+		m.folderSizes[k] = cachedFolderSize{
+			Bytes:  sum.TotalBytes,
+			Files:  sum.TotalFiles,
+			Videos: sum.VideoFiles,
+		}
+	}
+	for _, sf := range sum.Subfolders {
+		k := strings.Trim(sf.Path, "/")
+		if k != "" {
+			m.folderSizes[k] = cachedFolderSize{
+				Bytes:  sf.TotalBytes,
+				Files:  sf.Files,
+				Videos: sf.Videos,
+			}
+		}
+	}
+}
+
+func (m *Model) cmdLoadLists() tea.Cmd {
+	return func() tea.Msg {
+		saved, err := lists.ListSaved()
+		return msgListsLoaded{saved: saved, err: err}
+	}
+}
+
+func (m *Model) cmdLoadListItems(p string) tea.Cmd {
+	return func() tea.Msg {
+		items, err := lists.Load(p)
+		return msgListItemsLoaded{path: p, items: items, err: err}
+	}
+}
+
+func (m *Model) cmdStartLogin() tea.Cmd {
+	return func() tea.Msg {
+		verifier, challenge, err := auth.PKCEPair()
+		if err != nil {
+			return msgToast{text: err.Error(), isErr: true}
+		}
+		u := auth.AuthorizeURL(challenge)
+		cb, cbErr := auth.StartCallbackServer()
+		note := "Aguardando retorno automático em localhost:3000 (ou cole a URL/código abaixo)."
+		if cbErr != nil {
+			note = cbErr.Error()
+		}
+		if berr := auth.OpenBrowser(u); berr != nil {
+			note = "Abra a URL no navegador e cole o retorno abaixo se não redirecionar."
+		}
+		return msgLoginStarted{url: u, verifier: verifier, cb: cb, note: note}
+	}
+}
+
+func (m *Model) cmdWaitCallback(cb *auth.CallbackServer) tea.Cmd {
+	if cb == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		select {
+		case code := <-cb.CodeChan():
+			return msgLoginCode{code: code}
+		case err := <-cb.ErrChan():
+			return msgLoginCode{err: err}
+		case <-time.After(auth.LoginTimeout):
+			return msgLoginCode{err: auth.ErrTimeout}
+		}
+	}
+}
+
+func (m *Model) cmdExchangeCode(code, verifier string) tea.Cmd {
+	baseURL := m.settings.BaseURL
+	ctx := m.ctx
+	return func() tea.Msg {
+		sess, err := auth.ExchangeCode(ctx, code, verifier)
+		if err != nil {
+			return msgLoginComplete{err: err}
+		}
+		if err := auth.SaveSession(sess); err != nil {
+			return msgLoginComplete{err: err}
+		}
+		client, err := anitsu.NewClientWithSession(baseURL, sess, true)
+		if err != nil {
+			return msgLoginComplete{err: err}
+		}
+		return msgLoginComplete{session: sess, client: client}
+	}
+}
+
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		return m, nil
+
+	case msgTick:
+		if m.statusMsg != "" && !m.statusIsErr && !m.statusUntil.IsZero() && time.Now().After(m.statusUntil) {
+			m.statusMsg = ""
+			m.statusUntil = time.Time{}
+		}
+		return m, tickCmd()
+
+	case msgToast:
+		m.setToast(msg.text, msg.isErr)
+		return m, nil
+
+	case msgInitDone:
+		m.authLoading = false
+		if msg.err != nil {
+			m.loggedIn = false
+			if !errors.Is(msg.err, auth.ErrNoSess) {
+				m.loginNote = fmt.Sprintf("Sessão anterior falhou: %v", msg.err)
+			}
+			m.loginInput.Focus()
+			return m, nil
+		}
+		m.loggedIn = true
+		m.client = msg.client
+		m.userName = msg.userName
+		m.applyListing(msg.listing)
+		m.setToast(fmt.Sprintf("Conectado como %s", msg.userName), false)
+		// Pre-load catalog in background for instant search & covers
+		m.catLoading = true
+		return m, m.cmdLoadCatalog(false)
+
+	case msgLoginStarted:
+		if m.loginCB != nil {
+			m.loginCB.Close()
+		}
+		m.loginURL = msg.url
+		m.loginVerifier = msg.verifier
+		m.loginCB = msg.cb
+		m.loginNote = msg.note
+		m.loginInput.SetValue("")
+		m.loginInput.Focus()
+		return m, m.cmdWaitCallback(msg.cb)
+
+	case msgLoginCode:
+		if msg.err != nil {
+			m.loginNote = "Erro no login: " + msg.err.Error()
+			return m, nil
+		}
+		m.loginNote = "Trocando código por sessão..."
+		return m, m.cmdExchangeCode(msg.code, m.loginVerifier)
+
+	case msgLoginComplete:
+		if m.loginCB != nil {
+			m.loginCB.Close()
+			m.loginCB = nil
+		}
+		if msg.err != nil {
+			m.loginNote = "Falha na autenticação: " + msg.err.Error()
+			return m, nil
+		}
+		m.loggedIn = true
+		m.client = msg.client
+		m.userName = auth.DisplayUser(msg.session)
+		m.loginURL = ""
+		m.loginNote = ""
+		m.dirLoading = true
+		m.catLoading = true
+		m.statusMsg = "Login realizado com sucesso!"
+		m.statusIsErr = false
+		return m, tea.Batch(m.cmdLoadDir(""), m.cmdLoadCatalog(false))
+
+	case msgDirLoaded:
+		m.dirLoading = false
+		if msg.err != nil {
+			m.statusMsg = "Erro ao abrir pasta: " + msg.err.Error()
+			m.statusIsErr = true
+			return m, nil
+		}
+		m.applyListing(msg.listing)
+		return m, nil
+
+	case msgCatalogLoaded:
+		m.catLoading = false
+		if msg.err != nil {
+			m.statusMsg = "Catálogo indisponível: " + msg.err.Error()
+			m.statusIsErr = true
+			return m, nil
+		}
+		m.catLoaded = true
+		m.catAll = msg.entries
+		sort.Slice(m.catAll, func(i, j int) bool {
+			return strings.ToLower(m.catAll[i].Title) < strings.ToLower(m.catAll[j].Title)
+		})
+		m.filterCatalog()
+		if len(m.malRaw) > 0 {
+			m.rematchMAL()
+		}
+		if m.gSearchQuery != "" {
+			m.rebuildGlobalSearch()
+		}
+		return m, nil
+
+	case msgMALInitDone:
+		m.malLoading = false
+		if msg.err != nil {
+			if msg.client != nil {
+				m.malConnected = true
+				m.malClient = msg.client
+				m.malUser = msg.user
+			}
+			return m, nil
+		}
+		m.malConnected = true
+		m.malClient = msg.client
+		m.malUser = msg.user
+		m.malRaw = msg.items
+		m.rematchMAL()
+		return m, nil
+
+	case msgMALListLoaded:
+		m.malLoading = false
+		if msg.err != nil {
+			m.setToast("MAL: "+msg.err.Error(), true)
+			return m, nil
+		}
+		m.malRaw = msg.items
+		m.rematchMAL()
+		m.setToast(fmt.Sprintf("MAL sincronizado (%d animes)", len(msg.items)), false)
+		return m, nil
+
+	case msgMALLoginStarted:
+		if m.malLoginCB != nil {
+			m.malLoginCB.Close()
+		}
+		m.malLoginStep = 1
+		m.malLoginURL = msg.url
+		m.malLoginVerifier = msg.verifier
+		m.malLoginState = msg.state
+		m.malLoginCB = msg.cb
+		m.malLoginNote = msg.note
+		m.malCodeIn.SetValue("")
+		m.syncMALLoginFocus()
+		return m, m.cmdWaitMALCallback(msg.cb)
+
+	case msgMALLoginCode:
+		if msg.err != nil {
+			m.malLoginNote = "Erro no callback MAL: " + msg.err.Error()
+			return m, nil
+		}
+		m.malLoginNote = "Trocando código por token MAL..."
+		return m, m.cmdExchangeMALCode(
+			m.settings.EffectiveMALClientID(),
+			m.settings.EffectiveMALClientSecret(),
+			m.settings.MALRedirectURI,
+			msg.code,
+			m.malLoginVerifier,
+		)
+
+	case msgMALLoginComplete:
+		if m.malLoginCB != nil {
+			m.malLoginCB.Close()
+			m.malLoginCB = nil
+		}
+		if msg.err != nil {
+			m.malLoginNote = "Falha OAuth MAL: " + msg.err.Error()
+			return m, nil
+		}
+		m.malConnected = true
+		m.malClient = msg.client
+		m.malUser = msg.user
+		m.malLoading = true
+		m.modal = ModalNone
+		m.setToast(fmt.Sprintf("MyAnimeList conectado (@%s)!", nonEmptyStr(msg.user, "MAL")), false)
+		return m, m.cmdLoadMALList()
+
+	case msgMALUpdated:
+		if msg.err != nil {
+			m.setToast("Erro ao atualizar MAL: "+msg.err.Error(), true)
+			return m, nil
+		}
+		if msg.deleted {
+			kept := m.malRaw[:0]
+			for _, it := range m.malRaw {
+				if it.Node.ID != msg.malID {
+					kept = append(kept, it)
+				}
+			}
+			m.malRaw = kept
+			m.rematchMAL()
+			m.setToast(fmt.Sprintf("MAL: removido (%s)", msg.title), false)
+			return m, nil
+		}
+		found := false
+		for i := range m.malRaw {
+			if m.malRaw[i].Node.ID == msg.malID {
+				m.malRaw[i].ListStatus = msg.status
+				found = true
+				break
+			}
+		}
+		if !found {
+			m.malRaw = append([]mal.UserAnimeItem{{
+				Node:       mal.AnimeNode{ID: msg.malID, Title: msg.title, NumEpisodes: m.malEditTotalEps},
+				ListStatus: msg.status,
+			}}, m.malRaw...)
+		}
+		m.rematchMAL()
+		m.setToast(fmt.Sprintf("MAL salvo: %s (%s ★%d)", msg.title, mal.StatusLabelPT(msg.status.Status), msg.status.Score), false)
+		return m, nil
+
+	case msgSearchDebounce:
+		if msg.seq != m.gSearchSeq || strings.TrimSpace(msg.query) == "" {
+			return m, nil
+		}
+		if m.client == nil {
+			return m, nil
+		}
+		m.gSearchLoading = true
+		m.gSearchErr = ""
+		return m, m.cmdServerSearch(msg.seq, msg.query)
+
+	case msgServerSearchDone:
+		if msg.seq != m.gSearchSeq {
+			return m, nil
+		}
+		m.gSearchLoading = false
+		if msg.err != nil {
+			m.gSearchErr = msg.err.Error()
+			m.gSearchServer = nil
+		} else {
+			m.gSearchErr = ""
+			m.gSearchServer = msg.results
+		}
+		m.rebuildGlobalSearch()
+		return m, nil
+
+	case msgListsLoaded:
+		if msg.err == nil {
+			m.savedLists = msg.saved
+			if m.listCur >= len(m.savedLists) && len(m.savedLists) > 0 {
+				m.listCur = len(m.savedLists) - 1
+			}
+			if len(m.savedLists) > 0 {
+				return m, m.cmdLoadListItems(m.savedLists[m.listCur].Path)
+			}
+			m.listPreview = nil
+			m.listPath = ""
+		}
+		return m, nil
+
+	case msgListItemsLoaded:
+		if msg.err == nil {
+			m.listPath = msg.path
+			m.listPreview = msg.items
+		}
+		return m, nil
+
+	case msgInspectDone:
+		if msg.seq != m.inspectSeq {
+			return m, nil
+		}
+		m.inspectLoading = false
+		if msg.err != nil {
+			m.inspectErr = msg.err.Error()
+			m.inspectInfo = nil
+		} else {
+			info := msg.info
+			m.inspectInfo = &info
+			m.inspectErr = ""
+			if info.FolderTotalBytes > 0 && msg.target != "" {
+				k := strings.Trim(msg.target, "/")
+				m.folderSizes[k] = cachedFolderSize{
+					Bytes:  info.FolderTotalBytes,
+					Files:  info.FolderFileCount,
+					Videos: info.FolderVideoCount,
+				}
+			}
+		}
+		return m, nil
+
+	case msgSizeDone:
+		if msg.forModal {
+			if msg.seq != m.sizeSeq {
+				return m, nil
+			}
+			m.sizeLoading = false
+			if msg.err != nil {
+				m.sizeErr = msg.err.Error()
+				m.sizeSummary = nil
+			} else {
+				s := msg.sum
+				m.sizeSummary = &s
+				m.sizeErr = ""
+				m.cacheSizesFromSummary(s)
+			}
+			return m, nil
+		}
+		// Background size calculation for ModalStream
+		if msg.seq != m.streamSizeSeq {
+			return m, nil
+		}
+		m.streamSizeLoading = false
+		if msg.err == nil {
+			s := msg.sum
+			m.streamSizeSum = &s
+			m.cacheSizesFromSummary(s)
+		}
+		return m, nil
+
+	case tea.MouseMsg:
+		return m.handleMouse(msg)
+
+	case tea.KeyMsg:
+		return m.handleKey(msg)
+	}
+
+	return m, nil
+}
+
+func (m *Model) applyListing(l *anitsu.DirectoryListing) {
+	if l == nil {
+		return
+	}
+	m.curPath = strings.Trim(l.Path, "/")
+	files := append([]anitsu.FileInfo(nil), l.Files...)
+	sort.Slice(files, func(i, j int) bool {
+		if files[i].IsDirectory != files[j].IsDirectory {
+			return files[i].IsDirectory
+		}
+		return paths.NaturalCompare(files[i].Name, files[j].Name) < 0
+	})
+	m.allFiles = files
+	m.browserCur = 0
+	m.browserOff = 0
+	m.filterBrowser()
+}
+
+func (m *Model) filterBrowser() {
+	q := strings.TrimSpace(m.browserFilter)
+	if q == "" {
+		m.visFiles = m.allFiles
+	} else {
+		var out []anitsu.FileInfo
+		for _, f := range m.allFiles {
+			if catalog.Matches(f.Name, q) {
+				out = append(out, f)
+			}
+		}
+		m.visFiles = out
+	}
+	if m.browserCur >= len(m.visFiles) {
+		m.browserCur = max(0, len(m.visFiles)-1)
+	}
+}
+
+func (m *Model) filterCatalog() {
+	base := m.catAll
+	if m.catLetter != 0 {
+		base = catalog.FilterByLetter(base, m.catLetter)
+	}
+	q := strings.TrimSpace(m.catFilter)
+	if q != "" {
+		m.catVis = catalog.Search(base, q)
+	} else {
+		m.catVis = base
+	}
+	if m.catCur >= len(m.catVis) {
+		m.catCur = max(0, len(m.catVis)-1)
+	}
+}
+
+func (m *Model) rebuildGlobalSearch() {
+	q := strings.TrimSpace(m.gSearchQuery)
+	if q == "" {
+		m.gSearchHits = nil
+		m.gSearchCur = 0
+		m.gSearchOff = 0
+		return
+	}
+	localHits := catalog.Search(m.catAll, q)
+	if len(localHits) > 200 {
+		localHits = localHits[:200]
+	}
+	srv := make([]catalog.ServerHit, len(m.gSearchServer))
+	for i, r := range m.gSearchServer {
+		srv[i] = catalog.ServerHit{Name: r.Name, Path: r.Path, Kind: r.Kind}
+	}
+	m.gSearchHits = catalog.MergeSearch(q, localHits, srv)
+	if m.gSearchCur >= len(m.gSearchHits) {
+		m.gSearchCur = max(0, len(m.gSearchHits)-1)
+	}
+}
+
+func (m *Model) openGlobalSearch() tea.Cmd {
+	if m.tab != TabSearch {
+		m.prevTab = m.tab
+	}
+	m.tab = TabSearch
+	m.filterActive = false
+	m.filterInput.Blur()
+	m.gSearchFocused = true
+	m.gSearchInput.Focus()
+	if !m.catLoaded && !m.catLoading {
+		m.catLoading = true
+		return m.cmdLoadCatalog(false)
+	}
+	return nil
+}
+
+func (m *Model) activeSearchTargets() []string {
+	if len(m.selected) > 0 {
+		return m.selectedList()
+	}
+	if len(m.gSearchHits) > 0 && m.gSearchCur < len(m.gSearchHits) {
+		return []string{m.gSearchHits[m.gSearchCur].Path}
+	}
+	return nil
+}
+
+func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	if key == "ctrl+c" {
+		m.cancelAllJobs()
+		return m, tea.Quit
+	}
+
+	// Auth screen keys
+	if !m.loggedIn {
+		if m.authLoading {
+			if key == "q" {
+				return m, tea.Quit
+			}
+			return m, nil
+		}
+		switch key {
+		case "esc":
+			return m, tea.Quit
+		case "enter":
+			raw := strings.TrimSpace(m.loginInput.Value())
+			if raw != "" && m.loginVerifier != "" {
+				code, err := auth.ExtractCodeFromInput(raw)
+				if err != nil {
+					m.loginNote = "Entrada inválida: " + err.Error()
+					return m, nil
+				}
+				m.loginNote = "Trocando código por sessão..."
+				return m, m.cmdExchangeCode(code, m.loginVerifier)
+			}
+			return m, m.cmdStartLogin()
+		default:
+			if m.loginVerifier != "" {
+				var cmd tea.Cmd
+				m.loginInput, cmd = m.loginInput.Update(msg)
+				return m, cmd
+			}
+			if key == "q" {
+				return m, tea.Quit
+			}
+		}
+		return m, nil
+	}
+
+	// Modals take priority
+	if m.modal != ModalNone {
+		return m.handleModalKey(msg)
+	}
+
+	// Global Search input focused (Buscar tab)
+	if m.tab == TabSearch && m.gSearchFocused {
+		switch key {
+		case "esc":
+			m.gSearchFocused = false
+			m.gSearchInput.Blur()
+			return m, nil
+		case "down":
+			// Move directly into results list
+			m.gSearchFocused = false
+			m.gSearchInput.Blur()
+			return m, nil
+		case "enter":
+			m.gSearchFocused = false
+			m.gSearchInput.Blur()
+			q := strings.TrimSpace(m.gSearchInput.Value())
+			m.gSearchQuery = q
+			m.gSearchCur = 0
+			m.gSearchOff = 0
+			m.rebuildGlobalSearch()
+			if q != "" && m.client != nil {
+				m.gSearchSeq++
+				m.gSearchLoading = true
+				m.gSearchErr = ""
+				return m, m.cmdServerSearch(m.gSearchSeq, q)
+			}
+			return m, nil
+		default:
+			prev := m.gSearchInput.Value()
+			var cmd tea.Cmd
+			m.gSearchInput, cmd = m.gSearchInput.Update(msg)
+			q := strings.TrimSpace(m.gSearchInput.Value())
+			if m.gSearchInput.Value() != prev {
+				m.gSearchQuery = q
+				m.gSearchServer = nil
+				m.gSearchErr = ""
+				m.gSearchCur = 0
+				m.gSearchOff = 0
+				m.rebuildGlobalSearch()
+				m.gSearchSeq++
+				if q == "" {
+					m.gSearchLoading = false
+					return m, cmd
+				}
+				return m, tea.Batch(cmd, cmdSearchDebounce(m.gSearchSeq, q))
+			}
+			return m, cmd
+		}
+	}
+
+	// Local in-tab filter input active (Acervo 'f' or Catálogo '/')
+	if m.filterActive {
+		switch key {
+		case "esc":
+			m.filterActive = false
+			m.filterInput.SetValue("")
+			m.filterInput.Blur()
+			if m.tab == TabBrowser {
+				m.browserFilter = ""
+				m.filterBrowser()
+			} else if m.tab == TabCatalog {
+				m.catFilter = ""
+				m.filterCatalog()
+			} else if m.tab == TabMAL {
+				m.malFilter = ""
+				m.filterMAL()
+			}
+			return m, nil
+		case "enter":
+			m.filterActive = false
+			m.filterInput.Blur()
+			return m, nil
+		default:
+			var cmd tea.Cmd
+			m.filterInput, cmd = m.filterInput.Update(msg)
+			if m.tab == TabBrowser {
+				m.browserFilter = m.filterInput.Value()
+				m.filterBrowser()
+			} else if m.tab == TabCatalog {
+				m.catFilter = m.filterInput.Value()
+				m.filterCatalog()
+			} else if m.tab == TabMAL {
+				m.malFilter = m.filterInput.Value()
+				m.filterMAL()
+			}
+			return m, cmd
+		}
+	}
+
+	// Global navigation keys
+	switch key {
+	case "q":
+		return m, tea.Quit
+	case "?":
+		m.modalScroll = 0
+		m.modal = ModalHelp
+		return m, nil
+	case "ctrl+f":
+		return m, m.openGlobalSearch()
+	case "/":
+		if m.tab == TabCatalog {
+			m.filterActive = true
+			m.filterInput.Placeholder = "Filtrar catálogo..."
+			m.filterInput.SetValue(m.catFilter)
+			m.filterInput.Focus()
+			return m, nil
+		}
+		if m.tab == TabMAL && m.malConnected {
+			m.filterActive = true
+			m.filterInput.Placeholder = "Filtrar lista MAL..."
+			m.filterInput.SetValue(m.malFilter)
+			m.filterInput.Focus()
+			return m, nil
+		}
+		return m, m.openGlobalSearch()
+	case "1":
+		m.tab = TabBrowser
+		return m, nil
+	case "2":
+		return m, m.openGlobalSearch()
+	case "3":
+		m.tab = TabCatalog
+		if !m.catLoaded && !m.catLoading {
+			m.catLoading = true
+			return m, m.cmdLoadCatalog(false)
+		}
+		return m, nil
+	case "4":
+		m.tab = TabMAL
+		if !m.catLoaded && !m.catLoading {
+			m.catLoading = true
+			return m, m.cmdLoadCatalog(false)
+		}
+		return m, nil
+	case "5":
+		m.tab = TabLists
+		return m, m.cmdLoadLists()
+	case "6":
+		m.tab = TabTransfers
+		return m, nil
+	case "7":
+		m.tab = TabSettings
+		return m, nil
+	case "tab":
+		m.tab = Tab((int(m.tab) + 1) % tabCount)
+		if m.tab == TabSearch {
+			return m, m.openGlobalSearch()
+		}
+		if (m.tab == TabCatalog || m.tab == TabMAL) && !m.catLoaded && !m.catLoading {
+			m.catLoading = true
+			return m, m.cmdLoadCatalog(false)
+		}
+		if m.tab == TabLists {
+			return m, m.cmdLoadLists()
+		}
+		return m, nil
+	case "shift+tab":
+		m.tab = Tab((int(m.tab) + tabCount - 1) % tabCount)
+		if m.tab == TabSearch {
+			return m, m.openGlobalSearch()
+		}
+		return m, nil
+	}
+
+	switch m.tab {
+	case TabBrowser:
+		return m.handleBrowserKey(key)
+	case TabSearch:
+		return m.handleSearchKey(key)
+	case TabCatalog:
+		return m.handleCatalogKey(key)
+	case TabMAL:
+		return m.handleMALKey(key)
+	case TabLists:
+		return m.handleListsKey(key)
+	case TabTransfers:
+		return m.handleTransfersKey(key)
+	case TabSettings:
+		return m.handleSettingsKey(key)
+	}
+	return m, nil
+}
+
+func (m *Model) handleSearchKey(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "f":
+		m.gSearchFocused = true
+		m.gSearchInput.Focus()
+	case "i":
+		if len(m.gSearchHits) > 0 && m.gSearchCur < len(m.gSearchHits) {
+			return m, m.openInspectModal(m.gSearchHits[m.gSearchCur].Path)
+		}
+	case "esc":
+		if m.gSearchQuery != "" {
+			m.gSearchQuery = ""
+			m.gSearchInput.SetValue("")
+			m.gSearchServer = nil
+			m.gSearchHits = nil
+			m.gSearchErr = ""
+			m.gSearchLoading = false
+			m.gSearchCur = 0
+			m.gSearchOff = 0
+		} else {
+			m.tab = m.prevTab
+		}
+	case "up", "k":
+		if m.gSearchCur > 0 {
+			m.gSearchCur--
+		} else {
+			m.gSearchFocused = true
+			m.gSearchInput.Focus()
+		}
+	case "down", "j":
+		if m.gSearchCur+1 < len(m.gSearchHits) {
+			m.gSearchCur++
+		}
+	case "pgup":
+		m.gSearchCur = max(0, m.gSearchCur-10)
+	case "pgdown":
+		m.gSearchCur = min(max(0, len(m.gSearchHits)-1), m.gSearchCur+10)
+	case "g":
+		m.gSearchCur = 0
+	case "G":
+		m.gSearchCur = max(0, len(m.gSearchHits)-1)
+	case "r":
+		if m.gSearchQuery != "" && m.client != nil {
+			m.gSearchSeq++
+			m.gSearchLoading = true
+			m.gSearchErr = ""
+			return m, m.cmdServerSearch(m.gSearchSeq, m.gSearchQuery)
+		}
+	case " ":
+		if len(m.gSearchHits) > 0 && m.gSearchCur < len(m.gSearchHits) {
+			m.toggleSelected(m.gSearchHits[m.gSearchCur].Path)
+			if m.gSearchCur+1 < len(m.gSearchHits) {
+				m.gSearchCur++
+			}
+		}
+	case "c":
+		m.selected = make(map[string]bool)
+		m.statusMsg = "Seleção limpa"
+		m.statusIsErr = false
+	case "enter", "l", "right":
+		if len(m.gSearchHits) > 0 && m.gSearchCur < len(m.gSearchHits) {
+			target := m.gSearchHits[m.gSearchCur].Path
+			m.tab = TabBrowser
+			m.browserFilter = ""
+			m.dirLoading = true
+			return m, m.cmdLoadDir(target)
+		}
+	case "d":
+		targets := m.activeSearchTargets()
+		if len(targets) > 0 {
+			m.startDownloadJob(targets)
+			m.tab = TabTransfers
+		}
+	case "s":
+		targets := m.activeSearchTargets()
+		if len(targets) > 0 {
+			return m, m.openStreamModal(targets, false)
+		}
+	case "v":
+		targets := m.activeSearchTargets()
+		if len(targets) > 0 {
+			m.startCoversJob(targets)
+			m.tab = TabTransfers
+		}
+	case "w":
+		targets := m.activeSearchTargets()
+		if len(targets) > 0 {
+			m.openSaveListModal(targets)
+		}
+	case "z":
+		targets := m.activeSearchTargets()
+		if len(targets) > 0 {
+			return m, m.openSizeModal(targets)
+		}
+	case "m":
+		m.openMALEditFromCurrentTab()
+	}
+	return m, nil
+}
+
+func (m *Model) handleBrowserKey(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "up", "k":
+		if m.browserCur > 0 {
+			m.browserCur--
+		}
+	case "down", "j":
+		if m.browserCur+1 < len(m.visFiles) {
+			m.browserCur++
+		}
+	case "pgup":
+		m.browserCur = max(0, m.browserCur-10)
+	case "pgdown":
+		m.browserCur = min(max(0, len(m.visFiles)-1), m.browserCur+10)
+	case "g":
+		m.browserCur = 0
+	case "G":
+		m.browserCur = max(0, len(m.visFiles)-1)
+	case "enter", "l", "right":
+		if len(m.visFiles) > 0 && m.browserCur < len(m.visFiles) {
+			f := m.visFiles[m.browserCur]
+			if f.IsDirectory {
+				m.dirLoading = true
+				m.browserFilter = ""
+				m.filterInput.SetValue("")
+				return m, m.cmdLoadDir(paths.JoinRemote(m.curPath, f.Name))
+			}
+			// Toggle selection on file when pressing Enter
+			rp := paths.JoinRemote(m.curPath, f.Name)
+			m.toggleSelected(rp)
+		}
+	case "backspace", "h", "left":
+		if m.curPath != "" {
+			parent := ""
+			if idx := strings.LastIndexByte(m.curPath, '/'); idx >= 0 {
+				parent = m.curPath[:idx]
+			}
+			m.dirLoading = true
+			m.browserFilter = ""
+			m.filterInput.SetValue("")
+			return m, m.cmdLoadDir(parent)
+		}
+	case "f":
+		m.filterActive = true
+		m.filterInput.Placeholder = "Filtrar nesta pasta..."
+		m.filterInput.SetValue(m.browserFilter)
+		m.filterInput.Focus()
+	case "esc":
+		if m.browserFilter != "" {
+			m.browserFilter = ""
+			m.filterInput.SetValue("")
+			m.filterBrowser()
+		}
+	case " ":
+		if len(m.visFiles) > 0 && m.browserCur < len(m.visFiles) {
+			rp := paths.JoinRemote(m.curPath, m.visFiles[m.browserCur].Name)
+			m.toggleSelected(rp)
+			if m.browserCur+1 < len(m.visFiles) {
+				m.browserCur++
+			}
+		}
+	case "a":
+		for _, f := range m.visFiles {
+			m.selected[paths.JoinRemote(m.curPath, f.Name)] = true
+		}
+		m.statusMsg = fmt.Sprintf("%d item(ns) selecionado(s)", len(m.selected))
+		m.statusIsErr = false
+	case "c":
+		m.selected = make(map[string]bool)
+		m.statusMsg = "Seleção limpa"
+		m.statusIsErr = false
+	case "r":
+		m.dirLoading = true
+		return m, m.cmdLoadDir(m.curPath)
+	case "d":
+		targets := m.activeBrowserTargets()
+		if len(targets) > 0 {
+			m.startDownloadJob(targets)
+			m.tab = TabTransfers
+		}
+	case "s":
+		targets := m.activeBrowserTargets()
+		if len(targets) > 0 {
+			return m, m.openStreamModal(targets, false)
+		}
+	case "v":
+		targets := m.activeBrowserTargets()
+		if len(targets) > 0 {
+			m.startCoversJob(targets)
+			m.tab = TabTransfers
+		}
+	case "w":
+		targets := m.activeBrowserTargets()
+		if len(targets) > 0 {
+			m.openSaveListModal(targets)
+		}
+	case "z":
+		targets := m.activeBrowserTargets()
+		if len(targets) > 0 {
+			return m, m.openSizeModal(targets)
+		}
+	case "i":
+		if len(m.visFiles) > 0 && m.browserCur < len(m.visFiles) {
+			rp := paths.JoinRemote(m.curPath, m.visFiles[m.browserCur].Name)
+			return m, m.openInspectModal(rp)
+		}
+	case "m":
+		m.openMALEditFromCurrentTab()
+	}
+	return m, nil
+}
+
+func (m *Model) handleCatalogKey(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "up", "k":
+		if m.catCur > 0 {
+			m.catCur--
+		}
+	case "down", "j":
+		if m.catCur+1 < len(m.catVis) {
+			m.catCur++
+		}
+	case "pgup":
+		m.catCur = max(0, m.catCur-10)
+	case "pgdown":
+		m.catCur = min(max(0, len(m.catVis)-1), m.catCur+10)
+	case "esc":
+		if m.catFilter != "" {
+			m.catFilter = ""
+			m.filterInput.SetValue("")
+			m.filterCatalog()
+		}
+	case "[":
+		m.cycleCatalogLetter(-1)
+	case "]":
+		m.cycleCatalogLetter(1)
+	case "r":
+		m.catLoading = true
+		return m, m.cmdLoadCatalog(true)
+	case " ":
+		if len(m.catVis) > 0 && m.catCur < len(m.catVis) {
+			m.toggleSelected(m.catVis[m.catCur].Folder())
+			if m.catCur+1 < len(m.catVis) {
+				m.catCur++
+			}
+		}
+	case "c":
+		m.selected = make(map[string]bool)
+		m.statusMsg = "Seleção limpa"
+		m.statusIsErr = false
+	case "enter":
+		if len(m.catVis) > 0 && m.catCur < len(m.catVis) {
+			folder := m.catVis[m.catCur].Folder()
+			m.tab = TabBrowser
+			m.dirLoading = true
+			return m, m.cmdLoadDir(folder)
+		}
+	case "d":
+		targets := m.activeCatalogTargets()
+		if len(targets) > 0 {
+			m.startDownloadJob(targets)
+			m.tab = TabTransfers
+		}
+	case "s":
+		targets := m.activeCatalogTargets()
+		if len(targets) > 0 {
+			return m, m.openStreamModal(targets, false)
+		}
+	case "v":
+		targets := m.activeCatalogTargets()
+		if len(targets) > 0 {
+			m.startCoversJob(targets)
+			m.tab = TabTransfers
+		}
+	case "w":
+		targets := m.activeCatalogTargets()
+		if len(targets) > 0 {
+			m.openSaveListModal(targets)
+		}
+	case "z":
+		targets := m.activeCatalogTargets()
+		if len(targets) > 0 {
+			return m, m.openSizeModal(targets)
+		}
+	case "i":
+		if len(m.catVis) > 0 && m.catCur < len(m.catVis) {
+			return m, m.openInspectModal(m.catVis[m.catCur].Folder())
+		}
+	case "m":
+		m.openMALEditFromCurrentTab()
+	}
+	return m, nil
+}
+
+func (m *Model) handleListsKey(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "up", "k":
+		if m.listCur > 0 {
+			m.listCur--
+			if m.listCur < len(m.savedLists) {
+				return m, m.cmdLoadListItems(m.savedLists[m.listCur].Path)
+			}
+		}
+	case "down", "j":
+		if m.listCur+1 < len(m.savedLists) {
+			m.listCur++
+			return m, m.cmdLoadListItems(m.savedLists[m.listCur].Path)
+		}
+	case "r":
+		return m, m.cmdLoadLists()
+	case "n":
+		targets := m.selectedList()
+		if len(targets) == 0 {
+			m.statusMsg = "Selecione pastas/arquivos no Acervo ou Catálogo (Espaço) antes de criar uma lista"
+			m.statusIsErr = true
+			return m, nil
+		}
+		m.openSaveListModal(targets)
+	case "d":
+		if len(m.listPreview) > 0 {
+			m.startDownloadJob(m.listPreview)
+			m.tab = TabTransfers
+		}
+	case "s":
+		if len(m.listPreview) > 0 {
+			return m, m.openStreamModal(m.listPreview, true)
+		}
+	case "S":
+		if len(m.listPreview) > 0 {
+			cmd := m.openStreamModal(m.listPreview, true)
+			m.streamPerEntry = true
+			return m, cmd
+		}
+	case "v":
+		if len(m.listPreview) > 0 {
+			m.startCoversJob(m.listPreview)
+			m.tab = TabTransfers
+		}
+	case "z":
+		if len(m.listPreview) > 0 {
+			return m, m.openSizeModal(m.listPreview)
+		}
+	case "x", "delete":
+		if m.listCur < len(m.savedLists) {
+			_ = lists.Delete(m.savedLists[m.listCur].Path)
+			m.statusMsg = "Lista removida"
+			m.statusIsErr = false
+			return m, m.cmdLoadLists()
+		}
+	}
+	return m, nil
+}
+
+func (m *Model) handleTransfersKey(key string) (tea.Model, tea.Cmd) {
+	m.jobsMu.Lock()
+	nJobs := len(m.jobs)
+	m.jobsMu.Unlock()
+
+	switch key {
+	case "up", "k":
+		if m.transfCur > 0 {
+			m.transfCur--
+		}
+	case "down", "j":
+		if m.transfCur+1 < nJobs {
+			m.transfCur++
+		}
+	case "p", " ":
+		m.jobsMu.Lock()
+		if m.transfCur < len(m.jobs) {
+			j := m.jobs[m.transfCur]
+			if !j.Done {
+				if j.Tracker.IsPaused() {
+					j.Tracker.Resume()
+				} else {
+					j.Tracker.Pause()
+				}
+			}
+		}
+		m.jobsMu.Unlock()
+	case "x":
+		m.jobsMu.Lock()
+		if m.transfCur < len(m.jobs) {
+			j := m.jobs[m.transfCur]
+			if !j.Done && j.Cancel != nil {
+				j.Cancel()
+			}
+		}
+		m.jobsMu.Unlock()
+	case "c":
+		m.jobsMu.Lock()
+		kept := m.jobs[:0]
+		for _, j := range m.jobs {
+			if !j.Done {
+				kept = append(kept, j)
+			}
+		}
+		m.jobs = kept
+		if m.transfCur >= len(m.jobs) {
+			m.transfCur = max(0, len(m.jobs)-1)
+		}
+		m.jobsMu.Unlock()
+	}
+	return m, nil
+}
+
+type cfgRow struct {
+	key   string
+	label string
+	value string
+}
+
+func (m *Model) configRows() []cfgRow {
+	passMask := "(não definida)"
+	if m.settings.DefaultPassword != "" {
+		passMask = "••••••••"
+	}
+	coversStr := "Não"
+	if m.settings.IncludeCovers {
+		coversStr = "Sim"
+	}
+	malStatusVal := "Conectar conta..."
+	if m.malConnected {
+		malStatusVal = "@" + nonEmptyStr(m.malUser, "MAL") + " (desconectar)"
+	}
+	malCIDVal := "(não definido)"
+	if m.settings.EffectiveMALClientID() != "" {
+		malCIDVal = "configurado"
+	}
+	return []cfgRow{
+		{"download_dir", "Pasta de downloads", m.settings.DownloadDir},
+		{"default_remote", "Remoto nuvem padrão", nonEmptyStr(m.settings.DefaultRemote, "(não definido)")},
+		{"default_password", "Senha padrão (.tar.enc)", passMask},
+		{"include_covers", "Baixar capas (cover.jpg)", coversStr},
+		{"threads", "Threads HTTP Range", strconv.Itoa(m.settings.Threads)},
+		{"concurrency", "Arquivos simultâneos", strconv.Itoa(m.settings.Concurrency)},
+		{"chunk_size_mb", "Bloco Range (MiB)", strconv.Itoa(m.settings.ChunkSizeMB)},
+		{"ram_buffer_mb", "Buffer RAM stream (MiB)", strconv.Itoa(m.settings.RAMBufferMB)},
+		{"drive_chunk_size", "Chunk Google Drive", m.settings.DriveChunkSize},
+		{"rclone_flags", "Flags extras rclone", nonEmptyStr(strings.Join(m.settings.RcloneFlags, " "), "(nenhuma)")},
+		{"mal_account", "Conta MyAnimeList", malStatusVal},
+		{"mal_client_id", "MAL Client ID", malCIDVal},
+		{"mal_redirect_uri", "MAL Redirect URI", m.settings.MALRedirectURI},
+		{"logout", "Sair da conta (Logout)", m.userName},
+	}
+}
+
+func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
+	rows := m.configRows()
+	switch key {
+	case "up", "k":
+		if m.cfgCur > 0 {
+			m.cfgCur--
+		}
+	case "down", "j":
+		if m.cfgCur+1 < len(rows) {
+			m.cfgCur++
+		}
+	case "enter", " ":
+		if m.cfgCur >= len(rows) {
+			return m, nil
+		}
+		row := rows[m.cfgCur]
+		switch row.key {
+		case "include_covers":
+			m.settings.IncludeCovers = !m.settings.IncludeCovers
+			_ = config.Save(m.settings)
+			m.setToast("Preferência de capas atualizada", false)
+		case "mal_account":
+			if m.malConnected {
+				_ = mal.ClearToken()
+				m.malConnected = false
+				m.malClient = nil
+				m.malUser = ""
+				m.malRaw = nil
+				m.malMatched = nil
+				m.malVis = nil
+				m.malIndex = mal.Index{}
+				m.setToast("Conta MyAnimeList desconectada", false)
+			} else {
+				m.openMALLoginModal()
+			}
+		case "logout":
+			_ = auth.ClearSession()
+			m.loggedIn = false
+			m.client = nil
+			m.userName = ""
+			m.loginNote = "Sessão encerrada."
+			m.loginInput.Focus()
+		default:
+			m.editSettingKey = row.key
+			m.editSettingIn.EchoMode = textinput.EchoNormal
+			switch row.key {
+			case "default_password":
+				m.editSettingIn.EchoMode = textinput.EchoPassword
+				m.editSettingIn.EchoCharacter = '•'
+				m.editSettingIn.SetValue("")
+				m.editSettingIn.Placeholder = "Digite nova senha (vazio limpa)"
+			case "default_remote":
+				m.editSettingIn.SetValue(m.settings.DefaultRemote)
+				m.editSettingIn.Placeholder = "ex.: gdrive:Animes"
+			case "rclone_flags":
+				m.editSettingIn.SetValue(strings.Join(m.settings.RcloneFlags, " "))
+				m.editSettingIn.Placeholder = "ex.: --fast-list --tpslimit 8"
+			case "mal_client_id":
+				m.editSettingIn.SetValue(m.settings.MALClientID)
+				m.editSettingIn.Placeholder = "Client ID de myanimelist.net/apiconfig"
+			case "mal_redirect_uri":
+				m.editSettingIn.SetValue(m.settings.MALRedirectURI)
+				m.editSettingIn.Placeholder = config.DefaultMALRedirect
+			default:
+				m.editSettingIn.SetValue(row.value)
+				m.editSettingIn.Placeholder = ""
+			}
+			m.editSettingIn.Focus()
+			m.modal = ModalEditSetting
+		}
+	}
+	return m, nil
+}
+
+func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	if key == "esc" {
+		if m.modal == ModalMALLogin && m.malLoginCB != nil {
+			m.malLoginCB.Close()
+			m.malLoginCB = nil
+		}
+		m.modal = ModalNone
+		return m, nil
+	}
+
+	switch m.modal {
+	case ModalMALLogin:
+		return m.handleMALLoginModalKey(msg)
+
+	case ModalMALEdit:
+		return m.handleMALEditModalKey(msg)
+
+	case ModalHelp:
+		switch key {
+		case "?", "enter", "q":
+			m.modal = ModalNone
+		case "up", "k":
+			if m.modalScroll > 0 {
+				m.modalScroll--
+			}
+		case "down", "j":
+			m.modalScroll++
+		case "pgup":
+			m.modalScroll = max(0, m.modalScroll-6)
+		case "pgdown":
+			m.modalScroll += 6
+		}
+		return m, nil
+
+	case ModalInspect:
+		switch key {
+		case "i", "enter", "q":
+			m.modal = ModalNone
+		case "up", "k":
+			if m.modalScroll > 0 {
+				m.modalScroll--
+			}
+		case "down", "j":
+			m.modalScroll++
+		case "pgup":
+			m.modalScroll = max(0, m.modalScroll-6)
+		case "pgdown":
+			m.modalScroll += 6
+		case "g":
+			m.modalScroll = 0
+		}
+		return m, nil
+
+	case ModalSize:
+		switch key {
+		case "z", "enter", "q":
+			m.modal = ModalNone
+		case "up", "k":
+			if m.modalScroll > 0 {
+				m.modalScroll--
+			}
+		case "down", "j":
+			m.modalScroll++
+		case "pgup":
+			m.modalScroll = max(0, m.modalScroll-6)
+		case "pgdown":
+			m.modalScroll += 6
+		case "g":
+			m.modalScroll = 0
+		}
+		return m, nil
+
+	case ModalSaveList:
+		if key == "enter" {
+			name := strings.TrimSpace(m.saveListIn.Value())
+			if name == "" {
+				m.statusMsg = "Informe um nome para a lista"
+				m.statusIsErr = true
+				return m, nil
+			}
+			savedPath, err := lists.Save(name, m.saveListTargets)
+			m.modal = ModalNone
+			if err != nil {
+				m.statusMsg = "Erro ao salvar lista: " + err.Error()
+				m.statusIsErr = true
+				return m, nil
+			}
+			m.statusMsg = fmt.Sprintf("Lista salva: %s (%d itens)", savedPath, len(m.saveListTargets))
+			m.statusIsErr = false
+			return m, m.cmdLoadLists()
+		}
+		var cmd tea.Cmd
+		m.saveListIn, cmd = m.saveListIn.Update(msg)
+		return m, cmd
+
+	case ModalEditSetting:
+		if key == "enter" {
+			val := strings.TrimSpace(m.editSettingIn.Value())
+			if err := m.applySettingEdit(m.editSettingKey, val); err != nil {
+				m.statusMsg = "Valor inválido: " + err.Error()
+				m.statusIsErr = true
+				return m, nil
+			}
+			if err := config.Save(m.settings); err != nil {
+				m.statusMsg = "Erro ao salvar: " + err.Error()
+				m.statusIsErr = true
+			} else {
+				m.statusMsg = "Configuração salva!"
+				m.statusIsErr = false
+			}
+			m.modal = ModalNone
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.editSettingIn, cmd = m.editSettingIn.Update(msg)
+		return m, cmd
+
+	case ModalStream:
+		maxFocus := 3
+		if m.streamFromList && len(m.streamTargets) > 1 {
+			maxFocus = 4
+		}
+		switch key {
+		case "tab", "down":
+			m.streamFocus = (m.streamFocus + 1) % (maxFocus + 1)
+			m.syncStreamFocus()
+			return m, nil
+		case "shift+tab", "up":
+			m.streamFocus = (m.streamFocus + maxFocus) % (maxFocus + 1)
+			m.syncStreamFocus()
+			return m, nil
+		case " ":
+			if m.streamFocus == 3 {
+				m.streamCovers = !m.streamCovers
+				return m, nil
+			}
+			if m.streamFocus == 4 {
+				m.streamPerEntry = !m.streamPerEntry
+				return m, nil
+			}
+		case "enter":
+			remote := strings.TrimSpace(m.streamRemoteIn.Value())
+			if remote == "" {
+				m.statusMsg = "Informe o caminho remoto rclone (ex.: gdrive:Animes)"
+				m.statusIsErr = true
+				return m, nil
+			}
+			passOverride := m.streamPassIn.Value()
+			pass := passOverride
+			if pass == "" {
+				pass = os.Getenv(config.EnvPasswordVar)
+			}
+			if pass == "" {
+				pass = m.settings.DefaultPassword
+			}
+			if pass == "" {
+				m.statusMsg = "Informe uma senha (ou defina ANICLI_PASSWORD / senha padrão)"
+				m.statusIsErr = true
+				m.streamFocus = 2
+				m.syncStreamFocus()
+				return m, nil
+			}
+			container := strings.TrimSpace(m.streamContainerIn.Value())
+			m.modal = ModalNone
+			m.startStreamJob(m.streamTargets, remote, container, pass, m.streamCovers, m.streamPerEntry)
+			m.tab = TabTransfers
+			return m, nil
+		}
+
+		var cmd tea.Cmd
+		switch m.streamFocus {
+		case 0:
+			m.streamContainerIn, cmd = m.streamContainerIn.Update(msg)
+		case 1:
+			m.streamRemoteIn, cmd = m.streamRemoteIn.Update(msg)
+		case 2:
+			m.streamPassIn, cmd = m.streamPassIn.Update(msg)
+		}
+		return m, cmd
+	}
+	return m, nil
+}
+
+func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if !m.loggedIn {
+		return m, nil
+	}
+	// Allow scrolling inside modals (Help, Inspect, Stream) via touch swipe / wheel!
+	if m.modal != ModalNone {
+		switch msg.Button {
+		case tea.MouseButtonWheelUp:
+			if m.modalScroll > 0 {
+				m.modalScroll--
+			}
+		case tea.MouseButtonWheelDown:
+			m.modalScroll++
+		}
+		return m, nil
+	}
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		return m.handleKey(tea.KeyMsg{Type: tea.KeyUp})
+	case tea.MouseButtonWheelDown:
+		return m.handleKey(tea.KeyMsg{Type: tea.KeyDown})
+	case tea.MouseButtonLeft:
+		if msg.Action != tea.MouseActionPress {
+			return m, nil
+		}
+		// Row 1 is the tab bar (row 0 is header, row 2 is divider).
+		if msg.Y == 1 {
+			slots, _ := computeTabSlots(m.width)
+			for _, sl := range slots {
+				if msg.X >= sl.start && msg.X < sl.end {
+					if sl.tab == TabSearch {
+						return m, m.openGlobalSearch()
+					}
+					m.gSearchFocused = false
+					m.gSearchInput.Blur()
+					m.tab = sl.tab
+					if m.tab == TabCatalog && !m.catLoaded && !m.catLoading {
+						m.catLoading = true
+						return m, m.cmdLoadCatalog(false)
+					}
+					if m.tab == TabLists {
+						return m, m.cmdLoadLists()
+					}
+					break
+				}
+			}
+			return m, nil
+		}
+		// Bottom bar tap actions (5 buttons: /:Busc i:Info d:Baix s:Strm ?:Aj)
+		if msg.Y == m.height-1 {
+			slot := (msg.X * 5) / max(1, m.width)
+			switch slot {
+			case 0:
+				return m, m.openGlobalSearch()
+			case 1:
+				return m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
+			case 2:
+				return m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+			case 3:
+				return m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+			case 4:
+				m.modalScroll = 0
+				m.modal = ModalHelp
+			}
+			return m, nil
+		}
+		// Tapping the search input bar inside Buscar tab focuses it.
+		if m.tab == TabSearch && (msg.Y == 3 || msg.Y == 4) {
+			m.gSearchFocused = true
+			m.gSearchInput.Focus()
+			return m, nil
+		}
+		// List area tap (Header=0, Tabs=1, Divider=2, Top1=3, Top2=4, List starts at row 5)
+		listStart := 5
+		if msg.Y >= listStart && msg.Y < m.height-2 {
+			rowHeight := 1
+			if m.isNarrow() && (m.tab == TabBrowser || m.tab == TabSearch || m.tab == TabCatalog || m.tab == TabMAL) {
+				rowHeight = 2
+			}
+			relRow := (msg.Y - listStart) / rowHeight
+			switch m.tab {
+			case TabBrowser:
+				idx := m.browserOff + relRow
+				if idx >= 0 && idx < len(m.visFiles) {
+					now := time.Now()
+					if idx == m.lastClickRow && now.Sub(m.lastClickAt) < 450*time.Millisecond {
+						m.browserCur = idx
+						m.lastClickRow = -1
+						return m.handleBrowserKey("enter")
+					}
+					m.browserCur = idx
+					m.lastClickRow = idx
+					m.lastClickAt = now
+				}
+			case TabSearch:
+				m.gSearchFocused = false
+				m.gSearchInput.Blur()
+				idx := m.gSearchOff + relRow
+				if idx >= 0 && idx < len(m.gSearchHits) {
+					now := time.Now()
+					if idx == m.lastClickRow && now.Sub(m.lastClickAt) < 450*time.Millisecond {
+						m.gSearchCur = idx
+						m.lastClickRow = -1
+						return m.handleSearchKey("enter")
+					}
+					m.gSearchCur = idx
+					m.lastClickRow = idx
+					m.lastClickAt = now
+				}
+			case TabCatalog:
+				idx := m.catOff + relRow
+				if idx >= 0 && idx < len(m.catVis) {
+					now := time.Now()
+					if idx == m.lastClickRow && now.Sub(m.lastClickAt) < 450*time.Millisecond {
+						m.catCur = idx
+						m.lastClickRow = -1
+						return m.handleCatalogKey("enter")
+					}
+					m.catCur = idx
+					m.lastClickRow = idx
+					m.lastClickAt = now
+				}
+			case TabMAL:
+				idx := m.malOff + relRow
+				if idx >= 0 && idx < len(m.malVis) {
+					now := time.Now()
+					if idx == m.lastClickRow && now.Sub(m.lastClickAt) < 450*time.Millisecond {
+						m.malCur = idx
+						m.lastClickRow = -1
+						return m.handleMALKey("enter")
+					}
+					m.malCur = idx
+					m.lastClickRow = idx
+					m.lastClickAt = now
+				}
+			case TabLists:
+				idx := m.listOff + relRow
+				if idx >= 0 && idx < len(m.savedLists) {
+					m.listCur = idx
+					return m, m.cmdLoadListItems(m.savedLists[idx].Path)
+				}
+			case TabSettings:
+				cfgRowH := 1
+				if m.isNarrow() {
+					cfgRowH = 2
+				}
+				idx := m.cfgOff + (msg.Y-listStart)/cfgRowH
+				if idx >= 0 && idx < len(m.configRows()) {
+					m.cfgCur = idx
+					return m.handleSettingsKey("enter")
+				}
+			}
+		}
+	}
+	return m, nil
+}
+
+// --- Modal helpers ---
+
+func (m *Model) openStreamModal(targets []string, fromList bool) tea.Cmd {
+	m.streamTargets = append([]string(nil), targets...)
+	m.streamFromList = fromList
+	m.streamPerEntry = false
+	m.streamCovers = m.settings.IncludeCovers
+	m.streamFocus = 0
+	m.modalScroll = 0
+	m.streamContainerIn.SetValue("")
+	m.streamRemoteIn.SetValue(m.settings.DefaultRemote)
+	m.streamPassIn.SetValue("")
+	switch {
+	case os.Getenv(config.EnvPasswordVar) != "":
+		m.streamPassIn.Placeholder = "(usando " + config.EnvPasswordVar + ")"
+	case m.settings.DefaultPassword != "":
+		m.streamPassIn.Placeholder = "(usando senha padrão)"
+	default:
+		m.streamPassIn.Placeholder = "Digite a senha de criptografia"
+	}
+	m.syncStreamFocus()
+	m.modal = ModalStream
+	if m.client != nil {
+		m.streamSizeSeq++
+		m.streamSizeLoading = true
+		m.streamSizeSum = nil
+		return m.cmdComputeSize(m.streamSizeSeq, false, targets)
+	}
+	m.streamSizeLoading = false
+	m.streamSizeSum = nil
+	return nil
+}
+
+func (m *Model) syncStreamFocus() {
+	m.streamContainerIn.Blur()
+	m.streamRemoteIn.Blur()
+	m.streamPassIn.Blur()
+	switch m.streamFocus {
+	case 0:
+		m.streamContainerIn.Focus()
+	case 1:
+		m.streamRemoteIn.Focus()
+	case 2:
+		m.streamPassIn.Focus()
+	}
+}
+
+func (m *Model) openSaveListModal(targets []string) {
+	m.saveListTargets = append([]string(nil), targets...)
+	m.saveListIn.SetValue("")
+	m.saveListIn.Focus()
+	m.modal = ModalSaveList
+}
+
+func (m *Model) applySettingEdit(key, val string) error {
+	switch key {
+	case "download_dir":
+		m.settings.DownloadDir = val
+	case "default_remote":
+		m.settings.DefaultRemote = val
+	case "default_password":
+		m.settings.DefaultPassword = val
+	case "threads":
+		n, err := strconv.Atoi(val)
+		if err != nil {
+			return err
+		}
+		m.settings.Threads = n
+	case "concurrency":
+		n, err := strconv.Atoi(val)
+		if err != nil {
+			return err
+		}
+		m.settings.Concurrency = n
+	case "chunk_size_mb":
+		n, err := strconv.Atoi(val)
+		if err != nil {
+			return err
+		}
+		m.settings.ChunkSizeMB = n
+	case "ram_buffer_mb":
+		n, err := strconv.Atoi(val)
+		if err != nil {
+			return err
+		}
+		m.settings.RAMBufferMB = n
+	case "drive_chunk_size":
+		m.settings.DriveChunkSize = val
+	case "rclone_flags":
+		if val == "" {
+			m.settings.RcloneFlags = nil
+		} else {
+			m.settings.RcloneFlags = strings.Fields(val)
+		}
+	case "mal_client_id":
+		m.settings.MALClientID = val
+	case "mal_redirect_uri":
+		m.settings.MALRedirectURI = val
+	}
+	m.settings = m.settings.Clamped()
+	return nil
+}
+
+// --- Selection & background transfer launchers ---
+
+func (m *Model) toggleSelected(remotePath string) {
+	if m.selected[remotePath] {
+		delete(m.selected, remotePath)
+	} else {
+		m.selected[remotePath] = true
+	}
+}
+
+func (m *Model) selectedList() []string {
+	out := make([]string, 0, len(m.selected))
+	for p := range m.selected {
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool { return paths.NaturalCompare(out[i], out[j]) < 0 })
+	return out
+}
+
+func (m *Model) activeBrowserTargets() []string {
+	if len(m.selected) > 0 {
+		return m.selectedList()
+	}
+	if len(m.visFiles) > 0 && m.browserCur < len(m.visFiles) {
+		return []string{paths.JoinRemote(m.curPath, m.visFiles[m.browserCur].Name)}
+	}
+	return nil
+}
+
+func (m *Model) activeCatalogTargets() []string {
+	if len(m.selected) > 0 {
+		return m.selectedList()
+	}
+	if len(m.catVis) > 0 && m.catCur < len(m.catVis) {
+		return []string{m.catVis[m.catCur].Folder()}
+	}
+	return nil
+}
+
+func (m *Model) addJob(kind, label string) (*TransferJob, context.Context) {
+	jobCtx, cancel := context.WithCancel(m.ctx)
+	m.jobsMu.Lock()
+	m.nextJobID++
+	j := &TransferJob{
+		ID:      m.nextJobID,
+		Kind:    kind,
+		Label:   label,
+		Tracker: transfer.NewTracker(label, nil),
+		Cancel:  cancel,
+	}
+	m.jobs = append([]*TransferJob{j}, m.jobs...)
+	m.transfCur = 0
+	m.jobsMu.Unlock()
+	return j, jobCtx
+}
+
+func (m *Model) startDownloadJob(targets []string) {
+	label := fmt.Sprintf("Download (%d alvo(s))", len(targets))
+	if len(targets) == 1 {
+		segs := paths.SplitRemote(targets[0])
+		if len(segs) > 0 {
+			label = "↓ " + segs[len(segs)-1]
+		}
+	}
+	job, jobCtx := m.addJob("download", label)
+	client := m.client
+	settings := m.settings
+	catEntries := append([]catalog.Entry(nil), m.catAll...)
+
+	go func() {
+		defer func() {
+			m.jobsMu.Lock()
+			job.Done = true
+			m.jobsMu.Unlock()
+		}()
+		job.Tracker.SetStage(transfer.StageScanning, "Mapeando arquivos na nuvem...")
+		files, err := client.ResolveTargets(jobCtx, targets, func(n int) {
+			job.Tracker.SetStage(transfer.StageScanning, fmt.Sprintf("%d itens encontrados...", n))
+		})
+		if err != nil {
+			job.Tracker.SetError(err)
+			return
+		}
+		if len(files) == 0 {
+			job.Tracker.SetError(errors.New("nenhum arquivo encontrado"))
+			return
+		}
+		if settings.IncludeCovers && len(catEntries) == 0 {
+			catEntries, _ = catalog.LoadOrFetch(jobCtx, false, nil)
+		}
+		plan := transfer.BuildPlanWithCovers(jobCtx, files, catEntries, settings.IncludeCovers, func(s string) {
+			job.Tracker.SetStage(transfer.StageCovers, s)
+		})
+		_ = transfer.DownloadLocal(jobCtx, client, plan, transfer.LocalDownloadOptions{
+			DestDir:     settings.DownloadDir,
+			Threads:     settings.Threads,
+			Concurrency: settings.Concurrency,
+			Tracker:     job.Tracker,
+		})
+	}()
+}
+
+func (m *Model) startStreamJob(targets []string, remoteDir, containerName, password string, includeCovers, perEntry bool) {
+	var batches [][]string
+	if perEntry && len(targets) > 1 {
+		for _, t := range targets {
+			batches = append(batches, []string{t})
+		}
+	} else {
+		batches = [][]string{targets}
+	}
+
+	client := m.client
+	settings := m.settings
+	catEntries := append([]catalog.Entry(nil), m.catAll...)
+
+	for _, batch := range batches {
+		b := append([]string(nil), batch...)
+		cName := containerName
+		if perEntry && len(batches) > 1 {
+			cName = ""
+		}
+		label := "↑ Stream " + nonEmptyStr(cName, lastSeg(b[0]))
+		job, jobCtx := m.addJob("stream", label)
+
+		go func(batchTargets []string, cont string, j *TransferJob, jctx context.Context) {
+			defer func() {
+				m.jobsMu.Lock()
+				j.Done = true
+				m.jobsMu.Unlock()
+			}()
+			j.Tracker.SetStage(transfer.StageScanning, "Mapeando arquivos para stream...")
+			files, err := client.ResolveTargets(jctx, batchTargets, func(n int) {
+				j.Tracker.SetStage(transfer.StageScanning, fmt.Sprintf("%d itens encontrados...", n))
+			})
+			if err != nil {
+				j.Tracker.SetError(err)
+				return
+			}
+			if len(files) == 0 {
+				j.Tracker.SetError(errors.New("nenhum arquivo encontrado"))
+				return
+			}
+			if includeCovers && len(catEntries) == 0 {
+				catEntries, _ = catalog.LoadOrFetch(jctx, false, nil)
+			}
+			plan := transfer.BuildPlanWithCovers(jctx, files, catEntries, includeCovers, func(s string) {
+				j.Tracker.SetStage(transfer.StageCovers, s)
+			})
+			_, _ = transfer.StreamToRemote(jctx, client, plan, transfer.StreamOptions{
+				RemoteDir:      remoteDir,
+				ContainerName:  cont,
+				Password:       password,
+				Threads:        settings.Threads,
+				ChunkSizeMB:    settings.ChunkSizeMB,
+				RAMBufferMB:    settings.RAMBufferMB,
+				DriveChunkSize: settings.DriveChunkSize,
+				RcloneBin:      settings.RcloneBin,
+				RcloneFlags:    settings.RcloneFlags,
+				Tracker:        j.Tracker,
+			})
+		}(b, cName, job, jobCtx)
+	}
+}
+
+func (m *Model) startCoversJob(targets []string) {
+	job, jobCtx := m.addJob("covers", fmt.Sprintf("Capas (%d alvo(s))", len(targets)))
+	settings := m.settings
+	catEntries := append([]catalog.Entry(nil), m.catAll...)
+
+	go func() {
+		defer func() {
+			m.jobsMu.Lock()
+			job.Done = true
+			m.jobsMu.Unlock()
+		}()
+		job.Tracker.SetStage(transfer.StageCovers, "Carregando catálogo...")
+		if len(catEntries) == 0 {
+			var err error
+			catEntries, err = catalog.LoadOrFetch(jobCtx, false, nil)
+			if err != nil {
+				job.Tracker.SetError(err)
+				return
+			}
+		}
+		saved, err := transfer.DownloadCoversOnly(jobCtx, targets, catEntries, settings.DownloadDir, func(done, total int, name string) {
+			job.Tracker.SetTotalBytes(int64(total))
+			job.Tracker.SetCurrentFile(name, int64(done), int64(total))
+			job.Tracker.SetStage(transfer.StageCovers, fmt.Sprintf("%d/%d %s", done, total, name))
+		})
+		if err != nil {
+			job.Tracker.SetError(err)
+			return
+		}
+		job.Tracker.SetStage(transfer.StageDone, fmt.Sprintf("%d capa(s) salva(s) em %s", saved, settings.DownloadDir))
+	}()
+}
+
+func (m *Model) cancelAllJobs() {
+	m.jobsMu.Lock()
+	defer m.jobsMu.Unlock()
+	for _, j := range m.jobs {
+		if j.Cancel != nil {
+			j.Cancel()
+		}
+	}
+}
+
+func (m *Model) cycleCatalogLetter(delta int) {
+	letters := []rune{0, '#', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z'}
+	idx := 0
+	for i, r := range letters {
+		if r == m.catLetter {
+			idx = i
+			break
+		}
+	}
+	idx = (idx + delta + len(letters)) % len(letters)
+	m.catLetter = letters[idx]
+	m.catCur = 0
+	m.catOff = 0
+	m.filterCatalog()
+}
+
+func (m *Model) setToast(text string, isErr bool) {
+	m.statusMsg = text
+	m.statusIsErr = isErr
+	if isErr {
+		m.statusUntil = time.Time{}
+	} else {
+		m.statusUntil = time.Now().Add(4 * time.Second)
+	}
+}
+
+func (m *Model) isNarrow() bool {
+	return m.width < 72
+}
+
+func lastSeg(p string) string {
+	segs := paths.SplitRemote(p)
+	if len(segs) == 0 {
+		return "arquivo"
+	}
+	return segs[len(segs)-1]
+}
+
+func nonEmptyStr(s, fb string) string {
+	if strings.TrimSpace(s) == "" {
+		return fb
+	}
+	return s
+}

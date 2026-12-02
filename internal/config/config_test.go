@@ -1,0 +1,63 @@
+package config
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestSettingsPersistenceAndPasswordPrecedence(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("ANICLI_CONFIG_DIR", tmp)
+	t.Setenv("ANICLI_DATA_DIR", tmp)
+	t.Setenv(EnvPasswordVar, "")
+
+	s := DefaultSettings()
+	s.DefaultRemote = "gdrive:Animes"
+	s.DefaultPassword = "saved-default-pass"
+	s.Threads = 99 // should clamp to 16
+	if err := Save(s); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Stat(SettingsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("settings perm = %o, want 0600", perm)
+	}
+
+	loaded, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Threads != 16 || loaded.DefaultRemote != "gdrive:Animes" {
+		t.Fatalf("unexpected loaded settings: %+v", loaded)
+	}
+
+	// 1. Saved default password
+	p, err := ResolvePassword(loaded, PasswordOptions{})
+	if err != nil || p != "saved-default-pass" {
+		t.Fatalf("expected default password, got (%q, %v)", p, err)
+	}
+	// 2. ENV var overrides default password
+	t.Setenv(EnvPasswordVar, "env-secret")
+	p, err = ResolvePassword(loaded, PasswordOptions{})
+	if err != nil || p != "env-secret" {
+		t.Fatalf("expected env password, got (%q, %v)", p, err)
+	}
+	// 3. Explicit override beats env
+	p, err = ResolvePassword(loaded, PasswordOptions{Override: "modal-pass"})
+	if err != nil || p != "modal-pass" {
+		t.Fatalf("expected override password, got (%q, %v)", p, err)
+	}
+	// 4. Stdin beats everything
+	p, err = ResolvePassword(loaded, PasswordOptions{
+		FromStdin: true,
+		Stdin:     strings.NewReader("stdin-secret\n"),
+	})
+	if err != nil || p != "stdin-secret" {
+		t.Fatalf("expected stdin password, got (%q, %v)", p, err)
+	}
+}

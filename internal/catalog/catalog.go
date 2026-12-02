@@ -1,0 +1,501 @@
+package catalog
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
+
+	"anicli-tui/internal/config"
+	"anicli-tui/internal/paths"
+)
+
+const (
+	WorkerURL = "https://aniapi.kingvegeta.workers.dev"
+	CacheTTL  = 4 * time.Hour
+)
+
+type Entry struct {
+	ID       int64    `json:"id"`
+	MALID    int64    `json:"mal_id,omitempty"`
+	Name     string   `json:"name"`
+	Path     string   `json:"path"`
+	Title    string   `json:"title"`
+	Year     *int64   `json:"year,omitempty"`
+	Score    *float64 `json:"score,omitempty"`
+	Episodes *int64   `json:"episodes,omitempty"`
+	Image    string   `json:"image"`
+}
+
+func (e Entry) Folder() string {
+	return paths.JoinRemote(e.Path, e.Name)
+}
+
+const cacheSchemaVersion = 2
+
+type cacheFile struct {
+	Version   int     `json:"version,omitempty"`
+	FetchedAt int64   `json:"fetched_at"`
+	Entries   []Entry `json:"entries"`
+}
+
+func LoadCache(maxAge time.Duration) ([]Entry, bool) {
+	raw, err := os.ReadFile(config.CatalogCachePath())
+	if err != nil {
+		return nil, false
+	}
+	var c cacheFile
+	if err := json.Unmarshal(raw, &c); err != nil || len(c.Entries) == 0 {
+		return nil, false
+	}
+	// Trigger a one-time refresh if cache predates MALID extraction (unless stale fallback maxAge==0).
+	if maxAge > 0 && c.Version < cacheSchemaVersion {
+		return nil, false
+	}
+	if maxAge > 0 && time.Since(time.Unix(c.FetchedAt, 0)) > maxAge {
+		return nil, false
+	}
+	return c.Entries, true
+}
+
+func SaveCache(entries []Entry) error {
+	data, err := json.Marshal(cacheFile{
+		Version:   cacheSchemaVersion,
+		FetchedAt: time.Now().Unix(),
+		Entries:   entries,
+	})
+	if err != nil {
+		return err
+	}
+	return config.WriteFileSecure(config.CatalogCachePath(), data)
+}
+
+func LoadOrFetch(ctx context.Context, forceRefresh bool, onProgress func(done, total int)) ([]Entry, error) {
+	if !forceRefresh {
+		if cached, ok := LoadCache(CacheTTL); ok {
+			return cached, nil
+		}
+	}
+	entries, err := Fetch(ctx, onProgress)
+	if err != nil {
+		// Fall back to stale cache if available
+		if stale, ok := LoadCache(0); ok {
+			return stale, nil
+		}
+		return nil, err
+	}
+	return entries, nil
+}
+
+func Fetch(ctx context.Context, onProgress func(done, total int)) ([]Entry, error) {
+	return FetchFrom(ctx, WorkerURL, onProgress)
+}
+
+func FetchFrom(ctx context.Context, workerBase string, onProgress func(done, total int)) ([]Entry, error) {
+	hc := &http.Client{Timeout: 90 * time.Second}
+	var out []Entry
+	base := strings.TrimRight(workerBase, "/")
+
+	for page := 1; page <= 12; page++ {
+		q := url.Values{}
+		q.Set("page", strconv.Itoa(page))
+		q.Set("limit", "1000")
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/catalog?"+q.Encode(), nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "AniCLI/1.0")
+		resp, err := hc.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("buscar catálogo: %w", err)
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			_ = resp.Body.Close()
+			return nil, fmt.Errorf("catálogo: HTTP %d", resp.StatusCode)
+		}
+		var body struct {
+			Total  int              `json:"total"`
+			Animes []map[string]any `json:"animes"`
+		}
+		err = json.NewDecoder(resp.Body).Decode(&body)
+		_ = resp.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("decodificar catálogo: %w", err)
+		}
+		if len(body.Animes) == 0 {
+			break
+		}
+		for _, item := range body.Animes {
+			id, ok := asInt64(item["id"])
+			if !ok {
+				continue
+			}
+			name, _ := item["name"].(string)
+			if strings.TrimSpace(name) == "" {
+				continue
+			}
+			var jikan map[string]any
+			switch jv := item["jikan"].(type) {
+			case string:
+				_ = json.Unmarshal([]byte(jv), &jikan)
+			case map[string]any:
+				jikan = jv
+			}
+			title := firstNonEmpty(
+				nestedStr(jikan, "title_english"),
+				nestedStr(jikan, "title"),
+				name,
+			)
+			image := firstNonEmpty(
+				nestedStr(jikan, "images", "jpg", "image_url"),
+				nestedStr(jikan, "images", "jpg", "small_image_url"),
+			)
+			year := nestedInt64Ptr(jikan, "year")
+			if year == nil {
+				year = nestedInt64Ptr(jikan, "aired", "prop", "from", "year")
+			}
+			score := nestedFloat64Ptr(jikan, "score")
+			episodes := nestedInt64Ptr(jikan, "episodes")
+			var malID int64
+			if mp := nestedInt64Ptr(jikan, "mal_id"); mp != nil {
+				malID = *mp
+			} else if mp2, ok := asInt64(item["mal_id"]); ok {
+				malID = mp2
+			}
+			p, _ := item["path"].(string)
+			out = append(out, Entry{
+				ID:       id,
+				MALID:    malID,
+				Name:     name,
+				Path:     p,
+				Title:    title,
+				Year:     year,
+				Score:    score,
+				Episodes: episodes,
+				Image:    image,
+			})
+		}
+		total := body.Total
+		if len(out) > total {
+			total = len(out)
+		}
+		if onProgress != nil {
+			onProgress(len(out), total)
+		}
+		if body.Total > 0 && len(out) >= body.Total {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("catálogo vazio")
+	}
+	_ = SaveCache(out)
+	return out, nil
+}
+
+// Normalize folds accents (NFD), lowercases, and keeps only letters and digits:
+// "Re:Zero" and "re zero" both become "rezero"; "Ação" becomes "acao".
+func Normalize(s string) string {
+	decomposed := norm.NFD.String(strings.ToLower(s))
+	var b strings.Builder
+	b.Grow(len(decomposed))
+	for _, r := range decomposed {
+		if unicode.Is(unicode.Mn, r) {
+			continue
+		}
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func Matches(text, query string) bool {
+	qn := Normalize(query)
+	if qn == "" {
+		return true
+	}
+	n := Normalize(text)
+	if strings.Contains(n, qn) {
+		return true
+	}
+	words := normalizedWords(query)
+	if len(words) <= 1 {
+		return false
+	}
+	for _, w := range words {
+		if !strings.Contains(n, w) {
+			return false
+		}
+	}
+	return true
+}
+
+// Search performs ranked local search identical to AniGUI:
+// exact (1000) > prefix (800) > query-prefix (700) > contains (600) > all words (400).
+func Search(entries []Entry, query string) []Entry {
+	qn := Normalize(query)
+	if qn == "" {
+		return nil
+	}
+	words := normalizedWords(query)
+	type scored struct {
+		score int
+		entry Entry
+	}
+	var hits []scored
+	for _, e := range entries {
+		best := 0
+		for _, field := range []string{e.Name, e.Title} {
+			n := Normalize(field)
+			if n == "" {
+				continue
+			}
+			var sc int
+			switch {
+			case n == qn:
+				sc = 1000
+			case strings.HasPrefix(n, qn):
+				diff := len(n) - len(qn)
+				if diff > 100 {
+					diff = 100
+				}
+				sc = 800 - diff
+			case len(n) >= 3 && strings.HasPrefix(qn, n):
+				diff := len(qn) - len(n)
+				if diff > 100 {
+					diff = 100
+				}
+				sc = 700 - diff
+			case strings.Contains(n, qn):
+				pos := strings.Index(n, qn)
+				if pos > 100 {
+					pos = 100
+				}
+				sc = 600 - pos
+			case len(words) > 1 && containsAll(n, words):
+				sc = 400
+			}
+			if sc > best {
+				best = sc
+			}
+		}
+		if best > 0 {
+			hits = append(hits, scored{score: best, entry: e})
+		}
+	}
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].score != hits[j].score {
+			return hits[i].score > hits[j].score
+		}
+		return strings.ToLower(hits[i].entry.Title) < strings.ToLower(hits[j].entry.Title)
+	})
+	out := make([]Entry, len(hits))
+	for i, h := range hits {
+		out[i] = h.entry
+	}
+	return out
+}
+
+// FilterByLetter filters catalog entries by A-Z initial or '#' for non-letters.
+func FilterByLetter(entries []Entry, letter rune) []Entry {
+	if letter == 0 {
+		return entries
+	}
+	upper := unicode.ToUpper(letter)
+	var out []Entry
+	for _, e := range entries {
+		t := strings.TrimSpace(e.Title)
+		if t == "" {
+			t = strings.TrimSpace(e.Name)
+		}
+		if t == "" {
+			continue
+		}
+		first := unicode.ToUpper([]rune(t)[0])
+		if upper == '#' {
+			if first < 'A' || first > 'Z' {
+				out = append(out, e)
+			}
+		} else if first == upper {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// MatchCovers finds all catalog entries whose Folder() is an ancestor folder
+// (or exact match) of any of the given remote file or folder paths.
+func MatchCovers(entries []Entry, remotePaths []string) map[string]Entry {
+	byFolder := make(map[string]Entry, len(entries))
+	byFolderLower := make(map[string]Entry, len(entries))
+	for _, e := range entries {
+		if strings.TrimSpace(e.Image) == "" {
+			continue
+		}
+		f := strings.Trim(e.Folder(), "/")
+		if f == "" {
+			continue
+		}
+		byFolder[f] = e
+		byFolderLower[strings.ToLower(f)] = e
+	}
+
+	matched := make(map[string]Entry)
+	for _, rp := range remotePaths {
+		segs := paths.SplitRemote(rp)
+		// Walk prefixes from root down to full path
+		for l := 1; l <= len(segs); l++ {
+			cand := strings.Join(segs[:l], "/")
+			if e, ok := byFolder[cand]; ok {
+				matched[cand] = e
+				continue
+			}
+			if e, ok := byFolderLower[strings.ToLower(cand)]; ok {
+				matched[cand] = e
+			}
+		}
+	}
+	return matched
+}
+
+// CoverFilename picks the cover filename (defaulting to "cover.jpg").
+func CoverFilename(imageURL string) string {
+	u, err := url.Parse(imageURL)
+	if err == nil {
+		ext := strings.ToLower(path.Ext(u.Path))
+		switch ext {
+		case ".jpg", ".jpeg", ".png", ".webp":
+			if ext == ".jpeg" {
+				ext = ".jpg"
+			}
+			return "cover" + ext
+		}
+	}
+	return "cover.jpg"
+}
+
+// FetchCoverBytes downloads a cover image (using local cache first).
+func FetchCoverBytes(ctx context.Context, entry Entry) ([]byte, string, error) {
+	if strings.TrimSpace(entry.Image) == "" {
+		return nil, "", errors.New("anime sem URL de capa no catálogo")
+	}
+	filename := CoverFilename(entry.Image)
+	cacheFile := filepath.Join(config.CoversCacheDir(), fmt.Sprintf("%d%s", entry.ID, path.Ext(filename)))
+	if data, err := os.ReadFile(cacheFile); err == nil && len(data) > 0 {
+		return data, filename, nil
+	}
+
+	hc := &http.Client{Timeout: 20 * time.Second}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, entry.Image, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("User-Agent", "AniCLI/1.0")
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("baixar capa: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, "", fmt.Errorf("capa HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 20*1024*1024))
+	if err != nil {
+		return nil, "", fmt.Errorf("ler capa: %w", err)
+	}
+	if len(data) == 0 {
+		return nil, "", errors.New("capa vazia")
+	}
+	_ = os.MkdirAll(filepath.Dir(cacheFile), 0o700)
+	_ = os.WriteFile(cacheFile, data, 0o600)
+	return data, filename, nil
+}
+
+func normalizedWords(q string) []string {
+	fields := strings.Fields(q)
+	out := make([]string, 0, len(fields))
+	for _, f := range fields {
+		if nw := Normalize(f); nw != "" {
+			out = append(out, nw)
+		}
+	}
+	return out
+}
+
+func containsAll(haystack string, words []string) bool {
+	for _, w := range words {
+		if !strings.Contains(haystack, w) {
+			return false
+		}
+	}
+	return true
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func nestedVal(m map[string]any, keys ...string) any {
+	var cur any = m
+	for _, k := range keys {
+		mm, ok := cur.(map[string]any)
+		if !ok || mm == nil {
+			return nil
+		}
+		cur = mm[k]
+	}
+	return cur
+}
+
+func nestedStr(m map[string]any, keys ...string) string {
+	s, _ := nestedVal(m, keys...).(string)
+	return s
+}
+
+func asInt64(v any) (int64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return int64(n), true
+	case int64:
+		return n, true
+	case int:
+		return int64(n), true
+	default:
+		return 0, false
+	}
+}
+
+func nestedInt64Ptr(m map[string]any, keys ...string) *int64 {
+	v, ok := asInt64(nestedVal(m, keys...))
+	if !ok {
+		return nil
+	}
+	return &v
+}
+
+func nestedFloat64Ptr(m map[string]any, keys ...string) *float64 {
+	v, ok := nestedVal(m, keys...).(float64)
+	if !ok {
+		return nil
+	}
+	return &v
+}

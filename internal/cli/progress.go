@@ -1,0 +1,172 @@
+package cli
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"sync"
+
+	"golang.org/x/term"
+
+	"anicli-tui/internal/transfer"
+)
+
+// ProgressRenderer renders narrow-aware (down to 36 cols for 9:20 terminals)
+// progress bars to stderr. Uses in-place ANSI redraw on TTY and concise log
+// lines when piped.
+type ProgressRenderer struct {
+	mu       sync.Mutex
+	out      io.Writer
+	isTTY    bool
+	lastRows int
+	finished bool
+}
+
+func NewProgressRenderer(out io.Writer) *ProgressRenderer {
+	if out == nil {
+		out = os.Stderr
+	}
+	isTTY := false
+	if f, ok := out.(*os.File); ok {
+		isTTY = term.IsTerminal(int(f.Fd()))
+	}
+	return &ProgressRenderer{
+		out:   out,
+		isTTY: isTTY,
+	}
+}
+
+func (p *ProgressRenderer) terminalWidth() int {
+	if f, ok := p.out.(*os.File); ok && p.isTTY {
+		if w, _, err := term.GetSize(int(f.Fd())); err == nil && w > 0 {
+			return w
+		}
+	}
+	return 80
+}
+
+func (p *ProgressRenderer) Update(snap transfer.Snapshot) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.finished {
+		return
+	}
+
+	w := p.terminalWidth()
+	if w < 30 {
+		w = 30
+	}
+	lines := FormatProgressLines(snap, w)
+
+	if !p.isTTY {
+		if snap.Stage == transfer.StageDone || snap.Stage == transfer.StageError || snap.Stage == transfer.StageCancelled {
+			fmt.Fprintln(p.out, strings.Join(lines, " | "))
+		}
+		return
+	}
+
+	if p.lastRows > 0 {
+		// Move up and clear previously rendered lines.
+		fmt.Fprintf(p.out, "\r\x1b[%dA", p.lastRows)
+	}
+	for _, line := range lines {
+		fmt.Fprintf(p.out, "\r\x1b[2K%s\n", line)
+	}
+	// Clear any extra leftover lines if height shrank.
+	for i := len(lines); i < p.lastRows; i++ {
+		fmt.Fprintf(p.out, "\r\x1b[2K\n")
+	}
+	if len(lines) < p.lastRows {
+		fmt.Fprintf(p.out, "\x1b[%dA", p.lastRows-len(lines))
+	}
+	p.lastRows = len(lines)
+}
+
+func (p *ProgressRenderer) Finish(snap transfer.Snapshot) {
+	p.Update(snap)
+	p.mu.Lock()
+	p.finished = true
+	p.mu.Unlock()
+}
+
+// FormatProgressLines formats transfer progress cleanly for both 9:20 narrow
+// terminals (36-59 cols) and desktop wide terminals (60+ cols).
+func FormatProgressLines(snap transfer.Snapshot, width int) []string {
+	pct := 0.0
+	if snap.TotalBytes > 0 {
+		pct = float64(snap.DoneBytes) / float64(snap.TotalBytes) * 100
+		if pct > 100 {
+			pct = 100
+		}
+	}
+
+	speedStr := transfer.FormatSpeed(snap.SpeedBPS)
+	etaStr := transfer.FormatDuration(snap.ETA)
+	bytesStr := fmt.Sprintf("%s/%s", transfer.FormatBytes(snap.DoneBytes), transfer.FormatBytes(snap.TotalBytes))
+	filesStr := fmt.Sprintf("%d/%d", snap.DoneFiles, snap.TotalFiles)
+
+	if width < 64 {
+		// Compact 9:20 portrait layout (safe down to 36 cols)
+		barW := width - 22
+		if barW < 8 {
+			barW = 8
+		}
+		bar := renderBar(pct, barW)
+		l1 := truncateStr(fmt.Sprintf("[%s] %3.0f%% %s", bar, pct, speedStr), width)
+		l2 := truncateStr(fmt.Sprintf("%s • %s • %s", filesStr, bytesStr, etaStr), width)
+		lines := []string{l1, l2}
+		if snap.CurrentFile != "" && snap.Stage != transfer.StageDone {
+			lines = append(lines, truncateStr("› "+snap.CurrentFile, width))
+		} else if snap.Message != "" {
+			lines = append(lines, truncateStr(string(snap.Stage)+": "+snap.Message, width))
+		}
+		return lines
+	}
+
+	// Wide layout
+	barW := 28
+	if width > 100 {
+		barW = 36
+	}
+	bar := renderBar(pct, barW)
+	l1 := truncateStr(fmt.Sprintf("[%s] %5.1f%% | %s | %s | ETA %s | %s arq", bar, pct, bytesStr, speedStr, etaStr, filesStr), width)
+	info := string(snap.Stage)
+	if snap.CurrentFile != "" && snap.Stage != transfer.StageDone {
+		info += ": " + snap.CurrentFile
+	} else if snap.Message != "" {
+		info += ": " + snap.Message
+	}
+	if snap.ActiveWorkers > 0 && snap.Stage != transfer.StageDone {
+		info += fmt.Sprintf(" (%d conexões)", snap.ActiveWorkers)
+	}
+	return []string{l1, truncateStr(info, width)}
+}
+
+func renderBar(pct float64, width int) string {
+	if width < 4 {
+		width = 4
+	}
+	filled := int((pct / 100.0) * float64(width))
+	if filled < 0 {
+		filled = 0
+	}
+	if filled > width {
+		filled = width
+	}
+	return strings.Repeat("█", filled) + strings.Repeat("░", width-filled)
+}
+
+func truncateStr(s string, maxCols int) string {
+	if maxCols <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxCols {
+		return s
+	}
+	if maxCols <= 1 {
+		return "…"
+	}
+	return string(runes[:maxCols-1]) + "…"
+}

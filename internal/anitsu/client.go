@@ -1,0 +1,640 @@
+package anitsu
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"anicli-tui/internal/auth"
+	"anicli-tui/internal/paths"
+)
+
+const (
+	DefaultBase = "https://nuvem.twicestans.moe"
+	UserAgent   = "AniCLI/1.0"
+)
+
+var (
+	ErrUnauthorized = errors.New("sessão expirada ou não autenticada")
+	ErrRangeIgnored = errors.New("servidor ignorou cabeçalho Range")
+)
+
+type FileInfo struct {
+	Name        string  `json:"name"`
+	IsDirectory bool    `json:"is_directory"`
+	Size        int64   `json:"size"`
+	Modified    string  `json:"modified"`
+	Extension   *string `json:"extension"`
+}
+
+type DirectoryListing struct {
+	Path   string     `json:"path"`
+	Parent *string    `json:"parent"`
+	Files  []FileInfo `json:"files"`
+}
+
+type SearchResult struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+	Kind string `json:"kind"`
+}
+
+type SearchResponse struct {
+	Query   string         `json:"query"`
+	Results []SearchResult `json:"results"`
+}
+
+type ProbeResult struct {
+	Total   int64
+	Partial bool
+}
+
+type RemoteFile struct {
+	RemotePath string
+	Size       int64
+}
+
+type StatusError struct {
+	Status int
+	Detail string
+}
+
+func (e *StatusError) Error() string {
+	if e.Detail != "" {
+		return fmt.Sprintf("HTTP %d: %s", e.Status, e.Detail)
+	}
+	return fmt.Sprintf("HTTP %d", e.Status)
+}
+
+func (e *StatusError) Is(target error) bool {
+	return target == ErrUnauthorized && e.Status == http.StatusUnauthorized
+}
+
+// Client is a high-performance, concurrency-safe Anitsu Cloud client.
+type Client struct {
+	base    string
+	apiHTTP *http.Client
+	dlHTTP  *http.Client
+
+	mu      sync.RWMutex
+	session auth.Session
+	cookie  string
+	persist bool
+}
+
+func NewTunedTransport(disableCompression bool) *http.Transport {
+	return &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   15 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          128,
+		MaxIdleConnsPerHost:   64,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		ReadBufferSize:        256 * 1024,
+		WriteBufferSize:       64 * 1024,
+		DisableCompression:    disableCompression,
+	}
+}
+
+// NewClientWithCookie creates a Client with a fixed cookie (handy for tests).
+func NewClientWithCookie(base, cookie string) (*Client, error) {
+	if cookie == "" || strings.ContainsAny(cookie, "\r\n") {
+		return nil, errors.New("cookie de sessão inválido")
+	}
+	if base == "" {
+		base = DefaultBase
+	}
+	return &Client{
+		base:    strings.TrimRight(base, "/"),
+		apiHTTP: &http.Client{Transport: NewTunedTransport(false), Timeout: 30 * time.Second},
+		dlHTTP:  &http.Client{Transport: NewTunedTransport(true)},
+		cookie:  cookie,
+	}, nil
+}
+
+// NewClientWithSession creates a Client backed by a Supabase session with
+// automatic refresh and persistence.
+func NewClientWithSession(base string, session auth.Session, persist bool) (*Client, error) {
+	if base == "" {
+		base = DefaultBase
+	}
+	cookie, err := auth.CookieFromSession(session)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{
+		base:    strings.TrimRight(base, "/"),
+		apiHTTP: &http.Client{Transport: NewTunedTransport(false), Timeout: 30 * time.Second},
+		dlHTTP:  &http.Client{Transport: NewTunedTransport(true)},
+		session: session,
+		cookie:  cookie,
+		persist: persist,
+	}, nil
+}
+
+func (c *Client) Base() string { return c.base }
+
+func (c *Client) getCookie(ctx context.Context) (string, error) {
+	c.mu.RLock()
+	sess := c.session
+	cookie := c.cookie
+	c.mu.RUnlock()
+
+	if sess == nil {
+		return cookie, nil
+	}
+	if !auth.NeedsRefresh(sess, time.Now().Unix()) {
+		return cookie, nil
+	}
+	return c.refreshCookie(ctx)
+}
+
+func (c *Client) refreshCookie(ctx context.Context) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.session == nil {
+		return c.cookie, nil
+	}
+	if !auth.NeedsRefresh(c.session, time.Now().Unix()) {
+		return c.cookie, nil
+	}
+	refreshed, err := auth.Refresh(ctx, c.session)
+	if err != nil {
+		return "", err
+	}
+	cookie, err := auth.CookieFromSession(refreshed)
+	if err != nil {
+		return "", err
+	}
+	c.session = refreshed
+	c.cookie = cookie
+	if c.persist {
+		_ = auth.SaveSession(refreshed)
+	}
+	return cookie, nil
+}
+
+func (c *Client) forceRefresh(ctx context.Context) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.session == nil {
+		return "", ErrUnauthorized
+	}
+	refreshed, err := auth.Refresh(ctx, c.session)
+	if err != nil {
+		return "", err
+	}
+	cookie, err := auth.CookieFromSession(refreshed)
+	if err != nil {
+		return "", err
+	}
+	c.session = refreshed
+	c.cookie = cookie
+	if c.persist {
+		_ = auth.SaveSession(refreshed)
+	}
+	return cookie, nil
+}
+
+func (c *Client) doAPI(ctx context.Context, endpoint string, q url.Values, acceptJSON bool) (*http.Response, error) {
+	cookie, err := c.getCookie(ctx)
+	if err != nil {
+		return nil, err
+	}
+	u := c.base + endpoint
+	if len(q) > 0 {
+		u += "?" + q.Encode()
+	}
+
+	var lastErr error
+	refreshedOnce := false
+	for attempt := 0; attempt < 4; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Cookie", cookie)
+		req.Header.Set("User-Agent", UserAgent)
+		if acceptJSON {
+			req.Header.Set("Accept", "application/json")
+		}
+		resp, err := c.apiHTTP.Do(req)
+		if err != nil {
+			lastErr = err
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			sleepBackoff(ctx, attempt)
+			continue
+		}
+		if resp.StatusCode == http.StatusUnauthorized && c.session != nil && !refreshedOnce {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			refreshedOnce = true
+			if newCookie, rerr := c.forceRefresh(ctx); rerr == nil {
+				cookie = newCookie
+				continue
+			}
+			return nil, ErrUnauthorized
+		}
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			lastErr = readStatusError(resp)
+			sleepBackoff(ctx, attempt)
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, readStatusError(resp)
+		}
+		return resp, nil
+	}
+	return nil, lastErr
+}
+
+func (c *Client) List(ctx context.Context, remotePath string) (*DirectoryListing, error) {
+	q := url.Values{}
+	q.Set("path", remotePath)
+	resp, err := c.doAPI(ctx, "/api/files", q, true)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var listing DirectoryListing
+	if err := json.NewDecoder(resp.Body).Decode(&listing); err != nil {
+		return nil, fmt.Errorf("decodificar listagem: %w", err)
+	}
+	return &listing, nil
+}
+
+func (c *Client) Search(ctx context.Context, query string) (*SearchResponse, error) {
+	q := url.Values{}
+	q.Set("q", query)
+	resp, err := c.doAPI(ctx, "/api/search", q, true)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var sr SearchResponse
+	if err := json.NewDecoder(resp.Body).Decode(&sr); err != nil {
+		return nil, fmt.Errorf("decodificar busca: %w", err)
+	}
+	return &sr, nil
+}
+
+// Probe fetches the file size without downloading the body via `Range: bytes=0-0`
+// (HEAD is not supported on nuvem.twicestans.moe).
+func (c *Client) Probe(ctx context.Context, remotePath string) (ProbeResult, error) {
+	cookie, err := c.getCookie(ctx)
+	if err != nil {
+		return ProbeResult{}, err
+	}
+	q := url.Values{}
+	q.Set("path", remotePath)
+	u := c.base + "/api/download?" + q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return ProbeResult{}, err
+	}
+	req.Header.Set("Cookie", cookie)
+	req.Header.Set("User-Agent", UserAgent)
+	req.Header.Set("Range", "bytes=0-0")
+
+	resp, err := c.apiHTTP.Do(req)
+	if err != nil {
+		return ProbeResult{}, err
+	}
+	defer func() {
+		_, _ = io.CopyN(io.Discard, resp.Body, 64)
+		_ = resp.Body.Close()
+	}()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ProbeResult{}, readStatusError(resp)
+	}
+	if resp.StatusCode == http.StatusPartialContent {
+		total, ok := ParseContentRangeTotal(resp.Header.Get("Content-Range"))
+		if !ok {
+			return ProbeResult{}, errors.New("resposta 206 sem Content-Range válido")
+		}
+		return ProbeResult{Total: total, Partial: true}, nil
+	}
+	if resp.ContentLength >= 0 {
+		return ProbeResult{Total: resp.ContentLength, Partial: false}, nil
+	}
+	if total, ok := ParseContentRangeTotal(resp.Header.Get("Content-Range")); ok {
+		return ProbeResult{Total: total, Partial: false}, nil
+	}
+	return ProbeResult{}, errors.New("não foi possível determinar o tamanho do arquivo")
+}
+
+// OpenDownload opens an HTTP download stream for remotePath. If end >= start,
+// requests `bytes=start-end`; if start > 0 && end < 0, requests `bytes=start-`;
+// otherwise performs a plain full GET.
+func (c *Client) OpenDownload(ctx context.Context, remotePath string, start, end int64) (*http.Response, error) {
+	cookie, err := c.getCookie(ctx)
+	if err != nil {
+		return nil, err
+	}
+	q := url.Values{}
+	q.Set("path", remotePath)
+	u := c.base + "/api/download?" + q.Encode()
+
+	var lastErr error
+	refreshedOnce := false
+	for attempt := 0; attempt < 5; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Cookie", cookie)
+		req.Header.Set("User-Agent", UserAgent)
+		if end >= start && start >= 0 {
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+		} else if start > 0 {
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", start))
+		}
+
+		resp, err := c.dlHTTP.Do(req)
+		if err != nil {
+			lastErr = err
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			sleepBackoff(ctx, attempt)
+			continue
+		}
+		if resp.StatusCode == http.StatusUnauthorized && c.session != nil && !refreshedOnce {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			refreshedOnce = true
+			if newCookie, rerr := c.forceRefresh(ctx); rerr == nil {
+				cookie = newCookie
+				continue
+			}
+			return nil, ErrUnauthorized
+		}
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			lastErr = readStatusError(resp)
+			sleepBackoff(ctx, attempt)
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, readStatusError(resp)
+		}
+		return resp, nil
+	}
+	return nil, lastErr
+}
+
+// ScanFolder recursively walks a remote Anitsu directory using bounded parallel
+// workers (6 concurrent API calls) for fast discovery of large anime trees.
+func (c *Client) ScanFolder(ctx context.Context, root string, onSeen func(count int)) ([]RemoteFile, error) {
+	root = strings.Trim(root, "/")
+	var (
+		mu       sync.Mutex
+		files    []RemoteFile
+		seen     atomic.Int64
+		firstErr error
+	)
+
+	const workers = 6
+	type task struct{ dir string }
+	queue := make(chan task, 256)
+	var active sync.WaitGroup
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	setErr := func(err error) {
+		mu.Lock()
+		if firstErr == nil {
+			firstErr = err
+			cancel()
+		}
+		mu.Unlock()
+	}
+
+	var enqueue func(dir string)
+	enqueue = func(dir string) {
+		active.Add(1)
+		go func() {
+			select {
+			case queue <- task{dir: dir}:
+			case <-ctx.Done():
+				active.Done()
+			}
+		}()
+	}
+
+	var workerWG sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		workerWG.Add(1)
+		go func() {
+			defer workerWG.Done()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case t, ok := <-queue:
+					if !ok {
+						return
+					}
+					listing, err := c.List(ctx, t.dir)
+					if err != nil {
+						setErr(err)
+						active.Done()
+						continue
+					}
+					var localFiles []RemoteFile
+					for _, f := range listing.Files {
+						child := paths.JoinRemote(t.dir, f.Name)
+						if f.IsDirectory {
+							enqueue(child)
+						} else {
+							localFiles = append(localFiles, RemoteFile{
+								RemotePath: child,
+								Size:       f.Size,
+							})
+						}
+						n := int(seen.Add(1))
+						if onSeen != nil {
+							onSeen(n)
+						}
+					}
+					if len(localFiles) > 0 {
+						mu.Lock()
+						files = append(files, localFiles...)
+						mu.Unlock()
+					}
+					active.Done()
+				}
+			}
+		}()
+	}
+
+	active.Add(1)
+	queue <- task{dir: root}
+
+	go func() {
+		active.Wait()
+		close(queue)
+	}()
+
+	workerWG.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return files, nil
+}
+
+// ResolveTargets resolves a mixed slice of remote file and directory paths into
+// a deduplicated list of concrete RemoteFiles with known sizes.
+func (c *Client) ResolveTargets(ctx context.Context, targets []string, onSeen func(count int)) ([]RemoteFile, error) {
+	seenSet := make(map[string]struct{})
+	var out []RemoteFile
+	totalSeen := 0
+
+	addFile := func(rf RemoteFile) {
+		if _, dup := seenSet[rf.RemotePath]; dup {
+			return
+		}
+		seenSet[rf.RemotePath] = struct{}{}
+		out = append(out, rf)
+	}
+
+	for _, raw := range targets {
+		target := strings.Trim(raw, "/")
+		if target == "" {
+			continue
+		}
+		// Try listing as directory first; if that fails or returns non-dir, fall back to Probe as a file.
+		listing, err := c.List(ctx, target)
+		if err == nil && listing != nil {
+			// Scan this folder recursively (using already-fetched root listing via ScanFolder or direct).
+			scanned, serr := c.ScanFolder(ctx, target, func(n int) {
+				if onSeen != nil {
+					onSeen(totalSeen + n)
+				}
+			})
+			if serr != nil {
+				return nil, fmt.Errorf("mapear pasta %q: %w", target, serr)
+			}
+			totalSeen += len(scanned)
+			for _, f := range scanned {
+				addFile(f)
+			}
+			continue
+		}
+
+		// Not a directory (or server returned 400/404 for /api/files on a file path) -> probe as file.
+		probe, perr := c.Probe(ctx, target)
+		if perr != nil {
+			if err != nil {
+				return nil, fmt.Errorf("resolver %q: pasta=%v | arquivo=%w", target, err, perr)
+			}
+			return nil, fmt.Errorf("resolver arquivo %q: %w", target, perr)
+		}
+		totalSeen++
+		if onSeen != nil {
+			onSeen(totalSeen)
+		}
+		addFile(RemoteFile{RemotePath: target, Size: probe.Total})
+	}
+
+	// Ensure any file with missing/zero size is probed so tar/stream sizes are exact.
+	for i := range out {
+		if out[i].Size <= 0 {
+			if pr, err := c.Probe(ctx, out[i].RemotePath); err == nil {
+				out[i].Size = pr.Total
+			}
+		}
+	}
+	return out, nil
+}
+
+func ParseContentRangeTotal(val string) (int64, bool) {
+	idx := strings.LastIndexByte(val, '/')
+	if idx < 0 {
+		return 0, false
+	}
+	totStr := strings.TrimSpace(val[idx+1:])
+	if totStr == "" || totStr == "*" {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(totStr, 10, 64)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+func ParseContentRangeStart(val string) (int64, bool) {
+	if !strings.HasPrefix(val, "bytes ") {
+		return 0, false
+	}
+	rest := strings.TrimPrefix(val, "bytes ")
+	startStr, _, ok := strings.Cut(rest, "-")
+	if !ok {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(startStr), 10, 64)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+func readStatusError(resp *http.Response) error {
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+	detail := strings.TrimSpace(string(raw))
+	var parsed map[string]any
+	if json.Unmarshal(raw, &parsed) == nil {
+		if d, ok := parsed["detail"]; ok {
+			switch v := d.(type) {
+			case string:
+				detail = v
+			case []any:
+				if len(v) > 0 {
+					if m, ok := v[0].(map[string]any); ok {
+						if msg, ok := m["msg"].(string); ok {
+							detail = msg
+						}
+					}
+				}
+			}
+		}
+	}
+	if len(detail) > 200 {
+		detail = detail[:200]
+	}
+	return &StatusError{Status: resp.StatusCode, Detail: detail}
+}
+
+func sleepBackoff(ctx context.Context, attempt int) {
+	d := time.Duration(250*(1<<attempt)) * time.Millisecond
+	if d > 4*time.Second {
+		d = 4 * time.Second
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}

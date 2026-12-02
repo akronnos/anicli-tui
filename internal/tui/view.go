@@ -1,0 +1,1466 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+
+	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/inspect"
+	"anicli-tui/internal/mal"
+	"anicli-tui/internal/paths"
+	"anicli-tui/internal/transfer"
+)
+
+type tabSlot struct {
+	tab   Tab
+	label string
+	start int
+	end   int
+}
+
+func computeTabSlots(w int) ([]tabSlot, bool) {
+	ultraNarrow := w < 54
+	var labels []string
+	if w < 104 {
+		labels = []string{"1Arq", "2Bus", "3Cat", "4MAL", "5Lst", "6Trf", "7Cfg"}
+	} else {
+		labels = []string{"[1] Acervo", "[2] Buscar", "[3] Catálogo", "[4] MAL", "[5] Listas", "[6] Transferências", "[7] Configurações"}
+	}
+
+	padX := 1
+	if ultraNarrow {
+		padX = 0
+	}
+	slots := make([]tabSlot, len(labels))
+	x := 1 // 1-cell left margin
+	for i, lbl := range labels {
+		cellW := ansi.StringWidth(lbl) + padX*2
+		slots[i] = tabSlot{
+			tab:   Tab(i),
+			label: lbl,
+			start: x,
+			end:   x + cellW,
+		}
+		x += cellW + 1 // 1-cell gap between pills
+	}
+	return slots, ultraNarrow
+}
+
+func (m *Model) View() string {
+	w := m.width
+	if w < 30 {
+		w = 30
+	}
+	h := m.height
+	if h < 12 {
+		h = 12
+	}
+
+	if !m.loggedIn {
+		return m.viewLogin(w, h)
+	}
+
+	header := m.viewHeader(w)
+	tabs := m.viewTabs(w)
+	topRule := dividerLine(w)
+	footer := m.viewFooter(w)
+	miniBar := m.viewMiniTransferBar(w)
+
+	usedH := lipgloss.Height(header) + lipgloss.Height(tabs) + 1 + lipgloss.Height(footer)
+	if miniBar != "" {
+		usedH += lipgloss.Height(miniBar)
+	}
+	bodyH := h - usedH
+	if bodyH < 4 {
+		bodyH = 4
+	}
+
+	var body string
+	if m.modal != ModalNone {
+		body = m.viewModal(w, bodyH)
+	} else {
+		switch m.tab {
+		case TabBrowser:
+			body = m.viewBrowser(w, bodyH)
+		case TabSearch:
+			body = m.viewSearch(w, bodyH)
+		case TabCatalog:
+			body = m.viewCatalog(w, bodyH)
+		case TabMAL:
+			body = m.viewMAL(w, bodyH)
+		case TabLists:
+			body = m.viewLists(w, bodyH)
+		case TabTransfers:
+			body = m.viewTransfers(w, bodyH)
+		case TabSettings:
+			body = m.viewSettings(w, bodyH)
+		}
+	}
+
+	parts := []string{header, tabs, topRule, body}
+	if miniBar != "" {
+		parts = append(parts, miniBar)
+	}
+	parts = append(parts, footer)
+	return lipgloss.JoinVertical(lipgloss.Left, parts...)
+}
+
+func (m *Model) viewLogin(w, h int) string {
+	boxW := min(w-2, 64)
+	if boxW < 26 {
+		boxW = max(20, w-2)
+	}
+	innerW := max(18, boxW-4)
+	padV := 1
+	if h < 16 {
+		padV = 0
+	}
+
+	var lines []string
+	lines = append(lines, styleAccent.Render(truncW("✦ aniCLI — Login Anitsu", innerW)))
+	if m.authLoading {
+		lines = append(lines, "", "Verificando sessão salva...")
+	} else if m.loginURL == "" {
+		lines = append(lines, "")
+		lines = append(lines, strings.Split(wrapHard("Entre com sua conta Discord usada no Anitsu.", innerW), "\n")...)
+		lines = append(lines, "", styleGreen.Render("[Enter] Entrar com Discord"), styleMuted.Render("[Esc/q] Sair"))
+		if m.loginNote != "" {
+			lines = append(lines, "")
+			for _, ln := range strings.Split(wrapHard(m.loginNote, innerW), "\n") {
+				lines = append(lines, styleAmber.Render(ln))
+			}
+		}
+	} else {
+		if h >= 16 {
+			lines = append(lines, styleCyan.Render("Link de autorização:"))
+			for _, ln := range strings.Split(wrapHard(m.loginURL, innerW), "\n") {
+				lines = append(lines, ln)
+			}
+			lines = append(lines, "")
+		}
+		if m.loginNote != "" {
+			for _, ln := range strings.Split(wrapHard(m.loginNote, innerW), "\n") {
+				lines = append(lines, styleMuted.Render(ln))
+			}
+		}
+		lines = append(lines, "Retorno manual (URL ou code):")
+		m.loginInput.Width = max(14, innerW-2)
+		lines = append(lines, m.loginInput.View())
+		lines = append(lines, styleMuted.Render("[Enter] Confirmar  [Esc] Sair"))
+	}
+
+	// Keep the bottom (input box + confirm hint) visible even if terminal is tiny.
+	maxBody := max(4, h-2-padV*2)
+	if len(lines) > maxBody {
+		lines = lines[len(lines)-maxBody:]
+	}
+	modalSt := lipgloss.NewStyle().
+		Border(lipgloss.DoubleBorder()).
+		BorderForeground(colorAccent).
+		Background(colorBg).
+		Padding(padV, 1).
+		Width(max(18, boxW-2))
+	card := modalSt.Render(strings.Join(lines, "\n"))
+	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, card)
+}
+
+func (m *Model) viewHeader(w int) string {
+	brand := styleBrand.Render(" ✦ ") + styleHeader.Render("aniCLI")
+	leftW := ansi.StringWidth(brand)
+
+	selBadge := ""
+	if n := len(m.selected); n > 0 {
+		selBadge = styleHeader.Render(" ") + styleBadgeSel.Render(fmt.Sprintf(" %d sel ", n))
+		leftW += ansi.StringWidth(selBadge)
+	}
+
+	user := strings.TrimSpace(m.userName)
+	maxUserW := max(4, w-leftW-4)
+	userPlain := truncW("@"+user, maxUserW)
+	if user == "" {
+		userPlain = ""
+	}
+	right := lipgloss.NewStyle().Foreground(colorCyan).Background(colorSurface).Render(userPlain + " ")
+	rightW := ansi.StringWidth(right)
+
+	gap := w - leftW - rightW
+	if gap < 1 {
+		gap = 1
+	}
+	fill := styleHeader.Render(strings.Repeat(" ", gap))
+	return truncW(brand+selBadge+fill+right, w)
+}
+
+func (m *Model) viewTabs(w int) string {
+	slots, ultraNarrow := computeTabSlots(w)
+	bgSpace := lipgloss.NewStyle().Background(colorSurface).Render(" ")
+
+	activeSt := styleTabActive.Padding(0, 1)
+	inactiveSt := styleTabInactive.Padding(0, 1)
+	if ultraNarrow {
+		activeSt = styleTabActive.Padding(0, 0)
+		inactiveSt = styleTabInactive.Padding(0, 0)
+	}
+
+	var b strings.Builder
+	b.WriteString(bgSpace)
+	for i, sl := range slots {
+		if i > 0 {
+			b.WriteString(bgSpace)
+		}
+		if sl.tab == m.tab {
+			b.WriteString(activeSt.Render(sl.label))
+		} else {
+			b.WriteString(inactiveSt.Render(sl.label))
+		}
+	}
+	row := b.String()
+	used := ansi.StringWidth(row)
+	if used < w {
+		row += lipgloss.NewStyle().Background(colorSurface).Render(strings.Repeat(" ", w-used))
+	}
+	return truncW(row, w)
+}
+
+func (m *Model) viewBrowser(w, h int) string {
+	if !m.isNarrow() {
+		leftW := (w * 64) / 100
+		rightW := w - leftW - 1
+		return lipgloss.JoinHorizontal(lipgloss.Top, m.viewBrowserList(leftW, h), " ", m.viewSidebar(rightW, h))
+	}
+	return m.viewBrowserList(w, h)
+}
+
+func (m *Model) viewBrowserList(w, h int) string {
+	var topLines []string
+
+	// Breadcrumb truncated from the LEFT so the current anime/folder stays visible!
+	// Also show total size of files directly inside this folder.
+	var dirFileBytes int64
+	dirFileCount := 0
+	for _, f := range m.visFiles {
+		if !f.IsDirectory && f.Size > 0 {
+			dirFileCount++
+			dirFileBytes += f.Size
+		}
+	}
+	countTag := fmt.Sprintf(" (%d)", len(m.visFiles))
+	if dirFileCount > 0 {
+		countTag = fmt.Sprintf(" (%d·%s)", len(m.visFiles), transfer.FormatBytes(dirFileBytes))
+	}
+	prefix := " ▸ /"
+	if m.curPath != "" {
+		prefix = " ◂ "
+	}
+	crumbMax := max(8, w-ansi.StringWidth(prefix)-ansi.StringWidth(countTag)-1)
+	crumbPath := "/"
+	if m.curPath != "" {
+		crumbPath = truncLeft("/"+m.curPath, crumbMax)
+	}
+	if m.dirLoading {
+		crumbPath = truncW(crumbPath+" …", crumbMax)
+	}
+	topLines = append(topLines, styleCyan.Render(prefix+crumbPath)+styleMuted.Render(countTag))
+
+	if m.filterActive && m.tab == TabBrowser {
+		m.filterInput.Width = max(12, w-10)
+		topLines = append(topLines, " "+styleAccent.Render("Filtro: ")+m.filterInput.View())
+	} else if q := strings.TrimSpace(m.browserFilter); q != "" {
+		topLines = append(topLines, " "+styleAmber.Render(truncW("Filtro: "+q+" (Esc limpa)", w-2)))
+	} else if h >= 10 {
+		hint := "Enter:Abrir  i:Info  z:Tam  Espaço:Marcar"
+		if m.curPath != "" {
+			hint = "Bksp:Voltar  i:Info  z:Tam  f:Filtrar"
+		}
+		topLines = append(topLines, " "+styleDim.Render(truncW(hint, w-2)))
+	}
+
+	// Build optional narrow focused-item preview footer when enough vertical space exists
+	// (automatically collapses when Android/Termux software keyboard shrinks terminal height).
+	var previewBlock string
+	previewH := 0
+	if m.isNarrow() && m.height >= 22 && h >= 14 && len(m.visFiles) > 0 && m.browserCur < len(m.visFiles) {
+		f := m.visFiles[m.browserCur]
+		rp := paths.JoinRemote(m.curPath, f.Name)
+		tag := "PASTA"
+		if !f.IsDirectory {
+			tag = transfer.FormatBytes(f.Size)
+		} else if cs, ok := m.folderSizes[strings.Trim(rp, "/")]; ok && cs.Bytes > 0 {
+			tag = fmt.Sprintf("PASTA · %s (%d)", transfer.FormatBytes(cs.Bytes), cs.Files)
+		}
+		previewBlock = renderFocusedPreview(w, f.Name, tag, rp)
+		previewH = lipgloss.Height(previewBlock)
+	}
+
+	availH := max(2, h-len(topLines)-previewH)
+	rowH := 1
+	if m.isNarrow() {
+		rowH = 2
+	}
+	visibleRows := max(1, availH/rowH)
+	if m.browserCur < m.browserOff {
+		m.browserOff = m.browserCur
+	}
+	if m.browserCur >= m.browserOff+visibleRows {
+		m.browserOff = m.browserCur - visibleRows + 1
+	}
+	if arrows := scrollBadge(m.browserOff, visibleRows, len(m.visFiles)); arrows != "" {
+		topLines[0] = truncW(topLines[0]+" "+styleMuted.Render(arrows), w)
+	}
+
+	var listLines []string
+	if len(m.visFiles) == 0 {
+		if m.dirLoading {
+			listLines = append(listLines, " "+styleMuted.Render("Carregando pasta..."))
+		} else {
+			listLines = append(listLines, " "+styleMuted.Render("(pasta vazia)"))
+		}
+	} else {
+		end := min(len(m.visFiles), m.browserOff+visibleRows)
+		for i := m.browserOff; i < end; i++ {
+			f := m.visFiles[i]
+			rp := paths.JoinRemote(m.curPath, f.Name)
+			checked := m.selected[rp]
+			focused := i == m.browserCur
+			icon := "·"
+			meta := transfer.FormatBytes(f.Size)
+			if f.IsDirectory {
+				icon = "▸"
+				meta = "PASTA"
+				if cs, ok := m.folderSizes[strings.Trim(rp, "/")]; ok && cs.Bytes > 0 {
+					meta = fmt.Sprintf("%s (%d)", transfer.FormatBytes(cs.Bytes), cs.Files)
+				}
+			}
+			listLines = append(listLines, renderListItem(w, m.isNarrow(), focused, checked, icon, f.Name, meta)...)
+		}
+	}
+
+	return composePane(w, h, topLines, listLines, previewBlock)
+}
+
+func (m *Model) viewSearch(w, h int) string {
+	if !m.isNarrow() {
+		leftW := (w * 64) / 100
+		rightW := w - leftW - 1
+		return lipgloss.JoinHorizontal(lipgloss.Top, m.viewSearchList(leftW, h), " ", m.viewSidebar(rightW, h))
+	}
+	return m.viewSearchList(w, h)
+}
+
+func (m *Model) viewSearchList(w, h int) string {
+	var topLines []string
+	m.gSearchInput.Width = max(12, w-12)
+	promptPrefix := styleMuted.Render(" Buscar: ")
+	if m.gSearchFocused {
+		promptPrefix = styleAccent.Render(" Buscar: ")
+	}
+	topLines = append(topLines, promptPrefix+m.gSearchInput.View())
+
+	q := strings.TrimSpace(m.gSearchQuery)
+	switch {
+	case q == "":
+		topLines = append(topLines, " "+styleDim.Render(truncW("Busca global: catálogo + nuvem Anitsu", w-2)))
+	case m.gSearchLoading:
+		topLines = append(topLines, " "+styleCyan.Render(truncW(fmt.Sprintf("%d local • consultando nuvem...", len(m.gSearchHits)), w-2)))
+	case m.gSearchErr != "":
+		topLines = append(topLines, " "+styleAmber.Render(truncW(fmt.Sprintf("%d local (nuvem: %s)", len(m.gSearchHits), m.gSearchErr), w-2)))
+	default:
+		exactCount := 0
+		for _, hit := range m.gSearchHits {
+			if !hit.Approx {
+				exactCount++
+			}
+		}
+		approxCount := len(m.gSearchHits) - exactCount
+		status := fmt.Sprintf("%d resultado(s)", len(m.gSearchHits))
+		if approxCount > 0 {
+			status = fmt.Sprintf("%d resultado(s) (%d exatos, %d aprox)", len(m.gSearchHits), exactCount, approxCount)
+		}
+		topLines = append(topLines, " "+styleMuted.Render(truncW(status, w-2)))
+	}
+
+	var previewBlock string
+	previewH := 0
+	if m.isNarrow() && m.height >= 22 && h >= 14 && len(m.gSearchHits) > 0 && m.gSearchCur < len(m.gSearchHits) {
+		hit := m.gSearchHits[m.gSearchCur]
+		tag := strings.ToUpper(nonEmptyStr(hit.Kind, "PASTA"))
+		if hit.Approx {
+			tag += " • APROX"
+		}
+		previewBlock = renderFocusedPreview(w, hit.Name, tag, hit.Path)
+		previewH = lipgloss.Height(previewBlock)
+	}
+
+	availH := max(2, h-len(topLines)-previewH)
+	rowH := 1
+	if m.isNarrow() {
+		rowH = 2
+	}
+	visibleRows := max(1, availH/rowH)
+	if m.gSearchCur < m.gSearchOff {
+		m.gSearchOff = m.gSearchCur
+	}
+	if m.gSearchCur >= m.gSearchOff+visibleRows {
+		m.gSearchOff = m.gSearchCur - visibleRows + 1
+	}
+	if arrows := scrollBadge(m.gSearchOff, visibleRows, len(m.gSearchHits)); arrows != "" && len(topLines) > 1 {
+		topLines[1] = truncW(topLines[1]+" "+styleMuted.Render(arrows), w)
+	}
+
+	var listLines []string
+	if q == "" {
+		listLines = append(listLines, "")
+		listLines = append(listLines, " "+styleMuted.Render(truncW("Digite o nome (ex.: re:zero, naruto).", w-2)))
+		listLines = append(listLines, " "+styleDim.Render(truncW("Enter:Resultados  Espaço:Marcar  d:Baixar", w-2)))
+	} else if len(m.gSearchHits) == 0 {
+		if m.gSearchLoading {
+			listLines = append(listLines, " "+styleMuted.Render("Buscando na nuvem Anitsu..."))
+		} else {
+			listLines = append(listLines, " "+styleMuted.Render("Nenhum resultado encontrado."))
+		}
+	} else {
+		end := min(len(m.gSearchHits), m.gSearchOff+visibleRows)
+		for i := m.gSearchOff; i < end; i++ {
+			hit := m.gSearchHits[i]
+			checked := m.selected[hit.Path]
+			focused := !m.gSearchFocused && i == m.gSearchCur
+			tag := hit.Kind
+			if hit.Approx {
+				tag = "~" + tag
+			}
+			var metaParts []string
+			if m.malConnected {
+				if mit, ok := m.malIndex.Lookup(hit.MALID, hit.Path); ok {
+					metaParts = append(metaParts, mal.FormatInlineBadge(mit))
+				}
+			}
+			if tag != "" {
+				metaParts = append(metaParts, strings.ToUpper(tag))
+			}
+			if hit.Year != nil {
+				metaParts = append(metaParts, fmt.Sprintf("%d", *hit.Year))
+			}
+			if hit.Score != nil {
+				metaParts = append(metaParts, fmt.Sprintf("★%.1f", *hit.Score))
+			}
+			if cs, ok := m.folderSizes[strings.Trim(hit.Path, "/")]; ok && cs.Bytes > 0 {
+				metaParts = append(metaParts, transfer.FormatBytes(cs.Bytes))
+			}
+			meta := strings.Join(metaParts, " · ")
+			listLines = append(listLines, renderListItem(w, m.isNarrow(), focused, checked, "▸", hit.Name, meta)...)
+		}
+	}
+
+	return composePane(w, h, topLines, listLines, previewBlock)
+}
+
+func (m *Model) viewCatalog(w, h int) string {
+	if !m.isNarrow() {
+		leftW := (w * 64) / 100
+		rightW := w - leftW - 1
+		return lipgloss.JoinHorizontal(lipgloss.Top, m.viewCatalogList(leftW, h), " ", m.viewSidebar(rightW, h))
+	}
+	return m.viewCatalogList(w, h)
+}
+
+func (m *Model) viewCatalogList(w, h int) string {
+	var topLines []string
+	letterTag := "Todos"
+	if m.catLetter != 0 {
+		letterTag = string(m.catLetter)
+	}
+	head := fmt.Sprintf(" Catálogo [%s]", letterTag)
+	if m.catLoading {
+		head = " Carregando catálogo..."
+	}
+	topLines = append(topLines, styleCyan.Render(head)+styleMuted.Render(fmt.Sprintf(" (%d)  [ / ]Letra", len(m.catVis))))
+
+	if m.filterActive && m.tab == TabCatalog {
+		m.filterInput.Width = max(12, w-10)
+		topLines = append(topLines, " "+styleAccent.Render("Filtro: ")+m.filterInput.View())
+	} else if q := strings.TrimSpace(m.catFilter); q != "" {
+		topLines = append(topLines, " "+styleAmber.Render(truncW("Filtro: "+q+" (Esc limpa)", w-2)))
+	} else if h >= 10 {
+		topLines = append(topLines, " "+styleDim.Render(truncW("Enter:Abrir  i:Info  Espaço:Marcar  /:Filtrar", w-2)))
+	}
+
+	var previewBlock string
+	previewH := 0
+	if m.isNarrow() && m.height >= 22 && h >= 14 && len(m.catVis) > 0 && m.catCur < len(m.catVis) {
+		e := m.catVis[m.catCur]
+		meta := formatCatalogEntryMeta(e)
+		if m.malConnected {
+			if mit, ok := m.malIndex.Lookup(e.MALID, e.Folder()); ok {
+				badge := mal.FormatInlineBadge(mit)
+				if meta != "" {
+					meta = badge + " · " + meta
+				} else {
+					meta = badge
+				}
+			}
+		}
+		previewBlock = renderFocusedPreview(w, e.Title, meta, e.Folder())
+		previewH = lipgloss.Height(previewBlock)
+	}
+
+	availH := max(2, h-len(topLines)-previewH)
+	rowH := 1
+	if m.isNarrow() {
+		rowH = 2
+	}
+	visibleRows := max(1, availH/rowH)
+	if m.catCur < m.catOff {
+		m.catOff = m.catCur
+	}
+	if m.catCur >= m.catOff+visibleRows {
+		m.catOff = m.catCur - visibleRows + 1
+	}
+	if arrows := scrollBadge(m.catOff, visibleRows, len(m.catVis)); arrows != "" {
+		topLines[0] = truncW(topLines[0]+" "+styleMuted.Render(arrows), w)
+	}
+
+	var listLines []string
+	if len(m.catVis) == 0 {
+		listLines = append(listLines, " "+styleMuted.Render("(sem resultados)"))
+	} else {
+		end := min(len(m.catVis), m.catOff+visibleRows)
+		for i := m.catOff; i < end; i++ {
+			e := m.catVis[i]
+			checked := m.selected[e.Folder()]
+			focused := i == m.catCur
+			meta := formatCatalogEntryMeta(e)
+			if m.malConnected {
+				if mit, ok := m.malIndex.Lookup(e.MALID, e.Folder()); ok {
+					badge := mal.FormatInlineBadge(mit)
+					if meta != "" {
+						meta = badge + " · " + meta
+					} else {
+						meta = badge
+					}
+				}
+			}
+			if cs, ok := m.folderSizes[strings.Trim(e.Folder(), "/")]; ok && cs.Bytes > 0 {
+				if meta != "" {
+					meta += " · " + transfer.FormatBytes(cs.Bytes)
+				} else {
+					meta = transfer.FormatBytes(cs.Bytes)
+				}
+			}
+			listLines = append(listLines, renderListItem(w, m.isNarrow(), focused, checked, "▸", e.Title, meta)...)
+		}
+	}
+
+	return composePane(w, h, topLines, listLines, previewBlock)
+}
+
+func (m *Model) viewLists(w, h int) string {
+	var topLines []string
+	topLines = append(topLines, " "+styleCyan.Render(truncW("Listas Salvas", w-2))+styleMuted.Render(fmt.Sprintf(" (%d)", len(m.savedLists))))
+	if h >= 10 {
+		topLines = append(topLines, " "+styleDim.Render(truncW("n:Nova d:Baix s:Strm S:PorItem x:Del", w-2)))
+	}
+
+	var listLines []string
+	if len(m.savedLists) == 0 {
+		listLines = append(listLines, "", " "+styleMuted.Render("Nenhuma lista salva."))
+		listLines = append(listLines, " "+styleDim.Render(truncW("Marque itens com Espaço e aperte 'w'.", w-2)))
+		return composePane(w, h, topLines, listLines, "")
+	}
+
+	availH := max(2, h-len(topLines))
+	// Reserve room for preview when tall enough, otherwise prioritize scrolling the list names cleanly.
+	maxLists := max(2, availH/2)
+	if availH <= 6 {
+		maxLists = max(1, availH-2)
+	}
+	if m.listCur < m.listOff {
+		m.listOff = m.listCur
+	}
+	if m.listCur >= m.listOff+maxLists {
+		m.listOff = m.listCur - maxLists + 1
+	}
+	if arrows := scrollBadge(m.listOff, maxLists, len(m.savedLists)); arrows != "" {
+		topLines[0] = truncW(topLines[0]+" "+styleMuted.Render(arrows), w)
+	}
+
+	end := min(len(m.savedLists), m.listOff+maxLists)
+	for i := m.listOff; i < end; i++ {
+		l := m.savedLists[i]
+		focused := i == m.listCur
+		prefix := "   "
+		if focused {
+			prefix = styleAccent.Render(" ┃ ")
+		}
+		txt := fmt.Sprintf("%s (%d itens)", l.Name, l.Count)
+		if focused {
+			listLines = append(listLines, prefix+styleRowFocused.Width(w-3).Render(truncW(txt, w-3)))
+		} else {
+			listLines = append(listLines, prefix+styleRowNormal.Render(truncW(txt, w-3)))
+		}
+	}
+
+	if remain := availH - len(listLines); remain >= 3 {
+		listLines = append(listLines, dividerLine(w), " "+styleAccent.Render("Conteúdo da lista:"))
+		itemSlots := availH - len(listLines)
+		for i, it := range m.listPreview {
+			if i >= itemSlots {
+				break
+			}
+			listLines = append(listLines, " "+styleMuted.Render(truncW(fmt.Sprintf("%d. %s", i+1, it), w-2)))
+		}
+	}
+	return composePane(w, h, topLines, listLines, "")
+}
+
+func (m *Model) viewTransfers(w, h int) string {
+	var topLines []string
+	topLines = append(topLines, " "+styleCyan.Render("Transferências"))
+	if h >= 10 {
+		topLines = append(topLines, " "+styleDim.Render(truncW("p:Pausar/Retomar  x:Cancelar  c:Limpar", w-2)))
+	}
+
+	m.jobsMu.Lock()
+	jobsCopy := append([]*TransferJob(nil), m.jobs...)
+	m.jobsMu.Unlock()
+
+	var listLines []string
+	if len(jobsCopy) == 0 {
+		listLines = append(listLines, "", " "+styleMuted.Render("Nenhuma transferência ativa ou recente."))
+		return composePane(w, h, topLines, listLines, "")
+	}
+
+	availH := max(3, h-len(topLines))
+	// Compact 3-line cards on short screens (software keyboard open), 5-line cards when tall.
+	compact := availH < 10
+	cardH := 5
+	if compact {
+		cardH = 3
+	}
+	visibleJobs := max(1, availH/cardH)
+	if m.transfCur < m.transfOff {
+		m.transfOff = m.transfCur
+	}
+	if m.transfCur >= m.transfOff+visibleJobs {
+		m.transfOff = m.transfCur - visibleJobs + 1
+	}
+	if arrows := scrollBadge(m.transfOff, visibleJobs, len(jobsCopy)); arrows != "" {
+		topLines[0] = truncW(topLines[0]+" "+styleMuted.Render(fmt.Sprintf("(%d/%d) %s", m.transfCur+1, len(jobsCopy), arrows)), w)
+	}
+
+	barW := max(10, min(30, w-20))
+	end := min(len(jobsCopy), m.transfOff+visibleJobs)
+	for i := m.transfOff; i < end; i++ {
+		j := jobsCopy[i]
+		snap := j.Tracker.Snapshot()
+		pct := 0.0
+		if snap.TotalBytes > 0 {
+			pct = float64(snap.DoneBytes) / float64(snap.TotalBytes) * 100
+		} else if snap.Stage == transfer.StageDone {
+			pct = 100
+		}
+		stageStyle := styleCyan
+		switch snap.Stage {
+		case transfer.StageDone:
+			stageStyle = styleGreen
+		case transfer.StageError:
+			stageStyle = styleRed
+		case transfer.StagePaused, transfer.StageCancelled:
+			stageStyle = styleAmber
+		}
+
+		gutter := "   "
+		if i == m.transfCur {
+			gutter = styleAccent.Render(" ┃ ")
+		}
+		title := fmt.Sprintf("%s [%s]", j.Label, snap.Stage)
+		if i == m.transfCur {
+			listLines = append(listLines, gutter+styleRowFocused.Width(w-3).Render(truncW(title, w-3)))
+		} else {
+			listLines = append(listLines, gutter+stageStyle.Render(truncW(title, w-3)))
+		}
+		barLine := "   " + renderProgressBar(pct, barW) + styleRowNormal.Render(fmt.Sprintf(" %3.0f%% %s", pct, transfer.FormatSpeed(snap.SpeedBPS)))
+		listLines = append(listLines, truncW(barLine, w))
+
+		statLine := fmt.Sprintf("   %d/%d arq · %s/%s · ETA %s",
+			snap.DoneFiles, snap.TotalFiles,
+			transfer.FormatBytes(snap.DoneBytes), transfer.FormatBytes(snap.TotalBytes),
+			transfer.FormatDuration(snap.ETA),
+		)
+		listLines = append(listLines, styleMuted.Render(truncW(statLine, w)))
+		if !compact {
+			if snap.CurrentFile != "" && snap.Stage != transfer.StageDone {
+				listLines = append(listLines, styleDim.Render(truncW("   » "+snap.CurrentFile, w)))
+			} else if snap.Message != "" {
+				listLines = append(listLines, styleDim.Render(truncW("   "+snap.Message, w)))
+			}
+			listLines = append(listLines, "")
+		}
+	}
+	return composePane(w, h, topLines, listLines, "")
+}
+
+func (m *Model) viewSettings(w, h int) string {
+	rows := m.configRows()
+	var topLines []string
+	topLines = append(topLines, " "+styleCyan.Render("Configurações")+styleMuted.Render(fmt.Sprintf(" (%d/%d)", m.cfgCur+1, len(rows))))
+	if h >= 10 {
+		topLines = append(topLines, " "+styleDim.Render(truncW("Enter/Espaço edita · ENV: ANICLI_PASSWORD", w-2)))
+	}
+
+	availH := max(2, h-len(topLines))
+	rowH := 1
+	if m.isNarrow() {
+		rowH = 2
+	}
+	visibleRows := max(1, availH/rowH)
+	if m.cfgCur < m.cfgOff {
+		m.cfgOff = m.cfgCur
+	}
+	if m.cfgCur >= m.cfgOff+visibleRows {
+		m.cfgOff = m.cfgCur - visibleRows + 1
+	}
+	if arrows := scrollBadge(m.cfgOff, visibleRows, len(rows)); arrows != "" {
+		topLines[0] = truncW(topLines[0]+" "+styleMuted.Render(arrows), w)
+	}
+
+	var listLines []string
+	end := min(len(rows), m.cfgOff+visibleRows)
+	for i := m.cfgOff; i < end; i++ {
+		r := rows[i]
+		focused := i == m.cfgCur
+		if m.isNarrow() {
+			if focused {
+				listLines = append(listLines, styleAccent.Render("┃ ")+styleRowFocused.Width(w-2).Render(truncW(r.label, w-2)))
+				listLines = append(listLines, styleAccent.Render("┃ ")+styleRowFocusedMuted.Width(w-2).Render("  "+truncW(r.value, w-4)))
+			} else {
+				listLines = append(listLines, "  "+styleRowNormal.Render(truncW(r.label, w-2)))
+				listLines = append(listLines, "  "+styleMuted.Render("  "+truncW(r.value, w-4)))
+			}
+		} else {
+			line := fmt.Sprintf("%-26s %s", r.label+":", r.value)
+			if focused {
+				listLines = append(listLines, styleAccent.Render("┃ ")+styleRowFocused.Width(w-2).Render(truncW(line, w-2)))
+			} else {
+				listLines = append(listLines, "  "+styleRowNormal.Render(truncW(line, w-2)))
+			}
+		}
+	}
+	return composePane(w, h, topLines, listLines, "")
+}
+
+func (m *Model) viewSidebar(w, h int) string {
+	innerW := max(16, w-4)
+	var b strings.Builder
+
+	// Show currently focused item's FULL unwrapped name & path!
+	if title, meta, fullPath := m.focusedItemDetails(); title != "" {
+		b.WriteString(styleAccent.Render("Item em Foco") + "\n")
+		b.WriteString(styleRowNormal.Render(wrapHard(title, innerW)) + "\n")
+		if meta != "" {
+			b.WriteString(styleCyan.Render(truncW(meta, innerW)) + "\n")
+		}
+		if fullPath != "" {
+			b.WriteString(styleDim.Render(wrapHard(fullPath, innerW)) + "\n")
+		}
+		b.WriteString("\n")
+	}
+
+	b.WriteString(styleAccent.Render("Resumo & Ações") + "\n")
+	b.WriteString(fmt.Sprintf("Selecionados: %d\n", len(m.selected)))
+	if m.settings.DefaultRemote != "" {
+		b.WriteString(styleMuted.Render(truncW("Remoto: "+m.settings.DefaultRemote, innerW)) + "\n")
+	} else {
+		b.WriteString(styleAmber.Render(truncW("Remoto: não definido", innerW)) + "\n")
+	}
+	b.WriteString(styleMuted.Render(truncW(fmt.Sprintf("Threads: %d | RAM: %d MiB", m.settings.Threads, m.settings.RAMBufferMB), innerW)) + "\n\n")
+
+	b.WriteString(styleCyan.Render("Atalhos:") + "\n")
+	b.WriteString("  /       Busca global\n")
+	b.WriteString("  i       Inspecionar vídeo\n")
+	b.WriteString("  z       Calcular tamanho\n")
+	b.WriteString("  m       Editar no MAL\n")
+	b.WriteString("  Espaço  Selecionar\n")
+	b.WriteString("  d       Baixar local\n")
+	b.WriteString("  s       Stream .tar.enc\n")
+	b.WriteString("  v       Só capas\n")
+	b.WriteString("  w       Salvar lista\n")
+	b.WriteString("  ?       Ajuda completa\n")
+
+	if len(m.selected) > 0 {
+		b.WriteString("\n" + styleAccent.Render("Marcados:") + "\n")
+		sel := m.selectedList()
+		for i, s := range sel {
+			if i >= 5 {
+				b.WriteString(styleMuted.Render(fmt.Sprintf("  +%d mais...", len(sel)-i)) + "\n")
+				break
+			}
+			b.WriteString(styleMuted.Render(truncW("• "+lastSeg(s), innerW)) + "\n")
+		}
+	}
+	return styleBox.Width(max(14, w-2)).Height(max(4, h-2)).Render(b.String())
+}
+
+func (m *Model) focusedItemDetails() (title, meta, fullPath string) {
+	switch m.tab {
+	case TabBrowser:
+		if len(m.visFiles) > 0 && m.browserCur < len(m.visFiles) {
+			f := m.visFiles[m.browserCur]
+			rp := paths.JoinRemote(m.curPath, f.Name)
+			t := "PASTA"
+			if !f.IsDirectory {
+				t = transfer.FormatBytes(f.Size)
+			} else if cs, ok := m.folderSizes[strings.Trim(rp, "/")]; ok && cs.Bytes > 0 {
+				t = fmt.Sprintf("PASTA · %s (%d arq)", transfer.FormatBytes(cs.Bytes), cs.Files)
+			}
+			return f.Name, t, rp
+		}
+	case TabSearch:
+		if len(m.gSearchHits) > 0 && m.gSearchCur < len(m.gSearchHits) {
+			h := m.gSearchHits[m.gSearchCur]
+			return h.Name, strings.ToUpper(nonEmptyStr(h.Kind, "PASTA")), h.Path
+		}
+	case TabCatalog:
+		if len(m.catVis) > 0 && m.catCur < len(m.catVis) {
+			e := m.catVis[m.catCur]
+			meta := formatCatalogEntryMeta(e)
+			if m.malConnected {
+				if mit, ok := m.malIndex.Lookup(e.MALID, e.Folder()); ok {
+					meta = strings.TrimSpace(meta + " " + mal.FormatInlineBadge(mit))
+				}
+			}
+			return e.Title, meta, e.Folder()
+		}
+	case TabMAL:
+		if len(m.malVis) > 0 && m.malCur < len(m.malVis) {
+			it := m.malVis[m.malCur]
+			fp := it.AnitsuFolder()
+			if fp == "" {
+				fp = fmt.Sprintf("MAL #%d (não disponível no Anitsu)", it.Item.Node.ID)
+			}
+			return it.Item.Node.Title, formatMALItemMeta(it), fp
+		}
+	}
+	return "", "", ""
+}
+
+func (m *Model) viewModal(w, h int) string {
+	boxW := min(w-2, 66)
+	if boxW < 26 {
+		boxW = max(20, w)
+	}
+	innerW := max(18, boxW-4)
+
+	switch m.modal {
+	case ModalMALLogin:
+		return m.viewMALLoginModal(w, h, boxW, innerW)
+
+	case ModalMALEdit:
+		return m.viewMALEditModal(w, h, boxW, innerW)
+
+	case ModalHelp:
+		lines := []string{
+			"1-7 / Tab    Trocar aba (2=Busca 4=MAL)",
+			"/ ou Ctrl+F  Busca global (cat + nuvem)",
+			"i            Inspecionar vídeo + nota",
+			"z            Ver tamanho (pasta/vídeos)",
+			"m            Editar status/nota no MAL",
+			"o / E (MAL)  Só no Anitsu / Exportar",
+			"f            Filtrar pasta atual",
+			"↑↓ / j k     Mover / rolar",
+			"Enter / →    Abrir pasta / confirmar",
+			"Bksp / ←     Voltar pasta pai",
+			"Espaço       Marcar / desmarcar item",
+			"a / c        Marcar todos / limpar",
+			"[ / ]        Letra no Catálogo",
+			"d            Download local (LCA)",
+			"s / S        Stream .tar.enc (GDrive)",
+			"v            Baixar apenas capas",
+			"w            Salvar seleção em lista",
+			"p / x        Pausar / cancelar transf.",
+			"Esc          Limpar filtro / fechar",
+			"q / Ctrl+C   Sair",
+			"",
+			styleMuted.Render("Toque/Mouse: abas, linhas, rolagem."),
+		}
+		return m.renderScrollableModal(w, h, boxW, "Ajuda — aniCLI TUI", lines, "↑↓ Rolar · [Esc] Fechar", -1)
+
+	case ModalInspect:
+		var lines []string
+		if m.inspectLoading {
+			lines = []string{
+				styleCyan.Render("Inspecionando via HTTP Range..."),
+				styleMuted.Render(truncLeft(m.inspectTarget, innerW)),
+				"",
+				styleDim.Render("Lendo apenas cabeçalho (sem baixar vídeo)."),
+			}
+		} else if m.inspectErr != "" {
+			lines = append(lines, styleRed.Render("Falha na inspeção:"))
+			for _, ln := range strings.Split(wrapHard(m.inspectErr, innerW), "\n") {
+				lines = append(lines, styleMuted.Render(ln))
+			}
+		} else if m.inspectInfo != nil {
+			lines = formatInspectModalLines(*m.inspectInfo, innerW)
+		}
+		return m.renderScrollableModal(w, h, boxW, "Inspeção de Vídeo", lines, "↑↓ Rolar · [Esc/i] Fechar", -1)
+
+	case ModalSize:
+		var lines []string
+		if m.sizeLoading {
+			lines = []string{
+				styleCyan.Render("Calculando tamanho na nuvem..."),
+				styleDim.Render("Mapeando pastas (sem baixar arquivos)."),
+			}
+		} else if m.sizeErr != "" {
+			lines = append(lines, styleRed.Render("Erro ao calcular tamanho:"))
+			for _, ln := range strings.Split(wrapHard(m.sizeErr, innerW), "\n") {
+				lines = append(lines, styleMuted.Render(ln))
+			}
+		} else if m.sizeSummary != nil {
+			lines = formatSizeModalLines(*m.sizeSummary, innerW)
+		}
+		return m.renderScrollableModal(w, h, boxW, "Tamanho dos Vídeos", lines, "↑↓ Rolar · [Esc/z] Fechar", -1)
+
+	case ModalSaveList:
+		m.saveListIn.Width = max(12, innerW-2)
+		lines := []string{
+			styleMuted.Render(fmt.Sprintf("%d caminho(s) selecionados", len(m.saveListTargets))),
+			"Nome da lista:",
+			m.saveListIn.View(),
+		}
+		return m.renderScrollableModal(w, h, boxW, "Salvar Lista", lines, "[Enter] Salvar · [Esc] Cancelar", 2)
+
+	case ModalEditSetting:
+		m.editSettingIn.Width = max(12, innerW-2)
+		lines := []string{
+			m.editSettingIn.View(),
+		}
+		return m.renderScrollableModal(w, h, boxW, "Editar: "+m.editSettingKey, lines, "[Enter] Salvar · [Esc] Cancelar", 0)
+
+	case ModalStream:
+		m.streamContainerIn.Width = max(12, innerW-2)
+		m.streamRemoteIn.Width = max(12, innerW-2)
+		m.streamPassIn.Width = max(12, innerW-2)
+
+		lbl := func(idx int, text string) string {
+			if m.streamFocus == idx {
+				return styleAccent.Render("› " + text)
+			}
+			return styleMuted.Render("  " + text)
+		}
+		coversVal := "Não"
+		if m.streamCovers {
+			coversVal = "Sim"
+		}
+		sizeNote := fmt.Sprintf("%d alvo(s) · zero disco · rclone rcat", len(m.streamTargets))
+		if m.streamSizeLoading {
+			sizeNote = fmt.Sprintf("%d alvo(s) · calculando tamanho...", len(m.streamTargets))
+		} else if m.streamSizeSum != nil && m.streamSizeSum.TotalFiles > 0 {
+			sizeNote = fmt.Sprintf("%d arq · %s (~%s .tar.enc)",
+				m.streamSizeSum.TotalFiles,
+				transfer.FormatBytes(m.streamSizeSum.TotalBytes),
+				transfer.FormatBytes(m.streamSizeSum.EstimatedTar),
+			)
+		}
+		lines := []string{
+			styleCyan.Render(truncW(sizeNote, innerW)),
+			lbl(0, "Contêiner (opcional):"),
+			m.streamContainerIn.View(),
+			lbl(1, "Destino rclone (remote:pasta):"),
+			m.streamRemoteIn.View(),
+			lbl(2, "Senha (vazio = ENV/padrão):"),
+			m.streamPassIn.View(),
+			lbl(3, fmt.Sprintf("Incluir capas: [%s] (Espaço)", coversVal)),
+		}
+		focusLine := 1 + m.streamFocus*2
+		if m.streamFocus == 3 {
+			focusLine = 7
+		}
+		if m.streamFromList && len(m.streamTargets) > 1 {
+			pe := "Combinado (1 .tar.enc)"
+			if m.streamPerEntry {
+				pe = "Separado (1 por item)"
+			}
+			lines = append(lines, lbl(4, fmt.Sprintf("Modo lista: [%s] (Espaço)", pe)))
+			if m.streamFocus == 4 {
+				focusLine = 8
+			}
+		}
+		return m.renderScrollableModal(w, h, boxW, "Stream .tar.enc", lines, "[Enter] Iniciar · [Tab] Campo · [Esc]", focusLine)
+	}
+	return ""
+}
+
+// renderScrollableModal renders any modal inside a cleanly bordered, height-safe
+// box with pinned header & footer and smooth scrolling — works even when a mobile
+// software keyboard leaves only 10–16 rows of vertical space.
+func (m *Model) renderScrollableModal(w, h, boxW int, title string, bodyLines []string, footerHint string, pinLine int) string {
+	innerW := max(18, boxW-4)
+	padV := 1
+	if h < 16 {
+		padV = 0
+	}
+	// Total modal vertical chrome: 2 border + 2*padV + 1 title + 1 footer = 4 + 2*padV
+	availBody := max(2, h-4-padV*2)
+
+	maxScroll := max(0, len(bodyLines)-availBody)
+	if pinLine >= 0 {
+		// Auto-scroll to ensure the focused input + its label stay in view!
+		if pinLine < m.modalScroll {
+			m.modalScroll = max(0, pinLine-1)
+		} else if pinLine+1 >= m.modalScroll+availBody {
+			m.modalScroll = min(maxScroll, pinLine+2-availBody)
+		}
+	}
+	if m.modalScroll > maxScroll {
+		m.modalScroll = maxScroll
+	}
+	if m.modalScroll < 0 {
+		m.modalScroll = 0
+	}
+
+	end := min(len(bodyLines), m.modalScroll+availBody)
+	visible := bodyLines[m.modalScroll:end]
+
+	arrows := scrollBadge(m.modalScroll, availBody, len(bodyLines))
+	headerText := styleAccent.Render(truncW(title, innerW-ansi.StringWidth(arrows)-1))
+	if arrows != "" {
+		headerText += " " + styleMuted.Render(arrows)
+	}
+
+	var out []string
+	out = append(out, headerText)
+	for _, ln := range visible {
+		out = append(out, truncW(ln, innerW))
+	}
+	out = append(out, styleMuted.Render(truncW(footerHint, innerW)))
+
+	modalSt := lipgloss.NewStyle().
+		Border(lipgloss.DoubleBorder()).
+		BorderForeground(colorAccent).
+		Background(colorBg).
+		Padding(padV, 1).
+		Width(max(18, boxW-2))
+
+	card := modalSt.Render(strings.Join(out, "\n"))
+	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, card)
+}
+
+func formatInspectModalLines(info inspect.VideoInfo, w int) []string {
+	var lines []string
+	sc := info.Score
+
+	// Colored grade badge
+	gradeStyle := styleRed
+	switch sc.Grade {
+	case "S":
+		gradeStyle = styleGreen
+	case "A":
+		gradeStyle = styleCyan
+	case "B":
+		gradeStyle = styleAccent
+	case "C":
+		gradeStyle = styleAmber
+	}
+	barW := max(8, min(18, w-20))
+	lines = append(lines,
+		gradeStyle.Render(fmt.Sprintf("Nota %s (%d/100)", sc.Grade, sc.Total))+" "+renderProgressBar(float64(sc.Total), barW),
+	)
+	for _, ln := range strings.Split(wrapHard(sc.Summary, w), "\n") {
+		lines = append(lines, styleMuted.Render(ln))
+	}
+	b := sc.Breakdown
+	lines = append(lines, styleDim.Render(truncW(
+		fmt.Sprintf("Res %d/25 · Cod %d/25 · Bit %d/20 · Áud %d/15 · Leg %d/15", b.Resolution, b.CodecAndDepth, b.Bitrate, b.Audio, b.Subtitles), w,
+	)))
+	if len(sc.Tags) > 0 {
+		for _, ln := range strings.Split(wrapHard("["+strings.Join(sc.Tags, "] [")+"]", w), "\n") {
+			lines = append(lines, styleCyan.Render(ln))
+		}
+	}
+
+	lines = append(lines, dividerLine(w))
+	for _, ln := range strings.Split(wrapHard(lastSeg(info.Target), w), "\n") {
+		lines = append(lines, styleRowNormal.Render(ln))
+	}
+	dur := transfer.FormatDuration(time.Duration(info.DurationSec * float64(time.Second)))
+	br := "—"
+	if info.OverallBitrateBPS > 0 {
+		br = fmt.Sprintf("%.2f Mbps", float64(info.OverallBitrateBPS)/1_000_000.0)
+	}
+	// Dedicated prominent Size + Duration/Bitrate line (never truncated by container name!)
+	lines = append(lines, styleGreen.Render("Tamanho: "+transfer.FormatBytes(info.FileSize))+styleMuted.Render(fmt.Sprintf(" · %s · %s", dur, br)))
+	if info.FolderTotalBytes > 0 && info.FolderFileCount > 1 {
+		avgStr := ""
+		if info.FolderVideoCount > 0 {
+			avgStr = fmt.Sprintf(" (~%s/víd)", transfer.FormatBytes(info.FolderTotalBytes/int64(info.FolderVideoCount)))
+		}
+		folderLine := fmt.Sprintf("Pasta: %s (%d víd/%d arq)%s",
+			transfer.FormatBytes(info.FolderTotalBytes), info.FolderVideoCount, info.FolderFileCount, avgStr)
+		for _, ln := range strings.Split(wrapHard(folderLine, w), "\n") {
+			lines = append(lines, styleCyan.Render(ln))
+		}
+	}
+	lines = append(lines, styleMuted.Render(truncW(info.Container+" · Motor: "+info.Engine, w)))
+	if info.FontCount > 0 || info.ChapterCount > 0 {
+		lines = append(lines, styleMuted.Render(fmt.Sprintf("Fontes: %d · Capítulos: %d", info.FontCount, info.ChapterCount)))
+	}
+
+	if len(info.Video) > 0 {
+		lines = append(lines, "", styleAccent.Render("Vídeo:"))
+		for i, v := range info.Video {
+			var parts []string
+			parts = append(parts, v.Codec)
+			if v.Profile != "" {
+				parts = append(parts, v.Profile)
+			}
+			if v.Width > 0 && v.Height > 0 {
+				parts = append(parts, fmt.Sprintf("%dx%d", v.Width, v.Height))
+			}
+			if v.BitDepth > 0 {
+				parts = append(parts, fmt.Sprintf("%d-bit", v.BitDepth))
+			}
+			if v.HDR {
+				parts = append(parts, "HDR")
+			}
+			if v.FPS > 0 {
+				parts = append(parts, fmt.Sprintf("%.2ffps", v.FPS))
+			}
+			if v.BitrateBPS > 0 {
+				parts = append(parts, fmt.Sprintf("%.2fMbps", float64(v.BitrateBPS)/1_000_000.0))
+			}
+			for _, ln := range strings.Split(wrapHard(fmt.Sprintf("#%d %s", i+1, strings.Join(parts, " · ")), w), "\n") {
+				lines = append(lines, styleRowNormal.Render(ln))
+			}
+		}
+	}
+
+	lines = append(lines, "", styleAccent.Render(fmt.Sprintf("Áudio (%d):", len(info.Audio))))
+	if len(info.Audio) == 0 {
+		lines = append(lines, styleMuted.Render("  (nenhum)"))
+	}
+	for i, a := range info.Audio {
+		var parts []string
+		parts = append(parts, nonEmptyStr(a.Language, "und"), a.Codec)
+		if a.Layout != "" {
+			parts = append(parts, a.Layout)
+		} else if a.Channels > 0 {
+			parts = append(parts, fmt.Sprintf("%dch", a.Channels))
+		}
+		if a.SampleRate > 0 {
+			parts = append(parts, fmt.Sprintf("%.1fkHz", float64(a.SampleRate)/1000.0))
+		}
+		if a.BitrateBPS > 0 {
+			parts = append(parts, fmt.Sprintf("%dkbps", a.BitrateBPS/1000))
+		}
+		if a.Title != "" {
+			parts = append(parts, a.Title)
+		}
+		if a.Default {
+			parts = append(parts, "[padrão]")
+		}
+		for _, ln := range strings.Split(wrapHard(fmt.Sprintf("#%d %s", i+1, strings.Join(parts, " · ")), w), "\n") {
+			lines = append(lines, styleRowNormal.Render(ln))
+		}
+	}
+
+	lines = append(lines, "", styleAccent.Render(fmt.Sprintf("Legendas (%d):", len(info.Subtitles))))
+	if len(info.Subtitles) == 0 {
+		lines = append(lines, styleMuted.Render("  (nenhuma)"))
+	}
+	for i, s := range info.Subtitles {
+		var parts []string
+		parts = append(parts, nonEmptyStr(s.Language, "und"), s.Codec)
+		if s.Title != "" {
+			parts = append(parts, s.Title)
+		}
+		if s.Default {
+			parts = append(parts, "[padrão]")
+		}
+		if s.Forced {
+			parts = append(parts, "[forçada]")
+		}
+		for _, ln := range strings.Split(wrapHard(fmt.Sprintf("#%d %s", i+1, strings.Join(parts, " · ")), w), "\n") {
+			lines = append(lines, styleRowNormal.Render(ln))
+		}
+	}
+	return lines
+}
+
+func formatSizeModalLines(sum inspect.SizeSummary, w int) []string {
+	var lines []string
+	lines = append(lines, styleGreen.Render("Total: "+transfer.FormatBytes(sum.TotalBytes)))
+	lines = append(lines, styleRowNormal.Render(fmt.Sprintf("%d arquivo(s) · %d vídeo(s)", sum.TotalFiles, sum.VideoFiles)))
+	if sum.VideoFiles > 0 {
+		lines = append(lines, styleCyan.Render(fmt.Sprintf("Vídeos: %s (média %s/víd)",
+			transfer.FormatBytes(sum.VideoBytes), transfer.FormatBytes(sum.AvgVideoBytes))))
+		lines = append(lines, styleMuted.Render(fmt.Sprintf("Menor: %s · Maior: %s",
+			transfer.FormatBytes(sum.MinVideoBytes), transfer.FormatBytes(sum.MaxVideoBytes))))
+	}
+	lines = append(lines, styleMuted.Render("Contêiner .tar.enc: ~"+transfer.FormatBytes(sum.EstimatedTar)))
+	if len(sum.Subfolders) > 0 {
+		lines = append(lines, "", styleAccent.Render(fmt.Sprintf("Pastas (%d):", len(sum.Subfolders))))
+		for _, sf := range sum.Subfolders {
+			head := fmt.Sprintf("%s (%d víd)", transfer.FormatBytes(sf.TotalBytes), sf.Videos)
+			if sf.Videos == 0 {
+				head = fmt.Sprintf("%s (%d arq)", transfer.FormatBytes(sf.TotalBytes), sf.Files)
+			}
+			lines = append(lines, styleRowNormal.Render(truncW("▸ "+sf.Name+" · "+head, w)))
+			if sf.Path != "" && sf.Path != sf.Name {
+				lines = append(lines, styleDim.Render("  "+truncLeft(sf.Path, max(8, w-2))))
+			}
+		}
+	}
+	return lines
+}
+
+func scrollBadge(offset, visible, total int) string {
+	if total <= visible {
+		return ""
+	}
+	hasUp := offset > 0
+	hasDown := offset+visible < total
+	switch {
+	case hasUp && hasDown:
+		return "▲▼"
+	case hasUp:
+		return "▲"
+	case hasDown:
+		return "▼"
+	default:
+		return ""
+	}
+}
+
+func (m *Model) viewMiniTransferBar(w int) string {
+	m.jobsMu.Lock()
+	var active *TransferJob
+	for _, j := range m.jobs {
+		if !j.Done {
+			active = j
+			break
+		}
+	}
+	m.jobsMu.Unlock()
+	if active == nil {
+		return ""
+	}
+	snap := active.Tracker.Snapshot()
+	pct := 0.0
+	if snap.TotalBytes > 0 {
+		pct = float64(snap.DoneBytes) / float64(snap.TotalBytes) * 100
+	}
+	barW := 10
+	if !m.isNarrow() {
+		barW = 20
+	}
+	labelMax := max(6, w-barW-22)
+	txt := " ⚡ " + renderProgressBar(pct, barW) +
+		styleFooter.Render(fmt.Sprintf(" %3.0f%% %s %s", pct, transfer.FormatSpeed(snap.SpeedBPS), truncW(active.Label, labelMax)))
+	used := ansi.StringWidth(txt)
+	if used < w {
+		txt += styleFooter.Render(strings.Repeat(" ", w-used))
+	}
+	return truncW(txt, w)
+}
+
+func (m *Model) viewFooter(w int) string {
+	var parts []string
+	parts = append(parts, dividerLine(w))
+
+	if m.statusMsg != "" {
+		st := styleGreen.Background(colorSurface)
+		if m.statusIsErr {
+			st = styleRed.Background(colorSurface)
+		}
+		toast := st.Render(" " + truncW(m.statusMsg, w-2))
+		used := ansi.StringWidth(toast)
+		if used < w {
+			toast += styleFooter.Render(strings.Repeat(" ", w-used))
+		}
+		parts = append(parts, truncW(toast, w))
+	}
+
+	// Styled action bar with crisp key highlights.
+	var actions [][2]string
+	if w < 44 {
+		actions = [][2]string{{"/", "Bus"}, {"i", "Inf"}, {"d", "Bax"}, {"s", "Str"}, {"?", "Aj"}}
+	} else if m.isNarrow() {
+		actions = [][2]string{{"/", "Busc"}, {"i", "Info"}, {"d", "Baix"}, {"s", "Strm"}, {"?", "Aj"}}
+	} else {
+		actions = [][2]string{
+			{"/", "Buscar"}, {"i", "Inspecionar"}, {"Espaço", "Marcar"}, {"d", "Baixar"},
+			{"s", "Stream .tar.enc"}, {"v", "Capas"}, {"w", "Lista"}, {"?", "Ajuda"}, {"q", "Sair"},
+		}
+	}
+	var b strings.Builder
+	b.WriteString(styleFooter.Render(" "))
+	for i, a := range actions {
+		if i > 0 {
+			if w < 44 {
+				b.WriteString(styleFooter.Render(" "))
+			} else {
+				b.WriteString(styleFooter.Render("  "))
+			}
+		}
+		b.WriteString(styleFooterKey.Render(a[0]))
+		b.WriteString(styleFooter.Render(":" + a[1]))
+	}
+	bar := b.String()
+	used := ansi.StringWidth(bar)
+	if used < w {
+		bar += styleFooter.Render(strings.Repeat(" ", w-used))
+	}
+	parts = append(parts, truncW(bar, w))
+	return strings.Join(parts, "\n")
+}
+
+// renderListItem renders a single file/folder/search/catalog row cleanly for
+// both narrow 9:20 terminals (2-line wrapped title + inline badge + focus bar)
+// and wide desktop terminals (1-line aligned columns).
+func renderListItem(w int, narrow, focused, checked bool, icon, name, meta string) []string {
+	markPlain := "○"
+	markStyled := styleDim.Render("○")
+	if checked {
+		markPlain = "●"
+		markStyled = styleGreen.Render("●")
+	}
+
+	if narrow {
+		// Left prefix: "┃ ○ ▸ " (6 cells)
+		textW := max(10, w-6)
+		l1, l2 := wrapTwoLines(name, textW)
+		if focused {
+			gutter := styleAccent.Background(colorHighlight).Render("┃")
+			markF := styleRowFocused.Render(" " + markPlain + " " + icon + " ")
+			if checked {
+				markF = styleRowFocused.Render(" ") + styleGreen.Background(colorHighlight).Render("●") + styleRowFocused.Render(" "+icon+" ")
+			}
+			line1 := gutter + markF + styleRowFocused.Render(padRightW(l1, textW))
+			sub := meta
+			if l2 != "" {
+				if meta != "" {
+					sub = truncW(l2, max(6, textW-ansi.StringWidth(meta)-3)) + " · " + meta
+				} else {
+					sub = l2
+				}
+			}
+			line2 := gutter + styleRowFocusedMuted.Render("     "+padRightW(sub, textW))
+			return []string{truncW(line1, w), truncW(line2, w)}
+		}
+		line1 := "  " + markStyled + " " + styleCyan.Render(icon) + " " + styleRowNormal.Render(l1)
+		sub := meta
+		if l2 != "" {
+			if meta != "" {
+				sub = truncW(l2, max(6, textW-ansi.StringWidth(meta)-3)) + " · " + meta
+			} else {
+				sub = l2
+			}
+		}
+		line2 := "      " + styleMuted.Render(sub)
+		return []string{truncW(line1, w), truncW(line2, w)}
+	}
+
+	// Wide single-line row
+	metaW := 16
+	nameW := max(14, w-metaW-8)
+	if focused {
+		gutter := styleAccent.Background(colorHighlight).Render("┃")
+		markF := styleRowFocused.Render(" " + markPlain + " " + icon + " ")
+		if checked {
+			markF = styleRowFocused.Render(" ") + styleGreen.Background(colorHighlight).Render("●") + styleRowFocused.Render(" "+icon+" ")
+		}
+		row := gutter + markF + styleRowFocused.Render(padRightW(name, nameW)) + " " + styleRowFocusedMuted.Render(padRightW(meta, metaW))
+		return []string{truncW(row, w)}
+	}
+	row := "  " + markStyled + " " + styleCyan.Render(icon) + " " + styleRowNormal.Render(padRightW(name, nameW)) + " " + styleMuted.Render(padRightW(meta, metaW))
+	return []string{truncW(row, w)}
+}
+
+// renderFocusedPreview displays the complete unwrapped name and metadata of
+// the focused item at the bottom of narrow screens.
+func renderFocusedPreview(w int, name, meta, fullPath string) string {
+	innerW := max(12, w-2)
+	wrapped := strings.Split(wrapHard(name, innerW), "\n")
+	if len(wrapped) > 2 {
+		wrapped = wrapped[:2]
+		wrapped[1] = truncW(wrapped[1], innerW-1) + "…"
+	}
+	lines := []string{dividerLine(w)}
+	for _, wl := range wrapped {
+		txt := " " + wl
+		pad := max(0, w-ansi.StringWidth(txt))
+		lines = append(lines, stylePreviewBox.Render(txt+strings.Repeat(" ", pad)))
+	}
+	sub := meta
+	if fullPath != "" && fullPath != name {
+		if sub != "" {
+			sub += " · " + truncLeft(fullPath, max(8, innerW-ansi.StringWidth(sub)-3))
+		} else {
+			sub = truncLeft(fullPath, innerW)
+		}
+	}
+	if sub != "" {
+		txt := " " + truncW(sub, innerW)
+		pad := max(0, w-ansi.StringWidth(txt))
+		lines = append(lines, lipgloss.NewStyle().Foreground(colorCyan).Background(colorSurface).Render(txt+strings.Repeat(" ", pad)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// composePane stacks topLines + listLines + vertical filler + optional bottom
+// previewBlock cleanly to fill exact height h without trailing junk spaces.
+func composePane(w, h int, topLines, listLines []string, bottomBlock string) string {
+	var all []string
+	all = append(all, topLines...)
+	all = append(all, listLines...)
+
+	bottomH := 0
+	if bottomBlock != "" {
+		bottomH = lipgloss.Height(bottomBlock)
+	}
+	maxContent := max(1, h-bottomH)
+	if len(all) > maxContent {
+		all = all[:maxContent]
+	}
+	for len(all) < maxContent {
+		all = append(all, "")
+	}
+	if bottomBlock != "" {
+		all = append(all, bottomBlock)
+	}
+	return strings.Join(all, "\n")
+}
+
+func formatCatalogEntryMeta(e catalog.Entry) string {
+	var parts []string
+	if e.Year != nil {
+		parts = append(parts, fmt.Sprintf("%d", *e.Year))
+	}
+	if e.Episodes != nil {
+		parts = append(parts, fmt.Sprintf("%dep", *e.Episodes))
+	}
+	if e.Score != nil {
+		parts = append(parts, fmt.Sprintf("★%.1f", *e.Score))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func wrapHard(s string, width int) string {
+	if width <= 0 {
+		return s
+	}
+	runes := []rune(s)
+	var b strings.Builder
+	for i := 0; i < len(runes); i += width {
+		end := min(len(runes), i+width)
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(string(runes[i:end]))
+	}
+	return b.String()
+}

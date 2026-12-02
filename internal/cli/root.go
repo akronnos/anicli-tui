@@ -1,0 +1,1538 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/auth"
+	"anicli-tui/internal/bench"
+	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/config"
+	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/inspect"
+	"anicli-tui/internal/lists"
+	"anicli-tui/internal/mal"
+	"anicli-tui/internal/paths"
+	"anicli-tui/internal/transfer"
+)
+
+// TUILauncher is injected from main/tui to avoid import cycles.
+type TUILauncher func(ctx context.Context) error
+
+func NewRootCmd(launchTUI TUILauncher) *cobra.Command {
+	root := &cobra.Command{
+		Use:   "anicli",
+		Short: "Cliente CLI/TUI de alta velocidade para o acervo Anitsu Cloud",
+		Long: "aniCLI — port do AniGUI para terminal (CLI + TUI responsiva 9:20).\n" +
+			"Suporta autenticação Discord/Anitsu, navegação/catálogo, listas de download,\n" +
+			"capas automáticas, downloads paralelos e upload stream criptografado via rclone.",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if launchTUI == nil {
+				return cmd.Help()
+			}
+			return launchTUI(cmd.Context())
+		},
+	}
+
+	root.AddCommand(
+		newTUICmd(launchTUI),
+		newLoginCmd(),
+		newLogoutCmd(),
+		newStatusCmd(),
+		newLsCmd(),
+		newSearchCmd(),
+		newCatalogCmd(),
+		newInspectCmd(),
+		newSizeCmd(),
+		newMALCmd(),
+		newDownloadCmd(),
+		newStreamCmd(),
+		newCoversCmd(),
+		newListCmd(),
+		newDecryptCmd(),
+		newConfigCmd(),
+		newBenchCmd(),
+	)
+	return root
+}
+
+func Execute(launchTUI TUILauncher) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	cmd := NewRootCmd(launchTUI)
+	if err := cmd.ExecuteContext(ctx); err != nil {
+		if !errors.Is(err, context.Canceled) {
+			fmt.Fprintf(os.Stderr, "Erro: %v\n", err)
+		}
+		return 1
+	}
+	return 0
+}
+
+func newTUICmd(launchTUI TUILauncher) *cobra.Command {
+	return &cobra.Command{
+		Use:   "tui",
+		Short: "Abre a interface interativa de terminal (TUI)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if launchTUI == nil {
+				return errors.New("TUI indisponível")
+			}
+			return launchTUI(cmd.Context())
+		},
+	}
+}
+
+func requireClient(ctx context.Context) (*anitsu.Client, config.Settings, error) {
+	settings, err := config.Load()
+	if err != nil {
+		return nil, settings, err
+	}
+	sess, err := auth.LoadSession()
+	if err != nil {
+		if errors.Is(err, auth.ErrNoSess) {
+			return nil, settings, errors.New("você não está autenticado; execute `anicli login` primeiro")
+		}
+		return nil, settings, err
+	}
+	if auth.NeedsRefresh(sess, time.Now().Unix()) {
+		if refreshed, rerr := auth.Refresh(ctx, sess); rerr == nil {
+			sess = refreshed
+			_ = auth.SaveSession(sess)
+		}
+	}
+	client, err := anitsu.NewClientWithSession(settings.BaseURL, sess, true)
+	if err != nil {
+		return nil, settings, err
+	}
+	return client, settings, nil
+}
+
+// --- Auth commands ---
+
+func newLoginCmd() *cobra.Command {
+	var (
+		noBrowser bool
+		cookieIn  string
+	)
+	cmd := &cobra.Command{
+		Use:   "login",
+		Short: "Autentica no Anitsu via Discord OAuth PKCE (com fallback manual)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			if strings.TrimSpace(cookieIn) != "" {
+				sess, err := auth.SessionFromCookie(cookieIn)
+				if err != nil {
+					return fmt.Errorf("cookie inválido: %w", err)
+				}
+				sess, err = auth.NormalizeSession(sess, time.Now().Unix())
+				if err != nil {
+					return err
+				}
+				if err := auth.SaveSession(sess); err != nil {
+					return err
+				}
+				fmt.Printf("Sessão importada com sucesso (%s).\n", auth.DisplayUser(sess))
+				return nil
+			}
+
+			verifier, challenge, err := auth.PKCEPair()
+			if err != nil {
+				return err
+			}
+			authURL := auth.AuthorizeURL(challenge)
+
+			cb, cbErr := auth.StartCallbackServer()
+			if cb != nil {
+				defer cb.Close()
+			}
+
+			fmt.Println("Abra a URL abaixo para entrar com sua conta Discord no Anitsu:")
+			fmt.Println()
+			fmt.Println("  " + authURL)
+			fmt.Println()
+
+			if !noBrowser {
+				if err := auth.OpenBrowser(authURL); err != nil {
+					fmt.Fprintf(os.Stderr, "Aviso: %v\n", err)
+				}
+			}
+
+			if cbErr != nil {
+				fmt.Fprintf(os.Stderr, "Aviso: %v\n", cbErr)
+				fmt.Println("Após autorizar no navegador, cole aqui a URL final (localhost:3000/auth/callback?code=...) ou o código:")
+			} else {
+				fmt.Println("Aguardando retorno automático em http://localhost:3000/auth/callback ...")
+				fmt.Println("(Em SSH/Termux/headless, você também pode colar a URL de retorno ou código e pressionar Enter)")
+			}
+
+			manualCh := make(chan string, 1)
+			go func() {
+				sc := bufio.NewScanner(os.Stdin)
+				for sc.Scan() {
+					line := strings.TrimSpace(sc.Text())
+					if line != "" {
+						manualCh <- line
+						return
+					}
+				}
+			}()
+
+			timeout := time.NewTimer(auth.LoginTimeout)
+			defer timeout.Stop()
+
+			var code string
+			var cbCodeCh <-chan string
+			var cbErrCh <-chan error
+			if cb != nil {
+				cbCodeCh = cb.CodeChan()
+				cbErrCh = cb.ErrChan()
+			}
+
+			for code == "" {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-timeout.C:
+					return auth.ErrTimeout
+				case err := <-cbErrCh:
+					return err
+				case c := <-cbCodeCh:
+					code = c
+				case raw := <-manualCh:
+					extracted, err := auth.ExtractCodeFromInput(raw)
+					if err != nil {
+						fmt.Fprintf(os.Stderr, "Entrada inválida: %v. Tente novamente:\n", err)
+						go func() {
+							sc := bufio.NewScanner(os.Stdin)
+							if sc.Scan() {
+								if l := strings.TrimSpace(sc.Text()); l != "" {
+									manualCh <- l
+								}
+							}
+						}()
+						continue
+					}
+					code = extracted
+				}
+			}
+
+			fmt.Println("Trocando código por sessão...")
+			sess, err := auth.ExchangeCode(ctx, code, verifier)
+			if err != nil {
+				return err
+			}
+			if err := auth.SaveSession(sess); err != nil {
+				return err
+			}
+			fmt.Printf("Login concluído! Conectado como: %s\n", auth.DisplayUser(sess))
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "Não tentar abrir o navegador automaticamente")
+	cmd.Flags().StringVar(&cookieIn, "cookie", "", "Importar sessão a partir de um cookie sb-auth-auth-token")
+	return cmd
+}
+
+func newLogoutCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "logout",
+		Short: "Remove a sessão salva localmente",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := auth.ClearSession(); err != nil {
+				return err
+			}
+			fmt.Println("Sessão removida com sucesso.")
+			return nil
+		},
+	}
+}
+
+func newStatusCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "status",
+		Short: "Mostra o estado da autenticação, configuração e rclone",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			settings, _ := config.Load()
+			sess, err := auth.LoadSession()
+			if err != nil {
+				fmt.Println("Autenticação: desconectado (execute `anicli login`)")
+			} else {
+				expStr := "desconhecida"
+				if exp, ok := auth.ExpiresAt(sess); ok {
+					expStr = exp.Local().Format("02/01/2006 15:04:05")
+				}
+				fmt.Printf("Autenticação: conectado (%s)\n", auth.DisplayUser(sess))
+				fmt.Printf("Expira em:    %s\n", expStr)
+			}
+			remote := settings.DefaultRemote
+			if remote == "" {
+				remote = "(não definido)"
+			}
+			passStatus := "não definida"
+			if os.Getenv(config.EnvPasswordVar) != "" {
+				passStatus = "definida via " + config.EnvPasswordVar
+			} else if settings.DefaultPassword != "" {
+				passStatus = "definida na configuração"
+			}
+			fmt.Printf("Pasta local:  %s\n", settings.DownloadDir)
+			fmt.Printf("Remoto padrão:%s %s\n", "", remote)
+			fmt.Printf("Senha padrão: %s\n", passStatus)
+			fmt.Printf("Capas auto:   %v\n", settings.IncludeCovers)
+			fmt.Printf("Desempenho:   %d threads | %d simultâneos | RAM %d MiB | drive-chunk %s\n",
+				settings.Threads, settings.Concurrency, settings.RAMBufferMB, settings.DriveChunkSize)
+
+			if out, err := exec.Command(settings.RcloneBin, "version").Output(); err == nil {
+				firstLine := strings.SplitN(strings.TrimSpace(string(out)), "\n", 2)[0]
+				fmt.Printf("rclone:       %s\n", firstLine)
+			} else {
+				fmt.Println("rclone:       NÃO ENCONTRADO no PATH")
+			}
+			if tok, err := mal.LoadToken(); err == nil {
+				fmt.Printf("MyAnimeList:  conectado (@%s)\n", nonEmpty(tok.Username, "MAL"))
+			} else {
+				fmt.Println("MyAnimeList:  desconectado (execute `anicli mal login`)")
+			}
+			return nil
+		},
+	}
+}
+
+// --- Browse & Catalog commands ---
+
+func newLsCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "ls [caminho]",
+		Short: "Lista pastas e arquivos na nuvem Anitsu",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client, _, err := requireClient(cmd.Context())
+			if err != nil {
+				return err
+			}
+			remotePath := ""
+			if len(args) > 0 {
+				remotePath = args[0]
+			}
+			listing, err := client.List(cmd.Context(), remotePath)
+			if err != nil {
+				return err
+			}
+			files := append([]anitsu.FileInfo(nil), listing.Files...)
+			sort.Slice(files, func(i, j int) bool {
+				if files[i].IsDirectory != files[j].IsDirectory {
+					return files[i].IsDirectory
+				}
+				return paths.NaturalCompare(files[i].Name, files[j].Name) < 0
+			})
+			var totalBytes int64
+			fileCount := 0
+			for _, f := range files {
+				if !f.IsDirectory {
+					fileCount++
+					if f.Size > 0 {
+						totalBytes += f.Size
+					}
+				}
+			}
+			sizeNote := ""
+			if fileCount > 0 {
+				sizeNote = fmt.Sprintf(" • %s em %d arq", transfer.FormatBytes(totalBytes), fileCount)
+			}
+			if listing.Path != "" {
+				fmt.Printf("Pasta: /%s (%d itens%s)\n", listing.Path, len(files), sizeNote)
+			} else {
+				fmt.Printf("Raiz (%d itens%s)\n", len(files), sizeNote)
+			}
+			for _, f := range files {
+				if f.IsDirectory {
+					fmt.Printf("  [DIR]  %s/\n", f.Name)
+				} else {
+					fmt.Printf("  %7s  %s\n", transfer.FormatBytes(f.Size), f.Name)
+				}
+			}
+			return nil
+		},
+	}
+}
+
+func newSearchCmd() *cobra.Command {
+	var (
+		useServer bool
+		useLocal  bool
+		refresh   bool
+		limit     int
+	)
+	cmd := &cobra.Command{
+		Use:   "search <consulta>",
+		Short: "Busca global no catálogo local + nuvem Anitsu (/api/search)",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			query := strings.Join(args, " ")
+			ctx := cmd.Context()
+
+			var localHits []catalog.Entry
+			var serverHits []catalog.ServerHit
+
+			if !useServer {
+				entries, err := catalog.LoadOrFetch(ctx, refresh, nil)
+				if err != nil {
+					if useLocal {
+						return err
+					}
+					fmt.Fprintf(os.Stderr, "Aviso: catálogo local indisponível (%v)\n", err)
+				} else {
+					localHits = catalog.Search(entries, query)
+				}
+			}
+
+			if !useLocal {
+				client, _, err := requireClient(ctx)
+				if err != nil {
+					if useServer {
+						return err
+					}
+				} else if res, serr := client.Search(ctx, query); serr != nil {
+					if useServer {
+						return serr
+					}
+					fmt.Fprintf(os.Stderr, "Aviso: busca na nuvem falhou (%v)\n", serr)
+				} else {
+					serverHits = make([]catalog.ServerHit, len(res.Results))
+					for i, r := range res.Results {
+						serverHits[i] = catalog.ServerHit{Name: r.Name, Path: r.Path, Kind: r.Kind}
+					}
+				}
+			}
+
+			hits := catalog.MergeSearch(query, localHits, serverHits)
+			if len(hits) == 0 {
+				fmt.Println("Nenhum resultado encontrado.")
+				return nil
+			}
+			shownApproxHeader := false
+			for i, h := range hits {
+				if limit > 0 && i >= limit {
+					fmt.Printf("... (mostrando %d de %d; use --limit 0 para todos)\n", limit, len(hits))
+					break
+				}
+				if h.Approx && !shownApproxHeader {
+					shownApproxHeader = true
+					fmt.Println("\nOutros resultados (aproximados):")
+				}
+				var metaParts []string
+				if h.Kind != "" {
+					metaParts = append(metaParts, h.Kind)
+				}
+				if h.Year != nil {
+					metaParts = append(metaParts, strconv.FormatInt(*h.Year, 10))
+				}
+				if h.Episodes != nil {
+					metaParts = append(metaParts, fmt.Sprintf("%d eps", *h.Episodes))
+				}
+				if h.Score != nil {
+					metaParts = append(metaParts, fmt.Sprintf("★%.1f", *h.Score))
+				}
+				meta := ""
+				if len(metaParts) > 0 {
+					meta = " (" + strings.Join(metaParts, " • ") + ")"
+				}
+				fmt.Printf("%3d. %s%s\n     %s\n", i+1, h.Name, meta, h.Path)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&useServer, "server", false, "Consultar apenas /api/search no servidor Anitsu")
+	cmd.Flags().BoolVar(&useLocal, "local", false, "Consultar apenas o catálogo local (sem login)")
+	cmd.Flags().BoolVar(&refresh, "refresh", false, "Atualizar cache do catálogo antes de buscar")
+	cmd.Flags().IntVar(&limit, "limit", 30, "Máximo de resultados exibidos (0 = todos)")
+	return cmd
+}
+
+func newCatalogCmd() *cobra.Command {
+	var (
+		letter  string
+		refresh bool
+		limit   int
+	)
+	cmd := &cobra.Command{
+		Use:   "catalog",
+		Short: "Lista o catálogo de animes com metadados (ano, nota, episódios)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			entries, err := catalog.LoadOrFetch(cmd.Context(), refresh, func(done, total int) {
+				fmt.Fprintf(os.Stderr, "\rCarregando catálogo: %d/%d", done, total)
+			})
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(os.Stderr)
+			if letter != "" {
+				r := []rune(letter)[0]
+				entries = catalog.FilterByLetter(entries, r)
+			}
+			sort.Slice(entries, func(i, j int) bool {
+				return strings.ToLower(entries[i].Title) < strings.ToLower(entries[j].Title)
+			})
+			fmt.Printf("Catálogo: %d anime(s)\n", len(entries))
+			for i, e := range entries {
+				if limit > 0 && i >= limit {
+					fmt.Printf("... (mostrando %d de %d; use --limit 0 para todos)\n", limit, len(entries))
+					break
+				}
+				fmt.Printf("%4d. %s%s\n      %s\n", i+1, e.Title, formatCatalogMeta(e), e.Folder())
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&letter, "letter", "", "Filtrar por letra inicial (A-Z ou #)")
+	cmd.Flags().BoolVar(&refresh, "refresh", false, "Forçar atualização do cache do catálogo")
+	cmd.Flags().IntVar(&limit, "limit", 40, "Máximo de itens exibidos (0 = todos)")
+	return cmd
+}
+
+func formatCatalogMeta(e catalog.Entry) string {
+	var parts []string
+	if e.Year != nil {
+		parts = append(parts, strconv.FormatInt(*e.Year, 10))
+	}
+	if e.Episodes != nil {
+		parts = append(parts, fmt.Sprintf("%d eps", *e.Episodes))
+	}
+	if e.Score != nil {
+		parts = append(parts, fmt.Sprintf("★%.1f", *e.Score))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(parts, " • ") + ")"
+}
+
+// --- Inspect video command ---
+
+func newInspectCmd() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "inspect <caminho-remoto-ou-local>",
+		Short: "Inspeciona vídeo (codecs, áudio, legendas, specs) e calcula nota de qualidade sem baixar o arquivo",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			target := args[0]
+
+			var (
+				info inspect.VideoInfo
+				err  error
+			)
+			if st, serr := os.Stat(target); serr == nil && !st.IsDir() {
+				info, err = inspect.InspectLocal(ctx, target)
+			} else {
+				client, _, cerr := requireClient(ctx)
+				if cerr != nil {
+					return cerr
+				}
+				fmt.Fprintf(os.Stderr, "Inspecionando cabeçalho via HTTP Range: %s...\n", target)
+				info, err = inspect.InspectRemote(ctx, client, target)
+			}
+			if err != nil {
+				return err
+			}
+
+			if asJSON {
+				enc := json.NewEncoder(os.Stdout)
+				enc.SetIndent("", "  ")
+				return enc.Encode(info)
+			}
+
+			printVideoReport(info)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "Exibir relatório completo em JSON")
+	return cmd
+}
+
+func printVideoReport(info inspect.VideoInfo) {
+	sc := info.Score
+	fmt.Printf("Arquivo:    %s\n", info.Target)
+	fmt.Printf("Contêiner:  %s  |  Motor: %s\n", info.Container, info.Engine)
+	dur := transfer.FormatDuration(time.Duration(info.DurationSec * float64(time.Second)))
+	br := "—"
+	if info.OverallBitrateBPS > 0 {
+		br = fmt.Sprintf("%.2f Mbps", float64(info.OverallBitrateBPS)/1_000_000.0)
+	}
+	fmt.Printf("Tamanho:    %s  |  Duração: %s  |  Bitrate: %s\n", transfer.FormatBytes(info.FileSize), dur, br)
+	if info.FolderTotalBytes > 0 && info.FolderFileCount > 1 {
+		avgStr := ""
+		if info.FolderVideoCount > 0 {
+			avgStr = fmt.Sprintf(" (~%s/vídeo)", transfer.FormatBytes(info.FolderTotalBytes/int64(info.FolderVideoCount)))
+		}
+		fmt.Printf("Pasta:      %s em %d arquivo(s) (%d vídeo(s))%s\n",
+			transfer.FormatBytes(info.FolderTotalBytes), info.FolderFileCount, info.FolderVideoCount, avgStr)
+	}
+	if info.FontCount > 0 || info.ChapterCount > 0 {
+		fmt.Printf("Extras:     %d fonte(s) embutida(s)  |  %d capítulo(s)\n", info.FontCount, info.ChapterCount)
+	}
+
+	bar := renderBar(float64(sc.Total), 20)
+	fmt.Printf("\nQualidade:  [%s] %d/100 (Nota %s)\n", bar, sc.Total, sc.Grade)
+	fmt.Printf("Avaliação:  %s\n", sc.Summary)
+	fmt.Printf("Detalhes:   Res %d/25 • Codec %d/25 • Bitrate %d/20 • Áudio %d/15 • Leg %d/15\n",
+		sc.Breakdown.Resolution, sc.Breakdown.CodecAndDepth, sc.Breakdown.Bitrate, sc.Breakdown.Audio, sc.Breakdown.Subtitles)
+	if len(sc.Tags) > 0 {
+		fmt.Printf("Tags:       [%s]\n", strings.Join(sc.Tags, "] ["))
+	}
+
+	if len(info.Video) > 0 {
+		fmt.Println("\nVídeo:")
+		for i, v := range info.Video {
+			var parts []string
+			parts = append(parts, v.Codec)
+			if v.Profile != "" {
+				parts = append(parts, v.Profile)
+			}
+			if v.Width > 0 && v.Height > 0 {
+				parts = append(parts, fmt.Sprintf("%dx%d", v.Width, v.Height))
+			}
+			if v.BitDepth > 0 {
+				parts = append(parts, fmt.Sprintf("%d-bit", v.BitDepth))
+			}
+			if v.HDR {
+				parts = append(parts, "HDR")
+			}
+			if v.FPS > 0 {
+				parts = append(parts, fmt.Sprintf("%.3f fps", v.FPS))
+			}
+			if v.BitrateBPS > 0 {
+				parts = append(parts, fmt.Sprintf("%.2f Mbps", float64(v.BitrateBPS)/1_000_000.0))
+			}
+			fmt.Printf("  #%d %s\n", i+1, strings.Join(parts, " • "))
+		}
+	}
+
+	fmt.Printf("\nÁudio (%d):\n", len(info.Audio))
+	if len(info.Audio) == 0 {
+		fmt.Println("  (nenhuma faixa de áudio)")
+	}
+	for i, a := range info.Audio {
+		var parts []string
+		parts = append(parts, nonEmpty(a.Language, "und"))
+		parts = append(parts, a.Codec)
+		if a.Layout != "" {
+			parts = append(parts, a.Layout)
+		} else if a.Channels > 0 {
+			parts = append(parts, fmt.Sprintf("%dch", a.Channels))
+		}
+		if a.SampleRate > 0 {
+			parts = append(parts, fmt.Sprintf("%.1f kHz", float64(a.SampleRate)/1000.0))
+		}
+		if a.BitrateBPS > 0 {
+			parts = append(parts, fmt.Sprintf("%d kbps", a.BitrateBPS/1000))
+		}
+		if a.Title != "" {
+			parts = append(parts, fmt.Sprintf("%q", a.Title))
+		}
+		if a.Default {
+			parts = append(parts, "[padrão]")
+		}
+		if a.Forced {
+			parts = append(parts, "[forçado]")
+		}
+		fmt.Printf("  #%d %s\n", i+1, strings.Join(parts, " • "))
+	}
+
+	fmt.Printf("\nLegendas (%d):\n", len(info.Subtitles))
+	if len(info.Subtitles) == 0 {
+		fmt.Println("  (nenhuma faixa de legenda)")
+	}
+	for i, s := range info.Subtitles {
+		var parts []string
+		parts = append(parts, nonEmpty(s.Language, "und"))
+		parts = append(parts, s.Codec)
+		if s.Title != "" {
+			parts = append(parts, fmt.Sprintf("%q", s.Title))
+		}
+		if s.Default {
+			parts = append(parts, "[padrão]")
+		}
+		if s.Forced {
+			parts = append(parts, "[forçada]")
+		}
+		fmt.Printf("  #%d %s\n", i+1, strings.Join(parts, " • "))
+	}
+}
+
+// --- Size (du) command ---
+
+func newSizeCmd() *cobra.Command {
+	var (
+		listFile string
+		asJSON   bool
+	)
+	cmd := &cobra.Command{
+		Use:   "size [caminhos...]",
+		Short: "Calcula o tamanho total de vídeos/pastas/listas na nuvem (sem baixar arquivos)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			client, _, err := requireClient(ctx)
+			if err != nil {
+				return err
+			}
+			targets, err := collectTargets(args, listFile)
+			if err != nil {
+				return err
+			}
+
+			fmt.Fprintf(os.Stderr, "Calculando tamanho de %d alvo(s)...\n", len(targets))
+			sum, err := inspect.ComputeSize(ctx, client, targets, func(n int) {
+				fmt.Fprintf(os.Stderr, "\rItens mapeados: %d", n)
+			})
+			fmt.Fprintln(os.Stderr)
+			if err != nil {
+				return err
+			}
+
+			if asJSON {
+				enc := json.NewEncoder(os.Stdout)
+				enc.SetIndent("", "  ")
+				return enc.Encode(sum)
+			}
+
+			fmt.Printf("Total:      %s (%d arquivo(s), %d vídeo(s))\n",
+				transfer.FormatBytes(sum.TotalBytes), sum.TotalFiles, sum.VideoFiles)
+			if sum.VideoFiles > 0 {
+				fmt.Printf("Vídeos:     %s total  |  média %s/vídeo  |  min %s  |  max %s\n",
+					transfer.FormatBytes(sum.VideoBytes),
+					transfer.FormatBytes(sum.AvgVideoBytes),
+					transfer.FormatBytes(sum.MinVideoBytes),
+					transfer.FormatBytes(sum.MaxVideoBytes),
+				)
+			}
+			fmt.Printf("Contêiner:  ~%s (.tar.enc estimado)\n", transfer.FormatBytes(sum.EstimatedTar))
+			if len(sum.Subfolders) > 1 {
+				fmt.Println("\nPor pasta:")
+				for _, sf := range sum.Subfolders {
+					fmt.Printf("  %9s  (%3d arq / %3d víd)  %s\n",
+						transfer.FormatBytes(sf.TotalBytes), sf.Files, sf.Videos, sf.Path)
+				}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&listFile, "list", "l", "", "Calcular o tamanho total de uma lista salva")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "Exibir resultado em JSON")
+	return cmd
+}
+
+// --- Download command ---
+
+func newDownloadCmd() *cobra.Command {
+	var (
+		listFile    string
+		outDir      string
+		covers      bool
+		noCovers    bool
+		threads     int
+		concurrency int
+		force       bool
+	)
+	cmd := &cobra.Command{
+		Use:   "download [caminhos...]",
+		Short: "Baixa pastas/arquivos preservando a primeira pasta comum no topo",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			client, settings, err := requireClient(ctx)
+			if err != nil {
+				return err
+			}
+
+			targets, err := collectTargets(args, listFile)
+			if err != nil {
+				return err
+			}
+
+			if outDir == "" {
+				outDir = settings.DownloadDir
+			}
+			if threads <= 0 {
+				threads = settings.Threads
+			}
+			if concurrency <= 0 {
+				concurrency = settings.Concurrency
+			}
+			includeCovers := settings.IncludeCovers
+			if cmd.Flags().Changed("covers") {
+				includeCovers = covers
+			}
+			if noCovers {
+				includeCovers = false
+			}
+
+			fmt.Fprintf(os.Stderr, "Mapeando %d alvo(s) na nuvem...\n", len(targets))
+			files, err := client.ResolveTargets(ctx, targets, func(n int) {
+				fmt.Fprintf(os.Stderr, "\rItens descobertos: %d", n)
+			})
+			fmt.Fprintln(os.Stderr)
+			if err != nil {
+				return err
+			}
+			if len(files) == 0 {
+				return errors.New("nenhum arquivo encontrado nos caminhos informados")
+			}
+
+			var catEntries []catalog.Entry
+			if includeCovers {
+				catEntries, _ = catalog.LoadOrFetch(ctx, false, nil)
+			}
+			plan := transfer.BuildPlanWithCovers(ctx, files, catEntries, includeCovers, func(s string) {
+				fmt.Fprintln(os.Stderr, s)
+			})
+
+			fmt.Fprintf(os.Stderr, "Pasta raiz preservada: %s (%d arquivo(s))\n", nonEmpty(plan.CommonDirName, "(raiz)"), len(plan.Items))
+
+			renderer := NewProgressRenderer(os.Stderr)
+			tracker := transfer.NewTracker("Download", renderer.Update)
+
+			err = transfer.DownloadLocal(ctx, client, plan, transfer.LocalDownloadOptions{
+				DestDir:     outDir,
+				Threads:     threads,
+				Concurrency: concurrency,
+				Force:       force,
+				Tracker:     tracker,
+			})
+			renderer.Finish(tracker.Snapshot())
+			return err
+		},
+	}
+	cmd.Flags().StringVarP(&listFile, "list", "l", "", "Arquivo ou nome de lista de downloads")
+	cmd.Flags().StringVarP(&outDir, "out", "o", "", "Diretório de destino local")
+	cmd.Flags().BoolVar(&covers, "covers", true, "Baixar cover.jpg do catálogo junto aos animes")
+	cmd.Flags().BoolVar(&noCovers, "no-covers", false, "Não baixar capas junto aos arquivos")
+	cmd.Flags().IntVarP(&threads, "threads", "t", 0, "Conexões HTTP Range por arquivo")
+	cmd.Flags().IntVarP(&concurrency, "concurrency", "c", 0, "Arquivos simultâneos")
+	cmd.Flags().BoolVar(&force, "force", false, "Sobrescrever arquivos já existentes")
+	return cmd
+}
+
+// --- Stream command ---
+
+func newStreamCmd() *cobra.Command {
+	var (
+		listFile       string
+		perEntry       bool
+		containerName  string
+		remoteDir      string
+		covers         bool
+		noCovers       bool
+		threads        int
+		chunkMB        int
+		ramMB          int
+		driveChunkSize string
+		rcloneFlags    []string
+		askPassword    bool
+		passwordStdin  bool
+		skipExisting   bool
+	)
+	cmd := &cobra.Command{
+		Use:   "stream [caminhos...]",
+		Short: "Transmite direto para Google Drive em .tar.enc (OpenSSL AES-256-CBC) via rclone sem gravar em disco",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			client, settings, err := requireClient(ctx)
+			if err != nil {
+				return err
+			}
+
+			targets, err := collectTargets(args, listFile)
+			if err != nil {
+				return err
+			}
+
+			if strings.TrimSpace(remoteDir) == "" {
+				remoteDir = settings.DefaultRemote
+			}
+			if strings.TrimSpace(remoteDir) == "" {
+				return errors.New("nenhum caminho remoto informado (use --remote ou configure `anicli config set default_remote gdrive:pasta`)")
+			}
+
+			pass, err := config.ResolvePassword(settings, config.PasswordOptions{
+				AskInteractive: askPassword,
+				FromStdin:      passwordStdin,
+				PromptLabel:    "Senha do contêiner (.tar.enc)",
+			})
+			if err != nil {
+				return err
+			}
+
+			if threads <= 0 {
+				threads = settings.Threads
+			}
+			if chunkMB <= 0 {
+				chunkMB = settings.ChunkSizeMB
+			}
+			if ramMB <= 0 {
+				ramMB = settings.RAMBufferMB
+			}
+			if strings.TrimSpace(driveChunkSize) == "" {
+				driveChunkSize = settings.DriveChunkSize
+			}
+			extraFlags := append([]string(nil), settings.RcloneFlags...)
+			extraFlags = append(extraFlags, rcloneFlags...)
+
+			includeCovers := settings.IncludeCovers
+			if cmd.Flags().Changed("covers") {
+				includeCovers = covers
+			}
+			if noCovers {
+				includeCovers = false
+			}
+
+			var catEntries []catalog.Entry
+			if includeCovers {
+				catEntries, _ = catalog.LoadOrFetch(ctx, false, nil)
+			}
+
+			// Decide batches: single combined container (default) or one per entry (--per-entry).
+			var batches [][]string
+			if perEntry && len(targets) > 1 {
+				for _, t := range targets {
+					batches = append(batches, []string{t})
+				}
+			} else {
+				batches = [][]string{targets}
+			}
+
+			for idx, batch := range batches {
+				if len(batches) > 1 {
+					fmt.Fprintf(os.Stderr, "\n[%d/%d] Preparando: %s\n", idx+1, len(batches), batch[0])
+				} else {
+					fmt.Fprintf(os.Stderr, "Mapeando %d alvo(s) na nuvem...\n", len(batch))
+				}
+
+				files, err := client.ResolveTargets(ctx, batch, func(n int) {
+					fmt.Fprintf(os.Stderr, "\rItens descobertos: %d", n)
+				})
+				fmt.Fprintln(os.Stderr)
+				if err != nil {
+					return err
+				}
+				if len(files) == 0 {
+					fmt.Fprintf(os.Stderr, "Aviso: nenhum arquivo em %v (pulado)\n", batch)
+					continue
+				}
+
+				plan := transfer.BuildPlanWithCovers(ctx, files, catEntries, includeCovers, func(s string) {
+					fmt.Fprintln(os.Stderr, s)
+				})
+
+				cName := containerName
+				if perEntry && len(batches) > 1 {
+					cName = "" // each entry uses its own LCA dir name
+				}
+				finalContainer := paths.ContainerFilename(cName, plan.DefaultContainerName())
+				fmt.Fprintf(os.Stderr, "Contêiner: %s | Pasta interna: %s/ | %d arquivo(s)\n",
+					finalContainer, nonEmpty(plan.CommonDirName, "."), len(plan.Items))
+
+				renderer := NewProgressRenderer(os.Stderr)
+				tracker := transfer.NewTracker(finalContainer, renderer.Update)
+
+				res, err := transfer.StreamToRemote(ctx, client, plan, transfer.StreamOptions{
+					RemoteDir:      remoteDir,
+					ContainerName:  cName,
+					Password:       pass,
+					Threads:        threads,
+					ChunkSizeMB:    chunkMB,
+					RAMBufferMB:    ramMB,
+					DriveChunkSize: driveChunkSize,
+					RcloneBin:      settings.RcloneBin,
+					RcloneFlags:    extraFlags,
+					SkipExisting:   skipExisting,
+					Tracker:        tracker,
+				})
+				renderer.Finish(tracker.Snapshot())
+				if err != nil {
+					return err
+				}
+				if res.Skipped {
+					fmt.Printf("Pulado (já existe): %s\n", res.RemoteTarget)
+				} else {
+					avg := 0.0
+					if res.Duration.Seconds() > 0 {
+						avg = float64(res.CipherBytes) / res.Duration.Seconds()
+					}
+					fmt.Printf("Concluído: %s (%s em %s • média %s)\n",
+						res.RemoteTarget,
+						transfer.FormatBytes(res.CipherBytes),
+						transfer.FormatDuration(res.Duration),
+						transfer.FormatSpeed(avg),
+					)
+				}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&listFile, "list", "l", "", "Arquivo ou nome de lista de downloads")
+	cmd.Flags().BoolVar(&perEntry, "per-entry", false, "Gerar um contêiner .tar.enc separado para cada item da lista")
+	cmd.Flags().StringVarP(&containerName, "container", "n", "", "Nome do contêiner (padrão: primeira pasta comum)")
+	cmd.Flags().StringVarP(&remoteDir, "remote", "r", "", "Destino rclone (ex.: gdrive:Animes)")
+	cmd.Flags().BoolVar(&covers, "covers", true, "Incluir cover.jpg dentro do contêiner")
+	cmd.Flags().BoolVar(&noCovers, "no-covers", false, "Não incluir capas no contêiner")
+	cmd.Flags().IntVarP(&threads, "threads", "t", 0, "Conexões HTTP Range paralelas alimentando o buffer RAM")
+	cmd.Flags().IntVar(&chunkMB, "chunk-mb", 0, "Tamanho do bloco HTTP Range em MiB")
+	cmd.Flags().IntVar(&ramMB, "ram-mb", 0, "Limite do buffer em RAM em MiB (zero disco)")
+	cmd.Flags().StringVar(&driveChunkSize, "drive-chunk-size", "", "Tamanho de chunk Google Drive do rclone (ex.: 128M)")
+	cmd.Flags().StringArrayVar(&rcloneFlags, "rclone-flag", nil, "Flag extra repassada ao rclone rcat (repetível)")
+	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Ignorar env/padrão e perguntar a senha interativamente")
+	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
+	cmd.Flags().BoolVar(&skipExisting, "skip-existing", false, "Pular se o contêiner já existir no remoto")
+	return cmd
+}
+
+// --- Covers standalone command ---
+
+func newCoversCmd() *cobra.Command {
+	var (
+		listFile string
+		outDir   string
+		refresh  bool
+	)
+	cmd := &cobra.Command{
+		Use:   "covers [caminhos...]",
+		Short: "Baixa apenas as capas (cover.jpg) para os animes selecionados ou lista",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			settings, _ := config.Load()
+			targets, err := collectTargets(args, listFile)
+			if err != nil {
+				return err
+			}
+			if outDir == "" {
+				outDir = settings.DownloadDir
+			}
+			entries, err := catalog.LoadOrFetch(ctx, refresh, nil)
+			if err != nil {
+				return err
+			}
+			saved, err := transfer.DownloadCoversOnly(ctx, targets, entries, outDir, func(done, total int, name string) {
+				fmt.Fprintf(os.Stderr, "\rCapas [%d/%d] %s", done, total, truncateStr(name, 40))
+			})
+			fmt.Fprintln(os.Stderr)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("%d capa(s) salva(s) em %s.\n", saved, outDir)
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&listFile, "list", "l", "", "Lista de caminhos remotos")
+	cmd.Flags().StringVarP(&outDir, "out", "o", "", "Pasta de destino local")
+	cmd.Flags().BoolVar(&refresh, "refresh", false, "Atualizar catálogo antes de baixar capas")
+	return cmd
+}
+
+// --- Lists management command ---
+
+func newListCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "Cria, edita e gerencia listas de download em texto simples",
+	}
+
+	cmd.AddCommand(
+		&cobra.Command{
+			Use:   "ls",
+			Short: "Lista todas as listas salvas",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				saved, err := lists.ListSaved()
+				if err != nil {
+					return err
+				}
+				if len(saved) == 0 {
+					fmt.Printf("Nenhuma lista salva em %s.\n", config.ListsDir())
+					return nil
+				}
+				for _, l := range saved {
+					fmt.Printf("  %-24s %3d item(ns)  %s\n", l.Name, l.Count, l.Modified.Format("02/01 15:04"))
+				}
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "create <nome-ou-arquivo> [caminhos...]",
+			Short: "Cria ou sobrescreve uma lista de downloads",
+			Args:  cobra.MinimumNArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				p, err := lists.Save(args[0], args[1:])
+				if err != nil {
+					return err
+				}
+				fmt.Printf("Lista salva em %s (%d item(ns)).\n", p, len(args[1:]))
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "add <nome-ou-arquivo> <caminhos...>",
+			Short: "Adiciona caminhos remotos a uma lista",
+			Args:  cobra.MinimumNArgs(2),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				p, count, err := lists.Add(args[0], args[1:])
+				if err != nil {
+					return err
+				}
+				fmt.Printf("Lista atualizada: %s (%d item(ns) no total).\n", p, count)
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "remove <nome-ou-arquivo> <caminhos...>",
+			Short: "Remove caminhos remotos de uma lista",
+			Args:  cobra.MinimumNArgs(2),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				n, err := lists.Remove(args[0], args[1:])
+				if err != nil {
+					return err
+				}
+				fmt.Printf("%d item(ns) removido(s).\n", n)
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "show <nome-ou-arquivo>",
+			Short: "Exibe o conteúdo de uma lista",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				items, err := lists.Load(args[0])
+				if err != nil {
+					return err
+				}
+				for i, it := range items {
+					fmt.Printf("%3d. %s\n", i+1, it)
+				}
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "delete <nome-ou-arquivo>",
+			Short: "Exclui uma lista salva",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				if err := lists.Delete(args[0]); err != nil {
+					return err
+				}
+				fmt.Println("Lista excluída.")
+				return nil
+			},
+		},
+	)
+	return cmd
+}
+
+// --- Decrypt command ---
+
+func newDecryptCmd() *cobra.Command {
+	var (
+		outDir        string
+		toStdout      bool
+		askPassword   bool
+		passwordStdin bool
+	)
+	cmd := &cobra.Command{
+		Use:   "decrypt <arquivo.tar.enc | ->",
+		Short: "Descriptografa e extrai um contêiner .tar.enc (compatível com openssl enc -d -aes-256-cbc -pbkdf2)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			settings, _ := config.Load()
+
+			inputPath := args[0]
+			if inputPath == "-" && passwordStdin {
+				return errors.New("não é possível usar `--password-stdin` junto com entrada `-` (stdin); use ANICLI_PASSWORD ou senha padrão")
+			}
+
+			pass, err := config.ResolvePassword(settings, config.PasswordOptions{
+				AskInteractive: askPassword,
+				FromStdin:      passwordStdin,
+				PromptLabel:    "Senha para descriptografar",
+			})
+			if err != nil {
+				return err
+			}
+
+			var src io.Reader
+			if inputPath == "-" {
+				src = os.Stdin
+			} else {
+				f, err := os.Open(inputPath)
+				if err != nil {
+					return err
+				}
+				defer f.Close()
+				src = f
+			}
+
+			if toStdout {
+				n, err := crypto.DecryptStream(ctx, src, os.Stdout, pass)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(os.Stderr, "Descriptografados %s para stdout.\n", transfer.FormatBytes(n))
+				return nil
+			}
+
+			if outDir == "" {
+				outDir = "."
+			}
+			stats, err := crypto.DecryptAndExtractTar(ctx, src, pass, outDir, func(name string, size int64) {
+				fmt.Fprintf(os.Stderr, "  extraído: %s (%s)\n", name, transfer.FormatBytes(size))
+			})
+			if err != nil {
+				return err
+			}
+			absOut, _ := filepath.Abs(outDir)
+			fmt.Printf("Extração concluída: %d arquivo(s), %s em %s.\n", stats.Files, transfer.FormatBytes(stats.Bytes), absOut)
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&outDir, "out", "o", ".", "Diretório de saída para extração do tar")
+	cmd.Flags().BoolVar(&toStdout, "to-stdout", false, "Gravar o fluxo tar descriptografado direto no stdout")
+	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha interativamente")
+	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
+	return cmd
+}
+
+// --- Config command ---
+
+func newConfigCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "config",
+		Short: "Visualiza e altera configurações, remoto padrão e senha padrão",
+	}
+
+	cmd.AddCommand(
+		&cobra.Command{
+			Use:   "path",
+			Short: "Mostra os caminhos dos arquivos de configuração e dados",
+			Run: func(cmd *cobra.Command, args []string) {
+				fmt.Printf("Configuração: %s\n", config.SettingsPath())
+				fmt.Printf("Sessão:       %s\n", config.SessionPath())
+				fmt.Printf("Listas:       %s\n", config.ListsDir())
+				fmt.Printf("Cache:        %s\n", config.CacheDir())
+			},
+		},
+		&cobra.Command{
+			Use:   "show",
+			Short: "Exibe todas as configurações atuais",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				s, err := config.Load()
+				if err != nil {
+					return err
+				}
+				passMask := "(não definida)"
+				if s.DefaultPassword != "" {
+					passMask = "******** (salva em 0600)"
+				}
+				fmt.Printf("download_dir     = %s\n", s.DownloadDir)
+				fmt.Printf("default_remote   = %s\n", nonEmpty(s.DefaultRemote, "(não definido)"))
+				fmt.Printf("default_password = %s\n", passMask)
+				fmt.Printf("include_covers   = %v\n", s.IncludeCovers)
+				fmt.Printf("threads          = %d\n", s.Threads)
+				fmt.Printf("concurrency      = %d\n", s.Concurrency)
+				fmt.Printf("chunk_size_mb    = %d\n", s.ChunkSizeMB)
+				fmt.Printf("ram_buffer_mb    = %d\n", s.RAMBufferMB)
+				fmt.Printf("drive_chunk_size = %s\n", s.DriveChunkSize)
+				fmt.Printf("rclone_bin       = %s\n", s.RcloneBin)
+				fmt.Printf("rclone_flags     = %s\n", strings.Join(s.RcloneFlags, " "))
+				fmt.Printf("base_url         = %s\n", s.BaseURL)
+				malIDMask := "(não definido)"
+				if s.EffectiveMALClientID() != "" {
+					malIDMask = "configurado"
+				}
+				fmt.Printf("mal_client_id    = %s\n", malIDMask)
+				fmt.Printf("mal_redirect_uri = %s\n", s.MALRedirectURI)
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "set <chave> <valor>",
+			Short: "Altera uma configuração (ex.: default_remote gdrive:Animes)",
+			Args:  cobra.ExactArgs(2),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				s, err := config.Load()
+				if err != nil {
+					return err
+				}
+				key := strings.ToLower(strings.TrimSpace(args[0]))
+				val := args[1]
+				switch key {
+				case "download_dir":
+					s.DownloadDir = val
+				case "default_remote", "remote":
+					s.DefaultRemote = val
+				case "default_password", "password":
+					s.DefaultPassword = val
+				case "include_covers", "covers":
+					b, err := strconv.ParseBool(val)
+					if err != nil {
+						return fmt.Errorf("valor booleano inválido: %w", err)
+					}
+					s.IncludeCovers = b
+				case "threads":
+					n, err := strconv.Atoi(val)
+					if err != nil {
+						return err
+					}
+					s.Threads = n
+				case "concurrency":
+					n, err := strconv.Atoi(val)
+					if err != nil {
+						return err
+					}
+					s.Concurrency = n
+				case "chunk_size_mb":
+					n, err := strconv.Atoi(val)
+					if err != nil {
+						return err
+					}
+					s.ChunkSizeMB = n
+				case "ram_buffer_mb":
+					n, err := strconv.Atoi(val)
+					if err != nil {
+						return err
+					}
+					s.RAMBufferMB = n
+				case "drive_chunk_size":
+					s.DriveChunkSize = val
+				case "rclone_bin":
+					s.RcloneBin = val
+				case "rclone_flags":
+					if strings.TrimSpace(val) == "" {
+						s.RcloneFlags = nil
+					} else {
+						s.RcloneFlags = strings.Fields(val)
+					}
+				case "base_url":
+					s.BaseURL = val
+				case "mal_client_id":
+					s.MALClientID = val
+				case "mal_client_secret":
+					s.MALClientSecret = val
+				case "mal_redirect_uri":
+					s.MALRedirectURI = val
+				default:
+					return fmt.Errorf("chave desconhecida %q (use `anicli config show` para ver as chaves)", key)
+				}
+				if err := config.Save(s); err != nil {
+					return err
+				}
+				fmt.Printf("Configuração `%s` atualizada.\n", key)
+				return nil
+			},
+		},
+		newSetPasswordCmd(),
+		&cobra.Command{
+			Use:   "clear-password",
+			Short: "Remove a senha padrão salva na configuração",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				s, err := config.Load()
+				if err != nil {
+					return err
+				}
+				s.DefaultPassword = ""
+				if err := config.Save(s); err != nil {
+					return err
+				}
+				fmt.Println("Senha padrão removida.")
+				return nil
+			},
+		},
+	)
+	return cmd
+}
+
+func newSetPasswordCmd() *cobra.Command {
+	var fromStdin bool
+	cmd := &cobra.Command{
+		Use:   "set-password",
+		Short: "Define a senha padrão de criptografia (salva em arquivo 0600)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			s, err := config.Load()
+			if err != nil {
+				return err
+			}
+			var pass string
+			if fromStdin {
+				pass, err = config.ResolvePassword(s, config.PasswordOptions{FromStdin: true})
+			} else {
+				pass, err = config.PromptPassword("Nova senha padrão", true, os.Stderr)
+			}
+			if err != nil {
+				return err
+			}
+			s.DefaultPassword = pass
+			if err := config.Save(s); err != nil {
+				return err
+			}
+			fmt.Printf("Senha padrão salva com segurança (0600) em %s.\n", config.SettingsPath())
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&fromStdin, "stdin", false, "Ler a nova senha via stdin")
+	return cmd
+}
+
+// --- Bench command ---
+
+func newBenchCmd() *cobra.Command {
+	var (
+		sizeMB     int
+		live       bool
+		liveMB     int
+		liveFile   string
+		remoteDir  string
+		applyBest  bool
+	)
+	cmd := &cobra.Command{
+		Use:   "bench",
+		Short: "Executa benchmarks de velocidade (offline sintético + opcional --live no Anitsu/GDrive)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			settings, _ := config.Load()
+
+			fmt.Printf("=== Benchmark Offline (%d MiB sintéticos) ===\n", sizeMB)
+			off, err := bench.RunOffline(ctx, sizeMB, settings.RcloneBin, func(step string) {
+				fmt.Fprintf(os.Stderr, "› %s\n", step)
+			})
+			if err != nil {
+				return err
+			}
+			printMeasurements("Criptografia OpenSSL AES-256-CBC", off.CryptoResults)
+			printMeasurements("Download paralelo local (WriteAt)", off.DownloadResults)
+			printMeasurements("Stream zero-disco (RAM ring -> tar -> AES)", off.StreamResults)
+			if off.RcloneResult != nil {
+				printMeasurements("Pipeline completo com rclone rcat (local)", []bench.Measurement{*off.RcloneResult})
+			}
+			fmt.Printf("\nSugestão offline: threads=%d | ram_buffer_mb=%d\n", off.BestThreads, off.BestRAMMB)
+
+			if !live {
+				return nil
+			}
+
+			fmt.Printf("\n=== Benchmark Live (%d MiB) ===\n", liveMB)
+			var client *anitsu.Client
+			if liveFile != "" {
+				c, _, cerr := requireClient(ctx)
+				if cerr != nil {
+					fmt.Fprintf(os.Stderr, "Aviso (Anitsu live ignorado): %v\n", cerr)
+				} else {
+					client = c
+				}
+			}
+			if remoteDir == "" {
+				remoteDir = settings.DefaultRemote
+			}
+			if client == nil && remoteDir == "" {
+				return errors.New("para `--live`, informe `--file <caminho_remoto_anitsu>` e/ou `--remote <gdrive:pasta>` (ou configure default_remote)")
+			}
+
+			liveRep, err := bench.RunLive(ctx, client, liveFile, remoteDir, settings.RcloneBin, liveMB, func(step string) {
+				fmt.Fprintf(os.Stderr, "› %s\n", step)
+			})
+			if err != nil {
+				return err
+			}
+			if len(liveRep.AnitsuResults) > 0 {
+				printMeasurements("Anitsu Download Live", liveRep.AnitsuResults)
+			}
+			if len(liveRep.RcloneDriveResults) > 0 {
+				printMeasurements("rclone Upload Live", liveRep.RcloneDriveResults)
+			}
+			if liveRep.RecommendedThreads > 0 || liveRep.RecommendedChunk != "" {
+				fmt.Printf("\nRecomendação live: threads=%d | drive_chunk_size=%s\n",
+					maxInt(liveRep.RecommendedThreads, settings.Threads),
+					nonEmpty(liveRep.RecommendedChunk, settings.DriveChunkSize),
+				)
+				if applyBest {
+					if liveRep.RecommendedThreads > 0 {
+						settings.Threads = liveRep.RecommendedThreads
+					}
+					if liveRep.RecommendedChunk != "" {
+						settings.DriveChunkSize = liveRep.RecommendedChunk
+					}
+					if err := config.Save(settings); err != nil {
+						return err
+					}
+					fmt.Println("Parâmetros recomendados aplicados na configuração!")
+				}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().IntVar(&sizeMB, "size-mb", 32, "Tamanho em MiB para o benchmark offline")
+	cmd.Flags().BoolVar(&live, "live", false, "Executar também testes reais no Anitsu e/ou Google Drive")
+	cmd.Flags().IntVar(&liveMB, "live-mb", 16, "Tamanho da amostra em MiB para o benchmark live")
+	cmd.Flags().StringVar(&liveFile, "file", "", "Arquivo remoto no Anitsu para testar threads de download")
+	cmd.Flags().StringVar(&remoteDir, "remote", "", "Remoto rclone para testar --drive-chunk-size (arquivo temporário é apagado após o teste)")
+	cmd.Flags().BoolVar(&applyBest, "apply", false, "Salvar automaticamente os parâmetros mais rápidos na configuração")
+	return cmd
+}
+
+func printMeasurements(title string, list []bench.Measurement) {
+	if len(list) == 0 {
+		return
+	}
+	fmt.Printf("\n[%s]\n", title)
+	for _, m := range list {
+		fmt.Printf("  %-36s %8.1f MiB/s  (%s)\n", m.Name, m.MBPerSec, m.Duration.Round(time.Millisecond))
+	}
+}
+
+func collectTargets(args []string, listFile string) ([]string, error) {
+	var targets []string
+	if strings.TrimSpace(listFile) != "" {
+		items, err := lists.Load(listFile)
+		if err != nil {
+			return nil, err
+		}
+		targets = append(targets, items...)
+	}
+	for _, a := range args {
+		if strings.TrimSpace(a) != "" {
+			targets = append(targets, a)
+		}
+	}
+	if len(targets) == 0 {
+		return nil, errors.New("informe ao menos um caminho remoto ou use `--list <lista>`")
+	}
+	return targets, nil
+}
+
+func nonEmpty(s, fallback string) string {
+	if strings.TrimSpace(s) == "" {
+		return fallback
+	}
+	return s
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}

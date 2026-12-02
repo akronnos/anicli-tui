@@ -1,0 +1,347 @@
+package config
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"golang.org/x/term"
+)
+
+const (
+	AppName            = "anicli-tui"
+	EnvPasswordVar     = "ANICLI_PASSWORD"
+	EnvMALClientID     = "ANICLI_MAL_CLIENT_ID"
+	EnvMALClientSecret = "ANICLI_MAL_CLIENT_SECRET"
+	DefaultBaseURL     = "https://nuvem.twicestans.moe"
+	DefaultMALRedirect = "http://localhost:3001/mal/callback"
+)
+
+// Settings stores all user preferences, including optional default encryption
+// password, default rclone remote path, and MAL API v2 OAuth client settings.
+// Saved with 0600 permissions.
+type Settings struct {
+	DownloadDir     string   `json:"download_dir"`
+	DefaultRemote   string   `json:"default_remote"`
+	DefaultPassword string   `json:"default_password,omitempty"`
+	IncludeCovers   bool     `json:"include_covers"`
+	Threads         int      `json:"threads"`
+	Concurrency     int      `json:"concurrency"`
+	ChunkSizeMB     int      `json:"chunk_size_mb"`
+	RAMBufferMB     int      `json:"ram_buffer_mb"`
+	DriveChunkSize  string   `json:"drive_chunk_size"`
+	RcloneFlags     []string `json:"rclone_flags,omitempty"`
+	RcloneBin       string   `json:"rclone_bin"`
+	BaseURL         string   `json:"base_url"`
+	MALClientID     string   `json:"mal_client_id,omitempty"`
+	MALClientSecret string   `json:"mal_client_secret,omitempty"`
+	MALRedirectURI  string   `json:"mal_redirect_uri,omitempty"`
+}
+
+func DefaultDownloadDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join(".", "downloads")
+	}
+	return filepath.Join(home, "Downloads", "Anitsu")
+}
+
+func DefaultSettings() Settings {
+	return Settings{
+		DownloadDir:    DefaultDownloadDir(),
+		DefaultRemote:  "",
+		IncludeCovers:  true,
+		Threads:        6,
+		Concurrency:    3,
+		ChunkSizeMB:    4,
+		RAMBufferMB:    64,
+		DriveChunkSize: "128M",
+		RcloneFlags:    nil,
+		RcloneBin:      "rclone",
+		BaseURL:        DefaultBaseURL,
+		MALRedirectURI: DefaultMALRedirect,
+	}
+}
+
+func (s Settings) Clamped() Settings {
+	def := DefaultSettings()
+	if strings.TrimSpace(s.DownloadDir) == "" {
+		s.DownloadDir = def.DownloadDir
+	}
+	s.DefaultRemote = strings.TrimSpace(s.DefaultRemote)
+	if s.Threads < 1 {
+		s.Threads = 1
+	} else if s.Threads > 16 {
+		s.Threads = 16
+	}
+	if s.Concurrency < 1 {
+		s.Concurrency = 1
+	} else if s.Concurrency > 12 {
+		s.Concurrency = 12
+	}
+	if s.ChunkSizeMB < 1 {
+		s.ChunkSizeMB = 1
+	} else if s.ChunkSizeMB > 32 {
+		s.ChunkSizeMB = 32
+	}
+	if s.RAMBufferMB < 8 {
+		s.RAMBufferMB = 8
+	} else if s.RAMBufferMB > 1024 {
+		s.RAMBufferMB = 1024
+	}
+	if strings.TrimSpace(s.DriveChunkSize) == "" {
+		s.DriveChunkSize = def.DriveChunkSize
+	}
+	if strings.TrimSpace(s.RcloneBin) == "" {
+		s.RcloneBin = def.RcloneBin
+	}
+	if strings.TrimSpace(s.BaseURL) == "" {
+		s.BaseURL = def.BaseURL
+	}
+	s.BaseURL = strings.TrimRight(s.BaseURL, "/")
+	s.MALClientID = strings.TrimSpace(s.MALClientID)
+	s.MALClientSecret = strings.TrimSpace(s.MALClientSecret)
+	s.MALRedirectURI = strings.TrimSpace(s.MALRedirectURI)
+	if s.MALRedirectURI == "" {
+		s.MALRedirectURI = DefaultMALRedirect
+	}
+	return s
+}
+
+func (s Settings) EffectiveMALClientID() string {
+	if env := strings.TrimSpace(os.Getenv(EnvMALClientID)); env != "" {
+		return env
+	}
+	return strings.TrimSpace(s.MALClientID)
+}
+
+func (s Settings) EffectiveMALClientSecret() string {
+	if env := strings.TrimSpace(os.Getenv(EnvMALClientSecret)); env != "" {
+		return env
+	}
+	return strings.TrimSpace(s.MALClientSecret)
+}
+
+func ConfigDir() string {
+	if v := strings.TrimSpace(os.Getenv("ANICLI_CONFIG_DIR")); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); v != "" {
+		return filepath.Join(v, AppName)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join(os.TempDir(), AppName, "config")
+	}
+	return filepath.Join(home, ".config", AppName)
+}
+
+func DataDir() string {
+	if v := strings.TrimSpace(os.Getenv("ANICLI_DATA_DIR")); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); v != "" {
+		return filepath.Join(v, AppName)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join(os.TempDir(), AppName, "data")
+	}
+	return filepath.Join(home, ".local", "share", AppName)
+}
+
+func CacheDir() string {
+	if v := strings.TrimSpace(os.Getenv("ANICLI_CACHE_DIR")); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(os.Getenv("XDG_CACHE_HOME")); v != "" {
+		return filepath.Join(v, AppName)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join(os.TempDir(), AppName, "cache")
+	}
+	return filepath.Join(home, ".cache", AppName)
+}
+
+func SettingsPath() string {
+	return filepath.Join(ConfigDir(), "settings.json")
+}
+
+func SessionPath() string {
+	return filepath.Join(DataDir(), "session.json")
+}
+
+func MALSessionPath() string {
+	return filepath.Join(DataDir(), "mal_session.json")
+}
+
+func CatalogCachePath() string {
+	return filepath.Join(CacheDir(), "catalog.json")
+}
+
+func CoversCacheDir() string {
+	return filepath.Join(CacheDir(), "covers")
+}
+
+func ListsDir() string {
+	return filepath.Join(DataDir(), "lists")
+}
+
+func WriteFileSecure(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("criar diretório %s: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return fmt.Errorf("criar arquivo temporário: %w", err)
+	}
+	tmpName := tmp.Name()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("definir permissão 0600: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("gravar arquivo: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("sincronizar arquivo: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("fechar arquivo: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("mover arquivo para %s: %w", path, err)
+	}
+	return nil
+}
+
+func Load() (Settings, error) {
+	def := DefaultSettings()
+	raw, err := os.ReadFile(SettingsPath())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return def, nil
+		}
+		return def, fmt.Errorf("ler configurações: %w", err)
+	}
+	s := def
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return def, fmt.Errorf("decodificar configurações: %w", err)
+	}
+	return s.Clamped(), nil
+}
+
+func Save(s Settings) error {
+	s = s.Clamped()
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return fmt.Errorf("serializar configurações: %w", err)
+	}
+	data = append(data, '\n')
+	return WriteFileSecure(SettingsPath(), data)
+}
+
+type PasswordOptions struct {
+	Override       string
+	AskInteractive bool
+	FromStdin      bool
+	Confirm        bool
+	PromptLabel    string
+	Stdin          io.Reader
+	Stderr         io.Writer
+}
+
+// ResolvePassword resolves the encryption/decryption password according to precedence:
+// 1. --password-stdin (FromStdin)
+// 2. --ask-password (AskInteractive)
+// 3. Explicit Override (e.g. TUI modal)
+// 4. ANICLI_PASSWORD environment variable
+// 5. Saved DefaultPassword in settings.json
+// 6. Interactive masked prompt (if TTY)
+func ResolvePassword(s Settings, opts PasswordOptions) (string, error) {
+	stdin := opts.Stdin
+	if stdin == nil {
+		stdin = os.Stdin
+	}
+	stderr := opts.Stderr
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+
+	if opts.FromStdin {
+		r := bufio.NewReader(stdin)
+		line, err := r.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", fmt.Errorf("ler senha via stdin: %w", err)
+		}
+		pass := strings.TrimRight(line, "\r\n")
+		if pass == "" {
+			return "", errors.New("senha vazia recebida via stdin")
+		}
+		return pass, nil
+	}
+
+	if !opts.AskInteractive {
+		if opts.Override != "" {
+			return opts.Override, nil
+		}
+		if env := os.Getenv(EnvPasswordVar); env != "" {
+			return env, nil
+		}
+		if s.DefaultPassword != "" {
+			return s.DefaultPassword, nil
+		}
+	}
+
+	label := opts.PromptLabel
+	if label == "" {
+		label = "Senha de criptografia"
+	}
+	return PromptPassword(label, opts.Confirm, stderr)
+}
+
+func PromptPassword(label string, confirm bool, stderr io.Writer) (string, error) {
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+	fd := int(os.Stdin.Fd())
+	if !term.IsTerminal(fd) {
+		return "", fmt.Errorf("terminal não interativo: defina %s, configure uma senha padrão com `anicli config set-password` ou use `--password-stdin`", EnvPasswordVar)
+	}
+	fmt.Fprintf(stderr, "%s: ", label)
+	b1, err := term.ReadPassword(fd)
+	fmt.Fprintln(stderr)
+	if err != nil {
+		return "", fmt.Errorf("ler senha: %w", err)
+	}
+	p1 := string(b1)
+	if p1 == "" {
+		return "", errors.New("a senha não pode ficar vazia")
+	}
+	if confirm {
+		fmt.Fprintf(stderr, "Confirmar %s: ", strings.ToLower(label))
+		b2, err := term.ReadPassword(fd)
+		fmt.Fprintln(stderr)
+		if err != nil {
+			return "", fmt.Errorf("ler confirmação de senha: %w", err)
+		}
+		if p1 != string(b2) {
+			return "", errors.New("as senhas não coincidem")
+		}
+	}
+	return p1, nil
+}
