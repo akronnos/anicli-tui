@@ -45,17 +45,33 @@ type Snapshot struct {
 	ActiveWorkers int
 	Files         []FileProgress
 	Message       string
+	Activity      string
 	Err           error
 }
 
-// Tracker aggregates thread-safe progress, rolling throughput, and pause/resume.
+type speedSample struct {
+	at   time.Time
+	done int64
+}
+
+const (
+	speedWindowDuration = 30 * time.Second
+	speedStallCutoff    = 45 * time.Second
+)
+
+// Tracker aggregates thread-safe progress, sliding-window throughput, live
+// activity notices, and pause/resume.
 type Tracker struct {
 	mu           sync.Mutex
 	label        string
 	stage        Stage
+	prePause     Stage
 	message      string
+	activity     string
 	err          error
 	startedAt    time.Time
+	transferAt   time.Time
+	lastProgAt   time.Time
 	totalBytes   atomic.Int64
 	doneBytes    atomic.Int64
 	totalFiles   atomic.Int64
@@ -67,10 +83,9 @@ type Tracker struct {
 	files        []FileProgress
 	fileIdx      map[string]int
 
-	// Rolling speed estimator
-	lastSampleAt   time.Time
-	lastSampleDone int64
-	ewmaBPS        float64
+	// Sliding-window speed estimator (resilient to bursty Google Drive chunk PUTs)
+	samples []speedSample
+	nowFn   func() time.Time
 
 	// Pause control
 	paused atomic.Bool
@@ -83,25 +98,79 @@ type Tracker struct {
 func NewTracker(label string, onUpdate func(Snapshot)) *Tracker {
 	now := time.Now()
 	t := &Tracker{
-		label:        label,
-		stage:        StageIdle,
-		startedAt:    now,
-		lastSampleAt: now,
-		fileIdx:      make(map[string]int),
-		onUpdate:     onUpdate,
+		label:     label,
+		stage:     StageIdle,
+		startedAt: now,
+		fileIdx:   make(map[string]int),
+		samples:   []speedSample{{at: now, done: 0}},
+		nowFn:     time.Now,
+		onUpdate:  onUpdate,
 	}
 	t.cond = sync.NewCond(&t.mu)
 	return t
 }
 
+// SetClock overrides the clock used by Tracker (for deterministic unit tests).
+func (t *Tracker) SetClock(fn func() time.Time) {
+	t.mu.Lock()
+	if fn == nil {
+		fn = time.Now
+	}
+	t.nowFn = fn
+	now := fn()
+	t.startedAt = now
+	t.transferAt = time.Time{}
+	t.lastProgAt = time.Time{}
+	t.samples = []speedSample{{at: now, done: t.doneBytes.Load()}}
+	t.mu.Unlock()
+}
+
+func (t *Tracker) nowLocked() time.Time {
+	if t.nowFn != nil {
+		return t.nowFn()
+	}
+	return time.Now()
+}
+
 func (t *Tracker) SetStage(st Stage, msg string) {
 	t.mu.Lock()
+	now := t.nowLocked()
 	t.stage = st
 	if msg != "" {
 		t.message = msg
 	}
+	if (st == StageRunning || st == StageStreaming) && t.transferAt.IsZero() {
+		t.transferAt = now
+		t.samples = []speedSample{{at: now, done: t.doneBytes.Load()}}
+	}
+	if st == StageDone || st == StageCancelled || st == StageError {
+		t.activity = ""
+	}
 	t.mu.Unlock()
 	t.EmitForce()
+}
+
+// SetActivity sets a live status notice shown alongside transfer progress
+// (e.g. Google Drive chunk uploads, retry notices, or live rclone stderr).
+func (t *Tracker) SetActivity(act string) {
+	t.mu.Lock()
+	if t.activity == act {
+		t.mu.Unlock()
+		return
+	}
+	t.activity = act
+	t.mu.Unlock()
+	t.EmitThrottled()
+}
+
+// ClearActivity clears the live activity notice only if it still matches expected.
+func (t *Tracker) ClearActivity(expected string) {
+	t.mu.Lock()
+	if expected == "" || t.activity == expected {
+		t.activity = ""
+	}
+	t.mu.Unlock()
+	t.EmitThrottled()
 }
 
 func (t *Tracker) SetError(err error) {
@@ -110,6 +179,7 @@ func (t *Tracker) SetError(err error) {
 	if err != nil {
 		t.stage = StageError
 		t.message = err.Error()
+		t.activity = ""
 	}
 	t.mu.Unlock()
 	t.EmitForce()
@@ -143,8 +213,32 @@ func (t *Tracker) AddBytes(delta int64) {
 	if delta <= 0 {
 		return
 	}
-	t.doneBytes.Add(delta)
+	done := t.doneBytes.Add(delta)
+	t.mu.Lock()
+	now := t.nowLocked()
+	if t.transferAt.IsZero() {
+		t.transferAt = now
+		t.samples = []speedSample{{at: now, done: done - delta}}
+	}
+	t.lastProgAt = now
+	if len(t.samples) == 0 || now.Sub(t.samples[len(t.samples)-1].at) >= 1*time.Second {
+		t.samples = append(t.samples, speedSample{at: now, done: done})
+		t.pruneSamplesLocked(now)
+	}
+	t.mu.Unlock()
 	t.EmitThrottled()
+}
+
+func (t *Tracker) pruneSamplesLocked(now time.Time) {
+	cutoff := now.Add(-speedWindowDuration)
+	// Keep one sample just before cutoff so the sliding window stays ~30s wide.
+	drop := 0
+	for drop+1 < len(t.samples) && t.samples[drop+1].at.Before(cutoff) {
+		drop++
+	}
+	if drop > 0 {
+		t.samples = append(t.samples[:0], t.samples[drop:]...)
+	}
 }
 
 func (t *Tracker) SetCurrentFile(name string, done, total int64) {
@@ -201,6 +295,7 @@ func (t *Tracker) Pause() {
 	t.paused.Store(true)
 	t.mu.Lock()
 	if t.stage == StageRunning || t.stage == StageStreaming {
+		t.prePause = t.stage
 		t.stage = StagePaused
 	}
 	t.mu.Unlock()
@@ -210,9 +305,16 @@ func (t *Tracker) Pause() {
 func (t *Tracker) Resume() {
 	t.paused.Store(false)
 	t.mu.Lock()
+	now := t.nowLocked()
 	if t.stage == StagePaused {
-		t.stage = StageRunning
+		if t.prePause != "" {
+			t.stage = t.prePause
+		} else {
+			t.stage = StageRunning
+		}
 	}
+	t.lastProgAt = now
+	t.samples = []speedSample{{at: now, done: t.doneBytes.Load()}}
 	t.cond.Broadcast()
 	t.mu.Unlock()
 	t.EmitForce()
@@ -238,36 +340,52 @@ func (t *Tracker) WaitIfPaused(doneCh <-chan struct{}) bool {
 }
 
 func (t *Tracker) Snapshot() Snapshot {
-	now := time.Now()
 	done := t.doneBytes.Load()
 	total := t.totalBytes.Load()
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	dt := now.Sub(t.lastSampleAt).Seconds()
-	if dt >= 0.2 {
-		inst := float64(done-t.lastSampleDone) / dt
-		if inst < 0 {
-			inst = 0
-		}
-		if t.ewmaBPS == 0 {
-			t.ewmaBPS = inst
-		} else {
-			t.ewmaBPS = 0.35*inst + 0.65*t.ewmaBPS
-		}
-		t.lastSampleAt = now
-		t.lastSampleDone = done
+	now := t.nowLocked()
+	if len(t.samples) == 0 || now.Sub(t.samples[len(t.samples)-1].at) >= 1*time.Second {
+		t.samples = append(t.samples, speedSample{at: now, done: done})
+		t.pruneSamplesLocked(now)
 	}
 
-	speed := t.ewmaBPS
 	elapsed := now.Sub(t.startedAt)
-	if speed == 0 && elapsed.Seconds() > 0.5 && done > 0 {
-		speed = float64(done) / elapsed.Seconds()
+	activeElapsed := elapsed
+	if !t.transferAt.IsZero() {
+		activeElapsed = now.Sub(t.transferAt)
+	}
+
+	var speed float64
+	inactive := t.stage == StagePaused || t.stage == StageCancelled || t.stage == StageError
+	stalled := !t.lastProgAt.IsZero() && now.Sub(t.lastProgAt) >= speedStallCutoff
+	if !inactive && done > 0 {
+		if t.stage == StageDone {
+			if activeElapsed.Seconds() > 0.1 {
+				speed = float64(done) / activeElapsed.Seconds()
+			}
+		} else if !stalled {
+			// Primary: 30-second sliding window (does not collapse to 0 during
+			// normal 5-25s Google Drive chunk uploads).
+			if len(t.samples) > 0 {
+				base := t.samples[0]
+				dt := now.Sub(base.at).Seconds()
+				db := done - base.done
+				if dt >= 1.0 && db > 0 {
+					speed = float64(db) / dt
+				}
+			}
+			// Fallback during ramp-up or long (>30s, <45s) single-chunk upload.
+			if speed == 0 && activeElapsed.Seconds() >= 0.25 {
+				speed = float64(done) / activeElapsed.Seconds()
+			}
+		}
 	}
 
 	var eta time.Duration
-	if speed > 1 && total > done {
+	if speed > 1 && total > done && !inactive && t.stage != StageDone {
 		eta = time.Duration(float64(total-done)/speed) * time.Second
 	}
 
@@ -290,6 +408,7 @@ func (t *Tracker) Snapshot() Snapshot {
 		ActiveWorkers: int(t.activeWrk.Load()),
 		Files:         filesCopy,
 		Message:       t.message,
+		Activity:      t.activity,
 		Err:           t.err,
 	}
 }

@@ -116,7 +116,9 @@ func FormatProgressLines(snap transfer.Snapshot, width int) []string {
 		l1 := truncateStr(fmt.Sprintf("[%s] %3.0f%% %s", bar, pct, speedStr), width)
 		l2 := truncateStr(fmt.Sprintf("%s • %s • %s", filesStr, bytesStr, etaStr), width)
 		lines := []string{l1, l2}
-		if snap.CurrentFile != "" && snap.Stage != transfer.StageDone {
+		if snap.Activity != "" && snap.Stage != transfer.StageDone {
+			lines = append(lines, truncateStr(snap.Activity, width))
+		} else if snap.CurrentFile != "" && snap.Stage != transfer.StageDone {
 			lines = append(lines, truncateStr("› "+snap.CurrentFile, width))
 		} else if snap.Message != "" {
 			lines = append(lines, truncateStr(string(snap.Stage)+": "+snap.Message, width))
@@ -132,7 +134,9 @@ func FormatProgressLines(snap transfer.Snapshot, width int) []string {
 	bar := renderBar(pct, barW)
 	l1 := truncateStr(fmt.Sprintf("[%s] %5.1f%% | %s | %s | ETA %s | %s arq", bar, pct, bytesStr, speedStr, etaStr, filesStr), width)
 	info := string(snap.Stage)
-	if snap.CurrentFile != "" && snap.Stage != transfer.StageDone {
+	if snap.Activity != "" && snap.Stage != transfer.StageDone {
+		info += ": " + snap.Activity
+	} else if snap.CurrentFile != "" && snap.Stage != transfer.StageDone {
 		info += ": " + snap.CurrentFile
 	} else if snap.Message != "" {
 		info += ": " + snap.Message

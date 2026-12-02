@@ -3,7 +3,6 @@ package transfer
 import (
 	"archive/tar"
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +10,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"anicli-tui/internal/anitsu"
@@ -23,9 +23,9 @@ type StreamOptions struct {
 	ContainerName  string   // optional override; defaults to LCA dir name + ".tar.enc"
 	Password       string   // OpenSSL AES-256-CBC/PBKDF2 password
 	Threads        int      // parallel HTTP Range threads feeding the RAM ring buffer
-	ChunkSizeMB    int      // range chunk size in MiB (default 4)
+	ChunkSizeMB    int      // range chunk size in MiB (default 8)
 	RAMBufferMB    int      // max RAM budget in MiB for the ring buffer (default 64)
-	DriveChunkSize string   // rclone --drive-chunk-size (default "128M")
+	DriveChunkSize string   // rclone --drive-chunk-size (default "64M")
 	RcloneBin      string   // default "rclone"
 	RcloneFlags    []string // extra rclone flags
 	SkipExisting   bool
@@ -157,6 +157,14 @@ func StreamToRemote(ctx context.Context, client *anitsu.Client, plan paths.Plan,
 	if tracker == nil {
 		tracker = NewTracker(container, nil)
 	}
+	fail := func(err error) (StreamResult, error) {
+		if errors.Is(err, context.Canceled) {
+			tracker.SetStage(StageCancelled, "Transmissão cancelada")
+		} else {
+			tracker.SetError(err)
+		}
+		return StreamResult{}, err
+	}
 
 	if opts.SkipExisting {
 		if exists, _ := RemoteFileExists(ctx, rcloneBin, remoteTarget); exists {
@@ -176,7 +184,7 @@ func StreamToRemote(ctx context.Context, client *anitsu.Client, plan paths.Plan,
 		if !plan.Items[i].IsCover && plan.Items[i].Size <= 0 {
 			pr, err := client.Probe(ctx, plan.Items[i].RemotePath)
 			if err != nil {
-				return StreamResult{}, fmt.Errorf("probe %s: %w", plan.Items[i].RelPath, err)
+				return fail(fmt.Errorf("probe %s: %w", plan.Items[i].RelPath, err))
 			}
 			plan.Items[i].Size = pr.Total
 		}
@@ -185,7 +193,7 @@ func StreamToRemote(ctx context.Context, client *anitsu.Client, plan paths.Plan,
 	modTime := time.Now().UTC().Truncate(time.Second)
 	tarSize, err := ComputeExactTarSize(plan.Items, modTime)
 	if err != nil {
-		return StreamResult{}, err
+		return fail(err)
 	}
 	cipherSize := crypto.EncryptedSize(tarSize)
 
@@ -203,8 +211,10 @@ func StreamToRemote(ctx context.Context, client *anitsu.Client, plan paths.Plan,
 	args = append(args, remoteTarget)
 
 	cmd := exec.CommandContext(ctx, rcloneBin, args...)
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		return fail(fmt.Errorf("abrir stderr do rclone: %w", err))
+	}
 
 	pr, pw := io.Pipe()
 	cmd.Stdin = pr
@@ -212,7 +222,7 @@ func StreamToRemote(ctx context.Context, client *anitsu.Client, plan paths.Plan,
 	if err := cmd.Start(); err != nil {
 		_ = pr.Close()
 		_ = pw.Close()
-		return StreamResult{}, fmt.Errorf("iniciar rclone rcat: %w", err)
+		return fail(fmt.Errorf("iniciar rclone rcat: %w", err))
 	}
 
 	names := make([]string, len(plan.Items))
@@ -225,6 +235,37 @@ func StreamToRemote(ctx context.Context, client *anitsu.Client, plan paths.Plan,
 	tracker.SetTotalBytes(cipherSize)
 	tracker.SetStage(StageStreaming, fmt.Sprintf("Transmitindo %s -> %s", container, remoteTarget))
 
+	// Stream rclone stderr in real time so rate-limit/pacer retries and errors
+	// surface immediately in the UI instead of looking like a silent 0 B/s stall.
+	var (
+		stderrMu    sync.Mutex
+		stderrLines []string
+		stderrWG    sync.WaitGroup
+	)
+	stderrWG.Add(1)
+	go func() {
+		defer stderrWG.Done()
+		sc := bufio.NewScanner(stderrPipe)
+		sc.Split(scanLinesOrCR)
+		sc.Buffer(make([]byte, 4096), 64*1024)
+		for sc.Scan() {
+			line := cleanRcloneLogLine(sc.Text())
+			if line == "" {
+				continue
+			}
+			stderrMu.Lock()
+			stderrLines = append(stderrLines, line)
+			if len(stderrLines) > 32 {
+				stderrLines = stderrLines[len(stderrLines)-32:]
+			}
+			stderrMu.Unlock()
+			tracker.SetActivity("rclone: " + line)
+		}
+	}()
+
+	streamCtx, streamCancel := context.WithCancel(ctx)
+	defer streamCancel()
+
 	var writeErr error
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -235,7 +276,7 @@ func StreamToRemote(ctx context.Context, client *anitsu.Client, plan paths.Plan,
 			tracker: tracker,
 		}
 		bw := bufio.NewWriterSize(cw, 1024*1024) // 1 MiB pipe buffer
-		err := StreamPlanToWriter(ctx, client, plan, bw, modTime, opts, tracker)
+		err := StreamPlanToWriter(streamCtx, client, plan, bw, modTime, opts, tracker)
 		if err == nil {
 			err = bw.Flush()
 		}
@@ -248,26 +289,34 @@ func StreamToRemote(ctx context.Context, client *anitsu.Client, plan paths.Plan,
 	}()
 
 	cmdErr := cmd.Wait()
+	// If rclone exited early (error or completion), cancel download workers right away.
+	streamCancel()
 	_ = pr.Close()
 	wg.Wait()
+	stderrWG.Wait()
 
-	if writeErr != nil {
-		if errors.Is(writeErr, context.Canceled) {
-			tracker.SetStage(StageCancelled, "Transmissão cancelada")
-		} else {
-			tracker.SetError(writeErr)
+	stderrMu.Lock()
+	stderrSummary := strings.Join(stderrLines, " | ")
+	stderrMu.Unlock()
+
+	// Prefer the real rclone error over secondary io.ErrClosedPipe caused by rclone exiting.
+	if cmdErr != nil && (writeErr == nil || errors.Is(writeErr, io.ErrClosedPipe) || (errors.Is(writeErr, context.Canceled) && ctx.Err() == nil)) {
+		if stderrSummary != "" {
+			return fail(fmt.Errorf("rclone rcat falhou: %w (%s)", cmdErr, stderrSummary))
 		}
-		return StreamResult{}, writeErr
+		return fail(fmt.Errorf("rclone rcat falhou: %w", cmdErr))
+	}
+	if writeErr != nil {
+		if cmdErr != nil && stderrSummary != "" && !errors.Is(writeErr, context.Canceled) {
+			return fail(fmt.Errorf("%w (rclone: %s)", writeErr, stderrSummary))
+		}
+		return fail(writeErr)
 	}
 	if cmdErr != nil {
-		msg := strings.TrimSpace(stderrBuf.String())
-		if msg != "" {
-			err = fmt.Errorf("rclone rcat falhou: %w (%s)", cmdErr, msg)
-		} else {
-			err = fmt.Errorf("rclone rcat falhou: %w", cmdErr)
+		if stderrSummary != "" {
+			return fail(fmt.Errorf("rclone rcat falhou: %w (%s)", cmdErr, stderrSummary))
 		}
-		tracker.SetError(err)
-		return StreamResult{}, err
+		return fail(fmt.Errorf("rclone rcat falhou: %w", cmdErr))
 	}
 
 	tracker.SetStage(StageDone, fmt.Sprintf("Upload criptografado concluído: %s", remoteTarget))
@@ -298,7 +347,7 @@ func StreamPlanToWriter(
 	}
 	chunkMB := opts.ChunkSizeMB
 	if chunkMB < 1 {
-		chunkMB = 4
+		chunkMB = 8
 	}
 	ramMB := opts.RAMBufferMB
 	if ramMB < 8 {
@@ -425,37 +474,67 @@ func streamRemoteFileToTar(
 		}
 	}
 
-	// Sequential fallback (supports resume if connection drops mid-file!)
-	var written int64
+	// Sequential fallback (supports resume with idle-read watchdog if connection drops mid-file!)
+	var (
+		written         int64
+		consecutiveErrs int
+		retryMsg        string
+	)
+	const maxSeqErrs = 8
 	for written < it.Size {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		resp, err := client.OpenDownload(ctx, it.RemotePath, written, -1)
+		if tracker != nil && !tracker.WaitIfPaused(ctx.Done()) {
+			return context.Canceled
+		}
+		reqCtx, reqCancel := context.WithCancel(ctx)
+		resp, err := client.OpenDownload(reqCtx, it.RemotePath, written, -1)
 		if err != nil {
-			return err
+			reqCancel()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			consecutiveErrs++
+			if consecutiveErrs >= maxSeqErrs {
+				return err
+			}
+			if tracker != nil {
+				retryMsg = fmt.Sprintf("↻ Reconectando stream sequencial (%d/%d)…", consecutiveErrs, maxSeqErrs)
+				tracker.SetActivity(retryMsg)
+			}
+			sleepTransferBackoff(ctx, consecutiveErrs-1)
+			continue
 		}
 		if written > 0 && resp.StatusCode != 206 {
 			_ = resp.Body.Close()
+			reqCancel()
 			return errors.New("conexão interrompida durante stream sequencial e servidor não suportou Range para retomar")
 		}
+		var readErr error
 		for {
 			if ctx.Err() != nil {
-				_ = resp.Body.Close()
-				return ctx.Err()
+				readErr = ctx.Err()
+				break
 			}
 			if tracker != nil && !tracker.WaitIfPaused(ctx.Done()) {
-				_ = resp.Body.Close()
-				return context.Canceled
+				readErr = context.Canceled
+				break
 			}
-			n, rerr := resp.Body.Read(copyBuf)
+			n, rerr := readOnceWithIdleTimeout(reqCtx, resp.Body, reqCancel, copyBuf, GetReadIdleTimeout())
 			if n > 0 {
+				consecutiveErrs = 0
+				if tracker != nil && retryMsg != "" {
+					tracker.ClearActivity(retryMsg)
+					retryMsg = ""
+				}
 				remain := it.Size - written
 				if int64(n) > remain {
 					n = int(remain)
 				}
 				if _, werr := tw.Write(copyBuf[:n]); werr != nil {
 					_ = resp.Body.Close()
+					reqCancel()
 					return werr
 				}
 				written += int64(n)
@@ -467,17 +546,40 @@ func streamRemoteFileToTar(
 				break
 			}
 			if rerr != nil {
-				_ = resp.Body.Close()
-				if written < it.Size {
-					break // retry via Range from `written`
-				}
-				return rerr
+				readErr = rerr
+				break
 			}
 		}
 		_ = resp.Body.Close()
+		reqCancel()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if errors.Is(readErr, context.Canceled) {
+			return readErr
+		}
+		if written < it.Size {
+			if errors.Is(readErr, ErrReadIdleTimeout) {
+				client.CloseIdleDownloads()
+			}
+			consecutiveErrs++
+			if consecutiveErrs >= maxSeqErrs {
+				if readErr != nil {
+					return readErr
+				}
+				return fmt.Errorf("stream sequencial incompleto: %d/%d bytes", written, it.Size)
+			}
+			if tracker != nil {
+				retryMsg = fmt.Sprintf("↻ Retomando stream (%d/%d)…", consecutiveErrs, maxSeqErrs)
+				tracker.SetActivity(retryMsg)
+			}
+			sleepTransferBackoff(ctx, consecutiveErrs-1)
+		}
 	}
 	return nil
 }
+
+const gdriveChunkUploadMsg = "↑ Enviando chunk p/ Google Drive…"
 
 type countingProgressWriter struct {
 	dst     io.Writer
@@ -485,9 +587,56 @@ type countingProgressWriter struct {
 }
 
 func (w *countingProgressWriter) Write(p []byte) (int, error) {
+	var (
+		timer   *time.Timer
+		flagged atomic.Bool
+	)
+	if w.tracker != nil {
+		timer = time.AfterFunc(2*time.Second, func() {
+			flagged.Store(true)
+			w.tracker.SetActivity(gdriveChunkUploadMsg)
+		})
+	}
 	n, err := w.dst.Write(p)
+	if timer != nil {
+		timer.Stop()
+		if flagged.Load() {
+			w.tracker.ClearActivity(gdriveChunkUploadMsg)
+		}
+	}
 	if n > 0 && w.tracker != nil {
 		w.tracker.AddBytes(int64(n))
 	}
 	return n, err
+}
+
+func scanLinesOrCR(data []byte, atEOF bool) (advance int, token []byte, err error) {
+	if atEOF && len(data) == 0 {
+		return 0, nil, nil
+	}
+	for i, b := range data {
+		if b == '\n' || b == '\r' {
+			return i + 1, data[:i], nil
+		}
+	}
+	if atEOF {
+		return len(data), data, nil
+	}
+	return 0, nil, nil
+}
+
+func cleanRcloneLogLine(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	// Strip standard rclone "YYYY/MM/DD HH:MM:SS " prefix (20 chars) for narrow terminals.
+	if len(s) >= 20 && s[4] == '/' && s[7] == '/' && s[10] == ' ' && s[13] == ':' && s[16] == ':' && s[19] == ' ' {
+		s = strings.TrimSpace(s[20:])
+	}
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > 160 {
+		s = s[:160] + "…"
+	}
+	return s
 }

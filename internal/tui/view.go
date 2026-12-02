@@ -561,7 +561,7 @@ func (m *Model) viewLists(w, h int) string {
 	var topLines []string
 	topLines = append(topLines, " "+styleCyan.Render(truncW("Listas Salvas", w-2))+styleMuted.Render(fmt.Sprintf(" (%d)", len(m.savedLists))))
 	if h >= 10 {
-		topLines = append(topLines, " "+styleDim.Render(truncW("n:Nova d:Baix s:Strm S:PorItem x:Del", w-2)))
+		topLines = append(topLines, " "+styleDim.Render(truncW("Enter:Editar  n:Nova  d:Baix  s:Strm  x:Del", w-2)))
 	}
 
 	var listLines []string
@@ -634,9 +634,9 @@ func (m *Model) viewTransfers(w, h int) string {
 	}
 
 	availH := max(3, h-len(topLines))
-	// Compact 3-line cards on short screens (software keyboard open), 5-line cards when tall.
+	// Compact 3-line cards on short screens (software keyboard open), 6-line cards when tall.
 	compact := availH < 10
-	cardH := 5
+	cardH := 6
 	if compact {
 		cardH = 3
 	}
@@ -659,6 +659,9 @@ func (m *Model) viewTransfers(w, h int) string {
 		pct := 0.0
 		if snap.TotalBytes > 0 {
 			pct = float64(snap.DoneBytes) / float64(snap.TotalBytes) * 100
+			if pct > 100 {
+				pct = 100
+			}
 		} else if snap.Stage == transfer.StageDone {
 			pct = 100
 		}
@@ -676,7 +679,8 @@ func (m *Model) viewTransfers(w, h int) string {
 		if i == m.transfCur {
 			gutter = styleAccent.Render(" ┃ ")
 		}
-		title := fmt.Sprintf("%s [%s]", j.Label, snap.Stage)
+		badge := compactStageBadge(snap.Stage)
+		title := fmt.Sprintf("[%s] %s", badge, j.Label)
 		if i == m.transfCur {
 			listLines = append(listLines, gutter+styleRowFocused.Width(w-3).Render(truncW(title, w-3)))
 		} else {
@@ -690,17 +694,57 @@ func (m *Model) viewTransfers(w, h int) string {
 			transfer.FormatBytes(snap.DoneBytes), transfer.FormatBytes(snap.TotalBytes),
 			transfer.FormatDuration(snap.ETA),
 		)
-		listLines = append(listLines, styleMuted.Render(truncW(statLine, w)))
+		if compact && snap.Stage == transfer.StageError && snap.Err != nil {
+			listLines = append(listLines, styleRed.Render(truncW("   ✗ "+snap.Err.Error(), w)))
+		} else {
+			listLines = append(listLines, styleMuted.Render(truncW(statLine, w)))
+		}
 		if !compact {
-			if snap.CurrentFile != "" && snap.Stage != transfer.StageDone {
+			switch {
+			case snap.Stage == transfer.StageError && snap.Err != nil:
+				errLines := strings.Split(wrapHard("✗ "+snap.Err.Error(), max(12, w-3)), "\n")
+				for li := 0; li < len(errLines) && li < 2; li++ {
+					listLines = append(listLines, styleRed.Render(truncW("   "+errLines[li], w)))
+				}
+			case snap.Activity != "" && snap.Stage != transfer.StageDone:
+				listLines = append(listLines, styleAmber.Render(truncW("   "+snap.Activity, w)))
+				if snap.CurrentFile != "" {
+					listLines = append(listLines, styleDim.Render(truncW("   » "+snap.CurrentFile, w)))
+				}
+			case snap.CurrentFile != "" && snap.Stage != transfer.StageDone:
 				listLines = append(listLines, styleDim.Render(truncW("   » "+snap.CurrentFile, w)))
-			} else if snap.Message != "" {
+			case snap.Message != "":
 				listLines = append(listLines, styleDim.Render(truncW("   "+snap.Message, w)))
 			}
 			listLines = append(listLines, "")
 		}
 	}
 	return composePane(w, h, topLines, listLines, "")
+}
+
+func compactStageBadge(st transfer.Stage) string {
+	switch st {
+	case transfer.StageIdle:
+		return "Aguard"
+	case transfer.StageScanning:
+		return "Map"
+	case transfer.StageCovers:
+		return "Capas"
+	case transfer.StageRunning:
+		return "Baix"
+	case transfer.StageStreaming:
+		return "Transm"
+	case transfer.StagePaused:
+		return "Pausa"
+	case transfer.StageDone:
+		return "OK"
+	case transfer.StageCancelled:
+		return "Canc"
+	case transfer.StageError:
+		return "Erro"
+	default:
+		return string(st)
+	}
 }
 
 func (m *Model) viewSettings(w, h int) string {
@@ -784,6 +828,7 @@ func (m *Model) viewSidebar(w, h int) string {
 	b.WriteString("  z       Calcular tamanho\n")
 	b.WriteString("  m       Editar no MAL\n")
 	b.WriteString("  Espaço  Selecionar\n")
+	b.WriteString("  e       Ver/editar seleção\n")
 	b.WriteString("  d       Baixar local\n")
 	b.WriteString("  s       Stream .tar.enc\n")
 	b.WriteString("  v       Só capas\n")
@@ -855,6 +900,9 @@ func (m *Model) viewModal(w, h int) string {
 	innerW := max(18, boxW-4)
 
 	switch m.modal {
+	case ModalSelection:
+		return m.viewSelectionModal(w, h, boxW, innerW)
+
 	case ModalMALLogin:
 		return m.viewMALLoginModal(w, h, boxW, innerW)
 
@@ -865,6 +913,7 @@ func (m *Model) viewModal(w, h int) string {
 		lines := []string{
 			"1-7 / Tab    Trocar aba (2=Busca 4=MAL)",
 			"/ ou Ctrl+F  Busca global (cat + nuvem)",
+			"e            Ver e editar seleção",
 			"i            Inspecionar vídeo + nota",
 			"z            Ver tamanho (pasta/vídeos)",
 			"m            Editar status/nota no MAL",

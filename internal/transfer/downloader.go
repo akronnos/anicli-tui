@@ -239,67 +239,123 @@ func downloadSequential(
 	tracker.AddActiveWorkers(1)
 	defer tracker.AddActiveWorkers(-1)
 
-	resp, err := client.OpenDownload(ctx, remotePath, existing, -1)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	var (
-		done int64
-		f    *os.File
-	)
-	if existing > 0 && resp.StatusCode == http.StatusPartialContent {
-		start, ok := anitsu.ParseContentRangeStart(resp.Header.Get("Content-Range"))
-		if !ok || start != existing {
-			existing = 0
-		}
-	}
-	if existing > 0 && resp.StatusCode == http.StatusPartialContent {
-		f, err = os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-		done = existing
-		tracker.AddBytes(existing)
-	} else {
-		f, err = os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-		done = 0
-	}
-	if err != nil {
-		return err
-	}
-
+	done := existing
+	countedExisting := false
 	buf := make([]byte, 256*1024)
+	consecutiveErrs := 0
+	const maxSeqErrs = 8
+	var retryMsg string
+
 	for {
 		if ctx.Err() != nil {
-			_ = f.Close()
 			return ctx.Err()
 		}
 		if !tracker.WaitIfPaused(ctx.Done()) {
-			_ = f.Close()
 			return context.Canceled
 		}
-		n, rerr := resp.Body.Read(buf)
-		if n > 0 {
-			if _, werr := f.Write(buf[:n]); werr != nil {
-				_ = f.Close()
-				return werr
+		reqCtx, reqCancel := context.WithCancel(ctx)
+		resp, err := client.OpenDownload(reqCtx, remotePath, done, -1)
+		if err != nil {
+			reqCancel()
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
-			done += int64(n)
-			tracker.AddBytes(int64(n))
-			tracker.SetCurrentFile(relPath, done, total)
+			consecutiveErrs++
+			if consecutiveErrs >= maxSeqErrs {
+				return err
+			}
+			retryMsg = fmt.Sprintf("↻ Reconectando download (%d/%d)…", consecutiveErrs, maxSeqErrs)
+			tracker.SetActivity(retryMsg)
+			sleepTransferBackoff(ctx, consecutiveErrs-1)
+			continue
 		}
-		if errors.Is(rerr, io.EOF) {
+
+		resumedOK := done > 0 && resp.StatusCode == http.StatusPartialContent
+		if resumedOK {
+			start, ok := anitsu.ParseContentRangeStart(resp.Header.Get("Content-Range"))
+			if !ok || start != done {
+				resumedOK = false
+			}
+		}
+
+		var f *os.File
+		if resumedOK {
+			f, err = os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+			if err == nil && !countedExisting && existing > 0 {
+				tracker.AddBytes(existing)
+				countedExisting = true
+			}
+		} else {
+			f, err = os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+			done = 0
+		}
+		if err != nil {
+			_ = resp.Body.Close()
+			reqCancel()
+			return err
+		}
+
+		var readErr error
+		for {
+			if ctx.Err() != nil {
+				readErr = ctx.Err()
+				break
+			}
+			if !tracker.WaitIfPaused(ctx.Done()) {
+				readErr = context.Canceled
+				break
+			}
+			n, rerr := readOnceWithIdleTimeout(reqCtx, resp.Body, reqCancel, buf, GetReadIdleTimeout())
+			if n > 0 {
+				consecutiveErrs = 0
+				if retryMsg != "" {
+					tracker.ClearActivity(retryMsg)
+					retryMsg = ""
+				}
+				if _, werr := f.Write(buf[:n]); werr != nil {
+					readErr = werr
+					break
+				}
+				done += int64(n)
+				tracker.AddBytes(int64(n))
+				tracker.SetCurrentFile(relPath, done, total)
+			}
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			if rerr != nil {
+				readErr = rerr
+				break
+			}
+		}
+		_ = resp.Body.Close()
+		reqCancel()
+		if cerr := f.Close(); cerr != nil && readErr == nil {
+			readErr = cerr
+		}
+
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if errors.Is(readErr, context.Canceled) {
+			return readErr
+		}
+		if readErr == nil && (total <= 0 || done == total) {
 			break
 		}
-		if rerr != nil {
-			_ = f.Close()
-			return rerr
+		if errors.Is(readErr, ErrReadIdleTimeout) {
+			client.CloseIdleDownloads()
 		}
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if total > 0 && done != total {
-		return fmt.Errorf("arquivo %s incompleto: %d de %d bytes", relPath, done, total)
+		consecutiveErrs++
+		if consecutiveErrs >= maxSeqErrs {
+			if readErr != nil {
+				return readErr
+			}
+			return fmt.Errorf("arquivo %s incompleto: %d de %d bytes", relPath, done, total)
+		}
+		retryMsg = fmt.Sprintf("↻ Retomando download (%d/%d)…", consecutiveErrs, maxSeqErrs)
+		tracker.SetActivity(retryMsg)
+		sleepTransferBackoff(ctx, consecutiveErrs-1)
 	}
 	return os.Rename(partPath, dest)
 }
@@ -416,10 +472,30 @@ func downloadParallelWriteAt(
 			}
 
 			buf := make([]byte, 256*1024)
-			var lastErr error
-			for attempt := 0; attempt < 5; attempt++ {
+			var (
+				lastErr  error
+				retryMsg string
+				stalls   int
+			)
+			const (
+				maxStalls   = 8
+				maxAttempts = 32
+			)
+			for attempt := 0; attempt < maxAttempts && stalls < maxStalls; attempt++ {
 				if dlCtx.Err() != nil {
 					return
+				}
+				if !tracker.WaitIfPaused(dlCtx.Done()) {
+					return
+				}
+				if attempt > 0 {
+					sleepTransferBackoff(dlCtx, stalls)
+					if dlCtx.Err() != nil {
+						return
+					}
+					if !tracker.WaitIfPaused(dlCtx.Done()) {
+						return
+					}
 				}
 				stateMu.Lock()
 				curDone := state.Segments[i].Done
@@ -429,13 +505,22 @@ func downloadParallelWriteAt(
 				}
 
 				from := seg.Start + curDone
-				resp, err := client.OpenDownload(dlCtx, remotePath, from, seg.End)
+				reqCtx, reqCancel := context.WithCancel(dlCtx)
+				resp, err := client.OpenDownload(reqCtx, remotePath, from, seg.End)
 				if err != nil {
+					reqCancel()
+					if dlCtx.Err() != nil {
+						return
+					}
 					lastErr = err
+					stalls++
+					retryMsg = fmt.Sprintf("↻ Reconectando parte %d (%d/%d)…", i+1, stalls, maxStalls)
+					tracker.SetActivity(retryMsg)
 					continue
 				}
 				if resp.StatusCode == http.StatusOK {
 					_ = resp.Body.Close()
+					reqCancel()
 					errMu.Lock()
 					if firstErr == nil {
 						firstErr = anitsu.ErrRangeIgnored
@@ -446,12 +531,16 @@ func downloadParallelWriteAt(
 				}
 				if resp.StatusCode != http.StatusPartialContent {
 					_ = resp.Body.Close()
+					reqCancel()
 					lastErr = fmt.Errorf("HTTP %d para range %d-%d", resp.StatusCode, from, seg.End)
+					stalls++
 					continue
 				}
 				if crStart, ok := anitsu.ParseContentRangeStart(resp.Header.Get("Content-Range")); !ok || crStart != from {
 					_ = resp.Body.Close()
+					reqCancel()
 					lastErr = fmt.Errorf("Content-Range inesperado (%s, esperado início %d)", resp.Header.Get("Content-Range"), from)
+					stalls++
 					continue
 				}
 
@@ -467,8 +556,13 @@ func downloadParallelWriteAt(
 						readErr = context.Canceled
 						break
 					}
-					n, rerr := resp.Body.Read(buf)
+					n, rerr := readOnceWithIdleTimeout(reqCtx, resp.Body, reqCancel, buf, GetReadIdleTimeout())
 					if n > 0 {
+						stalls = 0
+						if retryMsg != "" {
+							tracker.ClearActivity(retryMsg)
+							retryMsg = ""
+						}
 						remain := segLen - got
 						if int64(n) > remain {
 							n = int(remain)
@@ -495,17 +589,29 @@ func downloadParallelWriteAt(
 					}
 				}
 				_ = resp.Body.Close()
+				reqCancel()
 
 				if readErr == nil && got == segLen {
+					return
+				}
+				if dlCtx.Err() != nil {
 					return
 				}
 				if errors.Is(readErr, context.Canceled) {
 					return
 				}
+				if errors.Is(readErr, ErrReadIdleTimeout) {
+					client.CloseIdleDownloads()
+				}
+				if got == curDone {
+					stalls++
+				}
 				lastErr = readErr
 				if lastErr == nil {
 					lastErr = fmt.Errorf("parte %d truncada (%d/%d bytes)", i, got, segLen)
 				}
+				retryMsg = fmt.Sprintf("↻ Retomando parte %d (%d/%d)…", i+1, stalls, maxStalls)
+				tracker.SetActivity(retryMsg)
 			}
 
 			if lastErr != nil {

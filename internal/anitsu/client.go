@@ -2,10 +2,12 @@ package anitsu
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -92,6 +94,8 @@ type Client struct {
 	persist bool
 }
 
+// NewTunedTransport returns a tuned HTTP/2-enabled transport suitable for small
+// metadata/API JSON calls.
 func NewTunedTransport(disableCompression bool) *http.Transport {
 	return &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
@@ -112,6 +116,31 @@ func NewTunedTransport(disableCompression bool) *http.Transport {
 	}
 }
 
+// NewDownloadTransport forces HTTP/1.1 multi-connection parallelism for bulk
+// Range transfers. Disabling HTTP/2 prevents all N parallel Range goroutines
+// from being multiplexed onto a single TCP connection (which bottlenecks peak
+// throughput and is prone to HTTP/2 flow-control / GOAWAY stalls after ~1-2 GiB).
+func NewDownloadTransport() *http.Transport {
+	return &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   15 * time.Second,
+			KeepAlive: 15 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     false,
+		TLSNextProto:          make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
+		MaxIdleConns:          128,
+		MaxIdleConnsPerHost:   64,
+		IdleConnTimeout:       45 * time.Second,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		ReadBufferSize:        256 * 1024,
+		WriteBufferSize:       64 * 1024,
+		DisableCompression:    true,
+	}
+}
+
 // NewClientWithCookie creates a Client with a fixed cookie (handy for tests).
 func NewClientWithCookie(base, cookie string) (*Client, error) {
 	if cookie == "" || strings.ContainsAny(cookie, "\r\n") {
@@ -123,7 +152,7 @@ func NewClientWithCookie(base, cookie string) (*Client, error) {
 	return &Client{
 		base:    strings.TrimRight(base, "/"),
 		apiHTTP: &http.Client{Transport: NewTunedTransport(false), Timeout: 30 * time.Second},
-		dlHTTP:  &http.Client{Transport: NewTunedTransport(true)},
+		dlHTTP:  &http.Client{Transport: NewDownloadTransport()},
 		cookie:  cookie,
 	}, nil
 }
@@ -141,7 +170,7 @@ func NewClientWithSession(base string, session auth.Session, persist bool) (*Cli
 	return &Client{
 		base:    strings.TrimRight(base, "/"),
 		apiHTTP: &http.Client{Transport: NewTunedTransport(false), Timeout: 30 * time.Second},
-		dlHTTP:  &http.Client{Transport: NewTunedTransport(true)},
+		dlHTTP:  &http.Client{Transport: NewDownloadTransport()},
 		session: session,
 		cookie:  cookie,
 		persist: persist,
@@ -149,6 +178,14 @@ func NewClientWithSession(base string, session auth.Session, persist bool) (*Cli
 }
 
 func (c *Client) Base() string { return c.base }
+
+// CloseIdleDownloads drops idle download sockets (useful when recovering from
+// a stalled connection so retries dial a fresh TCP path).
+func (c *Client) CloseIdleDownloads() {
+	if c != nil && c.dlHTTP != nil {
+		c.dlHTTP.CloseIdleConnections()
+	}
+}
 
 func (c *Client) getCookie(ctx context.Context) (string, error) {
 	c.mu.RLock()
@@ -165,6 +202,25 @@ func (c *Client) getCookie(ctx context.Context) (string, error) {
 	return c.refreshCookie(ctx)
 }
 
+func (c *Client) refreshSessionWithRetry(ctx context.Context) (auth.Session, error) {
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		refreshed, err := auth.Refresh(ctx, c.session)
+		if err == nil {
+			return refreshed, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		sleepBackoff(ctx, attempt, 0)
+	}
+	return nil, lastErr
+}
+
 func (c *Client) refreshCookie(ctx context.Context) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -174,7 +230,7 @@ func (c *Client) refreshCookie(ctx context.Context) (string, error) {
 	if !auth.NeedsRefresh(c.session, time.Now().Unix()) {
 		return c.cookie, nil
 	}
-	refreshed, err := auth.Refresh(ctx, c.session)
+	refreshed, err := c.refreshSessionWithRetry(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -196,7 +252,7 @@ func (c *Client) forceRefresh(ctx context.Context) (string, error) {
 	if c.session == nil {
 		return "", ErrUnauthorized
 	}
-	refreshed, err := auth.Refresh(ctx, c.session)
+	refreshed, err := c.refreshSessionWithRetry(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -240,7 +296,7 @@ func (c *Client) doAPI(ctx context.Context, endpoint string, q url.Values, accep
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			sleepBackoff(ctx, attempt)
+			sleepBackoff(ctx, attempt, 0)
 			continue
 		}
 		if resp.StatusCode == http.StatusUnauthorized && c.session != nil && !refreshedOnce {
@@ -253,9 +309,10 @@ func (c *Client) doAPI(ctx context.Context, endpoint string, q url.Values, accep
 			}
 			return nil, ErrUnauthorized
 		}
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode >= 500 {
+			retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
 			lastErr = readStatusError(resp)
-			sleepBackoff(ctx, attempt)
+			sleepBackoff(ctx, attempt, retryAfter)
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -307,39 +364,68 @@ func (c *Client) Probe(ctx context.Context, remotePath string) (ProbeResult, err
 	q.Set("path", remotePath)
 	u := c.base + "/api/download?" + q.Encode()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return ProbeResult{}, err
-	}
-	req.Header.Set("Cookie", cookie)
-	req.Header.Set("User-Agent", UserAgent)
-	req.Header.Set("Range", "bytes=0-0")
+	var lastErr error
+	refreshedOnce := false
+	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			if fresh, cerr := c.getCookie(ctx); cerr == nil && fresh != "" {
+				cookie = fresh
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return ProbeResult{}, err
+		}
+		req.Header.Set("Cookie", cookie)
+		req.Header.Set("User-Agent", UserAgent)
+		req.Header.Set("Range", "bytes=0-0")
 
-	resp, err := c.apiHTTP.Do(req)
-	if err != nil {
-		return ProbeResult{}, err
-	}
-	defer func() {
+		resp, err := c.apiHTTP.Do(req)
+		if err != nil {
+			lastErr = err
+			if ctx.Err() != nil {
+				return ProbeResult{}, ctx.Err()
+			}
+			sleepBackoff(ctx, attempt, 0)
+			continue
+		}
+		if resp.StatusCode == http.StatusUnauthorized && c.session != nil && !refreshedOnce {
+			_, _ = io.CopyN(io.Discard, resp.Body, 64)
+			_ = resp.Body.Close()
+			refreshedOnce = true
+			if newCookie, rerr := c.forceRefresh(ctx); rerr == nil {
+				cookie = newCookie
+				continue
+			}
+			return ProbeResult{}, ErrUnauthorized
+		}
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode >= 500 {
+			retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
+			lastErr = readStatusError(resp)
+			sleepBackoff(ctx, attempt, retryAfter)
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return ProbeResult{}, readStatusError(resp)
+		}
 		_, _ = io.CopyN(io.Discard, resp.Body, 64)
 		_ = resp.Body.Close()
-	}()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return ProbeResult{}, readStatusError(resp)
-	}
-	if resp.StatusCode == http.StatusPartialContent {
-		total, ok := ParseContentRangeTotal(resp.Header.Get("Content-Range"))
-		if !ok {
-			return ProbeResult{}, errors.New("resposta 206 sem Content-Range válido")
+		if resp.StatusCode == http.StatusPartialContent {
+			total, ok := ParseContentRangeTotal(resp.Header.Get("Content-Range"))
+			if !ok {
+				return ProbeResult{}, errors.New("resposta 206 sem Content-Range válido")
+			}
+			return ProbeResult{Total: total, Partial: true}, nil
 		}
-		return ProbeResult{Total: total, Partial: true}, nil
+		if resp.ContentLength >= 0 {
+			return ProbeResult{Total: resp.ContentLength, Partial: false}, nil
+		}
+		if total, ok := ParseContentRangeTotal(resp.Header.Get("Content-Range")); ok {
+			return ProbeResult{Total: total, Partial: false}, nil
+		}
+		return ProbeResult{}, errors.New("não foi possível determinar o tamanho do arquivo")
 	}
-	if resp.ContentLength >= 0 {
-		return ProbeResult{Total: resp.ContentLength, Partial: false}, nil
-	}
-	if total, ok := ParseContentRangeTotal(resp.Header.Get("Content-Range")); ok {
-		return ProbeResult{Total: total, Partial: false}, nil
-	}
-	return ProbeResult{}, errors.New("não foi possível determinar o tamanho do arquivo")
+	return ProbeResult{}, lastErr
 }
 
 // OpenDownload opens an HTTP download stream for remotePath. If end >= start,
@@ -356,7 +442,12 @@ func (c *Client) OpenDownload(ctx context.Context, remotePath string, start, end
 
 	var lastErr error
 	refreshedOnce := false
-	for attempt := 0; attempt < 5; attempt++ {
+	for attempt := 0; attempt < 8; attempt++ {
+		if attempt > 0 {
+			if fresh, cerr := c.getCookie(ctx); cerr == nil && fresh != "" {
+				cookie = fresh
+			}
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
 			return nil, err
@@ -375,7 +466,7 @@ func (c *Client) OpenDownload(ctx context.Context, remotePath string, start, end
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			sleepBackoff(ctx, attempt)
+			sleepBackoff(ctx, attempt, 0)
 			continue
 		}
 		if resp.StatusCode == http.StatusUnauthorized && c.session != nil && !refreshedOnce {
@@ -388,9 +479,10 @@ func (c *Client) OpenDownload(ctx context.Context, remotePath string, start, end
 			}
 			return nil, ErrUnauthorized
 		}
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode >= 500 {
+			retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
 			lastErr = readStatusError(resp)
-			sleepBackoff(ctx, attempt)
+			sleepBackoff(ctx, attempt, retryAfter)
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -626,10 +718,46 @@ func readStatusError(resp *http.Response) error {
 	return &StatusError{Status: resp.StatusCode, Detail: detail}
 }
 
-func sleepBackoff(ctx context.Context, attempt int) {
-	d := time.Duration(250*(1<<attempt)) * time.Millisecond
-	if d > 4*time.Second {
-		d = 4 * time.Second
+func parseRetryAfter(val string) time.Duration {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(val); err == nil && secs > 0 {
+		d := time.Duration(secs) * time.Second
+		if d > 30*time.Second {
+			return 30 * time.Second
+		}
+		return d
+	}
+	if t, err := http.ParseTime(val); err == nil {
+		d := time.Until(t)
+		if d <= 0 {
+			return 0
+		}
+		if d > 30*time.Second {
+			return 30 * time.Second
+		}
+		return d
+	}
+	return 0
+}
+
+func sleepBackoff(ctx context.Context, attempt int, retryAfter time.Duration) {
+	var d time.Duration
+	if retryAfter > 0 {
+		d = retryAfter
+	} else {
+		shift := attempt
+		if shift > 6 {
+			shift = 6
+		}
+		d = time.Duration(300*(1<<shift)) * time.Millisecond
+		if d > 15*time.Second {
+			d = 15 * time.Second
+		}
+		// Add small jitter (0-250ms) so parallel Range workers don't thundering-herd.
+		d += time.Duration(rand.IntN(250)) * time.Millisecond
 	}
 	t := time.NewTimer(d)
 	defer t.Stop()

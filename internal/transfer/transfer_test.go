@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -292,5 +293,181 @@ func TestEndToEndZeroDiskStreamWithRealRcloneAndOpenSSL(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(extract3, "Naruto", "Season 1", "ep01.mkv")); err != nil {
 		t.Fatalf("expected Naruto/ folder preserved inside custom container: %v", err)
+	}
+}
+
+func TestStalledRangeChunkRecoversViaIdleWatchdog(t *testing.T) {
+	restore := transfer.SetReadIdleTimeout(250 * time.Millisecond)
+	defer restore()
+
+	const fileSize = 3*1024*1024 + 512*1024 // 3.5 MiB -> 4 chunks of 1 MiB
+	payload := makeData(fileSize, 42)
+	const remotePath = "Animes/Letra S/SAO/ep01.mkv"
+
+	var chunk1Attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/download" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		rng := strings.TrimPrefix(r.Header.Get("Range"), "bytes=")
+		a, b, _ := strings.Cut(rng, "-")
+		start, _ := strconv.ParseInt(strings.TrimSpace(a), 10, 64)
+		end, _ := strconv.ParseInt(strings.TrimSpace(b), 10, 64)
+		if end >= int64(len(payload)) {
+			end = int64(len(payload)) - 1
+		}
+		slice := payload[start : end+1]
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", strconv.Itoa(len(slice)))
+		w.WriteHeader(http.StatusPartialContent)
+
+		// Stall chunk #1 (start == 1 MiB) indefinitely on its first attempt after 16 KiB!
+		if start == 1024*1024 && chunk1Attempts.Add(1) == 1 {
+			_, _ = w.Write(slice[:16*1024])
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+			return
+		}
+		_, _ = w.Write(slice)
+	}))
+	defer srv.Close()
+
+	client, err := anitsu.NewClientWithCookie(srv.URL, "sb-auth-auth-token.0=test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := paths.BuildPlan([]paths.PlannedItem{
+		{RemotePath: remotePath, Size: int64(len(payload))},
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	tracker := transfer.NewTracker("SAO", nil)
+	var encOut bytes.Buffer
+	err = transfer.StreamPlanToWriter(ctx, client, plan, &encOut, time.Now().UTC().Truncate(time.Second), transfer.StreamOptions{
+		Password:    "watchdog-pass",
+		Threads:     4,
+		ChunkSizeMB: 1,
+		RAMBufferMB: 8,
+	}, tracker)
+	if err != nil {
+		t.Fatalf("StreamPlanToWriter failed instead of recovering from stalled chunk: %v", err)
+	}
+	if chunk1Attempts.Load() < 2 {
+		t.Fatalf("expected stalled chunk #1 to be retried, got attempts=%d", chunk1Attempts.Load())
+	}
+
+	// Decrypt and verify exact byte-for-byte payload integrity.
+	extractDir := t.TempDir()
+	stats, err := crypto.DecryptAndExtractTar(context.Background(), bytes.NewReader(encOut.Bytes()), "watchdog-pass", extractDir, nil)
+	if err != nil {
+		t.Fatalf("decrypt/extract failed: %v", err)
+	}
+	if stats.Files != 1 {
+		t.Fatalf("extracted files = %d, want 1", stats.Files)
+	}
+	got, err := os.ReadFile(filepath.Join(extractDir, "SAO", "ep01.mkv"))
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("recovered payload mismatch: err=%v len=%d want=%d", err, len(got), len(payload))
+	}
+}
+
+func TestTrackerSlidingWindowDoesNotCollapseDuringDriveChunkUpload(t *testing.T) {
+	now := time.Date(2026, 12, 2, 15, 0, 0, 0, time.UTC)
+	tracker := transfer.NewTracker("SAO", nil)
+	tracker.SetClock(func() time.Time { return now })
+	tracker.SetTotalBytes(53 * 1024 * 1024 * 1024)
+	tracker.SetStage(transfer.StageStreaming, "Transmitindo")
+
+	// Burst 250 MiB over 5 seconds (50 MiB/s), simulating rclone filling its chunk buffer.
+	for i := 1; i <= 5; i++ {
+		now = now.Add(1 * time.Second)
+		tracker.AddBytes(50 * 1024 * 1024)
+	}
+
+	// Simulate 10 seconds of zero stdin reads while rclone uploads a chunk to Google Drive,
+	// with the TUI polling Snapshot() every 200ms (50 ticks).
+	for tick := 0; tick < 50; tick++ {
+		now = now.Add(200 * time.Millisecond)
+		snap := tracker.Snapshot()
+		if snap.SpeedBPS < 10*1024*1024 {
+			t.Fatalf("tick %d (t=%s): speed collapsed to %.1f B/s during normal Drive chunk upload", tick, now.Format(time.TimeOnly), snap.SpeedBPS)
+		}
+		if snap.ETA <= 0 {
+			t.Fatalf("tick %d: ETA collapsed to --:-- during normal Drive chunk upload", tick)
+		}
+	}
+
+	// Even at 35s since last byte (< 45s stall cutoff), fallback average keeps speed & ETA alive.
+	now = now.Add(25 * time.Second)
+	snapMid := tracker.Snapshot()
+	if snapMid.SpeedBPS <= 0 || snapMid.ETA <= 0 {
+		t.Fatalf("expected non-zero speed & ETA at 35s pause, got speed=%.1f eta=%v", snapMid.SpeedBPS, snapMid.ETA)
+	}
+
+	// Beyond 45s with zero bytes moved -> genuine stall reported as 0 B/s & ETA --:--.
+	now = now.Add(15 * time.Second)
+	snapStall := tracker.Snapshot()
+	if snapStall.SpeedBPS != 0 || snapStall.ETA != 0 {
+		t.Fatalf("expected 0 speed/ETA after >45s genuine stall, got speed=%.1f eta=%v", snapStall.SpeedBPS, snapStall.ETA)
+	}
+
+	// Pause & Resume should preserve StageStreaming instead of reverting to StageRunning.
+	tracker.Pause()
+	if got := tracker.Snapshot().Stage; got != transfer.StagePaused {
+		t.Fatalf("expected StagePaused, got %q", got)
+	}
+	tracker.Resume()
+	if got := tracker.Snapshot().Stage; got != transfer.StageStreaming {
+		t.Fatalf("expected StageStreaming restored after Resume, got %q", got)
+	}
+}
+
+func TestStreamToRemoteSurfacesRcloneErrorOverClosedPipe(t *testing.T) {
+	payload := makeData(4*1024*1024, 7)
+	files := map[string][]byte{
+		"Animes/Letra S/SAO/ep01.mkv": payload,
+	}
+	srv := mockAnitsuServer(files, true)
+	defer srv.Close()
+
+	// Fake rclone binary that prints a Drive rate-limit error to stderr and exits non-zero.
+	fakeRclone := filepath.Join(t.TempDir(), "fake-rclone")
+	script := "#!/bin/sh\nhead -c 16384 >/dev/null\necho '2026/12/02 15:00:00 ERROR : googleapi: Error 403: rateLimitExceeded' >&2\nexit 1\n"
+	if err := os.WriteFile(fakeRclone, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	client, _ := anitsu.NewClientWithCookie(srv.URL, "sb-auth-auth-token.0=test")
+	plan := paths.BuildPlan([]paths.PlannedItem{
+		{RemotePath: "Animes/Letra S/SAO/ep01.mkv", Size: int64(len(payload))},
+	})
+	tracker := transfer.NewTracker("SAO", nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	_, err := transfer.StreamToRemote(ctx, client, plan, transfer.StreamOptions{
+		RemoteDir:   "gdrive:Animes",
+		Password:    "pass123",
+		Threads:     2,
+		ChunkSizeMB: 1,
+		RAMBufferMB: 8,
+		RcloneBin:   fakeRclone,
+		Tracker:     tracker,
+	})
+	if err == nil {
+		t.Fatal("expected error from failing fake rclone")
+	}
+	if !strings.Contains(err.Error(), "rateLimitExceeded") {
+		t.Fatalf("expected real rclone stderr error, got: %v", err)
+	}
+	snap := tracker.Snapshot()
+	if snap.Stage != transfer.StageError || snap.Err == nil {
+		t.Fatalf("expected tracker StageError with Err set, got stage=%q err=%v", snap.Stage, snap.Err)
 	}
 }

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -194,6 +195,18 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 			t.Errorf("MAL edit modal height overflow at %dx%d: %d > %d lines", dim[0], dim[1], gotLines, dim[1])
 		}
 
+		// Verify Selection Manager modal renders cleanly across all sizes (incl. 36x14)
+		m.selected["Animes/Letra N/Naruto/Season 1"] = true
+		m.selected["Animes/Letra N/Naruto/Season 2"] = true
+		m.openSelectionModal()
+		selv := m.View()
+		if !strings.Contains(ansi.Strip(selv), "Seleção (2)") || !strings.Contains(ansi.Strip(selv), "Naruto") {
+			t.Errorf("Selection modal missing expected content at %dx%d:\n%s", dim[0], dim[1], ansi.Strip(selv))
+		}
+		if gotLines := len(strings.Split(selv, "\n")); gotLines > dim[1] {
+			t.Errorf("Selection modal height overflow at %dx%d: %d > %d lines", dim[0], dim[1], gotLines, dim[1])
+		}
+
 		m.modalScroll = 0
 		m.modal = ModalHelp
 		hv := m.View()
@@ -237,6 +250,36 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 		t.Fatalf("expected Esc to clear folder filter, got %d items", len(m.visFiles))
 	}
 
+	// Verify Selection Manager interactive edit flow: 'e' opens, '+' adds path, 'x' removes focused, 'c' clears.
+	m.selected = map[string]bool{
+		"Animes/Letra N/Naruto/S1": true,
+		"Animes/Letra N/Naruto/S2": true,
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	if m.modal != ModalSelection {
+		t.Fatalf("expected 'e' to open ModalSelection, got %d", m.modal)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'+'}})
+	for _, r := range "Animes/Letra B/Bleach" {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if len(m.selected) != 3 || !m.selected["Animes/Letra B/Bleach"] {
+		t.Fatalf("expected '+' add path in selection modal, got %+v", m.selected)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	if len(m.selected) != 2 {
+		t.Fatalf("expected 'x' to remove 1 item, got %d", len(m.selected))
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	if len(m.selected) != 0 {
+		t.Fatalf("expected 'c' to clear selection, got %d", len(m.selected))
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.modal != ModalNone {
+		t.Fatalf("expected Esc to close ModalSelection, got %d", m.modal)
+	}
+
 	// Visual smoke check at exact 48x24 narrow terminal
 	m.Update(tea.WindowSizeMsg{Width: 48, Height: 24})
 	m.tab = TabBrowser
@@ -244,6 +287,57 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 	m.tab = TabSearch
 	m.gSearchFocused = false
 	t.Logf("48x24 Buscar snapshot:\n%s", ansi.Strip(m.View()))
+}
+
+func TestTransfersViewShowsStageBadgeFirstActivityAndErrors(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+
+	m := NewModel(context.Background())
+	m.authLoading = false
+	m.loggedIn = true
+	m.tab = TabTransfers
+
+	j1, _ := m.addJob("stream", "↑ Stream Sword Art Online Alicization [BD 1080p Dual Audio]")
+	j1.Tracker.SetTotalBytes(53 * 1024 * 1024 * 1024)
+	j1.Tracker.SetStage(transfer.StageStreaming, "Transmitindo")
+	j1.Tracker.SetActivity("↑ Enviando chunk p/ Google Drive…")
+	j1.Tracker.SetCurrentFile("Sword Art Online/ep01.mkv", 1024, 2048)
+
+	j2, _ := m.addJob("stream", "↑ Stream Re-Zero kara Hajimeru Isekai Seikatsu Complete")
+	j2.Tracker.SetError(errors.New("rclone rcat falhou: Error 403 rateLimitExceeded"))
+
+	for _, dim := range [][2]int{{36, 14}, {48, 28}, {100, 30}} {
+		m.Update(tea.WindowSizeMsg{Width: dim[0], Height: dim[1]})
+		// Note: addJob prepends newest job at index 0 (j2=Erro, j1=Transm).
+		m.transfCur = 1
+		out := ansi.Strip(m.View())
+		if !strings.Contains(out, "[Transm]") {
+			t.Errorf("expected [Transm] stage badge visible before long label at %dx%d:\n%s", dim[0], dim[1], out)
+		}
+		if dim[1] >= 20 && !strings.Contains(out, "Google Drive") {
+			t.Errorf("expected live Activity visible at %dx%d:\n%s", dim[0], dim[1], out)
+		}
+		lines := strings.Split(out, "\n")
+		if len(lines) > dim[1] {
+			t.Errorf("transfers height overflow at %dx%d: %d > %d", dim[0], dim[1], len(lines), dim[1])
+		}
+		for _, l := range lines {
+			if w := ansi.StringWidth(l); w > dim[0] {
+				t.Errorf("transfers width overflow at %dx%d: %d > %d (%q)", dim[0], dim[1], w, dim[0], l)
+			}
+		}
+
+		// Focus errored job (index 0) and verify [Erro] badge and error text appear.
+		m.transfCur = 0
+		outErr := ansi.Strip(m.View())
+		if !strings.Contains(outErr, "[Erro]") || !strings.Contains(outErr, "Error 403") {
+			t.Errorf("expected [Erro] badge and error message at %dx%d:\n%s", dim[0], dim[1], outErr)
+		}
+		if dim[1] >= 20 && !strings.Contains(outErr, "rateLimit") {
+			t.Errorf("expected wrapped error details on tall screen at %dx%d:\n%s", dim[0], dim[1], outErr)
+		}
+	}
 }
 
 func TestNarrowCLIProgressLines(t *testing.T) {

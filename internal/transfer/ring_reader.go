@@ -184,7 +184,7 @@ func (r *OrderedRangeReader) worker() {
 		}
 		expected := int(end - start + 1)
 
-		buf, err := r.fetchChunkWithRetry(start, end, expected)
+		buf, err := r.fetchChunkWithRetry(chunkIdx, start, end, expected)
 		r.mu.Lock()
 		if err != nil {
 			if r.err == nil {
@@ -206,10 +206,14 @@ func (r *OrderedRangeReader) worker() {
 	}
 }
 
-func (r *OrderedRangeReader) fetchChunkWithRetry(start, end int64, expected int) ([]byte, error) {
+func (r *OrderedRangeReader) fetchChunkWithRetry(chunkIdx, start, end int64, expected int) ([]byte, error) {
 	buf := r.acquireBuf(expected)
-	var lastErr error
-	for attempt := 0; attempt < 5; attempt++ {
+	var (
+		lastErr  error
+		retryMsg string
+	)
+	const maxAttempts = 8
+	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if r.ctx.Err() != nil {
 			r.releaseBuf(buf)
 			return nil, r.ctx.Err()
@@ -218,36 +222,81 @@ func (r *OrderedRangeReader) fetchChunkWithRetry(start, end int64, expected int)
 			r.releaseBuf(buf)
 			return nil, context.Canceled
 		}
-		resp, err := r.client.OpenDownload(r.ctx, r.remotePath, start, end)
+		if attempt > 0 {
+			sleepTransferBackoff(r.ctx, attempt-1)
+			if r.ctx.Err() != nil {
+				r.releaseBuf(buf)
+				return nil, r.ctx.Err()
+			}
+			if r.tracker != nil && !r.tracker.WaitIfPaused(r.ctx.Done()) {
+				r.releaseBuf(buf)
+				return nil, context.Canceled
+			}
+		}
+
+		reqCtx, reqCancel := context.WithCancel(r.ctx)
+		resp, err := r.client.OpenDownload(reqCtx, r.remotePath, start, end)
 		if err != nil {
+			reqCancel()
+			if r.ctx.Err() != nil {
+				r.releaseBuf(buf)
+				return nil, r.ctx.Err()
+			}
 			lastErr = err
+			if r.tracker != nil {
+				retryMsg = fmt.Sprintf("↻ Reconectando bloco %d/%d (tentativa %d/%d)…", chunkIdx+1, r.numChunks, attempt+2, maxAttempts)
+				r.tracker.SetActivity(retryMsg)
+			}
 			continue
 		}
 		if resp.StatusCode == http.StatusOK {
 			_ = resp.Body.Close()
+			reqCancel()
 			r.releaseBuf(buf)
 			return nil, anitsu.ErrRangeIgnored
 		}
 		if resp.StatusCode != http.StatusPartialContent {
 			_ = resp.Body.Close()
+			reqCancel()
 			lastErr = fmt.Errorf("HTTP %d para range %d-%d", resp.StatusCode, start, end)
+			if r.tracker != nil {
+				retryMsg = fmt.Sprintf("↻ HTTP %d no bloco %d/%d (tentativa %d/%d)…", resp.StatusCode, chunkIdx+1, r.numChunks, attempt+2, maxAttempts)
+				r.tracker.SetActivity(retryMsg)
+			}
 			continue
 		}
 		if crStart, ok := anitsu.ParseContentRangeStart(resp.Header.Get("Content-Range")); !ok || crStart != start {
 			_ = resp.Body.Close()
+			reqCancel()
 			lastErr = fmt.Errorf("Content-Range inesperado (%s)", resp.Header.Get("Content-Range"))
 			continue
 		}
-		_, rerr := io.ReadFull(resp.Body, buf[:expected])
+
+		_, rerr := readFullWithIdleTimeout(reqCtx, resp.Body, reqCancel, buf[:expected], GetReadIdleTimeout())
 		_ = resp.Body.Close()
+		reqCancel()
 		if rerr == nil {
+			if r.tracker != nil && retryMsg != "" {
+				r.tracker.ClearActivity(retryMsg)
+			}
 			return buf[:expected], nil
 		}
-		if errors.Is(rerr, context.Canceled) {
+		if r.ctx.Err() != nil {
 			r.releaseBuf(buf)
-			return nil, rerr
+			return nil, r.ctx.Err()
+		}
+		if errors.Is(rerr, ErrReadIdleTimeout) {
+			r.client.CloseIdleDownloads()
 		}
 		lastErr = rerr
+		if r.tracker != nil {
+			reason := "erro de leitura"
+			if errors.Is(rerr, ErrReadIdleTimeout) {
+				reason = "conexão estagnada"
+			}
+			retryMsg = fmt.Sprintf("↻ Bloco %d/%d: %s (tentativa %d/%d)…", chunkIdx+1, r.numChunks, reason, attempt+2, maxAttempts)
+			r.tracker.SetActivity(retryMsg)
+		}
 	}
 	r.releaseBuf(buf)
 	if lastErr == nil {

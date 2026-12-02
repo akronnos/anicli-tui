@@ -46,6 +46,7 @@ const (
 	ModalHelp
 	ModalInspect
 	ModalSize
+	ModalSelection
 	ModalStream
 	ModalSaveList
 	ModalEditSetting
@@ -266,6 +267,12 @@ type Model struct {
 	editSettingKey string
 	editSettingIn  textinput.Model
 
+	// Selection Manager Modal
+	selCur        int
+	selAddMode    bool
+	selAddIn      textinput.Model
+	selOriginList string
+
 	// MyAnimeList (MAL) state & modals
 	malConnected     bool
 	malLoading       bool
@@ -380,6 +387,7 @@ func NewModel(ctx context.Context) *Model {
 		streamPassIn:      spIn,
 		saveListIn:        slIn,
 		editSettingIn:     esIn,
+		selAddIn:          newSelectionInput(),
 		malClientIDIn:     malCID,
 		malSecretIn:       malSec,
 		malRedirectIn:     malRedir,
@@ -1191,6 +1199,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.modalScroll = 0
 		m.modal = ModalHelp
 		return m, nil
+	case "e":
+		m.openSelectionModal()
+		return m, nil
 	case "ctrl+f":
 		return m, m.openGlobalSearch()
 	case "/":
@@ -1587,6 +1598,17 @@ func (m *Model) handleListsKey(key string) (tea.Model, tea.Cmd) {
 		}
 	case "r":
 		return m, m.cmdLoadLists()
+	case "enter":
+		if m.listCur < len(m.savedLists) && len(m.listPreview) > 0 {
+			m.selected = make(map[string]bool, len(m.listPreview))
+			for _, p := range m.listPreview {
+				m.selected[p] = true
+			}
+			m.selOriginList = m.savedLists[m.listCur].Name
+			m.selCur = 0
+			m.openSelectionModal()
+			m.setToast(fmt.Sprintf("Lista %q carregada na seleção (%d itens)", m.selOriginList, len(m.selected)), false)
+		}
 	case "n":
 		targets := m.selectedList()
 		if len(targets) == 0 {
@@ -1801,6 +1823,9 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	if key == "esc" {
+		if m.modal == ModalSelection && m.selAddMode {
+			return m.handleSelectionModalKey(msg)
+		}
 		if m.modal == ModalMALLogin && m.malLoginCB != nil {
 			m.malLoginCB.Close()
 			m.malLoginCB = nil
@@ -1810,6 +1835,9 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch m.modal {
+	case ModalSelection:
+		return m.handleSelectionModalKey(msg)
+
 	case ModalMALLogin:
 		return m.handleMALLoginModalKey(msg)
 
@@ -1986,15 +2014,25 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if !m.loggedIn {
 		return m, nil
 	}
-	// Allow scrolling inside modals (Help, Inspect, Stream) via touch swipe / wheel!
+	// Allow scrolling inside modals (Help, Inspect, Size, Selection, Stream) via touch swipe / wheel!
 	if m.modal != ModalNone {
 		switch msg.Button {
 		case tea.MouseButtonWheelUp:
-			if m.modalScroll > 0 {
+			if m.modal == ModalSelection {
+				if m.selCur > 0 {
+					m.selCur--
+				}
+			} else if m.modalScroll > 0 {
 				m.modalScroll--
 			}
 		case tea.MouseButtonWheelDown:
-			m.modalScroll++
+			if m.modal == ModalSelection {
+				if m.selCur+1 < len(m.selected) {
+					m.selCur++
+				}
+			} else {
+				m.modalScroll++
+			}
 		}
 		return m, nil
 	}
@@ -2005,6 +2043,11 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m.handleKey(tea.KeyMsg{Type: tea.KeyDown})
 	case tea.MouseButtonLeft:
 		if msg.Action != tea.MouseActionPress {
+			return m, nil
+		}
+		// Row 0 is the header: tapping the "[N sel]" badge area opens the Selection Manager!
+		if msg.Y == 0 && len(m.selected) > 0 && msg.X >= 8 && msg.X <= 24 {
+			m.openSelectionModal()
 			return m, nil
 		}
 		// Row 1 is the tab bar (row 0 is header, row 2 is divider).
@@ -2335,12 +2378,17 @@ func (m *Model) startDownloadJob(targets []string) {
 		plan := transfer.BuildPlanWithCovers(jobCtx, files, catEntries, settings.IncludeCovers, func(s string) {
 			job.Tracker.SetStage(transfer.StageCovers, s)
 		})
-		_ = transfer.DownloadLocal(jobCtx, client, plan, transfer.LocalDownloadOptions{
+		if err := transfer.DownloadLocal(jobCtx, client, plan, transfer.LocalDownloadOptions{
 			DestDir:     settings.DownloadDir,
 			Threads:     settings.Threads,
 			Concurrency: settings.Concurrency,
 			Tracker:     job.Tracker,
-		})
+		}); err != nil {
+			snap := job.Tracker.Snapshot()
+			if snap.Stage != transfer.StageError && snap.Stage != transfer.StageCancelled {
+				job.Tracker.SetError(err)
+			}
+		}
 	}()
 }
 
@@ -2391,7 +2439,7 @@ func (m *Model) startStreamJob(targets []string, remoteDir, containerName, passw
 			plan := transfer.BuildPlanWithCovers(jctx, files, catEntries, includeCovers, func(s string) {
 				j.Tracker.SetStage(transfer.StageCovers, s)
 			})
-			_, _ = transfer.StreamToRemote(jctx, client, plan, transfer.StreamOptions{
+			if _, err := transfer.StreamToRemote(jctx, client, plan, transfer.StreamOptions{
 				RemoteDir:      remoteDir,
 				ContainerName:  cont,
 				Password:       password,
@@ -2402,7 +2450,12 @@ func (m *Model) startStreamJob(targets []string, remoteDir, containerName, passw
 				RcloneBin:      settings.RcloneBin,
 				RcloneFlags:    settings.RcloneFlags,
 				Tracker:        j.Tracker,
-			})
+			}); err != nil {
+				snap := j.Tracker.Snapshot()
+				if snap.Stage != transfer.StageError && snap.Stage != transfer.StageCancelled {
+					j.Tracker.SetError(err)
+				}
+			}
 		}(b, cName, job, jobCtx)
 	}
 }
