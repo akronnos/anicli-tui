@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/auth"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
@@ -265,7 +266,42 @@ func newMALStatusCmd() *cobra.Command {
 	}
 }
 
-func loadMatchedMAL(ctx context.Context, statusRaw, sortBy string, availableOnly bool) ([]mal.MatchedAnime, error) {
+func anitsuCloudListFunc(client *anitsu.Client) catalog.CloudListFunc {
+	if client == nil {
+		return nil
+	}
+	return func(ctx context.Context, remotePath string) ([]catalog.CloudDirItem, error) {
+		listing, err := client.List(ctx, remotePath)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]catalog.CloudDirItem, len(listing.Files))
+		for i, f := range listing.Files {
+			out[i] = catalog.CloudDirItem{Name: f.Name, IsDirectory: f.IsDirectory}
+		}
+		return out, nil
+	}
+}
+
+func uniqueMatchedFolders(matched []mal.MatchedAnime) []string {
+	seen := make(map[string]struct{}, len(matched))
+	out := make([]string, 0, len(matched))
+	for _, m := range matched {
+		f := strings.Trim(strings.TrimSpace(m.AnitsuFolder()), "/")
+		if f == "" {
+			continue
+		}
+		key := strings.ToLower(f)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, f)
+	}
+	return out
+}
+
+func loadMatchedMAL(ctx context.Context, statusRaw, sortBy string, availableOnly, forceRefresh bool) ([]mal.MatchedAnime, error) {
 	status, err := mal.ParseStatus(statusRaw)
 	if err != nil {
 		return nil, err
@@ -278,8 +314,14 @@ func loadMatchedMAL(ctx context.Context, statusRaw, sortBy string, availableOnly
 	if err != nil {
 		return nil, err
 	}
-	catEntries, _ := catalog.LoadOrFetch(ctx, false, nil)
-	matched := mal.MatchAgainstCatalog(items, catEntries)
+	catEntries, _ := catalog.LoadOrFetch(ctx, forceRefresh, nil)
+	var listFn catalog.CloudListFunc
+	if anitsuClient, _, aerr := requireClient(ctx); aerr == nil && anitsuClient != nil {
+		listFn = anitsuCloudListFunc(anitsuClient)
+	}
+	cloudEntries, _ := catalog.FetchCloudFolders(ctx, forceRefresh, listFn)
+	allEntries := catalog.MergeEntries(catEntries, cloudEntries)
+	matched := mal.MatchAgainstCatalog(items, allEntries)
 	if !availableOnly {
 		return matched, nil
 	}
@@ -297,6 +339,7 @@ func newMALListCmd() *cobra.Command {
 		status        string
 		sortBy        string
 		availableOnly bool
+		forceRefresh  bool
 		limit         int
 		asJSON        bool
 	)
@@ -304,7 +347,7 @@ func newMALListCmd() *cobra.Command {
 		Use:   "list",
 		Short: "Lista animes da sua conta MAL cruzados com o acervo Anitsu",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			matched, err := loadMatchedMAL(cmd.Context(), status, sortBy, availableOnly)
+			matched, err := loadMatchedMAL(cmd.Context(), status, sortBy, availableOnly, forceRefresh)
 			if err != nil {
 				return err
 			}
@@ -342,7 +385,11 @@ func newMALListCmd() *cobra.Command {
 				fmt.Printf("%3d. [%s] %s (%s • %s%s) [MAL:%d]\n",
 					i+1, avail, it.Node.Title, mal.StatusShortTag(it.ListStatus.Status), epStr, scStr, it.Node.ID)
 				if m.AvailableInAnitsu() {
-					fmt.Printf("     %s\n", m.AnitsuFolder())
+					extra := ""
+					if m.IsFranchiseMatch() {
+						extra = " (pasta da franquia)"
+					}
+					fmt.Printf("     %s%s\n", m.AnitsuFolder(), extra)
 				}
 			}
 			return nil
@@ -351,6 +398,7 @@ func newMALListCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&status, "status", "s", "all", "Filtrar status (all, watching, plan_to_watch, completed, on_hold, dropped)")
 	cmd.Flags().StringVar(&sortBy, "sort", "list_updated_at", "Ordenação MAL (list_updated_at, list_score, anime_title, anime_start_date)")
 	cmd.Flags().BoolVarP(&availableOnly, "available-only", "a", false, "Mostrar apenas animes encontrados no acervo Anitsu")
+	cmd.Flags().BoolVar(&forceRefresh, "refresh", false, "Atualizar catálogo e índice de pastas da nuvem Anitsu")
 	cmd.Flags().IntVar(&limit, "limit", 50, "Máximo de itens exibidos (0 = todos)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Exibir em JSON")
 	return cmd
@@ -363,22 +411,19 @@ func newMALExportCmd() *cobra.Command {
 		Short: "Exporta animes da sua lista MAL disponíveis no Anitsu para uma lista de downloads aniCLI",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			matched, err := loadMatchedMAL(cmd.Context(), status, "anime_title", true)
+			matched, err := loadMatchedMAL(cmd.Context(), status, "anime_title", true, false)
 			if err != nil {
 				return err
 			}
-			if len(matched) == 0 {
+			folders := uniqueMatchedFolders(matched)
+			if len(folders) == 0 {
 				return fmt.Errorf("nenhum anime em MAL [%s] foi encontrado no acervo Anitsu", mal.StatusLabelPT(status))
-			}
-			folders := make([]string, 0, len(matched))
-			for _, m := range matched {
-				folders = append(folders, m.AnitsuFolder())
 			}
 			savedPath, err := lists.Save(args[0], folders)
 			if err != nil {
 				return err
 			}
-			fmt.Printf("Exportados %d anime(s) de MAL [%s] para %s.\n", len(folders), mal.StatusLabelPT(status), savedPath)
+			fmt.Printf("Exportados %d pasta(s) de MAL [%s] para %s.\n", len(folders), mal.StatusLabelPT(status), savedPath)
 			return nil
 		},
 	}
@@ -405,16 +450,13 @@ func newMALDownloadCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			matched, err := loadMatchedMAL(ctx, status, "anime_title", true)
+			matched, err := loadMatchedMAL(ctx, status, "anime_title", true, false)
 			if err != nil {
 				return err
 			}
-			if len(matched) == 0 {
+			targets := uniqueMatchedFolders(matched)
+			if len(targets) == 0 {
 				return fmt.Errorf("nenhum anime em MAL [%s] disponível no Anitsu", mal.StatusLabelPT(status))
-			}
-			targets := make([]string, 0, len(matched))
-			for _, m := range matched {
-				targets = append(targets, m.AnitsuFolder())
 			}
 			fmt.Fprintf(os.Stderr, "MAL [%s]: %d anime(s) encontrados no Anitsu. Mapeando arquivos...\n",
 				mal.StatusLabelPT(status), len(targets))
@@ -457,8 +499,19 @@ func newMALDownloadCmd() *cobra.Command {
 				Force:       force,
 				Tracker:     tracker,
 			})
-			renderer.Finish(tracker.Snapshot())
-			return err
+			snap := tracker.Snapshot()
+			renderer.Finish(snap)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Download concluído: %d arquivo(s) (%s em %s • média %s) em %s\n",
+				snap.DoneFiles,
+				transfer.FormatBytes(snap.DoneBytes),
+				transfer.FormatElapsed(snap.Elapsed),
+				transfer.FormatSpeed(snap.AvgSpeedBPS),
+				outDir,
+			)
+			return nil
 		},
 	}
 	cmd.Flags().StringVarP(&status, "status", "s", "plan_to_watch", "Status MAL para baixar (plan_to_watch, watching, completed, ...)")
@@ -509,16 +562,13 @@ func newMALStreamCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			matched, err := loadMatchedMAL(ctx, status, "anime_title", true)
+			matched, err := loadMatchedMAL(ctx, status, "anime_title", true, false)
 			if err != nil {
 				return err
 			}
-			if len(matched) == 0 {
+			targets := uniqueMatchedFolders(matched)
+			if len(targets) == 0 {
 				return fmt.Errorf("nenhum anime em MAL [%s] disponível no Anitsu", mal.StatusLabelPT(status))
-			}
-			targets := make([]string, 0, len(matched))
-			for _, m := range matched {
-				targets = append(targets, m.AnitsuFolder())
 			}
 
 			if threads <= 0 {
@@ -581,11 +631,21 @@ func newMALStreamCmd() *cobra.Command {
 					SkipExisting:   skipExisting,
 					Tracker:        tracker,
 				})
-				renderer.Finish(tracker.Snapshot())
+				snap := tracker.Snapshot()
+				renderer.Finish(snap)
 				if err != nil {
 					return err
 				}
-				fmt.Printf("Concluído: %s (%s)\n", res.RemoteTarget, transfer.FormatBytes(res.CipherBytes))
+				avg := snap.AvgSpeedBPS
+				if avg <= 0 && res.Duration.Seconds() > 0 {
+					avg = float64(res.CipherBytes) / res.Duration.Seconds()
+				}
+				fmt.Printf("Concluído: %s (%s em %s • média %s)\n",
+					res.RemoteTarget,
+					transfer.FormatBytes(res.CipherBytes),
+					transfer.FormatElapsed(res.Duration),
+					transfer.FormatSpeed(avg),
+				)
 			}
 			return nil
 		},

@@ -40,8 +40,10 @@ type Snapshot struct {
 	CurrentDone   int64
 	CurrentTotal  int64
 	SpeedBPS      float64
+	AvgSpeedBPS   float64
 	ETA           time.Duration
 	Elapsed       time.Duration
+	ActiveElapsed time.Duration
 	ActiveWorkers int
 	Files         []FileProgress
 	Message       string
@@ -71,6 +73,9 @@ type Tracker struct {
 	err          error
 	startedAt    time.Time
 	transferAt   time.Time
+	finishedAt   time.Time
+	pausedAt     time.Time
+	pausedTotal  time.Duration
 	lastProgAt   time.Time
 	totalBytes   atomic.Int64
 	doneBytes    atomic.Int64
@@ -120,6 +125,9 @@ func (t *Tracker) SetClock(fn func() time.Time) {
 	now := fn()
 	t.startedAt = now
 	t.transferAt = time.Time{}
+	t.finishedAt = time.Time{}
+	t.pausedAt = time.Time{}
+	t.pausedTotal = 0
 	t.lastProgAt = time.Time{}
 	t.samples = []speedSample{{at: now, done: t.doneBytes.Load()}}
 	t.mu.Unlock()
@@ -144,6 +152,9 @@ func (t *Tracker) SetStage(st Stage, msg string) {
 		t.samples = []speedSample{{at: now, done: t.doneBytes.Load()}}
 	}
 	if st == StageDone || st == StageCancelled || st == StageError {
+		if t.finishedAt.IsZero() {
+			t.finishedAt = now
+		}
 		t.activity = ""
 	}
 	t.mu.Unlock()
@@ -175,11 +186,15 @@ func (t *Tracker) ClearActivity(expected string) {
 
 func (t *Tracker) SetError(err error) {
 	t.mu.Lock()
+	now := t.nowLocked()
 	t.err = err
 	if err != nil {
 		t.stage = StageError
 		t.message = err.Error()
 		t.activity = ""
+		if t.finishedAt.IsZero() {
+			t.finishedAt = now
+		}
 	}
 	t.mu.Unlock()
 	t.EmitForce()
@@ -294,9 +309,13 @@ func (t *Tracker) AddActiveWorkers(delta int64) {
 func (t *Tracker) Pause() {
 	t.paused.Store(true)
 	t.mu.Lock()
+	now := t.nowLocked()
 	if t.stage == StageRunning || t.stage == StageStreaming {
 		t.prePause = t.stage
 		t.stage = StagePaused
+		if t.pausedAt.IsZero() {
+			t.pausedAt = now
+		}
 	}
 	t.mu.Unlock()
 	t.EmitForce()
@@ -306,6 +325,12 @@ func (t *Tracker) Resume() {
 	t.paused.Store(false)
 	t.mu.Lock()
 	now := t.nowLocked()
+	if !t.pausedAt.IsZero() {
+		if now.After(t.pausedAt) {
+			t.pausedTotal += now.Sub(t.pausedAt)
+		}
+		t.pausedAt = time.Time{}
+	}
 	if t.stage == StagePaused {
 		if t.prePause != "" {
 			t.stage = t.prePause
@@ -347,15 +372,35 @@ func (t *Tracker) Snapshot() Snapshot {
 	defer t.mu.Unlock()
 
 	now := t.nowLocked()
-	if len(t.samples) == 0 || now.Sub(t.samples[len(t.samples)-1].at) >= 1*time.Second {
+	refNow := now
+	if !t.finishedAt.IsZero() {
+		refNow = t.finishedAt
+	}
+	if t.finishedAt.IsZero() && (len(t.samples) == 0 || now.Sub(t.samples[len(t.samples)-1].at) >= 1*time.Second) {
 		t.samples = append(t.samples, speedSample{at: now, done: done})
 		t.pruneSamplesLocked(now)
 	}
 
-	elapsed := now.Sub(t.startedAt)
+	elapsed := refNow.Sub(t.startedAt)
+	if elapsed < 0 {
+		elapsed = 0
+	}
 	activeElapsed := elapsed
 	if !t.transferAt.IsZero() {
-		activeElapsed = now.Sub(t.transferAt)
+		activeElapsed = refNow.Sub(t.transferAt)
+	}
+	pausedDur := t.pausedTotal
+	if !t.pausedAt.IsZero() && refNow.After(t.pausedAt) {
+		pausedDur += refNow.Sub(t.pausedAt)
+	}
+	activeElapsed -= pausedDur
+	if activeElapsed < 0 {
+		activeElapsed = 0
+	}
+
+	var avgSpeed float64
+	if done > 0 && activeElapsed.Seconds() >= 0.05 {
+		avgSpeed = float64(done) / activeElapsed.Seconds()
 	}
 
 	var speed float64
@@ -363,9 +408,7 @@ func (t *Tracker) Snapshot() Snapshot {
 	stalled := !t.lastProgAt.IsZero() && now.Sub(t.lastProgAt) >= speedStallCutoff
 	if !inactive && done > 0 {
 		if t.stage == StageDone {
-			if activeElapsed.Seconds() > 0.1 {
-				speed = float64(done) / activeElapsed.Seconds()
-			}
+			speed = avgSpeed
 		} else if !stalled {
 			// Primary: 30-second sliding window (does not collapse to 0 during
 			// normal 5-25s Google Drive chunk uploads).
@@ -379,7 +422,7 @@ func (t *Tracker) Snapshot() Snapshot {
 			}
 			// Fallback during ramp-up or long (>30s, <45s) single-chunk upload.
 			if speed == 0 && activeElapsed.Seconds() >= 0.25 {
-				speed = float64(done) / activeElapsed.Seconds()
+				speed = avgSpeed
 			}
 		}
 	}
@@ -403,8 +446,10 @@ func (t *Tracker) Snapshot() Snapshot {
 		CurrentDone:   t.currentDone,
 		CurrentTotal:  t.currentTotal,
 		SpeedBPS:      speed,
+		AvgSpeedBPS:   avgSpeed,
 		ETA:           eta,
 		Elapsed:       elapsed,
+		ActiveElapsed: activeElapsed,
 		ActiveWorkers: int(t.activeWrk.Load()),
 		Files:         filesCopy,
 		Message:       t.message,
@@ -473,4 +518,16 @@ func FormatDuration(d time.Duration) string {
 		return fmt.Sprintf("%dh%02dm%02ds", h, m, sec)
 	}
 	return fmt.Sprintf("%02d:%02d", m, sec)
+}
+
+// FormatElapsed formats elapsed durations cleanly, displaying tenths of a second
+// when under 1s instead of "00:00".
+func FormatElapsed(d time.Duration) string {
+	if d <= 0 {
+		return "00:00"
+	}
+	if d < time.Second {
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	}
+	return FormatDuration(d)
 }

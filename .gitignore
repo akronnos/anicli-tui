@@ -1,0 +1,12 @@
+# Reference repo (kept untouched)
+anigui-rust/
+
+# Build artifacts
+/anicli
+/anicli.exe
+*.test
+*.out
+coverage.txt
+
+# Local temporary / benchmark outputs
+.bench-tmp/

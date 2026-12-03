@@ -72,7 +72,7 @@ func BenchmarkTarEncryptStream(b *testing.B) {
 		}
 		tw := tar.NewWriter(ew)
 		if err := tw.WriteHeader(&tar.Header{
-			Name:     "Naruto/Season 1/ep01.mkv",
+			Name:     "Re-Zero/Season 1/ep01.mkv",
 			Mode:     0o644,
 			Size:     totalBytes,
 			ModTime:  time.Unix(1700000000, 0),

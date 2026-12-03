@@ -84,7 +84,7 @@ func BuildPlanWithCovers(
 			}
 
 			// Keep the LCA directory unchanged when user selected a subfolder
-			// (e.g. Naruto/Season 1) inside the anime folder (Naruto).
+			// (e.g. Re-Zero/Season 1) inside the anime folder (Re-Zero).
 			targetFolder := j.folder
 			if basePlan.CommonDirPath != "" && isStrictAncestor(j.folder, basePlan.CommonDirPath) {
 				targetFolder = basePlan.CommonDirPath

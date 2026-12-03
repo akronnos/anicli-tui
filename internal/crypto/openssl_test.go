@@ -151,7 +151,7 @@ func TestDecryptAndExtractTarAndZipSlipProtection(t *testing.T) {
 	}
 	tw := tar.NewWriter(ew)
 	data := []byte("episodio 01 dados")
-	if err := tw.WriteHeader(&tar.Header{Name: "Naruto/S1/ep01.mkv", Mode: 0o644, Size: int64(len(data))}); err != nil {
+	if err := tw.WriteHeader(&tar.Header{Name: "Re-Zero/S1/ep01.mkv", Mode: 0o644, Size: int64(len(data))}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tw.Write(data); err != nil {
@@ -168,7 +168,7 @@ func TestDecryptAndExtractTarAndZipSlipProtection(t *testing.T) {
 	if stats.Files != 1 || stats.Bytes != int64(len(data)) {
 		t.Fatalf("unexpected extract stats: %+v", stats)
 	}
-	got, err := os.ReadFile(filepath.Join(outDir, "Naruto", "S1", "ep01.mkv"))
+	got, err := os.ReadFile(filepath.Join(outDir, "Re-Zero", "S1", "ep01.mkv"))
 	if err != nil || !bytes.Equal(got, data) {
 		t.Fatalf("extracted file mismatch: (%q, %v)", string(got), err)
 	}

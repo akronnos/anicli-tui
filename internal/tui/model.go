@@ -9,12 +9,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/archive"
 	"anicli-tui/internal/auth"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
@@ -33,11 +35,12 @@ const (
 	TabCatalog
 	TabMAL
 	TabLists
+	TabRemote
 	TabTransfers
 	TabSettings
 )
 
-const tabCount = 7
+const tabCount = 8
 
 type ModalKind int
 
@@ -52,6 +55,8 @@ const (
 	ModalEditSetting
 	ModalMALLogin
 	ModalMALEdit
+	ModalRemotePeek
+	ModalRemoteRestore
 )
 
 type TransferJob struct {
@@ -74,12 +79,18 @@ type msgInitDone struct {
 }
 
 type msgDirLoaded struct {
+	seq     int
 	path    string
 	listing *anitsu.DirectoryListing
 	err     error
 }
 
 type msgCatalogLoaded struct {
+	entries []catalog.Entry
+	err     error
+}
+
+type msgCloudFoldersLoaded struct {
 	entries []catalog.Entry
 	err     error
 }
@@ -194,24 +205,32 @@ type Model struct {
 	gSearchOff     int
 
 	// Acervo (Browser)
-	curPath      string
-	dirLoading   bool
-	allFiles     []anitsu.FileInfo
-	visFiles     []anitsu.FileInfo
-	browserCur   int
-	browserOff   int
-	selected     map[string]bool // remotePath -> true
-	lastClickRow int
-	lastClickAt  time.Time
+	curPath             string
+	dirLoading          bool
+	allFiles            []anitsu.FileInfo
+	visFiles            []anitsu.FileInfo
+	browserSeq          int
+	browserCur          int
+	browserOff          int
+	browserPendingFocus string            // entry Name to focus when next listing arrives
+	browserDirFocus     map[string]string // dirPath -> last entered/focused entry Name
+	browserFallback     string            // if listing target as dir fails, open parent focused on leaf
+	selLocIdx           int               // cycles selected items when pressing 'o' in Acervo
+	selected            map[string]bool   // remotePath -> true
+	lastClickRow        int
+	lastClickAt         time.Time
 
-	// Catálogo
-	catLoading bool
-	catLoaded  bool
-	catAll     []catalog.Entry
-	catVis     []catalog.Entry
-	catLetter  rune // 0 = all
-	catCur     int
-	catOff     int
+	// Catálogo & live Anitsu Cloud folder index
+	catLoading   bool
+	catLoaded    bool
+	catAll       []catalog.Entry
+	catVis       []catalog.Entry
+	catLetter    rune // 0 = all
+	catCur       int
+	catOff       int
+	cloudLoading bool
+	cloudLoaded  bool
+	cloudFolders []catalog.Entry
 
 	// Listas
 	savedLists  []lists.SavedList
@@ -307,6 +326,54 @@ type Model struct {
 	malEditStatusIdx int
 	malEditScoreIn   textinput.Model
 	malEditEpsIn     textinput.Model
+
+	// Remote Archives (Remoto tab + Peek & Restore modals)
+	remoteSeq          int
+	remoteDir          string
+	remoteLoading      bool
+	remoteLoaded       bool
+	remoteErr          string
+	remoteEntries      []archive.RemoteEntry
+	remoteVis          []archive.RemoteEntry
+	remoteFilter       string
+	remoteCur          int
+	remoteOff          int
+	remotePendingFocus string
+	remotePathEdit     bool
+	remotePathIn       textinput.Model
+	remotePass         string // session-cached password for remote peek/restore
+
+	peekSeq         int
+	peekTarget      string
+	peekName        string
+	peekSize        int64
+	peekLoading     bool
+	peekErr         string
+	peekNeedPass    bool
+	peekPassIn      textinput.Model
+	peekIndex       *archive.ArchiveIndex
+	peekCache       map[string]*archive.ArchiveIndex
+	peekCancel      context.CancelFunc
+	peekDiscovered  *atomic.Int64
+	peekStartedAt   time.Time
+	peekRows        []peekRow
+	peekSelected    map[string]bool
+	peekFilter      string
+	peekFilterMode  bool
+	peekFilterIn    textinput.Model
+	peekCur         int
+
+	restoreTarget   string
+	restoreName     string
+	restoreSize     int64
+	restoreIndex    *archive.ArchiveIndex
+	restoreSelect   []string
+	restorePartial  bool
+	restoreForce    bool
+	restoreFromPeek bool
+	restoreFocus    int // 0=dest, 1=pass, 2=force, 3=partial/full
+	restoreDestIn   textinput.Model
+	restorePassIn   textinput.Model
 }
 
 func Run(ctx context.Context) error {
@@ -369,6 +436,7 @@ func NewModel(ctx context.Context) *Model {
 	esIn.CharLimit = 512
 
 	malCID, malSec, malRedir, malCode, malScore, malEps := newMALInputs()
+	remPathIn, peekPassIn, peekFiltIn, restDestIn, restPassIn := newRemoteInputs()
 
 	return &Model{
 		ctx:               ctx,
@@ -378,7 +446,10 @@ func NewModel(ctx context.Context) *Model {
 		authLoading:       true,
 		tab:               TabBrowser,
 		selected:          make(map[string]bool),
+		browserDirFocus:   make(map[string]string),
 		folderSizes:       make(map[string]cachedFolderSize),
+		peekCache:         make(map[string]*archive.ArchiveIndex),
+		peekSelected:      make(map[string]bool),
 		loginInput:        loginIn,
 		filterInput:       filterIn,
 		gSearchInput:      gSearchIn,
@@ -394,6 +465,11 @@ func NewModel(ctx context.Context) *Model {
 		malCodeIn:         malCode,
 		malEditScoreIn:    malScore,
 		malEditEpsIn:      malEps,
+		remotePathIn:      remPathIn,
+		peekPassIn:        peekPassIn,
+		peekFilterIn:      peekFiltIn,
+		restoreDestIn:     restDestIn,
+		restorePassIn:     restPassIn,
 		lastClickRow:      -1,
 	}
 }
@@ -445,14 +521,16 @@ func (m *Model) cmdInitAuth() tea.Cmd {
 }
 
 func (m *Model) cmdLoadDir(path string) tea.Cmd {
+	m.browserSeq++
+	seq := m.browserSeq
 	client := m.client
 	ctx := m.ctx
 	return func() tea.Msg {
 		if client == nil {
-			return msgDirLoaded{path: path, err: errors.New("não autenticado")}
+			return msgDirLoaded{seq: seq, path: path, err: errors.New("não autenticado")}
 		}
 		l, err := client.List(ctx, path)
-		return msgDirLoaded{path: path, listing: l, err: err}
+		return msgDirLoaded{seq: seq, path: path, listing: l, err: err}
 	}
 }
 
@@ -461,6 +539,29 @@ func (m *Model) cmdLoadCatalog(force bool) tea.Cmd {
 	return func() tea.Msg {
 		entries, err := catalog.LoadOrFetch(ctx, force, nil)
 		return msgCatalogLoaded{entries: entries, err: err}
+	}
+}
+
+func (m *Model) cmdLoadCloudFolders(force bool) tea.Cmd {
+	client := m.client
+	ctx := m.ctx
+	return func() tea.Msg {
+		var listFn catalog.CloudListFunc
+		if client != nil {
+			listFn = func(c context.Context, rp string) ([]catalog.CloudDirItem, error) {
+				l, err := client.List(c, rp)
+				if err != nil {
+					return nil, err
+				}
+				items := make([]catalog.CloudDirItem, len(l.Files))
+				for i, f := range l.Files {
+					items[i] = catalog.CloudDirItem{Name: f.Name, IsDirectory: f.IsDirectory}
+				}
+				return items, nil
+			}
+		}
+		entries, err := catalog.FetchCloudFolders(ctx, force, listFn)
+		return msgCloudFoldersLoaded{entries: entries, err: err}
 	}
 }
 
@@ -662,9 +763,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.userName = msg.userName
 		m.applyListing(msg.listing)
 		m.setToast(fmt.Sprintf("Conectado como %s", msg.userName), false)
-		// Pre-load catalog in background for instant search & covers
+		// Pre-load catalog and live cloud folder index in background for instant search, covers & MAL matching.
 		m.catLoading = true
-		return m, m.cmdLoadCatalog(false)
+		m.cloudLoading = true
+		return m, tea.Batch(m.cmdLoadCatalog(false), m.cmdLoadCloudFolders(false))
 
 	case msgLoginStarted:
 		if m.loginCB != nil {
@@ -702,18 +804,47 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.loginNote = ""
 		m.dirLoading = true
 		m.catLoading = true
+		m.cloudLoading = true
 		m.statusMsg = "Login realizado com sucesso!"
 		m.statusIsErr = false
-		return m, tea.Batch(m.cmdLoadDir(""), m.cmdLoadCatalog(false))
+		return m, tea.Batch(m.cmdLoadDir(""), m.cmdLoadCatalog(false), m.cmdLoadCloudFolders(false))
 
 	case msgDirLoaded:
+		if msg.seq != 0 && msg.seq != m.browserSeq {
+			return m, nil
+		}
 		m.dirLoading = false
 		if msg.err != nil {
+			if fb := strings.TrimSpace(m.browserFallback); fb != "" {
+				m.browserFallback = ""
+				return m, m.openPathLocation(fb)
+			}
+			m.browserPendingFocus = ""
 			m.statusMsg = "Erro ao abrir pasta: " + msg.err.Error()
 			m.statusIsErr = true
 			return m, nil
 		}
+		m.browserFallback = ""
 		m.applyListing(msg.listing)
+		return m, nil
+
+	case msgCloudFoldersLoaded:
+		m.cloudLoading = false
+		if msg.err == nil {
+			m.cloudLoaded = true
+			m.cloudFolders = msg.entries
+			if len(m.malRaw) > 0 {
+				m.rematchMAL()
+			}
+		}
+		return m, nil
+
+	case msgRemoteListDone:
+		m.handleRemoteListMsg(msg)
+		return m, nil
+
+	case msgRemotePeekDone:
+		m.handleRemotePeekMsg(msg)
 		return m, nil
 
 	case msgCatalogLoaded:
@@ -970,6 +1101,166 @@ func (m *Model) applyListing(l *anitsu.DirectoryListing) {
 	m.browserCur = 0
 	m.browserOff = 0
 	m.filterBrowser()
+	m.applyPendingBrowserFocus()
+}
+
+func (m *Model) applyPendingBrowserFocus() {
+	target := strings.TrimSpace(m.browserPendingFocus)
+	m.browserPendingFocus = ""
+	if target == "" {
+		return
+	}
+	idx := findBrowserEntryIndex(m.visFiles, target)
+	if idx < 0 && m.browserDirFocus != nil {
+		if fb := m.browserDirFocus[m.curPath]; fb != "" && fb != target {
+			idx = findBrowserEntryIndex(m.visFiles, fb)
+		}
+	}
+	if idx >= 0 {
+		m.browserCur = idx
+		m.browserOff = max(0, idx-2)
+	}
+}
+
+func findBrowserEntryIndex(files []anitsu.FileInfo, name string) int {
+	for i, f := range files {
+		if f.Name == name {
+			return i
+		}
+	}
+	for i, f := range files {
+		if strings.EqualFold(f.Name, name) {
+			return i
+		}
+	}
+	return -1
+}
+
+// splitRemoteParent splits "Animes/Letra R/Re-Zero" into ("Animes/Letra R", "Re-Zero"),
+// and "Animes" into ("", "Animes").
+func splitRemoteParent(p string) (parent, leaf string) {
+	trimmed := strings.Trim(strings.TrimSpace(p), "/")
+	if trimmed == "" {
+		return "", ""
+	}
+	if idx := strings.LastIndexByte(trimmed, '/'); idx >= 0 {
+		return trimmed[:idx], trimmed[idx+1:]
+	}
+	return "", trimmed
+}
+
+// looksLikeFilePath identifies common media, subtitle, image, document, and
+// archive file extensions without misclassifying folders containing dots
+// (such as "Dr. Stone" or "Re:Zero v2.0").
+func looksLikeFilePath(p string) bool {
+	_, leaf := splitRemoteParent(p)
+	dot := strings.LastIndexByte(leaf, '.')
+	if dot <= 0 || dot == len(leaf)-1 {
+		return false
+	}
+	ext := strings.ToLower(leaf[dot:])
+	switch ext {
+	case ".mkv", ".mp4", ".avi", ".webm", ".mov", ".m4v", ".ts", ".m2ts", ".mpg", ".mpeg", ".wmv", ".flv", ".ogm",
+		".flac", ".mp3", ".aac", ".m4a", ".opus", ".ogg", ".wav", ".ac3", ".dts", ".mka",
+		".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".sup", ".pgs",
+		".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".svg",
+		".nfo", ".txt", ".md", ".xml", ".json", ".sfv", ".md5", ".sha256",
+		".zip", ".rar", ".7z", ".tar", ".gz", ".xz", ".bz2", ".enc",
+		".cbz", ".cbr", ".pdf", ".epub", ".ttf", ".otf", ".ttc":
+		return true
+	}
+	return false
+}
+
+// openPathLocation switches to TabBrowser and opens the containing directory of
+// target, focusing the cursor directly on target's entry name.
+func (m *Model) openPathLocation(target string) tea.Cmd {
+	trimmed := strings.Trim(strings.TrimSpace(target), "/")
+	if trimmed == "" {
+		return nil
+	}
+	parent, leaf := splitRemoteParent(trimmed)
+	m.modal = ModalNone
+	m.tab = TabBrowser
+	m.gSearchFocused = false
+	m.gSearchInput.Blur()
+	m.filterActive = false
+	m.filterInput.Blur()
+	m.browserFilter = ""
+	m.filterInput.SetValue("")
+	m.browserFallback = ""
+	m.browserPendingFocus = leaf
+	if m.curPath == parent && len(m.allFiles) > 0 && !m.dirLoading {
+		m.filterBrowser()
+		if findBrowserEntryIndex(m.visFiles, leaf) >= 0 {
+			m.applyPendingBrowserFocus()
+			m.setToast("Local aberto: "+leaf, false)
+			return nil
+		}
+	}
+	m.dirLoading = true
+	return m.cmdLoadDir(parent)
+}
+
+// openPathInBrowser switches to TabBrowser and opens target as a directory.
+// If isKnownFile is true, or if listing target fails (because target is a file),
+// it automatically opens the parent directory with the cursor on that file.
+func (m *Model) openPathInBrowser(target string, isKnownFile bool) tea.Cmd {
+	trimmed := strings.Trim(strings.TrimSpace(target), "/")
+	if trimmed == "" {
+		return nil
+	}
+	if isKnownFile {
+		return m.openPathLocation(trimmed)
+	}
+	m.modal = ModalNone
+	m.tab = TabBrowser
+	m.gSearchFocused = false
+	m.gSearchInput.Blur()
+	m.filterActive = false
+	m.filterInput.Blur()
+	m.browserFilter = ""
+	m.filterInput.SetValue("")
+	m.browserPendingFocus = ""
+	m.browserFallback = trimmed
+	m.dirLoading = true
+	return m.cmdLoadDir(trimmed)
+}
+
+// openSearchWithQuery jumps to TabSearch pre-filled with query and immediately
+// triggers both local catalog and live Anitsu Cloud search.
+func (m *Model) openSearchWithQuery(query string) tea.Cmd {
+	q := strings.TrimSpace(query)
+	if m.tab != TabSearch {
+		m.prevTab = m.tab
+	}
+	m.modal = ModalNone
+	m.tab = TabSearch
+	m.filterActive = false
+	m.filterInput.Blur()
+	m.gSearchFocused = false
+	m.gSearchInput.Blur()
+	m.gSearchInput.SetValue(q)
+	m.gSearchQuery = q
+	m.gSearchServer = nil
+	m.gSearchErr = ""
+	m.gSearchCur = 0
+	m.gSearchOff = 0
+	m.rebuildGlobalSearch()
+	var cmds []tea.Cmd
+	if !m.catLoaded && !m.catLoading {
+		m.catLoading = true
+		cmds = append(cmds, m.cmdLoadCatalog(false))
+	}
+	if q != "" && m.client != nil {
+		m.gSearchSeq++
+		m.gSearchLoading = true
+		cmds = append(cmds, m.cmdServerSearch(m.gSearchSeq, q))
+	}
+	if len(cmds) == 0 {
+		return nil
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m *Model) filterBrowser() {
@@ -1026,6 +1317,22 @@ func (m *Model) rebuildGlobalSearch() {
 	if m.gSearchCur >= len(m.gSearchHits) {
 		m.gSearchCur = max(0, len(m.gSearchHits)-1)
 	}
+}
+
+func (m *Model) ensureMALIndexLoaded() tea.Cmd {
+	var cmds []tea.Cmd
+	if !m.catLoaded && !m.catLoading {
+		m.catLoading = true
+		cmds = append(cmds, m.cmdLoadCatalog(false))
+	}
+	if !m.cloudLoaded && !m.cloudLoading && m.client != nil {
+		m.cloudLoading = true
+		cmds = append(cmds, m.cmdLoadCloudFolders(false))
+	}
+	if len(cmds) == 0 {
+		return nil
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m *Model) openGlobalSearch() tea.Cmd {
@@ -1152,7 +1459,12 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// Local in-tab filter input active (Acervo 'f' or Catálogo '/')
+	// Remote path switcher input focused
+	if m.tab == TabRemote && m.remotePathEdit {
+		return m.handleRemoteKey(msg)
+	}
+
+	// Local in-tab filter input active (Acervo 'f', Catálogo '/', Remoto 'f')
 	if m.filterActive {
 		switch key {
 		case "esc":
@@ -1168,6 +1480,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			} else if m.tab == TabMAL {
 				m.malFilter = ""
 				m.filterMAL()
+			} else if m.tab == TabRemote {
+				m.remoteFilter = ""
+				m.filterRemoteEntries()
 			}
 			return m, nil
 		case "enter":
@@ -1186,6 +1501,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			} else if m.tab == TabMAL {
 				m.malFilter = m.filterInput.Value()
 				m.filterMAL()
+			} else if m.tab == TabRemote {
+				m.remoteFilter = m.filterInput.Value()
+				m.filterRemoteEntries()
 			}
 			return m, cmd
 		}
@@ -1219,6 +1537,13 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.filterInput.Focus()
 			return m, nil
 		}
+		if m.tab == TabRemote {
+			m.filterActive = true
+			m.filterInput.Placeholder = "Filtrar arquivos remotos..."
+			m.filterInput.SetValue(m.remoteFilter)
+			m.filterInput.Focus()
+			return m, nil
+		}
 		return m, m.openGlobalSearch()
 	case "1":
 		m.tab = TabBrowser
@@ -1234,18 +1559,17 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "4":
 		m.tab = TabMAL
-		if !m.catLoaded && !m.catLoading {
-			m.catLoading = true
-			return m, m.cmdLoadCatalog(false)
-		}
-		return m, nil
+		return m, m.ensureMALIndexLoaded()
 	case "5":
 		m.tab = TabLists
 		return m, m.cmdLoadLists()
 	case "6":
+		m.tab = TabRemote
+		return m, m.ensureRemoteLoaded()
+	case "7":
 		m.tab = TabTransfers
 		return m, nil
-	case "7":
+	case "8":
 		m.tab = TabSettings
 		return m, nil
 	case "tab":
@@ -1253,18 +1577,34 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.tab == TabSearch {
 			return m, m.openGlobalSearch()
 		}
-		if (m.tab == TabCatalog || m.tab == TabMAL) && !m.catLoaded && !m.catLoading {
+		if m.tab == TabCatalog && !m.catLoaded && !m.catLoading {
 			m.catLoading = true
 			return m, m.cmdLoadCatalog(false)
 		}
+		if m.tab == TabMAL {
+			return m, m.ensureMALIndexLoaded()
+		}
 		if m.tab == TabLists {
 			return m, m.cmdLoadLists()
+		}
+		if m.tab == TabRemote {
+			return m, m.ensureRemoteLoaded()
 		}
 		return m, nil
 	case "shift+tab":
 		m.tab = Tab((int(m.tab) + tabCount - 1) % tabCount)
 		if m.tab == TabSearch {
 			return m, m.openGlobalSearch()
+		}
+		if m.tab == TabCatalog && !m.catLoaded && !m.catLoading {
+			m.catLoading = true
+			return m, m.cmdLoadCatalog(false)
+		}
+		if m.tab == TabMAL {
+			return m, m.ensureMALIndexLoaded()
+		}
+		if m.tab == TabRemote {
+			return m, m.ensureRemoteLoaded()
 		}
 		return m, nil
 	}
@@ -1280,6 +1620,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleMALKey(key)
 	case TabLists:
 		return m.handleListsKey(key)
+	case TabRemote:
+		return m.handleRemoteKey(msg)
 	case TabTransfers:
 		return m.handleTransfersKey(key)
 	case TabSettings:
@@ -1349,11 +1691,13 @@ func (m *Model) handleSearchKey(key string) (tea.Model, tea.Cmd) {
 		m.statusIsErr = false
 	case "enter", "l", "right":
 		if len(m.gSearchHits) > 0 && m.gSearchCur < len(m.gSearchHits) {
-			target := m.gSearchHits[m.gSearchCur].Path
-			m.tab = TabBrowser
-			m.browserFilter = ""
-			m.dirLoading = true
-			return m, m.cmdLoadDir(target)
+			hit := m.gSearchHits[m.gSearchCur]
+			isFile := strings.EqualFold(hit.Kind, "file") || strings.EqualFold(hit.Kind, "arquivo") || looksLikeFilePath(hit.Path)
+			return m, m.openPathInBrowser(hit.Path, isFile)
+		}
+	case "o", "O":
+		if len(m.gSearchHits) > 0 && m.gSearchCur < len(m.gSearchHits) {
+			return m, m.openPathLocation(m.gSearchHits[m.gSearchCur].Path)
 		}
 	case "d":
 		targets := m.activeSearchTargets()
@@ -1410,6 +1754,12 @@ func (m *Model) handleBrowserKey(key string) (tea.Model, tea.Cmd) {
 		if len(m.visFiles) > 0 && m.browserCur < len(m.visFiles) {
 			f := m.visFiles[m.browserCur]
 			if f.IsDirectory {
+				if m.browserDirFocus == nil {
+					m.browserDirFocus = make(map[string]string)
+				}
+				m.browserDirFocus[m.curPath] = f.Name
+				m.browserPendingFocus = ""
+				m.browserFallback = ""
 				m.dirLoading = true
 				m.browserFilter = ""
 				m.filterInput.SetValue("")
@@ -1421,14 +1771,24 @@ func (m *Model) handleBrowserKey(key string) (tea.Model, tea.Cmd) {
 		}
 	case "backspace", "h", "left":
 		if m.curPath != "" {
-			parent := ""
-			if idx := strings.LastIndexByte(m.curPath, '/'); idx >= 0 {
-				parent = m.curPath[:idx]
-			}
+			parent, exited := splitRemoteParent(m.curPath)
+			m.browserPendingFocus = exited
+			m.browserFallback = ""
 			m.dirLoading = true
 			m.browserFilter = ""
 			m.filterInput.SetValue("")
 			return m, m.cmdLoadDir(parent)
+		}
+	case "o", "O":
+		if len(m.selected) > 0 {
+			sel := m.selectedList()
+			target := sel[m.selLocIdx%len(sel)]
+			m.selLocIdx = (m.selLocIdx + 1) % len(sel)
+			return m, m.openPathLocation(target)
+		}
+		if len(m.visFiles) > 0 && m.browserCur < len(m.visFiles) {
+			rp := paths.JoinRemote(m.curPath, m.visFiles[m.browserCur].Name)
+			m.setToast("Local atual: /"+rp, false)
 		}
 	case "f":
 		m.filterActive = true
@@ -1460,6 +1820,10 @@ func (m *Model) handleBrowserKey(key string) (tea.Model, tea.Cmd) {
 		m.statusMsg = "Seleção limpa"
 		m.statusIsErr = false
 	case "r":
+		if len(m.visFiles) > 0 && m.browserCur < len(m.visFiles) {
+			m.browserPendingFocus = m.visFiles[m.browserCur].Name
+		}
+		m.browserFallback = ""
 		m.dirLoading = true
 		return m, m.cmdLoadDir(m.curPath)
 	case "d":
@@ -1538,12 +1902,13 @@ func (m *Model) handleCatalogKey(key string) (tea.Model, tea.Cmd) {
 		m.selected = make(map[string]bool)
 		m.statusMsg = "Seleção limpa"
 		m.statusIsErr = false
-	case "enter":
+	case "enter", "l", "right":
 		if len(m.catVis) > 0 && m.catCur < len(m.catVis) {
-			folder := m.catVis[m.catCur].Folder()
-			m.tab = TabBrowser
-			m.dirLoading = true
-			return m, m.cmdLoadDir(folder)
+			return m, m.openPathInBrowser(m.catVis[m.catCur].Folder(), false)
+		}
+	case "o", "O":
+		if len(m.catVis) > 0 && m.catCur < len(m.catVis) {
+			return m, m.openPathLocation(m.catVis[m.catCur].Folder())
 		}
 	case "d":
 		targets := m.activeCatalogTargets()
@@ -1608,6 +1973,10 @@ func (m *Model) handleListsKey(key string) (tea.Model, tea.Cmd) {
 			m.selCur = 0
 			m.openSelectionModal()
 			m.setToast(fmt.Sprintf("Lista %q carregada na seleção (%d itens)", m.selOriginList, len(m.selected)), false)
+		}
+	case "o", "O":
+		if len(m.listPreview) > 0 {
+			return m, m.openPathLocation(m.listPreview[0])
 		}
 	case "n":
 		targets := m.selectedList()
@@ -1826,6 +2195,22 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.modal == ModalSelection && m.selAddMode {
 			return m.handleSelectionModalKey(msg)
 		}
+		if m.modal == ModalRemoteRestore && m.restoreFromPeek && m.peekIndex != nil {
+			m.modal = ModalRemotePeek
+			return m, nil
+		}
+		if m.modal == ModalRemotePeek {
+			if m.peekFilterMode || m.peekFilter != "" {
+				return m.handleRemotePeekModalKey(msg)
+			}
+			if m.peekCancel != nil {
+				m.peekCancel()
+				m.peekCancel = nil
+			}
+			m.peekLoading = false
+			m.modal = ModalNone
+			return m, nil
+		}
 		if m.modal == ModalMALLogin && m.malLoginCB != nil {
 			m.malLoginCB.Close()
 			m.malLoginCB = nil
@@ -1837,6 +2222,12 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch m.modal {
 	case ModalSelection:
 		return m.handleSelectionModalKey(msg)
+
+	case ModalRemotePeek:
+		return m.handleRemotePeekModalKey(msg)
+
+	case ModalRemoteRestore:
+		return m.handleRemoteRestoreModalKey(msg)
 
 	case ModalMALLogin:
 		return m.handleMALLoginModalKey(msg)
@@ -2022,6 +2413,10 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				if m.selCur > 0 {
 					m.selCur--
 				}
+			} else if m.modal == ModalRemotePeek {
+				if m.peekCur > 0 {
+					m.peekCur--
+				}
 			} else if m.modalScroll > 0 {
 				m.modalScroll--
 			}
@@ -2029,6 +2424,10 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			if m.modal == ModalSelection {
 				if m.selCur+1 < len(m.selected) {
 					m.selCur++
+				}
+			} else if m.modal == ModalRemotePeek {
+				if m.peekCur+1 < len(m.peekRows) {
+					m.peekCur++
 				}
 			} else {
 				m.modalScroll++
@@ -2065,8 +2464,14 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 						m.catLoading = true
 						return m, m.cmdLoadCatalog(false)
 					}
+					if m.tab == TabMAL {
+						return m, m.ensureMALIndexLoaded()
+					}
 					if m.tab == TabLists {
 						return m, m.cmdLoadLists()
+					}
+					if m.tab == TabRemote {
+						return m, m.ensureRemoteLoaded()
 					}
 					break
 				}
@@ -2101,7 +2506,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		listStart := 5
 		if msg.Y >= listStart && msg.Y < m.height-2 {
 			rowHeight := 1
-			if m.isNarrow() && (m.tab == TabBrowser || m.tab == TabSearch || m.tab == TabCatalog || m.tab == TabMAL) {
+			if m.isNarrow() && (m.tab == TabBrowser || m.tab == TabSearch || m.tab == TabCatalog || m.tab == TabMAL || m.tab == TabRemote) {
 				rowHeight = 2
 			}
 			relRow := (msg.Y - listStart) / rowHeight
@@ -2165,6 +2570,19 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				if idx >= 0 && idx < len(m.savedLists) {
 					m.listCur = idx
 					return m, m.cmdLoadListItems(m.savedLists[idx].Path)
+				}
+			case TabRemote:
+				idx := m.remoteOff + relRow
+				if idx >= 0 && idx < len(m.remoteVis) {
+					now := time.Now()
+					if idx == m.lastClickRow && now.Sub(m.lastClickAt) < 450*time.Millisecond {
+						m.remoteCur = idx
+						m.lastClickRow = -1
+						return m.handleRemoteKey(tea.KeyMsg{Type: tea.KeyEnter})
+					}
+					m.remoteCur = idx
+					m.lastClickRow = idx
+					m.lastClickAt = now
 				}
 			case TabSettings:
 				cfgRowH := 1
@@ -2242,6 +2660,8 @@ func (m *Model) applySettingEdit(key, val string) error {
 		m.settings.DownloadDir = val
 	case "default_remote":
 		m.settings.DefaultRemote = val
+		m.remoteDir = strings.TrimSpace(val)
+		m.remoteLoaded = false
 	case "default_password":
 		m.settings.DefaultPassword = val
 	case "threads":

@@ -1,0 +1,1133 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"sort"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"anicli-tui/internal/archive"
+	"anicli-tui/internal/config"
+	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/transfer"
+)
+
+// --- Async Bubble Tea messages for Remote Archives ---
+
+type msgRemoteListDone struct {
+	seq     int
+	dir     string
+	entries []archive.RemoteEntry
+	err     error
+}
+
+type msgRemotePeekDone struct {
+	seq   int
+	index *archive.ArchiveIndex
+	err   error
+}
+
+// peekRow represents either a collapsible/selectable folder group header or a
+// single file inside ModalRemotePeek.
+type peekRow struct {
+	IsDir     bool
+	Path      string // folder prefix (for IsDir) or full archive entry path
+	Label     string // display name
+	Size      int64
+	FileCount int // populated for folder headers
+}
+
+func newRemoteInputs() (pathIn, peekPassIn, peekFilterIn, restDestIn, restPassIn textinput.Model) {
+	pathIn = textinput.New()
+	pathIn.Placeholder = "gdrive:Animes/Backups"
+	pathIn.CharLimit = 256
+
+	peekPassIn = textinput.New()
+	peekPassIn.Placeholder = "Digite a senha do .tar.enc"
+	peekPassIn.EchoMode = textinput.EchoPassword
+	peekPassIn.EchoCharacter = '•'
+	peekPassIn.CharLimit = 256
+
+	peekFilterIn = textinput.New()
+	peekFilterIn.Placeholder = "Filtrar arquivos (ex.: Season 2, ep01, .srt)..."
+	peekFilterIn.CharLimit = 160
+
+	restDestIn = textinput.New()
+	restDestIn.Placeholder = "Diretório de destino"
+	restDestIn.CharLimit = 512
+
+	restPassIn = textinput.New()
+	restPassIn.Placeholder = "(vazio = senha em uso/padrão)"
+	restPassIn.EchoMode = textinput.EchoPassword
+	restPassIn.EchoCharacter = '•'
+	restPassIn.CharLimit = 256
+	return
+}
+
+func (m *Model) effectiveRemotePassword(explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	if m.remotePass != "" {
+		return m.remotePass
+	}
+	if env := os.Getenv(config.EnvPasswordVar); env != "" {
+		return env
+	}
+	return m.settings.DefaultPassword
+}
+
+func (m *Model) ensureRemoteLoaded() tea.Cmd {
+	if m.remoteDir == "" {
+		m.remoteDir = strings.TrimSpace(m.settings.DefaultRemote)
+	}
+	if m.remoteDir == "" || m.remoteLoading || m.remoteLoaded {
+		return nil
+	}
+	return m.loadRemoteDir(m.remoteDir)
+}
+
+func (m *Model) loadRemoteDir(dir string) tea.Cmd {
+	return m.loadRemoteDirFocus(dir, "")
+}
+
+func (m *Model) loadRemoteDirFocus(dir, focusName string) tea.Cmd {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		m.remoteErr = "Nenhum remoto configurado (pressione 'g' ou configure em 8Cfg)"
+		return nil
+	}
+	m.remoteSeq++
+	seq := m.remoteSeq
+	m.remoteDir = dir
+	m.remoteLoading = true
+	m.remoteErr = ""
+	m.remoteFilter = ""
+	m.remoteCur = 0
+	m.remoteOff = 0
+	m.remotePendingFocus = strings.TrimSpace(focusName)
+
+	ctx := m.ctx
+	bin := m.settings.RcloneBin
+	flags := append([]string(nil), m.settings.RcloneFlags...)
+	return func() tea.Msg {
+		entries, err := archive.ListRemote(ctx, archive.ListOptions{
+			RemoteDir:   dir,
+			RcloneBin:   bin,
+			RcloneFlags: flags,
+		})
+		return msgRemoteListDone{seq: seq, dir: dir, entries: entries, err: err}
+	}
+}
+
+func (m *Model) filterRemoteEntries() {
+	q := strings.ToLower(strings.TrimSpace(m.remoteFilter))
+	if q == "" {
+		m.remoteVis = append([]archive.RemoteEntry(nil), m.remoteEntries...)
+	} else {
+		m.remoteVis = nil
+		for _, e := range m.remoteEntries {
+			if strings.Contains(strings.ToLower(e.Name), q) || strings.Contains(strings.ToLower(e.RelPath), q) {
+				m.remoteVis = append(m.remoteVis, e)
+			}
+		}
+	}
+	if m.remoteCur >= len(m.remoteVis) {
+		m.remoteCur = max(0, len(m.remoteVis)-1)
+	}
+	if m.remoteOff > m.remoteCur {
+		m.remoteOff = m.remoteCur
+	}
+}
+
+func (m *Model) openRemotePeekModal(entry archive.RemoteEntry) tea.Cmd {
+	if m.peekCancel != nil {
+		m.peekCancel()
+		m.peekCancel = nil
+	}
+	m.peekTarget = entry.RemotePath
+	m.peekName = entry.Name
+	m.peekSize = entry.Size
+	m.peekIndex = nil
+	m.peekRows = nil
+	m.peekSelected = make(map[string]bool)
+	m.peekFilter = ""
+	m.peekFilterMode = false
+	m.peekFilterIn.SetValue("")
+	m.peekFilterIn.Blur()
+	m.peekCur = 0
+	m.peekErr = ""
+	m.modalScroll = 0
+	m.modal = ModalRemotePeek
+
+	// Instant reopen from in-memory session cache if already peeked!
+	if m.peekCache != nil {
+		if cached, ok := m.peekCache[entry.RemotePath]; ok && cached != nil && (entry.Size <= 0 || cached.CipherSize == entry.Size) {
+			m.peekLoading = false
+			m.peekNeedPass = false
+			m.peekPassIn.Blur()
+			m.peekIndex = cached
+			m.rebuildPeekRows()
+			return nil
+		}
+	}
+
+	pass := m.effectiveRemotePassword("")
+	if pass == "" {
+		m.peekLoading = false
+		m.peekNeedPass = true
+		m.peekPassIn.SetValue("")
+		m.peekPassIn.Focus()
+		return nil
+	}
+	m.peekNeedPass = false
+	m.peekPassIn.Blur()
+	return m.startRemotePeek(pass)
+}
+
+func (m *Model) startRemotePeek(password string) tea.Cmd {
+	if m.peekCancel != nil {
+		m.peekCancel()
+		m.peekCancel = nil
+	}
+	m.peekSeq++
+	seq := m.peekSeq
+	m.peekLoading = true
+	m.peekErr = ""
+	m.peekNeedPass = false
+	m.peekPassIn.Blur()
+	m.remotePass = password
+
+	peekCtx, cancel := context.WithCancel(m.ctx)
+	m.peekCancel = cancel
+	counter := &atomic.Int64{}
+	m.peekDiscovered = counter
+	m.peekStartedAt = time.Now()
+
+	target := m.peekTarget
+	knownSize := m.peekSize
+	bin := m.settings.RcloneBin
+	flags := append([]string(nil), m.settings.RcloneFlags...)
+	return func() tea.Msg {
+		idx, err := archive.Peek(peekCtx, target, archive.PeekOptions{
+			Password:    password,
+			RcloneBin:   bin,
+			RcloneFlags: flags,
+			KnownSize:   knownSize,
+			OnEntry: func(count int, _ crypto.TarEntryMeta) {
+				counter.Store(int64(count))
+			},
+		})
+		return msgRemotePeekDone{seq: seq, index: idx, err: err}
+	}
+}
+
+func (m *Model) rebuildPeekRows() {
+	m.peekRows = nil
+	if m.peekIndex == nil {
+		return
+	}
+	q := strings.ToLower(strings.TrimSpace(m.peekFilter))
+
+	// Collect filtered regular files grouped by parent directory.
+	type dirGroup struct {
+		dir   string
+		files []crypto.TarEntryMeta
+		bytes int64
+	}
+	groupMap := make(map[string]*dirGroup)
+	var dirOrder []string
+
+	for _, e := range m.peekIndex.Entries {
+		if e.IsDir {
+			continue
+		}
+		if q != "" && !strings.Contains(strings.ToLower(e.Path), q) {
+			continue
+		}
+		d := path.Dir(e.Path)
+		if d == "." {
+			d = ""
+		}
+		g, ok := groupMap[d]
+		if !ok {
+			g = &dirGroup{dir: d}
+			groupMap[d] = g
+			dirOrder = append(dirOrder, d)
+		}
+		g.files = append(g.files, e)
+		g.bytes += e.Size
+	}
+
+	sort.Strings(dirOrder)
+	for _, d := range dirOrder {
+		g := groupMap[d]
+		sort.Slice(g.files, func(i, j int) bool {
+			return strings.ToLower(g.files[i].Path) < strings.ToLower(g.files[j].Path)
+		})
+		if d != "" {
+			m.peekRows = append(m.peekRows, peekRow{
+				IsDir:     true,
+				Path:      d,
+				Label:     d,
+				Size:      g.bytes,
+				FileCount: len(g.files),
+			})
+		}
+		for _, f := range g.files {
+			lbl := path.Base(f.Path)
+			if d != "" {
+				lbl = "  " + lbl
+			}
+			m.peekRows = append(m.peekRows, peekRow{
+				IsDir: false,
+				Path:  f.Path,
+				Label: lbl,
+				Size:  f.Size,
+			})
+		}
+	}
+	if m.peekCur >= len(m.peekRows) {
+		m.peekCur = max(0, len(m.peekRows)-1)
+	}
+}
+
+func (m *Model) peekDirState(dirPrefix string) (selectedCount, totalCount int) {
+	if m.peekIndex == nil {
+		return 0, 0
+	}
+	prefix := strings.TrimRight(dirPrefix, "/") + "/"
+	for _, e := range m.peekIndex.Entries {
+		if e.IsDir {
+			continue
+		}
+		if strings.HasPrefix(e.Path, prefix) {
+			totalCount++
+			if m.peekSelected[e.Path] {
+				selectedCount++
+			}
+		}
+	}
+	return selectedCount, totalCount
+}
+
+func (m *Model) togglePeekDir(dirPrefix string) {
+	if m.peekIndex == nil {
+		return
+	}
+	selCount, totCount := m.peekDirState(dirPrefix)
+	selectAll := selCount < totCount
+	prefix := strings.TrimRight(dirPrefix, "/") + "/"
+	for _, e := range m.peekIndex.Entries {
+		if e.IsDir {
+			continue
+		}
+		if strings.HasPrefix(e.Path, prefix) {
+			if selectAll {
+				m.peekSelected[e.Path] = true
+			} else {
+				delete(m.peekSelected, e.Path)
+			}
+		}
+	}
+}
+
+func (m *Model) peekSelectedPathsAndBytes() (selectedPaths []string, totalBytes int64) {
+	if m.peekIndex == nil {
+		return nil, 0
+	}
+	for _, e := range m.peekIndex.Entries {
+		if !e.IsDir && m.peekSelected[e.Path] {
+			selectedPaths = append(selectedPaths, e.Path)
+			totalBytes += e.Size
+		}
+	}
+	return selectedPaths, totalBytes
+}
+
+func (m *Model) openRemoteRestoreModal(target, name string, knownSize int64, idx *archive.ArchiveIndex, selectPaths []string, fromPeek bool) {
+	m.restoreTarget = target
+	m.restoreName = name
+	m.restoreSize = knownSize
+	m.restoreIndex = idx
+	m.restoreSelect = append([]string(nil), selectPaths...)
+	m.restorePartial = len(selectPaths) > 0
+	m.restoreForce = false
+	m.restoreFromPeek = fromPeek
+	m.restoreFocus = 0
+	m.modalScroll = 0
+
+	m.restoreDestIn.SetValue(m.settings.DownloadDir)
+	m.restorePassIn.SetValue("")
+	switch {
+	case m.remotePass != "":
+		m.restorePassIn.Placeholder = "(usando senha da sessão)"
+	case os.Getenv(config.EnvPasswordVar) != "":
+		m.restorePassIn.Placeholder = "(usando " + config.EnvPasswordVar + ")"
+	case m.settings.DefaultPassword != "":
+		m.restorePassIn.Placeholder = "(usando senha padrão)"
+	default:
+		m.restorePassIn.Placeholder = "Digite a senha do .tar.enc"
+	}
+	m.syncRestoreFocus()
+	m.modal = ModalRemoteRestore
+}
+
+func (m *Model) syncRestoreFocus() {
+	m.restoreDestIn.Blur()
+	m.restorePassIn.Blur()
+	switch m.restoreFocus {
+	case 0:
+		m.restoreDestIn.Focus()
+	case 1:
+		m.restorePassIn.Focus()
+	}
+}
+
+func (m *Model) startRestoreJob(target, name string, knownSize int64, destDir, password string, selectPaths []string, idx *archive.ArchiveIndex, force bool) {
+	prefix := "↓ Restaurar "
+	if len(selectPaths) > 0 {
+		prefix = fmt.Sprintf("↓ Parcial (%d) ", len(selectPaths))
+	}
+	label := prefix + nonEmptyStr(name, lastSeg(target))
+	job, jobCtx := m.addJob("restore", label)
+	settings := m.settings
+	selCopy := append([]string(nil), selectPaths...)
+
+	go func() {
+		defer func() {
+			m.jobsMu.Lock()
+			job.Done = true
+			m.jobsMu.Unlock()
+		}()
+		_, err := archive.Restore(jobCtx, target, archive.RestoreOptions{
+			DestDir:     destDir,
+			Password:    password,
+			SelectPaths: selCopy,
+			Index:       idx,
+			KnownSize:   knownSize,
+			Force:       force,
+			RcloneBin:   settings.RcloneBin,
+			RcloneFlags: settings.RcloneFlags,
+			Tracker:     job.Tracker,
+		})
+		if err != nil {
+			snap := job.Tracker.Snapshot()
+			if snap.Stage != transfer.StageError && snap.Stage != transfer.StageCancelled {
+				job.Tracker.SetError(err)
+			}
+		}
+	}()
+}
+
+// --- Key handlers ---
+
+func (m *Model) handleRemoteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+
+	if m.remotePathEdit {
+		switch key {
+		case "esc":
+			m.remotePathEdit = false
+			m.remotePathIn.Blur()
+			return m, nil
+		case "enter":
+			val := strings.TrimSpace(m.remotePathIn.Value())
+			m.remotePathEdit = false
+			m.remotePathIn.Blur()
+			if val != "" {
+				return m, m.loadRemoteDir(val)
+			}
+			return m, nil
+		default:
+			var cmd tea.Cmd
+			m.remotePathIn, cmd = m.remotePathIn.Update(msg)
+			return m, cmd
+		}
+	}
+
+	switch key {
+	case "up", "k":
+		if m.remoteCur > 0 {
+			m.remoteCur--
+		}
+	case "down", "j":
+		if m.remoteCur+1 < len(m.remoteVis) {
+			m.remoteCur++
+		}
+	case "pgup":
+		m.remoteCur = max(0, m.remoteCur-10)
+	case "pgdown":
+		m.remoteCur = min(max(0, len(m.remoteVis)-1), m.remoteCur+10)
+	case "g":
+		m.remotePathEdit = true
+		m.remotePathIn.SetValue(nonEmptyStr(m.remoteDir, m.settings.DefaultRemote))
+		m.remotePathIn.Focus()
+		return m, nil
+	case "f":
+		m.filterActive = true
+		m.filterInput.Placeholder = "Filtrar arquivos remotos..."
+		m.filterInput.SetValue(m.remoteFilter)
+		m.filterInput.Focus()
+		return m, nil
+	case "u":
+		dir := nonEmptyStr(m.remoteDir, m.settings.DefaultRemote)
+		if dir != "" {
+			focusName := ""
+			if len(m.remoteVis) > 0 && m.remoteCur < len(m.remoteVis) {
+				focusName = m.remoteVis[m.remoteCur].Name
+			}
+			return m, m.loadRemoteDirFocus(dir, focusName)
+		}
+		m.setToast("Configure default_remote em 8Cfg ou pressione 'g'", true)
+	case "backspace", "left", "h":
+		if parent, ok := archive.ParentRemoteDir(m.remoteDir, ""); ok {
+			_, exited := archive.SplitRemoteParent(strings.TrimRight(m.remoteDir, "/"))
+			return m, m.loadRemoteDirFocus(parent, exited)
+		}
+	case "enter", "right", "l":
+		if len(m.remoteVis) > 0 && m.remoteCur < len(m.remoteVis) {
+			entry := m.remoteVis[m.remoteCur]
+			if entry.IsDir {
+				return m, m.loadRemoteDir(entry.RemotePath)
+			}
+			if entry.IsArchive {
+				return m, m.openRemotePeekModal(entry)
+			}
+			m.setToast("Apenas contêineres .tar.enc podem ser inspecionados", true)
+		}
+	case "p", "i":
+		if len(m.remoteVis) > 0 && m.remoteCur < len(m.remoteVis) {
+			entry := m.remoteVis[m.remoteCur]
+			if entry.IsArchive {
+				return m, m.openRemotePeekModal(entry)
+			}
+			m.setToast("Selecione um arquivo .tar.enc para espiar", true)
+		}
+	case "r":
+		if len(m.remoteVis) > 0 && m.remoteCur < len(m.remoteVis) {
+			entry := m.remoteVis[m.remoteCur]
+			if entry.IsArchive {
+				var cachedIdx *archive.ArchiveIndex
+				if m.peekCache != nil {
+					cachedIdx = m.peekCache[entry.RemotePath]
+				}
+				m.openRemoteRestoreModal(entry.RemotePath, entry.Name, entry.Size, cachedIdx, nil, false)
+				return m, nil
+			}
+			m.setToast("Selecione um arquivo .tar.enc para restaurar", true)
+		}
+	case "esc":
+		if m.remoteFilter != "" {
+			m.remoteFilter = ""
+			m.filterRemoteEntries()
+		}
+	}
+	return m, nil
+}
+
+func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+
+	if m.peekNeedPass {
+		switch key {
+		case "esc":
+			m.modal = ModalNone
+			return m, nil
+		case "enter":
+			pass := m.peekPassIn.Value()
+			if pass == "" {
+				m.peekErr = "Informe a senha para abrir o índice"
+				return m, nil
+			}
+			return m, m.startRemotePeek(pass)
+		default:
+			var cmd tea.Cmd
+			m.peekPassIn, cmd = m.peekPassIn.Update(msg)
+			return m, cmd
+		}
+	}
+
+	if m.peekFilterMode {
+		switch key {
+		case "esc":
+			m.peekFilterMode = false
+			m.peekFilterIn.Blur()
+			m.peekFilter = ""
+			m.peekFilterIn.SetValue("")
+			m.rebuildPeekRows()
+			return m, nil
+		case "enter":
+			m.peekFilterMode = false
+			m.peekFilterIn.Blur()
+			return m, nil
+		default:
+			var cmd tea.Cmd
+			m.peekFilterIn, cmd = m.peekFilterIn.Update(msg)
+			m.peekFilter = m.peekFilterIn.Value()
+			m.rebuildPeekRows()
+			return m, cmd
+		}
+	}
+
+	switch key {
+	case "esc":
+		if m.peekFilter != "" {
+			m.peekFilter = ""
+			m.peekFilterIn.SetValue("")
+			m.rebuildPeekRows()
+			return m, nil
+		}
+		m.modal = ModalNone
+		return m, nil
+	case "q":
+		if m.peekCancel != nil {
+			m.peekCancel()
+			m.peekCancel = nil
+		}
+		m.peekLoading = false
+		m.modal = ModalNone
+		return m, nil
+	case "t":
+		m.modal = ModalNone
+		m.tab = TabTransfers
+		return m, nil
+	case "u":
+		if m.peekCache != nil {
+			delete(m.peekCache, m.peekTarget)
+		}
+		if pass := m.effectiveRemotePassword(""); pass != "" {
+			return m, m.startRemotePeek(pass)
+		}
+		m.peekNeedPass = true
+		m.peekPassIn.SetValue("")
+		m.peekPassIn.Focus()
+		return m, nil
+	case "up", "k":
+		if m.peekCur > 0 {
+			m.peekCur--
+		}
+	case "down", "j":
+		if m.peekCur+1 < len(m.peekRows) {
+			m.peekCur++
+		}
+	case "pgup":
+		m.peekCur = max(0, m.peekCur-8)
+	case "pgdown":
+		m.peekCur = min(max(0, len(m.peekRows)-1), m.peekCur+8)
+	case "/", "f":
+		if m.peekIndex != nil {
+			m.peekFilterMode = true
+			m.peekFilterIn.SetValue(m.peekFilter)
+			m.peekFilterIn.Focus()
+		}
+	case "p":
+		// Re-prompt for password (e.g. if wrong password was used for this archive).
+		m.peekNeedPass = true
+		m.peekErr = ""
+		m.peekPassIn.SetValue("")
+		m.peekPassIn.Focus()
+	case " ":
+		if m.peekIndex != nil && len(m.peekRows) > 0 && m.peekCur < len(m.peekRows) {
+			row := m.peekRows[m.peekCur]
+			if row.IsDir {
+				m.togglePeekDir(row.Path)
+			} else {
+				if m.peekSelected[row.Path] {
+					delete(m.peekSelected, row.Path)
+				} else {
+					m.peekSelected[row.Path] = true
+				}
+			}
+		}
+	case "a":
+		if m.peekIndex != nil {
+			for _, row := range m.peekRows {
+				if !row.IsDir {
+					m.peekSelected[row.Path] = true
+				}
+			}
+		}
+	case "c":
+		m.peekSelected = make(map[string]bool)
+	case "R":
+		if m.peekIndex != nil {
+			m.openRemoteRestoreModal(m.peekTarget, m.peekName, m.peekSize, m.peekIndex, nil, true)
+		}
+	case "r", "enter":
+		if m.peekIndex == nil {
+			return m, nil
+		}
+		sel, _ := m.peekSelectedPathsAndBytes()
+		if len(sel) == 0 && len(m.peekRows) > 0 && m.peekCur < len(m.peekRows) {
+			// Restore the currently focused file or folder directly!
+			sel = []string{m.peekRows[m.peekCur].Path}
+		}
+		m.openRemoteRestoreModal(m.peekTarget, m.peekName, m.peekSize, m.peekIndex, sel, true)
+	}
+	return m, nil
+}
+
+func (m *Model) handleRemoteRestoreModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	maxField := 2
+	if len(m.restoreSelect) > 0 {
+		maxField = 3
+	}
+
+	switch key {
+	case "tab", "down":
+		m.restoreFocus = (m.restoreFocus + 1) % (maxField + 1)
+		m.syncRestoreFocus()
+		return m, nil
+	case "shift+tab", "up":
+		m.restoreFocus = (m.restoreFocus + maxField) % (maxField + 1)
+		m.syncRestoreFocus()
+		return m, nil
+	case " ":
+		if m.restoreFocus == 2 {
+			m.restoreForce = !m.restoreForce
+			return m, nil
+		}
+		if m.restoreFocus == 3 && len(m.restoreSelect) > 0 {
+			m.restorePartial = !m.restorePartial
+			return m, nil
+		}
+	case "enter":
+		if m.restoreFocus == 2 {
+			m.restoreForce = !m.restoreForce
+			return m, nil
+		}
+		if m.restoreFocus == 3 && len(m.restoreSelect) > 0 {
+			m.restorePartial = !m.restorePartial
+			return m, nil
+		}
+		dest := strings.TrimSpace(m.restoreDestIn.Value())
+		if dest == "" {
+			dest = m.settings.DownloadDir
+		}
+		pass := m.effectiveRemotePassword(m.restorePassIn.Value())
+		if pass == "" {
+			m.setToast("Informe a senha do contêiner .tar.enc", true)
+			m.restoreFocus = 1
+			m.syncRestoreFocus()
+			return m, nil
+		}
+		m.remotePass = pass
+
+		var sel []string
+		if m.restorePartial && len(m.restoreSelect) > 0 {
+			sel = m.restoreSelect
+		}
+		m.startRestoreJob(m.restoreTarget, m.restoreName, m.restoreSize, dest, pass, sel, m.restoreIndex, m.restoreForce)
+
+		// Keep the peeked archive open after starting a partial restore so the
+		// user can continue browsing or queuing more files without re-peeking!
+		if m.restoreFromPeek && len(sel) > 0 && m.peekIndex != nil {
+			m.peekSelected = make(map[string]bool)
+			m.modal = ModalRemotePeek
+			m.setToast(fmt.Sprintf("Restauração parcial iniciada (%d seleção(ões)) · 't' abre 7Trf", len(sel)), false)
+			return m, nil
+		}
+		m.modal = ModalNone
+		m.tab = TabTransfers
+		return m, nil
+	}
+
+	var cmd tea.Cmd
+	switch m.restoreFocus {
+	case 0:
+		m.restoreDestIn, cmd = m.restoreDestIn.Update(msg)
+	case 1:
+		m.restorePassIn, cmd = m.restorePassIn.Update(msg)
+	}
+	return m, cmd
+}
+
+// --- Views ---
+
+func (m *Model) viewRemote(w, h int) string {
+	if !m.isNarrow() {
+		leftW := (w * 64) / 100
+		rightW := w - leftW - 1
+		return lipgloss.JoinHorizontal(lipgloss.Top, m.viewRemoteList(leftW, h), " ", m.viewSidebar(rightW, h))
+	}
+	return m.viewRemoteList(w, h)
+}
+
+func (m *Model) viewRemoteList(w, h int) string {
+	var topLines []string
+
+	curDir := nonEmptyStr(m.remoteDir, m.settings.DefaultRemote)
+	var archCount int
+	var totalBytes int64
+	for _, e := range m.remoteVis {
+		if e.IsArchive {
+			archCount++
+			totalBytes += e.Size
+		}
+	}
+	headLabel := "◈ " + nonEmptyStr(curDir, "(remoto não configurado)")
+	metaTag := ""
+	if archCount > 0 {
+		metaTag = fmt.Sprintf(" (%d·%s)", archCount, transfer.FormatBytes(totalBytes))
+	} else if len(m.remoteVis) > 0 {
+		metaTag = fmt.Sprintf(" (%d)", len(m.remoteVis))
+	}
+	topLines = append(topLines, truncW(" "+styleCyan.Render(truncLeft(headLabel, max(12, w-len(metaTag)-2)))+styleMuted.Render(metaTag), w))
+
+	if m.remotePathEdit {
+		m.remotePathIn.Width = max(12, w-10)
+		topLines = append(topLines, " "+styleAccent.Render("Remoto: ")+m.remotePathIn.View())
+	} else if m.filterActive && m.tab == TabRemote {
+		m.filterInput.Width = max(12, w-10)
+		topLines = append(topLines, " "+styleAccent.Render("Filtro: ")+m.filterInput.View())
+	} else if q := strings.TrimSpace(m.remoteFilter); q != "" {
+		topLines = append(topLines, " "+styleAmber.Render(truncW("Filtro: "+q+" (Esc limpa)", w-2)))
+	} else if h >= 10 {
+		topLines = append(topLines, " "+styleDim.Render(truncW("Enter/p:Espiar  r:Restaurar  g:Caminho  u:Atual.", w-2)))
+	}
+
+	var previewBlock string
+	previewH := 0
+	if m.isNarrow() && m.height >= 22 && h >= 14 && len(m.remoteVis) > 0 && m.remoteCur < len(m.remoteVis) {
+		e := m.remoteVis[m.remoteCur]
+		tag := "PASTA"
+		if e.IsArchive {
+			tag = "TAR.ENC · " + transfer.FormatBytes(e.Size)
+		} else if !e.IsDir {
+			tag = transfer.FormatBytes(e.Size)
+		}
+		previewBlock = renderFocusedPreview(w, e.Name, tag, e.RemotePath)
+		previewH = lipgloss.Height(previewBlock)
+	}
+
+	availH := max(2, h-len(topLines)-previewH)
+	rowH := 1
+	if m.isNarrow() {
+		rowH = 2
+	}
+	visibleRows := max(1, availH/rowH)
+	if m.remoteCur < m.remoteOff {
+		m.remoteOff = m.remoteCur
+	}
+	if m.remoteCur >= m.remoteOff+visibleRows {
+		m.remoteOff = m.remoteCur - visibleRows + 1
+	}
+	if maxOff := max(0, len(m.remoteVis)-visibleRows); m.remoteOff > maxOff {
+		m.remoteOff = maxOff
+	}
+	if arrows := scrollBadge(m.remoteOff, visibleRows, len(m.remoteVis)); arrows != "" && len(topLines) > 1 {
+		topLines[1] = truncW(topLines[1]+" "+styleMuted.Render(arrows), w)
+	}
+
+	var listLines []string
+	switch {
+	case m.remoteLoading:
+		listLines = append(listLines, "", " "+styleCyan.Render(truncW("Listando arquivos no remoto rclone…", w-2)))
+	case m.remoteErr != "":
+		listLines = append(listLines, "")
+		for _, ln := range strings.Split(wrapHard("Erro: "+m.remoteErr, max(12, w-2)), "\n") {
+			listLines = append(listLines, " "+styleRed.Render(ln))
+		}
+		listLines = append(listLines, "", " "+styleDim.Render(truncW("g:Informar caminho  u:Tentar novamente  8Cfg:Configurar", w-2)))
+	case curDir == "":
+		listLines = append(listLines, "")
+		listLines = append(listLines, " "+styleAmber.Render(truncW("Nenhum remoto rclone configurado.", w-2)))
+		listLines = append(listLines, " "+styleMuted.Render(truncW("Pressione 'g' para abrir um remoto (ex.: gdrive:Animes)", w-2)))
+		listLines = append(listLines, " "+styleDim.Render(truncW("ou defina 'Remoto padrão' na aba 8Cfg.", w-2)))
+	case len(m.remoteVis) == 0:
+		listLines = append(listLines, "", " "+styleMuted.Render(truncW("Nenhum contêiner .tar.enc nesta pasta.", w-2)))
+		listLines = append(listLines, " "+styleDim.Render(truncW("u:Atualizar  g:Outro caminho  Bksp:Subir", w-2)))
+	default:
+		end := min(len(m.remoteVis), m.remoteOff+visibleRows)
+		for i := m.remoteOff; i < end; i++ {
+			e := m.remoteVis[i]
+			focused := i == m.remoteCur
+			icon := "·"
+			meta := transfer.FormatBytes(e.Size)
+			if e.IsDir {
+				icon = "▸"
+				meta = "PASTA"
+			} else if e.IsArchive {
+				icon = "✦"
+				if !e.ModTime.IsZero() && !m.isNarrow() {
+					meta = transfer.FormatBytes(e.Size) + " · " + e.ModTime.Local().Format("02/01")
+				} else {
+					meta = "ENC · " + transfer.FormatBytes(e.Size)
+				}
+			}
+			listLines = append(listLines, renderListItem(w, m.isNarrow(), focused, false, icon, e.Name, meta)...)
+		}
+	}
+
+	return composePane(w, h, topLines, listLines, previewBlock)
+}
+
+func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
+	var lines []string
+	focusLine := -1
+
+	if m.peekNeedPass {
+		lines = append(lines, styleCyan.Render(truncW("Arquivo: "+m.peekName, innerW)))
+		if m.peekSize > 0 {
+			lines = append(lines, styleMuted.Render("Tamanho: "+transfer.FormatBytes(m.peekSize)))
+		}
+		lines = append(lines, "", styleAccent.Render("› Senha do contêiner .tar.enc:"))
+		m.peekPassIn.Width = max(12, innerW-2)
+		lines = append(lines, m.peekPassIn.View())
+		focusLine = len(lines) - 1
+		if m.peekErr != "" {
+			lines = append(lines, styleRed.Render(truncW(m.peekErr, innerW)))
+		}
+		return m.renderScrollableModal(w, h, boxW, "Espiar Contêiner Remoto", lines, "[Enter] Abrir índice · [Esc] Fechar", focusLine)
+	}
+
+	if m.peekLoading {
+		elapsedStr := ""
+		if !m.peekStartedAt.IsZero() {
+			elapsedStr = " · " + transfer.FormatElapsed(time.Since(m.peekStartedAt))
+		}
+		progLine := "Conectando ao remoto (acesso aleatório AES-CBC)…" + elapsedStr
+		if m.peekDiscovered != nil {
+			if n := m.peekDiscovered.Load(); n > 0 {
+				progLine = fmt.Sprintf("Lendo índice: %d arquivo(s) descoberto(s)…%s", n, elapsedStr)
+			}
+		}
+		lines = append(lines,
+			styleCyan.Render(truncW(progLine, innerW)),
+			styleMuted.Render(truncW(m.peekName, innerW)),
+			styleDim.Render(truncW("Apenas cabeçalhos tar são lidos (~8 KiB/arq).", innerW)),
+		)
+		return m.renderScrollableModal(w, h, boxW, "Espiar Contêiner", lines, "[Esc] Cancelar", -1)
+	}
+
+	if m.peekErr != "" {
+		for _, ln := range strings.Split(wrapHard("Erro: "+m.peekErr, innerW), "\n") {
+			lines = append(lines, styleRed.Render(ln))
+		}
+		lines = append(lines, "", styleDim.Render("Pressione 'p' para informar outra senha."))
+		return m.renderScrollableModal(w, h, boxW, "Espiar Contêiner", lines, "[p] Outra senha · [Esc] Fechar", -1)
+	}
+
+	if m.peekIndex == nil {
+		return m.renderScrollableModal(w, h, boxW, "Espiar Contêiner", []string{styleMuted.Render("Sem dados.")}, "[Esc] Fechar", -1)
+	}
+
+	selPaths, selBytes := m.peekSelectedPathsAndBytes()
+	summary := fmt.Sprintf("%d arq · %s", m.peekIndex.TotalFiles, transfer.FormatBytes(m.peekIndex.TotalBytes))
+	if len(selPaths) > 0 {
+		summary += fmt.Sprintf(" · %d sel (%s)", len(selPaths), transfer.FormatBytes(selBytes))
+	}
+	lines = append(lines, styleCyan.Render(truncW(summary, innerW)))
+
+	if m.peekFilterMode {
+		m.peekFilterIn.Width = max(12, innerW-9)
+		lines = append(lines, styleAccent.Render("Filtro: ")+m.peekFilterIn.View())
+		focusLine = len(lines) - 1
+	} else if m.peekFilter != "" {
+		lines = append(lines, styleAmber.Render(truncW("Filtro: "+m.peekFilter+" (Esc limpa)", innerW)))
+	}
+
+	if len(m.peekRows) == 0 {
+		lines = append(lines, "", styleMuted.Render("Nenhum arquivo corresponde ao filtro."))
+	} else {
+		for i, row := range m.peekRows {
+			focused := !m.peekFilterMode && i == m.peekCur
+			mark := "○"
+			markSt := styleDim.Render("○")
+			if row.IsDir {
+				sc, tc := m.peekDirState(row.Path)
+				if tc > 0 && sc == tc {
+					mark = "●"
+					markSt = styleGreen.Render("●")
+				} else if sc > 0 {
+					mark = "◐"
+					markSt = styleAmber.Render("◐")
+				}
+			} else if m.peekSelected[row.Path] {
+				mark = "●"
+				markSt = styleGreen.Render("●")
+			}
+
+			sizeStr := transfer.FormatBytes(row.Size)
+			var text string
+			if row.IsDir {
+				text = fmt.Sprintf("▸ %s (%d·%s)", row.Label, row.FileCount, sizeStr)
+			} else {
+				nameMax := max(8, innerW-len(sizeStr)-7)
+				text = fmt.Sprintf("%s · %s", truncW(strings.TrimSpace(row.Label), nameMax), sizeStr)
+			}
+
+			if focused {
+				focusLine = len(lines)
+				lines = append(lines, styleAccent.Render("┃ ")+styleRowFocused.Width(max(10, innerW-2)).Render(truncW(mark+" "+text, innerW-2)))
+			} else if row.IsDir {
+				lines = append(lines, "  "+markSt+" "+styleCyan.Render(truncW(text, max(8, innerW-4))))
+			} else {
+				lines = append(lines, "  "+markSt+" "+styleRowNormal.Render(truncW("  "+text, max(8, innerW-4))))
+			}
+		}
+	}
+
+	hint := "Esp:Mc r:Rest R:Tudo /:Fl t:Trf u:Atual Esc"
+	if innerW < 44 {
+		hint = "Esp:Mc r:Rst R:Td /:Fl t:Tr Esc"
+	}
+	return m.renderScrollableModal(w, h, boxW, "Espiar: "+truncW(m.peekName, max(10, innerW-10)), lines, hint, focusLine)
+}
+
+func (m *Model) viewRemoteRestoreModal(w, h, boxW, innerW int) string {
+	m.restoreDestIn.Width = max(14, innerW-2)
+	m.restorePassIn.Width = max(14, innerW-2)
+
+	lbl := func(idx int, text string) string {
+		if m.restoreFocus == idx {
+			return styleAccent.Render("› " + text)
+		}
+		return styleMuted.Render("  " + text)
+	}
+
+	var lines []string
+	focusLine := 0
+
+	lines = append(lines, styleCyan.Render(truncW("Contêiner: "+m.restoreName, innerW)))
+	if m.restorePartial && len(m.restoreSelect) > 0 {
+		var selBytes int64
+		if m.restoreIndex != nil {
+			for _, e := range archive.FilterEntries(m.restoreIndex.Entries, m.restoreSelect) {
+				selBytes += e.Size
+			}
+		}
+		modeInfo := fmt.Sprintf("Modo: PARCIAL (%d seleção(ões)", len(m.restoreSelect))
+		if selBytes > 0 {
+			modeInfo += " · " + transfer.FormatBytes(selBytes)
+		}
+		modeInfo += ")"
+		lines = append(lines, styleGreen.Render(truncW(modeInfo, innerW)))
+	} else {
+		sz := ""
+		if m.restoreSize > 0 {
+			sz = " (" + transfer.FormatBytes(m.restoreSize) + ")"
+		}
+		lines = append(lines, styleGreen.Render(truncW("Modo: COMPLETO"+sz, innerW)))
+	}
+
+	if m.restoreFocus == 0 {
+		focusLine = len(lines) + 1
+	}
+	lines = append(lines, lbl(0, "Destino local:"), m.restoreDestIn.View())
+
+	if m.restoreFocus == 1 {
+		focusLine = len(lines) + 1
+	}
+	lines = append(lines, lbl(1, "Senha .tar.enc:"), m.restorePassIn.View())
+
+	forceChk := "[ ] Pular arquivos já extraídos"
+	if m.restoreForce {
+		forceChk = "[✓] Sobrescrever arquivos existentes"
+	}
+	if m.restoreFocus == 2 {
+		focusLine = len(lines)
+	}
+	lines = append(lines, lbl(2, forceChk))
+
+	if len(m.restoreSelect) > 0 {
+		partChk := fmt.Sprintf("[✓] Restaurar só seleção (%d)", len(m.restoreSelect))
+		if !m.restorePartial {
+			partChk = "[ ] Restaurar arquivo inteiro"
+		}
+		if m.restoreFocus == 3 {
+			focusLine = len(lines)
+		}
+		lines = append(lines, lbl(3, partChk))
+	}
+
+	return m.renderScrollableModal(w, h, boxW, "Restaurar do Remoto", lines, "Tab/↑↓:Campo  Enter:Iniciar  Esc:Voltar", focusLine)
+}
+
+// handleRemoteListMsg and handleRemotePeekMsg process async messages cleanly.
+func (m *Model) handleRemoteListMsg(msg msgRemoteListDone) {
+	if msg.seq != m.remoteSeq {
+		return
+	}
+	m.remoteLoading = false
+	m.remoteLoaded = true
+	if msg.err != nil {
+		m.remoteErr = msg.err.Error()
+		m.remoteEntries = nil
+		m.remoteVis = nil
+		return
+	}
+	m.remoteErr = ""
+	m.remoteDir = msg.dir
+	m.remoteEntries = msg.entries
+	m.filterRemoteEntries()
+	if target := strings.TrimSpace(m.remotePendingFocus); target != "" {
+		m.remotePendingFocus = ""
+		idx := -1
+		for i, e := range m.remoteVis {
+			if e.Name == target {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			for i, e := range m.remoteVis {
+				if strings.EqualFold(e.Name, target) {
+					idx = i
+					break
+				}
+			}
+		}
+		if idx >= 0 {
+			m.remoteCur = idx
+			m.remoteOff = max(0, idx-2)
+		}
+	}
+}
+
+func (m *Model) handleRemotePeekMsg(msg msgRemotePeekDone) {
+	if msg.seq != m.peekSeq {
+		return
+	}
+	if m.peekCancel != nil {
+		m.peekCancel()
+		m.peekCancel = nil
+	}
+	m.peekLoading = false
+	if msg.err != nil {
+		if errors.Is(msg.err, context.Canceled) {
+			return
+		}
+		if errors.Is(msg.err, crypto.ErrInvalidPadding) {
+			m.remotePass = ""
+			m.peekNeedPass = true
+			m.peekErr = "Senha incorreta — digite a senha correta para este arquivo."
+			m.peekPassIn.SetValue("")
+			m.peekPassIn.Focus()
+			return
+		}
+		m.peekErr = msg.err.Error()
+		return
+	}
+	m.peekErr = ""
+	m.peekIndex = msg.index
+	if m.peekCache == nil {
+		m.peekCache = make(map[string]*archive.ArchiveIndex)
+	}
+	if msg.index != nil && msg.index.Target != "" {
+		m.peekCache[msg.index.Target] = msg.index
+	}
+	m.peekCur = 0
+	m.rebuildPeekRows()
+}

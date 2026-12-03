@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/archive"
 	"anicli-tui/internal/auth"
 	"anicli-tui/internal/bench"
 	"anicli-tui/internal/catalog"
@@ -65,6 +66,7 @@ func NewRootCmd(launchTUI TUILauncher) *cobra.Command {
 		newMALCmd(),
 		newDownloadCmd(),
 		newStreamCmd(),
+		newRemoteCmd(),
 		newCoversCmd(),
 		newListCmd(),
 		newDecryptCmd(),
@@ -817,8 +819,19 @@ func newDownloadCmd() *cobra.Command {
 				Force:       force,
 				Tracker:     tracker,
 			})
-			renderer.Finish(tracker.Snapshot())
-			return err
+			snap := tracker.Snapshot()
+			renderer.Finish(snap)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Download concluído: %d arquivo(s) (%s em %s • média %s) em %s\n",
+				snap.DoneFiles,
+				transfer.FormatBytes(snap.DoneBytes),
+				transfer.FormatElapsed(snap.Elapsed),
+				transfer.FormatSpeed(snap.AvgSpeedBPS),
+				outDir,
+			)
+			return nil
 		},
 	}
 	cmd.Flags().StringVarP(&listFile, "list", "l", "", "Arquivo ou nome de lista de downloads")
@@ -980,7 +993,7 @@ func newStreamCmd() *cobra.Command {
 					fmt.Printf("Concluído: %s (%s em %s • média %s)\n",
 						res.RemoteTarget,
 						transfer.FormatBytes(res.CipherBytes),
-						transfer.FormatDuration(res.Duration),
+						transfer.FormatElapsed(res.Duration),
 						transfer.FormatSpeed(avg),
 					)
 				}
@@ -1150,12 +1163,15 @@ func newDecryptCmd() *cobra.Command {
 	var (
 		outDir        string
 		toStdout      bool
+		listOnly      bool
+		only          []string
+		force         bool
 		askPassword   bool
 		passwordStdin bool
 	)
 	cmd := &cobra.Command{
 		Use:   "decrypt <arquivo.tar.enc | ->",
-		Short: "Descriptografa e extrai um contêiner .tar.enc (compatível com openssl enc -d -aes-256-cbc -pbkdf2)",
+		Short: "Descriptografa, inspeciona (--list) ou extrai total/parcialmente (--only) um contêiner .tar.enc",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -1165,6 +1181,9 @@ func newDecryptCmd() *cobra.Command {
 			if inputPath == "-" && passwordStdin {
 				return errors.New("não é possível usar `--password-stdin` junto com entrada `-` (stdin); use ANICLI_PASSWORD ou senha padrão")
 			}
+			if inputPath == "-" && (listOnly || len(only) > 0) {
+				return errors.New("`--list` e `--only` requerem um arquivo local ou remoto (não `-` stdin)")
+			}
 
 			pass, err := config.ResolvePassword(settings, config.PasswordOptions{
 				AskInteractive: askPassword,
@@ -1173,6 +1192,63 @@ func newDecryptCmd() *cobra.Command {
 			})
 			if err != nil {
 				return err
+			}
+
+			if listOnly {
+				idx, err := archive.Peek(ctx, inputPath, archive.PeekOptions{
+					Password:    pass,
+					RcloneBin:   settings.RcloneBin,
+					RcloneFlags: settings.RcloneFlags,
+				})
+				if err != nil {
+					return err
+				}
+				entries := idx.Entries
+				if len(only) > 0 {
+					entries = archive.FilterEntries(entries, only)
+				}
+				var files int
+				var totalBytes int64
+				for _, e := range entries {
+					if e.IsDir {
+						continue
+					}
+					files++
+					totalBytes += e.Size
+					fmt.Printf("  %10s  %s\n", transfer.FormatBytes(e.Size), e.Path)
+				}
+				fmt.Printf("Total: %d arquivo(s), %s (contêiner %s)\n", files, transfer.FormatBytes(totalBytes), transfer.FormatBytes(idx.CipherSize))
+				return nil
+			}
+
+			if len(only) > 0 {
+				if outDir == "" {
+					outDir = "."
+				}
+				pr := NewProgressRenderer(os.Stderr)
+				tracker := transfer.NewTracker(filepath.Base(inputPath), pr.Update)
+				res, err := archive.Restore(ctx, inputPath, archive.RestoreOptions{
+					DestDir:     outDir,
+					Password:    pass,
+					SelectPaths: only,
+					Force:       force,
+					RcloneBin:   settings.RcloneBin,
+					RcloneFlags: settings.RcloneFlags,
+					Tracker:     tracker,
+				})
+				snap := tracker.Snapshot()
+				pr.Finish(snap)
+				if err != nil {
+					return err
+				}
+				fmt.Printf("Extração parcial concluída: %d arquivo(s) (%s em %s • média %s) em %s.\n",
+					res.Files,
+					transfer.FormatBytes(res.Bytes),
+					transfer.FormatElapsed(res.Duration),
+					transfer.FormatSpeed(snap.AvgSpeedBPS),
+					res.DestDir,
+				)
+				return nil
 			}
 
 			var src io.Reader
@@ -1212,6 +1288,9 @@ func newDecryptCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&outDir, "out", "o", ".", "Diretório de saída para extração do tar")
 	cmd.Flags().BoolVar(&toStdout, "to-stdout", false, "Gravar o fluxo tar descriptografado direto no stdout")
+	cmd.Flags().BoolVarP(&listOnly, "list", "l", false, "Listar conteúdo do .tar.enc sem extrair (acesso aleatório)")
+	cmd.Flags().StringArrayVar(&only, "only", nil, "Extrair/filtrar apenas caminhos, pastas ou globs específicos (repetível)")
+	cmd.Flags().BoolVar(&force, "force", false, "Sobrescrever arquivos já existentes (com --only)")
 	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha interativamente")
 	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
 	return cmd
@@ -1346,6 +1425,7 @@ func newConfigCmd() *cobra.Command {
 			},
 		},
 		newSetPasswordCmd(),
+		newConfigResetCmd(),
 		&cobra.Command{
 			Use:   "clear-password",
 			Short: "Remove a senha padrão salva na configuração",
@@ -1363,6 +1443,45 @@ func newConfigCmd() *cobra.Command {
 			},
 		},
 	)
+	return cmd
+}
+
+func newConfigResetCmd() *cobra.Command {
+	var all bool
+	cmd := &cobra.Command{
+		Use:   "reset",
+		Short: "Restaura os parâmetros de desempenho (ou tudo com --all) para os padrões recomendados",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			def := config.DefaultSettings()
+			if all {
+				if err := config.Save(def); err != nil {
+					return err
+				}
+				fmt.Println("Todas as configurações foram restauradas para o padrão.")
+			} else {
+				s, err := config.Load()
+				if err != nil {
+					return err
+				}
+				s.Threads = def.Threads
+				s.Concurrency = def.Concurrency
+				s.ChunkSizeMB = def.ChunkSizeMB
+				s.RAMBufferMB = def.RAMBufferMB
+				s.DriveChunkSize = def.DriveChunkSize
+				if err := config.Save(s); err != nil {
+					return err
+				}
+				fmt.Println("Parâmetros de velocidade restaurados para o padrão (conta/remoto/senha preservados):")
+			}
+			fmt.Printf("  threads          = %d\n", def.Threads)
+			fmt.Printf("  concurrency      = %d\n", def.Concurrency)
+			fmt.Printf("  chunk_size_mb    = %d\n", def.ChunkSizeMB)
+			fmt.Printf("  ram_buffer_mb    = %d\n", def.RAMBufferMB)
+			fmt.Printf("  drive_chunk_size = %s\n", def.DriveChunkSize)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&all, "all", false, "Restaurar todas as configurações (incluindo remoto, pasta e senha padrão)")
 	return cmd
 }
 
@@ -1401,12 +1520,14 @@ func newSetPasswordCmd() *cobra.Command {
 
 func newBenchCmd() *cobra.Command {
 	var (
-		sizeMB     int
-		live       bool
-		liveMB     int
-		liveFile   string
-		remoteDir  string
-		applyBest  bool
+		sizeMB      int
+		live        bool
+		skipOffline bool
+		liveMB      int
+		uploadMB    int
+		liveFile    string
+		remoteDir   string
+		applyBest   bool
 	)
 	cmd := &cobra.Command{
 		Use:   "bench",
@@ -1415,26 +1536,32 @@ func newBenchCmd() *cobra.Command {
 			ctx := cmd.Context()
 			settings, _ := config.Load()
 
-			fmt.Printf("=== Benchmark Offline (%d MiB sintéticos) ===\n", sizeMB)
-			off, err := bench.RunOffline(ctx, sizeMB, settings.RcloneBin, func(step string) {
-				fmt.Fprintf(os.Stderr, "› %s\n", step)
-			})
-			if err != nil {
-				return err
+			if !skipOffline || !live {
+				fmt.Printf("=== Benchmark Offline (%d MiB sintéticos) ===\n", sizeMB)
+				off, err := bench.RunOffline(ctx, sizeMB, settings.RcloneBin, func(step string) {
+					fmt.Fprintf(os.Stderr, "› %s\n", step)
+				})
+				if err != nil {
+					return err
+				}
+				printMeasurements("Criptografia OpenSSL AES-256-CBC", off.CryptoResults)
+				printMeasurements("Download paralelo local (WriteAt)", off.DownloadResults)
+				printMeasurements("Stream zero-disco (RAM ring -> tar -> AES)", off.StreamResults)
+				if off.RcloneResult != nil {
+					printMeasurements("Pipeline completo com rclone rcat (local)", []bench.Measurement{*off.RcloneResult})
+				}
+				fmt.Printf("\nSugestão offline: threads=%d | ram_buffer_mb=%d\n", off.BestThreads, off.BestRAMMB)
 			}
-			printMeasurements("Criptografia OpenSSL AES-256-CBC", off.CryptoResults)
-			printMeasurements("Download paralelo local (WriteAt)", off.DownloadResults)
-			printMeasurements("Stream zero-disco (RAM ring -> tar -> AES)", off.StreamResults)
-			if off.RcloneResult != nil {
-				printMeasurements("Pipeline completo com rclone rcat (local)", []bench.Measurement{*off.RcloneResult})
-			}
-			fmt.Printf("\nSugestão offline: threads=%d | ram_buffer_mb=%d\n", off.BestThreads, off.BestRAMMB)
 
 			if !live {
 				return nil
 			}
 
-			fmt.Printf("\n=== Benchmark Live (%d MiB) ===\n", liveMB)
+			effUploadMB := uploadMB
+			if effUploadMB <= 0 {
+				effUploadMB = liveMB
+			}
+			fmt.Printf("\n=== Benchmark Live (Download %d MiB / Upload %d MiB) ===\n", liveMB, effUploadMB)
 			var client *anitsu.Client
 			if liveFile != "" {
 				c, _, cerr := requireClient(ctx)
@@ -1451,34 +1578,45 @@ func newBenchCmd() *cobra.Command {
 				return errors.New("para `--live`, informe `--file <caminho_remoto_anitsu>` e/ou `--remote <gdrive:pasta>` (ou configure default_remote)")
 			}
 
-			liveRep, err := bench.RunLive(ctx, client, liveFile, remoteDir, settings.RcloneBin, liveMB, func(step string) {
-				fmt.Fprintf(os.Stderr, "› %s\n", step)
+			liveRep, err := bench.RunLive(ctx, bench.LiveOptions{
+				Client:      client,
+				RemoteFile:  liveFile,
+				RemoteDir:   remoteDir,
+				RcloneBin:   settings.RcloneBin,
+				RcloneFlags: settings.RcloneFlags,
+				DownloadMB:  liveMB,
+				UploadMB:    effUploadMB,
+				ChunkSizeMB: settings.ChunkSizeMB,
+				OnStep: func(step string) {
+					fmt.Fprintf(os.Stderr, "› %s\n", step)
+				},
 			})
 			if err != nil {
 				return err
 			}
 			if len(liveRep.AnitsuResults) > 0 {
-				printMeasurements("Anitsu Download Live", liveRep.AnitsuResults)
+				printMeasurements(fmt.Sprintf("Anitsu Download Live (%d MiB)", liveRep.DownloadMB), liveRep.AnitsuResults)
 			}
 			if len(liveRep.RcloneDriveResults) > 0 {
-				printMeasurements("rclone Upload Live", liveRep.RcloneDriveResults)
+				printMeasurements(fmt.Sprintf("rclone Upload Live (%d MiB)", liveRep.UploadMB), liveRep.RcloneDriveResults)
 			}
 			if liveRep.RecommendedThreads > 0 || liveRep.RecommendedChunk != "" {
-				fmt.Printf("\nRecomendação live: threads=%d | drive_chunk_size=%s\n",
-					maxInt(liveRep.RecommendedThreads, settings.Threads),
-					nonEmpty(liveRep.RecommendedChunk, settings.DriveChunkSize),
-				)
+				recThreads := settings.Threads
+				if liveRep.RecommendedThreads > 0 {
+					recThreads = liveRep.RecommendedThreads
+				}
+				recChunk := nonEmpty(liveRep.RecommendedChunk, settings.DriveChunkSize)
+				fmt.Printf("\nRecomendação live: threads=%d | drive_chunk_size=%s\n", recThreads, recChunk)
 				if applyBest {
-					if liveRep.RecommendedThreads > 0 {
-						settings.Threads = liveRep.RecommendedThreads
-					}
-					if liveRep.RecommendedChunk != "" {
-						settings.DriveChunkSize = liveRep.RecommendedChunk
-					}
+					oldThreads := settings.Threads
+					oldChunk := settings.DriveChunkSize
+					settings.Threads = recThreads
+					settings.DriveChunkSize = recChunk
 					if err := config.Save(settings); err != nil {
 						return err
 					}
-					fmt.Println("Parâmetros recomendados aplicados na configuração!")
+					fmt.Printf("Aplicado: threads %d -> %d | drive_chunk_size %s -> %s\n", oldThreads, settings.Threads, oldChunk, settings.DriveChunkSize)
+					fmt.Println("(Use `anicli config reset` para restaurar os padrões.)")
 				}
 			}
 			return nil
@@ -1486,10 +1624,12 @@ func newBenchCmd() *cobra.Command {
 	}
 	cmd.Flags().IntVar(&sizeMB, "size-mb", 32, "Tamanho em MiB para o benchmark offline")
 	cmd.Flags().BoolVar(&live, "live", false, "Executar também testes reais no Anitsu e/ou Google Drive")
-	cmd.Flags().IntVar(&liveMB, "live-mb", 16, "Tamanho da amostra em MiB para o benchmark live")
+	cmd.Flags().BoolVar(&skipOffline, "skip-offline", false, "Pular o benchmark offline ao rodar `--live`")
+	cmd.Flags().IntVar(&liveMB, "live-mb", 64, "Tamanho da amostra em MiB para download/upload live (use 128+ para testar chunks maiores)")
+	cmd.Flags().IntVar(&uploadMB, "upload-mb", 0, "Tamanho da amostra em MiB só para o teste de upload rclone (padrão: --live-mb)")
 	cmd.Flags().StringVar(&liveFile, "file", "", "Arquivo remoto no Anitsu para testar threads de download")
 	cmd.Flags().StringVar(&remoteDir, "remote", "", "Remoto rclone para testar --drive-chunk-size (arquivo temporário é apagado após o teste)")
-	cmd.Flags().BoolVar(&applyBest, "apply", false, "Salvar automaticamente os parâmetros mais rápidos na configuração")
+	cmd.Flags().BoolVar(&applyBest, "apply", false, "Salvar automaticamente os parâmetros recomendados na configuração")
 	return cmd
 }
 

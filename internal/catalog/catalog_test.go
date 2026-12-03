@@ -1,6 +1,12 @@
 package catalog
 
-import "testing"
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
 
 func TestNormalizeAndSearch(t *testing.T) {
 	if got := Normalize("Re:Zero"); got != "rezero" {
@@ -14,7 +20,7 @@ func TestNormalizeAndSearch(t *testing.T) {
 		{ID: 1, Name: "Radiant", Title: "Radiant", Path: "Animes/Letra R"},
 		{ID: 2, Name: "Re-Kan", Title: "Re-Kan", Path: "Animes/Letra R"},
 		{ID: 3, Name: "Re-Zero kara Hajimeru Isekai Seikatsu", Title: "Re:Zero kara Hajimeru Isekai Seikatsu", Path: "Animes/Letra R", Image: "https://cdn.example/rezero.jpg"},
-		{ID: 4, Name: "Naruto", Title: "Naruto", Path: "Animes/Letra N", Image: "https://cdn.example/naruto.jpg"},
+		{ID: 4, Name: "86 Eighty-Six", Title: "86 Eighty-Six", Path: "Animes/0-9", Image: "https://cdn.example/86.jpg"},
 	}
 	hits := Search(entries, "re:zero")
 	if len(hits) != 1 || hits[0].ID != 3 {
@@ -22,14 +28,14 @@ func TestNormalizeAndSearch(t *testing.T) {
 	}
 
 	matched := MatchCovers(entries, []string{
-		"Animes/Letra N/Naruto/Season 1/ep01.mkv",
+		"Animes/0-9/86 Eighty-Six/Season 1/ep01.mkv",
 		"Animes/Letra R/Re-Zero kara Hajimeru Isekai Seikatsu/ep01.mkv",
 	})
 	if len(matched) != 2 {
 		t.Fatalf("MatchCovers len = %d, want 2: %+v", len(matched), matched)
 	}
-	if matched["Animes/Letra N/Naruto"].ID != 4 {
-		t.Fatalf("wrong Naruto cover match: %+v", matched)
+	if matched["Animes/0-9/86 Eighty-Six"].ID != 4 {
+		t.Fatalf("wrong 86 Eighty-Six cover match: %+v", matched)
 	}
 }
 
@@ -55,5 +61,95 @@ func TestMergeSearchDeduplicatesAndOrdersExactBeforeApprox(t *testing.T) {
 	}
 	if hits[2].Path != "Animes/Letra R/Radiant" || !hits[2].Approx {
 		t.Fatalf("hit[2] expected approx Radiant, got: %+v", hits[2])
+	}
+}
+
+func TestNormalizeUnicodeAltTitlesAndCloudFolders(t *testing.T) {
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+
+	if Normalize("Spy × Family") != Normalize("Spy x Family") {
+		t.Fatalf("expected Spy × Family == Spy x Family: %q vs %q", Normalize("Spy × Family"), Normalize("Spy x Family"))
+	}
+	if Normalize("Ｈｕｎｔｅｒ × Ｈｕｎｔｅｒ") != "hunterxhunter" {
+		t.Fatalf("expected NFKD fullwidth normalization, got %q", Normalize("Ｈｕｎｔｅｒ × Ｈｕｎｔｅｒ"))
+	}
+
+	// Verify FetchFrom extracts AltTitles and string-encoded mal_id, and Search matches AltTitles.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"total": 1,
+			"animes": []map[string]any{
+				{
+					"id":   10,
+					"name": "Shingeki no Kyojin",
+					"path": "Animes/Letra S",
+					"jikan": map[string]any{
+						"mal_id":         "16498",
+						"title":          "Shingeki no Kyojin",
+						"title_english":  "Attack on Titan",
+						"title_japanese": "進撃の巨人",
+						"title_synonyms": []string{"AoT", "SnK"},
+						"titles": []map[string]any{
+							{"type": "Default", "title": "Shingeki no Kyojin"},
+							{"type": "Synonym", "title": "Advancing Giants"},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	entries, err := FetchFrom(context.Background(), srv.URL, nil)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("FetchFrom = (%d, %v)", len(entries), err)
+	}
+	if entries[0].MALID != 16498 {
+		t.Fatalf("expected MALID=16498, got %d", entries[0].MALID)
+	}
+	if len(Search(entries, "Advancing Giants")) != 1 || len(Search(entries, "Shingeki no Kyojin")) != 1 {
+		t.Fatalf("expected Search to match AltTitles, got alt=%+v", entries[0].AltTitles)
+	}
+
+	// Verify FetchCloudFolders scans anime buckets & Filmes while skipping Mangas and not descending into anime dirs.
+	tree := map[string][]CloudDirItem{
+		"": {
+			{Name: "Animes", IsDirectory: true},
+			{Name: "Filmes", IsDirectory: true},
+			{Name: "Mangas", IsDirectory: true},
+		},
+		"Animes": {
+			{Name: "0-9", IsDirectory: true},
+			{Name: "Letra R", IsDirectory: true},
+			{Name: "Em Lançamento", IsDirectory: true},
+		},
+		"Animes/0-9": {
+			{Name: "86 Eighty-Six", IsDirectory: true},
+		},
+		"Animes/Letra R": {
+			{Name: "Re-Zero", IsDirectory: true},
+		},
+		"Animes/Em Lançamento": {
+			{Name: "Sousou no Frieren", IsDirectory: true},
+		},
+		"Filmes": {
+			{Name: "Kimi no Na wa", IsDirectory: true},
+		},
+		"Mangas": {
+			{Name: "Berserk", IsDirectory: true},
+		},
+	}
+	cloud, err := FetchCloudFolders(context.Background(), true, func(_ context.Context, rp string) ([]CloudDirItem, error) {
+		return tree[rp], nil
+	})
+	if err != nil {
+		t.Fatalf("FetchCloudFolders failed: %v", err)
+	}
+	if len(cloud) != 4 {
+		t.Fatalf("expected 4 cloud anime folders (skipping Mangas), got %d: %+v", len(cloud), cloud)
+	}
+	merged := MergeEntries(entries, cloud)
+	if len(merged) != 5 {
+		t.Fatalf("expected 5 merged entries, got %d", len(merged))
 	}
 }

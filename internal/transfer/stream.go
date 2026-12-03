@@ -49,38 +49,53 @@ func (c *countingDiscard) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// ComputeExactTarSize computes the exact byte length of the uncompressed POSIX
-// tar archive produced for plan.Items without reading any file payloads.
-func ComputeExactTarSize(items []paths.PlannedItem, modTime time.Time) (int64, error) {
-	var total countingDiscard
-	tw := tar.NewWriter(&total)
+// planTarLayout computes the exact uncompressed tar layout for items, including
+// an embedded POSIX PAX global index header at offset 0 (enabling O(1) remote
+// Peek without seeking across file payloads while staying 100% compatible with
+// standard `openssl enc -d ... | tar -xf -`).
+func planTarLayout(items []paths.PlannedItem, modTime time.Time) (*tar.Header, int64, error) {
+	var entriesTotal int64
+	metas := make([]crypto.TarEntryMeta, 0, len(items))
+
 	for _, it := range items {
 		hdr := makeTarHeader(it, modTime)
-		// Write header with Size=0 into countingDiscard to measure exact header + PAX blocks,
-		// then account for the real file payload + 512-byte tar block padding!
-		// Wait: if Size >= 8 GiB, tar emits a PAX `size=...` record whose length depends on Size.
-		// So we measure with a tiny custom trick: construct header with actual Size and measure
-		// ONLY the header bytes by using a countingWriter wrapper that records before returning,
-		// OR compute directly via tar.Writer? Even simpler: tar.Writer.WriteHeader writes ONLY
-		// the header bytes immediately and never asks for payload bytes until Write/Close!
-		// Wait: tar.Writer.WriteHeader fails on the NEXT WriteHeader if previous payload wasn't written!
-		// Solution: create a fresh tar.Writer per header (just 1 small struct!) to measure header
-		// bytes with the REAL it.Size (handles >8 GiB PAX size headers accurately!), then add
-		// padded payload size, then add 1024 bytes for the tar EOF double zero block!
 		var hdrCount countingDiscard
 		htw := tar.NewWriter(&hdrCount)
 		if err := htw.WriteHeader(hdr); err != nil {
-			return 0, fmt.Errorf("calcular cabeçalho tar para %s: %w", it.RelPath, err)
+			return nil, 0, fmt.Errorf("calcular cabeçalho tar para %s: %w", it.RelPath, err)
 		}
-		total += hdrCount
-		if it.Size > 0 {
-			padded := ((it.Size + 511) / 512) * 512
-			total += countingDiscard(padded)
+		relDataOffset := entriesTotal + int64(hdrCount)
+		cleanPath := strings.Trim(strings.TrimPrefix(strings.ReplaceAll(it.RelPath, "\\", "/"), "./"), "/")
+		if cleanPath != "" {
+			metas = append(metas, crypto.TarEntryMeta{
+				Path:       cleanPath,
+				Size:       hdr.Size,
+				ModTime:    modTime,
+				IsDir:      false,
+				DataOffset: relDataOffset,
+			})
+		}
+		entriesTotal = relDataOffset
+		if hdr.Size > 0 {
+			padded := ((hdr.Size + 511) / 512) * 512
+			entriesTotal += padded
 		}
 	}
-	_ = tw // unused; tar trailer is always exactly 2 * 512 = 1024 zero bytes
-	total += 1024
-	return int64(total), nil
+
+	indexHdr, indexBytes, err := crypto.NewArchiveIndexPAXHeader(metas)
+	if err != nil {
+		return nil, 0, fmt.Errorf("gerar índice PAX do arquivo: %w", err)
+	}
+	// Tar trailer is always exactly 2 * 512 = 1024 zero bytes.
+	return indexHdr, indexBytes + entriesTotal + 1024, nil
+}
+
+// ComputeExactTarSize computes the exact byte length of the uncompressed POSIX
+// tar archive produced for plan.Items (including the embedded PAX global index
+// header) without reading any file payloads.
+func ComputeExactTarSize(items []paths.PlannedItem, modTime time.Time) (int64, error) {
+	_, total, err := planTarLayout(items, modTime)
+	return total, err
 }
 
 func makeTarHeader(it paths.PlannedItem, modTime time.Time) *tar.Header {
@@ -356,11 +371,21 @@ func StreamPlanToWriter(
 	chunkSize := int64(chunkMB) * 1024 * 1024
 	ramBudget := int64(ramMB) * 1024 * 1024
 
+	indexHdr, _, err := planTarLayout(plan.Items, modTime)
+	if err != nil {
+		return err
+	}
+
 	enc, err := crypto.NewEncryptWriter(dst, opts.Password)
 	if err != nil {
 		return err
 	}
 	tw := tar.NewWriter(enc)
+	if indexHdr != nil {
+		if err := tw.WriteHeader(indexHdr); err != nil {
+			return fmt.Errorf("gravar índice PAX no tar: %w", err)
+		}
+	}
 	copyBuf := make([]byte, 256*1024)
 
 	for _, it := range plan.Items {

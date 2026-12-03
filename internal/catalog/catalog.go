@@ -29,22 +29,47 @@ const (
 )
 
 type Entry struct {
-	ID       int64    `json:"id"`
-	MALID    int64    `json:"mal_id,omitempty"`
-	Name     string   `json:"name"`
-	Path     string   `json:"path"`
-	Title    string   `json:"title"`
-	Year     *int64   `json:"year,omitempty"`
-	Score    *float64 `json:"score,omitempty"`
-	Episodes *int64   `json:"episodes,omitempty"`
-	Image    string   `json:"image"`
+	ID        int64    `json:"id"`
+	MALID     int64    `json:"mal_id,omitempty"`
+	Name      string   `json:"name"`
+	Path      string   `json:"path"`
+	Title     string   `json:"title"`
+	AltTitles []string `json:"alt_titles,omitempty"`
+	Year      *int64   `json:"year,omitempty"`
+	Score     *float64 `json:"score,omitempty"`
+	Episodes  *int64   `json:"episodes,omitempty"`
+	Image     string   `json:"image"`
 }
 
 func (e Entry) Folder() string {
 	return paths.JoinRemote(e.Path, e.Name)
 }
 
-const cacheSchemaVersion = 2
+// AllTitles returns all non-empty title variants associated with this catalog
+// entry (display Title, folder Name, and all Jikan AltTitles), deduplicated.
+func (e Entry) AllTitles() []string {
+	seen := make(map[string]struct{}, 2+len(e.AltTitles))
+	out := make([]string, 0, 2+len(e.AltTitles))
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		if _, dup := seen[s]; dup {
+			return
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	add(e.Title)
+	add(e.Name)
+	for _, a := range e.AltTitles {
+		add(a)
+	}
+	return out
+}
+
+const cacheSchemaVersion = 3
 
 type cacheFile struct {
 	Version   int     `json:"version,omitempty"`
@@ -109,7 +134,7 @@ func FetchFrom(ctx context.Context, workerBase string, onProgress func(done, tot
 	var out []Entry
 	base := strings.TrimRight(workerBase, "/")
 
-	for page := 1; page <= 12; page++ {
+	for page := 1; page <= 50; page++ {
 		q := url.Values{}
 		q.Set("page", strconv.Itoa(page))
 		q.Set("limit", "1000")
@@ -159,6 +184,7 @@ func FetchFrom(ctx context.Context, workerBase string, onProgress func(done, tot
 				nestedStr(jikan, "title"),
 				name,
 			)
+			altTitles := extractJikanAltTitles(jikan, title, name)
 			image := firstNonEmpty(
 				nestedStr(jikan, "images", "jpg", "image_url"),
 				nestedStr(jikan, "images", "jpg", "small_image_url"),
@@ -177,15 +203,16 @@ func FetchFrom(ctx context.Context, workerBase string, onProgress func(done, tot
 			}
 			p, _ := item["path"].(string)
 			out = append(out, Entry{
-				ID:       id,
-				MALID:    malID,
-				Name:     name,
-				Path:     p,
-				Title:    title,
-				Year:     year,
-				Score:    score,
-				Episodes: episodes,
-				Image:    image,
+				ID:        id,
+				MALID:     malID,
+				Name:      name,
+				Path:      p,
+				Title:     title,
+				AltTitles: altTitles,
+				Year:      year,
+				Score:     score,
+				Episodes:  episodes,
+				Image:     image,
 			})
 		}
 		total := body.Total
@@ -206,14 +233,20 @@ func FetchFrom(ctx context.Context, workerBase string, onProgress func(done, tot
 	return out, nil
 }
 
-// Normalize folds accents (NFD), lowercases, and keeps only letters and digits:
+// Normalize folds accents and compatibility equivalents (NFKD), maps
+// multiplication sign '×' -> 'x' (e.g. "Spy × Family" == "Spy x Family"),
+// lowercases, and keeps only letters and digits:
 // "Re:Zero" and "re zero" both become "rezero"; "Ação" becomes "acao".
 func Normalize(s string) string {
-	decomposed := norm.NFD.String(strings.ToLower(s))
+	decomposed := norm.NFKD.String(strings.ToLower(s))
 	var b strings.Builder
 	b.Grow(len(decomposed))
 	for _, r := range decomposed {
 		if unicode.Is(unicode.Mn, r) {
+			continue
+		}
+		if r == '×' {
+			b.WriteByte('x')
 			continue
 		}
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
@@ -259,7 +292,7 @@ func Search(entries []Entry, query string) []Entry {
 	var hits []scored
 	for _, e := range entries {
 		best := 0
-		for _, field := range []string{e.Name, e.Title} {
+		for _, field := range e.AllTitles() {
 			n := Normalize(field)
 			if n == "" {
 				continue
@@ -471,6 +504,51 @@ func nestedStr(m map[string]any, keys ...string) string {
 	return s
 }
 
+func extractJikanAltTitles(jikan map[string]any, primaryTitle, name string) []string {
+	if jikan == nil {
+		return nil
+	}
+	seen := make(map[string]struct{}, 8)
+	if pt := strings.TrimSpace(primaryTitle); pt != "" {
+		seen[pt] = struct{}{}
+	}
+	if nm := strings.TrimSpace(name); nm != "" {
+		seen[nm] = struct{}{}
+	}
+	var out []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		if _, dup := seen[s]; dup {
+			return
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	add(nestedStr(jikan, "title"))
+	add(nestedStr(jikan, "title_english"))
+	add(nestedStr(jikan, "title_japanese"))
+	if syns, ok := jikan["title_synonyms"].([]any); ok {
+		for _, raw := range syns {
+			if s, ok := raw.(string); ok {
+				add(s)
+			}
+		}
+	}
+	if titles, ok := jikan["titles"].([]any); ok {
+		for _, raw := range titles {
+			if obj, ok := raw.(map[string]any); ok {
+				if s, ok := obj["title"].(string); ok {
+					add(s)
+				}
+			}
+		}
+	}
+	return out
+}
+
 func asInt64(v any) (int64, bool) {
 	switch n := v.(type) {
 	case float64:
@@ -479,6 +557,12 @@ func asInt64(v any) (int64, bool) {
 		return n, true
 	case int:
 		return int64(n), true
+	case string:
+		parsed, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64)
+		if err == nil {
+			return parsed, true
+		}
+		return 0, false
 	default:
 		return 0, false
 	}

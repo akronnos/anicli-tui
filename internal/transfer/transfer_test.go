@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -77,10 +78,10 @@ func makeData(n int, seed byte) []byte {
 }
 
 func TestExactTarSizeMatchesStreamOutputAcrossUnicodeAndLongNames(t *testing.T) {
-	longName := "Animes/Letra N/Naruto/Season 1/" + strings.Repeat("episodio_muito_longo_", 6) + "Instruções_01.mkv"
+	longName := "Animes/Letra R/Re-Zero/Season 1/" + strings.Repeat("episodio_muito_longo_", 6) + "Instruções_01.mkv"
 	files := map[string][]byte{
-		longName:                              makeData(300_000, 1),
-		"Animes/Letra N/Naruto/Season 2/2.mp4": makeData(123_457, 2),
+		longName:                                makeData(300_000, 1),
+		"Animes/Letra R/Re-Zero/Season 2/2.mp4": makeData(123_457, 2),
 	}
 	srv := mockAnitsuServer(files, true)
 	defer srv.Close()
@@ -93,8 +94,8 @@ func TestExactTarSizeMatchesStreamOutputAcrossUnicodeAndLongNames(t *testing.T) 
 	coverBytes := []byte("fake-jpg-cover-data")
 	plan := paths.BuildPlan([]paths.PlannedItem{
 		{RemotePath: longName, Size: int64(len(files[longName]))},
-		{RemotePath: "Animes/Letra N/Naruto/Season 2/2.mp4", Size: int64(len(files["Animes/Letra N/Naruto/Season 2/2.mp4"]))},
-		{RemotePath: "Animes/Letra N/Naruto/cover.jpg", Size: int64(len(coverBytes)), IsCover: true, CoverData: coverBytes},
+		{RemotePath: "Animes/Letra R/Re-Zero/Season 2/2.mp4", Size: int64(len(files["Animes/Letra R/Re-Zero/Season 2/2.mp4"]))},
+		{RemotePath: "Animes/Letra R/Re-Zero/cover.jpg", Size: int64(len(coverBytes)), IsCover: true, CoverData: coverBytes},
 	})
 
 	modTime := time.Now().UTC().Truncate(time.Second)
@@ -117,6 +118,53 @@ func TestExactTarSizeMatchesStreamOutputAcrossUnicodeAndLongNames(t *testing.T) 
 	if int64(out.Len()) != wantCipher {
 		t.Fatalf("actual cipher bytes = %d, predicted = %d (tarSize=%d)", out.Len(), wantCipher, tarSize)
 	}
+
+	// Verify the streamed archive embeds the O(1) PAX index and every DataOffset is exact!
+	cipherBytes := out.Bytes()
+	dec, err := crypto.NewRandomAccessDecryptor(bytes.NewReader(cipherBytes), int64(len(cipherBytes)), "exact-size-pass")
+	if err != nil {
+		t.Fatalf("NewRandomAccessDecryptor: %v", err)
+	}
+	metas, embedded, err := crypto.PeekEncryptedTarWithDecryptorMeta(context.Background(), dec, nil)
+	if err != nil {
+		t.Fatalf("PeekEncryptedTarWithDecryptorMeta: %v", err)
+	}
+	if !embedded {
+		t.Fatal("expected StreamPlanToWriter to embed O(1) PAX global index header")
+	}
+	if len(metas) != 3 {
+		t.Fatalf("indexed entries = %d, want 3", len(metas))
+	}
+	// Map expected payloads by RelPath (BuildPlan sorts plan.Items naturally!).
+	wantByPath := map[string][]byte{}
+	for _, it := range plan.Items {
+		if it.IsCover {
+			wantByPath[it.RelPath] = coverBytes
+		} else {
+			wantByPath[it.RelPath] = files[it.RemotePath]
+		}
+	}
+	for i, m := range metas {
+		want, ok := wantByPath[m.Path]
+		if !ok {
+			t.Fatalf("unexpected indexed path %q", m.Path)
+		}
+		cr, err := crypto.CipherRangeForPlain(m.DataOffset, m.Size)
+		if err != nil {
+			t.Fatalf("entry %d CipherRangeForPlain: %v", i, err)
+		}
+		sr, err := crypto.NewSubrangeDecryptReader(bytes.NewReader(cipherBytes[cr.Offset:cr.Offset+cr.Length]), dec.KeyMaterial(), cr)
+		if err != nil {
+			t.Fatalf("entry %d NewSubrangeDecryptReader: %v", i, err)
+		}
+		got, err := io.ReadAll(sr)
+		if err != nil {
+			t.Fatalf("entry %d ReadAll: %v", i, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("entry %d (%s) payload mismatch via embedded PAX index", i, m.Path)
+		}
+	}
 }
 
 func TestDownloadLocalParallelWriteAtAndFallback(t *testing.T) {
@@ -125,8 +173,8 @@ func TestDownloadLocalParallelWriteAtAndFallback(t *testing.T) {
 	cover := []byte("jpeg-bytes")
 
 	files := map[string][]byte{
-		"Animes/Letra N/Naruto/S1/ep01.mkv": ep1,
-		"Animes/Letra N/Naruto/S2/ep02.mkv": ep2,
+		"Animes/Letra R/Re-Zero/S1/ep01.mkv": ep1,
+		"Animes/Letra R/Re-Zero/S2/ep02.mkv": ep2,
 	}
 
 	// 1. Parallel Range WriteAt
@@ -135,9 +183,9 @@ func TestDownloadLocalParallelWriteAtAndFallback(t *testing.T) {
 	client, _ := anitsu.NewClientWithCookie(srv.URL, "sb-auth-auth-token.0=test")
 	destDir := t.TempDir()
 	plan := paths.BuildPlan([]paths.PlannedItem{
-		{RemotePath: "Animes/Letra N/Naruto/S1/ep01.mkv", Size: int64(len(ep1))},
-		{RemotePath: "Animes/Letra N/Naruto/S2/ep02.mkv", Size: int64(len(ep2))},
-		{RemotePath: "Animes/Letra N/Naruto/cover.jpg", Size: int64(len(cover)), IsCover: true, CoverData: cover},
+		{RemotePath: "Animes/Letra R/Re-Zero/S1/ep01.mkv", Size: int64(len(ep1))},
+		{RemotePath: "Animes/Letra R/Re-Zero/S2/ep02.mkv", Size: int64(len(ep2))},
+		{RemotePath: "Animes/Letra R/Re-Zero/cover.jpg", Size: int64(len(cover)), IsCover: true, CoverData: cover},
 	})
 
 	if err := transfer.DownloadLocal(context.Background(), client, plan, transfer.LocalDownloadOptions{
@@ -149,15 +197,15 @@ func TestDownloadLocalParallelWriteAtAndFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got1, err := os.ReadFile(filepath.Join(destDir, "Naruto", "S1", "ep01.mkv"))
+	got1, err := os.ReadFile(filepath.Join(destDir, "Re-Zero", "S1", "ep01.mkv"))
 	if err != nil || !bytes.Equal(got1, ep1) {
 		t.Fatalf("ep1 mismatch: err=%v len=%d", err, len(got1))
 	}
-	got2, err := os.ReadFile(filepath.Join(destDir, "Naruto", "S2", "ep02.mkv"))
+	got2, err := os.ReadFile(filepath.Join(destDir, "Re-Zero", "S2", "ep02.mkv"))
 	if err != nil || !bytes.Equal(got2, ep2) {
 		t.Fatalf("ep2 mismatch: err=%v len=%d", err, len(got2))
 	}
-	gotC, err := os.ReadFile(filepath.Join(destDir, "Naruto", "cover.jpg"))
+	gotC, err := os.ReadFile(filepath.Join(destDir, "Re-Zero", "cover.jpg"))
 	if err != nil || !bytes.Equal(gotC, cover) {
 		t.Fatalf("cover mismatch: err=%v", err)
 	}
@@ -175,7 +223,7 @@ func TestDownloadLocalParallelWriteAtAndFallback(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("fallback download failed: %v", err)
 	}
-	gotFallback, _ := os.ReadFile(filepath.Join(destDir2, "Naruto", "S1", "ep01.mkv"))
+	gotFallback, _ := os.ReadFile(filepath.Join(destDir2, "Re-Zero", "S1", "ep01.mkv"))
 	if !bytes.Equal(gotFallback, ep1) {
 		t.Fatal("fallback ep1 data mismatch")
 	}
@@ -196,23 +244,23 @@ func TestEndToEndZeroDiskStreamWithRealRcloneAndOpenSSL(t *testing.T) {
 	cover := []byte("cover-jpg-payload")
 
 	files := map[string][]byte{
-		"Animes/Letra N/Naruto/Season 1/ep01.mkv": ep1,
-		"Animes/Letra N/Naruto/Season 2/ep02.mkv": ep2,
+		"Animes/Letra R/Re-Zero/Season 1/ep01.mkv": ep1,
+		"Animes/Letra R/Re-Zero/Season 2/ep02.mkv": ep2,
 	}
 	srv := mockAnitsuServer(files, true)
 	defer srv.Close()
 
 	client, _ := anitsu.NewClientWithCookie(srv.URL, "sb-auth-auth-token.0=test")
 	plan := paths.BuildPlan([]paths.PlannedItem{
-		{RemotePath: "Animes/Letra N/Naruto/Season 1/ep01.mkv", Size: int64(len(ep1))},
-		{RemotePath: "Animes/Letra N/Naruto/Season 2/ep02.mkv", Size: int64(len(ep2))},
-		{RemotePath: "Animes/Letra N/Naruto/cover.jpg", Size: int64(len(cover)), IsCover: true, CoverData: cover},
+		{RemotePath: "Animes/Letra R/Re-Zero/Season 1/ep01.mkv", Size: int64(len(ep1))},
+		{RemotePath: "Animes/Letra R/Re-Zero/Season 2/ep02.mkv", Size: int64(len(ep2))},
+		{RemotePath: "Animes/Letra R/Re-Zero/cover.jpg", Size: int64(len(cover)), IsCover: true, CoverData: cover},
 	})
 
 	const pass = "e2e-stream-secret!"
 	remoteDir := t.TempDir()
 
-	// Case A: omitted container name -> Naruto.tar.enc containing Naruto/...
+	// Case A: omitted container name -> Re-Zero.tar.enc containing Re-Zero/...
 	res, err := transfer.StreamToRemote(context.Background(), client, plan, transfer.StreamOptions{
 		RemoteDir:      remoteDir,
 		ContainerName:  "",
@@ -226,16 +274,16 @@ func TestEndToEndZeroDiskStreamWithRealRcloneAndOpenSSL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StreamToRemote default container failed: %v", err)
 	}
-	if res.ContainerName != "Naruto.tar.enc" {
-		t.Fatalf("ContainerName = %q, want Naruto.tar.enc", res.ContainerName)
+	if res.ContainerName != "Re-Zero.tar.enc" {
+		t.Fatalf("ContainerName = %q, want Re-Zero.tar.enc", res.ContainerName)
 	}
-	encFile := filepath.Join(remoteDir, "Naruto.tar.enc")
+	encFile := filepath.Join(remoteDir, "Re-Zero.tar.enc")
 	info, err := os.Stat(encFile)
 	if err != nil || info.Size() != res.CipherBytes {
 		t.Fatalf("uploaded file stat err=%v size=%d want=%d", err, info.Size(), res.CipherBytes)
 	}
 
-	// Verify 1: Built-in DecryptAndExtractTar restores Naruto/...
+	// Verify 1: Built-in DecryptAndExtractTar restores Re-Zero/...
 	extract1 := t.TempDir()
 	f, err := os.Open(encFile)
 	if err != nil {
@@ -249,9 +297,9 @@ func TestEndToEndZeroDiskStreamWithRealRcloneAndOpenSSL(t *testing.T) {
 	if stats.Files != 3 {
 		t.Fatalf("extracted files = %d, want 3", stats.Files)
 	}
-	gotEp1, _ := os.ReadFile(filepath.Join(extract1, "Naruto", "Season 1", "ep01.mkv"))
-	gotEp2, _ := os.ReadFile(filepath.Join(extract1, "Naruto", "Season 2", "ep02.mkv"))
-	gotCov, _ := os.ReadFile(filepath.Join(extract1, "Naruto", "cover.jpg"))
+	gotEp1, _ := os.ReadFile(filepath.Join(extract1, "Re-Zero", "Season 1", "ep01.mkv"))
+	gotEp2, _ := os.ReadFile(filepath.Join(extract1, "Re-Zero", "Season 2", "ep02.mkv"))
+	gotCov, _ := os.ReadFile(filepath.Join(extract1, "Re-Zero", "cover.jpg"))
 	if !bytes.Equal(gotEp1, ep1) || !bytes.Equal(gotEp2, ep2) || !bytes.Equal(gotCov, cover) {
 		t.Fatal("extracted content mismatch via built-in decrypt")
 	}
@@ -262,12 +310,12 @@ func TestEndToEndZeroDiskStreamWithRealRcloneAndOpenSSL(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("openssl | tar extract failed: %v (%s)", err, string(out))
 	}
-	gotEp1OpenSSL, _ := os.ReadFile(filepath.Join(extract2, "Naruto", "Season 1", "ep01.mkv"))
+	gotEp1OpenSSL, _ := os.ReadFile(filepath.Join(extract2, "Re-Zero", "Season 1", "ep01.mkv"))
 	if !bytes.Equal(gotEp1OpenSSL, ep1) {
 		t.Fatal("OpenSSL CLI extracted ep1 mismatch")
 	}
 
-	// Case B: Custom container name still includes Naruto/ inside!
+	// Case B: Custom container name still includes Re-Zero/ inside!
 	res2, err := transfer.StreamToRemote(context.Background(), client, plan, transfer.StreamOptions{
 		RemoteDir:      remoteDir,
 		ContainerName:  "BackupEspecial",
@@ -291,8 +339,8 @@ func TestEndToEndZeroDiskStreamWithRealRcloneAndOpenSSL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(extract3, "Naruto", "Season 1", "ep01.mkv")); err != nil {
-		t.Fatalf("expected Naruto/ folder preserved inside custom container: %v", err)
+	if _, err := os.Stat(filepath.Join(extract3, "Re-Zero", "Season 1", "ep01.mkv")); err != nil {
+		t.Fatalf("expected Re-Zero/ folder preserved inside custom container: %v", err)
 	}
 }
 
@@ -421,9 +469,26 @@ func TestTrackerSlidingWindowDoesNotCollapseDuringDriveChunkUpload(t *testing.T)
 	if got := tracker.Snapshot().Stage; got != transfer.StagePaused {
 		t.Fatalf("expected StagePaused, got %q", got)
 	}
+	now = now.Add(20 * time.Second) // 20s paused should be excluded from ActiveElapsed / AvgSpeedBPS
 	tracker.Resume()
 	if got := tracker.Snapshot().Stage; got != transfer.StageStreaming {
 		t.Fatalf("expected StageStreaming restored after Resume, got %q", got)
+	}
+
+	// Mark StageDone and advance clock by 10 minutes: Elapsed & AvgSpeedBPS must freeze!
+	tracker.SetStage(transfer.StageDone, "Concluído")
+	snapDone1 := tracker.Snapshot()
+	if snapDone1.AvgSpeedBPS <= 0 || snapDone1.Elapsed <= 0 {
+		t.Fatalf("expected positive frozen Elapsed and AvgSpeedBPS on StageDone, got elapsed=%v avg=%.1f", snapDone1.Elapsed, snapDone1.AvgSpeedBPS)
+	}
+	now = now.Add(10 * time.Minute)
+	snapDone2 := tracker.Snapshot()
+	if snapDone2.Elapsed != snapDone1.Elapsed || snapDone2.AvgSpeedBPS != snapDone1.AvgSpeedBPS {
+		t.Fatalf("expected Elapsed/AvgSpeedBPS frozen after StageDone: before=(%v, %.1f) after=(%v, %.1f)",
+			snapDone1.Elapsed, snapDone1.AvgSpeedBPS, snapDone2.Elapsed, snapDone2.AvgSpeedBPS)
+	}
+	if got := transfer.FormatElapsed(400 * time.Millisecond); got != "0.4s" {
+		t.Fatalf("FormatElapsed(400ms) = %q, want 0.4s", got)
 	}
 }
 

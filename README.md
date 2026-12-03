@@ -46,11 +46,11 @@ GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
 ./anicli search "re:zero"
 
 # Inspecionar vídeo (codecs, áudio, legendas, specs + nota de qualidade 0–100) sem baixar o arquivo
-./anicli inspect "Animes/Letra N/Naruto"
-./anicli inspect "Animes/Letra N/Naruto/ep01.mkv" --json
+./anicli inspect "Animes/Letra R/Re-Zero"
+./anicli inspect "Animes/Letra R/Re-Zero/ep01.mkv" --json
 
 # Calcular tamanho total de vídeos/pastas/listas na nuvem (sem baixar arquivos)
-./anicli size "Animes/Letra N/Naruto"
+./anicli size "Animes/Letra R/Re-Zero"
 ./anicli size --list fila
 
 # Integração MyAnimeList (OAuth2 PKCE — crie um Client ID grátis em myanimelist.net/apiconfig)
@@ -62,14 +62,20 @@ GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
 ./anicli mal update "Re:Zero" --status watching --episodes 12 --score 9
 
 # Download local (preserva primeira pasta comum + cover.jpg)
-./anicli download "Animes/Letra N/Naruto"
+./anicli download "Animes/Letra R/Re-Zero"
 
 # Stream criptografado zero-disco para Google Drive (.tar.enc)
-ANICLI_PASSWORD="sua-senha" ./anicli stream "Animes/Letra N/Naruto"
-./anicli stream --container MeuBackup "Animes/Letra N/Naruto"
+ANICLI_PASSWORD="sua-senha" ./anicli stream "Animes/Letra R/Re-Zero"
+./anicli stream --container MeuBackup "Animes/Letra R/Re-Zero"
+
+# Listar, espiar (peek) e restaurar total/parcialmente arquivos .tar.enc do remoto
+./anicli remote ls
+./anicli remote peek Re-Zero.tar.enc
+./anicli remote restore Re-Zero.tar.enc --only "Re-Zero/Season 2" --out ./restaurado
+./anicli remote restore Re-Zero.tar.enc --out ./restaurado
 
 # Criar e usar listas de download
-./anicli list create fila "Animes/Letra N/Naruto" "Animes/Letra B/Bleach"
+./anicli list create fila "Animes/Letra R/Re-Zero" "Animes/0-9/86 Eighty-Six"
 ./anicli download --list fila
 ./anicli stream --list fila             # 1 contêiner combinado
 ./anicli stream --list fila --per-entry # 1 contêiner por item da lista
@@ -78,11 +84,11 @@ ANICLI_PASSWORD="sua-senha" ./anicli stream "Animes/Letra N/Naruto"
 ./anicli covers --list fila
 
 # Descriptografar e extrair um contêiner (.tar.enc)
-./anicli decrypt Naruto.tar.enc --out ./restaurado
+./anicli decrypt Re-Zero.tar.enc --out ./restaurado
 # Ou direto do Google Drive via pipe:
-rclone cat gdrive:Animes/Naruto.tar.enc | ANICLI_PASSWORD="sua-senha" ./anicli decrypt - --out ./restaurado
+rclone cat gdrive:Animes/Re-Zero.tar.enc | ANICLI_PASSWORD="sua-senha" ./anicli decrypt - --out ./restaurado
 # Ou com OpenSSL + tar padrão em qualquer máquina:
-openssl enc -d -aes-256-cbc -pbkdf2 -in Naruto.tar.enc | tar -xf -
+openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 ```
 
 ## Benchmarks
@@ -92,7 +98,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Naruto.tar.enc | tar -xf -
 ./anicli bench --size-mb 32
 
 # Benchmark live (Anitsu + Google Drive, limpa arquivo temporário automaticamente)
-./anicli bench --live --file "Animes/Letra N/Naruto/ep01.mkv" --remote gdrive:Animes --apply
+./anicli bench --live --file "Animes/Letra R/Re-Zero/ep01.mkv" --remote gdrive:Animes --apply
 
 # Microbenchmarks Go detalhados
 go test -run='^$' -bench=. -benchmem ./benchmarks/...

@@ -101,10 +101,10 @@ func TestOAuthExchangeRefreshAndAPIv2Client(t *testing.T) {
 					"data": []UserAnimeItem{
 						{
 							Node: AnimeNode{
-								ID:                20,
-								Title:             "Naruto",
-								NumEpisodes:       220,
-								AlternativeTitles: AltTitles{En: "Naruto"},
+								ID:                41457,
+								Title:             "86 Eighty-Six",
+								NumEpisodes:       11,
+								AlternativeTitles: AltTitles{En: "86 EIGHTY-SIX"},
 							},
 							ListStatus: ListStatus{Status: StatusPlanToWatch, Score: 0, NumEpisodesWatched: 0},
 						},
@@ -139,8 +139,8 @@ func TestOAuthExchangeRefreshAndAPIv2Client(t *testing.T) {
 				NumEpisodesWatched: 25,
 			})
 
-		case r.Method == http.MethodDelete && r.URL.Path == "/v2/anime/20/my_list_status":
-			deletedID = "20"
+		case r.Method == http.MethodDelete && r.URL.Path == "/v2/anime/41457/my_list_status":
+			deletedID = "41457"
 			w.WriteHeader(http.StatusOK)
 
 		default:
@@ -181,14 +181,14 @@ func TestOAuthExchangeRefreshAndAPIv2Client(t *testing.T) {
 	}
 	catEntries := []catalog.Entry{
 		{ID: 1, MALID: 31240, Name: "Re-Zero", Path: "Animes/Letra R", Title: "Re:Zero"},
-		{ID: 2, MALID: 0, Name: "Naruto", Path: "Animes/Letra N", Title: "Naruto"}, // matched via normalized title fallback!
+		{ID: 2, MALID: 0, Name: "86 Eighty-Six", Path: "Animes/0-9", Title: "86 Eighty-Six"}, // matched via normalized title fallback!
 	}
 	matched := MatchAgainstCatalog(items, catEntries)
 	if !matched[0].AvailableInAnitsu() || matched[0].AnitsuFolder() != "Animes/Letra R/Re-Zero" {
 		t.Fatalf("expected MALID match for Re:Zero, got %+v", matched[0])
 	}
-	if !matched[1].AvailableInAnitsu() || matched[1].AnitsuFolder() != "Animes/Letra N/Naruto" {
-		t.Fatalf("expected title fallback match for Naruto, got %+v", matched[1])
+	if !matched[1].AvailableInAnitsu() || matched[1].AnitsuFolder() != "Animes/0-9/86 Eighty-Six" {
+		t.Fatalf("expected title fallback match for 86 Eighty-Six, got %+v", matched[1])
 	}
 
 	idx := BuildIndex(matched)
@@ -206,7 +206,158 @@ func TestOAuthExchangeRefreshAndAPIv2Client(t *testing.T) {
 	if err != nil || updated.Status != StatusCompleted || lastPutScore != "10" || lastPutEps != "25" {
 		t.Fatalf("UpdateAnimeStatus failed: (%+v, %v)", updated, err)
 	}
-	if err := client.DeleteAnimeStatus(context.Background(), 20); err != nil || deletedID != "20" {
+	if err := client.DeleteAnimeStatus(context.Background(), 41457); err != nil || deletedID != "41457" {
 		t.Fatalf("DeleteAnimeStatus failed: err=%v deleted=%q", err, deletedID)
+	}
+}
+
+func TestMatchAgainstCatalogMultiSeasonAltTitlesAndNoFalsePositives(t *testing.T) {
+	catEntries := []catalog.Entry{
+		{
+			ID: 1, MALID: 31240, Name: "Re-Zero", Path: "Animes/Letra R",
+			Title:     "Re:ZERO -Starting Life in Another World-",
+			AltTitles: []string{"Re:Zero kara Hajimeru Isekai Seikatsu"},
+		},
+		{
+			ID: 2, MALID: 41457, Name: "86 Eighty-Six", Path: "Animes/0-9",
+			Title:     "86 Eighty-Six",
+			AltTitles: []string{"86"},
+		},
+		{
+			ID: 3, MALID: 11757, Name: "Sword Art Online", Path: "Animes/Letra S",
+			Title: "Sword Art Online",
+		},
+		{
+			ID: 4, MALID: 36475, Name: "Sword Art Online Alternative Gun Gale Online", Path: "Animes/Letra S",
+			Title: "Sword Art Online Alternative: Gun Gale Online",
+		},
+		{
+			ID: 5, MALID: 39535, Name: "Mushoku Tensei", Path: "Animes/Letra M",
+			Title:     "Mushoku Tensei: Jobless Reincarnation",
+			AltTitles: []string{"Mushoku Tensei: Isekai Ittara Honki Dasu"},
+		},
+		{
+			ID: 6, MALID: 37999, Name: "Kaguya-sama wa Kokurasetai", Path: "Animes/Letra K",
+			Title:     "Kaguya-sama: Love is War",
+			AltTitles: []string{"Kaguya-sama wa Kokurasetai: Tensai-tachi no Renai Zunousen"},
+		},
+		{
+			ID: 7, MALID: 0, Name: "Spy x Family [BD 1080p]", Path: "Animes/Letra S",
+			Title: "Spy x Family [BD 1080p]",
+		},
+		{
+			ID: 8, MALID: 0, Name: "Oshi no Ko", Path: "Animes/Letra O",
+			Title: "Oshi no Ko",
+		},
+		{
+			ID: 9, MALID: 0, Name: "Kono Subarashii Sekai ni Shukufuku o!", Path: "Animes/Letra K",
+			Title: "Kono Subarashii Sekai ni Shukufuku o!",
+		},
+		{
+			ID: 10, MALID: 0, Name: "Sousou no Frieren (Frieren Beyond Journey's End)", Path: "Animes/Em Lançamento",
+			Title: "Sousou no Frieren (Frieren Beyond Journey's End)",
+		},
+		{
+			ID: 11, MALID: 40748, Name: "Jujutsu Kaisen", Path: "Animes/Letra J",
+			Title: "Jujutsu Kaisen",
+		},
+		{
+			ID: 12, MALID: 14813, Name: "Yahari Ore no Seishun Love Comedy wa Machigatteiru", Path: "Animes/Letra Y",
+			Title: "Yahari Ore no Seishun Love Comedy wa Machigatteiru.",
+		},
+		{
+			ID: 13, MALID: 0, Name: "Spice and Wolf", Path: "Animes/Letra S",
+			Title: "Spice and Wolf",
+		},
+		{
+			ID: 14, MALID: 0, Name: "Tokyo Ghoul (2014)", Path: "Animes/Letra T",
+			Title: "Tokyo Ghoul (2014)",
+		},
+		{
+			ID: 15, MALID: 20583, Name: "Haikyu!!", Path: "Animes/Letra H",
+			Title: "Haikyu!!",
+		},
+		// Entries specifically to verify zero false positives on unrelated MAL titles!
+		{ID: 16, MALID: 30307, Name: "Monster Musume no Iru Nichijou", Path: "Animes/Letra M", Title: "Monster Musume"},
+		{ID: 17, MALID: 35203, Name: "In Another World With My Smartphone", Path: "Animes/Letra I", Title: "In Another World With My Smartphone"},
+		{ID: 18, MALID: 10087, Name: "Fate-Zero", Path: "Animes/Letra F", Title: "Fate/Zero"},
+		{ID: 19, MALID: 57181, Name: "Blue Box", Path: "Animes/Letra B", Title: "Blue Box"},
+		// Folder with zero Jikan metadata to test leading Re:Zero compound token
+		{ID: 20, MALID: 0, Name: "Steins-Gate", Path: "Animes/Letra S", Title: "Steins-Gate"},
+	}
+
+	malItems := []UserAnimeItem{
+		// Multi-season / sequels / OVAs / movies that MUST match!
+		{Node: AnimeNode{ID: 31240, Title: "Re:Zero kara Hajimeru Isekai Seikatsu"}, ListStatus: ListStatus{Status: StatusCompleted}},
+		{Node: AnimeNode{ID: 42203, Title: "Re:Zero kara Hajimeru Isekai Seikatsu 2nd Season Part 2"}, ListStatus: ListStatus{Status: StatusWatching}},
+		{Node: AnimeNode{ID: 54857, Title: "Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season"}},
+		{Node: AnimeNode{ID: 36286, Title: "Re:Zero kara Hajimeru Isekai Seikatsu: Memory Snow"}},
+		{Node: AnimeNode{ID: 48569, Title: "86 Part 2", AlternativeTitles: AltTitles{En: "86 Eighty-Six Part 2"}}},
+		{Node: AnimeNode{ID: 21881, Title: "Sword Art Online II"}},
+		{Node: AnimeNode{ID: 40540, Title: "Sword Art Online: Alicization - War of Underworld 2nd Season"}},
+		{Node: AnimeNode{ID: 31765, Title: "Sword Art Online Movie: Ordinal Scale"}},
+		{Node: AnimeNode{ID: 51179, Title: "Mushoku Tensei II: Isekai Ittara Honki Dasu"}},
+		{Node: AnimeNode{ID: 40591, Title: "Kaguya-sama wa Kokurasetai? Tensai-tachi no Renai Zunousen"}},
+		{Node: AnimeNode{ID: 50265, Title: "Spy × Family"}},
+		{Node: AnimeNode{ID: 55791, Title: "[Oshi no Ko] 2nd Season"}},
+		{Node: AnimeNode{ID: 32937, Title: "Kono Subarashii Sekai ni Shukufuku wo! 2"}},
+		{Node: AnimeNode{ID: 52991, Title: "Sousou no Frieren", AlternativeTitles: AltTitles{En: "Frieren: Beyond Journey's End"}}},
+		{Node: AnimeNode{ID: 48561, Title: "Jujutsu Kaisen 0 Movie"}},
+		{Node: AnimeNode{ID: 39547, Title: "Yahari Ore no Seishun Love Comedy wa Machigatteiru. Kan"}},
+		{Node: AnimeNode{ID: 2966, Title: "Spice & Wolf"}},
+		{Node: AnimeNode{ID: 22319, Title: "Toukyou Ghoul"}},
+		{Node: AnimeNode{ID: 28891, Title: "Haikyuu!! Second Season"}},
+		{Node: AnimeNode{ID: 30484, Title: "Steins;Gate 0"}},
+
+		// Unrelated anime that MUST NOT false-match!
+		{Node: AnimeNode{ID: 14467, Title: "K"}},
+		{Node: AnimeNode{ID: 11111, Title: "Another"}},
+		{Node: AnimeNode{ID: 19, Title: "Monster"}},
+		{Node: AnimeNode{ID: 34662, Title: "Fate/Apocrypha"}},
+		{Node: AnimeNode{ID: 49596, Title: "Blue Lock"}},
+	}
+
+	matched := MatchAgainstCatalog(malItems, catEntries)
+	wantFolders := []string{
+		"Animes/Letra R/Re-Zero",
+		"Animes/Letra R/Re-Zero",
+		"Animes/Letra R/Re-Zero",
+		"Animes/Letra R/Re-Zero",
+		"Animes/0-9/86 Eighty-Six",
+		"Animes/Letra S/Sword Art Online",
+		"Animes/Letra S/Sword Art Online",
+		"Animes/Letra S/Sword Art Online",
+		"Animes/Letra M/Mushoku Tensei",
+		"Animes/Letra K/Kaguya-sama wa Kokurasetai",
+		"Animes/Letra S/Spy x Family [BD 1080p]",
+		"Animes/Letra O/Oshi no Ko",
+		"Animes/Letra K/Kono Subarashii Sekai ni Shukufuku o!",
+		"Animes/Em Lançamento/Sousou no Frieren (Frieren Beyond Journey's End)",
+		"Animes/Letra J/Jujutsu Kaisen",
+		"Animes/Letra Y/Yahari Ore no Seishun Love Comedy wa Machigatteiru",
+		"Animes/Letra S/Spice and Wolf",
+		"Animes/Letra T/Tokyo Ghoul (2014)",
+		"Animes/Letra H/Haikyu!!",
+		"Animes/Letra S/Steins-Gate",
+		// Negative cases must remain unmatched ("")
+		"",
+		"",
+		"",
+		"",
+		"",
+	}
+
+	for i, want := range wantFolders {
+		got := matched[i].AnitsuFolder()
+		if got != want {
+			t.Errorf("case %d (%q): got folder=%q (kind=%q), want %q",
+				i, malItems[i].Node.Title, got, matched[i].MatchKind, want)
+		}
+	}
+
+	// Verify exact MALID wins over franchise match in BuildIndex.ByFolder!
+	idx := BuildIndex(matched)
+	if it, ok := idx.Lookup(0, "Animes/Letra R/Re-Zero"); !ok || it.Node.ID != 31240 {
+		t.Fatalf("expected BuildIndex ByFolder to prefer exact MALID match (31240), got ok=%v id=%d", ok, it.Node.ID)
 	}
 }

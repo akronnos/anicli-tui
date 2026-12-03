@@ -13,7 +13,7 @@ import (
 
 func newSelectionInput() textinput.Model {
 	in := textinput.New()
-	in.Placeholder = "Ex.: Animes/Letra N/Naruto"
+	in.Placeholder = "Ex.: Animes/Letra R/Re-Zero"
 	in.CharLimit = 512
 	return in
 }
@@ -122,19 +122,12 @@ func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		if len(items) > 0 && m.selCur < len(items) {
 			target := items[m.selCur]
-			// If it looks like a file (has extension), open its parent directory in Acervo.
-			openPath := target
-			if idx := strings.LastIndexByte(target, '/'); idx >= 0 {
-				leaf := target[idx+1:]
-				if strings.ContainsRune(leaf, '.') {
-					openPath = target[:idx]
-				}
-			}
-			m.modal = ModalNone
-			m.tab = TabBrowser
-			m.browserFilter = ""
-			m.dirLoading = true
-			return m, m.cmdLoadDir(openPath)
+			return m, m.openPathInBrowser(target, looksLikeFilePath(target))
+		}
+		return m, nil
+	case "o", "O":
+		if len(items) > 0 && m.selCur < len(items) {
+			return m, m.openPathLocation(items[m.selCur])
 		}
 		return m, nil
 	case "d":
@@ -249,9 +242,9 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 	if m.selOriginList != "" {
 		title = fmt.Sprintf("Seleção (%d · %s)", len(items), m.selOriginList)
 	}
-	footer := "x:Rem c:Limp +:Add d:Bax s:Str z:Tam w:Lst Esc"
-	if innerW < 42 {
-		footer = "x:Rem c:Limp +:Add d/s/w/z Esc"
+	footer := "Enter:Abr o:Local x:Rem c:Lmp +:Add d/s/w/z Esc"
+	if innerW < 46 {
+		footer = "Ent o:Loc x:Rem + d/s/w Esc"
 	}
 	if m.selAddMode {
 		footer = "[Enter] Adicionar · [Esc] Cancelar"

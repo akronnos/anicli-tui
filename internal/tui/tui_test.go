@@ -11,8 +11,10 @@ import (
 	"github.com/mattn/go-runewidth"
 
 	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/archive"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/cli"
+	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/transfer"
@@ -64,7 +66,16 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 		{48, 28},  // Narrow split pane / portrait terminal
 		{120, 35}, // Wide desktop terminal
 	}
-	tabs := []Tab{TabBrowser, TabSearch, TabCatalog, TabMAL, TabLists, TabTransfers, TabSettings}
+	tabs := []Tab{TabBrowser, TabSearch, TabCatalog, TabMAL, TabLists, TabRemote, TabTransfers, TabSettings}
+
+	// Populate sample remote archives to exercise TabRemote across all sizes.
+	m.remoteDir = "gdrive:Animes/Backups"
+	m.remoteLoaded = true
+	m.remoteEntries = []archive.RemoteEntry{
+		{Name: "OVAs", RelPath: "OVAs", RemotePath: "gdrive:Animes/Backups/OVAs", IsDir: true},
+		{Name: "SAO.tar.enc", RelPath: "SAO.tar.enc", RemotePath: "gdrive:Animes/Backups/SAO.tar.enc", Size: 53 * 1024 * 1024 * 1024, IsArchive: true},
+	}
+	m.filterRemoteEntries()
 
 	// Populate global search results to exercise Buscar rendering at all widths.
 	m.gSearchQuery = "re:zero"
@@ -79,7 +90,7 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 	}
 
 	// Also add an active transfer to verify progress bar ANSI rendering is never truncated!
-	job, _ := m.addJob("stream", "Naruto.tar.enc")
+	job, _ := m.addJob("stream", "Re-Zero.tar.enc")
 	job.Tracker.SetTotalBytes(1000)
 	job.Tracker.AddBytes(500)
 
@@ -97,9 +108,11 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 			if !strings.Contains(stripped, "akron") {
 				t.Errorf("%dx%d tab=%d missing username in header:\n%s", dim[0], dim[1], tab, stripped)
 			}
-			expectedTabs := []string{"1Arq", "2Bus", "3Cat", "4MAL", "5Lst", "6Trf", "7Cfg"}
-			if dim[0] >= 104 {
-				expectedTabs = []string{"[1] Acervo", "[2] Buscar", "[3] Catálogo", "[4] MAL", "[5] Listas", "[6] Transferências", "[7] Configurações"}
+			expectedTabs := []string{"1Aq", "2Bs", "3Ct", "4ML", "5Ls", "6Rm", "7Tr", "8Cf"}
+			if dim[0] >= 116 {
+				expectedTabs = []string{"[1] Acervo", "[2] Buscar", "[3] Catálogo", "[4] MAL", "[5] Listas", "[6] Remoto", "[7] Transf.", "[8] Config."}
+			} else if dim[0] >= 46 {
+				expectedTabs = []string{"1Arq", "2Bus", "3Cat", "4MAL", "5Lst", "6Rem", "7Trf", "8Cfg"}
 			}
 			for _, lbl := range expectedTabs {
 				if !strings.Contains(stripped, lbl) {
@@ -196,11 +209,11 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 		}
 
 		// Verify Selection Manager modal renders cleanly across all sizes (incl. 36x14)
-		m.selected["Animes/Letra N/Naruto/Season 1"] = true
-		m.selected["Animes/Letra N/Naruto/Season 2"] = true
+		m.selected["Animes/Letra R/Re-Zero/Season 1"] = true
+		m.selected["Animes/Letra R/Re-Zero/Season 2"] = true
 		m.openSelectionModal()
 		selv := m.View()
-		if !strings.Contains(ansi.Strip(selv), "Seleção (2)") || !strings.Contains(ansi.Strip(selv), "Naruto") {
+		if !strings.Contains(ansi.Strip(selv), "Seleção (2)") || !strings.Contains(ansi.Strip(selv), "Re-Zero") {
 			t.Errorf("Selection modal missing expected content at %dx%d:\n%s", dim[0], dim[1], ansi.Strip(selv))
 		}
 		if gotLines := len(strings.Split(selv, "\n")); gotLines > dim[1] {
@@ -212,6 +225,49 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 		hv := m.View()
 		if gotLines := len(strings.Split(hv, "\n")); gotLines > dim[1] {
 			t.Errorf("help modal height overflow at %dx%d: %d > %d lines", dim[0], dim[1], gotLines, dim[1])
+		}
+
+		// Verify Remote Peek and Remote Restore modals fit every size (incl. 36x14)
+		m.peekName = "SAO.tar.enc"
+		m.peekTarget = "gdrive:Animes/Backups/SAO.tar.enc"
+		m.peekSize = 53 * 1024 * 1024 * 1024
+		m.peekLoading = false
+		m.peekNeedPass = false
+		m.peekErr = ""
+		m.peekIndex = &archive.ArchiveIndex{
+			Target:     m.peekTarget,
+			Name:       m.peekName,
+			CipherSize: m.peekSize,
+			TotalFiles: 2,
+			TotalBytes: 2 * 1024 * 1024 * 1024,
+			Entries: []crypto.TarEntryMeta{
+				{Path: "SAO/Season 1/ep01.mkv", Size: 1024 * 1024 * 1024},
+				{Path: "SAO/Season 1/ep02.mkv", Size: 1024 * 1024 * 1024},
+			},
+		}
+		m.peekSelected = map[string]bool{"SAO/Season 1/ep01.mkv": true}
+		m.rebuildPeekRows()
+		m.modal = ModalRemotePeek
+		pkv := m.View()
+		if !strings.Contains(ansi.Strip(pkv), "ep01.mkv") {
+			t.Errorf("remote peek modal missing ep01.mkv at %dx%d:\n%s", dim[0], dim[1], ansi.Strip(pkv))
+		}
+		if gotLines := len(strings.Split(pkv, "\n")); gotLines > dim[1] {
+			t.Errorf("remote peek modal height overflow at %dx%d: %d > %d lines", dim[0], dim[1], gotLines, dim[1])
+		}
+
+		m.openRemoteRestoreModal(m.peekTarget, m.peekName, m.peekSize, m.peekIndex, []string{"SAO/Season 1/ep01.mkv"}, true)
+		rrv := m.View()
+		if !strings.Contains(ansi.Strip(rrv), "PARCIAL") {
+			t.Errorf("remote restore modal missing PARCIAL at %dx%d:\n%s", dim[0], dim[1], ansi.Strip(rrv))
+		}
+		if gotLines := len(strings.Split(rrv, "\n")); gotLines > dim[1] {
+			t.Errorf("remote restore modal height overflow at %dx%d: %d > %d lines", dim[0], dim[1], gotLines, dim[1])
+		}
+		// Pressing Esc from Restore (opened from Peek) must return to ModalRemotePeek instead of closing the file!
+		m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+		if m.modal != ModalRemotePeek {
+			t.Errorf("expected Esc from ModalRemoteRestore to return to ModalRemotePeek, got modal=%d", m.modal)
 		}
 		m.modal = ModalNone
 	}
@@ -252,8 +308,8 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 
 	// Verify Selection Manager interactive edit flow: 'e' opens, '+' adds path, 'x' removes focused, 'c' clears.
 	m.selected = map[string]bool{
-		"Animes/Letra N/Naruto/S1": true,
-		"Animes/Letra N/Naruto/S2": true,
+		"Animes/Letra R/Re-Zero/S1": true,
+		"Animes/Letra R/Re-Zero/S2": true,
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
 	if m.modal != ModalSelection {
@@ -315,8 +371,8 @@ func TestTransfersViewShowsStageBadgeFirstActivityAndErrors(t *testing.T) {
 		if !strings.Contains(out, "[Transm]") {
 			t.Errorf("expected [Transm] stage badge visible before long label at %dx%d:\n%s", dim[0], dim[1], out)
 		}
-		if dim[1] >= 20 && !strings.Contains(out, "Google Drive") {
-			t.Errorf("expected live Activity visible at %dx%d:\n%s", dim[0], dim[1], out)
+		if dim[1] >= 20 && (!strings.Contains(out, "Google Drive") || !strings.Contains(out, "Tempo ") || !strings.Contains(out, "Méd")) {
+			t.Errorf("expected live Activity, Tempo, and average speed Méd visible at %dx%d:\n%s", dim[0], dim[1], out)
 		}
 		lines := strings.Split(out, "\n")
 		if len(lines) > dim[1] {
@@ -342,13 +398,13 @@ func TestTransfersViewShowsStageBadgeFirstActivityAndErrors(t *testing.T) {
 
 func TestNarrowCLIProgressLines(t *testing.T) {
 	snap := transfer.Snapshot{
-		Label:         "Naruto.tar.enc",
+		Label:         "Re-Zero.tar.enc",
 		Stage:         transfer.StageStreaming,
 		TotalBytes:    2 * 1024 * 1024 * 1024,
 		DoneBytes:     1 * 1024 * 1024 * 1024,
 		TotalFiles:    24,
 		DoneFiles:     12,
-		CurrentFile:   "Naruto/Season 1/Naruto - Episódio 12 [1080p].mkv",
+		CurrentFile:   "Re-Zero/Season 1/Re-Zero - Episódio 12 [1080p].mkv",
 		SpeedBPS:      45 * 1024 * 1024,
 		ActiveWorkers: 6,
 	}
@@ -362,5 +418,151 @@ func TestNarrowCLIProgressLines(t *testing.T) {
 				t.Errorf("width=%d overflowed (%d): %q", width, runewidth.StringWidth(l), l)
 			}
 		}
+	}
+}
+
+func TestBackNavigationRestoresExitedDirAndOpenLocation(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+
+	m := NewModel(context.Background())
+	m.authLoading = false
+	m.loggedIn = true
+	m.tab = TabBrowser
+
+	parentListing := &anitsu.DirectoryListing{
+		Path: "Animes/Letra R",
+		Files: []anitsu.FileInfo{
+			{Name: "Radiant", IsDirectory: true},
+			{Name: "Ranking of Kings", IsDirectory: true},
+			{Name: "Re-Kan", IsDirectory: true},
+			{Name: "Re-Zero", IsDirectory: true},
+			{Name: "Rurouni Kenshin", IsDirectory: true},
+		},
+	}
+	childListing := &anitsu.DirectoryListing{
+		Path: "Animes/Letra R/Re-Zero",
+		Files: []anitsu.FileInfo{
+			{Name: "Season 1", IsDirectory: true},
+			{Name: "ep01.mkv", IsDirectory: false, Size: 500 * 1024 * 1024},
+			{Name: "ep02.mkv", IsDirectory: false, Size: 510 * 1024 * 1024},
+		},
+	}
+
+	// 1. Start in parent, move cursor to "Re-Zero" (index 3), enter it, then go back via Backspace.
+	m.applyListing(parentListing)
+	m.browserCur = 3
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.Update(msgDirLoaded{seq: m.browserSeq, path: childListing.Path, listing: childListing})
+	if m.curPath != "Animes/Letra R/Re-Zero" || m.browserCur != 0 {
+		t.Fatalf("expected to enter Re-Zero at cursor 0, got path=%q cur=%d", m.curPath, m.browserCur)
+	}
+
+	m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	if m.browserPendingFocus != "Re-Zero" {
+		t.Fatalf("expected pendingFocus=Re-Zero on back, got %q", m.browserPendingFocus)
+	}
+	m.Update(msgDirLoaded{seq: m.browserSeq, path: parentListing.Path, listing: parentListing})
+	if m.curPath != "Animes/Letra R" || m.browserCur != 3 || m.visFiles[m.browserCur].Name != "Re-Zero" {
+		t.Fatalf("expected back navigation to restore cursor on Re-Zero (idx 3), got path=%q cur=%d", m.curPath, m.browserCur)
+	}
+
+	// 2. Going up again from "Animes/Letra R" to "Animes" must restore cursor on "Letra R"!
+	m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	m.Update(msgDirLoaded{
+		seq:  m.browserSeq,
+		path: "Animes",
+		listing: &anitsu.DirectoryListing{
+			Path: "Animes",
+			Files: []anitsu.FileInfo{
+				{Name: "0-9", IsDirectory: true},
+				{Name: "Letra A", IsDirectory: true},
+				{Name: "Letra R", IsDirectory: true},
+				{Name: "Letra S", IsDirectory: true},
+			},
+		},
+	})
+	if m.browserCur != 2 || m.visFiles[m.browserCur].Name != "Letra R" {
+		t.Fatalf("expected back navigation to restore cursor on Letra R (idx 2), got cur=%d name=%q", m.browserCur, m.visFiles[m.browserCur].Name)
+	}
+
+	// 3. TabRemote back navigation restores exited folder cursor!
+	m.tab = TabRemote
+	m.remoteDir = "gdrive:Animes/Backups/Re-Zero"
+	m.remoteLoaded = true
+	m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	if m.remotePendingFocus != "Re-Zero" {
+		t.Fatalf("expected remotePendingFocus=Re-Zero, got %q", m.remotePendingFocus)
+	}
+	m.Update(msgRemoteListDone{
+		seq: m.remoteSeq,
+		dir: "gdrive:Animes/Backups",
+		entries: []archive.RemoteEntry{
+			{Name: "86 Eighty-Six", RemotePath: "gdrive:Animes/Backups/86 Eighty-Six", IsDir: true},
+			{Name: "Re-Zero", RemotePath: "gdrive:Animes/Backups/Re-Zero", IsDir: true},
+			{Name: "SAO.tar.enc", RemotePath: "gdrive:Animes/Backups/SAO.tar.enc", IsArchive: true},
+		},
+	})
+	if m.remoteCur != 1 || m.remoteVis[m.remoteCur].Name != "Re-Zero" {
+		t.Fatalf("expected TabRemote back to focus Re-Zero (idx 1), got cur=%d", m.remoteCur)
+	}
+
+	// 4. Open selected file location from ModalSelection ('o') focuses exact file in Acervo!
+	m.tab = TabBrowser
+	m.selected = map[string]bool{
+		"Animes/Letra R/Re-Zero/ep02.mkv": true,
+	}
+	m.openSelectionModal()
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'o'}})
+	if m.modal != ModalNone || m.tab != TabBrowser || m.browserPendingFocus != "ep02.mkv" {
+		t.Fatalf("expected 'o' in ModalSelection to jump to parent focused on ep02.mkv, got modal=%d tab=%d focus=%q",
+			m.modal, m.tab, m.browserPendingFocus)
+	}
+	m.Update(msgDirLoaded{seq: m.browserSeq, path: childListing.Path, listing: childListing})
+	if m.curPath != "Animes/Letra R/Re-Zero" || m.visFiles[m.browserCur].Name != "ep02.mkv" {
+		t.Fatalf("expected Acervo focused on ep02.mkv, got path=%q cur=%d", m.curPath, m.browserCur)
+	}
+
+	// 5. Folder with dot in name ("Dr. Stone") is NOT misclassified as a file on Enter in ModalSelection,
+	//    and an unknown-extension file falls back automatically to parent+focus if listing fails!
+	if looksLikeFilePath("Animes/Letra D/Dr. Stone") {
+		t.Fatalf("folder 'Dr. Stone' must not be classified as a file")
+	}
+	if !looksLikeFilePath("Animes/Letra R/Re-Zero/ep02.mkv") {
+		t.Fatalf("expected .mkv to be classified as a file")
+	}
+	m.selected = map[string]bool{"Animes/Letra R/Re-Zero/README.custom": true}
+	m.openSelectionModal()
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.browserFallback != "Animes/Letra R/Re-Zero/README.custom" {
+		t.Fatalf("expected browserFallback set for unknown extension, got %q", m.browserFallback)
+	}
+	// Simulate server rejecting List on file -> should auto-fallback to parent focused on README.custom!
+	m.Update(msgDirLoaded{seq: m.browserSeq, path: "Animes/Letra R/Re-Zero/README.custom", err: errors.New("not a directory")})
+	if m.browserPendingFocus != "README.custom" {
+		t.Fatalf("expected automatic parent fallback focused on README.custom, got %q", m.browserPendingFocus)
+	}
+
+	// 6. TabMAL 'O' opens matched anime location in Acervo, or jumps to Buscar for unmatched anime!
+	m.catAll = []catalog.Entry{
+		{ID: 1, MALID: 31240, Name: "Re-Zero", Path: "Animes/Letra R", Title: "Re:Zero"},
+	}
+	m.malConnected = true
+	m.malRaw = []mal.UserAnimeItem{
+		{Node: mal.AnimeNode{ID: 31240, Title: "Re:Zero kara Hajimeru Isekai Seikatsu"}},
+		{Node: mal.AnimeNode{ID: 99999, Title: "Anime Inexistente Teste"}},
+	}
+	m.rematchMAL()
+	m.tab = TabMAL
+	m.malCur = 0
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'O'}})
+	if m.tab != TabBrowser || m.browserPendingFocus != "Re-Zero" {
+		t.Fatalf("expected 'O' on matched MAL entry to open parent focused on Re-Zero, got tab=%d focus=%q", m.tab, m.browserPendingFocus)
+	}
+	m.tab = TabMAL
+	m.malCur = 1
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'O'}})
+	if m.tab != TabSearch || m.gSearchQuery != "Anime Inexistente Teste" {
+		t.Fatalf("expected 'O' on unmatched MAL entry to open TabSearch with title, got tab=%d query=%q", m.tab, m.gSearchQuery)
 	}
 }

@@ -20,9 +20,9 @@ type PlannedItem struct {
 // Plan represents the resolved file structure and container naming for a batch.
 type Plan struct {
 	// CommonDirPath is the full remote directory path of the lowest common ancestor
-	// (e.g. "Animes/Letra N/Naruto"), or "" if files share no common directory.
+	// (e.g. "Animes/Letra R/Re-Zero"), or "" if files share no common directory.
 	CommonDirPath string
-	// CommonDirName is the leaf folder name of the LCA (e.g. "Naruto"), or "" if none.
+	// CommonDirName is the leaf folder name of the LCA (e.g. "Re-Zero"), or "" if none.
 	CommonDirName string
 	// Items are naturally sorted by RelPath.
 	Items []PlannedItem
@@ -104,19 +104,19 @@ func JoinRemote(base, name string) string {
 //
 // Example:
 //
-//	Animes/Letra N/Naruto/S1/ep1.mkv
-//	Animes/Letra N/Naruto/S2/ep1.mkv
+//	Animes/Letra R/Re-Zero/S1/ep1.mkv
+//	Animes/Letra R/Re-Zero/S2/ep1.mkv
 //
-// -> CommonDirPath = "Animes/Letra N/Naruto", CommonDirName = "Naruto"
-// -> RelPaths: "Naruto/S1/ep1.mkv", "Naruto/S2/ep1.mkv"
+// -> CommonDirPath = "Animes/Letra R/Re-Zero", CommonDirName = "Re-Zero"
+// -> RelPaths: "Re-Zero/S1/ep1.mkv", "Re-Zero/S2/ep1.mkv"
 //
 // Example (multi-anime):
 //
-//	Animes/Letra N/Naruto/ep1.mkv
+//	Animes/Letra R/Re-Zero/ep1.mkv
 //	Animes/Letra B/Bleach/ep1.mkv
 //
 // -> CommonDirPath = "Animes", CommonDirName = "Animes"
-// -> RelPaths: "Animes/Letra N/Naruto/ep1.mkv", "Animes/Letra B/Bleach/ep1.mkv"
+// -> RelPaths: "Animes/Letra R/Re-Zero/ep1.mkv", "Animes/Letra B/Bleach/ep1.mkv"
 func BuildPlan(items []PlannedItem) Plan {
 	if len(items) == 0 {
 		return Plan{}

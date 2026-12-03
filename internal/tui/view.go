@@ -23,12 +23,15 @@ type tabSlot struct {
 }
 
 func computeTabSlots(w int) ([]tabSlot, bool) {
-	ultraNarrow := w < 54
+	ultraNarrow := w < 58
 	var labels []string
-	if w < 104 {
-		labels = []string{"1Arq", "2Bus", "3Cat", "4MAL", "5Lst", "6Trf", "7Cfg"}
-	} else {
-		labels = []string{"[1] Acervo", "[2] Buscar", "[3] Catálogo", "[4] MAL", "[5] Listas", "[6] Transferências", "[7] Configurações"}
+	switch {
+	case w < 46:
+		labels = []string{"1Aq", "2Bs", "3Ct", "4ML", "5Ls", "6Rm", "7Tr", "8Cf"}
+	case w < 116:
+		labels = []string{"1Arq", "2Bus", "3Cat", "4MAL", "5Lst", "6Rem", "7Trf", "8Cfg"}
+	default:
+		labels = []string{"[1] Acervo", "[2] Buscar", "[3] Catálogo", "[4] MAL", "[5] Listas", "[6] Remoto", "[7] Transf.", "[8] Config."}
 	}
 
 	padX := 1
@@ -94,6 +97,8 @@ func (m *Model) View() string {
 			body = m.viewMAL(w, bodyH)
 		case TabLists:
 			body = m.viewLists(w, bodyH)
+		case TabRemote:
+			body = m.viewRemote(w, bodyH)
 		case TabTransfers:
 			body = m.viewTransfers(w, bodyH)
 		case TabSettings:
@@ -308,6 +313,9 @@ func (m *Model) viewBrowserList(w, h int) string {
 	if m.browserCur >= m.browserOff+visibleRows {
 		m.browserOff = m.browserCur - visibleRows + 1
 	}
+	if maxOff := max(0, len(m.visFiles)-visibleRows); m.browserOff > maxOff {
+		m.browserOff = maxOff
+	}
 	if arrows := scrollBadge(m.browserOff, visibleRows, len(m.visFiles)); arrows != "" {
 		topLines[0] = truncW(topLines[0]+" "+styleMuted.Render(arrows), w)
 	}
@@ -414,7 +422,7 @@ func (m *Model) viewSearchList(w, h int) string {
 	var listLines []string
 	if q == "" {
 		listLines = append(listLines, "")
-		listLines = append(listLines, " "+styleMuted.Render(truncW("Digite o nome (ex.: re:zero, naruto).", w-2)))
+		listLines = append(listLines, " "+styleMuted.Render(truncW("Digite o nome (ex.: re:zero, 86).", w-2)))
 		listLines = append(listLines, " "+styleDim.Render(truncW("Enter:Resultados  Espaço:Marcar  d:Baixar", w-2)))
 	} else if len(m.gSearchHits) == 0 {
 		if m.gSearchLoading {
@@ -485,7 +493,7 @@ func (m *Model) viewCatalogList(w, h int) string {
 	} else if q := strings.TrimSpace(m.catFilter); q != "" {
 		topLines = append(topLines, " "+styleAmber.Render(truncW("Filtro: "+q+" (Esc limpa)", w-2)))
 	} else if h >= 10 {
-		topLines = append(topLines, " "+styleDim.Render(truncW("Enter:Abrir  i:Info  Espaço:Marcar  /:Filtrar", w-2)))
+		topLines = append(topLines, " "+styleDim.Render(truncW("Enter:Abrir  o:Local  i:Info  /:Filtrar", w-2)))
 	}
 
 	var previewBlock string
@@ -634,9 +642,9 @@ func (m *Model) viewTransfers(w, h int) string {
 	}
 
 	availH := max(3, h-len(topLines))
-	// Compact 3-line cards on short screens (software keyboard open), 6-line cards when tall.
+	// Compact 3-line cards on short screens (software keyboard open), 7-line cards when tall.
 	compact := availH < 10
-	cardH := 6
+	cardH := 7
 	if compact {
 		cardH = 3
 	}
@@ -689,35 +697,70 @@ func (m *Model) viewTransfers(w, h int) string {
 		barLine := "   " + renderProgressBar(pct, barW) + styleRowNormal.Render(fmt.Sprintf(" %3.0f%% %s", pct, transfer.FormatSpeed(snap.SpeedBPS)))
 		listLines = append(listLines, truncW(barLine, w))
 
-		statLine := fmt.Sprintf("   %d/%d arq · %s/%s · ETA %s",
-			snap.DoneFiles, snap.TotalFiles,
-			transfer.FormatBytes(snap.DoneBytes), transfer.FormatBytes(snap.TotalBytes),
-			transfer.FormatDuration(snap.ETA),
-		)
-		if compact && snap.Stage == transfer.StageError && snap.Err != nil {
-			listLines = append(listLines, styleRed.Render(truncW("   ✗ "+snap.Err.Error(), w)))
-		} else {
-			listLines = append(listLines, styleMuted.Render(truncW(statLine, w)))
-		}
-		if !compact {
+		elapsedStr := transfer.FormatElapsed(snap.Elapsed)
+		avgStr := transfer.FormatSpeed(snap.AvgSpeedBPS)
+
+		if compact {
 			switch {
 			case snap.Stage == transfer.StageError && snap.Err != nil:
-				errLines := strings.Split(wrapHard("✗ "+snap.Err.Error(), max(12, w-3)), "\n")
-				for li := 0; li < len(errLines) && li < 2; li++ {
-					listLines = append(listLines, styleRed.Render(truncW("   "+errLines[li], w)))
-				}
-			case snap.Activity != "" && snap.Stage != transfer.StageDone:
-				listLines = append(listLines, styleAmber.Render(truncW("   "+snap.Activity, w)))
-				if snap.CurrentFile != "" {
-					listLines = append(listLines, styleDim.Render(truncW("   » "+snap.CurrentFile, w)))
-				}
-			case snap.CurrentFile != "" && snap.Stage != transfer.StageDone:
-				listLines = append(listLines, styleDim.Render(truncW("   » "+snap.CurrentFile, w)))
-			case snap.Message != "":
-				listLines = append(listLines, styleDim.Render(truncW("   "+snap.Message, w)))
+				listLines = append(listLines, styleRed.Render(truncW("   ✗ "+snap.Err.Error(), w)))
+			case snap.Stage == transfer.StageDone:
+				doneLine := fmt.Sprintf("   %d/%d · %s · %s",
+					snap.DoneFiles, snap.TotalFiles,
+					transfer.FormatBytes(snap.DoneBytes), elapsedStr,
+				)
+				listLines = append(listLines, styleGreen.Render(truncW(doneLine, w)))
+			default:
+				compactStat := fmt.Sprintf("   %d/%d · %s/%s · %s ETA %s",
+					snap.DoneFiles, snap.TotalFiles,
+					transfer.FormatBytes(snap.DoneBytes), transfer.FormatBytes(snap.TotalBytes),
+					elapsedStr, transfer.FormatDuration(snap.ETA),
+				)
+				listLines = append(listLines, styleMuted.Render(truncW(compactStat, w)))
 			}
-			listLines = append(listLines, "")
+			continue
 		}
+
+		// Non-compact card: stats + dedicated elapsed/average speed line + activity/file/error + spacer
+		var statLine string
+		if snap.Stage == transfer.StageDone {
+			statLine = fmt.Sprintf("   %d/%d arq · %s",
+				snap.DoneFiles, snap.TotalFiles,
+				transfer.FormatBytes(snap.DoneBytes),
+			)
+		} else {
+			statLine = fmt.Sprintf("   %d/%d arq · %s/%s · ETA %s",
+				snap.DoneFiles, snap.TotalFiles,
+				transfer.FormatBytes(snap.DoneBytes), transfer.FormatBytes(snap.TotalBytes),
+				transfer.FormatDuration(snap.ETA),
+			)
+		}
+		listLines = append(listLines, styleMuted.Render(truncW(statLine, w)))
+
+		timingLine := fmt.Sprintf("   Tempo %s · Méd %s", elapsedStr, avgStr)
+		if snap.Stage == transfer.StageDone {
+			listLines = append(listLines, styleCyan.Render(truncW(timingLine, w)))
+		} else {
+			listLines = append(listLines, styleDim.Render(truncW(timingLine, w)))
+		}
+
+		switch {
+		case snap.Stage == transfer.StageError && snap.Err != nil:
+			errLines := strings.Split(wrapHard("✗ "+snap.Err.Error(), max(12, w-3)), "\n")
+			for li := 0; li < len(errLines) && li < 2; li++ {
+				listLines = append(listLines, styleRed.Render(truncW("   "+errLines[li], w)))
+			}
+		case snap.Activity != "" && snap.Stage != transfer.StageDone:
+			listLines = append(listLines, styleAmber.Render(truncW("   "+snap.Activity, w)))
+			if snap.CurrentFile != "" {
+				listLines = append(listLines, styleDim.Render(truncW("   » "+snap.CurrentFile, w)))
+			}
+		case snap.CurrentFile != "" && snap.Stage != transfer.StageDone:
+			listLines = append(listLines, styleDim.Render(truncW("   » "+snap.CurrentFile, w)))
+		case snap.Message != "":
+			listLines = append(listLines, styleDim.Render(truncW("   "+snap.Message, w)))
+		}
+		listLines = append(listLines, "")
 	}
 	return composePane(w, h, topLines, listLines, "")
 }
@@ -824,6 +867,7 @@ func (m *Model) viewSidebar(w, h int) string {
 
 	b.WriteString(styleCyan.Render("Atalhos:") + "\n")
 	b.WriteString("  /       Busca global\n")
+	b.WriteString("  o       Abrir local no Acervo\n")
 	b.WriteString("  i       Inspecionar vídeo\n")
 	b.WriteString("  z       Calcular tamanho\n")
 	b.WriteString("  m       Editar no MAL\n")
@@ -884,9 +928,22 @@ func (m *Model) focusedItemDetails() (title, meta, fullPath string) {
 			it := m.malVis[m.malCur]
 			fp := it.AnitsuFolder()
 			if fp == "" {
-				fp = fmt.Sprintf("MAL #%d (não disponível no Anitsu)", it.Item.Node.ID)
+				fp = fmt.Sprintf("MAL #%d (não achado — O: buscar)", it.Item.Node.ID)
+			} else if it.IsFranchiseMatch() {
+				fp = fp + " (pasta da franquia)"
 			}
 			return it.Item.Node.Title, formatMALItemMeta(it), fp
+		}
+	case TabRemote:
+		if len(m.remoteVis) > 0 && m.remoteCur < len(m.remoteVis) {
+			e := m.remoteVis[m.remoteCur]
+			meta := "PASTA REMOTA"
+			if e.IsArchive {
+				meta = "CONTÊINER .TAR.ENC · " + transfer.FormatBytes(e.Size)
+			} else if !e.IsDir {
+				meta = transfer.FormatBytes(e.Size)
+			}
+			return e.Name, meta, e.RemotePath
 		}
 	}
 	return "", "", ""
@@ -903,6 +960,12 @@ func (m *Model) viewModal(w, h int) string {
 	case ModalSelection:
 		return m.viewSelectionModal(w, h, boxW, innerW)
 
+	case ModalRemotePeek:
+		return m.viewRemotePeekModal(w, h, boxW, innerW)
+
+	case ModalRemoteRestore:
+		return m.viewRemoteRestoreModal(w, h, boxW, innerW)
+
 	case ModalMALLogin:
 		return m.viewMALLoginModal(w, h, boxW, innerW)
 
@@ -911,13 +974,17 @@ func (m *Model) viewModal(w, h int) string {
 
 	case ModalHelp:
 		lines := []string{
-			"1-7 / Tab    Trocar aba (2=Busca 4=MAL)",
+			"1-8 / Tab    Trocar aba (6=Remoto)",
 			"/ ou Ctrl+F  Busca global (cat + nuvem)",
 			"e            Ver e editar seleção",
+			"o / O        Abrir local da pasta/arq.",
 			"i            Inspecionar vídeo + nota",
 			"z            Ver tamanho (pasta/vídeos)",
 			"m            Editar status/nota no MAL",
-			"o / E (MAL)  Só no Anitsu / Exportar",
+			"o / O (MAL)  Só Anitsu / Local ou Busca",
+			"E (MAL)      Exportar lista MAL",
+			"p / r (Rem)  Espiar / Restaurar .tar.enc",
+			"g (Remoto)   Trocar pasta remota rclone",
 			"f            Filtrar pasta atual",
 			"↑↓ / j k     Mover / rolar",
 			"Enter / →    Abrir pasta / confirmar",

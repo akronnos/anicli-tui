@@ -186,7 +186,8 @@ func (m *Model) cmdDeleteMAL(malID int64, title string) tea.Cmd {
 // --- Matching & Filtering ---
 
 func (m *Model) rematchMAL() {
-	m.malMatched = mal.MatchAgainstCatalog(m.malRaw, m.catAll)
+	entries := catalog.MergeEntries(m.catAll, m.cloudFolders)
+	m.malMatched = mal.MatchAgainstCatalog(m.malRaw, entries)
 	m.malIndex = mal.BuildIndex(m.malMatched)
 	m.filterMAL()
 }
@@ -245,11 +246,19 @@ func (m *Model) activeMALTargets() []string {
 }
 
 func (m *Model) allMatchedMALFolders() []string {
+	seen := make(map[string]struct{}, len(m.malVis))
 	var out []string
 	for _, it := range m.malVis {
-		if f := it.AnitsuFolder(); f != "" {
-			out = append(out, f)
+		f := strings.Trim(strings.TrimSpace(it.AnitsuFolder()), "/")
+		if f == "" {
+			continue
 		}
+		key := strings.ToLower(f)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, f)
 	}
 	return out
 }
@@ -467,7 +476,16 @@ func (m *Model) handleMALKey(key string) (tea.Model, tea.Cmd) {
 		}
 	case "r":
 		m.malLoading = true
-		return m, m.cmdLoadMALList()
+		cmds := []tea.Cmd{m.cmdLoadMALList()}
+		if !m.catLoading {
+			m.catLoading = true
+			cmds = append(cmds, m.cmdLoadCatalog(true))
+		}
+		if m.client != nil && !m.cloudLoading {
+			m.cloudLoading = true
+			cmds = append(cmds, m.cmdLoadCloudFolders(true))
+		}
+		return m, tea.Batch(cmds...)
 	case "L":
 		m.openMALLoginModal()
 	case "m":
@@ -489,12 +507,17 @@ func (m *Model) handleMALKey(key string) (tea.Model, tea.Cmd) {
 	case "enter", "l", "right":
 		if len(m.malVis) > 0 && m.malCur < len(m.malVis) {
 			if f := m.malVis[m.malCur].AnitsuFolder(); f != "" {
-				m.tab = TabBrowser
-				m.browserFilter = ""
-				m.dirLoading = true
-				return m, m.cmdLoadDir(f)
+				return m, m.openPathInBrowser(f, false)
 			}
 			m.openMALEditFromCurrentTab()
+		}
+	case "O":
+		if len(m.malVis) > 0 && m.malCur < len(m.malVis) {
+			it := m.malVis[m.malCur]
+			if f := it.AnitsuFolder(); f != "" {
+				return m, m.openPathLocation(f)
+			}
+			return m, m.openSearchWithQuery(it.Item.Node.Title)
 		}
 	case "d":
 		targets := m.activeMALTargets()
@@ -753,7 +776,7 @@ func (m *Model) viewMALList(w, h int) string {
 	} else if q := strings.TrimSpace(m.malFilter); q != "" {
 		topLines = append(topLines, " "+styleAmber.Render(truncW("Filtro: "+q+" (Esc limpa)", w-2)))
 	} else if h >= 10 {
-		topLines = append(topLines, " "+styleDim.Render(truncW("[/]:Status o:Anitsu m:Edit E:Exportar", w-2)))
+		topLines = append(topLines, " "+styleDim.Render(truncW("[/]:St o:Anit O:Loc/Bus m:Ed E:Exp", w-2)))
 	}
 
 	var previewBlock string
@@ -763,7 +786,9 @@ func (m *Model) viewMALList(w, h int) string {
 		tag := formatMALItemMeta(it)
 		fp := it.AnitsuFolder()
 		if fp == "" {
-			fp = fmt.Sprintf("MAL #%d · indisponível no Anitsu", it.Item.Node.ID)
+			fp = fmt.Sprintf("MAL #%d · não achado (O: buscar)", it.Item.Node.ID)
+		} else if it.IsFranchiseMatch() {
+			fp = fp + " (franquia)"
 		}
 		previewBlock = renderFocusedPreview(w, it.Item.Node.Title, tag, fp)
 		previewH = lipgloss.Height(previewBlock)
@@ -822,7 +847,11 @@ func formatMALItemMeta(it mal.MatchedAnime) string {
 		parts = append(parts, fmt.Sprintf("★%d", ls.Score))
 	}
 	if it.AvailableInAnitsu() {
-		parts = append(parts, "Anitsu")
+		if it.IsFranchiseMatch() {
+			parts = append(parts, "Anitsu~")
+		} else {
+			parts = append(parts, "Anitsu")
+		}
 	}
 	return strings.Join(parts, " · ")
 }

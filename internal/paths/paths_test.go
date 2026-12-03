@@ -4,24 +4,24 @@ import "testing"
 
 func TestBuildPlanSingleAnimeMultiSeasonLCA(t *testing.T) {
 	items := []PlannedItem{
-		{RemotePath: "Animes/Letra N/Naruto/Season 2/ep01.mkv", Size: 200},
-		{RemotePath: "Animes/Letra N/Naruto/Season 1/ep10.mkv", Size: 100},
-		{RemotePath: "Animes/Letra N/Naruto/Season 1/ep2.mkv", Size: 100},
+		{RemotePath: "Animes/Letra R/Re-Zero/Season 2/ep01.mkv", Size: 200},
+		{RemotePath: "Animes/Letra R/Re-Zero/Season 1/ep10.mkv", Size: 100},
+		{RemotePath: "Animes/Letra R/Re-Zero/Season 1/ep2.mkv", Size: 100},
 	}
 	plan := BuildPlan(items)
-	if plan.CommonDirPath != "Animes/Letra N/Naruto" {
-		t.Fatalf("CommonDirPath = %q, want Animes/Letra N/Naruto", plan.CommonDirPath)
+	if plan.CommonDirPath != "Animes/Letra R/Re-Zero" {
+		t.Fatalf("CommonDirPath = %q, want Animes/Letra R/Re-Zero", plan.CommonDirPath)
 	}
-	if plan.CommonDirName != "Naruto" {
-		t.Fatalf("CommonDirName = %q, want Naruto", plan.CommonDirName)
+	if plan.CommonDirName != "Re-Zero" {
+		t.Fatalf("CommonDirName = %q, want Re-Zero", plan.CommonDirName)
 	}
-	if got := plan.DefaultContainerName(); got != "Naruto.tar.enc" {
-		t.Fatalf("DefaultContainerName = %q, want Naruto.tar.enc", got)
+	if got := plan.DefaultContainerName(); got != "Re-Zero.tar.enc" {
+		t.Fatalf("DefaultContainerName = %q, want Re-Zero.tar.enc", got)
 	}
 	want := []string{
-		"Naruto/Season 1/ep2.mkv",
-		"Naruto/Season 1/ep10.mkv",
-		"Naruto/Season 2/ep01.mkv",
+		"Re-Zero/Season 1/ep2.mkv",
+		"Re-Zero/Season 1/ep10.mkv",
+		"Re-Zero/Season 2/ep01.mkv",
 	}
 	for i, w := range want {
 		if plan.Items[i].RelPath != w {
@@ -32,7 +32,7 @@ func TestBuildPlanSingleAnimeMultiSeasonLCA(t *testing.T) {
 
 func TestBuildPlanMultiAnimeLCA(t *testing.T) {
 	items := []PlannedItem{
-		{RemotePath: "Animes/Letra N/Naruto/ep01.mkv", Size: 100},
+		{RemotePath: "Animes/Letra R/Re-Zero/ep01.mkv", Size: 100},
 		{RemotePath: "Animes/Letra B/Bleach/ep01.mkv", Size: 100},
 	}
 	plan := BuildPlan(items)
@@ -43,7 +43,7 @@ func TestBuildPlanMultiAnimeLCA(t *testing.T) {
 		t.Fatalf("DefaultContainerName = %q, want Animes.tar.enc", got)
 	}
 	if plan.Items[0].RelPath != "Animes/Letra B/Bleach/ep01.mkv" ||
-		plan.Items[1].RelPath != "Animes/Letra N/Naruto/ep01.mkv" {
+		plan.Items[1].RelPath != "Animes/Letra R/Re-Zero/ep01.mkv" {
 		t.Fatalf("unexpected relpaths: %+v", plan.Items)
 	}
 }

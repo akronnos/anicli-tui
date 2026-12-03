@@ -2,6 +2,7 @@ package bench
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -41,10 +42,84 @@ type OfflineReport struct {
 }
 
 type LiveReport struct {
+	DownloadMB         int
+	UploadMB           int
 	AnitsuResults      []Measurement
 	RcloneDriveResults []Measurement
 	RecommendedThreads int
 	RecommendedChunk   string
+}
+
+type LiveOptions struct {
+	Client      *anitsu.Client
+	RemoteFile  string
+	RemoteDir   string
+	RcloneBin   string
+	RcloneFlags []string
+	DownloadMB  int // sample size for Anitsu download test (default 64)
+	UploadMB    int // sample size for rclone upload test (default 64)
+	ChunkSizeMB int // Range chunk size in MiB for download test (default 4)
+	OnStep      func(string)
+}
+
+// CandidateDriveChunks returns Google Drive chunk sizes that are meaningful
+// for an upload sample of uploadMB MiB (never testing chunk sizes larger than
+// the sample itself, where --drive-chunk-size would have zero effect).
+func CandidateDriveChunks(uploadMB int) []string {
+	switch {
+	case uploadMB >= 256:
+		return []string{"32M", "64M", "128M", "256M"}
+	case uploadMB >= 128:
+		return []string{"32M", "64M", "128M"}
+	case uploadMB >= 64:
+		return []string{"16M", "32M", "64M"}
+	case uploadMB >= 32:
+		return []string{"8M", "16M", "32M"}
+	default:
+		return []string{"8M", "16M"}
+	}
+}
+
+// PickBestThreads picks the lowest thread count whose throughput is within 5%
+// of the peak rate (avoiding unnecessary concurrency from small network jitter).
+func PickBestThreads(threads []int, rates []float64) int {
+	bestRate := 0.0
+	for _, r := range rates {
+		if r > bestRate {
+			bestRate = r
+		}
+	}
+	if bestRate <= 0 {
+		return 0
+	}
+	threshold := bestRate * 0.95
+	for i, r := range rates {
+		if i < len(threads) && r >= threshold {
+			return threads[i]
+		}
+	}
+	return threads[0]
+}
+
+// PickBestChunk picks the smallest drive chunk size whose throughput is within
+// 5% of the peak rate (minimizing RAM usage and inter-chunk pause windows).
+func PickBestChunk(chunks []string, rates []float64) string {
+	bestRate := 0.0
+	for _, r := range rates {
+		if r > bestRate {
+			bestRate = r
+		}
+	}
+	if bestRate <= 0 {
+		return ""
+	}
+	threshold := bestRate * 0.95
+	for i, r := range rates {
+		if i < len(chunks) && r >= threshold {
+			return chunks[i]
+		}
+	}
+	return chunks[0]
 }
 
 // RunOffline benchmarks pure AES-256-CBC throughput, local HTTP Range parallel
@@ -225,46 +300,89 @@ func RunOffline(ctx context.Context, sizeMB int, rcloneBin string, onStep func(s
 	return rep, nil
 }
 
-// RunLive benchmarks real Anitsu download concurrency (sample range window)
-// and/or real Google Drive rclone rcat upload chunk sizes, cleaning up temp
-// remote files automatically.
-func RunLive(
-	ctx context.Context,
-	client *anitsu.Client,
-	remoteFile string,
-	remoteDir string,
-	rcloneBin string,
-	sampleMB int,
-	onStep func(string),
-) (LiveReport, error) {
-	if sampleMB < 4 {
-		sampleMB = 16
+// RunLive benchmarks real Anitsu download concurrency (with TLS/TCP warm-up)
+// and/or real Google Drive rclone rcat upload chunk sizes, measuring pure upload
+// duration (excluding cleanup) and auto-deleting temp remote files afterwards.
+func RunLive(ctx context.Context, opts LiveOptions) (LiveReport, error) {
+	dlMB := opts.DownloadMB
+	if dlMB < 8 {
+		dlMB = 64
 	}
+	upMB := opts.UploadMB
+	if upMB < 8 {
+		upMB = dlMB
+	}
+	rcloneBin := opts.RcloneBin
 	if rcloneBin == "" {
 		rcloneBin = "rclone"
 	}
-	var rep LiveReport
+	onStep := opts.OnStep
+
+	rep := LiveReport{
+		DownloadMB: dlMB,
+		UploadMB:   upMB,
+	}
 
 	// A. Real Anitsu parallel Range download sample (if authenticated client + file available).
-	if client != nil && strings.TrimSpace(remoteFile) != "" {
-		pr, err := client.Probe(ctx, remoteFile)
+	if opts.Client != nil && strings.TrimSpace(opts.RemoteFile) != "" {
+		pr, err := opts.Client.Probe(ctx, opts.RemoteFile)
 		if err != nil {
-			return rep, fmt.Errorf("probe arquivo de teste %q: %w", remoteFile, err)
+			return rep, fmt.Errorf("probe arquivo de teste %q: %w", opts.RemoteFile, err)
 		}
-		window := int64(sampleMB) * 1024 * 1024
+		window := int64(dlMB) * 1024 * 1024
 		if pr.Total < window {
 			window = pr.Total
 		}
-		bestRate := 0.0
-		for _, threads := range []int{1, 2, 4, 6, 8} {
+		rep.DownloadMB = int(window / (1024 * 1024))
+		if rep.DownloadMB < 1 && window > 0 {
+			rep.DownloadMB = 1
+		}
+
+		// Warm up DNS + TLS handshake before timing 1T so low thread counts aren't unfairly penalized.
+		warmBytes := int64(2 * 1024 * 1024)
+		if window < warmBytes {
+			warmBytes = window
+		}
+		if warmBytes > 0 {
+			if onStep != nil {
+				onStep("Aquecendo conexão Anitsu (2 MiB)...")
+			}
+			wrr := transfer.NewOrderedRangeReader(ctx, opts.Client, opts.RemoteFile, warmBytes, 1, warmBytes, 8*1024*1024, nil)
+			_, _ = io.Copy(io.Discard, wrr)
+			_ = wrr.Close()
+		}
+
+		// Pick realistic chunk size while ensuring even 8T has multiple chunks to stay busy.
+		chunkMB := opts.ChunkSizeMB
+		if chunkMB <= 0 {
+			chunkMB = 4
+		}
+		chunkBytes := int64(chunkMB) * 1024 * 1024
+		if maxChunk := window / 8; maxChunk < chunkBytes {
+			chunkBytes = maxChunk
+		}
+		if chunkBytes < 1*1024*1024 {
+			chunkBytes = 1 * 1024 * 1024
+		}
+		if chunkBytes > 8*1024*1024 {
+			chunkBytes = 8 * 1024 * 1024
+		}
+
+		threadCounts := []int{1, 2, 4, 6, 8}
+		rates := make([]float64, 0, len(threadCounts))
+		for _, threads := range threadCounts {
 			if ctx.Err() != nil {
 				return rep, ctx.Err()
 			}
 			if onStep != nil {
-				onStep(fmt.Sprintf("Anitsu live (%d MiB, %d threads)...", window/(1024*1024), threads))
+				onStep(fmt.Sprintf("Anitsu live (%d MiB, %d threads, bloco %d MiB)...", rep.DownloadMB, threads, chunkBytes/(1024*1024)))
+			}
+			ramBudget := int64(threads) * chunkBytes * 2
+			if ramBudget < 64*1024*1024 {
+				ramBudget = 64 * 1024 * 1024
 			}
 			start := time.Now()
-			rr := transfer.NewOrderedRangeReader(ctx, client, remoteFile, window, threads, 2*1024*1024, 32*1024*1024, nil)
+			rr := transfer.NewOrderedRangeReader(ctx, opts.Client, opts.RemoteFile, window, threads, chunkBytes, ramBudget, nil)
 			n, copyErr := io.Copy(io.Discard, rr)
 			_ = rr.Close()
 			if copyErr != nil {
@@ -272,10 +390,7 @@ func RunLive(
 			}
 			dur := time.Since(start)
 			rate := mbps(n, dur)
-			if rate > bestRate {
-				bestRate = rate
-				rep.RecommendedThreads = threads
-			}
+			rates = append(rates, rate)
 			rep.AnitsuResults = append(rep.AnitsuResults, Measurement{
 				Name:     fmt.Sprintf("Anitsu Download (%dT)", threads),
 				Bytes:    n,
@@ -283,37 +398,46 @@ func RunLive(
 				MBPerSec: rate,
 			})
 		}
+		rep.RecommendedThreads = PickBestThreads(threadCounts, rates)
 	}
 
-	// B. Real rclone Google Drive chunk-size upload test (auto-cleans temp file).
-	if strings.TrimSpace(remoteDir) != "" {
+	// B. Real rclone Google Drive chunk-size upload test (auto-cleans temp file AFTER stopping timer).
+	if strings.TrimSpace(opts.RemoteDir) != "" {
 		if _, err := exec.LookPath(rcloneBin); err != nil {
 			return rep, fmt.Errorf("rclone não encontrado: %w", err)
 		}
-		testBytes := int64(sampleMB) * 1024 * 1024
+		testBytes := int64(upMB) * 1024 * 1024
 		payload := makePatternData(testBytes)
-		bestRate := 0.0
+		chunks := CandidateDriveChunks(upMB)
+		rates := make([]float64, 0, len(chunks))
 
-		for _, chunk := range []string{"32M", "64M", "128M", "256M"} {
+		for _, chunk := range chunks {
 			if ctx.Err() != nil {
 				return rep, ctx.Err()
 			}
 			if onStep != nil {
-				onStep(fmt.Sprintf("rclone upload live (%d MiB, chunk %s)...", sampleMB, chunk))
+				onStep(fmt.Sprintf("rclone upload live (%d MiB, chunk %s)...", upMB, chunk))
 			}
 			name := fmt.Sprintf(".anicli-bench-%d-%s.tar.enc", time.Now().UnixNano(), chunk)
-			target := transfer.JoinRclonePath(remoteDir, name)
+			target := transfer.JoinRclonePath(opts.RemoteDir, name)
 
-			// Encrypt payload in memory into a small tar stream via pipe
 			modTime := time.Now().UTC().Truncate(time.Second)
 			tarSize := int64(512) + ((testBytes+511)/512)*512 + 1024
 			cipherSize := crypto.EncryptedSize(tarSize)
 
-			cmd := exec.CommandContext(ctx, rcloneBin, "rcat",
+			args := []string{
+				"rcat",
 				"--size", strconv.FormatInt(cipherSize, 10),
 				"--drive-chunk-size", chunk,
-				target,
-			)
+			}
+			for _, f := range opts.RcloneFlags {
+				if !strings.HasPrefix(f, "--drive-chunk-size") {
+					args = append(args, f)
+				}
+			}
+			args = append(args, target)
+
+			cmd := exec.CommandContext(ctx, rcloneBin, args...)
 			var stderr bytes.Buffer
 			cmd.Stderr = &stderr
 			pr, pw := io.Pipe()
@@ -331,7 +455,8 @@ func RunLive(
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				ew, err := crypto.NewEncryptWriter(pw, "live-bench-temp")
+				bw := bufio.NewWriterSize(pw, 1024*1024)
+				ew, err := crypto.NewEncryptWriter(bw, "live-bench-temp")
 				if err != nil {
 					werr = err
 					_ = pw.CloseWithError(err)
@@ -355,6 +480,9 @@ func RunLive(
 				if err == nil {
 					err = ew.Close()
 				}
+				if err == nil {
+					err = bw.Flush()
+				}
 				werr = err
 				if err != nil {
 					_ = pw.CloseWithError(err)
@@ -366,8 +494,9 @@ func RunLive(
 			cmdErr := cmd.Wait()
 			_ = pr.Close()
 			wg.Wait()
+			// Stop timer BEFORE remote cleanup so deletefile latency never corrupts upload throughput!
+			dur := time.Since(start)
 
-			// Always delete the temporary remote test file.
 			_ = exec.CommandContext(context.Background(), rcloneBin, "deletefile", target).Run()
 
 			if werr != nil {
@@ -376,12 +505,8 @@ func RunLive(
 			if cmdErr != nil {
 				return rep, fmt.Errorf("rclone upload chunk %s falhou: %w (%s)", chunk, cmdErr, strings.TrimSpace(stderr.String()))
 			}
-			dur := time.Since(start)
 			rate := mbps(cipherSize, dur)
-			if rate > bestRate {
-				bestRate = rate
-				rep.RecommendedChunk = chunk
-			}
+			rates = append(rates, rate)
 			rep.RcloneDriveResults = append(rep.RcloneDriveResults, Measurement{
 				Name:     fmt.Sprintf("rclone upload (%s)", chunk),
 				Bytes:    cipherSize,
@@ -389,6 +514,7 @@ func RunLive(
 				MBPerSec: rate,
 			})
 		}
+		rep.RecommendedChunk = PickBestChunk(chunks, rates)
 	}
 
 	return rep, nil

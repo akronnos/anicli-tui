@@ -11,9 +11,9 @@ func TestListSaveLoadAddRemove(t *testing.T) {
 	t.Setenv("ANICLI_CONFIG_DIR", tmp)
 
 	p, err := Save("favoritos", []string{
-		"Animes/Letra N/Naruto",
+		"Animes/Letra R/Re-Zero",
 		"Animes/Letra B/Bleach",
-		"Animes/Letra N/Naruto", // dup
+		"Animes/Letra R/Re-Zero", // dup
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -25,7 +25,7 @@ func TestListSaveLoadAddRemove(t *testing.T) {
 	if err != nil || len(items) != 2 {
 		t.Fatalf("Load = (%v, %v)", items, err)
 	}
-	_, count, err := Add("favoritos", []string{"Animes/Letra R/Re-Zero"})
+	_, count, err := Add("favoritos", []string{"Animes/0-9/86 Eighty-Six"})
 	if err != nil || count != 3 {
 		t.Fatalf("Add = (%d, %v)", count, err)
 	}

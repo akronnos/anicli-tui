@@ -159,10 +159,15 @@ type UpdateInput struct {
 type MatchedAnime struct {
 	Item        UserAnimeItem
 	AnitsuEntry *catalog.Entry
+	MatchKind   string `json:"match_kind,omitempty"`
 }
 
 func (m MatchedAnime) AvailableInAnitsu() bool {
 	return m.AnitsuEntry != nil
+}
+
+func (m MatchedAnime) IsFranchiseMatch() bool {
+	return m.AnitsuEntry != nil && m.MatchKind == MatchFranchise
 }
 
 func (m MatchedAnime) AnitsuFolder() string {
@@ -179,16 +184,51 @@ type Index struct {
 	ByFolder map[string]UserAnimeItem
 }
 
+func matchKindRank(kind string) int {
+	switch kind {
+	case MatchMALID:
+		return 3
+	case MatchTitle:
+		return 2
+	case MatchFranchise:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func statusRank(status string) int {
+	switch status {
+	case StatusWatching:
+		return 5
+	case StatusPlanToWatch:
+		return 4
+	case StatusOnHold:
+		return 3
+	case StatusCompleted:
+		return 2
+	case StatusDropped:
+		return 1
+	default:
+		return 0
+	}
+}
+
 func BuildIndex(matched []MatchedAnime) Index {
 	idx := Index{
 		ByMALID:  make(map[int64]UserAnimeItem, len(matched)),
 		ByFolder: make(map[string]UserAnimeItem, len(matched)),
 	}
+	folderScore := make(map[string]int, len(matched))
 	for _, m := range matched {
 		idx.ByMALID[m.Item.Node.ID] = m.Item
 		if m.AnitsuEntry != nil {
 			key := strings.ToLower(strings.Trim(m.AnitsuEntry.Folder(), "/"))
-			idx.ByFolder[key] = m.Item
+			sc := matchKindRank(m.MatchKind)*10 + statusRank(m.Item.ListStatus.Status)
+			if prev, exists := folderScore[key]; !exists || sc > prev {
+				folderScore[key] = sc
+				idx.ByFolder[key] = m.Item
+			}
 		}
 	}
 	return idx
@@ -450,56 +490,4 @@ func (c *Client) DeleteAnimeStatus(ctx context.Context, malID int64) error {
 	endpoint := fmt.Sprintf("%s/anime/%d/my_list_status", c.apiBase, malID)
 	_, err := c.doRequest(ctx, http.MethodDelete, endpoint, "")
 	return err
-}
-
-// MatchAgainstCatalog pairs each MAL list entry with its Anitsu catalog entry,
-// matching by exact MAL ID first and falling back to normalized title matching.
-func MatchAgainstCatalog(items []UserAnimeItem, entries []catalog.Entry) []MatchedAnime {
-	byMALID := make(map[int64]*catalog.Entry, len(entries))
-	byNormTitle := make(map[string]*catalog.Entry, len(entries)*2)
-
-	for i := range entries {
-		e := &entries[i]
-		if e.MALID > 0 {
-			if _, exists := byMALID[e.MALID]; !exists {
-				byMALID[e.MALID] = e
-			}
-		}
-		if nt := catalog.Normalize(e.Title); nt != "" {
-			if _, exists := byNormTitle[nt]; !exists {
-				byNormTitle[nt] = e
-			}
-		}
-		if nn := catalog.Normalize(e.Name); nn != "" {
-			if _, exists := byNormTitle[nn]; !exists {
-				byNormTitle[nn] = e
-			}
-		}
-	}
-
-	out := make([]MatchedAnime, len(items))
-	for i, it := range items {
-		var match *catalog.Entry
-		if it.Node.ID > 0 {
-			match = byMALID[it.Node.ID]
-		}
-		if match == nil {
-			candidates := make([]string, 0, 3+len(it.Node.AlternativeTitles.Synonyms))
-			candidates = append(candidates, it.Node.Title, it.Node.AlternativeTitles.En, it.Node.AlternativeTitles.Ja)
-			candidates = append(candidates, it.Node.AlternativeTitles.Synonyms...)
-			for _, cand := range candidates {
-				if nk := catalog.Normalize(cand); nk != "" {
-					if e, ok := byNormTitle[nk]; ok {
-						match = e
-						break
-					}
-				}
-			}
-		}
-		out[i] = MatchedAnime{
-			Item:        it,
-			AnitsuEntry: match,
-		}
-	}
-	return out
 }

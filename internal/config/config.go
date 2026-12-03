@@ -185,6 +185,10 @@ func CatalogCachePath() string {
 	return filepath.Join(CacheDir(), "catalog.json")
 }
 
+func CloudFoldersCachePath() string {
+	return filepath.Join(CacheDir(), "cloud_folders.json")
+}
+
 func CoversCacheDir() string {
 	return filepath.Join(CacheDir(), "covers")
 }

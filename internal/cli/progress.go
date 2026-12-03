@@ -102,7 +102,9 @@ func FormatProgressLines(snap transfer.Snapshot, width int) []string {
 	}
 
 	speedStr := transfer.FormatSpeed(snap.SpeedBPS)
+	avgStr := transfer.FormatSpeed(snap.AvgSpeedBPS)
 	etaStr := transfer.FormatDuration(snap.ETA)
+	elapsedStr := transfer.FormatElapsed(snap.Elapsed)
 	bytesStr := fmt.Sprintf("%s/%s", transfer.FormatBytes(snap.DoneBytes), transfer.FormatBytes(snap.TotalBytes))
 	filesStr := fmt.Sprintf("%d/%d", snap.DoneFiles, snap.TotalFiles)
 
@@ -114,7 +116,12 @@ func FormatProgressLines(snap transfer.Snapshot, width int) []string {
 		}
 		bar := renderBar(pct, barW)
 		l1 := truncateStr(fmt.Sprintf("[%s] %3.0f%% %s", bar, pct, speedStr), width)
-		l2 := truncateStr(fmt.Sprintf("%s • %s • %s", filesStr, bytesStr, etaStr), width)
+		var l2 string
+		if snap.Stage == transfer.StageDone {
+			l2 = truncateStr(fmt.Sprintf("%s • %s • %s • Méd %s", filesStr, transfer.FormatBytes(snap.DoneBytes), elapsedStr, avgStr), width)
+		} else {
+			l2 = truncateStr(fmt.Sprintf("%s • %s • %s ETA %s", filesStr, bytesStr, elapsedStr, etaStr), width)
+		}
 		lines := []string{l1, l2}
 		if snap.Activity != "" && snap.Stage != transfer.StageDone {
 			lines = append(lines, truncateStr(snap.Activity, width))
@@ -127,12 +134,17 @@ func FormatProgressLines(snap transfer.Snapshot, width int) []string {
 	}
 
 	// Wide layout
-	barW := 28
-	if width > 100 {
-		barW = 36
+	barW := 24
+	if width > 110 {
+		barW = 32
 	}
 	bar := renderBar(pct, barW)
-	l1 := truncateStr(fmt.Sprintf("[%s] %5.1f%% | %s | %s | ETA %s | %s arq", bar, pct, bytesStr, speedStr, etaStr, filesStr), width)
+	var l1 string
+	if snap.Stage == transfer.StageDone {
+		l1 = truncateStr(fmt.Sprintf("[%s] %5.1f%% | %s | Méd %s | Tempo %s | %s arq", bar, pct, transfer.FormatBytes(snap.DoneBytes), avgStr, elapsedStr, filesStr), width)
+	} else {
+		l1 = truncateStr(fmt.Sprintf("[%s] %5.1f%% | %s | %s (méd %s) | %s | ETA %s | %s arq", bar, pct, bytesStr, speedStr, avgStr, elapsedStr, etaStr, filesStr), width)
+	}
 	info := string(snap.Stage)
 	if snap.Activity != "" && snap.Stage != transfer.StageDone {
 		info += ": " + snap.Activity

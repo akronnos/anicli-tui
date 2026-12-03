@@ -124,7 +124,7 @@ func truncW(s string, maxWidth int) string {
 	return ansi.Truncate(s, maxWidth, "…")
 }
 
-// truncLeft truncates a plain path from the LEFT ("…/Letra R/Naruto") so the
+// truncLeft truncates a plain path from the LEFT ("…/Letra R/Re-Zero") so the
 // deepest/current folder name stays readable on narrow screens.
 func truncLeft(s string, maxWidth int) string {
 	if maxWidth <= 0 {

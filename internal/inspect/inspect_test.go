@@ -201,12 +201,12 @@ Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Olá mundo!
 
 func TestSummarizeFilesAndEstimatedTar(t *testing.T) {
 	files := []anitsu.RemoteFile{
-		{RemotePath: "Animes/Letra N/Naruto/S1/ep01.mkv", Size: 500 * 1024 * 1024},
-		{RemotePath: "Animes/Letra N/Naruto/S1/ep02.mkv", Size: 700 * 1024 * 1024},
-		{RemotePath: "Animes/Letra N/Naruto/S2/ep01.mkv", Size: 600 * 1024 * 1024},
-		{RemotePath: "Animes/Letra N/Naruto/cover.jpg", Size: 200 * 1024},
+		{RemotePath: "Animes/Letra R/Re-Zero/S1/ep01.mkv", Size: 500 * 1024 * 1024},
+		{RemotePath: "Animes/Letra R/Re-Zero/S1/ep02.mkv", Size: 700 * 1024 * 1024},
+		{RemotePath: "Animes/Letra R/Re-Zero/S2/ep01.mkv", Size: 600 * 1024 * 1024},
+		{RemotePath: "Animes/Letra R/Re-Zero/cover.jpg", Size: 200 * 1024},
 	}
-	sum := SummarizeFiles([]string{"Animes/Letra N/Naruto"}, files)
+	sum := SummarizeFiles([]string{"Animes/Letra R/Re-Zero"}, files)
 	if sum.TotalFiles != 4 || sum.VideoFiles != 3 {
 		t.Fatalf("unexpected counts: %+v", sum)
 	}
