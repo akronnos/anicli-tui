@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/config"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/paths"
@@ -1048,6 +1049,9 @@ func (m *Model) viewModal(w, h int) string {
 	case ModalRemoteRestore:
 		return m.viewRemoteRestoreModal(w, h, boxW, innerW)
 
+	case ModalSkipCodecs:
+		return m.viewSkipCodecsModal(w, h, boxW, innerW)
+
 	case ModalMALLogin:
 		return m.viewMALLoginModal(w, h, boxW, innerW)
 
@@ -1167,6 +1171,7 @@ func (m *Model) viewModal(w, h int) string {
 			)
 		}
 		ffHint := fmt.Sprintf("%s CRF %d", nonEmptyStr(m.settings.FFmpegCodec, "libx265"), m.settings.FFmpegCRF)
+		skipHint := config.FormatSkipSummary(m.streamSkipSame, m.settings.FFmpegCodec, m.streamSkipCodecs)
 		lines := []string{
 			styleCyan.Render(truncW(sizeNote, innerW)),
 			lbl(0, "Contêiner (opcional):"),
@@ -1178,6 +1183,7 @@ func (m *Model) viewModal(w, h int) string {
 			lbl(3, fmt.Sprintf("%s Incluir capas (Espaço)", chk(m.streamCovers))),
 			lbl(4, fmt.Sprintf("%s Baixar OST junto (Espaço)", chk(m.streamOST))),
 			lbl(5, fmt.Sprintf("%s Re-enc FFmpeg (%s)", chk(m.streamReencode), ffHint)),
+			lbl(6, "Pular: "+skipHint+" (Espaço)"),
 		}
 		focusLine := 1 + m.streamFocus*2
 		switch m.streamFocus {
@@ -1187,15 +1193,17 @@ func (m *Model) viewModal(w, h int) string {
 			focusLine = 8
 		case 5:
 			focusLine = 9
+		case 6:
+			focusLine = 10
 		}
 		if m.streamFromList && len(m.streamTargets) > 1 {
 			pe := "[ ] Lote combinado (1 .tar.enc)"
 			if m.streamPerEntry {
 				pe = "[✓] Separado (1 por item)"
 			}
-			lines = append(lines, lbl(6, pe))
-			if m.streamFocus == 6 {
-				focusLine = 10
+			lines = append(lines, lbl(7, pe))
+			if m.streamFocus == 7 {
+				focusLine = 11
 			}
 		}
 		return m.renderScrollableModal(w, h, boxW, "Stream .tar.enc", lines, "[Enter] Iniciar · [Tab] Campo · [Esc]", focusLine)

@@ -931,6 +931,55 @@ func TestDecideReencodeAndSkipSameCodecAcrossUploadDownloadStream(t *testing.T) 
 		t.Fatalf("expected probe failure NOT to silently skip")
 	}
 
+	// Custom SkipCodecs list (e.g. AV1, AV2, H.266) works alongside or independently of target codec.
+	for _, codecName := range []string{"AV1", "av01", "AV2", "av02", "libaom-av2", "H.266", "vvc", "V_MPEGI/ISO/VVC"} {
+		info := inspect.VideoInfo{Video: []inspect.VideoStream{{Codec: codecName}}}
+		dCustomSkip := transfer.DecideReencodeFromInfo(info, nil, transfer.ReencodeOptions{
+			Enabled:    true,
+			VideoCodec: "libx265",
+			AudioCodec: "copy",
+			SkipCodecs: []string{"AV1", "av2", "vvc"},
+		})
+		if !dCustomSkip.SkipAll {
+			t.Fatalf("expected SkipCodecs to skip %q when target is libx265, got %+v", codecName, dCustomSkip)
+		}
+	}
+
+	// DisableSkipSameCodec re-encodes same target (HEVC -> libx265) while STILL skipping configured SkipCodecs!
+	dOnlyExtraOpts := transfer.ReencodeOptions{
+		Enabled:              true,
+		DisableSkipSameCodec: true,
+		SkipCodecs:           []string{"AV1", "AV2", "H.266"},
+		VideoCodec:           "libx265",
+		AudioCodec:           "copy",
+	}
+	if dHEVCRun := transfer.DecideReencodeFromInfo(hevcInfo, nil, dOnlyExtraOpts); dHEVCRun.SkipAll {
+		t.Fatalf("expected DisableSkipSameCodec not to skip HEVC, got %+v", dHEVCRun)
+	}
+	if dAV2Skip := transfer.DecideReencodeFromInfo(inspect.VideoInfo{Video: []inspect.VideoStream{{Codec: "AV2"}}}, nil, dOnlyExtraOpts); !dAV2Skip.SkipAll {
+		t.Fatalf("expected DisableSkipSameCodec to still skip AV2 in SkipCodecs, got %+v", dAV2Skip)
+	}
+	// Audio-only transcode when video matches SkipCodecs and audio != copy:
+	dCustomAudio := transfer.DecideReencodeFromInfo(inspect.VideoInfo{Video: []inspect.VideoStream{{Codec: "H.266"}}}, nil, transfer.ReencodeOptions{
+		Enabled:    true,
+		SkipCodecs: []string{"H.266"},
+		VideoCodec: "libx265",
+		AudioCodec: "aac",
+	})
+	if dCustomAudio.SkipAll || dCustomAudio.EffectiveOpts.VideoCodec != "copy" || dCustomAudio.EffectiveOpts.AudioCodec != "aac" {
+		t.Fatalf("expected video copy + audio aac when H.266 is in SkipCodecs, got %+v", dCustomAudio)
+	}
+	// ForceSameCodec overrides even SkipCodecs!
+	if dForceAll := transfer.DecideReencodeFromInfo(inspect.VideoInfo{Video: []inspect.VideoStream{{Codec: "AV1"}}}, nil, transfer.ReencodeOptions{
+		Enabled:        true,
+		ForceSameCodec: true,
+		SkipCodecs:     []string{"AV1", "AV2", "H.266"},
+		VideoCodec:     "libx265",
+		AudioCodec:     "copy",
+	}); dForceAll.SkipAll {
+		t.Fatalf("expected ForceSameCodec to override SkipCodecs, got %+v", dForceAll)
+	}
+
 	// 2. End-to-end mixed H.265 + H.264 across UploadLocalToRemote, DownloadLocal, StreamToRemote.
 	rcloneBin, err := exec.LookPath("rclone")
 	if err != nil {

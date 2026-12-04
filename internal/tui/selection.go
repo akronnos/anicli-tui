@@ -113,9 +113,7 @@ func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "c":
 		if len(items) > 0 {
-			m.selected = make(map[string]bool)
-			m.selCur = 0
-			m.selOriginList = ""
+			m.clearSelection()
 			m.setToast("Seleção limpa", false)
 		}
 		return m, nil
@@ -130,28 +128,14 @@ func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.openPathLocation(items[m.selCur])
 		}
 		return m, nil
-	case "d":
+	case "d", "D", "s", "v", "w":
 		if len(items) > 0 {
-			m.modal = ModalNone
-			m.startDownloadJob(items)
-			m.tab = TabTransfers
-		}
-		return m, nil
-	case "D":
-		if len(items) > 0 {
-			return m, m.openDownloadModal(items)
-		}
-		return m, nil
-	case "s":
-		if len(items) > 0 {
-			return m, m.openStreamModal(items, false)
-		}
-		return m, nil
-	case "v":
-		if len(items) > 0 {
-			m.modal = ModalNone
-			m.startCoversJob(items)
-			m.tab = TabTransfers
+			originList := m.selOriginList
+			cmd, _ := m.dispatchTargetAction(key, items, false, true)
+			if key == "w" && originList != "" {
+				m.saveListIn.SetValue(originList)
+			}
+			return m, cmd
 		}
 		return m, nil
 	case "z":
@@ -162,14 +146,6 @@ func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "i":
 		if len(items) > 0 && m.selCur < len(items) {
 			return m, m.openInspectModal(items[m.selCur])
-		}
-		return m, nil
-	case "w":
-		if len(items) > 0 {
-			m.openSaveListModal(items)
-			if m.selOriginList != "" {
-				m.saveListIn.SetValue(m.selOriginList)
-			}
 		}
 		return m, nil
 	}

@@ -240,8 +240,17 @@ func TestNormalizeVideoCodecAliases(t *testing.T) {
 		"av1":              "AV1",
 		"libsvtav1":        "AV1",
 		"av1_qsv":          "AV1",
+		"av2":              "AV2",
+		"av02":             "AV2",
+		"libaom-av2":       "AV2",
+		"h266":             "H.266",
+		"H.266":            "H.266",
+		"vvc":              "H.266",
+		"libvvenc":         "H.266",
+		"V_MPEGI/ISO/VVC":  "H.266",
 		"libvpx-vp9":       "VP9",
 		"libvpx":           "VP8",
+		"mpeg-4":           "MPEG-4",
 		"":                 "",
 	}
 	for in, want := range cases {

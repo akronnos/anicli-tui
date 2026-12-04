@@ -35,6 +35,7 @@ type Settings struct {
 	FFmpegBin           string   `json:"ffmpeg_bin,omitempty"`
 	FFmpegReencode      bool     `json:"ffmpeg_reencode"`
 	FFmpegSkipSameCodec bool     `json:"ffmpeg_skip_same_codec"`
+	FFmpegSkipCodecs    []string `json:"ffmpeg_skip_codecs,omitempty"`
 	FFmpegCodec         string   `json:"ffmpeg_codec,omitempty"`
 	FFmpegCRF           int      `json:"ffmpeg_crf"`
 	FFmpegPreset        string   `json:"ffmpeg_preset,omitempty"`
@@ -94,6 +95,7 @@ func (s Settings) Clamped() Settings {
 		s.DownloadDir = def.DownloadDir
 	}
 	s.TempDir = strings.TrimSpace(s.TempDir)
+	s.FFmpegSkipCodecs = ParseSkipCodecs(s.FFmpegSkipCodecs...)
 	s.DefaultRemote = strings.TrimSpace(s.DefaultRemote)
 	s.FFmpegBin = strings.TrimSpace(s.FFmpegBin)
 	if s.FFmpegBin == "" {

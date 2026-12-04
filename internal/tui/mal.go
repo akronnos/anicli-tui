@@ -502,7 +502,7 @@ func (m *Model) handleMALKey(key string) (tea.Model, tea.Cmd) {
 			}
 		}
 	case "c":
-		m.selected = make(map[string]bool)
+		m.clearSelection()
 		m.setToast("Seleção limpa", false)
 	case "enter", "l", "right":
 		if len(m.malVis) > 0 && m.malCur < len(m.malVis) {
@@ -519,31 +519,16 @@ func (m *Model) handleMALKey(key string) (tea.Model, tea.Cmd) {
 			}
 			return m, m.openSearchWithQuery(it.Item.Node.Title)
 		}
-	case "d":
+	case "d", "D", "s", "v", "w":
 		targets := m.activeMALTargets()
 		if len(targets) > 0 {
-			m.startDownloadJob(targets)
-			m.tab = TabTransfers
-		} else {
+			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)
+			return m, cmd
+		}
+		if key == "w" {
+			m.setToast("Nenhum anime disponível no Anitsu selecionado", true)
+		} else if key != "v" {
 			m.setToast("Selecione um anime disponível no Anitsu (✓)", true)
-		}
-	case "D":
-		targets := m.activeMALTargets()
-		if len(targets) > 0 {
-			return m, m.openDownloadModal(targets)
-		}
-		m.setToast("Selecione um anime disponível no Anitsu (✓)", true)
-	case "s":
-		targets := m.activeMALTargets()
-		if len(targets) > 0 {
-			return m, m.openStreamModal(targets, false)
-		}
-		m.setToast("Selecione um anime disponível no Anitsu (✓)", true)
-	case "v":
-		targets := m.activeMALTargets()
-		if len(targets) > 0 {
-			m.startCoversJob(targets)
-			m.tab = TabTransfers
 		}
 	case "z":
 		targets := m.activeMALTargets()
@@ -556,13 +541,6 @@ func (m *Model) handleMALKey(key string) (tea.Model, tea.Cmd) {
 				return m, m.openInspectModal(f)
 			}
 			m.setToast("Anime não disponível no Anitsu para inspeção", true)
-		}
-	case "w":
-		targets := m.activeMALTargets()
-		if len(targets) > 0 {
-			m.openSaveListModal(targets)
-		} else {
-			m.setToast("Nenhum anime disponível no Anitsu selecionado", true)
 		}
 	case "E":
 		all := m.allMatchedMALFolders()

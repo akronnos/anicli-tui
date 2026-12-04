@@ -326,6 +326,7 @@ func UploadLocalToRemote(ctx context.Context, targets []string, opts StreamOptio
 		}
 		var jobs []uploadEncJob
 		var skippedCount int
+		var skippedCodecs []string
 		var totalRawVideo int64
 		for i, it := range plan.Items {
 			if !IsVideoFile(it.LocalPath) {
@@ -334,6 +335,9 @@ func UploadLocalToRemote(ctx context.Context, targets []string, opts StreamOptio
 			dec := DecideLocalReencode(ctx, it.LocalPath, opts.Reencode)
 			if dec.SkipAll {
 				skippedCount++
+				if dec.DetectedCodec != "" {
+					skippedCodecs = append(skippedCodecs, dec.DetectedCodec)
+				}
 				continue
 			}
 			jobs = append(jobs, uploadEncJob{planIdx: i, decision: dec})
@@ -359,7 +363,7 @@ func UploadLocalToRemote(ctx context.Context, targets []string, opts StreamOptio
 			tracker.SetTotalBytes(totalRawVideo)
 			stageMsg := fmt.Sprintf("Re-encodando %d vídeo(s) com FFmpeg...", len(jobs))
 			if skippedCount > 0 {
-				stageMsg = fmt.Sprintf("Re-encodando %d vídeo(s) (%d já em %s, pulados)...", len(jobs), skippedCount, opts.Reencode.TargetCodecLabel())
+				stageMsg = fmt.Sprintf("Re-encodando %d vídeo(s) (%d em %s, pulado(s))...", len(jobs), skippedCount, FormatSkippedCodecsSummary(skippedCodecs, opts.Reencode))
 			}
 			tracker.SetStage(StageTranscoding, stageMsg)
 
@@ -391,7 +395,7 @@ func UploadLocalToRemote(ctx context.Context, targets []string, opts StreamOptio
 			}
 			paths.SortPlanned(plan.Items)
 		} else if skippedCount > 0 {
-			tracker.SetActivity(fmt.Sprintf("Todos %d vídeo(s) já em %s — enviando direto", skippedCount, opts.Reencode.TargetCodecLabel()))
+			tracker.SetActivity(fmt.Sprintf("Todos %d vídeo(s) em %s — enviando direto", skippedCount, FormatSkippedCodecsSummary(skippedCodecs, opts.Reencode)))
 		}
 	}
 

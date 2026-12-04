@@ -59,6 +59,7 @@ const (
 	ModalMALEdit
 	ModalRemotePeek
 	ModalRemoteRestore
+	ModalSkipCodecs
 )
 
 type TransferJob struct {
@@ -280,24 +281,30 @@ type Model struct {
 	streamSizeSum     *inspect.SizeSummary
 
 	// Download Options Modal (D)
-	dlTargets  []string
-	dlDestIn   textinput.Model
-	dlCovers   bool
-	dlOST      bool
-	dlReencode bool
-	dlFocus    int // 0=dest, 1=covers, 2=ost, 3=reencode
+	dlTargets       []string
+	dlFromSelection bool
+	dlDestIn        textinput.Model
+	dlCovers        bool
+	dlOST           bool
+	dlReencode      bool
+	dlSkipSame      bool
+	dlSkipCodecs    []string
+	dlFocus         int // 0=dest, 1=covers, 2=ost, 3=reencode, 4=skipCodecs
 
 	// Stream Modal inputs
-	streamTargets      []string
-	streamFromList     bool
-	streamPerEntry     bool
-	streamCovers       bool
-	streamOST          bool
-	streamReencode     bool
-	streamFocus        int // 0=container, 1=remote, 2=pass, 3=covers, 4=ost, 5=reencode, 6=perEntry
-	streamContainerIn  textinput.Model
-	streamRemoteIn     textinput.Model
-	streamPassIn       textinput.Model
+	streamTargets       []string
+	streamFromList      bool
+	streamFromSelection bool
+	streamPerEntry      bool
+	streamCovers        bool
+	streamOST           bool
+	streamReencode      bool
+	streamSkipSame      bool
+	streamSkipCodecs    []string
+	streamFocus         int // 0=container, 1=remote, 2=pass, 3=covers, 4=ost, 5=reencode, 6=skipCodecs, 7=perEntry
+	streamContainerIn   textinput.Model
+	streamRemoteIn      textinput.Model
+	streamPassIn        textinput.Model
 
 	// Upload Local Modal inputs (U)
 	uploadBrowseDir   string
@@ -310,13 +317,25 @@ type Model struct {
 	uploadRemoteIn    textinput.Model
 	uploadPassIn      textinput.Model
 	uploadReencode    bool
+	uploadSkipSame    bool
+	uploadSkipCodecs  []string
 	uploadPerEntry    bool
-	uploadFocus       int // 0=browser, 1=container, 2=remote, 3=pass, 4=reencode, 5=perEntry/submit
+	uploadFocus       int // 0=browser, 1=container, 2=remote, 3=pass, 4=reencode, 5=skipCodecs, 6=perEntry/submit, 7=submit
 	uploadErr         string
 
+	// Skip Codecs Picker Modal
+	skipReturnModal ModalKind
+	skipModalSame   bool
+	skipModalSet    map[string]bool
+	skipModalOrder  []string
+	skipModalCur    int
+	skipAddMode     bool
+	skipAddIn       textinput.Model
+
 	// Save List Modal input
-	saveListTargets []string
-	saveListIn      textinput.Model
+	saveListTargets       []string
+	saveListFromSelection bool
+	saveListIn            textinput.Model
 
 	// Edit Setting Modal input
 	editSettingKey string
@@ -477,6 +496,10 @@ func NewModel(ctx context.Context) *Model {
 	remPathIn, peekPassIn, peekFiltIn, restDestIn, restPassIn := newRemoteInputs()
 	dlDestIn, upContIn, upRemIn, upPassIn, upAddIn := newDownloadAndUploadInputs()
 
+	skipAdd := textinput.New()
+	skipAdd.Placeholder = "Ex.: av1, av2, h266, prores"
+	skipAdd.CharLimit = 128
+
 	return &Model{
 		ctx:               ctx,
 		width:             80,
@@ -486,6 +509,7 @@ func NewModel(ctx context.Context) *Model {
 		tab:               TabBrowser,
 		selected:          make(map[string]bool),
 		uploadSelected:    make(map[string]bool),
+		skipModalSet:      make(map[string]bool),
 		browserDirFocus:   make(map[string]string),
 		folderSizes:       make(map[string]cachedFolderSize),
 		peekCache:         make(map[string]*archive.ArchiveIndex),
@@ -501,6 +525,7 @@ func NewModel(ctx context.Context) *Model {
 		uploadRemoteIn:    upRemIn,
 		uploadPassIn:      upPassIn,
 		uploadAddIn:       upAddIn,
+		skipAddIn:         skipAdd,
 		saveListIn:        slIn,
 		editSettingIn:     esIn,
 		selAddIn:          newSelectionInput(),
@@ -1734,7 +1759,7 @@ func (m *Model) handleSearchKey(key string) (tea.Model, tea.Cmd) {
 			}
 		}
 	case "c":
-		m.selected = make(map[string]bool)
+		m.clearSelection()
 		m.statusMsg = "Seleção limpa"
 		m.statusIsErr = false
 	case "enter", "l", "right":
@@ -1747,32 +1772,11 @@ func (m *Model) handleSearchKey(key string) (tea.Model, tea.Cmd) {
 		if len(m.gSearchHits) > 0 && m.gSearchCur < len(m.gSearchHits) {
 			return m, m.openPathLocation(m.gSearchHits[m.gSearchCur].Path)
 		}
-	case "d":
+	case "d", "D", "s", "v", "w":
 		targets := m.activeSearchTargets()
 		if len(targets) > 0 {
-			m.startDownloadJob(targets)
-			m.tab = TabTransfers
-		}
-	case "D":
-		targets := m.activeSearchTargets()
-		if len(targets) > 0 {
-			return m, m.openDownloadModal(targets)
-		}
-	case "s":
-		targets := m.activeSearchTargets()
-		if len(targets) > 0 {
-			return m, m.openStreamModal(targets, false)
-		}
-	case "v":
-		targets := m.activeSearchTargets()
-		if len(targets) > 0 {
-			m.startCoversJob(targets)
-			m.tab = TabTransfers
-		}
-	case "w":
-		targets := m.activeSearchTargets()
-		if len(targets) > 0 {
-			m.openSaveListModal(targets)
+			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)
+			return m, cmd
 		}
 	case "z":
 		targets := m.activeSearchTargets()
@@ -1869,7 +1873,7 @@ func (m *Model) handleBrowserKey(key string) (tea.Model, tea.Cmd) {
 		m.statusMsg = fmt.Sprintf("%d item(ns) selecionado(s)", len(m.selected))
 		m.statusIsErr = false
 	case "c":
-		m.selected = make(map[string]bool)
+		m.clearSelection()
 		m.statusMsg = "Seleção limpa"
 		m.statusIsErr = false
 	case "r":
@@ -1879,32 +1883,11 @@ func (m *Model) handleBrowserKey(key string) (tea.Model, tea.Cmd) {
 		m.browserFallback = ""
 		m.dirLoading = true
 		return m, m.cmdLoadDir(m.curPath)
-	case "d":
+	case "d", "D", "s", "v", "w":
 		targets := m.activeBrowserTargets()
 		if len(targets) > 0 {
-			m.startDownloadJob(targets)
-			m.tab = TabTransfers
-		}
-	case "D":
-		targets := m.activeBrowserTargets()
-		if len(targets) > 0 {
-			return m, m.openDownloadModal(targets)
-		}
-	case "s":
-		targets := m.activeBrowserTargets()
-		if len(targets) > 0 {
-			return m, m.openStreamModal(targets, false)
-		}
-	case "v":
-		targets := m.activeBrowserTargets()
-		if len(targets) > 0 {
-			m.startCoversJob(targets)
-			m.tab = TabTransfers
-		}
-	case "w":
-		targets := m.activeBrowserTargets()
-		if len(targets) > 0 {
-			m.openSaveListModal(targets)
+			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)
+			return m, cmd
 		}
 	case "z":
 		targets := m.activeBrowserTargets()
@@ -1957,7 +1940,7 @@ func (m *Model) handleCatalogKey(key string) (tea.Model, tea.Cmd) {
 			}
 		}
 	case "c":
-		m.selected = make(map[string]bool)
+		m.clearSelection()
 		m.statusMsg = "Seleção limpa"
 		m.statusIsErr = false
 	case "enter", "l", "right":
@@ -1968,32 +1951,11 @@ func (m *Model) handleCatalogKey(key string) (tea.Model, tea.Cmd) {
 		if len(m.catVis) > 0 && m.catCur < len(m.catVis) {
 			return m, m.openPathLocation(m.catVis[m.catCur].Folder())
 		}
-	case "d":
+	case "d", "D", "s", "v", "w":
 		targets := m.activeCatalogTargets()
 		if len(targets) > 0 {
-			m.startDownloadJob(targets)
-			m.tab = TabTransfers
-		}
-	case "D":
-		targets := m.activeCatalogTargets()
-		if len(targets) > 0 {
-			return m, m.openDownloadModal(targets)
-		}
-	case "s":
-		targets := m.activeCatalogTargets()
-		if len(targets) > 0 {
-			return m, m.openStreamModal(targets, false)
-		}
-	case "v":
-		targets := m.activeCatalogTargets()
-		if len(targets) > 0 {
-			m.startCoversJob(targets)
-			m.tab = TabTransfers
-		}
-	case "w":
-		targets := m.activeCatalogTargets()
-		if len(targets) > 0 {
-			m.openSaveListModal(targets)
+			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)
+			return m, cmd
 		}
 	case "z":
 		targets := m.activeCatalogTargets()
@@ -2049,29 +2011,17 @@ func (m *Model) handleListsKey(key string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.openSaveListModal(targets)
-	case "d":
+		m.saveListFromSelection = true
+	case "d", "D", "s", "v":
 		if len(m.listPreview) > 0 {
-			m.startDownloadJob(m.listPreview)
-			m.tab = TabTransfers
-		}
-	case "D":
-		if len(m.listPreview) > 0 {
-			return m, m.openDownloadModal(m.listPreview)
-		}
-	case "s":
-		if len(m.listPreview) > 0 {
-			return m, m.openStreamModal(m.listPreview, true)
+			cmd, _ := m.dispatchTargetAction(key, m.listPreview, true, false)
+			return m, cmd
 		}
 	case "S":
 		if len(m.listPreview) > 0 {
 			cmd := m.openStreamModal(m.listPreview, true)
 			m.streamPerEntry = true
 			return m, cmd
-		}
-	case "v":
-		if len(m.listPreview) > 0 {
-			m.startCoversJob(m.listPreview)
-			m.tab = TabTransfers
 		}
 	case "z":
 		if len(m.listPreview) > 0 {
@@ -2184,10 +2134,11 @@ func (m *Model) configRows() []cfgRow {
 	if m.settings.FFmpegReencode {
 		reencStr = "Sim"
 	}
-	skipSameStr := "Não (forçar todos)"
+	skipSameStr := "Não (re-encodar alvo)"
 	if m.settings.FFmpegSkipSameCodec {
 		skipSameStr = "Sim (pular iguais)"
 	}
+	skipCodecsStr := nonEmptyStr(config.FormatSkipCodecs(m.settings.FFmpegSkipCodecs), "(nenhum — selecionar)")
 	malStatusVal := "Conectar conta..."
 	if m.malConnected {
 		malStatusVal = "@" + nonEmptyStr(m.malUser, "MAL") + " (desconectar)"
@@ -2208,7 +2159,8 @@ func (m *Model) configRows() []cfgRow {
 		{"include_covers", "Baixar capas (cover.jpg)", coversStr},
 		{"include_ost", "Baixar OST junto", ostStr},
 		{"ffmpeg_reencode", "Re-encodar vídeo (FFmpeg)", reencStr},
-		{"ffmpeg_skip_same_codec", "Pular se já codec alvo", skipSameStr},
+		{"ffmpeg_skip_same_codec", "Pular mesmo codec alvo", skipSameStr},
+		{"ffmpeg_skip_codecs", "Pular codecs FFmpeg", skipCodecsStr},
 		{"ffmpeg_codec", "Codec vídeo FFmpeg", m.settings.FFmpegCodec},
 		{"ffmpeg_crf", "Qualidade FFmpeg (CRF)", strconv.Itoa(m.settings.FFmpegCRF)},
 		{"ffmpeg_preset", "Preset FFmpeg", m.settings.FFmpegPreset},
@@ -2261,6 +2213,8 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 			m.settings.FFmpegSkipSameCodec = !m.settings.FFmpegSkipSameCodec
 			_ = config.Save(m.settings)
 			m.setToast("Pulo de mesmo codec atualizado", false)
+		case "ffmpeg_skip_codecs":
+			m.openSkipCodecsModal(ModalNone)
 		case "mal_account":
 			if m.malConnected {
 				_ = mal.ClearToken()
@@ -2345,6 +2299,13 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.modal = ModalNone
 			return m, nil
 		}
+		if m.modal == ModalSkipCodecs {
+			if m.skipAddMode {
+				return m.handleSkipCodecsModalKey(msg)
+			}
+			m.modal = m.skipReturnModal
+			return m, nil
+		}
 		if m.modal == ModalMALLogin && m.malLoginCB != nil {
 			m.malLoginCB.Close()
 			m.malLoginCB = nil
@@ -2368,6 +2329,9 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case ModalRemoteRestore:
 		return m.handleRemoteRestoreModalKey(msg)
+
+	case ModalSkipCodecs:
+		return m.handleSkipCodecsModalKey(msg)
 
 	case ModalMALLogin:
 		return m.handleMALLoginModalKey(msg)
@@ -2445,7 +2409,13 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.statusIsErr = true
 				return m, nil
 			}
-			m.statusMsg = fmt.Sprintf("Lista salva: %s (%d itens)", savedPath, len(m.saveListTargets))
+			savedCount := len(m.saveListTargets)
+			m.saveListTargets = nil
+			if m.saveListFromSelection {
+				m.clearSelection()
+				m.saveListFromSelection = false
+			}
+			m.statusMsg = fmt.Sprintf("Lista salva: %s (%d itens)", savedPath, savedCount)
 			m.statusIsErr = false
 			return m, m.cmdLoadLists()
 		}
@@ -2476,9 +2446,9 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case ModalStream:
-		maxFocus := 5
+		maxFocus := 6
 		if m.streamFromList && len(m.streamTargets) > 1 {
-			maxFocus = 6
+			maxFocus = 7
 		}
 		switch key {
 		case "tab", "down":
@@ -2501,6 +2471,9 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.streamReencode = !m.streamReencode
 				return m, nil
 			case 6:
+				m.openSkipCodecsModal(ModalStream)
+				return m, nil
+			case 7:
 				m.streamPerEntry = !m.streamPerEntry
 				return m, nil
 			}
@@ -2529,8 +2502,15 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			container := strings.TrimSpace(m.streamContainerIn.Value())
 			reenc := transfer.ReencodeOptionsFromSettings(m.settings)
 			reenc.Enabled = m.streamReencode
+			reenc.DisableSkipSameCodec = !m.streamSkipSame
+			reenc.SkipCodecs = append([]string(nil), m.streamSkipCodecs...)
 			m.modal = ModalNone
 			m.startStreamJobWithOpts(m.streamTargets, remote, container, pass, m.streamCovers, m.streamOST, m.streamPerEntry, reenc)
+			m.streamTargets = nil
+			if m.streamFromSelection {
+				m.clearSelection()
+				m.streamFromSelection = false
+			}
 			m.tab = TabTransfers
 			return m, nil
 		}
@@ -2765,10 +2745,13 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 func (m *Model) openStreamModal(targets []string, fromList bool) tea.Cmd {
 	m.streamTargets = append([]string(nil), targets...)
 	m.streamFromList = fromList
+	m.streamFromSelection = false
 	m.streamPerEntry = false
 	m.streamCovers = m.settings.IncludeCovers
 	m.streamOST = m.settings.IncludeOST
 	m.streamReencode = m.settings.FFmpegReencode
+	m.streamSkipSame = m.settings.FFmpegSkipSameCodec
+	m.streamSkipCodecs = config.ParseSkipCodecs(m.settings.FFmpegSkipCodecs...)
 	m.streamFocus = 0
 	m.modalScroll = 0
 	m.streamContainerIn.SetValue("")
@@ -2811,6 +2794,7 @@ func (m *Model) syncStreamFocus() {
 
 func (m *Model) openSaveListModal(targets []string) {
 	m.saveListTargets = append([]string(nil), targets...)
+	m.saveListFromSelection = false
 	m.saveListIn.SetValue("")
 	m.saveListIn.Focus()
 	m.modal = ModalSaveList
@@ -2890,6 +2874,49 @@ func (m *Model) applySettingEdit(key, val string) error {
 }
 
 // --- Selection & background transfer launchers ---
+
+func (m *Model) clearSelection() {
+	m.selected = make(map[string]bool)
+	m.selCur = 0
+	m.selLocIdx = 0
+	m.selOriginList = ""
+}
+
+// dispatchTargetAction handles d, D, s, v, and w for a resolved target slice and clears
+// m.selected once a transfer is queued or list save succeeds when fromSelection is true.
+func (m *Model) dispatchTargetAction(key string, targets []string, fromList, fromSelection bool) (tea.Cmd, bool) {
+	switch key {
+	case "d":
+		m.modal = ModalNone
+		m.startDownloadJob(targets)
+		if fromSelection {
+			m.clearSelection()
+		}
+		m.tab = TabTransfers
+		return nil, true
+	case "D":
+		cmd := m.openDownloadModal(targets)
+		m.dlFromSelection = fromSelection
+		return cmd, true
+	case "s":
+		cmd := m.openStreamModal(targets, fromList)
+		m.streamFromSelection = fromSelection
+		return cmd, true
+	case "v":
+		m.modal = ModalNone
+		m.startCoversJob(targets)
+		if fromSelection {
+			m.clearSelection()
+		}
+		m.tab = TabTransfers
+		return nil, true
+	case "w":
+		m.openSaveListModal(targets)
+		m.saveListFromSelection = fromSelection
+		return nil, true
+	}
+	return nil, false
+}
 
 func (m *Model) toggleSelected(remotePath string) {
 	if m.selected[remotePath] {
@@ -3078,6 +3105,10 @@ func (m *Model) startDownloadJobWithOpts(targets []string, destDir string, inclu
 	}
 
 	m.enqueueJob("download", label, func(jobCtx context.Context, job *TransferJob) {
+		if client == nil {
+			job.Tracker.SetError(errors.New("cliente Anitsu não autenticado"))
+			return
+		}
 		job.Tracker.SetStage(transfer.StageScanning, "Mapeando arquivos na nuvem...")
 		files, err := client.ResolveTargets(jobCtx, targetsCopy, func(n int) {
 			job.Tracker.SetStage(transfer.StageScanning, fmt.Sprintf("%d itens encontrados...", n))
@@ -3153,6 +3184,10 @@ func (m *Model) startStreamJobWithOpts(targets []string, remoteDir, containerNam
 		label := "↑ Stream " + nonEmptyStr(cName, lastSeg(b[0]))
 		cont := cName
 		m.enqueueJob("stream", label, func(jctx context.Context, j *TransferJob) {
+			if client == nil {
+				j.Tracker.SetError(errors.New("cliente Anitsu não autenticado"))
+				return
+			}
 			j.Tracker.SetStage(transfer.StageScanning, "Mapeando arquivos para stream...")
 			files, err := client.ResolveTargets(jctx, b, func(n int) {
 				j.Tracker.SetStage(transfer.StageScanning, fmt.Sprintf("%d itens encontrados...", n))

@@ -54,9 +54,12 @@ func (m *Model) openDownloadModal(targets []string) tea.Cmd {
 		return nil
 	}
 	m.dlTargets = append([]string(nil), targets...)
+	m.dlFromSelection = false
 	m.dlCovers = m.settings.IncludeCovers
 	m.dlOST = m.settings.IncludeOST
 	m.dlReencode = m.settings.FFmpegReencode
+	m.dlSkipSame = m.settings.FFmpegSkipSameCodec
+	m.dlSkipCodecs = config.ParseSkipCodecs(m.settings.FFmpegSkipCodecs...)
 	m.dlFocus = 0
 	m.modalScroll = 0
 	m.dlDestIn.SetValue(m.settings.DownloadDir)
@@ -75,7 +78,7 @@ func (m *Model) syncDownloadFocus() {
 
 func (m *Model) handleDownloadModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
-	const maxFocus = 3
+	const maxFocus = 4
 	switch key {
 	case "tab", "down":
 		m.dlFocus = (m.dlFocus + 1) % (maxFocus + 1)
@@ -96,6 +99,9 @@ func (m *Model) handleDownloadModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case 3:
 			m.dlReencode = !m.dlReencode
 			return m, nil
+		case 4:
+			m.openSkipCodecsModal(ModalDownload)
+			return m, nil
 		}
 	case "enter":
 		dest := strings.TrimSpace(m.dlDestIn.Value())
@@ -106,8 +112,15 @@ func (m *Model) handleDownloadModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		reenc := transfer.ReencodeOptionsFromSettings(m.settings)
 		reenc.Enabled = m.dlReencode
+		reenc.DisableSkipSameCodec = !m.dlSkipSame
+		reenc.SkipCodecs = append([]string(nil), m.dlSkipCodecs...)
 		m.modal = ModalNone
 		m.startDownloadJobWithOpts(m.dlTargets, dest, m.dlCovers, m.dlOST, reenc)
+		m.dlTargets = nil
+		if m.dlFromSelection {
+			m.clearSelection()
+			m.dlFromSelection = false
+		}
 		m.tab = TabTransfers
 		return m, nil
 	}
@@ -136,6 +149,7 @@ func (m *Model) viewDownloadModal(w, h, boxW, innerW int) string {
 	}
 
 	ffHint := fmt.Sprintf("%s CRF %d", nonEmptyStr(m.settings.FFmpegCodec, "libx265"), m.settings.FFmpegCRF)
+	skipHint := config.FormatSkipSummary(m.dlSkipSame, m.settings.FFmpegCodec, m.dlSkipCodecs)
 	lines := []string{
 		styleCyan.Render(truncW(fmt.Sprintf("%d alvo(s) · pasta do anime", len(m.dlTargets)), innerW)),
 		lbl(0, "Pasta local de destino:"),
@@ -143,6 +157,7 @@ func (m *Model) viewDownloadModal(w, h, boxW, innerW int) string {
 		lbl(1, fmt.Sprintf("%s Incluir capas (Espaço)", chk(m.dlCovers))),
 		lbl(2, fmt.Sprintf("%s Baixar OST junto (Espaço)", chk(m.dlOST))),
 		lbl(3, fmt.Sprintf("%s Re-enc FFmpeg (%s)", chk(m.dlReencode), ffHint)),
+		lbl(4, "Pular: "+skipHint+" (Espaço)"),
 	}
 	focusLine := 1
 	switch m.dlFocus {
@@ -154,6 +169,8 @@ func (m *Model) viewDownloadModal(w, h, boxW, innerW int) string {
 		focusLine = 4
 	case 3:
 		focusLine = 5
+	case 4:
+		focusLine = 6
 	}
 	return m.renderScrollableModal(w, h, boxW, "Opções de Download", lines, "[Enter] Baixar · [Tab] Campo · [Esc]", focusLine)
 }
@@ -204,6 +221,8 @@ func (m *Model) openUploadLocalModal(initialTargets []string) {
 		m.uploadPassIn.Placeholder = "Digite a senha .tar.enc"
 	}
 	m.uploadReencode = m.settings.FFmpegReencode
+	m.uploadSkipSame = m.settings.FFmpegSkipSameCodec
+	m.uploadSkipCodecs = config.ParseSkipCodecs(m.settings.FFmpegSkipCodecs...)
 	m.uploadPerEntry = false
 	m.uploadFocus = 0
 	m.modalScroll = 0
@@ -338,9 +357,9 @@ func (m *Model) handleUploadModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	targets := m.activeUploadTargets()
 	hasMulti := len(m.uploadSelected) > 1
-	maxFocus := 5
+	maxFocus := 6
 	if hasMulti {
-		maxFocus = 6
+		maxFocus = 7
 	}
 
 	if key == "tab" {
@@ -436,7 +455,11 @@ func (m *Model) handleUploadModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.uploadReencode = !m.uploadReencode
 			return m, nil
 		}
-		if hasMulti && m.uploadFocus == 5 {
+		if m.uploadFocus == 5 {
+			m.openSkipCodecsModal(ModalUploadLocal)
+			return m, nil
+		}
+		if hasMulti && m.uploadFocus == 6 {
 			m.uploadPerEntry = !m.uploadPerEntry
 			return m, nil
 		}
@@ -445,7 +468,11 @@ func (m *Model) handleUploadModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.uploadReencode = !m.uploadReencode
 			return m, nil
 		}
-		if hasMulti && m.uploadFocus == 5 {
+		if m.uploadFocus == 5 {
+			m.openSkipCodecsModal(ModalUploadLocal)
+			return m, nil
+		}
+		if hasMulti && m.uploadFocus == 6 {
 			m.uploadPerEntry = !m.uploadPerEntry
 			return m, nil
 		}
@@ -493,9 +520,12 @@ func (m *Model) submitUploadModal(targets []string) (tea.Model, tea.Cmd) {
 	}
 	reenc := transfer.ReencodeOptionsFromSettings(m.settings)
 	reenc.Enabled = m.uploadReencode
+	reenc.DisableSkipSameCodec = !m.uploadSkipSame
+	reenc.SkipCodecs = append([]string(nil), m.uploadSkipCodecs...)
 	container := strings.TrimSpace(m.uploadContainerIn.Value())
 	m.modal = ModalNone
 	m.startUploadLocalJob(targets, remote, container, pass, m.uploadPerEntry, reenc)
+	m.uploadSelected = make(map[string]bool)
 	m.tab = TabTransfers
 	return m, nil
 }
@@ -515,9 +545,9 @@ func (m *Model) viewUploadLocalModal(w, h, boxW, innerW int) string {
 
 	targets := m.activeUploadTargets()
 	hasMulti := len(m.uploadSelected) > 1
-	submitIdx := 5
+	submitIdx := 6
 	if hasMulti {
-		submitIdx = 6
+		submitIdx = 7
 	}
 
 	var lines []string
@@ -600,15 +630,21 @@ func (m *Model) viewUploadLocalModal(w, h, boxW, innerW int) string {
 	}
 	lines = append(lines, lbl(4, fmt.Sprintf("%s Re-enc FFmpeg (%s)", reencChk, ffHint)))
 
+	skipHint := config.FormatSkipSummary(m.uploadSkipSame, m.settings.FFmpegCodec, m.uploadSkipCodecs)
+	if m.uploadFocus == 5 {
+		focusLine = len(lines)
+	}
+	lines = append(lines, lbl(5, "Pular: "+skipHint+" (Espaço)"))
+
 	if hasMulti {
 		pe := "[ ] Lote combinado (1 .tar.enc)"
 		if m.uploadPerEntry {
 			pe = "[✓] Separado (1 por item)"
 		}
-		if m.uploadFocus == 5 {
+		if m.uploadFocus == 6 {
 			focusLine = len(lines)
 		}
-		lines = append(lines, lbl(5, pe))
+		lines = append(lines, lbl(6, pe))
 	}
 
 	if m.uploadFocus == submitIdx {
@@ -627,4 +663,218 @@ func (m *Model) viewUploadLocalModal(w, h, boxW, innerW int) string {
 		footer = "Tab:Cmp Ctrl+U:Env +:Cam Esc"
 	}
 	return m.renderScrollableModal(w, h, boxW, "Upload Local -> Remoto", lines, footer, focusLine)
+}
+
+// --- ModalSkipCodecs ---
+
+func (m *Model) openSkipCodecsModal(returnModal ModalKind) {
+	skipSame := m.settings.FFmpegSkipSameCodec
+	extra := config.ParseSkipCodecs(m.settings.FFmpegSkipCodecs...)
+	switch returnModal {
+	case ModalDownload:
+		skipSame = m.dlSkipSame
+		extra = config.ParseSkipCodecs(m.dlSkipCodecs...)
+	case ModalStream:
+		skipSame = m.streamSkipSame
+		extra = config.ParseSkipCodecs(m.streamSkipCodecs...)
+	case ModalUploadLocal:
+		skipSame = m.uploadSkipSame
+		extra = config.ParseSkipCodecs(m.uploadSkipCodecs...)
+	}
+
+	m.skipReturnModal = returnModal
+	m.skipModalSame = skipSame
+	m.skipModalSet = make(map[string]bool, len(extra))
+	var order []string
+	inOrder := make(map[string]bool, len(config.KnownSkipCodecs)+len(extra))
+	for _, opt := range config.KnownSkipCodecs {
+		order = append(order, opt.Canonical)
+		inOrder[opt.Canonical] = true
+	}
+	for _, c := range extra {
+		m.skipModalSet[c] = true
+		if !inOrder[c] {
+			order = append(order, c)
+			inOrder[c] = true
+		}
+	}
+	m.skipModalOrder = order
+	m.skipModalCur = 0
+	m.skipAddMode = false
+	m.skipAddIn.SetValue("")
+	m.skipAddIn.Blur()
+	m.modalScroll = 0
+	m.modal = ModalSkipCodecs
+}
+
+func (m *Model) applySkipCodecsModal() {
+	var selected []string
+	for _, c := range m.skipModalOrder {
+		if m.skipModalSet[c] {
+			selected = append(selected, c)
+		}
+	}
+	selected = config.ParseSkipCodecs(selected...)
+
+	switch m.skipReturnModal {
+	case ModalDownload:
+		m.dlSkipSame = m.skipModalSame
+		m.dlSkipCodecs = selected
+	case ModalStream:
+		m.streamSkipSame = m.skipModalSame
+		m.streamSkipCodecs = selected
+	case ModalUploadLocal:
+		m.uploadSkipSame = m.skipModalSame
+		m.uploadSkipCodecs = selected
+	default:
+		m.settings.FFmpegSkipSameCodec = m.skipModalSame
+		m.settings.FFmpegSkipCodecs = selected
+		if err := config.Save(m.settings); err != nil {
+			m.setToast("Erro ao salvar codecs: "+err.Error(), true)
+		} else {
+			m.setToast("Codecs p/ pular salvos: "+config.FormatSkipSummary(m.skipModalSame, m.settings.FFmpegCodec, selected), false)
+		}
+	}
+	m.modal = m.skipReturnModal
+}
+
+func (m *Model) handleSkipCodecsModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	totalRows := 1 + len(m.skipModalOrder)
+
+	if m.skipAddMode {
+		switch key {
+		case "esc":
+			m.skipAddMode = false
+			m.skipAddIn.Blur()
+			m.skipAddIn.SetValue("")
+			return m, nil
+		case "enter":
+			parsed := config.ParseSkipCodecs(m.skipAddIn.Value())
+			m.skipAddMode = false
+			m.skipAddIn.Blur()
+			m.skipAddIn.SetValue("")
+			for _, c := range parsed {
+				if m.skipModalSet == nil {
+					m.skipModalSet = make(map[string]bool)
+				}
+				m.skipModalSet[c] = true
+				foundIdx := -1
+				for i, existing := range m.skipModalOrder {
+					if existing == c {
+						foundIdx = i
+						break
+					}
+				}
+				if foundIdx < 0 {
+					m.skipModalOrder = append(m.skipModalOrder, c)
+					foundIdx = len(m.skipModalOrder) - 1
+				}
+				m.skipModalCur = 1 + foundIdx
+			}
+			return m, nil
+		default:
+			var cmd tea.Cmd
+			m.skipAddIn, cmd = m.skipAddIn.Update(msg)
+			return m, cmd
+		}
+	}
+
+	switch key {
+	case "up", "k":
+		if m.skipModalCur > 0 {
+			m.skipModalCur--
+		}
+	case "down", "j":
+		if m.skipModalCur+1 < totalRows {
+			m.skipModalCur++
+		}
+	case "pgup":
+		m.skipModalCur = max(0, m.skipModalCur-5)
+	case "pgdown":
+		m.skipModalCur = min(totalRows-1, m.skipModalCur+5)
+	case " ":
+		if m.skipModalCur == 0 {
+			m.skipModalSame = !m.skipModalSame
+		} else if idx := m.skipModalCur - 1; idx >= 0 && idx < len(m.skipModalOrder) {
+			c := m.skipModalOrder[idx]
+			if m.skipModalSet[c] {
+				delete(m.skipModalSet, c)
+			} else {
+				if m.skipModalSet == nil {
+					m.skipModalSet = make(map[string]bool)
+				}
+				m.skipModalSet[c] = true
+			}
+		}
+	case "+", "a":
+		m.skipAddMode = true
+		m.skipAddIn.SetValue("")
+		m.skipAddIn.Focus()
+	case "c":
+		m.skipModalSet = make(map[string]bool)
+		m.setToast("Lista extra de codecs limpa", false)
+	case "enter":
+		m.applySkipCodecsModal()
+	}
+	return m, nil
+}
+
+func (m *Model) viewSkipCodecsModal(w, h, boxW, innerW int) string {
+	knownLabels := make(map[string]string, len(config.KnownSkipCodecs))
+	for _, opt := range config.KnownSkipCodecs {
+		knownLabels[opt.Canonical] = opt.Label
+	}
+	targetFam := nonEmptyStr(config.NormalizeVideoCodec(m.settings.FFmpegCodec), m.settings.FFmpegCodec)
+
+	var selList []string
+	for _, c := range m.skipModalOrder {
+		if m.skipModalSet[c] {
+			selList = append(selList, c)
+		}
+	}
+	lines := []string{
+		styleCyan.Render(truncW("Ativo: "+config.FormatSkipSummary(m.skipModalSame, m.settings.FFmpegCodec, selList), innerW)),
+	}
+	focusLine := 1
+
+	renderRow := func(rowIdx int, checked bool, label string) {
+		chk := "[ ]"
+		if checked {
+			chk = "[✓]"
+		}
+		text := fmt.Sprintf("%s %s", chk, label)
+		if !m.skipAddMode && m.skipModalCur == rowIdx {
+			focusLine = len(lines)
+			lines = append(lines, styleAccent.Render("┃ ")+styleRowFocused.Width(max(10, innerW-2)).Render(truncW(text, innerW-2)))
+		} else if checked {
+			lines = append(lines, "  "+styleGreen.Render(truncW(text, innerW-2)))
+		} else {
+			lines = append(lines, "  "+styleRowNormal.Render(truncW(text, innerW-2)))
+		}
+	}
+
+	renderRow(0, m.skipModalSame, fmt.Sprintf("Mesmo do destino (%s)", targetFam))
+	for i, c := range m.skipModalOrder {
+		lbl := c
+		if full, ok := knownLabels[c]; ok {
+			lbl = full
+		}
+		renderRow(1+i, m.skipModalSet[c], lbl)
+	}
+
+	if m.skipAddMode {
+		m.skipAddIn.Width = max(12, innerW-2)
+		lines = append(lines, styleAccent.Render("› Adicionar codec (ex.: av2, vvc):"), m.skipAddIn.View())
+		focusLine = len(lines) - 1
+	}
+
+	footer := "Esp:Marc +:Add c:Lmp Ent:Salvar Esc"
+	if innerW < 42 {
+		footer = "Esp + c Ent:Ok Esc"
+	}
+	if m.skipAddMode {
+		footer = "[Enter] Adicionar · [Esc] Cancelar"
+	}
+	return m.renderScrollableModal(w, h, boxW, "Pular Re-encode (Codecs)", lines, footer, focusLine)
 }

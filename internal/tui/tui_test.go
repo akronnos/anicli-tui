@@ -16,8 +16,10 @@ import (
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/cli"
+	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/inspect"
+	"anicli-tui/internal/lists"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/transfer"
 )
@@ -282,6 +284,23 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 		}
 		if gotLines := len(strings.Split(upv, "\n")); gotLines > dim[1] {
 			t.Errorf("upload local modal height overflow at %dx%d: %d > %d lines", dim[0], dim[1], gotLines, dim[1])
+		}
+		m.openSkipCodecsModal(ModalNone)
+		skv := m.View()
+		if !strings.Contains(ansi.Strip(skv), "AV1") {
+			t.Errorf("skip codecs modal missing AV1 at %dx%d:\n%s", dim[0], dim[1], ansi.Strip(skv))
+		}
+		if gotLines := len(strings.Split(skv, "\n")); gotLines > dim[1] {
+			t.Errorf("skip codecs modal height overflow at %dx%d: %d > %d lines", dim[0], dim[1], gotLines, dim[1])
+		}
+		// Focus further down (H.266 at idx 4) -> scrollable modal must scroll it into view cleanly!
+		m.skipModalCur = 4
+		skv2 := m.View()
+		if !strings.Contains(ansi.Strip(skv2), "H.266") {
+			t.Errorf("skip codecs modal failed to scroll H.266 into view at %dx%d:\n%s", dim[0], dim[1], ansi.Strip(skv2))
+		}
+		if gotLines := len(strings.Split(skv2, "\n")); gotLines > dim[1] {
+			t.Errorf("skip codecs modal scrolled height overflow at %dx%d: %d > %d lines", dim[0], dim[1], gotLines, dim[1])
 		}
 		m.modal = ModalNone
 
@@ -766,5 +785,258 @@ func TestTransferQueueFIFOAndPriorityAndCancel(t *testing.T) {
 	}
 	if gotOrder != "J1,J4,J3" {
 		t.Fatalf("expected execution order J1,J4,J3 after canceling J2 and promoting J4, got %q", gotOrder)
+	}
+}
+
+func TestSelectionClearedAfterListStreamAndDownload(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	m := NewModel(ctx)
+	m.authLoading = false
+	m.loggedIn = true
+	m.tab = TabBrowser
+
+	waitQueueIdle := func() {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			m.jobsMu.Lock()
+			idle := !m.queueRunning && len(m.jobQueue) == 0
+			m.jobsMu.Unlock()
+			if idle {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	defer waitQueueIdle()
+
+	// 1. Saving selection to a list ('w') keeps selection on Esc/empty name,
+	//    and clears m.selected once lists.Save succeeds.
+	m.selected = map[string]bool{
+		"Animes/Letra R/Re-Zero": true,
+		"Animes/Letra L/Lain":    true,
+	}
+	m.selOriginList = "antiga"
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'w'}})
+	if m.modal != ModalSaveList {
+		t.Fatalf("expected 'w' to open ModalSaveList, got %d", m.modal)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if len(m.selected) != 2 {
+		t.Fatalf("expected canceling ModalSaveList with Esc to preserve selection, got %d", len(m.selected))
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'w'}})
+	for _, r := range "minha-lista" {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modal != ModalNone || len(m.selected) != 0 || m.selOriginList != "" {
+		t.Fatalf("expected successful save list to clear selection, got modal=%d len=%d origin=%q err=%v",
+			m.modal, len(m.selected), m.selOriginList, m.statusMsg)
+	}
+	items, err := lists.Load(lists.ResolvePath("minha-lista"))
+	if err != nil || len(items) != 2 {
+		t.Fatalf("expected 2 saved items in minha-lista, got len=%d err=%v", len(items), err)
+	}
+
+	// 2. Quick download ('d') clears selection; Download options modal ('D') preserves on Esc
+	//    and clears on Enter submit.
+	m.selected = map[string]bool{"Animes/Letra R/Re-Zero": true}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	if len(m.selected) != 0 || m.tab != TabTransfers {
+		t.Fatalf("expected 'd' download to clear selection and jump to TabTransfers, got len=%d tab=%d", len(m.selected), m.tab)
+	}
+	waitQueueIdle()
+
+	m.tab = TabBrowser
+	m.selected = map[string]bool{"Animes/Letra R/Re-Zero": true}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'D'}})
+	if m.modal != ModalDownload {
+		t.Fatalf("expected 'D' to open ModalDownload, got %d", m.modal)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if len(m.selected) != 1 {
+		t.Fatalf("expected Esc in ModalDownload to preserve selection, got %d", len(m.selected))
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'D'}})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modal != ModalNone || len(m.selected) != 0 || m.tab != TabTransfers {
+		t.Fatalf("expected submitting ModalDownload to clear selection and switch tab, got modal=%d len=%d tab=%d",
+			m.modal, len(m.selected), m.tab)
+	}
+	waitQueueIdle()
+
+	// 3. Stream modal ('s') preserves selection on Esc and validation error,
+	//    and clears m.selected on successful submit.
+	m.tab = TabBrowser
+	m.selected = map[string]bool{"Animes/Letra L/Lain": true}
+	m.settings.DefaultRemote = ""
+	m.settings.DefaultPassword = "secret"
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	if m.modal != ModalStream {
+		t.Fatalf("expected 's' to open ModalStream, got %d", m.modal)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if len(m.selected) != 1 {
+		t.Fatalf("expected Esc in ModalStream to preserve selection, got %d", len(m.selected))
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	// Validation failure (empty remote) must keep selection intact.
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modal != ModalStream || len(m.selected) != 1 {
+		t.Fatalf("expected failed ModalStream validation to preserve selection, got modal=%d len=%d", m.modal, len(m.selected))
+	}
+	m.streamRemoteIn.SetValue("gdrive:Animes")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modal != ModalNone || len(m.selected) != 0 || m.tab != TabTransfers {
+		t.Fatalf("expected submitting ModalStream to clear selection, got modal=%d len=%d tab=%d (%s)",
+			m.modal, len(m.selected), m.tab, m.statusMsg)
+	}
+	waitQueueIdle()
+
+	// 4. Acting on Selection Manager ('e') clears selection, while downloading a saved list
+	//    preview directly in TabLists leaves unrelated m.selected intact.
+	m.tab = TabLists
+	m.listPreview = []string{"Animes/Letra B/Bleach"}
+	m.selected = map[string]bool{"Animes/Letra R/Re-Zero": true}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	if len(m.selected) != 1 || m.tab != TabTransfers {
+		t.Fatalf("expected direct TabLists download not to wipe unrelated selection, got len=%d tab=%d", len(m.selected), m.tab)
+	}
+	waitQueueIdle()
+
+	m.tab = TabLists
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	for _, r := range "outra-lista" {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if len(m.selected) != 0 {
+		t.Fatalf("expected TabLists 'n' save from selection to clear selection, got %d", len(m.selected))
+	}
+
+	m.tab = TabBrowser
+	m.selected = map[string]bool{"Animes/Letra R/Re-Zero": true}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	if m.modal != ModalNone || len(m.selected) != 0 || m.tab != TabTransfers {
+		t.Fatalf("expected download from ModalSelection to clear selection, got modal=%d len=%d tab=%d",
+			m.modal, len(m.selected), m.tab)
+	}
+	waitQueueIdle()
+}
+
+func TestSkipCodecsModalSelectionAndPersistence(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+
+	m := NewModel(context.Background())
+	m.authLoading = false
+	m.loggedIn = true
+	m.tab = TabSettings
+
+	// 1. Open Skip Codecs modal from Settings ('8Cfg') on ffmpeg_skip_codecs row.
+	rows := m.configRows()
+	skipIdx := -1
+	for i, r := range rows {
+		if r.key == "ffmpeg_skip_codecs" {
+			skipIdx = i
+			break
+		}
+	}
+	if skipIdx < 0 {
+		t.Fatalf("expected ffmpeg_skip_codecs row in configRows")
+	}
+	m.cfgCur = skipIdx
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modal != ModalSkipCodecs || m.skipReturnModal != ModalNone {
+		t.Fatalf("expected ModalSkipCodecs from settings, got modal=%d return=%d", m.modal, m.skipReturnModal)
+	}
+
+	// Row 0 = Same target, toggle it OFF, then mark AV1 (2), AV2 (3), H.266 (4).
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	for _, target := range []string{"AV1", "AV2", "H.266"} {
+		for i, c := range m.skipModalOrder {
+			if c == target {
+				m.skipModalCur = 1 + i
+				m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+				break
+			}
+		}
+	}
+	// Add a custom codec via '+'.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'+'}})
+	for _, r := range "prores" {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // confirms custom add
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // saves modal -> settings
+	if m.modal != ModalNone || m.settings.FFmpegSkipSameCodec {
+		t.Fatalf("expected saved skip settings (skipSame=false), got modal=%d skipSame=%v", m.modal, m.settings.FFmpegSkipSameCodec)
+	}
+	loaded, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotJoined := strings.Join(loaded.FFmpegSkipCodecs, ",")
+	if gotJoined != "AV1,AV2,H.266,ProRes" || loaded.FFmpegSkipSameCodec {
+		t.Fatalf("expected persisted skip codecs AV1,AV2,H.266,ProRes and skipSame=false, got (%v, %v)", loaded.FFmpegSkipCodecs, loaded.FFmpegSkipSameCodec)
+	}
+
+	// 2. Per-modal customization inside ModalDownload preserves parent modal on Esc/Enter.
+	m.openDownloadModal([]string{"Animes/Letra R/Re-Zero"})
+	m.dlFocus = 4
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	if m.modal != ModalSkipCodecs || m.skipReturnModal != ModalDownload {
+		t.Fatalf("expected ModalSkipCodecs nested from ModalDownload, got modal=%d return=%d", m.modal, m.skipReturnModal)
+	}
+	// Clear extra and toggle Same back ON, then press Esc -> should discard changes!
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	m.skipModalCur = 0
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.modal != ModalDownload || len(m.dlSkipCodecs) != 4 || m.dlSkipSame {
+		t.Fatalf("expected Esc to return to ModalDownload discarding edits, got modal=%d same=%v extra=%v", m.modal, m.dlSkipSame, m.dlSkipCodecs)
+	}
+	// Re-open, clear extra + enable Same, press Enter -> applies to ModalDownload only!
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	m.skipModalCur = 0
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modal != ModalDownload || !m.dlSkipSame || len(m.dlSkipCodecs) != 0 {
+		t.Fatalf("expected Enter to apply to ModalDownload, got modal=%d same=%v extra=%v", m.modal, m.dlSkipSame, m.dlSkipCodecs)
+	}
+	// Global settings remain untouched!
+	if m.settings.FFmpegSkipSameCodec || len(m.settings.FFmpegSkipCodecs) != 4 {
+		t.Fatalf("expected per-modal download skip change not to mutate global settings")
+	}
+
+	// 3. Nested Skip Codecs picker from ModalStream and ModalUploadLocal also preserves parent modals.
+	m.openStreamModal([]string{"Animes/Letra R/Re-Zero"}, false)
+	m.streamFocus = 6
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	if m.modal != ModalSkipCodecs || m.skipReturnModal != ModalStream {
+		t.Fatalf("expected ModalSkipCodecs from ModalStream, got modal=%d return=%d", m.modal, m.skipReturnModal)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modal != ModalStream || len(m.streamSkipCodecs) != 0 {
+		t.Fatalf("expected ModalStream updated cleanly, got modal=%d extra=%v", m.modal, m.streamSkipCodecs)
+	}
+
+	m.openUploadLocalModal(nil)
+	m.uploadFocus = 5
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	if m.modal != ModalSkipCodecs || m.skipReturnModal != ModalUploadLocal {
+		t.Fatalf("expected ModalSkipCodecs from ModalUploadLocal, got modal=%d return=%d", m.modal, m.skipReturnModal)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modal != ModalUploadLocal || len(m.uploadSkipCodecs) != 4 {
+		t.Fatalf("expected ModalUploadLocal updated cleanly, got modal=%d extra=%v", m.modal, m.uploadSkipCodecs)
 	}
 }

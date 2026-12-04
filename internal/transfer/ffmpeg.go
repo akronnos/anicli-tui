@@ -25,17 +25,19 @@ import (
 // ReencodeOptions configures optional FFmpeg video transcoding applied during
 // download, stream, or local upload.
 type ReencodeOptions struct {
-	Enabled         bool
-	ForceSameCodec  bool     // when false (default), skip re-encoding video already in target codec
-	TempDir         string   // optional explicit scratch directory override
-	FallbackTempDir string   // optional disk-backed fallback (e.g., <download_dir>/.tmp)
-	Bin             string   // default "ffmpeg"
-	VideoCodec      string   // default "libx265"
-	CRF             int      // default 24 (ignored if < 0 or copy)
-	Preset          string   // default "medium"
-	Threads         int      // 0 = auto (leave CPU/RAM headroom for UI smoothness)
-	AudioCodec      string   // default "copy"
-	ExtraArgs       []string // optional custom flags appended before destination path
+	Enabled              bool
+	ForceSameCodec       bool     // when true (--force-reencode), never skip any video codec
+	DisableSkipSameCodec bool     // when true, do not automatically skip videos already matching VideoCodec
+	SkipCodecs           []string // extra codec families/names to skip (e.g. "AV1", "AV2", "H.266")
+	TempDir              string   // optional explicit scratch directory override
+	FallbackTempDir      string   // optional disk-backed fallback (e.g., <download_dir>/.tmp)
+	Bin                  string   // default "ffmpeg"
+	VideoCodec           string   // default "libx265"
+	CRF                  int      // default 24 (ignored if < 0 or copy)
+	Preset               string   // default "medium"
+	Threads              int      // 0 = auto (leave CPU/RAM headroom for UI smoothness)
+	AudioCodec           string   // default "copy"
+	ExtraArgs            []string // optional custom flags appended before destination path
 }
 
 // ReencodeOptionsFromSettings constructs normalized ReencodeOptions from saved Settings.
@@ -46,17 +48,19 @@ func ReencodeOptionsFromSettings(s config.Settings) ReencodeOptions {
 		fallbackTmp = filepath.Join(s.DownloadDir, ".tmp")
 	}
 	return ReencodeOptions{
-		Enabled:         s.FFmpegReencode,
-		ForceSameCodec:  !s.FFmpegSkipSameCodec,
-		TempDir:         s.TempDir,
-		FallbackTempDir: fallbackTmp,
-		Bin:             s.FFmpegBin,
-		VideoCodec:      s.FFmpegCodec,
-		CRF:             s.FFmpegCRF,
-		Preset:          s.FFmpegPreset,
-		Threads:         s.FFmpegThreads,
-		AudioCodec:      s.FFmpegAudio,
-		ExtraArgs:       strings.Fields(s.FFmpegExtraArgs),
+		Enabled:              s.FFmpegReencode,
+		ForceSameCodec:       false,
+		DisableSkipSameCodec: !s.FFmpegSkipSameCodec,
+		SkipCodecs:           append([]string(nil), s.FFmpegSkipCodecs...),
+		TempDir:              s.TempDir,
+		FallbackTempDir:      fallbackTmp,
+		Bin:                  s.FFmpegBin,
+		VideoCodec:           s.FFmpegCodec,
+		CRF:                  s.FFmpegCRF,
+		Preset:               s.FFmpegPreset,
+		Threads:              s.FFmpegThreads,
+		AudioCodec:           s.FFmpegAudio,
+		ExtraArgs:            strings.Fields(s.FFmpegExtraArgs),
 	}
 }
 
@@ -222,9 +226,44 @@ func (o ReencodeOptions) TargetCodecLabel() string {
 	return o.withDefaults().VideoCodec
 }
 
+// SkippedCodecFamilies returns the deduplicated canonical video codec families
+// that should skip video transcoding under o, or nil if skipping is disabled.
+func (o ReencodeOptions) SkippedCodecFamilies() []string {
+	norm := o.withDefaults()
+	if o.ForceSameCodec || strings.EqualFold(norm.VideoCodec, "copy") {
+		return nil
+	}
+	var inputs []string
+	if !o.DisableSkipSameCodec {
+		if target := norm.TargetCodecFamily(); target != "" {
+			inputs = append(inputs, target)
+		}
+	}
+	inputs = append(inputs, o.SkipCodecs...)
+	return config.ParseSkipCodecs(inputs...)
+}
+
+// HasSkipRules reports whether probing a video for codec skipping can skip
+// re-encoding.
+func (o ReencodeOptions) HasSkipRules() bool {
+	return o.Enabled && len(o.SkippedCodecFamilies()) > 0
+}
+
+// FormatSkippedCodecsSummary formats detected skipped codecs (or configured skip
+// families as fallback) for progress/status messages.
+func FormatSkippedCodecsSummary(detected []string, opts ReencodeOptions) string {
+	if fams := config.ParseSkipCodecs(detected...); len(fams) > 0 {
+		return strings.Join(fams, "/")
+	}
+	if fams := opts.SkippedCodecFamilies(); len(fams) > 0 {
+		return strings.Join(fams, "/")
+	}
+	return opts.TargetCodecLabel()
+}
+
 // NeedsVideoReencode reports whether the video stream(s) in info require
-// transcoding to match opts.VideoCodec. Returns false when ForceSameCodec is
-// false and every non-attached video stream already uses the target codec.
+// transcoding. Returns false when every video stream matches an active skip
+// rule (target codec unless DisableSkipSameCodec, or any entry in SkipCodecs).
 func NeedsVideoReencode(info inspect.VideoInfo, opts ReencodeOptions) bool {
 	if !opts.Enabled {
 		return false
@@ -236,12 +275,16 @@ func NeedsVideoReencode(info inspect.VideoInfo, opts ReencodeOptions) bool {
 	if opts.ForceSameCodec {
 		return true
 	}
-	target := norm.TargetCodecFamily()
-	if target == "" || len(info.Video) == 0 {
+	skipList := norm.SkippedCodecFamilies()
+	if len(skipList) == 0 || len(info.Video) == 0 {
 		return true
 	}
+	skipSet := make(map[string]bool, len(skipList))
+	for _, fam := range skipList {
+		skipSet[fam] = true
+	}
 	for _, v := range info.Video {
-		if inspect.NormalizeVideoCodec(v.Codec) != target {
+		if !skipSet[inspect.NormalizeVideoCodec(v.Codec)] {
 			return true
 		}
 	}
@@ -249,7 +292,7 @@ func NeedsVideoReencode(info inspect.VideoInfo, opts ReencodeOptions) bool {
 }
 
 // ReencodeDecision captures whether FFmpeg work can be skipped for a file
-// (already in target codec) or how it should run.
+// (already in a skipped codec) or how it should run.
 type ReencodeDecision struct {
 	SkipAll       bool
 	DetectedCodec string
@@ -293,7 +336,7 @@ func DecideReencodeFromInfo(info inspect.VideoInfo, probeErr error, opts Reencod
 
 // DecideLocalReencode probes a local media file and returns the re-encode decision.
 func DecideLocalReencode(ctx context.Context, filePath string, opts ReencodeOptions) ReencodeDecision {
-	if !opts.Enabled || opts.ForceSameCodec || strings.EqualFold(opts.withDefaults().VideoCodec, "copy") {
+	if !opts.HasSkipRules() {
 		return DecideReencodeFromInfo(inspect.VideoInfo{}, nil, opts)
 	}
 	info, err := inspect.InspectLocalWithFFprobe(ctx, filePath, siblingFFprobe(opts.Bin))

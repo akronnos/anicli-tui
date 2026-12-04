@@ -258,11 +258,8 @@ func downloadSingleItem(
 				return fmt.Errorf("mover vídeo %s: %w", item.RelPath, err)
 			}
 		}
-		codecTag := dec.DetectedCodec
-		if codecTag == "" {
-			codecTag = opts.Reencode.TargetCodecLabel()
-		}
-		tracker.SetActivity(fmt.Sprintf("ffmpeg: pulado (%s já em %s)", paths.SafeName(filepath.Base(dest)), codecTag))
+		codecTag := FormatSkippedCodecsSummary([]string{dec.DetectedCodec}, opts.Reencode)
+		tracker.SetActivity(fmt.Sprintf("ffmpeg: pulado (%s em %s)", paths.SafeName(filepath.Base(dest)), codecTag))
 		status := "ok"
 		if encodeInput == dest {
 			status = "pulado"

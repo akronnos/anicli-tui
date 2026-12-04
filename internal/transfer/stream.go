@@ -293,7 +293,8 @@ func prepareRemoteReencodeStage(
 	workItems := make([]remoteWorkItem, len(videoIndices))
 	normOpts := opts.Reencode.withDefaults()
 	skippedRemote := 0
-	if !opts.Reencode.ForceSameCodec && !strings.EqualFold(normOpts.VideoCodec, "copy") {
+	var skippedCodecs []string
+	if opts.Reencode.HasSkipRules() {
 		tracker.SetStage(StageScanning, fmt.Sprintf("Verificando codec de %d vídeo(s)...", len(videoIndices)))
 		decisions := make([]ReencodeDecision, len(videoIndices))
 		sem := make(chan struct{}, min(4, len(videoIndices)))
@@ -323,6 +324,9 @@ func prepareRemoteReencodeStage(
 		for vi, idx := range videoIndices {
 			if decisions[vi].SkipAll {
 				skippedRemote++
+				if decisions[vi].DetectedCodec != "" {
+					skippedCodecs = append(skippedCodecs, decisions[vi].DetectedCodec)
+				}
 				continue
 			}
 			workItems = append(workItems, remoteWorkItem{planIdx: idx, decision: decisions[vi]})
@@ -330,7 +334,7 @@ func prepareRemoteReencodeStage(
 		}
 		if len(workItems) == 0 {
 			if skippedRemote > 0 {
-				tracker.SetActivity(fmt.Sprintf("Todos %d vídeo(s) já em %s — transmitindo direto sem disco", skippedRemote, opts.Reencode.TargetCodecLabel()))
+				tracker.SetActivity(fmt.Sprintf("Todos %d vídeo(s) em %s — transmitindo direto sem disco", skippedRemote, FormatSkippedCodecsSummary(skippedCodecs, opts.Reencode)))
 			}
 			return "", false, StreamResult{}, false, nil
 		}
@@ -370,7 +374,7 @@ func prepareRemoteReencodeStage(
 	tracker.SetTotalBytes(totalRawVideo)
 	stageMsg := fmt.Sprintf("Baixando e re-encodando %d vídeo(s)...", len(workItems))
 	if skippedRemote > 0 {
-		stageMsg = fmt.Sprintf("Baixando e re-encodando %d vídeo(s) (%d já em %s, pulados)...", len(workItems), skippedRemote, opts.Reencode.TargetCodecLabel())
+		stageMsg = fmt.Sprintf("Baixando e re-encodando %d vídeo(s) (%d em %s, pulado(s))...", len(workItems), skippedRemote, FormatSkippedCodecsSummary(skippedCodecs, opts.Reencode))
 	}
 	tracker.SetStage(StageTranscoding, stageMsg)
 
@@ -458,7 +462,7 @@ func prepareRemoteReencodeStage(
 		it := plan.Items[job.planIdx]
 		dec := job.decision
 		// Re-check locally if remote header inspection was inconclusive.
-		if !opts.Reencode.ForceSameCodec && dec.DetectedCodec == "" {
+		if opts.Reencode.HasSkipRules() && dec.DetectedCodec == "" {
 			dec = DecideLocalReencode(ctx, job.rawPath, opts.Reencode)
 		}
 		if dec.SkipAll {

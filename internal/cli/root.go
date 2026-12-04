@@ -783,6 +783,7 @@ type cliReencodeFlags struct {
 	noReencode    bool
 	forceReencode bool
 	skipSameCodec bool
+	skipCodecs    []string
 	tempDir       string
 	vcodec        string
 	crf           int
@@ -795,8 +796,9 @@ type cliReencodeFlags struct {
 func (f *cliReencodeFlags) register(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&f.reencode, "reencode", false, "Re-encodar vídeos com FFmpeg antes de salvar/enviar")
 	cmd.Flags().BoolVar(&f.noReencode, "no-reencode", false, "Desativar re-encode FFmpeg")
-	cmd.Flags().BoolVar(&f.forceReencode, "force-reencode", false, "Forçar re-encode mesmo se o vídeo já estiver no codec alvo")
+	cmd.Flags().BoolVar(&f.forceReencode, "force-reencode", false, "Forçar re-encode de todos os vídeos (ignorar codecs pulados)")
 	cmd.Flags().BoolVar(&f.skipSameCodec, "skip-same-codec", true, "Pular re-encode se o vídeo já estiver no codec alvo")
+	cmd.Flags().StringSliceVar(&f.skipCodecs, "skip-codecs", nil, "Codecs de vídeo extras p/ pular re-encode (ex.: av1,av2,h266; none limpa)")
 	cmd.Flags().StringVar(&f.tempDir, "temp-dir", "", "Pasta temporária para re-encode (padrão: maior disco disponível)")
 	cmd.Flags().StringVar(&f.vcodec, "vcodec", "", "Codec de vídeo FFmpeg (padrão config: libx265)")
 	cmd.Flags().IntVar(&f.crf, "crf", -1, "CRF de qualidade FFmpeg (0–51; padrão config: 24)")
@@ -815,7 +817,10 @@ func (f *cliReencodeFlags) resolve(cmd *cobra.Command, settings config.Settings)
 		out.Enabled = false
 	}
 	if cmd.Flags().Changed("skip-same-codec") {
-		out.ForceSameCodec = !f.skipSameCodec
+		out.DisableSkipSameCodec = !f.skipSameCodec
+	}
+	if cmd.Flags().Changed("skip-codecs") {
+		out.SkipCodecs = config.ParseSkipCodecs(f.skipCodecs...)
 	}
 	if f.forceReencode {
 		out.ForceSameCodec = true
@@ -1568,6 +1573,7 @@ func newConfigCmd() *cobra.Command {
 				fmt.Printf("include_ost       = %v\n", s.IncludeOST)
 				fmt.Printf("ffmpeg_reencode        = %v\n", s.FFmpegReencode)
 				fmt.Printf("ffmpeg_skip_same_codec = %v\n", s.FFmpegSkipSameCodec)
+				fmt.Printf("ffmpeg_skip_codecs     = %s\n", nonEmpty(config.FormatSkipCodecs(s.FFmpegSkipCodecs), "(nenhum)"))
 				fmt.Printf("ffmpeg_bin             = %s\n", s.FFmpegBin)
 				fmt.Printf("ffmpeg_codec      = %s\n", s.FFmpegCodec)
 				fmt.Printf("ffmpeg_crf        = %d\n", s.FFmpegCRF)
@@ -1636,6 +1642,8 @@ func newConfigCmd() *cobra.Command {
 						return fmt.Errorf("valor booleano inválido: %w", err)
 					}
 					s.FFmpegSkipSameCodec = b
+				case "ffmpeg_skip_codecs", "skip_codecs", "ffmpeg_skip_codec":
+					s.FFmpegSkipCodecs = config.ParseSkipCodecs(val)
 				case "ffmpeg_bin":
 					s.FFmpegBin = val
 				case "ffmpeg_codec", "vcodec":

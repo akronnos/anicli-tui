@@ -1,0 +1,30 @@
+## Objective
+- Anigui port to cli with tui
+
+## Features
+- TUI
+- Auth
+- encrypted upload stream to google drive using rclone
+- Progress bar
+- covers download
+- option to create download lists / downloading using them
+- option to specify container name for stream mode
+- if omitted, use the anime directory name, still including it inside the container
+- remote backup directory mirrors Anitsu's structure (`0-9`, `Letra A`..`Letra Z`)
+- option to download/stream OST into `<Anime>/OST/*` alongside episodes
+- ENV var for non-interactive password
+- Setting default password
+- Default remote cloud path
+
+## Functionality
+- Narrow terminals support (9:20)
+
+## Additional files
+- Benchmarks to measure speed
+
+## Requirements
+- Download/upload optimization for maximum speed
+
+## Downloaded files structure
+- files are bundled inside their anime directory (preserving nested release/season subfolders, optional `cover.jpg`, and `OST/*` directly under it)
+
