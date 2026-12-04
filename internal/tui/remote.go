@@ -18,6 +18,7 @@ import (
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
 
@@ -164,6 +165,8 @@ func (m *Model) openRemotePeekModal(entry archive.RemoteEntry) tea.Cmd {
 	m.peekFilterMode = false
 	m.peekFilterIn.SetValue("")
 	m.peekFilterIn.Blur()
+	m.peekCurDir = ""
+	m.peekPendingFocus = ""
 	m.peekCur = 0
 	m.peekErr = ""
 	m.modalScroll = 0
@@ -238,66 +241,189 @@ func (m *Model) rebuildPeekRows() {
 	}
 	q := strings.ToLower(strings.TrimSpace(m.peekFilter))
 
-	// Collect filtered regular files grouped by parent directory.
-	type dirGroup struct {
-		dir   string
-		files []crypto.TarEntryMeta
-		bytes int64
+	// When filtering (/), search recursively across directories and files.
+	if q != "" {
+		type dirStats struct {
+			bytes int64
+			count int
+		}
+		dirAgg := make(map[string]*dirStats)
+		var dirPaths []string
+		var fileRows []peekRow
+
+		for _, e := range m.peekIndex.Entries {
+			if e.IsDir {
+				d := strings.Trim(e.Path, "/")
+				if d != "" {
+					if _, exists := dirAgg[d]; !exists {
+						dirAgg[d] = &dirStats{}
+						dirPaths = append(dirPaths, d)
+					}
+				}
+				continue
+			}
+			// Aggregate stats for every ancestor directory.
+			cur := path.Dir(e.Path)
+			for cur != "." && cur != "/" && cur != "" {
+				ds, ok := dirAgg[cur]
+				if !ok {
+					ds = &dirStats{}
+					dirAgg[cur] = ds
+					dirPaths = append(dirPaths, cur)
+				}
+				ds.bytes += e.Size
+				ds.count++
+				next := path.Dir(cur)
+				if next == cur {
+					break
+				}
+				cur = next
+			}
+			if strings.Contains(strings.ToLower(e.Path), q) {
+				fileRows = append(fileRows, peekRow{
+					IsDir: false,
+					Path:  e.Path,
+					Label: e.Path,
+					Size:  e.Size,
+				})
+			}
+		}
+
+		var dirRows []peekRow
+		for _, dp := range dirPaths {
+			if strings.Contains(strings.ToLower(dp), q) {
+				ds := dirAgg[dp]
+				dirRows = append(dirRows, peekRow{
+					IsDir:     true,
+					Path:      dp,
+					Label:     dp + "/",
+					Size:      ds.bytes,
+					FileCount: ds.count,
+				})
+			}
+		}
+		sort.Slice(dirRows, func(i, j int) bool {
+			return paths.NaturalCompare(dirRows[i].Path, dirRows[j].Path) < 0
+		})
+		sort.Slice(fileRows, func(i, j int) bool {
+			return paths.NaturalCompare(fileRows[i].Path, fileRows[j].Path) < 0
+		})
+		m.peekRows = append(m.peekRows, dirRows...)
+		m.peekRows = append(m.peekRows, fileRows...)
+		if m.peekCur >= len(m.peekRows) {
+			m.peekCur = max(0, len(m.peekRows)-1)
+		}
+		return
 	}
-	groupMap := make(map[string]*dirGroup)
-	var dirOrder []string
+
+	// Default browse mode: show ONLY immediate subdirectories and direct files
+	// inside m.peekCurDir (directories first, natural sort).
+	curDir := strings.Trim(m.peekCurDir, "/")
+	prefix := ""
+	if curDir != "" {
+		prefix = curDir + "/"
+	}
+
+	type subAgg struct {
+		path  string
+		name  string
+		bytes int64
+		count int
+	}
+	subMap := make(map[string]*subAgg)
+	var directFiles []peekRow
 
 	for _, e := range m.peekIndex.Entries {
+		clean := strings.Trim(e.Path, "/")
+		if clean == "" {
+			continue
+		}
+		if prefix != "" && !strings.HasPrefix(clean, prefix) {
+			continue
+		}
+		rest := strings.TrimPrefix(clean, prefix)
+		if rest == "" {
+			continue
+		}
+		if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+			subName := rest[:slash]
+			subPath := prefix + subName
+			sa, ok := subMap[subPath]
+			if !ok {
+				sa = &subAgg{path: subPath, name: subName}
+				subMap[subPath] = sa
+			}
+			if !e.IsDir {
+				sa.bytes += e.Size
+				sa.count++
+			}
+			continue
+		}
 		if e.IsDir {
+			subPath := prefix + rest
+			if _, ok := subMap[subPath]; !ok {
+				subMap[subPath] = &subAgg{path: subPath, name: rest}
+			}
 			continue
 		}
-		if q != "" && !strings.Contains(strings.ToLower(e.Path), q) {
-			continue
-		}
-		d := path.Dir(e.Path)
-		if d == "." {
-			d = ""
-		}
-		g, ok := groupMap[d]
-		if !ok {
-			g = &dirGroup{dir: d}
-			groupMap[d] = g
-			dirOrder = append(dirOrder, d)
-		}
-		g.files = append(g.files, e)
-		g.bytes += e.Size
+		directFiles = append(directFiles, peekRow{
+			IsDir: false,
+			Path:  clean,
+			Label: rest,
+			Size:  e.Size,
+		})
 	}
 
-	sort.Strings(dirOrder)
-	for _, d := range dirOrder {
-		g := groupMap[d]
-		sort.Slice(g.files, func(i, j int) bool {
-			return strings.ToLower(g.files[i].Path) < strings.ToLower(g.files[j].Path)
+	subRows := make([]peekRow, 0, len(subMap))
+	for _, sa := range subMap {
+		subRows = append(subRows, peekRow{
+			IsDir:     true,
+			Path:      sa.path,
+			Label:     sa.name + "/",
+			Size:      sa.bytes,
+			FileCount: sa.count,
 		})
-		if d != "" {
-			m.peekRows = append(m.peekRows, peekRow{
-				IsDir:     true,
-				Path:      d,
-				Label:     d,
-				Size:      g.bytes,
-				FileCount: len(g.files),
-			})
-		}
-		for _, f := range g.files {
-			lbl := path.Base(f.Path)
-			if d != "" {
-				lbl = "  " + lbl
+	}
+	sort.Slice(subRows, func(i, j int) bool {
+		return paths.NaturalCompare(subRows[i].Label, subRows[j].Label) < 0
+	})
+	sort.Slice(directFiles, func(i, j int) bool {
+		return paths.NaturalCompare(directFiles[i].Label, directFiles[j].Label) < 0
+	})
+
+	m.peekRows = append(m.peekRows, subRows...)
+	m.peekRows = append(m.peekRows, directFiles...)
+
+	if focus := strings.TrimSpace(m.peekPendingFocus); focus != "" {
+		m.peekPendingFocus = ""
+		for i, r := range m.peekRows {
+			if path.Base(r.Path) == focus || strings.TrimSuffix(r.Label, "/") == focus {
+				m.peekCur = i
+				break
 			}
-			m.peekRows = append(m.peekRows, peekRow{
-				IsDir: false,
-				Path:  f.Path,
-				Label: lbl,
-				Size:  f.Size,
-			})
 		}
 	}
 	if m.peekCur >= len(m.peekRows) {
 		m.peekCur = max(0, len(m.peekRows)-1)
+	}
+}
+
+func (m *Model) setPeekDirSelected(dirPrefix string, selectOn bool) {
+	if m.peekIndex == nil {
+		return
+	}
+	prefix := strings.TrimRight(dirPrefix, "/") + "/"
+	for _, e := range m.peekIndex.Entries {
+		if e.IsDir {
+			continue
+		}
+		if strings.HasPrefix(e.Path, prefix) {
+			if selectOn {
+				m.peekSelected[e.Path] = true
+			} else {
+				delete(m.peekSelected, e.Path)
+			}
+		}
 	}
 }
 
@@ -399,16 +525,10 @@ func (m *Model) startRestoreJob(target, name string, knownSize int64, destDir, p
 		prefix = fmt.Sprintf("↓ Parcial (%d) ", len(selectPaths))
 	}
 	label := prefix + nonEmptyStr(name, lastSeg(target))
-	job, jobCtx := m.addJob("restore", label)
 	settings := m.settings
 	selCopy := append([]string(nil), selectPaths...)
 
-	go func() {
-		defer func() {
-			m.jobsMu.Lock()
-			job.Done = true
-			m.jobsMu.Unlock()
-		}()
+	m.enqueueJob("restore", label, func(jobCtx context.Context, job *TransferJob) {
 		_, err := archive.Restore(jobCtx, target, archive.RestoreOptions{
 			DestDir:     destDir,
 			Password:    password,
@@ -426,7 +546,7 @@ func (m *Model) startRestoreJob(target, name string, knownSize int64, destDir, p
 				job.Tracker.SetError(err)
 			}
 		}
-	}()
+	})
 }
 
 // --- Key handlers ---
@@ -652,24 +772,59 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "a":
 		if m.peekIndex != nil {
 			for _, row := range m.peekRows {
-				if !row.IsDir {
+				if row.IsDir {
+					m.setPeekDirSelected(row.Path, true)
+				} else {
 					m.peekSelected[row.Path] = true
 				}
 			}
 		}
 	case "c":
 		m.peekSelected = make(map[string]bool)
+	case "backspace", "left", "h":
+		if m.peekIndex != nil && m.peekCurDir != "" {
+			parent, exited := splitRemoteParent(m.peekCurDir)
+			m.peekCurDir = parent
+			m.peekPendingFocus = exited
+			m.peekCur = 0
+			m.modalScroll = 0
+			m.rebuildPeekRows()
+		}
+	case "enter", "right", "l":
+		if m.peekIndex == nil {
+			return m, nil
+		}
+		if len(m.peekRows) > 0 && m.peekCur < len(m.peekRows) {
+			row := m.peekRows[m.peekCur]
+			if row.IsDir {
+				m.peekFilter = ""
+				m.peekFilterMode = false
+				m.peekFilterIn.SetValue("")
+				m.peekFilterIn.Blur()
+				m.peekCurDir = row.Path
+				m.peekPendingFocus = ""
+				m.peekCur = 0
+				m.modalScroll = 0
+				m.rebuildPeekRows()
+				return m, nil
+			}
+		}
+		sel, _ := m.peekSelectedPathsAndBytes()
+		if len(sel) == 0 && len(m.peekRows) > 0 && m.peekCur < len(m.peekRows) {
+			sel = []string{m.peekRows[m.peekCur].Path}
+		}
+		m.openRemoteRestoreModal(m.peekTarget, m.peekName, m.peekSize, m.peekIndex, sel, true)
 	case "R":
 		if m.peekIndex != nil {
 			m.openRemoteRestoreModal(m.peekTarget, m.peekName, m.peekSize, m.peekIndex, nil, true)
 		}
-	case "r", "enter":
+	case "r":
 		if m.peekIndex == nil {
 			return m, nil
 		}
 		sel, _ := m.peekSelectedPathsAndBytes()
 		if len(sel) == 0 && len(m.peekRows) > 0 && m.peekCur < len(m.peekRows) {
-			// Restore the currently focused file or folder directly!
+			// Restore the currently focused folder or file directly!
 			sel = []string{m.peekRows[m.peekCur].Path}
 		}
 		m.openRemoteRestoreModal(m.peekTarget, m.peekName, m.peekSize, m.peekIndex, sel, true)
@@ -794,7 +949,7 @@ func (m *Model) viewRemoteList(w, h int) string {
 	} else if q := strings.TrimSpace(m.remoteFilter); q != "" {
 		topLines = append(topLines, " "+styleAmber.Render(truncW("Filtro: "+q+" (Esc limpa)", w-2)))
 	} else if h >= 10 {
-		topLines = append(topLines, " "+styleDim.Render(truncW("Enter/p:Espiar  r:Restaurar  g:Caminho  u:Atual.", w-2)))
+		topLines = append(topLines, " "+styleDim.Render(truncW("Ent/p:Espiar r:Rest U:Upload g:Cam", w-2)))
 	}
 
 	var previewBlock string
@@ -929,6 +1084,9 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 		summary += fmt.Sprintf(" · %d sel (%s)", len(selPaths), transfer.FormatBytes(selBytes))
 	}
 	lines = append(lines, styleCyan.Render(truncW(summary, innerW)))
+	if m.peekCurDir != "" {
+		lines = append(lines, styleDim.Render("◂ "+truncLeft("/"+m.peekCurDir, max(8, innerW-2))))
+	}
 
 	if m.peekFilterMode {
 		m.peekFilterIn.Width = max(12, innerW-9)
@@ -939,7 +1097,11 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 	}
 
 	if len(m.peekRows) == 0 {
-		lines = append(lines, "", styleMuted.Render("Nenhum arquivo corresponde ao filtro."))
+		emptyMsg := "Pasta vazia."
+		if m.peekFilter != "" {
+			emptyMsg = "Nenhum arquivo corresponde ao filtro."
+		}
+		lines = append(lines, "", styleMuted.Render(emptyMsg))
 	} else {
 		for i, row := range m.peekRows {
 			focused := !m.peekFilterMode && i == m.peekCur
@@ -974,14 +1136,14 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 			} else if row.IsDir {
 				lines = append(lines, "  "+markSt+" "+styleCyan.Render(truncW(text, max(8, innerW-4))))
 			} else {
-				lines = append(lines, "  "+markSt+" "+styleRowNormal.Render(truncW("  "+text, max(8, innerW-4))))
+				lines = append(lines, "  "+markSt+" "+styleRowNormal.Render(truncW(text, max(8, innerW-4))))
 			}
 		}
 	}
 
-	hint := "Esp:Mc r:Rest R:Tudo /:Fl t:Trf u:Atual Esc"
-	if innerW < 44 {
-		hint = "Esp:Mc r:Rst R:Td /:Fl t:Tr Esc"
+	hint := "Ent:Abr Bksp:Vol Esp:Mc r:Rst R:Td /:Fl Esc"
+	if innerW < 46 {
+		hint = "Ent Bksp Esp r:Rst /:Fl Esc"
 	}
 	return m.renderScrollableModal(w, h, boxW, "Espiar: "+truncW(m.peekName, max(10, innerW-10)), lines, hint, focusLine)
 }
@@ -1128,6 +1290,8 @@ func (m *Model) handleRemotePeekMsg(msg msgRemotePeekDone) {
 	if msg.index != nil && msg.index.Target != "" {
 		m.peekCache[msg.index.Target] = msg.index
 	}
+	m.peekCurDir = ""
+	m.peekPendingFocus = ""
 	m.peekCur = 0
 	m.rebuildPeekRows()
 }

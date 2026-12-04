@@ -10,3 +10,6 @@ coverage.txt
 
 # Local temporary / benchmark outputs
 .bench-tmp/
+
+# Agent instructions
+AGENTS.md

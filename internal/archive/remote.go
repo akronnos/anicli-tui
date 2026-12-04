@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
 
@@ -131,6 +132,36 @@ func ResolveRemoteTarget(remoteDir, nameOrPath string) string {
 		return nameOrPath
 	}
 	return transfer.JoinRclonePath(remoteDir, nameOrPath)
+}
+
+// ResolveRemoteArchiveTarget resolves nameOrPath against remoteDir. When given a
+// bare archive filename (without path separators), it checks remoteDir first for
+// legacy flat layouts and otherwise resolves to the Anitsu bucket subfolder
+// ("0-9" or "Letra A".."Letra Z") when present.
+func ResolveRemoteArchiveTarget(ctx context.Context, remoteDir, nameOrPath, rcloneBin string) string {
+	direct := ResolveRemoteTarget(remoteDir, nameOrPath)
+	raw := strings.TrimSpace(nameOrPath)
+	if raw == "" || strings.TrimSpace(remoteDir) == "" {
+		return direct
+	}
+	if _, _, isRem := splitRcloneRemoteSpec(raw); isRem || strings.ContainsAny(raw, "/\\") {
+		return direct
+	}
+	if _, err := os.Stat(raw); err == nil {
+		return direct
+	}
+	bucket := paths.AnitsuBucketForName(raw)
+	bucketed := transfer.JoinRclonePath(transfer.JoinRclonePath(remoteDir, bucket), raw)
+	if bucketed == direct {
+		return direct
+	}
+	if exists, _ := transfer.RemoteFileExists(ctx, rcloneBin, direct); exists {
+		return direct
+	}
+	if exists, _ := transfer.RemoteFileExists(ctx, rcloneBin, bucketed); exists {
+		return bucketed
+	}
+	return direct
 }
 
 // SplitRemoteParent splits a remote or local file target into its parent

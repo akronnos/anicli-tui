@@ -435,11 +435,11 @@ func newMALDownloadCmd() *cobra.Command {
 	var (
 		status      string
 		outDir      string
-		covers      bool
-		noCovers    bool
 		threads     int
 		concurrency int
 		force       bool
+		extras      cliExtrasFlags
+		reencFlags  cliReencodeFlags
 	)
 	cmd := &cobra.Command{
 		Use:   "download",
@@ -470,13 +470,8 @@ func newMALDownloadCmd() *cobra.Command {
 			if concurrency <= 0 {
 				concurrency = settings.Concurrency
 			}
-			includeCovers := settings.IncludeCovers
-			if cmd.Flags().Changed("covers") {
-				includeCovers = covers
-			}
-			if noCovers {
-				includeCovers = false
-			}
+			includeCovers, includeOST := extras.resolve(cmd, settings)
+			reenc := reencFlags.resolve(cmd, settings)
 
 			files, err := client.ResolveTargets(ctx, targets, func(n int) {
 				fmt.Fprintf(os.Stderr, "\rItens descobertos: %d", n)
@@ -486,10 +481,15 @@ func newMALDownloadCmd() *cobra.Command {
 				return err
 			}
 			var catEntries []catalog.Entry
-			if includeCovers {
+			if includeCovers || includeOST {
 				catEntries, _ = catalog.LoadOrFetch(ctx, false, nil)
 			}
-			plan := transfer.BuildPlanWithCovers(ctx, files, catEntries, includeCovers, nil)
+			plan := transfer.BuildPlanWithExtras(ctx, files, transfer.PlanExtrasOptions{
+				Client:        client,
+				Catalog:       catEntries,
+				IncludeCovers: includeCovers,
+				IncludeOST:    includeOST,
+			})
 			renderer := NewProgressRenderer(os.Stderr)
 			tracker := transfer.NewTracker("MAL Download", renderer.Update)
 			err = transfer.DownloadLocal(ctx, client, plan, transfer.LocalDownloadOptions{
@@ -497,6 +497,7 @@ func newMALDownloadCmd() *cobra.Command {
 				Threads:     threads,
 				Concurrency: concurrency,
 				Force:       force,
+				Reencode:    reenc,
 				Tracker:     tracker,
 			})
 			snap := tracker.Snapshot()
@@ -516,8 +517,8 @@ func newMALDownloadCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&status, "status", "s", "plan_to_watch", "Status MAL para baixar (plan_to_watch, watching, completed, ...)")
 	cmd.Flags().StringVarP(&outDir, "out", "o", "", "Diretório de destino local")
-	cmd.Flags().BoolVar(&covers, "covers", true, "Baixar cover.jpg junto")
-	cmd.Flags().BoolVar(&noCovers, "no-covers", false, "Não baixar capas")
+	extras.register(cmd)
+	reencFlags.register(cmd)
 	cmd.Flags().IntVarP(&threads, "threads", "t", 0, "Threads HTTP Range por arquivo")
 	cmd.Flags().IntVarP(&concurrency, "concurrency", "c", 0, "Arquivos simultâneos")
 	cmd.Flags().BoolVar(&force, "force", false, "Sobrescrever existentes")
@@ -530,14 +531,15 @@ func newMALStreamCmd() *cobra.Command {
 		perEntry       bool
 		containerName  string
 		remoteDir      string
-		covers         bool
-		noCovers       bool
 		threads        int
 		ramMB          int
 		driveChunkSize string
 		askPassword    bool
 		passwordStdin  bool
 		skipExisting   bool
+		flat           bool
+		extras         cliExtrasFlags
+		reencFlags     cliReencodeFlags
 	)
 	cmd := &cobra.Command{
 		Use:   "stream",
@@ -580,15 +582,10 @@ func newMALStreamCmd() *cobra.Command {
 			if driveChunkSize == "" {
 				driveChunkSize = settings.DriveChunkSize
 			}
-			includeCovers := settings.IncludeCovers
-			if cmd.Flags().Changed("covers") {
-				includeCovers = covers
-			}
-			if noCovers {
-				includeCovers = false
-			}
+			includeCovers, includeOST := extras.resolve(cmd, settings)
+			reenc := reencFlags.resolve(cmd, settings)
 			var catEntries []catalog.Entry
-			if includeCovers {
+			if includeCovers || includeOST {
 				catEntries, _ = catalog.LoadOrFetch(ctx, false, nil)
 			}
 
@@ -610,7 +607,12 @@ func newMALStreamCmd() *cobra.Command {
 				if len(files) == 0 {
 					continue
 				}
-				plan := transfer.BuildPlanWithCovers(ctx, files, catEntries, includeCovers, nil)
+				plan := transfer.BuildPlanWithExtras(ctx, files, transfer.PlanExtrasOptions{
+					Client:        client,
+					Catalog:       catEntries,
+					IncludeCovers: includeCovers,
+					IncludeOST:    includeOST,
+				})
 				cName := containerName
 				if perEntry && len(batches) > 1 {
 					cName = ""
@@ -621,6 +623,7 @@ func newMALStreamCmd() *cobra.Command {
 				res, err := transfer.StreamToRemote(ctx, client, plan, transfer.StreamOptions{
 					RemoteDir:      remoteDir,
 					ContainerName:  cName,
+					Flat:           flat,
 					Password:       pass,
 					Threads:        threads,
 					ChunkSizeMB:    settings.ChunkSizeMB,
@@ -629,6 +632,7 @@ func newMALStreamCmd() *cobra.Command {
 					RcloneBin:      settings.RcloneBin,
 					RcloneFlags:    settings.RcloneFlags,
 					SkipExisting:   skipExisting,
+					Reencode:       reenc,
 					Tracker:        tracker,
 				})
 				snap := tracker.Snapshot()
@@ -654,14 +658,15 @@ func newMALStreamCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&perEntry, "per-entry", true, "Um contêiner .tar.enc separado por anime (use --per-entry=false para combinar)")
 	cmd.Flags().StringVarP(&containerName, "container", "n", "", "Nome do contêiner (quando combinado)")
 	cmd.Flags().StringVarP(&remoteDir, "remote", "r", "", "Destino rclone (ex.: gdrive:Animes)")
-	cmd.Flags().BoolVar(&covers, "covers", true, "Incluir cover.jpg")
-	cmd.Flags().BoolVar(&noCovers, "no-covers", false, "Não incluir capas")
+	extras.register(cmd)
+	reencFlags.register(cmd)
 	cmd.Flags().IntVarP(&threads, "threads", "t", 0, "Threads HTTP Range")
 	cmd.Flags().IntVar(&ramMB, "ram-mb", 0, "Limite RAM em MiB")
 	cmd.Flags().StringVar(&driveChunkSize, "drive-chunk-size", "", "Chunk Google Drive")
 	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar senha interativamente")
 	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler senha via stdin")
 	cmd.Flags().BoolVar(&skipExisting, "skip-existing", false, "Pular contêineres já existentes no remoto")
+	cmd.Flags().BoolVar(&flat, "flat", false, "Enviar direto na pasta remota sem subpasta Anitsu (0-9 / Letra X)")
 	return cmd
 }
 

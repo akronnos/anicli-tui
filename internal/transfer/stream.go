@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,12 +17,14 @@ import (
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/paths"
 )
 
 type StreamOptions struct {
-	RemoteDir      string   // rclone remote path, e.g. "gdrive:Animes/Backups"
-	ContainerName  string   // optional override; defaults to LCA dir name + ".tar.enc"
+	RemoteDir      string   // rclone remote path, e.g. "gdrive:Animes"
+	ContainerName  string   // optional override; defaults to anime dir name + ".tar.enc"
+	Flat           bool     // bypass automatic Anitsu bucket subfolder ("0-9", "Letra X")
 	Password       string   // OpenSSL AES-256-CBC/PBKDF2 password
 	Threads        int      // parallel HTTP Range threads feeding the RAM ring buffer
 	ChunkSizeMB    int      // range chunk size in MiB (default 8)
@@ -29,6 +33,7 @@ type StreamOptions struct {
 	RcloneBin      string   // default "rclone"
 	RcloneFlags    []string // extra rclone flags
 	SkipExisting   bool
+	Reencode       ReencodeOptions
 	Tracker        *Tracker
 }
 
@@ -126,6 +131,42 @@ func JoinRclonePath(remoteDir, filename string) string {
 	return remoteDir + "/" + filename
 }
 
+func remoteBaseLastSegment(remoteDir string) string {
+	s := strings.TrimRight(strings.TrimSpace(remoteDir), "/\\")
+	if s == "" || strings.HasSuffix(s, ":") {
+		return ""
+	}
+	if idx := strings.LastIndexAny(s, "/\\:"); idx >= 0 {
+		return s[idx+1:]
+	}
+	return s
+}
+
+// ResolveRemoteTarget computes the container filename and destination rclone
+// target path, automatically placing containers inside Anitsu's bucket folder
+// ("0-9" or "Letra A".."Letra Z") unless opts.Flat is true or opts.RemoteDir
+// already points inside an Anitsu bucket folder.
+func ResolveRemoteTarget(opts StreamOptions, plan paths.Plan) (container, remoteTarget string) {
+	container = paths.ContainerFilename(opts.ContainerName, plan.DefaultContainerName())
+	baseDir := strings.TrimSpace(opts.RemoteDir)
+	if baseDir == "" {
+		return container, container
+	}
+	if opts.Flat || paths.IsAnitsuBucketFolder(remoteBaseLastSegment(baseDir)) {
+		return container, JoinRclonePath(baseDir, container)
+	}
+	bucket := paths.AnitsuBucketForName(container)
+	if strings.TrimSpace(opts.ContainerName) == "" {
+		if srcBucket := paths.ExtractAnitsuBucket(plan.CommonDirPath); srcBucket != "" {
+			bucket = srcBucket
+		}
+	}
+	if bucket != "" {
+		baseDir = JoinRclonePath(baseDir, bucket)
+	}
+	return container, JoinRclonePath(baseDir, container)
+}
+
 // RemoteFileExists checks whether remoteTarget already exists via `rclone lsf`.
 func RemoteFileExists(ctx context.Context, rcloneBin, remoteTarget string) (bool, error) {
 	if rcloneBin == "" {
@@ -140,14 +181,325 @@ func RemoteFileExists(ctx context.Context, rcloneBin, remoteTarget string) (bool
 	return strings.TrimSpace(string(out)) != "", nil
 }
 
-// StreamToRemote streams plan.Items with zero disk staging:
-//
-//	Anitsu HTTP Range (parallel bounded RAM ring)
-//	  -> uncompressed tar (preserving LCA folder inside container)
-//	  -> OpenSSL AES-256-CBC/PBKDF2
-//	  -> rclone rcat --size <exact> --drive-chunk-size <128M> <remote>/<container>.tar.enc
+// StreamToRemote streams plan.Items directly to an rclone remote as an
+// OpenSSL AES-256-CBC/PBKDF2 .tar.enc container (with zero disk staging unless
+// opts.Reencode.Enabled transcodes videos through a transient temp stage).
 func StreamToRemote(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts StreamOptions) (StreamResult, error) {
 	started := time.Now()
+	if len(plan.Items) == 0 {
+		return StreamResult{}, errors.New("nenhum arquivo para transmitir")
+	}
+	if opts.Reencode.Enabled {
+		if _, err := ResolveFFmpeg(opts.Reencode.Bin); err != nil {
+			return StreamResult{}, err
+		}
+	}
+
+	// Ensure every non-cover remote file has exact known size (probe if missing).
+	for i := range plan.Items {
+		if !plan.Items[i].IsCover && plan.Items[i].LocalPath == "" && plan.Items[i].Size <= 0 {
+			pr, err := client.Probe(ctx, plan.Items[i].RemotePath)
+			if err != nil {
+				if opts.Tracker != nil {
+					opts.Tracker.SetError(fmt.Errorf("probe %s: %w", plan.Items[i].RelPath, err))
+				}
+				return StreamResult{}, fmt.Errorf("probe %s: %w", plan.Items[i].RelPath, err)
+			}
+			plan.Items[i].Size = pr.Total
+		}
+	}
+
+	if opts.Reencode.Enabled {
+		tmpDir, hasVideos, earlyRes, doneEarly, err := prepareRemoteReencodeStage(ctx, client, &plan, opts, started)
+		if tmpDir != "" {
+			defer os.RemoveAll(tmpDir)
+		}
+		if err != nil {
+			return StreamResult{}, err
+		}
+		if doneEarly {
+			return earlyRes, nil
+		}
+		_ = hasVideos
+	}
+
+	return streamSourceToRemote(ctx, client, plan, opts, started)
+}
+
+func prepareRemoteReencodeStage(
+	ctx context.Context,
+	client *anitsu.Client,
+	plan *paths.Plan,
+	opts StreamOptions,
+	started time.Time,
+) (tmpDir string, hasVideos bool, early StreamResult, doneEarly bool, err error) {
+	var videoIndices []int
+	var totalRawVideo int64
+	for i, it := range plan.Items {
+		if !it.IsCover && it.LocalPath == "" && IsVideoFile(it.RelPath) {
+			videoIndices = append(videoIndices, i)
+			totalRawVideo += it.Size
+		}
+	}
+	if len(videoIndices) == 0 {
+		return "", false, StreamResult{}, false, nil
+	}
+
+	rcloneBin := opts.RcloneBin
+	if rcloneBin == "" {
+		rcloneBin = "rclone"
+	}
+	if _, lerr := exec.LookPath(rcloneBin); lerr != nil {
+		return "", false, StreamResult{}, false, fmt.Errorf("executável `%s` não encontrado no PATH: instale o rclone primeiro", rcloneBin)
+	}
+	if strings.TrimSpace(opts.RemoteDir) == "" {
+		return "", false, StreamResult{}, false, errors.New("caminho remoto rclone não configurado (use --remote ou `anicli config set default_remote gdrive:pasta`)")
+	}
+	if opts.Password == "" {
+		return "", false, StreamResult{}, false, crypto.ErrEmptyPassword
+	}
+
+	container, remoteTarget := ResolveRemoteTarget(opts, *plan)
+	tracker := opts.Tracker
+	if tracker == nil {
+		tracker = NewTracker(container, nil)
+	}
+	fail := func(ferr error) error {
+		if errors.Is(ferr, context.Canceled) {
+			tracker.SetStage(StageCancelled, "Transmissão cancelada")
+		} else {
+			tracker.SetError(ferr)
+		}
+		return ferr
+	}
+
+	if opts.SkipExisting {
+		if exists, _ := RemoteFileExists(ctx, rcloneBin, remoteTarget); exists {
+			tracker.SetStage(StageDone, fmt.Sprintf("Contêiner já existe no remoto: %s (pulado)", container))
+			return "", true, StreamResult{
+				RemoteTarget:  remoteTarget,
+				ContainerName: container,
+				FilesCount:    len(plan.Items),
+				Skipped:       true,
+				Duration:      time.Since(started),
+			}, true, nil
+		}
+	}
+
+	type remoteWorkItem struct {
+		planIdx  int
+		decision ReencodeDecision
+	}
+	workItems := make([]remoteWorkItem, len(videoIndices))
+	normOpts := opts.Reencode.withDefaults()
+	skippedRemote := 0
+	if !opts.Reencode.ForceSameCodec && !strings.EqualFold(normOpts.VideoCodec, "copy") {
+		tracker.SetStage(StageScanning, fmt.Sprintf("Verificando codec de %d vídeo(s)...", len(videoIndices)))
+		decisions := make([]ReencodeDecision, len(videoIndices))
+		sem := make(chan struct{}, min(4, len(videoIndices)))
+		var pwg sync.WaitGroup
+		for vi, idx := range videoIndices {
+			pwg.Add(1)
+			go func(pos, planIdx int) {
+				defer pwg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					decisions[pos] = ReencodeDecision{EffectiveOpts: normOpts}
+					return
+				}
+				it := plan.Items[planIdx]
+				info, perr := inspect.InspectRemoteFile(ctx, client, it.RemotePath, it.Size)
+				decisions[pos] = DecideReencodeFromInfo(info, perr, opts.Reencode)
+			}(vi, idx)
+		}
+		pwg.Wait()
+		if ctx.Err() != nil {
+			return "", true, StreamResult{}, false, fail(ctx.Err())
+		}
+		workItems = workItems[:0]
+		totalRawVideo = 0
+		for vi, idx := range videoIndices {
+			if decisions[vi].SkipAll {
+				skippedRemote++
+				continue
+			}
+			workItems = append(workItems, remoteWorkItem{planIdx: idx, decision: decisions[vi]})
+			totalRawVideo += plan.Items[idx].Size
+		}
+		if len(workItems) == 0 {
+			if skippedRemote > 0 {
+				tracker.SetActivity(fmt.Sprintf("Todos %d vídeo(s) já em %s — transmitindo direto sem disco", skippedRemote, opts.Reencode.TargetCodecLabel()))
+			}
+			return "", false, StreamResult{}, false, nil
+		}
+	} else {
+		for vi, idx := range videoIndices {
+			workItems[vi] = remoteWorkItem{
+				planIdx:  idx,
+				decision: ReencodeDecision{EffectiveOpts: normOpts},
+			}
+		}
+	}
+
+	tmpDir, availBytes, err := CreateReencodeTempDir(opts.Reencode, "anicli-stream-reenc-")
+	if err != nil {
+		return "", true, StreamResult{}, false, fail(fmt.Errorf("criar pasta temporária re-encode: %w", err))
+	}
+
+	var maxEpBytes int64
+	names := make([]string, len(workItems))
+	sizes := make([]int64, len(workItems))
+	for wi, w := range workItems {
+		it := plan.Items[w.planIdx]
+		names[wi] = it.RelPath
+		sizes[wi] = it.Size
+		if it.Size > maxEpBytes {
+			maxEpBytes = it.Size
+		}
+	}
+	if availBytes > 0 && maxEpBytes > 0 && availBytes < uint64(maxEpBytes)+32*1024*1024 {
+		return tmpDir, true, StreamResult{}, false, fail(fmt.Errorf(
+			"espaço em disco insuficiente em %s (%s livres; episódio requer %s)",
+			tmpDir, FormatBytes(int64(availBytes)), FormatBytes(maxEpBytes),
+		))
+	}
+
+	tracker.InitFiles(names, sizes)
+	tracker.SetTotalBytes(totalRawVideo)
+	stageMsg := fmt.Sprintf("Baixando e re-encodando %d vídeo(s)...", len(workItems))
+	if skippedRemote > 0 {
+		stageMsg = fmt.Sprintf("Baixando e re-encodando %d vídeo(s) (%d já em %s, pulados)...", len(workItems), skippedRemote, opts.Reencode.TargetCodecLabel())
+	}
+	tracker.SetStage(StageTranscoding, stageMsg)
+
+	dlOpts := LocalDownloadOptions{
+		Threads:     opts.Threads,
+		Concurrency: 1,
+		MinPartSize: 4 * 1024 * 1024,
+	}
+
+	type fetchedItem struct {
+		planIdx  int
+		decision ReencodeDecision
+		rawPath  string
+		err      error
+	}
+	// On low-RAM (<=5 GiB) or tight-disk hosts, serialize download -> encode -> delete
+	// so multi-GB downloads don't flood page cache / swap alongside FFmpeg. On larger
+	// machines allow strictly 1 episode ahead (maxInFlight=2).
+	totalRAM := systemTotalRAMBytes()
+	allowPrefetch := (availBytes == 0 || (availBytes > uint64(maxEpBytes)*4 && availBytes > 8<<30)) &&
+		(totalRAM == 0 || totalRAM > 5<<30)
+	maxInFlight := 1
+	if allowPrefetch {
+		maxInFlight = 2
+	}
+	dlSlots := make(chan struct{}, maxInFlight)
+	for i := 0; i < maxInFlight; i++ {
+		dlSlots <- struct{}{}
+	}
+	fetchedCh := make(chan fetchedItem, maxInFlight)
+	dlCtx, dlCancel := context.WithCancel(ctx)
+	defer dlCancel()
+
+	go func() {
+		defer close(fetchedCh)
+		for pos, w := range workItems {
+			select {
+			case <-dlSlots:
+			case <-dlCtx.Done():
+				return
+			}
+			if dlCtx.Err() != nil {
+				return
+			}
+			it := plan.Items[w.planIdx]
+			rawPath := filepath.Join(tmpDir, fmt.Sprintf("raw-%d%s", pos, filepath.Ext(it.RelPath)))
+			tracker.UpdateFile(it.RelPath, 0, it.Size, "baixando", "")
+			perr := fetchRemoteFileToPath(dlCtx, client, it.RemotePath, it.RelPath, rawPath, it.Size, true, dlOpts, tracker)
+			if perr != nil {
+				_ = os.Remove(rawPath)
+			}
+			select {
+			case fetchedCh <- fetchedItem{planIdx: w.planIdx, decision: w.decision, rawPath: rawPath, err: perr}:
+			case <-dlCtx.Done():
+				_ = os.Remove(rawPath)
+				return
+			}
+			if perr != nil {
+				return
+			}
+		}
+	}()
+
+	releaseSlot := func() {
+		select {
+		case dlSlots <- struct{}{}:
+		default:
+		}
+	}
+
+	for job := range fetchedCh {
+		if job.err != nil {
+			dlCancel()
+			return tmpDir, true, StreamResult{}, false, fail(job.err)
+		}
+		if ctx.Err() != nil {
+			dlCancel()
+			return tmpDir, true, StreamResult{}, false, fail(ctx.Err())
+		}
+		if !tracker.WaitIfPaused(ctx.Done()) {
+			dlCancel()
+			return tmpDir, true, StreamResult{}, false, fail(context.Canceled)
+		}
+
+		it := plan.Items[job.planIdx]
+		dec := job.decision
+		// Re-check locally if remote header inspection was inconclusive.
+		if !opts.Reencode.ForceSameCodec && dec.DetectedCodec == "" {
+			dec = DecideLocalReencode(ctx, job.rawPath, opts.Reencode)
+		}
+		if dec.SkipAll {
+			plan.Items[job.planIdx].LocalPath = job.rawPath
+			tracker.UpdateFile(it.RelPath, it.Size, it.Size, "pulado", "")
+			tracker.IncDoneFiles()
+			releaseSlot()
+			continue
+		}
+
+		outRel := ReencodeOutputRelPath(it.RelPath)
+		reencPath := filepath.Join(tmpDir, fmt.Sprintf("enc-%d.mkv", job.planIdx))
+
+		tracker.UpdateFile(it.RelPath, it.Size, it.Size, "re-enc", "")
+		rerr := ReencodeFile(ctx, job.rawPath, reencPath, dec.EffectiveOpts, tracker, outRel)
+		_ = os.Remove(job.rawPath)
+		if rerr != nil {
+			dlCancel()
+			return tmpDir, true, StreamResult{}, false, fail(rerr)
+		}
+		st, serr := os.Stat(reencPath)
+		if serr != nil {
+			dlCancel()
+			return tmpDir, true, StreamResult{}, false, fail(serr)
+		}
+		plan.Items[job.planIdx].LocalPath = reencPath
+		plan.Items[job.planIdx].RelPath = outRel
+		plan.Items[job.planIdx].Size = st.Size()
+		tracker.UpdateFile(it.RelPath, it.Size, it.Size, "ok", "")
+		tracker.IncDoneFiles()
+		releaseSlot()
+	}
+
+	if ctx.Err() != nil {
+		return tmpDir, true, StreamResult{}, false, fail(ctx.Err())
+	}
+	paths.SortPlanned(plan.Items)
+	return tmpDir, true, StreamResult{}, false, nil
+}
+
+func streamSourceToRemote(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts StreamOptions, started time.Time) (StreamResult, error) {
 	if len(plan.Items) == 0 {
 		return StreamResult{}, errors.New("nenhum arquivo para transmitir")
 	}
@@ -165,8 +517,7 @@ func StreamToRemote(ctx context.Context, client *anitsu.Client, plan paths.Plan,
 		return StreamResult{}, fmt.Errorf("executável `%s` não encontrado no PATH: instale o rclone primeiro", rcloneBin)
 	}
 
-	container := paths.ContainerFilename(opts.ContainerName, plan.DefaultContainerName())
-	remoteTarget := JoinRclonePath(opts.RemoteDir, container)
+	container, remoteTarget := ResolveRemoteTarget(opts, plan)
 
 	tracker := opts.Tracker
 	if tracker == nil {
@@ -191,17 +542,6 @@ func StreamToRemote(ctx context.Context, client *anitsu.Client, plan paths.Plan,
 				Skipped:       true,
 				Duration:      time.Since(started),
 			}, nil
-		}
-	}
-
-	// Ensure every non-cover file has exact known size (probe if any missing).
-	for i := range plan.Items {
-		if !plan.Items[i].IsCover && plan.Items[i].Size <= 0 {
-			pr, err := client.Probe(ctx, plan.Items[i].RemotePath)
-			if err != nil {
-				return fail(fmt.Errorf("probe %s: %w", plan.Items[i].RelPath, err))
-			}
-			plan.Items[i].Size = pr.Total
 		}
 	}
 
@@ -246,8 +586,7 @@ func StreamToRemote(ctx context.Context, client *anitsu.Client, plan paths.Plan,
 		names[i] = it.RelPath
 		sizes[i] = it.Size
 	}
-	tracker.InitFiles(names, sizes)
-	tracker.SetTotalBytes(cipherSize)
+	tracker.ResetTransferPhase(names, sizes, cipherSize)
 	tracker.SetStage(StageStreaming, fmt.Sprintf("Transmitindo %s -> %s", container, remoteTarget))
 
 	// Stream rclone stderr in real time so rate-limit/pacer retries and errors
@@ -423,11 +762,20 @@ func StreamPlanToWriter(
 			continue
 		}
 
-		if err := streamRemoteFileToTar(ctx, client, it, tw, copyBuf, threads, chunkSize, ramBudget, tracker); err != nil {
-			if tracker != nil {
-				tracker.UpdateFile(it.RelPath, -1, it.Size, "erro", err.Error())
+		if it.LocalPath != "" {
+			if err := streamLocalFileToTar(ctx, it, tw, copyBuf, tracker); err != nil {
+				if tracker != nil {
+					tracker.UpdateFile(it.RelPath, -1, it.Size, "erro", err.Error())
+				}
+				return fmt.Errorf("enviar %s: %w", it.RelPath, err)
 			}
-			return fmt.Errorf("transmitir %s: %w", it.RelPath, err)
+		} else {
+			if err := streamRemoteFileToTar(ctx, client, it, tw, copyBuf, threads, chunkSize, ramBudget, tracker); err != nil {
+				if tracker != nil {
+					tracker.UpdateFile(it.RelPath, -1, it.Size, "erro", err.Error())
+				}
+				return fmt.Errorf("transmitir %s: %w", it.RelPath, err)
+			}
 		}
 		if tracker != nil {
 			tracker.UpdateFile(it.RelPath, it.Size, it.Size, "ok", "")
@@ -440,6 +788,54 @@ func StreamPlanToWriter(
 	}
 	if err := enc.Close(); err != nil {
 		return fmt.Errorf("finalizar criptografia: %w", err)
+	}
+	return nil
+}
+
+func streamLocalFileToTar(
+	ctx context.Context,
+	it paths.PlannedItem,
+	tw *tar.Writer,
+	copyBuf []byte,
+	tracker *Tracker,
+) error {
+	f, err := os.Open(it.LocalPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	var written int64
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if tracker != nil && !tracker.WaitIfPaused(ctx.Done()) {
+			return context.Canceled
+		}
+		n, rerr := f.Read(copyBuf)
+		if n > 0 {
+			remain := it.Size - written
+			if int64(n) > remain {
+				n = int(remain)
+			}
+			if _, werr := tw.Write(copyBuf[:n]); werr != nil {
+				return werr
+			}
+			written += int64(n)
+			if tracker != nil {
+				tracker.SetCurrentFile(it.RelPath, written, it.Size)
+			}
+		}
+		if errors.Is(rerr, io.EOF) || written >= it.Size {
+			break
+		}
+		if rerr != nil {
+			return rerr
+		}
+	}
+	if written != it.Size {
+		return fmt.Errorf("tamanho incorreto lido de %s: %d != %d", it.LocalPath, written, it.Size)
 	}
 	return nil
 }

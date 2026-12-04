@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -13,6 +15,7 @@ import (
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
 
@@ -120,6 +123,7 @@ func newRemotePeekCmd() *cobra.Command {
 	var (
 		remoteDir     string
 		filters       []string
+		dirsOnly      bool
 		askPassword   bool
 		passwordStdin bool
 		jsonOut       bool
@@ -134,7 +138,7 @@ func newRemotePeekCmd() *cobra.Command {
 			settings, _ := config.Load()
 
 			baseRemote := nonEmpty(remoteDir, settings.DefaultRemote)
-			target := archive.ResolveRemoteTarget(baseRemote, args[0])
+			target := archive.ResolveRemoteArchiveTarget(ctx, baseRemote, args[0], settings.RcloneBin)
 
 			pass, err := config.ResolvePassword(settings, config.PasswordOptions{
 				AskInteractive: askPassword,
@@ -177,14 +181,60 @@ func newRemotePeekCmd() *cobra.Command {
 
 			var shownFiles int
 			var shownBytes int64
-			for _, e := range entries {
-				if e.IsDir {
-					fmt.Printf("  [DIR]  %s/\n", e.Path)
-					continue
+			if dirsOnly {
+				type dirAgg struct {
+					files int
+					bytes int64
 				}
-				shownFiles++
-				shownBytes += e.Size
-				fmt.Printf("  %10s  %s\n", transfer.FormatBytes(e.Size), e.Path)
+				dirMap := make(map[string]*dirAgg)
+				var dirs []string
+				for _, e := range entries {
+					if e.IsDir {
+						d := strings.Trim(e.Path, "/")
+						if d != "" {
+							if _, ok := dirMap[d]; !ok {
+								dirMap[d] = &dirAgg{}
+								dirs = append(dirs, d)
+							}
+						}
+						continue
+					}
+					shownFiles++
+					shownBytes += e.Size
+					d := path.Dir(strings.Trim(e.Path, "/"))
+					if d == "." {
+						d = "/"
+					}
+					ag, ok := dirMap[d]
+					if !ok {
+						ag = &dirAgg{}
+						dirMap[d] = ag
+						dirs = append(dirs, d)
+					}
+					ag.files++
+					ag.bytes += e.Size
+				}
+				sort.Slice(dirs, func(i, j int) bool {
+					return paths.NaturalCompare(dirs[i], dirs[j]) < 0
+				})
+				for _, d := range dirs {
+					ag := dirMap[d]
+					label := d
+					if label != "/" {
+						label += "/"
+					}
+					fmt.Printf("  [DIR]  %4d arq  %10s  %s\n", ag.files, transfer.FormatBytes(ag.bytes), label)
+				}
+			} else {
+				for _, e := range entries {
+					if e.IsDir {
+						fmt.Printf("  [DIR]  %s/\n", e.Path)
+						continue
+					}
+					shownFiles++
+					shownBytes += e.Size
+					fmt.Printf("  %10s  %s\n", transfer.FormatBytes(e.Size), e.Path)
+				}
 			}
 			fmt.Printf("\nContêiner: %s\n", idx.Name)
 			fmt.Printf("Arquivos:  %d", shownFiles)
@@ -206,6 +256,7 @@ func newRemotePeekCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&remoteDir, "remote", "r", "", "Diretório remoto rclone base (padrão: default_remote)")
 	cmd.Flags().StringArrayVarP(&filters, "match", "m", nil, "Filtrar entradas por caminho, pasta ou glob (repetível)")
+	cmd.Flags().BoolVarP(&dirsOnly, "dirs", "d", false, "Mostrar resumo por pastas em vez de listar todos os arquivos")
 	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha interativamente")
 	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Saída em JSON")
@@ -231,7 +282,7 @@ func newRemoteRestoreCmd() *cobra.Command {
 			settings, _ := config.Load()
 
 			baseRemote := nonEmpty(remoteDir, settings.DefaultRemote)
-			target := archive.ResolveRemoteTarget(baseRemote, args[0])
+			target := archive.ResolveRemoteArchiveTarget(ctx, baseRemote, args[0], settings.RcloneBin)
 
 			selectors := append([]string(nil), only...)
 			if len(args) > 1 {

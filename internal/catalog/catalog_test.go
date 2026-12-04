@@ -152,4 +152,36 @@ func TestNormalizeUnicodeAltTitlesAndCloudFolders(t *testing.T) {
 	if len(merged) != 5 {
 		t.Fatalf("expected 5 merged entries, got %d", len(merged))
 	}
+
+	// Verify FetchCloudOSTFolders scans OSTs/ separately and MatchOSTEntries avoids false positives.
+	ostTree := map[string][]CloudDirItem{
+		"": {
+			{Name: "Animes", IsDirectory: true},
+			{Name: "OSTs", IsDirectory: true},
+		},
+		"OSTs": {
+			{Name: "Letra R", IsDirectory: true},
+			{Name: "86 Eighty-Six Original Soundtrack [FLAC]", IsDirectory: true},
+			{Name: "Monster Musume OST", IsDirectory: true},
+		},
+		"OSTs/Letra R": {
+			{Name: "Re-Zero kara Hajimeru Isekai Seikatsu OST [Hi-Res]", IsDirectory: true},
+		},
+	}
+	ostFolders, err := FetchCloudOSTFolders(context.Background(), true, func(_ context.Context, rp string) ([]CloudDirItem, error) {
+		return ostTree[rp], nil
+	})
+	if err != nil {
+		t.Fatalf("FetchCloudOSTFolders failed: %v", err)
+	}
+	if len(ostFolders) != 3 {
+		t.Fatalf("expected 3 OST folders, got %d: %+v", len(ostFolders), ostFolders)
+	}
+	rezeroOST := MatchOSTEntries(ostFolders, []string{"Re:Zero kara Hajimeru Isekai Seikatsu", "Re-Zero"})
+	if len(rezeroOST) != 1 || rezeroOST[0].Name != "Re-Zero kara Hajimeru Isekai Seikatsu OST [Hi-Res]" {
+		t.Fatalf("MatchOSTEntries(Re:Zero) = %+v", rezeroOST)
+	}
+	if monsterFalse := MatchOSTEntries(ostFolders, []string{"Monster"}); len(monsterFalse) != 0 {
+		t.Fatalf("Monster should not false-match Monster Musume OST: %+v", monsterFalse)
+	}
 }

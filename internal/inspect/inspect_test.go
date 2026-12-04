@@ -224,3 +224,29 @@ func TestSummarizeFilesAndEstimatedTar(t *testing.T) {
 		t.Fatalf("expected 3 folder buckets, got %d: %+v", len(sum.Subfolders), sum.Subfolders)
 	}
 }
+
+func TestNormalizeVideoCodecAliases(t *testing.T) {
+	cases := map[string]string{
+		"hevc":             "HEVC",
+		"libx265":          "HEVC",
+		"x265":             "HEVC",
+		"H.265":            "HEVC",
+		"hevc_nvenc":       "HEVC",
+		"V_MPEGH/ISO/HEVC": "HEVC",
+		"h264":             "H.264",
+		"libx264":          "H.264",
+		"h264_vaapi":       "H.264",
+		"V_MPEG4/ISO/AVC":  "H.264",
+		"av1":              "AV1",
+		"libsvtav1":        "AV1",
+		"av1_qsv":          "AV1",
+		"libvpx-vp9":       "VP9",
+		"libvpx":           "VP8",
+		"":                 "",
+	}
+	for in, want := range cases {
+		if got := NormalizeVideoCodec(in); got != want {
+			t.Errorf("NormalizeVideoCodec(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

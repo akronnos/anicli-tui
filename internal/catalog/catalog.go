@@ -370,13 +370,23 @@ func FilterByLetter(entries []Entry, letter rune) []Entry {
 	return out
 }
 
-// MatchCovers finds all catalog entries whose Folder() is an ancestor folder
-// (or exact match) of any of the given remote file or folder paths.
+// MatchCovers finds all catalog entries with cover artwork whose Folder() is an
+// ancestor folder (or exact match) of any of the given remote file or folder paths.
 func MatchCovers(entries []Entry, remotePaths []string) map[string]Entry {
+	return matchFolders(entries, remotePaths, true)
+}
+
+// MatchFolders finds all catalog entries whose Folder() is an ancestor folder
+// (or exact match) of any of the given remote file or folder paths.
+func MatchFolders(entries []Entry, remotePaths []string) map[string]Entry {
+	return matchFolders(entries, remotePaths, false)
+}
+
+func matchFolders(entries []Entry, remotePaths []string, requireImage bool) map[string]Entry {
 	byFolder := make(map[string]Entry, len(entries))
 	byFolderLower := make(map[string]Entry, len(entries))
 	for _, e := range entries {
-		if strings.TrimSpace(e.Image) == "" {
+		if requireImage && strings.TrimSpace(e.Image) == "" {
 			continue
 		}
 		f := strings.Trim(e.Folder(), "/")

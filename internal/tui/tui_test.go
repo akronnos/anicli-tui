@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -249,12 +251,39 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 		m.rebuildPeekRows()
 		m.modal = ModalRemotePeek
 		pkv := m.View()
-		if !strings.Contains(ansi.Strip(pkv), "ep01.mkv") {
-			t.Errorf("remote peek modal missing ep01.mkv at %dx%d:\n%s", dim[0], dim[1], ansi.Strip(pkv))
+		// Root peek view must show directory summary ("SAO/") instead of files directly!
+		if !strings.Contains(ansi.Strip(pkv), "SAO/") {
+			t.Errorf("remote peek modal missing top directory SAO/ at %dx%d:\n%s", dim[0], dim[1], ansi.Strip(pkv))
 		}
 		if gotLines := len(strings.Split(pkv, "\n")); gotLines > dim[1] {
 			t.Errorf("remote peek modal height overflow at %dx%d: %d > %d lines", dim[0], dim[1], gotLines, dim[1])
 		}
+
+		// Verify Download Options modal (D) and Upload Local modal (U) fit every size cleanly!
+		m.openDownloadModal([]string{"Animes/Letra R/Re-Zero"})
+		for focus := 0; focus <= 3; focus++ {
+			m.dlFocus = focus
+			dlv := m.View()
+			if focus == 2 && !strings.Contains(ansi.Strip(dlv), "Baixar OST") {
+				t.Errorf("download modal missing OST option at %dx%d focus=%d:\n%s", dim[0], dim[1], focus, ansi.Strip(dlv))
+			}
+			if focus == 3 && !strings.Contains(ansi.Strip(dlv), "FFmpeg") {
+				t.Errorf("download modal missing FFmpeg option at %dx%d focus=%d:\n%s", dim[0], dim[1], focus, ansi.Strip(dlv))
+			}
+			if gotLines := len(strings.Split(dlv, "\n")); gotLines > dim[1] {
+				t.Errorf("download modal height overflow at %dx%d focus=%d: %d > %d lines", dim[0], dim[1], focus, gotLines, dim[1])
+			}
+		}
+
+		m.openUploadLocalModal(nil)
+		upv := m.View()
+		if !strings.Contains(ansi.Strip(upv), "Upload Local") {
+			t.Errorf("upload local modal missing title at %dx%d:\n%s", dim[0], dim[1], ansi.Strip(upv))
+		}
+		if gotLines := len(strings.Split(upv, "\n")); gotLines > dim[1] {
+			t.Errorf("upload local modal height overflow at %dx%d: %d > %d lines", dim[0], dim[1], gotLines, dim[1])
+		}
+		m.modal = ModalNone
 
 		m.openRemoteRestoreModal(m.peekTarget, m.peekName, m.peekSize, m.peekIndex, []string{"SAO/Season 1/ep01.mkv"}, true)
 		rrv := m.View()
@@ -564,5 +593,178 @@ func TestBackNavigationRestoresExitedDirAndOpenLocation(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'O'}})
 	if m.tab != TabSearch || m.gSearchQuery != "Anime Inexistente Teste" {
 		t.Fatalf("expected 'O' on unmatched MAL entry to open TabSearch with title, got tab=%d query=%q", m.tab, m.gSearchQuery)
+	}
+
+	// 7. Remote Peek browses directories instead of dumping files directly & restores cursor on Bksp.
+	m.modal = ModalNone
+	m.tab = TabRemote
+	m.peekIndex = &archive.ArchiveIndex{
+		Target:     "gdrive:Animes/Backups/SAO.tar.enc",
+		Name:       "SAO.tar.enc",
+		CipherSize: 2048,
+		TotalFiles: 2,
+		TotalBytes: 2048,
+		Entries: []crypto.TarEntryMeta{
+			{Path: "SAO/Season 1/ep01.mkv", Size: 1024},
+			{Path: "SAO/Season 1/ep02.mkv", Size: 1024},
+		},
+	}
+	m.peekSelected = make(map[string]bool)
+	m.peekCurDir = ""
+	m.rebuildPeekRows()
+	m.modal = ModalRemotePeek
+	if len(m.peekRows) != 1 || !m.peekRows[0].IsDir || m.peekRows[0].Path != "SAO" {
+		t.Fatalf("expected root peek to show only SAO dir, got %+v", m.peekRows)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // enter SAO
+	if m.peekCurDir != "SAO" || len(m.peekRows) != 1 || !m.peekRows[0].IsDir || m.peekRows[0].Path != "SAO/Season 1" {
+		t.Fatalf("expected drilling into SAO to show Season 1 dir, got dir=%q rows=%+v", m.peekCurDir, m.peekRows)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // enter Season 1
+	if m.peekCurDir != "SAO/Season 1" || len(m.peekRows) != 2 || m.peekRows[0].IsDir || m.peekRows[0].Label != "ep01.mkv" {
+		t.Fatalf("expected Season 1 to show ep01.mkv and ep02.mkv, got dir=%q rows=%+v", m.peekCurDir, m.peekRows)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyBackspace}) // go back to SAO
+	if m.peekCurDir != "SAO" || m.peekCur != 0 {
+		t.Fatalf("expected Bksp to return to SAO with cursor on Season 1, got dir=%q cur=%d", m.peekCurDir, m.peekCur)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}}) // mark entire Season 1 folder
+	if len(m.peekSelected) != 2 {
+		t.Fatalf("expected Space on Season 1 dir to mark 2 nested files, got %+v", m.peekSelected)
+	}
+
+	// 8. Tapping the mini progress bar jumps directly to TabTransfers (even with toast shown or modal open)!
+	m.Update(tea.WindowSizeMsg{Width: 48, Height: 24})
+	jActive, _ := m.addJob("stream", "↑ Stream Re-Zero")
+	jActive.Tracker.SetTotalBytes(1000)
+	jActive.Tracker.AddBytes(400)
+	m.tab = TabBrowser
+	m.statusMsg = "Aviso temporário"
+	m.modal = ModalHelp
+	rendered := ansi.Strip(m.View())
+	miniRow := -1
+	for idx, line := range strings.Split(rendered, "\n") {
+		if strings.Contains(line, "⚡") {
+			miniRow = idx
+			break
+		}
+	}
+	if miniRow < 0 {
+		t.Fatalf("expected mini progress bar rendered with toast & modal open:\n%s", rendered)
+	}
+	m.Update(tea.MouseMsg{X: 10, Y: miniRow, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if m.tab != TabTransfers || m.modal != ModalNone {
+		t.Fatalf("expected tapping progress bar at row %d to open TabTransfers and close modal, got tab=%d modal=%d", miniRow, m.tab, m.modal)
+	}
+}
+
+func TestTransferQueueFIFOAndPriorityAndCancel(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+
+	m := NewModel(context.Background())
+	m.authLoading = false
+	m.loggedIn = true
+	m.tab = TabTransfers
+	m.Update(tea.WindowSizeMsg{Width: 64, Height: 24})
+
+	j1Started := make(chan struct{})
+	j1Release := make(chan struct{})
+	var mu sync.Mutex
+	var execOrder []string
+	var activeCount int
+	var maxConcurrent int
+
+	recordStart := func(name string) {
+		mu.Lock()
+		defer mu.Unlock()
+		execOrder = append(execOrder, name)
+		activeCount++
+		if activeCount > maxConcurrent {
+			maxConcurrent = activeCount
+		}
+	}
+	recordDone := func() {
+		mu.Lock()
+		activeCount--
+		mu.Unlock()
+	}
+
+	m.enqueueJob("stream", "↑ Stream Ep01", func(ctx context.Context, j *TransferJob) {
+		recordStart("J1")
+		defer recordDone()
+		j.Tracker.SetTotalBytes(1000)
+		j.Tracker.AddBytes(250)
+		j.Tracker.SetStage(transfer.StageStreaming, "Transmitindo")
+		close(j1Started)
+		<-j1Release
+		j.Tracker.SetStage(transfer.StageDone, "Concluído")
+	})
+
+	<-j1Started
+
+	m.enqueueJob("download", "↓ Download Ep02", func(ctx context.Context, j *TransferJob) {
+		recordStart("J2")
+		defer recordDone()
+		j.Tracker.SetStage(transfer.StageDone, "Concluído")
+	})
+	m.enqueueJob("upload", "↑ Upload Ep03", func(ctx context.Context, j *TransferJob) {
+		recordStart("J3")
+		defer recordDone()
+		j.Tracker.SetStage(transfer.StageDone, "Concluído")
+	})
+	m.enqueueJob("restore", "↓ Restaurar Ep04", func(ctx context.Context, j *TransferJob) {
+		recordStart("J4")
+		defer recordDone()
+		j.Tracker.SetStage(transfer.StageDone, "Concluído")
+	})
+
+	// While J1 runs, TabTransfers must show queued jobs as [Fila] and mini-bar must follow J1 +3!
+	trView := ansi.Strip(m.View())
+	if !strings.Contains(trView, "3 na fila") || !strings.Contains(trView, "[Fila]") {
+		t.Fatalf("expected queue indicators in TabTransfers:\n%s", trView)
+	}
+	m.tab = TabBrowser
+	miniOut := ansi.Strip(m.View())
+	if !strings.Contains(miniOut, "Stream Ep01") || !strings.Contains(miniOut, "+3") {
+		t.Fatalf("expected mini progress bar to show active J1 and +3 queued count:\n%s", miniOut)
+	}
+	m.tab = TabTransfers
+
+	// m.jobs order is newest first: [0]=J4, [1]=J3, [2]=J2, [3]=J1.
+	// Cancel queued J2 without interrupting running J1.
+	m.transfCur = 2
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	if !m.jobs[2].Done || m.jobs[2].Tracker.Snapshot().Stage != transfer.StageCancelled {
+		t.Fatalf("expected canceled queued J2 to mark Done + Cancelled immediately")
+	}
+
+	// Promote J4 ([0]) ahead of J3 using 'u'.
+	m.transfCur = 0
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
+
+	// Release J1 so J4 -> J3 execute one after another.
+	close(j1Release)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		m.jobsMu.Lock()
+		doneAll := !m.queueRunning && len(m.jobQueue) == 0 && m.jobs[0].Done && m.jobs[1].Done && m.jobs[3].Done
+		m.jobsMu.Unlock()
+		if doneAll {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	mu.Lock()
+	gotOrder := strings.Join(execOrder, ",")
+	gotMax := maxConcurrent
+	mu.Unlock()
+	if gotMax != 1 {
+		t.Fatalf("expected strict sequential queue (maxConcurrent=1), got %d", gotMax)
+	}
+	if gotOrder != "J1,J4,J3" {
+		t.Fatalf("expected execution order J1,J4,J3 after canceling J2 and promoting J4, got %q", gotOrder)
 	}
 }

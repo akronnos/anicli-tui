@@ -135,11 +135,22 @@ func ResolveFirstVideo(ctx context.Context, client *anitsu.Client, remotePath st
 
 // InspectLocal inspects a local video file using ffprobe (or native MKV fallback).
 func InspectLocal(ctx context.Context, filePath string) (VideoInfo, error) {
+	return InspectLocalWithFFprobe(ctx, filePath, "")
+}
+
+// InspectLocalWithFFprobe inspects a local video file using the given ffprobe
+// binary path (falling back to PATH lookup and the native MKV/EBML parser).
+func InspectLocalWithFFprobe(ctx context.Context, filePath, ffprobeBin string) (VideoInfo, error) {
 	st, err := os.Stat(filePath)
 	if err != nil {
 		return VideoInfo{}, err
 	}
-	if ffprobeBin, err := exec.LookPath("ffprobe"); err == nil {
+	if strings.TrimSpace(ffprobeBin) == "" {
+		if bin, lerr := exec.LookPath("ffprobe"); lerr == nil {
+			ffprobeBin = bin
+		}
+	}
+	if ffprobeBin != "" {
 		info, ferr := runFFprobe(ctx, ffprobeBin, filePath, filePath, st.Size())
 		if ferr == nil {
 			return info, nil
@@ -203,6 +214,22 @@ func InspectRemote(ctx context.Context, client *anitsu.Client, remotePath string
 		return info
 	}
 
+	info, err := InspectRemoteFile(ctx, client, videoPath, size)
+	if err != nil {
+		return VideoInfo{}, err
+	}
+	return attachFolder(info), nil
+}
+
+// InspectRemoteFile probes a specific remote video file using tiny HTTP Range
+// requests via an ephemeral localhost proxy for ffprobe, falling back to the
+// pure-Go MKV/EBML header parser if ffprobe is missing.
+func InspectRemoteFile(ctx context.Context, client *anitsu.Client, videoPath string, size int64) (VideoInfo, error) {
+	if size <= 0 {
+		if pr, perr := client.Probe(ctx, videoPath); perr == nil {
+			size = pr.Total
+		}
+	}
 	// Primary path: ffprobe over an ephemeral localhost Range proxy (cookie stays in-process).
 	if ffprobeBin, err := exec.LookPath("ffprobe"); err == nil {
 		proxyURL, closeProxy, perr := startRangeProxy(client, videoPath, size)
@@ -212,7 +239,7 @@ func InspectRemote(ctx context.Context, client *anitsu.Client, remotePath string
 			defer cancel()
 			info, ferr := runFFprobe(probeCtx, ffprobeBin, proxyURL, videoPath, size)
 			if ferr == nil {
-				return attachFolder(info), nil
+				return info, nil
 			}
 		}
 	}
@@ -236,7 +263,7 @@ func InspectRemote(ctx context.Context, client *anitsu.Client, remotePath string
 		return VideoInfo{}, fmt.Errorf("inspeção nativa requer MKV ou `ffprobe` instalado: %w", err)
 	}
 	info.Target = videoPath
-	return attachFolder(info), nil
+	return info, nil
 }
 
 func startRangeProxy(client *anitsu.Client, remotePath string, totalSize int64) (string, func(), error) {
@@ -270,6 +297,10 @@ func startRangeProxy(client *anitsu.Client, remotePath string, totalSize int64) 
 					end = v
 				}
 			}
+		}
+		if totalSize > 0 && start >= totalSize {
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
 		}
 		// Cap unbounded reads from ffprobe to 2 MiB per request so it never downloads
 		// a full episode when probing!
@@ -404,7 +435,7 @@ func runFFprobe(ctx context.Context, ffprobeBin, input, targetLabel string, know
 				fps = parseRatio(st.RFrameRate)
 			}
 			info.Video = append(info.Video, VideoStream{
-				Codec:      normalizeCodec(st.CodecName),
+				Codec:      NormalizeVideoCodec(st.CodecName),
 				Profile:    st.Profile,
 				Width:      st.Width,
 				Height:     st.Height,

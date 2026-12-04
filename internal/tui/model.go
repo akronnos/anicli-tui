@@ -50,7 +50,9 @@ const (
 	ModalInspect
 	ModalSize
 	ModalSelection
+	ModalDownload
 	ModalStream
+	ModalUploadLocal
 	ModalSaveList
 	ModalEditSetting
 	ModalMALLogin
@@ -61,11 +63,18 @@ const (
 
 type TransferJob struct {
 	ID      int
-	Kind    string // "download", "stream", "covers"
+	Kind    string // "download", "stream", "upload", "restore", "covers"
 	Label   string
 	Tracker *transfer.Tracker
 	Cancel  context.CancelFunc
+	Running bool
 	Done    bool
+}
+
+type queuedTransferJob struct {
+	job *TransferJob
+	ctx context.Context
+	run func(context.Context, *TransferJob)
 }
 
 // --- Async Bubble Tea messages ---
@@ -240,11 +249,13 @@ type Model struct {
 	listPath    string
 
 	// Transferências
-	jobsMu    sync.Mutex
-	jobs      []*TransferJob
-	nextJobID int
-	transfCur int
-	transfOff int
+	jobsMu       sync.Mutex
+	jobs         []*TransferJob
+	jobQueue     []*queuedTransferJob
+	queueRunning bool
+	nextJobID    int
+	transfCur    int
+	transfOff    int
 
 	// Configurações
 	cfgCur int
@@ -268,15 +279,40 @@ type Model struct {
 	streamSizeLoading bool
 	streamSizeSum     *inspect.SizeSummary
 
+	// Download Options Modal (D)
+	dlTargets  []string
+	dlDestIn   textinput.Model
+	dlCovers   bool
+	dlOST      bool
+	dlReencode bool
+	dlFocus    int // 0=dest, 1=covers, 2=ost, 3=reencode
+
 	// Stream Modal inputs
 	streamTargets      []string
 	streamFromList     bool
 	streamPerEntry     bool
 	streamCovers       bool
-	streamFocus        int // 0=container, 1=remote, 2=pass, 3=covers, 4=perEntry
+	streamOST          bool
+	streamReencode     bool
+	streamFocus        int // 0=container, 1=remote, 2=pass, 3=covers, 4=ost, 5=reencode, 6=perEntry
 	streamContainerIn  textinput.Model
 	streamRemoteIn     textinput.Model
 	streamPassIn       textinput.Model
+
+	// Upload Local Modal inputs (U)
+	uploadBrowseDir   string
+	uploadDirEntries  []localDirEntry
+	uploadCur         int
+	uploadSelected    map[string]bool
+	uploadAddMode     bool
+	uploadAddIn       textinput.Model
+	uploadContainerIn textinput.Model
+	uploadRemoteIn    textinput.Model
+	uploadPassIn      textinput.Model
+	uploadReencode    bool
+	uploadPerEntry    bool
+	uploadFocus       int // 0=browser, 1=container, 2=remote, 3=pass, 4=reencode, 5=perEntry/submit
+	uploadErr         string
 
 	// Save List Modal input
 	saveListTargets []string
@@ -357,11 +393,13 @@ type Model struct {
 	peekDiscovered  *atomic.Int64
 	peekStartedAt   time.Time
 	peekRows        []peekRow
-	peekSelected    map[string]bool
-	peekFilter      string
-	peekFilterMode  bool
-	peekFilterIn    textinput.Model
-	peekCur         int
+	peekSelected     map[string]bool
+	peekCurDir       string
+	peekPendingFocus string
+	peekFilter       string
+	peekFilterMode   bool
+	peekFilterIn     textinput.Model
+	peekCur          int
 
 	restoreTarget   string
 	restoreName     string
@@ -437,6 +475,7 @@ func NewModel(ctx context.Context) *Model {
 
 	malCID, malSec, malRedir, malCode, malScore, malEps := newMALInputs()
 	remPathIn, peekPassIn, peekFiltIn, restDestIn, restPassIn := newRemoteInputs()
+	dlDestIn, upContIn, upRemIn, upPassIn, upAddIn := newDownloadAndUploadInputs()
 
 	return &Model{
 		ctx:               ctx,
@@ -446,6 +485,7 @@ func NewModel(ctx context.Context) *Model {
 		authLoading:       true,
 		tab:               TabBrowser,
 		selected:          make(map[string]bool),
+		uploadSelected:    make(map[string]bool),
 		browserDirFocus:   make(map[string]string),
 		folderSizes:       make(map[string]cachedFolderSize),
 		peekCache:         make(map[string]*archive.ArchiveIndex),
@@ -453,9 +493,14 @@ func NewModel(ctx context.Context) *Model {
 		loginInput:        loginIn,
 		filterInput:       filterIn,
 		gSearchInput:      gSearchIn,
+		dlDestIn:          dlDestIn,
 		streamContainerIn: scIn,
 		streamRemoteIn:    srIn,
 		streamPassIn:      spIn,
+		uploadContainerIn: upContIn,
+		uploadRemoteIn:    upRemIn,
+		uploadPassIn:      upPassIn,
+		uploadAddIn:       upAddIn,
 		saveListIn:        slIn,
 		editSettingIn:     esIn,
 		selAddIn:          newSelectionInput(),
@@ -1520,6 +1565,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "e":
 		m.openSelectionModal()
 		return m, nil
+	case "U":
+		m.openUploadLocalModal(nil)
+		return m, nil
 	case "ctrl+f":
 		return m, m.openGlobalSearch()
 	case "/":
@@ -1705,6 +1753,11 @@ func (m *Model) handleSearchKey(key string) (tea.Model, tea.Cmd) {
 			m.startDownloadJob(targets)
 			m.tab = TabTransfers
 		}
+	case "D":
+		targets := m.activeSearchTargets()
+		if len(targets) > 0 {
+			return m, m.openDownloadModal(targets)
+		}
 	case "s":
 		targets := m.activeSearchTargets()
 		if len(targets) > 0 {
@@ -1832,6 +1885,11 @@ func (m *Model) handleBrowserKey(key string) (tea.Model, tea.Cmd) {
 			m.startDownloadJob(targets)
 			m.tab = TabTransfers
 		}
+	case "D":
+		targets := m.activeBrowserTargets()
+		if len(targets) > 0 {
+			return m, m.openDownloadModal(targets)
+		}
 	case "s":
 		targets := m.activeBrowserTargets()
 		if len(targets) > 0 {
@@ -1916,6 +1974,11 @@ func (m *Model) handleCatalogKey(key string) (tea.Model, tea.Cmd) {
 			m.startDownloadJob(targets)
 			m.tab = TabTransfers
 		}
+	case "D":
+		targets := m.activeCatalogTargets()
+		if len(targets) > 0 {
+			return m, m.openDownloadModal(targets)
+		}
 	case "s":
 		targets := m.activeCatalogTargets()
 		if len(targets) > 0 {
@@ -1991,6 +2054,10 @@ func (m *Model) handleListsKey(key string) (tea.Model, tea.Cmd) {
 			m.startDownloadJob(m.listPreview)
 			m.tab = TabTransfers
 		}
+	case "D":
+		if len(m.listPreview) > 0 {
+			return m, m.openDownloadModal(m.listPreview)
+		}
 	case "s":
 		if len(m.listPreview) > 0 {
 			return m, m.openStreamModal(m.listPreview, true)
@@ -2052,8 +2119,28 @@ func (m *Model) handleTransfersKey(key string) (tea.Model, tea.Cmd) {
 		m.jobsMu.Lock()
 		if m.transfCur < len(m.jobs) {
 			j := m.jobs[m.transfCur]
-			if !j.Done && j.Cancel != nil {
-				j.Cancel()
+			if !j.Done {
+				if j.Cancel != nil {
+					j.Cancel()
+				}
+				if !j.Running {
+					j.Done = true
+					m.removeFromQueueLocked(j)
+					m.refreshQueueMessagesLocked()
+					j.Tracker.SetStage(transfer.StageCancelled, "Removido da fila")
+				}
+			}
+		}
+		m.jobsMu.Unlock()
+	case "u", "K":
+		m.jobsMu.Lock()
+		if m.transfCur < len(m.jobs) {
+			j := m.jobs[m.transfCur]
+			if !j.Done && !j.Running {
+				if pos := m.promoteQueuedJobLocked(j); pos > 0 {
+					m.refreshQueueMessagesLocked()
+					m.setToast(fmt.Sprintf("Priorizado na fila (#%d): %s", pos, j.Label), false)
+				}
 			}
 		}
 		m.jobsMu.Unlock()
@@ -2089,6 +2176,18 @@ func (m *Model) configRows() []cfgRow {
 	if m.settings.IncludeCovers {
 		coversStr = "Sim"
 	}
+	ostStr := "Não"
+	if m.settings.IncludeOST {
+		ostStr = "Sim"
+	}
+	reencStr := "Não"
+	if m.settings.FFmpegReencode {
+		reencStr = "Sim"
+	}
+	skipSameStr := "Não (forçar todos)"
+	if m.settings.FFmpegSkipSameCodec {
+		skipSameStr = "Sim (pular iguais)"
+	}
 	malStatusVal := "Conectar conta..."
 	if m.malConnected {
 		malStatusVal = "@" + nonEmptyStr(m.malUser, "MAL") + " (desconectar)"
@@ -2097,11 +2196,25 @@ func (m *Model) configRows() []cfgRow {
 	if m.settings.EffectiveMALClientID() != "" {
 		malCIDVal = "configurado"
 	}
+	ffThreadsStr := "0 (auto c/ folga)"
+	if m.settings.FFmpegThreads > 0 {
+		ffThreadsStr = strconv.Itoa(m.settings.FFmpegThreads)
+	}
 	return []cfgRow{
 		{"download_dir", "Pasta de downloads", m.settings.DownloadDir},
+		{"temp_dir", "Pasta temporária", nonEmptyStr(m.settings.TempDir, "(auto — maior disco)")},
 		{"default_remote", "Remoto nuvem padrão", nonEmptyStr(m.settings.DefaultRemote, "(não definido)")},
 		{"default_password", "Senha padrão (.tar.enc)", passMask},
 		{"include_covers", "Baixar capas (cover.jpg)", coversStr},
+		{"include_ost", "Baixar OST junto", ostStr},
+		{"ffmpeg_reencode", "Re-encodar vídeo (FFmpeg)", reencStr},
+		{"ffmpeg_skip_same_codec", "Pular se já codec alvo", skipSameStr},
+		{"ffmpeg_codec", "Codec vídeo FFmpeg", m.settings.FFmpegCodec},
+		{"ffmpeg_crf", "Qualidade FFmpeg (CRF)", strconv.Itoa(m.settings.FFmpegCRF)},
+		{"ffmpeg_preset", "Preset FFmpeg", m.settings.FFmpegPreset},
+		{"ffmpeg_threads", "Threads FFmpeg", ffThreadsStr},
+		{"ffmpeg_audio", "Codec áudio FFmpeg", m.settings.FFmpegAudio},
+		{"ffmpeg_extra_args", "Flags extras FFmpeg", nonEmptyStr(m.settings.FFmpegExtraArgs, "(nenhuma)")},
 		{"threads", "Threads HTTP Range", strconv.Itoa(m.settings.Threads)},
 		{"concurrency", "Arquivos simultâneos", strconv.Itoa(m.settings.Concurrency)},
 		{"chunk_size_mb", "Bloco Range (MiB)", strconv.Itoa(m.settings.ChunkSizeMB)},
@@ -2136,6 +2249,18 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 			m.settings.IncludeCovers = !m.settings.IncludeCovers
 			_ = config.Save(m.settings)
 			m.setToast("Preferência de capas atualizada", false)
+		case "include_ost":
+			m.settings.IncludeOST = !m.settings.IncludeOST
+			_ = config.Save(m.settings)
+			m.setToast("Preferência de OST atualizada", false)
+		case "ffmpeg_reencode":
+			m.settings.FFmpegReencode = !m.settings.FFmpegReencode
+			_ = config.Save(m.settings)
+			m.setToast("Re-encode FFmpeg padrão atualizado", false)
+		case "ffmpeg_skip_same_codec":
+			m.settings.FFmpegSkipSameCodec = !m.settings.FFmpegSkipSameCodec
+			_ = config.Save(m.settings)
+			m.setToast("Pulo de mesmo codec atualizado", false)
 		case "mal_account":
 			if m.malConnected {
 				_ = mal.ClearToken()
@@ -2169,6 +2294,9 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 			case "default_remote":
 				m.editSettingIn.SetValue(m.settings.DefaultRemote)
 				m.editSettingIn.Placeholder = "ex.: gdrive:Animes"
+			case "temp_dir":
+				m.editSettingIn.SetValue(m.settings.TempDir)
+				m.editSettingIn.Placeholder = "vazio = auto (maior disco)"
 			case "rclone_flags":
 				m.editSettingIn.SetValue(strings.Join(m.settings.RcloneFlags, " "))
 				m.editSettingIn.Placeholder = "ex.: --fast-list --tpslimit 8"
@@ -2178,6 +2306,12 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 			case "mal_redirect_uri":
 				m.editSettingIn.SetValue(m.settings.MALRedirectURI)
 				m.editSettingIn.Placeholder = config.DefaultMALRedirect
+			case "ffmpeg_extra_args":
+				m.editSettingIn.SetValue(m.settings.FFmpegExtraArgs)
+				m.editSettingIn.Placeholder = "ex.: -pix_fmt yuv420p10le"
+			case "ffmpeg_threads":
+				m.editSettingIn.SetValue(strconv.Itoa(m.settings.FFmpegThreads))
+				m.editSettingIn.Placeholder = "0 = auto (com folga), ou 1..64"
 			default:
 				m.editSettingIn.SetValue(row.value)
 				m.editSettingIn.Placeholder = ""
@@ -2222,6 +2356,12 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch m.modal {
 	case ModalSelection:
 		return m.handleSelectionModalKey(msg)
+
+	case ModalDownload:
+		return m.handleDownloadModalKey(msg)
+
+	case ModalUploadLocal:
+		return m.handleUploadModalKey(msg)
 
 	case ModalRemotePeek:
 		return m.handleRemotePeekModalKey(msg)
@@ -2336,9 +2476,9 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case ModalStream:
-		maxFocus := 3
+		maxFocus := 5
 		if m.streamFromList && len(m.streamTargets) > 1 {
-			maxFocus = 4
+			maxFocus = 6
 		}
 		switch key {
 		case "tab", "down":
@@ -2350,11 +2490,17 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.syncStreamFocus()
 			return m, nil
 		case " ":
-			if m.streamFocus == 3 {
+			switch m.streamFocus {
+			case 3:
 				m.streamCovers = !m.streamCovers
 				return m, nil
-			}
-			if m.streamFocus == 4 {
+			case 4:
+				m.streamOST = !m.streamOST
+				return m, nil
+			case 5:
+				m.streamReencode = !m.streamReencode
+				return m, nil
+			case 6:
 				m.streamPerEntry = !m.streamPerEntry
 				return m, nil
 			}
@@ -2381,8 +2527,10 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			container := strings.TrimSpace(m.streamContainerIn.Value())
+			reenc := transfer.ReencodeOptionsFromSettings(m.settings)
+			reenc.Enabled = m.streamReencode
 			m.modal = ModalNone
-			m.startStreamJob(m.streamTargets, remote, container, pass, m.streamCovers, m.streamPerEntry)
+			m.startStreamJobWithOpts(m.streamTargets, remote, container, pass, m.streamCovers, m.streamOST, m.streamPerEntry, reenc)
 			m.tab = TabTransfers
 			return m, nil
 		}
@@ -2405,7 +2553,19 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if !m.loggedIn {
 		return m, nil
 	}
-	// Allow scrolling inside modals (Help, Inspect, Size, Selection, Stream) via touch swipe / wheel!
+	bodyH, miniBarY, hasMini := m.layoutMetrics(m.width, m.height)
+	// Tapping the global mini progress bar from anywhere (even while a modal is open)
+	// jumps straight to the Transfers tab!
+	if hasMini && msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress && msg.Y == miniBarY {
+		m.modal = ModalNone
+		m.gSearchFocused = false
+		m.gSearchInput.Blur()
+		m.filterActive = false
+		m.filterInput.Blur()
+		m.tab = TabTransfers
+		return m, nil
+	}
+	// Allow scrolling inside modals (Help, Inspect, Size, Selection, Stream, Peek) via touch swipe / wheel!
 	if m.modal != ModalNone {
 		switch msg.Button {
 		case tea.MouseButtonWheelUp:
@@ -2504,7 +2664,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 		// List area tap (Header=0, Tabs=1, Divider=2, Top1=3, Top2=4, List starts at row 5)
 		listStart := 5
-		if msg.Y >= listStart && msg.Y < m.height-2 {
+		if msg.Y >= listStart && msg.Y < 3+bodyH {
 			rowHeight := 1
 			if m.isNarrow() && (m.tab == TabBrowser || m.tab == TabSearch || m.tab == TabCatalog || m.tab == TabMAL || m.tab == TabRemote) {
 				rowHeight = 2
@@ -2607,6 +2767,8 @@ func (m *Model) openStreamModal(targets []string, fromList bool) tea.Cmd {
 	m.streamFromList = fromList
 	m.streamPerEntry = false
 	m.streamCovers = m.settings.IncludeCovers
+	m.streamOST = m.settings.IncludeOST
+	m.streamReencode = m.settings.FFmpegReencode
 	m.streamFocus = 0
 	m.modalScroll = 0
 	m.streamContainerIn.SetValue("")
@@ -2658,6 +2820,8 @@ func (m *Model) applySettingEdit(key, val string) error {
 	switch key {
 	case "download_dir":
 		m.settings.DownloadDir = val
+	case "temp_dir":
+		m.settings.TempDir = val
 	case "default_remote":
 		m.settings.DefaultRemote = val
 		m.remoteDir = strings.TrimSpace(val)
@@ -2696,6 +2860,26 @@ func (m *Model) applySettingEdit(key, val string) error {
 		} else {
 			m.settings.RcloneFlags = strings.Fields(val)
 		}
+	case "ffmpeg_codec":
+		m.settings.FFmpegCodec = val
+	case "ffmpeg_crf":
+		n, err := strconv.Atoi(val)
+		if err != nil {
+			return err
+		}
+		m.settings.FFmpegCRF = n
+	case "ffmpeg_preset":
+		m.settings.FFmpegPreset = val
+	case "ffmpeg_threads":
+		n, err := strconv.Atoi(val)
+		if err != nil {
+			return err
+		}
+		m.settings.FFmpegThreads = n
+	case "ffmpeg_audio":
+		m.settings.FFmpegAudio = val
+	case "ffmpeg_extra_args":
+		m.settings.FFmpegExtraArgs = val
 	case "mal_client_id":
 		m.settings.MALClientID = val
 	case "mal_redirect_uri":
@@ -2761,7 +2945,123 @@ func (m *Model) addJob(kind, label string) (*TransferJob, context.Context) {
 	return j, jobCtx
 }
 
+func (m *Model) enqueueJob(kind, label string, run func(context.Context, *TransferJob)) *TransferJob {
+	job, jobCtx := m.addJob(kind, label)
+	m.jobsMu.Lock()
+	hasRunning := false
+	for _, existing := range m.jobs {
+		if existing != job && existing.Running && !existing.Done {
+			hasRunning = true
+			break
+		}
+	}
+	m.jobQueue = append(m.jobQueue, &queuedTransferJob{
+		job: job,
+		ctx: jobCtx,
+		run: run,
+	})
+	queuePos := len(m.jobQueue)
+	m.refreshQueueMessagesLocked()
+	if !m.queueRunning {
+		m.queueRunning = true
+		go m.runJobQueue()
+	}
+	m.jobsMu.Unlock()
+	if hasRunning || queuePos > 1 {
+		m.setToast(fmt.Sprintf("Na fila (#%d): %s", queuePos, label), false)
+	}
+	return job
+}
+
+func (m *Model) refreshQueueMessagesLocked() {
+	for i, q := range m.jobQueue {
+		if q.job.Done || q.job.Running {
+			continue
+		}
+		q.job.Tracker.SetStage(transfer.StageIdle, fmt.Sprintf("Na fila (#%d · u:priorizar · x:remover)", i+1))
+	}
+}
+
+func (m *Model) removeFromQueueLocked(job *TransferJob) {
+	kept := m.jobQueue[:0]
+	for _, q := range m.jobQueue {
+		if q.job != job {
+			kept = append(kept, q)
+		}
+	}
+	m.jobQueue = kept
+}
+
+func (m *Model) promoteQueuedJobLocked(job *TransferJob) int {
+	idx := -1
+	for i, q := range m.jobQueue {
+		if q.job == job {
+			idx = i
+			break
+		}
+	}
+	if idx <= 0 {
+		if idx == 0 {
+			return 1
+		}
+		return 0
+	}
+	m.jobQueue[idx], m.jobQueue[idx-1] = m.jobQueue[idx-1], m.jobQueue[idx]
+	return idx
+}
+
+func (m *Model) runJobQueue() {
+	for {
+		m.jobsMu.Lock()
+		if len(m.jobQueue) == 0 || m.ctx.Err() != nil {
+			for _, rem := range m.jobQueue {
+				if !rem.job.Done {
+					rem.job.Tracker.SetStage(transfer.StageCancelled, "Cancelado")
+					rem.job.Done = true
+				}
+			}
+			m.jobQueue = nil
+			m.queueRunning = false
+			m.jobsMu.Unlock()
+			return
+		}
+		item := m.jobQueue[0]
+		m.jobQueue = m.jobQueue[1:]
+		if item.ctx.Err() != nil || item.job.Done {
+			if !item.job.Done {
+				item.job.Tracker.SetStage(transfer.StageCancelled, "Removido da fila")
+				item.job.Done = true
+			}
+			m.refreshQueueMessagesLocked()
+			m.jobsMu.Unlock()
+			continue
+		}
+		item.job.Running = true
+		m.refreshQueueMessagesLocked()
+		m.jobsMu.Unlock()
+
+		// Reset job elapsed clock when actually dequeued so queue wait time does not skew Elapsed / AvgSpeed.
+		item.job.Tracker.SetClock(nil)
+		item.run(item.ctx, item.job)
+
+		m.jobsMu.Lock()
+		item.job.Running = false
+		item.job.Done = true
+		m.jobsMu.Unlock()
+	}
+}
+
 func (m *Model) startDownloadJob(targets []string) {
+	m.startDownloadJobWithOpts(
+		targets,
+		m.settings.DownloadDir,
+		m.settings.IncludeCovers,
+		m.settings.IncludeOST,
+		transfer.ReencodeOptionsFromSettings(m.settings),
+	)
+}
+
+func (m *Model) startDownloadJobWithOpts(targets []string, destDir string, includeCovers, includeOST bool, reencode transfer.ReencodeOptions) {
 	label := fmt.Sprintf("Download (%d alvo(s))", len(targets))
 	if len(targets) == 1 {
 		segs := paths.SplitRemote(targets[0])
@@ -2769,19 +3069,17 @@ func (m *Model) startDownloadJob(targets []string) {
 			label = "↓ " + segs[len(segs)-1]
 		}
 	}
-	job, jobCtx := m.addJob("download", label)
 	client := m.client
 	settings := m.settings
 	catEntries := append([]catalog.Entry(nil), m.catAll...)
+	targetsCopy := append([]string(nil), targets...)
+	if strings.TrimSpace(destDir) == "" {
+		destDir = settings.DownloadDir
+	}
 
-	go func() {
-		defer func() {
-			m.jobsMu.Lock()
-			job.Done = true
-			m.jobsMu.Unlock()
-		}()
+	m.enqueueJob("download", label, func(jobCtx context.Context, job *TransferJob) {
 		job.Tracker.SetStage(transfer.StageScanning, "Mapeando arquivos na nuvem...")
-		files, err := client.ResolveTargets(jobCtx, targets, func(n int) {
+		files, err := client.ResolveTargets(jobCtx, targetsCopy, func(n int) {
 			job.Tracker.SetStage(transfer.StageScanning, fmt.Sprintf("%d itens encontrados...", n))
 		})
 		if err != nil {
@@ -2792,16 +3090,23 @@ func (m *Model) startDownloadJob(targets []string) {
 			job.Tracker.SetError(errors.New("nenhum arquivo encontrado"))
 			return
 		}
-		if settings.IncludeCovers && len(catEntries) == 0 {
+		if (includeCovers || includeOST) && len(catEntries) == 0 {
 			catEntries, _ = catalog.LoadOrFetch(jobCtx, false, nil)
 		}
-		plan := transfer.BuildPlanWithCovers(jobCtx, files, catEntries, settings.IncludeCovers, func(s string) {
-			job.Tracker.SetStage(transfer.StageCovers, s)
+		plan := transfer.BuildPlanWithExtras(jobCtx, files, transfer.PlanExtrasOptions{
+			Client:        client,
+			Catalog:       catEntries,
+			IncludeCovers: includeCovers,
+			IncludeOST:    includeOST,
+			OnStatus: func(s string) {
+				job.Tracker.SetStage(transfer.StageCovers, s)
+			},
 		})
 		if err := transfer.DownloadLocal(jobCtx, client, plan, transfer.LocalDownloadOptions{
-			DestDir:     settings.DownloadDir,
+			DestDir:     destDir,
 			Threads:     settings.Threads,
 			Concurrency: settings.Concurrency,
+			Reencode:    reencode,
 			Tracker:     job.Tracker,
 		}); err != nil {
 			snap := job.Tracker.Snapshot()
@@ -2809,10 +3114,23 @@ func (m *Model) startDownloadJob(targets []string) {
 				job.Tracker.SetError(err)
 			}
 		}
-	}()
+	})
 }
 
 func (m *Model) startStreamJob(targets []string, remoteDir, containerName, password string, includeCovers, perEntry bool) {
+	m.startStreamJobWithOpts(
+		targets,
+		remoteDir,
+		containerName,
+		password,
+		includeCovers,
+		m.settings.IncludeOST,
+		perEntry,
+		transfer.ReencodeOptionsFromSettings(m.settings),
+	)
+}
+
+func (m *Model) startStreamJobWithOpts(targets []string, remoteDir, containerName, password string, includeCovers, includeOST, perEntry bool, reencode transfer.ReencodeOptions) {
 	var batches [][]string
 	if perEntry && len(targets) > 1 {
 		for _, t := range targets {
@@ -2833,16 +3151,10 @@ func (m *Model) startStreamJob(targets []string, remoteDir, containerName, passw
 			cName = ""
 		}
 		label := "↑ Stream " + nonEmptyStr(cName, lastSeg(b[0]))
-		job, jobCtx := m.addJob("stream", label)
-
-		go func(batchTargets []string, cont string, j *TransferJob, jctx context.Context) {
-			defer func() {
-				m.jobsMu.Lock()
-				j.Done = true
-				m.jobsMu.Unlock()
-			}()
+		cont := cName
+		m.enqueueJob("stream", label, func(jctx context.Context, j *TransferJob) {
 			j.Tracker.SetStage(transfer.StageScanning, "Mapeando arquivos para stream...")
-			files, err := client.ResolveTargets(jctx, batchTargets, func(n int) {
+			files, err := client.ResolveTargets(jctx, b, func(n int) {
 				j.Tracker.SetStage(transfer.StageScanning, fmt.Sprintf("%d itens encontrados...", n))
 			})
 			if err != nil {
@@ -2853,11 +3165,17 @@ func (m *Model) startStreamJob(targets []string, remoteDir, containerName, passw
 				j.Tracker.SetError(errors.New("nenhum arquivo encontrado"))
 				return
 			}
-			if includeCovers && len(catEntries) == 0 {
+			if (includeCovers || includeOST) && len(catEntries) == 0 {
 				catEntries, _ = catalog.LoadOrFetch(jctx, false, nil)
 			}
-			plan := transfer.BuildPlanWithCovers(jctx, files, catEntries, includeCovers, func(s string) {
-				j.Tracker.SetStage(transfer.StageCovers, s)
+			plan := transfer.BuildPlanWithExtras(jctx, files, transfer.PlanExtrasOptions{
+				Client:        client,
+				Catalog:       catEntries,
+				IncludeCovers: includeCovers,
+				IncludeOST:    includeOST,
+				OnStatus: func(s string) {
+					j.Tracker.SetStage(transfer.StageCovers, s)
+				},
 			})
 			if _, err := transfer.StreamToRemote(jctx, client, plan, transfer.StreamOptions{
 				RemoteDir:      remoteDir,
@@ -2869,6 +3187,7 @@ func (m *Model) startStreamJob(targets []string, remoteDir, containerName, passw
 				DriveChunkSize: settings.DriveChunkSize,
 				RcloneBin:      settings.RcloneBin,
 				RcloneFlags:    settings.RcloneFlags,
+				Reencode:       reencode,
 				Tracker:        j.Tracker,
 			}); err != nil {
 				snap := j.Tracker.Snapshot()
@@ -2876,21 +3195,58 @@ func (m *Model) startStreamJob(targets []string, remoteDir, containerName, passw
 					j.Tracker.SetError(err)
 				}
 			}
-		}(b, cName, job, jobCtx)
+		})
+	}
+}
+
+func (m *Model) startUploadLocalJob(targets []string, remoteDir, containerName, password string, perEntry bool, reencode transfer.ReencodeOptions) {
+	var batches [][]string
+	if perEntry && len(targets) > 1 {
+		for _, t := range targets {
+			batches = append(batches, []string{t})
+		}
+	} else {
+		batches = [][]string{targets}
+	}
+
+	settings := m.settings
+	for _, batch := range batches {
+		b := append([]string(nil), batch...)
+		cName := containerName
+		if perEntry && len(batches) > 1 {
+			cName = ""
+		}
+		label := "↑ Upload " + nonEmptyStr(cName, lastSeg(strings.ReplaceAll(b[0], "\\", "/")))
+		cont := cName
+		m.enqueueJob("upload", label, func(jctx context.Context, j *TransferJob) {
+			if _, err := transfer.UploadLocalToRemote(jctx, b, transfer.StreamOptions{
+				RemoteDir:      remoteDir,
+				ContainerName:  cont,
+				Password:       password,
+				Threads:        settings.Threads,
+				ChunkSizeMB:    settings.ChunkSizeMB,
+				RAMBufferMB:    settings.RAMBufferMB,
+				DriveChunkSize: settings.DriveChunkSize,
+				RcloneBin:      settings.RcloneBin,
+				RcloneFlags:    settings.RcloneFlags,
+				Reencode:       reencode,
+				Tracker:        j.Tracker,
+			}); err != nil {
+				snap := j.Tracker.Snapshot()
+				if snap.Stage != transfer.StageError && snap.Stage != transfer.StageCancelled {
+					j.Tracker.SetError(err)
+				}
+			}
+		})
 	}
 }
 
 func (m *Model) startCoversJob(targets []string) {
-	job, jobCtx := m.addJob("covers", fmt.Sprintf("Capas (%d alvo(s))", len(targets)))
 	settings := m.settings
 	catEntries := append([]catalog.Entry(nil), m.catAll...)
+	targetsCopy := append([]string(nil), targets...)
 
-	go func() {
-		defer func() {
-			m.jobsMu.Lock()
-			job.Done = true
-			m.jobsMu.Unlock()
-		}()
+	m.enqueueJob("covers", fmt.Sprintf("Capas (%d alvo(s))", len(targets)), func(jobCtx context.Context, job *TransferJob) {
 		job.Tracker.SetStage(transfer.StageCovers, "Carregando catálogo...")
 		if len(catEntries) == 0 {
 			var err error
@@ -2900,7 +3256,7 @@ func (m *Model) startCoversJob(targets []string) {
 				return
 			}
 		}
-		saved, err := transfer.DownloadCoversOnly(jobCtx, targets, catEntries, settings.DownloadDir, func(done, total int, name string) {
+		saved, err := transfer.DownloadCoversOnly(jobCtx, targetsCopy, catEntries, settings.DownloadDir, func(done, total int, name string) {
 			job.Tracker.SetTotalBytes(int64(total))
 			job.Tracker.SetCurrentFile(name, int64(done), int64(total))
 			job.Tracker.SetStage(transfer.StageCovers, fmt.Sprintf("%d/%d %s", done, total, name))
@@ -2910,7 +3266,7 @@ func (m *Model) startCoversJob(targets []string) {
 			return
 		}
 		job.Tracker.SetStage(transfer.StageDone, fmt.Sprintf("%d capa(s) salva(s) em %s", saved, settings.DownloadDir))
-	}()
+	})
 }
 
 func (m *Model) cancelAllJobs() {
@@ -2920,7 +3276,12 @@ func (m *Model) cancelAllJobs() {
 		if j.Cancel != nil {
 			j.Cancel()
 		}
+		if !j.Running && !j.Done {
+			j.Done = true
+			j.Tracker.SetStage(transfer.StageCancelled, "Cancelado")
+		}
 	}
+	m.jobQueue = nil
 }
 
 func (m *Model) cycleCatalogLetter(delta int) {

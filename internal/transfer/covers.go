@@ -13,10 +13,9 @@ import (
 	"anicli-tui/internal/paths"
 )
 
-// BuildPlanWithCovers creates a paths.Plan from resolved remote files and, when
-// includeCovers is true, matches catalog entries and fetches their cover images
-// in parallel, inserting each cover into its anime folder while preserving the
-// LCA directory of the selected files.
+// BuildPlanWithCovers creates a paths.Plan from resolved remote files rooted at
+// each anime's directory and, when includeCovers is true, matches catalog entries
+// and embeds their cover images into each anime folder.
 func BuildPlanWithCovers(
 	ctx context.Context,
 	files []anitsu.RemoteFile,
@@ -33,7 +32,13 @@ func BuildPlanWithCovers(
 		})
 		remotePaths = append(remotePaths, f.RemotePath)
 	}
-	basePlan := paths.BuildPlan(items)
+	var knownFolders []string
+	if len(entries) > 0 {
+		for folder := range catalog.MatchFolders(entries, remotePaths) {
+			knownFolders = append(knownFolders, folder)
+		}
+	}
+	basePlan := paths.BuildPlanWithFolders(items, knownFolders)
 	if !includeCovers || len(entries) == 0 || len(items) == 0 {
 		return basePlan
 	}
@@ -108,7 +113,7 @@ func BuildPlanWithCovers(
 	}
 
 	combined := append(items, coverItems...)
-	fullPlan := paths.BuildPlan(combined)
+	fullPlan := paths.BuildPlanWithFolders(combined, knownFolders)
 	// Deduplicate if remote folder already had an identically named cover file.
 	dedup := make([]paths.PlannedItem, 0, len(fullPlan.Items))
 	seen := make(map[string]struct{}, len(fullPlan.Items))

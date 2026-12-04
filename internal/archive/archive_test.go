@@ -314,4 +314,17 @@ func TestRemoteRcloneListPeekAndPartialFullRestore(t *testing.T) {
 	if !bytes.Equal(gotEp1, ep1) {
 		t.Fatal("remote full restore ep01 mismatch")
 	}
+
+	// 5. ResolveRemoteArchiveTarget resolves bare names inside Anitsu bucket subfolders (0-9, Letra X).
+	bucketFile := filepath.Join(remoteDir, "0-9", "86 Eighty-Six.tar.enc")
+	if err := os.MkdirAll(filepath.Dir(bucketFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bucketFile, []byte("placeholder"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resolved := archive.ResolveRemoteArchiveTarget(context.Background(), rcloneRemoteDir, "86 Eighty-Six.tar.enc", rcloneBin)
+	if resolved != rcloneRemoteDir+"/0-9/86 Eighty-Six.tar.enc" {
+		t.Fatalf("ResolveRemoteArchiveTarget = %q, want .../0-9/86 Eighty-Six.tar.enc", resolved)
+	}
 }

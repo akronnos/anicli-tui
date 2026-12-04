@@ -13,8 +13,12 @@ func TestSettingsPersistenceAndPasswordPrecedence(t *testing.T) {
 	t.Setenv(EnvPasswordVar, "")
 
 	s := DefaultSettings()
+	if !s.FFmpegSkipSameCodec {
+		t.Fatalf("expected FFmpegSkipSameCodec default true")
+	}
 	s.DefaultRemote = "gdrive:Animes"
 	s.DefaultPassword = "saved-default-pass"
+	s.FFmpegSkipSameCodec = false
 	s.Threads = 99 // should clamp to 16
 	if err := Save(s); err != nil {
 		t.Fatal(err)
@@ -32,8 +36,20 @@ func TestSettingsPersistenceAndPasswordPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Threads != 16 || loaded.DefaultRemote != "gdrive:Animes" {
+	if loaded.Threads != 16 || loaded.DefaultRemote != "gdrive:Animes" || loaded.FFmpegSkipSameCodec {
 		t.Fatalf("unexpected loaded settings: %+v", loaded)
+	}
+
+	// Legacy settings JSON without ffmpeg_skip_same_codec must inherit default true.
+	if err := WriteFileSecure(SettingsPath(), []byte("{\"default_remote\":\"gdrive:ReZero\"}\n")); err != nil {
+		t.Fatal(err)
+	}
+	legacyLoaded, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !legacyLoaded.FFmpegSkipSameCodec {
+		t.Fatalf("expected legacy config to default FFmpegSkipSameCodec=true")
 	}
 
 	// 1. Saved default password

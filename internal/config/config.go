@@ -29,7 +29,18 @@ type Settings struct {
 	DownloadDir     string   `json:"download_dir"`
 	DefaultRemote   string   `json:"default_remote"`
 	DefaultPassword string   `json:"default_password,omitempty"`
-	IncludeCovers   bool     `json:"include_covers"`
+	IncludeCovers       bool     `json:"include_covers"`
+	IncludeOST          bool     `json:"include_ost"`
+	TempDir             string   `json:"temp_dir,omitempty"`
+	FFmpegBin           string   `json:"ffmpeg_bin,omitempty"`
+	FFmpegReencode      bool     `json:"ffmpeg_reencode"`
+	FFmpegSkipSameCodec bool     `json:"ffmpeg_skip_same_codec"`
+	FFmpegCodec         string   `json:"ffmpeg_codec,omitempty"`
+	FFmpegCRF           int      `json:"ffmpeg_crf"`
+	FFmpegPreset        string   `json:"ffmpeg_preset,omitempty"`
+	FFmpegThreads       int      `json:"ffmpeg_threads"`
+	FFmpegAudio         string   `json:"ffmpeg_audio,omitempty"`
+	FFmpegExtraArgs string   `json:"ffmpeg_extra_args,omitempty"`
 	Threads         int      `json:"threads"`
 	Concurrency     int      `json:"concurrency"`
 	ChunkSizeMB     int      `json:"chunk_size_mb"`
@@ -56,6 +67,15 @@ func DefaultSettings() Settings {
 		DownloadDir:    DefaultDownloadDir(),
 		DefaultRemote:  "",
 		IncludeCovers:  true,
+		IncludeOST:     false,
+		FFmpegBin:           "ffmpeg",
+		FFmpegReencode:      false,
+		FFmpegSkipSameCodec: true,
+		FFmpegCodec:         "libx265",
+		FFmpegCRF:      24,
+		FFmpegPreset:   "medium",
+		FFmpegThreads:  0,
+		FFmpegAudio:    "copy",
 		Threads:        6,
 		Concurrency:    3,
 		ChunkSizeMB:    8,
@@ -73,7 +93,38 @@ func (s Settings) Clamped() Settings {
 	if strings.TrimSpace(s.DownloadDir) == "" {
 		s.DownloadDir = def.DownloadDir
 	}
+	s.TempDir = strings.TrimSpace(s.TempDir)
 	s.DefaultRemote = strings.TrimSpace(s.DefaultRemote)
+	s.FFmpegBin = strings.TrimSpace(s.FFmpegBin)
+	if s.FFmpegBin == "" {
+		s.FFmpegBin = def.FFmpegBin
+	}
+	codecUnset := strings.TrimSpace(s.FFmpegCodec) == ""
+	s.FFmpegCodec = strings.TrimSpace(s.FFmpegCodec)
+	if s.FFmpegCodec == "" {
+		s.FFmpegCodec = def.FFmpegCodec
+	}
+	if codecUnset && s.FFmpegCRF == 0 {
+		s.FFmpegCRF = def.FFmpegCRF
+	} else if s.FFmpegCRF < 0 {
+		s.FFmpegCRF = 0
+	} else if s.FFmpegCRF > 51 {
+		s.FFmpegCRF = 51
+	}
+	s.FFmpegPreset = strings.TrimSpace(s.FFmpegPreset)
+	if s.FFmpegPreset == "" {
+		s.FFmpegPreset = def.FFmpegPreset
+	}
+	if s.FFmpegThreads < 0 {
+		s.FFmpegThreads = 0
+	} else if s.FFmpegThreads > 64 {
+		s.FFmpegThreads = 64
+	}
+	s.FFmpegAudio = strings.TrimSpace(s.FFmpegAudio)
+	if s.FFmpegAudio == "" {
+		s.FFmpegAudio = def.FFmpegAudio
+	}
+	s.FFmpegExtraArgs = strings.TrimSpace(s.FFmpegExtraArgs)
 	if s.Threads < 1 {
 		s.Threads = 1
 	} else if s.Threads > 16 {
@@ -187,6 +238,10 @@ func CatalogCachePath() string {
 
 func CloudFoldersCachePath() string {
 	return filepath.Join(CacheDir(), "cloud_folders.json")
+}
+
+func CloudOSTFoldersCachePath() string {
+	return filepath.Join(CacheDir(), "cloud_ost_folders.json")
 }
 
 func CoversCacheDir() string {

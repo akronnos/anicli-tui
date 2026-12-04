@@ -527,6 +527,12 @@ func (m *Model) handleMALKey(key string) (tea.Model, tea.Cmd) {
 		} else {
 			m.setToast("Selecione um anime disponível no Anitsu (✓)", true)
 		}
+	case "D":
+		targets := m.activeMALTargets()
+		if len(targets) > 0 {
+			return m, m.openDownloadModal(targets)
+		}
+		m.setToast("Selecione um anime disponível no Anitsu (✓)", true)
 	case "s":
 		targets := m.activeMALTargets()
 		if len(targets) > 0 {

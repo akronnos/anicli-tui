@@ -53,7 +53,7 @@ func Evaluate(info VideoInfo) QualityScore {
 	}
 
 	// 2. Codec & Bit Depth / HDR (max 25)
-	codecNorm := normalizeCodec(v.Codec)
+	codecNorm := NormalizeVideoCodec(v.Codec)
 	codecEff := 1.0 // relative bitrate efficiency vs H.264
 	switch codecNorm {
 	case "AV1":
@@ -304,17 +304,30 @@ func effectiveHeight(w, h int) int {
 	return h
 }
 
-func normalizeCodec(c string) string {
+// NormalizeVideoCodec maps container CodecIDs, FFprobe codec names, and
+// FFmpeg encoder names (e.g., libx265, hevc_nvenc, V_MPEGH/ISO/HEVC) to a
+// canonical codec family such as "HEVC", "H.264", "AV1", "VP9", or "VP8".
+func NormalizeVideoCodec(c string) string {
 	u := strings.ToUpper(strings.TrimSpace(c))
 	switch {
-	case strings.Contains(u, "AV1") || strings.Contains(u, "AV01"):
-		return "AV1"
-	case strings.Contains(u, "HEVC") || strings.Contains(u, "H265") || strings.Contains(u, "H.265") || strings.Contains(u, "MPEGH/ISO/HEVC"):
+	case strings.Contains(u, "HEVC") || strings.Contains(u, "H265") || strings.Contains(u, "H.265") || strings.Contains(u, "X265") || strings.Contains(u, "MPEGH/ISO/HEVC"):
 		return "HEVC"
+	case strings.Contains(u, "AV1") || strings.Contains(u, "AV01") || strings.Contains(u, "SVTAV1") || strings.Contains(u, "SVT-AV1") || strings.Contains(u, "LIBAOM") || strings.Contains(u, "RAV1E"):
+		return "AV1"
 	case strings.Contains(u, "VP9"):
 		return "VP9"
-	case strings.Contains(u, "H264") || strings.Contains(u, "H.264") || strings.Contains(u, "AVC"):
+	case strings.Contains(u, "VP8") || strings.Contains(u, "LIBVPX"):
+		return "VP8"
+	case strings.Contains(u, "H264") || strings.Contains(u, "H.264") || strings.Contains(u, "X264") || strings.Contains(u, "AVC") || u == "NVENC":
 		return "H.264"
+	case strings.Contains(u, "MPEG4") || strings.Contains(u, "XVID") || strings.Contains(u, "DIVX"):
+		return "MPEG-4"
+	case strings.Contains(u, "MPEG2"):
+		return "MPEG-2"
+	case strings.Contains(u, "PRORES"):
+		return "ProRes"
+	case strings.Contains(u, "FFV1"):
+		return "FFV1"
 	case u == "":
 		return ""
 	default:

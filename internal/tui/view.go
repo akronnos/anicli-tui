@@ -53,6 +53,44 @@ func computeTabSlots(w int) ([]tabSlot, bool) {
 	return slots, ultraNarrow
 }
 
+func (m *Model) hasActiveJob() bool {
+	m.jobsMu.Lock()
+	defer m.jobsMu.Unlock()
+	for _, j := range m.jobs {
+		if !j.Done {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Model) layoutMetrics(w, h int) (bodyH, miniBarY int, hasMini bool) {
+	if w < 30 {
+		w = 30
+	}
+	if h < 12 {
+		h = 12
+	}
+	hasMini = m.hasActiveJob()
+	footerH := 2
+	if m.statusMsg != "" {
+		footerH = 3
+	}
+	usedH := 3 + footerH
+	if hasMini {
+		usedH++
+	}
+	bodyH = h - usedH
+	if bodyH < 4 {
+		bodyH = 4
+	}
+	miniBarY = -1
+	if hasMini {
+		miniBarY = 3 + bodyH
+	}
+	return bodyH, miniBarY, hasMini
+}
+
 func (m *Model) View() string {
 	w := m.width
 	if w < 30 {
@@ -72,15 +110,7 @@ func (m *Model) View() string {
 	topRule := dividerLine(w)
 	footer := m.viewFooter(w)
 	miniBar := m.viewMiniTransferBar(w)
-
-	usedH := lipgloss.Height(header) + lipgloss.Height(tabs) + 1 + lipgloss.Height(footer)
-	if miniBar != "" {
-		usedH += lipgloss.Height(miniBar)
-	}
-	bodyH := h - usedH
-	if bodyH < 4 {
-		bodyH = 4
-	}
+	bodyH, _, _ := m.layoutMetrics(w, h)
 
 	var body string
 	if m.modal != ModalNone {
@@ -624,16 +654,51 @@ func (m *Model) viewLists(w, h int) string {
 	return composePane(w, h, topLines, listLines, "")
 }
 
-func (m *Model) viewTransfers(w, h int) string {
-	var topLines []string
-	topLines = append(topLines, " "+styleCyan.Render("Transferências"))
-	if h >= 10 {
-		topLines = append(topLines, " "+styleDim.Render(truncW("p:Pausar/Retomar  x:Cancelar  c:Limpar", w-2)))
+func snapshotDisplayProgress(snap transfer.Snapshot) (pct float64, speedLabel string) {
+	if snap.Stage == transfer.StageTranscoding && snap.EncodePercent > 0 {
+		pct = snap.EncodePercent
+	} else if snap.TotalBytes > 0 {
+		pct = float64(snap.DoneBytes) / float64(snap.TotalBytes) * 100
+	} else if snap.Stage == transfer.StageDone {
+		pct = 100
 	}
+	if pct > 100 {
+		pct = 100
+	} else if pct < 0 {
+		pct = 0
+	}
+	speedLabel = transfer.FormatSpeed(snap.SpeedBPS)
+	if snap.Stage == transfer.StageIdle {
+		speedLabel = "fila"
+	} else if snap.Stage == transfer.StageTranscoding {
+		if snap.EncodeSpeed != "" {
+			speedLabel = snap.EncodeSpeed
+		} else if snap.SpeedBPS <= 0 {
+			speedLabel = "re-enc"
+		}
+	}
+	return pct, speedLabel
+}
 
+func (m *Model) viewTransfers(w, h int) string {
 	m.jobsMu.Lock()
 	jobsCopy := append([]*TransferJob(nil), m.jobs...)
+	queuedCount := len(m.jobQueue)
 	m.jobsMu.Unlock()
+
+	var topLines []string
+	head := " " + styleCyan.Render("Transferências")
+	if queuedCount > 0 {
+		head += styleAmber.Render(fmt.Sprintf(" · %d na fila", queuedCount))
+	}
+	topLines = append(topLines, head)
+	if h >= 10 {
+		hint := "p:Pausar/Retomar  x:Cancelar  u:Priorizar  c:Limpar"
+		if w < 52 {
+			hint = "p:Paus x:Canc u:Fila+ c:Limp"
+		}
+		topLines = append(topLines, " "+styleDim.Render(truncW(hint, w-2)))
+	}
 
 	var listLines []string
 	if len(jobsCopy) == 0 {
@@ -664,17 +729,11 @@ func (m *Model) viewTransfers(w, h int) string {
 	for i := m.transfOff; i < end; i++ {
 		j := jobsCopy[i]
 		snap := j.Tracker.Snapshot()
-		pct := 0.0
-		if snap.TotalBytes > 0 {
-			pct = float64(snap.DoneBytes) / float64(snap.TotalBytes) * 100
-			if pct > 100 {
-				pct = 100
-			}
-		} else if snap.Stage == transfer.StageDone {
-			pct = 100
-		}
+		pct, speedLabel := snapshotDisplayProgress(snap)
 		stageStyle := styleCyan
 		switch snap.Stage {
+		case transfer.StageIdle:
+			stageStyle = styleMuted
 		case transfer.StageDone:
 			stageStyle = styleGreen
 		case transfer.StageError:
@@ -694,7 +753,7 @@ func (m *Model) viewTransfers(w, h int) string {
 		} else {
 			listLines = append(listLines, gutter+stageStyle.Render(truncW(title, w-3)))
 		}
-		barLine := "   " + renderProgressBar(pct, barW) + styleRowNormal.Render(fmt.Sprintf(" %3.0f%% %s", pct, transfer.FormatSpeed(snap.SpeedBPS)))
+		barLine := "   " + renderProgressBar(pct, barW) + styleRowNormal.Render(fmt.Sprintf(" %3.0f%% %s", pct, speedLabel))
 		listLines = append(listLines, truncW(barLine, w))
 
 		elapsedStr := transfer.FormatElapsed(snap.Elapsed)
@@ -702,6 +761,8 @@ func (m *Model) viewTransfers(w, h int) string {
 
 		if compact {
 			switch {
+			case snap.Stage == transfer.StageIdle:
+				listLines = append(listLines, styleMuted.Render(truncW("   "+nonEmptyStr(snap.Message, "Na fila aguardando..."), w)))
 			case snap.Stage == transfer.StageError && snap.Err != nil:
 				listLines = append(listLines, styleRed.Render(truncW("   ✗ "+snap.Err.Error(), w)))
 			case snap.Stage == transfer.StageDone:
@@ -718,6 +779,15 @@ func (m *Model) viewTransfers(w, h int) string {
 				)
 				listLines = append(listLines, styleMuted.Render(truncW(compactStat, w)))
 			}
+			continue
+		}
+
+		if snap.Stage == transfer.StageIdle {
+			listLines = append(listLines,
+				styleMuted.Render(truncW("   "+nonEmptyStr(snap.Message, "Aguardando na fila..."), w)),
+				styleDim.Render(truncW("   Inicia automaticamente após o item anterior", w)),
+				"",
+			)
 			continue
 		}
 
@@ -746,8 +816,12 @@ func (m *Model) viewTransfers(w, h int) string {
 
 		switch {
 		case snap.Stage == transfer.StageError && snap.Err != nil:
-			errLines := strings.Split(wrapHard("✗ "+snap.Err.Error(), max(12, w-3)), "\n")
-			for li := 0; li < len(errLines) && li < 2; li++ {
+			errLines := strings.Split(wrapHard("✗ "+snap.Err.Error(), max(12, w-4)), "\n")
+			maxErr := 3
+			if i == m.transfCur || len(jobsCopy) == 1 {
+				maxErr = 5
+			}
+			for li := 0; li < len(errLines) && li < maxErr; li++ {
 				listLines = append(listLines, styleRed.Render(truncW("   "+errLines[li], w)))
 			}
 		case snap.Activity != "" && snap.Stage != transfer.StageDone:
@@ -768,11 +842,13 @@ func (m *Model) viewTransfers(w, h int) string {
 func compactStageBadge(st transfer.Stage) string {
 	switch st {
 	case transfer.StageIdle:
-		return "Aguard"
+		return "Fila"
 	case transfer.StageScanning:
 		return "Map"
 	case transfer.StageCovers:
 		return "Capas"
+	case transfer.StageTranscoding:
+		return "FFmpg"
 	case transfer.StageRunning:
 		return "Baix"
 	case transfer.StageStreaming:
@@ -873,8 +949,8 @@ func (m *Model) viewSidebar(w, h int) string {
 	b.WriteString("  m       Editar no MAL\n")
 	b.WriteString("  Espaço  Selecionar\n")
 	b.WriteString("  e       Ver/editar seleção\n")
-	b.WriteString("  d       Baixar local\n")
-	b.WriteString("  s       Stream .tar.enc\n")
+	b.WriteString("  d / D   Baixar / Opções download\n")
+	b.WriteString("  s / U   Stream / Upload local\n")
 	b.WriteString("  v       Só capas\n")
 	b.WriteString("  w       Salvar lista\n")
 	b.WriteString("  ?       Ajuda completa\n")
@@ -960,6 +1036,12 @@ func (m *Model) viewModal(w, h int) string {
 	case ModalSelection:
 		return m.viewSelectionModal(w, h, boxW, innerW)
 
+	case ModalDownload:
+		return m.viewDownloadModal(w, h, boxW, innerW)
+
+	case ModalUploadLocal:
+		return m.viewUploadLocalModal(w, h, boxW, innerW)
+
 	case ModalRemotePeek:
 		return m.viewRemotePeekModal(w, h, boxW, innerW)
 
@@ -992,15 +1074,16 @@ func (m *Model) viewModal(w, h int) string {
 			"Espaço       Marcar / desmarcar item",
 			"a / c        Marcar todos / limpar",
 			"[ / ]        Letra no Catálogo",
-			"d            Download local (LCA)",
+			"d / D        Download / Opções (OST/FFmpeg)",
 			"s / S        Stream .tar.enc (GDrive)",
+			"U            Upload diretório local -> Remoto",
 			"v            Baixar apenas capas",
 			"w            Salvar seleção em lista",
-			"p / x        Pausar / cancelar transf.",
+			"p / x / u    Pausar / cancel. / priorizar fila",
 			"Esc          Limpar filtro / fechar",
 			"q / Ctrl+C   Sair",
 			"",
-			styleMuted.Render("Toque/Mouse: abas, linhas, rolagem."),
+			styleMuted.Render("Toque/Mouse: abas, linhas, barra prog.->7Tr."),
 		}
 		return m.renderScrollableModal(w, h, boxW, "Ajuda — aniCLI TUI", lines, "↑↓ Rolar · [Esc] Fechar", -1)
 
@@ -1067,9 +1150,11 @@ func (m *Model) viewModal(w, h int) string {
 			}
 			return styleMuted.Render("  " + text)
 		}
-		coversVal := "Não"
-		if m.streamCovers {
-			coversVal = "Sim"
+		chk := func(b bool) string {
+			if b {
+				return "[✓]"
+			}
+			return "[ ]"
 		}
 		sizeNote := fmt.Sprintf("%d alvo(s) · zero disco · rclone rcat", len(m.streamTargets))
 		if m.streamSizeLoading {
@@ -1081,6 +1166,7 @@ func (m *Model) viewModal(w, h int) string {
 				transfer.FormatBytes(m.streamSizeSum.EstimatedTar),
 			)
 		}
+		ffHint := fmt.Sprintf("%s CRF %d", nonEmptyStr(m.settings.FFmpegCodec, "libx265"), m.settings.FFmpegCRF)
 		lines := []string{
 			styleCyan.Render(truncW(sizeNote, innerW)),
 			lbl(0, "Contêiner (opcional):"),
@@ -1089,20 +1175,27 @@ func (m *Model) viewModal(w, h int) string {
 			m.streamRemoteIn.View(),
 			lbl(2, "Senha (vazio = ENV/padrão):"),
 			m.streamPassIn.View(),
-			lbl(3, fmt.Sprintf("Incluir capas: [%s] (Espaço)", coversVal)),
+			lbl(3, fmt.Sprintf("%s Incluir capas (Espaço)", chk(m.streamCovers))),
+			lbl(4, fmt.Sprintf("%s Baixar OST junto (Espaço)", chk(m.streamOST))),
+			lbl(5, fmt.Sprintf("%s Re-enc FFmpeg (%s)", chk(m.streamReencode), ffHint)),
 		}
 		focusLine := 1 + m.streamFocus*2
-		if m.streamFocus == 3 {
+		switch m.streamFocus {
+		case 3:
 			focusLine = 7
+		case 4:
+			focusLine = 8
+		case 5:
+			focusLine = 9
 		}
 		if m.streamFromList && len(m.streamTargets) > 1 {
-			pe := "Combinado (1 .tar.enc)"
+			pe := "[ ] Lote combinado (1 .tar.enc)"
 			if m.streamPerEntry {
-				pe = "Separado (1 por item)"
+				pe = "[✓] Separado (1 por item)"
 			}
-			lines = append(lines, lbl(4, fmt.Sprintf("Modo lista: [%s] (Espaço)", pe)))
-			if m.streamFocus == 4 {
-				focusLine = 8
+			lines = append(lines, lbl(6, pe))
+			if m.streamFocus == 6 {
+				focusLine = 10
 			}
 		}
 		return m.renderScrollableModal(w, h, boxW, "Stream .tar.enc", lines, "[Enter] Iniciar · [Tab] Campo · [Esc]", focusLine)
@@ -1354,28 +1447,45 @@ func scrollBadge(offset, visible, total int) string {
 func (m *Model) viewMiniTransferBar(w int) string {
 	m.jobsMu.Lock()
 	var active *TransferJob
+	var pending []*TransferJob
 	for _, j := range m.jobs {
-		if !j.Done {
+		if j.Done {
+			continue
+		}
+		pending = append(pending, j)
+		if j.Running && active == nil {
 			active = j
-			break
 		}
 	}
 	m.jobsMu.Unlock()
-	if active == nil {
+	if len(pending) == 0 {
 		return ""
 	}
-	snap := active.Tracker.Snapshot()
-	pct := 0.0
-	if snap.TotalBytes > 0 {
-		pct = float64(snap.DoneBytes) / float64(snap.TotalBytes) * 100
+	if active == nil {
+		for _, j := range pending {
+			if j.Tracker.Snapshot().Stage != transfer.StageIdle {
+				active = j
+				break
+			}
+		}
+		if active == nil {
+			active = pending[0]
+		}
 	}
+	queued := max(0, len(pending)-1)
+	snap := active.Tracker.Snapshot()
+	pct, speedLabel := snapshotDisplayProgress(snap)
 	barW := 10
 	if !m.isNarrow() {
 		barW = 20
 	}
-	labelMax := max(6, w-barW-22)
+	queueSuffix := ""
+	if queued > 0 {
+		queueSuffix = fmt.Sprintf(" +%d", queued)
+	}
+	labelMax := max(6, w-barW-22-len(queueSuffix))
 	txt := " ⚡ " + renderProgressBar(pct, barW) +
-		styleFooter.Render(fmt.Sprintf(" %3.0f%% %s %s", pct, transfer.FormatSpeed(snap.SpeedBPS), truncW(active.Label, labelMax)))
+		styleFooter.Render(fmt.Sprintf(" %3.0f%% %s%s %s", pct, speedLabel, queueSuffix, truncW(active.Label, labelMax)))
 	used := ansi.StringWidth(txt)
 	if used < w {
 		txt += styleFooter.Render(strings.Repeat(" ", w-used))

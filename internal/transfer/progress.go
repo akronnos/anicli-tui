@@ -10,15 +10,16 @@ import (
 type Stage string
 
 const (
-	StageIdle      Stage = "Aguardando"
-	StageScanning  Stage = "Mapeando"
-	StageCovers    Stage = "Capas"
-	StageRunning   Stage = "Transferindo"
-	StageStreaming Stage = "Transmitindo"
-	StagePaused    Stage = "Pausado"
-	StageDone      Stage = "Concluído"
-	StageCancelled Stage = "Cancelado"
-	StageError     Stage = "Erro"
+	StageIdle        Stage = "Aguardando"
+	StageScanning    Stage = "Mapeando"
+	StageCovers      Stage = "Capas"
+	StageTranscoding Stage = "Re-encod."
+	StageRunning     Stage = "Transferindo"
+	StageStreaming   Stage = "Transmitindo"
+	StagePaused      Stage = "Pausado"
+	StageDone        Stage = "Concluído"
+	StageCancelled   Stage = "Cancelado"
+	StageError       Stage = "Erro"
 )
 
 type FileProgress struct {
@@ -41,6 +42,8 @@ type Snapshot struct {
 	CurrentTotal  int64
 	SpeedBPS      float64
 	AvgSpeedBPS   float64
+	EncodePercent float64
+	EncodeSpeed   string
 	ETA           time.Duration
 	Elapsed       time.Duration
 	ActiveElapsed time.Duration
@@ -73,6 +76,7 @@ type Tracker struct {
 	err          error
 	startedAt    time.Time
 	transferAt   time.Time
+	transcodeAt  time.Time
 	finishedAt   time.Time
 	pausedAt     time.Time
 	pausedTotal  time.Duration
@@ -82,10 +86,16 @@ type Tracker struct {
 	totalFiles   atomic.Int64
 	doneFiles    atomic.Int64
 	activeWrk    atomic.Int64
-	currentFile  string
-	currentDone  int64
-	currentTotal int64
-	files        []FileProgress
+	currentFile   string
+	currentStatus string
+	currentDone   int64
+	currentTotal  int64
+	transcodeFrac float64
+	encodeSpeed   string
+	encSpeedMult  float64
+	encRemainSec  float64
+	encEpTotalSec float64
+	files         []FileProgress
 	fileIdx      map[string]int
 
 	// Sliding-window speed estimator (resilient to bursty Google Drive chunk PUTs)
@@ -151,11 +161,19 @@ func (t *Tracker) SetStage(st Stage, msg string) {
 		t.transferAt = now
 		t.samples = []speedSample{{at: now, done: t.doneBytes.Load()}}
 	}
+	if st == StageTranscoding && t.transcodeAt.IsZero() {
+		t.transcodeAt = now
+	}
 	if st == StageDone || st == StageCancelled || st == StageError {
 		if t.finishedAt.IsZero() {
 			t.finishedAt = now
 		}
 		t.activity = ""
+		t.transcodeFrac = 0
+		t.encodeSpeed = ""
+		t.encSpeedMult = 0
+		t.encRemainSec = 0
+		t.encEpTotalSec = 0
 	}
 	t.mu.Unlock()
 	t.EmitForce()
@@ -224,6 +242,44 @@ func (t *Tracker) SetTotalBytes(total int64) {
 	t.totalBytes.Store(total)
 }
 
+// ResetTransferPhase resets byte and file counters for a new transfer phase
+// (for example, transitioning from local FFmpeg transcoding into stream upload).
+func (t *Tracker) ResetTransferPhase(names []string, sizes []int64, totalBytes int64) {
+	t.doneBytes.Store(0)
+	t.doneFiles.Store(0)
+	t.totalBytes.Store(totalBytes)
+	t.mu.Lock()
+	now := t.nowLocked()
+	t.transferAt = time.Time{}
+	t.lastProgAt = time.Time{}
+	t.currentFile = ""
+	t.currentStatus = ""
+	t.currentDone = 0
+	t.currentTotal = 0
+	t.transcodeFrac = 0
+	t.encodeSpeed = ""
+	t.encSpeedMult = 0
+	t.encRemainSec = 0
+	t.encEpTotalSec = 0
+	t.activity = ""
+	t.samples = []speedSample{{at: now, done: 0}}
+	if len(names) > 0 {
+		t.files = make([]FileProgress, len(names))
+		t.fileIdx = make(map[string]int, len(names))
+		for i, n := range names {
+			var sz int64
+			if i < len(sizes) {
+				sz = sizes[i]
+			}
+			t.files[i] = FileProgress{Name: n, Total: sz, Status: "fila"}
+			t.fileIdx[n] = i
+		}
+		t.totalFiles.Store(int64(len(names)))
+	}
+	t.mu.Unlock()
+	t.EmitForce()
+}
+
 func (t *Tracker) AddBytes(delta int64) {
 	if delta <= 0 {
 		return
@@ -288,8 +344,19 @@ func (t *Tracker) UpdateFile(name string, done, total int64, status string, errM
 		}
 		t.files[idx].Error = errMsg
 	}
-	if status == "baixando" {
+	if status == "re-enc" {
 		t.currentFile = name
+		t.currentStatus = status
+		t.currentDone = done
+		t.currentTotal = total
+		t.transcodeFrac = 0
+		t.encodeSpeed = ""
+		t.encSpeedMult = 0
+		t.encRemainSec = 0
+		t.encEpTotalSec = 0
+	} else if status == "baixando" && (t.stage != StageTranscoding || t.currentStatus != "re-enc") {
+		t.currentFile = name
+		t.currentStatus = status
 		t.currentDone = done
 		t.currentTotal = total
 	}
@@ -297,7 +364,44 @@ func (t *Tracker) UpdateFile(name string, done, total int64, status string, errM
 	t.EmitThrottled()
 }
 
+// SetTranscodeProgress updates live FFmpeg fraction [0..1), encode speed/ETA stats,
+// and status activity line during StageTranscoding.
+func (t *Tracker) SetTranscodeProgress(fileFrac, speedMult, remainSec, epTotalSec float64, encodeSpeed, activity string) {
+	if fileFrac < 0 {
+		fileFrac = 0
+	} else if fileFrac > 0.995 {
+		fileFrac = 0.995
+	}
+	t.mu.Lock()
+	t.transcodeFrac = fileFrac
+	if encodeSpeed != "" {
+		t.encodeSpeed = encodeSpeed
+	}
+	if speedMult > 0 {
+		t.encSpeedMult = speedMult
+	}
+	if remainSec >= 0 {
+		t.encRemainSec = remainSec
+	}
+	if epTotalSec > 0 {
+		t.encEpTotalSec = epTotalSec
+	}
+	if activity != "" {
+		t.activity = activity
+	}
+	t.mu.Unlock()
+	t.EmitThrottled()
+}
+
 func (t *Tracker) IncDoneFiles() {
+	t.mu.Lock()
+	t.transcodeFrac = 0
+	t.encodeSpeed = ""
+	t.encSpeedMult = 0
+	t.encRemainSec = 0
+	t.encEpTotalSec = 0
+	t.currentStatus = ""
+	t.mu.Unlock()
 	t.doneFiles.Add(1)
 	t.EmitForce()
 }
@@ -310,7 +414,7 @@ func (t *Tracker) Pause() {
 	t.paused.Store(true)
 	t.mu.Lock()
 	now := t.nowLocked()
-	if t.stage == StageRunning || t.stage == StageStreaming {
+	if t.stage == StageRunning || t.stage == StageStreaming || t.stage == StageTranscoding {
 		t.prePause = t.stage
 		t.stage = StagePaused
 		if t.pausedAt.IsZero() {
@@ -432,6 +536,56 @@ func (t *Tracker) Snapshot() Snapshot {
 		eta = time.Duration(float64(total-done)/speed) * time.Second
 	}
 
+	var encPct float64
+	if totalF := t.totalFiles.Load(); t.stage == StageTranscoding && totalF > 0 {
+		doneF := t.doneFiles.Load()
+		doneFrac := (float64(doneF) + t.transcodeFrac) / float64(totalF)
+		if doneFrac > 1 {
+			doneFrac = 1
+		}
+		encPct = doneFrac * 100
+
+		var etaSpeed time.Duration
+		if t.encEpTotalSec > 0 && t.encRemainSec >= 0 {
+			remFactor := float64(max(0, totalF-doneF-1))
+			if t.currentTotal > 0 && len(t.files) > 0 {
+				var queuedBytes int64
+				for _, f := range t.files {
+					if f.Name == t.currentFile || f.Status == "ok" || f.Status == "pulado" || f.Status == "erro" {
+						continue
+					}
+					queuedBytes += f.Total
+				}
+				if queuedBytes >= 0 {
+					remFactor = float64(queuedBytes) / float64(t.currentTotal)
+				}
+			}
+			secTotal := t.encRemainSec + t.encEpTotalSec*remFactor
+			if secTotal > 0 {
+				etaSpeed = time.Duration(secTotal) * time.Second
+			}
+		}
+
+		var etaObs time.Duration
+		if doneFrac > 0.0005 && doneFrac < 1 && !t.transcodeAt.IsZero() {
+			encElapsed := refNow.Sub(t.transcodeAt) - pausedDur
+			if encElapsed >= 3*time.Second {
+				etaObs = time.Duration(encElapsed.Seconds()*(1.0-doneFrac)/doneFrac) * time.Second
+			}
+		}
+
+		// Use live FFmpeg speed ETA immediately from frame 1; once a whole file or >=5%
+		// finishes, prefer the observed wall-clock rate which includes download overhead.
+		switch {
+		case (doneF > 0 || doneFrac >= 0.05) && etaObs > 0:
+			eta = etaObs
+		case etaSpeed > 0:
+			eta = etaSpeed
+		case etaObs > 0:
+			eta = etaObs
+		}
+	}
+
 	filesCopy := make([]FileProgress, len(t.files))
 	copy(filesCopy, t.files)
 
@@ -447,6 +601,8 @@ func (t *Tracker) Snapshot() Snapshot {
 		CurrentTotal:  t.currentTotal,
 		SpeedBPS:      speed,
 		AvgSpeedBPS:   avgSpeed,
+		EncodePercent: encPct,
+		EncodeSpeed:   t.encodeSpeed,
 		ETA:           eta,
 		Elapsed:       elapsed,
 		ActiveElapsed: activeElapsed,

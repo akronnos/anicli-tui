@@ -3,6 +3,7 @@ package transfer_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,7 +18,10 @@ import (
 	"time"
 
 	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/archive"
+	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
@@ -277,7 +281,10 @@ func TestEndToEndZeroDiskStreamWithRealRcloneAndOpenSSL(t *testing.T) {
 	if res.ContainerName != "Re-Zero.tar.enc" {
 		t.Fatalf("ContainerName = %q, want Re-Zero.tar.enc", res.ContainerName)
 	}
-	encFile := filepath.Join(remoteDir, "Re-Zero.tar.enc")
+	encFile := filepath.Join(remoteDir, "Letra R", "Re-Zero.tar.enc")
+	if res.RemoteTarget != encFile {
+		t.Fatalf("RemoteTarget = %q, want %q", res.RemoteTarget, encFile)
+	}
 	info, err := os.Stat(encFile)
 	if err != nil || info.Size() != res.CipherBytes {
 		t.Fatalf("uploaded file stat err=%v size=%d want=%d", err, info.Size(), res.CipherBytes)
@@ -332,8 +339,12 @@ func TestEndToEndZeroDiskStreamWithRealRcloneAndOpenSSL(t *testing.T) {
 	if res2.ContainerName != "BackupEspecial.tar.enc" {
 		t.Fatalf("ContainerName = %q, want BackupEspecial.tar.enc", res2.ContainerName)
 	}
+	wantCustomTarget := filepath.Join(remoteDir, "Letra B", "BackupEspecial.tar.enc")
+	if res2.RemoteTarget != wantCustomTarget {
+		t.Fatalf("custom RemoteTarget = %q, want %q", res2.RemoteTarget, wantCustomTarget)
+	}
 	extract3 := t.TempDir()
-	f3, _ := os.Open(filepath.Join(remoteDir, "BackupEspecial.tar.enc"))
+	f3, _ := os.Open(wantCustomTarget)
 	_, err = crypto.DecryptAndExtractTar(context.Background(), f3, pass, extract3, nil)
 	_ = f3.Close()
 	if err != nil {
@@ -534,5 +545,666 @@ func TestStreamToRemoteSurfacesRcloneErrorOverClosedPipe(t *testing.T) {
 	snap := tracker.Snapshot()
 	if snap.Stage != transfer.StageError || snap.Err == nil {
 		t.Fatalf("expected tracker StageError with Err set, got stage=%q err=%v", snap.Stage, snap.Err)
+	}
+}
+
+func TestBuildPlanWithExtrasAttachesOSTAlongAnime(t *testing.T) {
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+
+	epData := makeData(64*1024, 5)
+	track1 := []byte("flac-track-01")
+	track2 := []byte("flac-track-02")
+
+	dirs := map[string][]anitsu.FileInfo{
+		"": {
+			{Name: "Animes", IsDirectory: true},
+			{Name: "OSTs", IsDirectory: true},
+		},
+		"OSTs": {
+			{Name: "Letra R", IsDirectory: true},
+		},
+		"OSTs/Letra R": {
+			{Name: "Re-Zero Original Soundtrack [FLAC]", IsDirectory: true},
+		},
+		"OSTs/Letra R/Re-Zero Original Soundtrack [FLAC]": {
+			{Name: "Disc 1", IsDirectory: true},
+		},
+		"OSTs/Letra R/Re-Zero Original Soundtrack [FLAC]/Disc 1": {
+			{Name: "01.flac", IsDirectory: false, Size: int64(len(track1))},
+		},
+		"OSTs/Re-Zero Vocal Album": {
+			{Name: "02.flac", IsDirectory: false, Size: int64(len(track2))},
+		},
+	}
+	downloads := map[string][]byte{
+		"Animes/Letra R/Re-Zero/Season 1/ep01.mkv":                            epData,
+		"Animes/Letra R/Re-Zero/Season 2/ep02.mkv":                            epData,
+		"OSTs/Letra R/Re-Zero Original Soundtrack [FLAC]/Disc 1/01.flac":     track1,
+		"OSTs/Re-Zero Vocal Album/02.flac":                                    track2,
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/files":
+			p := strings.Trim(r.URL.Query().Get("path"), "/")
+			files, ok := dirs[p]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(anitsu.DirectoryListing{Path: p, Files: files})
+		case "/api/search":
+			_ = json.NewEncoder(w).Encode(anitsu.SearchResponse{
+				Query: r.URL.Query().Get("q"),
+				Results: []anitsu.SearchResult{
+					{Name: "Re-Zero Vocal Album", Path: "OSTs/Re-Zero Vocal Album", Kind: "ost"},
+					{Name: "Monster Musume OST", Path: "OSTs/Monster Musume OST", Kind: "ost"},
+				},
+			})
+		case "/api/download":
+			p := r.URL.Query().Get("path")
+			data, ok := downloads[p]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			_, _ = w.Write(data)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := anitsu.NewClientWithCookie(srv.URL, "sb-auth-auth-token.0=test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	catEntries := []catalog.Entry{
+		{ID: 1, MALID: 31240, Name: "Re-Zero", Path: "Animes/Letra R", Title: "Re:Zero kara Hajimeru Isekai Seikatsu"},
+	}
+	files := []anitsu.RemoteFile{
+		{RemotePath: "Animes/Letra R/Re-Zero/Season 1/ep01.mkv", Size: int64(len(epData))},
+		{RemotePath: "Animes/Letra R/Re-Zero/Season 2/ep02.mkv", Size: int64(len(epData))},
+	}
+
+	plan := transfer.BuildPlanWithExtras(context.Background(), files, transfer.PlanExtrasOptions{
+		Client:        client,
+		Catalog:       catEntries,
+		IncludeCovers: false,
+		IncludeOST:    true,
+	})
+
+	if plan.CommonDirName != "Re-Zero" {
+		t.Fatalf("expected CommonDirName preserved as Re-Zero even with OSTs, got %q", plan.CommonDirName)
+	}
+	var gotRels []string
+	for _, it := range plan.Items {
+		gotRels = append(gotRels, it.RelPath)
+	}
+	joined := strings.Join(gotRels, "\n")
+	if !strings.Contains(joined, "Re-Zero/Season 1/ep01.mkv") {
+		t.Fatalf("missing anime episode in plan:\n%s", joined)
+	}
+	if !strings.Contains(joined, "Re-Zero/OST/Disc 1/01.flac") {
+		t.Fatalf("missing flat indexed OST in plan:\n%s", joined)
+	}
+	if !strings.Contains(joined, "Re-Zero/OST/02.flac") {
+		t.Fatalf("missing live-searched vocal album OST directly in OST/*:\n%s", joined)
+	}
+	if strings.Contains(joined, "OST/Re-Zero Original Soundtrack") || strings.Contains(joined, "OST/Re-Zero Vocal Album") {
+		t.Fatalf("expected OST/* without redundant OST/<folder> wrapper:\n%s", joined)
+	}
+	if strings.Contains(joined, "Monster Musume") {
+		t.Fatalf("unrelated OST should not be included:\n%s", joined)
+	}
+
+	// Single-subfolder anime ("86 Eighty-Six") with nested release subdir and OST folder "OSTs/0-9/86".
+	dirs86 := map[string][]anitsu.FileInfo{
+		"": {
+			{Name: "OSTs", IsDirectory: true},
+		},
+		"OSTs": {
+			{Name: "0-9", IsDirectory: true},
+		},
+		"OSTs/0-9": {
+			{Name: "86", IsDirectory: true},
+		},
+		"OSTs/0-9/86": {
+			{Name: "01 - Track.flac", IsDirectory: false, Size: int64(len(track1))},
+			{Name: "Disc 2", IsDirectory: true},
+		},
+		"OSTs/0-9/86/Disc 2": {
+			{Name: "02 - Track.flac", IsDirectory: false, Size: int64(len(track2))},
+		},
+	}
+	srv86 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/files":
+			p := strings.Trim(r.URL.Query().Get("path"), "/")
+			if fs, ok := dirs86[p]; ok {
+				_ = json.NewEncoder(w).Encode(anitsu.DirectoryListing{Path: p, Files: fs})
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			_ = json.NewEncoder(w).Encode(anitsu.SearchResponse{})
+		}
+	}))
+	defer srv86.Close()
+	c86, _ := anitsu.NewClientWithCookie(srv86.URL, "sb-auth-auth-token.0=test")
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	plan86 := transfer.BuildPlanWithExtras(context.Background(), []anitsu.RemoteFile{
+		{RemotePath: "Animes/0-9/86 Eighty-Six/[ANSK] 86 Eighty-Six [BD 1080p]/86 - Eighty Six BD 01-11/01.mkv", Size: int64(len(epData))},
+	}, transfer.PlanExtrasOptions{
+		Client:     c86,
+		Catalog:    []catalog.Entry{{ID: 86, Name: "86 Eighty-Six", Path: "Animes/0-9", Title: "86"}},
+		IncludeOST: true,
+	})
+	if plan86.CommonDirName != "86 Eighty-Six" {
+		t.Fatalf("expected 86 CommonDirName=86 Eighty-Six, got %q", plan86.CommonDirName)
+	}
+	var rels86 []string
+	for _, it := range plan86.Items {
+		rels86 = append(rels86, it.RelPath)
+	}
+	joined86 := strings.Join(rels86, "\n")
+	if !strings.Contains(joined86, "86 Eighty-Six/[ANSK] 86 Eighty-Six [BD 1080p]/86 - Eighty Six BD 01-11/01.mkv") {
+		t.Fatalf("expected 86 episode bundled inside 86 Eighty-Six dir:\n%s", joined86)
+	}
+	if !strings.Contains(joined86, "86 Eighty-Six/OST/01 - Track.flac") || !strings.Contains(joined86, "86 Eighty-Six/OST/Disc 2/02 - Track.flac") {
+		t.Fatalf("expected 86 OST bundled inside 86 Eighty-Six/OST/*:\n%s", joined86)
+	}
+	if strings.Contains(joined86, "OST/86/") {
+		t.Fatalf("unexpected OST/86/ nesting:\n%s", joined86)
+	}
+}
+
+func makeSyntheticTestVideo(t *testing.T, outPath, vcodec string) {
+	t.Helper()
+	ffmpegBin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	args := []string{
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "color=c=blue:s=160x90:d=1",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+		"-c:v", vcodec,
+	}
+	if strings.Contains(vcodec, "264") || strings.Contains(vcodec, "265") {
+		args = append(args, "-preset", "ultrafast", "-crf", "28")
+	}
+	args = append(args, "-c:a", "aac", "-shortest", outPath)
+	cmd := exec.Command(ffmpegBin, args...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Skipf("unable to create synthetic video with %s (%v: %s)", vcodec, err, string(out))
+	}
+}
+
+func makeSyntheticTestMP4(t *testing.T, outPath string) {
+	makeSyntheticTestVideo(t, outPath, "libx264")
+}
+
+func TestLocalUploadWithReencodeAndEmbeddedIndexAndDownloadReencode(t *testing.T) {
+	rcloneBin, err := exec.LookPath("rclone")
+	if err != nil {
+		t.Skip("rclone not available")
+	}
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not available")
+	}
+
+	// 1. Create a local directory tree with a nested subdir containing 1 video + 1 subtitle file.
+	srcParent := t.TempDir()
+	animeDir := filepath.Join(srcParent, "Re-Zero")
+	s1Dir := filepath.Join(animeDir, "Season 1")
+	if err := os.MkdirAll(s1Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srcMP4 := filepath.Join(s1Dir, "ep01.mp4")
+	makeSyntheticTestMP4(t, srcMP4)
+	subContent := []byte("1\n00:00:00,000 --> 00:00:01,000\nOlá Re:Zero\n")
+	if err := os.WriteFile(filepath.Join(s1Dir, "ep01.srt"), subContent, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := transfer.BuildLocalPlan([]string{animeDir})
+	if err != nil {
+		t.Fatalf("BuildLocalPlan failed: %v", err)
+	}
+	if plan.CommonDirName != "Re-Zero" || plan.DefaultContainerName() != "Re-Zero.tar.enc" {
+		t.Fatalf("unexpected local plan LCA: CommonDirName=%q default=%q", plan.CommonDirName, plan.DefaultContainerName())
+	}
+
+	// 2. Upload local directory WITH FFmpeg re-encode (H.264 -> HEVC libx265 ultrafast).
+	remoteDir := t.TempDir()
+	const pass = "local-upload-reenc-pass!"
+	reencOpts := transfer.ReencodeOptions{
+		Enabled:    true,
+		VideoCodec: "libx265",
+		CRF:        30,
+		Preset:     "ultrafast",
+		AudioCodec: "copy",
+	}
+	res, err := transfer.UploadLocalToRemote(context.Background(), []string{animeDir}, transfer.StreamOptions{
+		RemoteDir:  remoteDir,
+		Password:   pass,
+		RcloneBin:  rcloneBin,
+		Reencode:   reencOpts,
+	})
+	if err != nil {
+		t.Fatalf("UploadLocalToRemote failed: %v", err)
+	}
+	if res.ContainerName != "Re-Zero.tar.enc" || res.FilesCount != 2 {
+		t.Fatalf("unexpected upload result: %+v", res)
+	}
+
+	// Verify Peek reads embedded PAX index instantaneously under Letra R/Re-Zero.tar.enc!
+	encPath := filepath.Join(remoteDir, "Letra R", "Re-Zero.tar.enc")
+	if res.RemoteTarget != encPath {
+		t.Fatalf("upload RemoteTarget = %q, want %q", res.RemoteTarget, encPath)
+	}
+	idx, err := archive.Peek(context.Background(), encPath, archive.PeekOptions{Password: pass})
+	if err != nil {
+		t.Fatalf("archive.Peek uploaded archive failed: %v", err)
+	}
+	if !idx.EmbeddedIndex || idx.TotalFiles != 2 {
+		t.Fatalf("expected embedded index with 2 files, got embedded=%v total=%d", idx.EmbeddedIndex, idx.TotalFiles)
+	}
+
+	extractDir := t.TempDir()
+	f, err := os.Open(encPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = crypto.DecryptAndExtractTar(context.Background(), f, pass, extractDir, nil)
+	_ = f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mkvOut := filepath.Join(extractDir, "Re-Zero", "Season 1", "ep01.mkv")
+	if st, err := os.Stat(mkvOut); err != nil || st.Size() == 0 {
+		t.Fatalf("expected re-encoded Re-Zero/Season 1/ep01.mkv in extracted container: err=%v", err)
+	}
+	gotSub, err := os.ReadFile(filepath.Join(extractDir, "Re-Zero", "Season 1", "ep01.srt"))
+	if err != nil || !bytes.Equal(gotSub, subContent) {
+		t.Fatalf("expected non-video file ep01.srt preserved verbatim")
+	}
+
+	// 3. Also test DownloadLocal AND StreamToRemote WITH FFmpeg re-encode enabled!
+	mp4Bytes, err := os.ReadFile(srcMP4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := mockAnitsuServer(map[string][]byte{
+		"Animes/Letra R/Re-Zero/Season 1/ep01.mp4": mp4Bytes,
+		"Animes/Letra R/Re-Zero/Season 1/ep01.srt": subContent,
+	}, true)
+	defer srv.Close()
+	client, _ := anitsu.NewClientWithCookie(srv.URL, "sb-auth-auth-token.0=test")
+	dlPlan := paths.BuildPlan([]paths.PlannedItem{
+		{RemotePath: "Animes/Letra R/Re-Zero/Season 1/ep01.mp4", Size: int64(len(mp4Bytes))},
+		{RemotePath: "Animes/Letra R/Re-Zero/Season 1/ep01.srt", Size: int64(len(subContent))},
+	})
+
+	dlOut := t.TempDir()
+	if err := transfer.DownloadLocal(context.Background(), client, dlPlan, transfer.LocalDownloadOptions{
+		DestDir:  dlOut,
+		Threads:  2,
+		Reencode: reencOpts,
+	}); err != nil {
+		t.Fatalf("DownloadLocal with re-encode failed: %v", err)
+	}
+	if st, err := os.Stat(filepath.Join(dlOut, "Re-Zero", "Season 1", "ep01.mkv")); err != nil || st.Size() == 0 {
+		t.Fatalf("expected re-encoded downloaded Re-Zero/Season 1/ep01.mkv: err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dlOut, "Re-Zero", "Season 1", "ep01.mkv.src")); err == nil {
+		t.Fatalf("expected raw .src file cleaned up after DownloadLocal re-encode")
+	}
+
+	streamOutDir := t.TempDir()
+	streamRes, err := transfer.StreamToRemote(context.Background(), client, dlPlan, transfer.StreamOptions{
+		RemoteDir: streamOutDir,
+		Password:  pass,
+		Threads:   2,
+		RcloneBin: rcloneBin,
+		Reencode:  reencOpts,
+	})
+	if err != nil {
+		t.Fatalf("StreamToRemote with re-encode failed: %v", err)
+	}
+	streamIdx, err := archive.Peek(context.Background(), streamRes.RemoteTarget, archive.PeekOptions{Password: pass})
+	if err != nil || !streamIdx.EmbeddedIndex || streamIdx.TotalFiles != 2 {
+		t.Fatalf("StreamToRemote re-encoded Peek = (%+v, %v)", streamIdx, err)
+	}
+}
+
+func TestDecideReencodeAndSkipSameCodecAcrossUploadDownloadStream(t *testing.T) {
+	// 1. Decision helper unit checks.
+	hevcInfo := inspect.VideoInfo{Video: []inspect.VideoStream{{Codec: "HEVC"}}}
+	h264Info := inspect.VideoInfo{Video: []inspect.VideoStream{{Codec: "H.264"}}}
+
+	dSkip := transfer.DecideReencodeFromInfo(hevcInfo, nil, transfer.ReencodeOptions{
+		Enabled:    true,
+		VideoCodec: "libx265",
+		AudioCodec: "copy",
+	})
+	if !dSkip.SkipAll {
+		t.Fatalf("expected SkipAll=true when HEVC already matches libx265, got %+v", dSkip)
+	}
+
+	dAudioOnly := transfer.DecideReencodeFromInfo(hevcInfo, nil, transfer.ReencodeOptions{
+		Enabled:    true,
+		VideoCodec: "hevc_nvenc",
+		AudioCodec: "aac",
+	})
+	if dAudioOnly.SkipAll || dAudioOnly.EffectiveOpts.VideoCodec != "copy" || dAudioOnly.EffectiveOpts.AudioCodec != "aac" {
+		t.Fatalf("expected video copy + audio aac when HEVC already matches target, got %+v", dAudioOnly)
+	}
+
+	dEncode := transfer.DecideReencodeFromInfo(h264Info, nil, transfer.ReencodeOptions{
+		Enabled:    true,
+		VideoCodec: "libx265",
+		AudioCodec: "copy",
+	})
+	if dEncode.SkipAll || dEncode.EffectiveOpts.VideoCodec != "libx265" {
+		t.Fatalf("expected full reencode H.264 -> libx265, got %+v", dEncode)
+	}
+
+	dForced := transfer.DecideReencodeFromInfo(hevcInfo, nil, transfer.ReencodeOptions{
+		Enabled:        true,
+		ForceSameCodec: true,
+		VideoCodec:     "libx265",
+		AudioCodec:     "copy",
+	})
+	if dForced.SkipAll || dForced.EffectiveOpts.VideoCodec != "libx265" {
+		t.Fatalf("expected ForceSameCodec to override skip, got %+v", dForced)
+	}
+
+	dProbeErr := transfer.DecideReencodeFromInfo(inspect.VideoInfo{}, context.DeadlineExceeded, transfer.ReencodeOptions{
+		Enabled:    true,
+		VideoCodec: "libx265",
+		AudioCodec: "copy",
+	})
+	if dProbeErr.SkipAll {
+		t.Fatalf("expected probe failure NOT to silently skip")
+	}
+
+	// 2. End-to-end mixed H.265 + H.264 across UploadLocalToRemote, DownloadLocal, StreamToRemote.
+	rcloneBin, err := exec.LookPath("rclone")
+	if err != nil {
+		t.Skip("rclone not available")
+	}
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not available")
+	}
+
+	srcRoot := t.TempDir()
+	animeDir := filepath.Join(srcRoot, "86-EightySix")
+	if err := os.MkdirAll(animeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	epHEVC := filepath.Join(animeDir, "ep01_hevc.mp4")
+	epAVC := filepath.Join(animeDir, "ep02_avc.mp4")
+	makeSyntheticTestVideo(t, epHEVC, "libx265")
+	makeSyntheticTestVideo(t, epAVC, "libx264")
+
+	origHEVCBytes, err := os.ReadFile(epHEVC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origAVCBytes, err := os.ReadFile(epAVC)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reencOpts := transfer.ReencodeOptions{
+		Enabled:    true,
+		VideoCodec: "libx265",
+		CRF:        30,
+		Preset:     "ultrafast",
+		AudioCodec: "copy",
+	}
+	const pass = "skip-same-codec-pass!"
+
+	// Upload mixed directory: ep01_hevc.mp4 must stay .mp4 with identical bytes;
+	// ep02_avc.mp4 must become ep02_avc.mkv transcoded to HEVC.
+	uploadRemote := t.TempDir()
+	upRes, err := transfer.UploadLocalToRemote(context.Background(), []string{animeDir}, transfer.StreamOptions{
+		RemoteDir: uploadRemote,
+		Password:  pass,
+		RcloneBin: rcloneBin,
+		Reencode:  reencOpts,
+	})
+	if err != nil {
+		t.Fatalf("UploadLocalToRemote mixed failed: %v", err)
+	}
+	wantUp86 := filepath.Join(uploadRemote, "0-9", "86-EightySix.tar.enc")
+	if upRes.RemoteTarget != wantUp86 {
+		t.Fatalf("expected 86 local upload placed in Anitsu 0-9 bucket %q, got %q", wantUp86, upRes.RemoteTarget)
+	}
+	extractUp := t.TempDir()
+	uf, err := os.Open(upRes.RemoteTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = crypto.DecryptAndExtractTar(context.Background(), uf, pass, extractUp, nil)
+	_ = uf.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotSkippedUp, err := os.ReadFile(filepath.Join(extractUp, "86-EightySix", "ep01_hevc.mp4"))
+	if err != nil {
+		t.Fatalf("expected skipped HEVC file to retain .mp4 extension on upload: %v", err)
+	}
+	if !bytes.Equal(gotSkippedUp, origHEVCBytes) {
+		t.Fatalf("skipped HEVC file bytes altered on upload")
+	}
+	encAVCUp := filepath.Join(extractUp, "86-EightySix", "ep02_avc.mkv")
+	encInfoUp, err := inspect.InspectLocal(context.Background(), encAVCUp)
+	if err != nil || len(encInfoUp.Video) == 0 || encInfoUp.Video[0].Codec != "HEVC" {
+		t.Fatalf("expected uploaded ep02_avc.mkv in HEVC, got info=%+v err=%v", encInfoUp, err)
+	}
+
+	// Mock Anitsu server serving mixed ep01_hevc.mp4 + ep02_avc.mp4 and pure-HEVC folder.
+	srv := mockAnitsuServer(map[string][]byte{
+		"Animes/0-9/86-EightySix/ep01_hevc.mp4": origHEVCBytes,
+		"Animes/0-9/86-EightySix/ep02_avc.mp4":  origAVCBytes,
+	}, true)
+	defer srv.Close()
+	client, _ := anitsu.NewClientWithCookie(srv.URL, "sb-auth-auth-token.0=test")
+
+	mixedPlan := paths.BuildPlan([]paths.PlannedItem{
+		{RemotePath: "Animes/0-9/86-EightySix/ep01_hevc.mp4", Size: int64(len(origHEVCBytes))},
+		{RemotePath: "Animes/0-9/86-EightySix/ep02_avc.mp4", Size: int64(len(origAVCBytes))},
+	})
+
+	// DownloadLocal mixed: ep01_hevc.mp4 kept untouched, ep02_avc.mkv encoded to HEVC.
+	dlDir := t.TempDir()
+	if err := transfer.DownloadLocal(context.Background(), client, mixedPlan, transfer.LocalDownloadOptions{
+		DestDir:  dlDir,
+		Threads:  2,
+		Reencode: reencOpts,
+	}); err != nil {
+		t.Fatalf("DownloadLocal mixed failed: %v", err)
+	}
+	gotDownloadedHEVC, err := os.ReadFile(filepath.Join(dlDir, "86-EightySix", "ep01_hevc.mp4"))
+	if err != nil || !bytes.Equal(gotDownloadedHEVC, origHEVCBytes) {
+		t.Fatalf("expected skipped HEVC download at ep01_hevc.mp4 with identical bytes, err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dlDir, "86-EightySix", "ep01_hevc.mkv")); err == nil {
+		t.Fatalf("did not expect transcoded .mkv for already-HEVC ep01_hevc.mp4")
+	}
+	dlAVCMKV := filepath.Join(dlDir, "86-EightySix", "ep02_avc.mkv")
+	dlInfo, err := inspect.InspectLocal(context.Background(), dlAVCMKV)
+	if err != nil || len(dlInfo.Video) == 0 || dlInfo.Video[0].Codec != "HEVC" {
+		t.Fatalf("expected downloaded ep02_avc.mkv in HEVC, got info=%+v err=%v", dlInfo, err)
+	}
+
+	// Second DownloadLocal run should skip already-HEVC ep01_hevc.mp4 cleanly without error.
+	tr2 := transfer.NewTracker("re-run", nil)
+	if err := transfer.DownloadLocal(context.Background(), client, mixedPlan, transfer.LocalDownloadOptions{
+		DestDir:  dlDir,
+		Threads:  2,
+		Reencode: reencOpts,
+		Tracker:  tr2,
+	}); err != nil {
+		t.Fatalf("second DownloadLocal failed: %v", err)
+	}
+	snap2 := tr2.Snapshot()
+	for _, f := range snap2.Files {
+		if f.Status != "pulado" {
+			t.Fatalf("expected second run file %s status=pulado, got %q", f.Name, f.Status)
+		}
+	}
+
+	// StreamToRemote with ALL-HEVC items -> skips FFmpeg/disk completely and preserves exact bytes!
+	pureHEVCPlan := paths.BuildPlan([]paths.PlannedItem{
+		{RemotePath: "Animes/0-9/86-EightySix/ep01_hevc.mp4", Size: int64(len(origHEVCBytes))},
+	})
+	pureStreamDir := t.TempDir()
+	pureRes, err := transfer.StreamToRemote(context.Background(), client, pureHEVCPlan, transfer.StreamOptions{
+		RemoteDir: pureStreamDir,
+		Password:  pass,
+		Threads:   2,
+		RcloneBin: rcloneBin,
+		Reencode:  reencOpts,
+	})
+	if err != nil {
+		t.Fatalf("StreamToRemote all-HEVC failed: %v", err)
+	}
+	extractPure := t.TempDir()
+	pf, err := os.Open(pureRes.RemoteTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = crypto.DecryptAndExtractTar(context.Background(), pf, pass, extractPure, nil)
+	_ = pf.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotStreamHEVC, err := os.ReadFile(filepath.Join(extractPure, "86-EightySix", "ep01_hevc.mp4"))
+	if err != nil || !bytes.Equal(gotStreamHEVC, origHEVCBytes) {
+		t.Fatalf("expected all-HEVC stream to skip FFmpeg and keep exact ep01_hevc.mp4 bytes, err=%v", err)
+	}
+
+	// StreamToRemote with mixed HEVC + H.264 -> skips HEVC zero-disk, encodes H.264 to .mkv.
+	mixStreamDir := t.TempDir()
+	mixRes, err := transfer.StreamToRemote(context.Background(), client, mixedPlan, transfer.StreamOptions{
+		RemoteDir: mixStreamDir,
+		Password:  pass,
+		Threads:   2,
+		RcloneBin: rcloneBin,
+		Reencode:  reencOpts,
+	})
+	if err != nil {
+		t.Fatalf("StreamToRemote mixed failed: %v", err)
+	}
+	extractMix := t.TempDir()
+	mf, err := os.Open(mixRes.RemoteTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = crypto.DecryptAndExtractTar(context.Background(), mf, pass, extractMix, nil)
+	_ = mf.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotMixHEVC, err := os.ReadFile(filepath.Join(extractMix, "86-EightySix", "ep01_hevc.mp4"))
+	if err != nil || !bytes.Equal(gotMixHEVC, origHEVCBytes) {
+		t.Fatalf("expected mixed stream to keep ep01_hevc.mp4 untouched, err=%v", err)
+	}
+	mixInfo, err := inspect.InspectLocal(context.Background(), filepath.Join(extractMix, "86-EightySix", "ep02_avc.mkv"))
+	if err != nil || len(mixInfo.Video) == 0 || mixInfo.Video[0].Codec != "HEVC" {
+		t.Fatalf("expected mixed stream ep02_avc.mkv in HEVC, got info=%+v err=%v", mixInfo, err)
+	}
+}
+
+func TestReencodeFileSkipsAttachedPicAndSurfacesENOSPC(t *testing.T) {
+	ffmpegBin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not available")
+	}
+
+	tmp := t.TempDir()
+	inMP4 := filepath.Join(tmp, "with_cover.mp4")
+	// Build an H.264 MP4 containing an odd-resolution (301x451) attached_pic MJPEG cover.
+	buildCmd := exec.Command(ffmpegBin,
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "color=c=blue:s=320x240:d=1",
+		"-f", "lavfi", "-i", "color=c=red:s=301x451:d=0.1",
+		"-map", "0:v", "-map", "1:v",
+		"-c:v:0", "libx264", "-preset", "ultrafast",
+		"-c:v:1", "mjpeg", "-frames:v:1", "1", "-disposition:v:1", "attached_pic",
+		inMP4,
+	)
+	if out, cerr := buildCmd.CombinedOutput(); cerr != nil {
+		t.Skipf("unable to create attached_pic test input: %v (%s)", cerr, string(out))
+	}
+
+	outMKV := filepath.Join(tmp, "out.mkv")
+	opts := transfer.ReencodeOptions{
+		Enabled:    true,
+		VideoCodec: "libx265",
+		CRF:        30,
+		Preset:     "ultrafast",
+		AudioCodec: "copy",
+	}
+	if err := transfer.ReencodeFile(context.Background(), inMP4, outMKV, opts, nil, "with_cover.mkv"); err != nil {
+		t.Fatalf("ReencodeFile should ignore odd-dimension attached_pic via -map 0:V?: %v", err)
+	}
+	info, err := inspect.InspectLocal(context.Background(), outMKV)
+	if err != nil || len(info.Video) == 0 || info.Video[0].Codec != "HEVC" {
+		t.Fatalf("expected valid HEVC output, got info=%+v err=%v", info, err)
+	}
+
+	// Verify ENOSPC (exit 228) reports an actionable Portuguese disk-space error (Linux /dev/full).
+	if _, serr := os.Stat("/dev/full"); serr == nil {
+		fullErr := transfer.ReencodeFile(context.Background(), outMKV, "/dev/full", transfer.ReencodeOptions{
+			Enabled:        true,
+			ForceSameCodec: true,
+			VideoCodec:     "libx264",
+			Preset:         "ultrafast",
+		}, nil, "Lain - 01.mkv")
+		if fullErr == nil || !strings.Contains(strings.ToLower(fullErr.Error()), "espaço") {
+			t.Fatalf("expected clear disk space error when writing /dev/full, got: %v", fullErr)
+		}
+	}
+}
+
+func TestResolveRemoteTargetAnitsuBuckets(t *testing.T) {
+	c1, t1 := transfer.ResolveRemoteTarget(transfer.StreamOptions{RemoteDir: "gdrive:Animes"}, paths.Plan{
+		CommonDirPath: "Animes/0-9/86 Eighty-Six",
+		CommonDirName: "86 Eighty-Six",
+	})
+	if c1 != "86 Eighty-Six.tar.enc" || t1 != "gdrive:Animes/0-9/86 Eighty-Six.tar.enc" {
+		t.Fatalf("got (%q, %q)", c1, t1)
+	}
+
+	// Already inside bucket dir -> must not double-nest "Letra R/Letra R".
+	_, t2 := transfer.ResolveRemoteTarget(transfer.StreamOptions{RemoteDir: "gdrive:Animes/Letra R"}, paths.Plan{
+		CommonDirPath: "Animes/Letra R/Re-Zero",
+		CommonDirName: "Re-Zero",
+	})
+	if t2 != "gdrive:Animes/Letra R/Re-Zero.tar.enc" {
+		t.Fatalf("double-nested bucket: %q", t2)
+	}
+
+	// Anitsu 0-9/.hack edge case inherits source Anitsu bucket when container omitted.
+	_, t3 := transfer.ResolveRemoteTarget(transfer.StreamOptions{RemoteDir: "gdrive:Animes"}, paths.Plan{
+		CommonDirPath: "Animes/0-9/Hack (Franquia)/Hack Sign",
+		CommonDirName: "Hack Sign",
+	})
+	if t3 != "gdrive:Animes/0-9/Hack Sign.tar.enc" {
+		t.Fatalf("expected inherited 0-9 bucket for Hack Sign, got %q", t3)
+	}
+
+	// Flat bypass skips bucket creation.
+	_, t4 := transfer.ResolveRemoteTarget(transfer.StreamOptions{RemoteDir: "gdrive:Animes", Flat: true}, paths.Plan{
+		CommonDirName: "Re-Zero",
+	})
+	if t4 != "gdrive:Animes/Re-Zero.tar.enc" {
+		t.Fatalf("expected flat target gdrive:Animes/Re-Zero.tar.enc, got %q", t4)
 	}
 }

@@ -39,7 +39,23 @@ type cloudFoldersCache struct {
 const cloudFoldersSchemaVersion = 1
 
 func LoadCloudFoldersCache(maxAge time.Duration) ([]Entry, bool) {
-	raw, err := os.ReadFile(config.CloudFoldersCachePath())
+	return loadFolderIndexCache(config.CloudFoldersCachePath(), maxAge)
+}
+
+func SaveCloudFoldersCache(entries []Entry) error {
+	return saveFolderIndexCache(config.CloudFoldersCachePath(), entries)
+}
+
+func LoadCloudOSTFoldersCache(maxAge time.Duration) ([]Entry, bool) {
+	return loadFolderIndexCache(config.CloudOSTFoldersCachePath(), maxAge)
+}
+
+func SaveCloudOSTFoldersCache(entries []Entry) error {
+	return saveFolderIndexCache(config.CloudOSTFoldersCachePath(), entries)
+}
+
+func loadFolderIndexCache(cachePath string, maxAge time.Duration) ([]Entry, bool) {
+	raw, err := os.ReadFile(cachePath)
 	if err != nil {
 		return nil, false
 	}
@@ -56,7 +72,7 @@ func LoadCloudFoldersCache(maxAge time.Duration) ([]Entry, bool) {
 	return c.Entries, true
 }
 
-func SaveCloudFoldersCache(entries []Entry) error {
+func saveFolderIndexCache(cachePath string, entries []Entry) error {
 	data, err := json.Marshal(cloudFoldersCache{
 		Version:   cloudFoldersSchemaVersion,
 		FetchedAt: time.Now().Unix(),
@@ -65,20 +81,39 @@ func SaveCloudFoldersCache(entries []Entry) error {
 	if err != nil {
 		return err
 	}
-	return config.WriteFileSecure(config.CloudFoldersCachePath(), data)
+	return config.WriteFileSecure(cachePath, data)
 }
 
 // FetchCloudFolders scans top-level anime categories and alphabetical/seasonal
 // bucket folders directly on Anitsu Cloud so MAL matching can find newly added
 // anime, movies, and OVAs that are not yet indexed by the external Jikan worker.
 func FetchCloudFolders(ctx context.Context, forceRefresh bool, listFn CloudListFunc) ([]Entry, error) {
+	return fetchCategoryFolders(ctx, forceRefresh, listFn, config.CloudFoldersCachePath(), func(rootName string) bool {
+		return !isNonAnimeRootCategory(rootName)
+	})
+}
+
+// FetchCloudOSTFolders scans top-level OST/music categories (e.g. "OSTs", "Músicas",
+// "Soundtracks") directly on Anitsu Cloud and caches them separately for optional
+// OST downloads alongside anime transfers.
+func FetchCloudOSTFolders(ctx context.Context, forceRefresh bool, listFn CloudListFunc) ([]Entry, error) {
+	return fetchCategoryFolders(ctx, forceRefresh, listFn, config.CloudOSTFoldersCachePath(), isOSTRootCategory)
+}
+
+func fetchCategoryFolders(
+	ctx context.Context,
+	forceRefresh bool,
+	listFn CloudListFunc,
+	cachePath string,
+	acceptRoot func(name string) bool,
+) ([]Entry, error) {
 	if !forceRefresh {
-		if cached, ok := LoadCloudFoldersCache(CloudFoldersCacheTTL); ok {
+		if cached, ok := loadFolderIndexCache(cachePath, CloudFoldersCacheTTL); ok {
 			return cached, nil
 		}
 	}
 	if listFn == nil {
-		if stale, ok := LoadCloudFoldersCache(0); ok {
+		if stale, ok := loadFolderIndexCache(cachePath, 0); ok {
 			return stale, nil
 		}
 		return nil, nil
@@ -89,7 +124,7 @@ func FetchCloudFolders(ctx context.Context, forceRefresh bool, listFn CloudListF
 
 	rootItems, err := listFn(scanCtx, "")
 	if err != nil {
-		if stale, ok := LoadCloudFoldersCache(0); ok {
+		if stale, ok := loadFolderIndexCache(cachePath, 0); ok {
 			return stale, nil
 		}
 		return nil, err
@@ -105,7 +140,7 @@ func FetchCloudFolders(ctx context.Context, forceRefresh bool, listFn CloudListF
 		if !it.IsDirectory || strings.TrimSpace(it.Name) == "" {
 			continue
 		}
-		if isNonAnimeRootCategory(it.Name) {
+		if !acceptRoot(it.Name) {
 			continue
 		}
 		queue = append(queue, dirTask{path: strings.Trim(it.Name, "/"), depth: 1})
@@ -137,9 +172,9 @@ func FetchCloudFolders(ctx context.Context, forceRefresh bool, listFn CloudListF
 		mu.Unlock()
 	}
 
-	// Breadth-first scan by depth (depth 1: categories like Animes/Filmes;
-	// depth 2: bucket dirs like Animes/Letra R, Animes/0-9; depth 3: sub-buckets
-	// like Animes/Temporada/2026). Actual anime folders are NEVER descended into.
+	// Breadth-first scan by depth (depth 1: categories like Animes/Filmes/OSTs;
+	// depth 2: bucket dirs like Letra R, 0-9; depth 3: sub-buckets). Actual
+	// item folders are NEVER descended into.
 	for len(queue) > 0 && scanCtx.Err() == nil {
 		level := queue
 		queue = nil
@@ -189,7 +224,7 @@ func FetchCloudFolders(ctx context.Context, forceRefresh bool, listFn CloudListF
 	}
 
 	if len(entries) > 0 {
-		_ = SaveCloudFoldersCache(entries)
+		_ = saveFolderIndexCache(cachePath, entries)
 	}
 	return entries, nil
 }
@@ -224,6 +259,15 @@ func MergeEntries(primary, extra []Entry) []Entry {
 	return out
 }
 
+func isOSTRootCategory(name string) bool {
+	n := Normalize(name)
+	switch n {
+	case "ost", "osts", "soundtrack", "soundtracks", "musica", "musicas", "music":
+		return true
+	}
+	return strings.HasPrefix(n, "ost")
+}
+
 func isNonAnimeRootCategory(name string) bool {
 	n := Normalize(name)
 	switch n {
@@ -236,65 +280,169 @@ func isNonAnimeRootCategory(name string) bool {
 		"dorama", "doramas", "liveaction":
 		return true
 	}
-	return strings.HasPrefix(n, "manga") || strings.HasPrefix(n, "lightnovel")
+	return strings.HasPrefix(n, "manga") || strings.HasPrefix(n, "lightnovel") || isOSTRootCategory(name)
+}
+
+// MatchOSTEntries finds OST entries from ostIndex that match the given anime
+// title variants (folder name, display title, alt titles). Uses exact stripped
+// matching or safe word-boundary prefix matching to avoid false positives.
+func MatchOSTEntries(ostIndex []Entry, titleVariants []string) []Entry {
+	if len(ostIndex) == 0 || len(titleVariants) == 0 {
+		return nil
+	}
+	exactTargets := make(map[string]struct{}, len(titleVariants)*2)
+	var prefixWords [][]string
+
+	for _, t := range titleVariants {
+		cleaned := StripOSTSuffixes(t)
+		if nk := Normalize(cleaned); nk != "" {
+			exactTargets[nk] = struct{}{}
+		}
+		if orig := Normalize(t); orig != "" {
+			exactTargets[orig] = struct{}{}
+		}
+		ws := ostNormWords(cleaned)
+		if len(ws) >= 2 && joinedOSTWordLen(ws) >= 8 {
+			prefixWords = append(prefixWords, ws)
+		}
+	}
+
+	seen := make(map[string]struct{}, 4)
+	var matched []Entry
+	for _, e := range ostIndex {
+		key := normFolderKey(e.Folder())
+		if key == "" {
+			continue
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		candName := StripOSTSuffixes(e.Name)
+		candNorm := Normalize(candName)
+		if candNorm == "" {
+			continue
+		}
+		hit := false
+		if _, ok := exactTargets[candNorm]; ok {
+			hit = true
+		} else if _, ok := exactTargets[Normalize(e.Name)]; ok {
+			hit = true
+		} else {
+			candWords := ostNormWords(candName)
+			for _, tw := range prefixWords {
+				if len(candWords) >= len(tw) && ostWordPrefix(candWords, tw) {
+					hit = true
+					break
+				}
+			}
+		}
+		if hit {
+			seen[key] = struct{}{}
+			matched = append(matched, e)
+		}
+	}
+	return matched
+}
+
+// StripOSTSuffixes removes trailing bracket tags and common soundtrack markers
+// (e.g. "[FLAC]", "(2016)", "Original Soundtrack", "OST", "Complete Collection").
+func StripOSTSuffixes(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	// Strip bracket/paren groups iteratively from ends and inline tags.
+	for _, openClose := range [][2]byte{{'[', ']'}, {'(', ')'}} {
+		for {
+			start := strings.IndexByte(s, openClose[0])
+			if start < 0 {
+				break
+			}
+			end := strings.IndexByte(s[start:], openClose[1])
+			if end < 0 {
+				break
+			}
+			s = strings.TrimSpace(s[:start] + " " + s[start+end+1:])
+		}
+	}
+	suffixes := []string{
+		"original soundtrack complete",
+		"original soundtracks",
+		"original soundtrack",
+		"complete song collection",
+		"complete soundtrack",
+		"theme song collection",
+		"theme songs",
+		"character song collection",
+		"character songs",
+		"vocal collection",
+		"vocal album",
+		"soundtrack collection",
+		"soundtracks",
+		"soundtrack",
+		"ost complete",
+		"osts",
+		"ost",
+		"trilha sonora",
+		"bgm",
+	}
+	for iter := 0; iter < 4; iter++ {
+		changed := false
+		lower := strings.ToLower(strings.TrimRight(s, " -:_–—/"))
+		for _, suf := range suffixes {
+			if strings.HasSuffix(lower, " "+suf) || strings.HasSuffix(lower, "-"+suf) || strings.HasSuffix(lower, "_"+suf) {
+				cut := len(lower) - len(suf)
+				cand := strings.TrimSpace(strings.TrimRight(s[:cut], " -:_–—/"))
+				if len(Normalize(cand)) >= 4 {
+					s = cand
+					changed = true
+					break
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	return strings.TrimSpace(s)
+}
+
+func ostNormWords(s string) []string {
+	fields := strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	out := make([]string, 0, len(fields))
+	for _, f := range fields {
+		if nf := Normalize(f); nf != "" {
+			out = append(out, nf)
+		}
+	}
+	return out
+}
+
+func joinedOSTWordLen(words []string) int {
+	n := 0
+	for _, w := range words {
+		n += len(w)
+	}
+	return n
+}
+
+func ostWordPrefix(full, prefix []string) bool {
+	if len(prefix) == 0 || len(prefix) > len(full) {
+		return false
+	}
+	for i := range prefix {
+		if full[i] != prefix[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // IsBucketFolderName reports whether a folder directly inside a top-level
 // category (e.g. inside "Animes/" or "Filmes/") is a grouping container like
 // "0-9", "Letra R", "A", "Em Lançamento", or "2025" rather than an anime title.
 func IsBucketFolderName(name string) bool {
-	trimmed := strings.TrimSpace(name)
-	if trimmed == "" {
-		return false
-	}
-	lower := strings.ToLower(trimmed)
-	normed := Normalize(trimmed)
-
-	// Single letter / symbol bucket: "#", "A".."Z"
-	runes := []rune(trimmed)
-	if len(runes) == 1 && (runes[0] == '#' || unicode.IsLetter(runes[0])) {
-		return true
-	}
-
-	// Range / numeric buckets: "0-9", "0 - 9", "A-Z", "A - F", etc.
-	switch normed {
-	case "09", "az", "0z", "numeros", "simbolos",
-		"animes", "filmes", "movies", "ovas", "ova", "especiais", "specials",
-		"lancamentos", "emlancamento", "emandamento", "temporada", "temporadas",
-		"novos", "recentes", "outros", "dublados", "dublado", "legendados", "legendado",
-		"completos", "completo", "colecao", "colecoes", "classicos", "donghua", "donghuas",
-		"bluray", "bd", "4k", "1080p", "720p":
-		return true
-	}
-
-	// "Letra A", "Letra B", "Letra #", "Letra 0-9"
-	if strings.HasPrefix(lower, "letra ") || strings.HasPrefix(lower, "letras ") {
-		return true
-	}
-
-	// Year buckets: "2024", "2025", "2026"
-	if len(trimmed) == 4 && isAllDigits(trimmed) && (strings.HasPrefix(trimmed, "19") || strings.HasPrefix(trimmed, "20")) {
-		return true
-	}
-
-	// Seasonal/category prefixes: "Temporada 2025", "Animes 2025", "Em Lançamento ..."
-	for _, pref := range []string{
-		"temporada ", "season ", "em lancamento", "em lançamento",
-		"em andamento", "lancamentos ", "lançamentos ", "animes ", "filmes ",
-	} {
-		if strings.HasPrefix(lower, pref) {
-			return true
-		}
-	}
-
-	return false
-}
-
-func isAllDigits(s string) bool {
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return len(s) > 0
+	return paths.IsBucketFolderName(name)
 }

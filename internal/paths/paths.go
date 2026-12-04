@@ -7,11 +7,12 @@ import (
 	"unicode"
 )
 
-// PlannedItem maps an Anitsu remote path (or cover virtual item) to its
-// normalized relative path rooted at the lowest common ancestor directory.
+// PlannedItem maps an Anitsu remote path (or local upload path / cover virtual
+// item) to its normalized relative path rooted at the anime directory.
 type PlannedItem struct {
 	RemotePath string // exact remote path on Anitsu (preserved verbatim, including any trailing spaces)
-	RelPath    string // slash-separated safe path starting at CommonDir (used in tar & local dest)
+	LocalPath  string // optional local source file path (used by local directory uploads)
+	RelPath    string // slash-separated safe path starting at the anime folder (used in tar & local dest)
 	Size       int64
 	IsCover    bool
 	CoverData  []byte
@@ -19,10 +20,11 @@ type PlannedItem struct {
 
 // Plan represents the resolved file structure and container naming for a batch.
 type Plan struct {
-	// CommonDirPath is the full remote directory path of the lowest common ancestor
-	// (e.g. "Animes/Letra R/Re-Zero"), or "" if files share no common directory.
+	// CommonDirPath is the full remote directory path shared across the anime
+	// folders in this batch (e.g. "Animes/Letra R/Re-Zero"), or "" if none.
 	CommonDirPath string
-	// CommonDirName is the leaf folder name of the LCA (e.g. "Re-Zero"), or "" if none.
+	// CommonDirName is the leaf folder name of CommonDirPath (e.g. "Re-Zero"),
+	// used as the default container filename when --container is omitted.
 	CommonDirName string
 	// Items are naturally sorted by RelPath.
 	Items []PlannedItem
@@ -99,31 +101,45 @@ func JoinRemote(base, name string) string {
 	return base + "/" + name
 }
 
-// BuildPlan computes the Lowest Common Ancestor (LCA) directory across all input
-// items and produces safe relative paths rooted at that common folder.
+// BuildPlan groups each item inside its anime directory (stripping category
+// and alphabetical/seasonal bucket folders such as "Animes/Letra R/") and
+// computes CommonDirPath/CommonDirName for container naming.
 //
-// Example:
+// Example (single anime with nested release folder):
 //
-//	Animes/Letra R/Re-Zero/S1/ep1.mkv
-//	Animes/Letra R/Re-Zero/S2/ep1.mkv
+//	Animes/Letra S/Serial Experiments Lain/BD 1080p/ep1.mkv
 //
-// -> CommonDirPath = "Animes/Letra R/Re-Zero", CommonDirName = "Re-Zero"
-// -> RelPaths: "Re-Zero/S1/ep1.mkv", "Re-Zero/S2/ep1.mkv"
+// -> CommonDirName = "Serial Experiments Lain"
+// -> RelPath: "Serial Experiments Lain/BD 1080p/ep1.mkv"
 //
 // Example (multi-anime):
 //
 //	Animes/Letra R/Re-Zero/ep1.mkv
 //	Animes/Letra B/Bleach/ep1.mkv
 //
-// -> CommonDirPath = "Animes", CommonDirName = "Animes"
-// -> RelPaths: "Animes/Letra R/Re-Zero/ep1.mkv", "Animes/Letra B/Bleach/ep1.mkv"
+// -> CommonDirName = "Animes"
+// -> RelPaths: "Re-Zero/ep1.mkv", "Bleach/ep1.mkv"
 func BuildPlan(items []PlannedItem) Plan {
+	return BuildPlanWithFolders(items, nil)
+}
+
+// BuildPlanWithFolders behaves like BuildPlan while honoring explicit catalog
+// anime folder prefixes (e.g. "Animes/0-9/86 Eighty-Six") whenever present.
+func BuildPlanWithFolders(items []PlannedItem, knownAnimeFolders []string) Plan {
 	if len(items) == 0 {
 		return Plan{}
 	}
 
+	knownSegs := make([][]string, 0, len(knownAnimeFolders))
+	for _, kf := range knownAnimeFolders {
+		if ks := SplitRemote(kf); len(ks) > 0 {
+			knownSegs = append(knownSegs, ks)
+		}
+	}
+
 	splitAll := make([][]string, len(items))
-	var commonDir []string
+	animeIdxs := make([]int, len(items))
+	var commonAnimeAncestor []string
 
 	for i, it := range items {
 		segs := SplitRemote(it.RemotePath)
@@ -132,33 +148,46 @@ func BuildPlan(items []PlannedItem) Plan {
 		if len(segs) > 1 {
 			dirSegs = segs[:len(segs)-1]
 		}
+
+		animeIdx := matchKnownFolderIndex(dirSegs, knownSegs)
+		if animeIdx < 0 {
+			animeIdx = InferAnimeRootIndex(dirSegs)
+		}
+		animeIdxs[i] = animeIdx
+
+		var animeDirSegs []string
+		if animeIdx >= 0 && animeIdx < len(dirSegs) {
+			animeDirSegs = dirSegs[:animeIdx+1]
+		}
 		if i == 0 {
-			commonDir = append([]string(nil), dirSegs...)
+			commonAnimeAncestor = append([]string(nil), animeDirSegs...)
 		} else {
-			limit := len(commonDir)
-			if len(dirSegs) < limit {
-				limit = len(dirSegs)
+			limit := len(commonAnimeAncestor)
+			if len(animeDirSegs) < limit {
+				limit = len(animeDirSegs)
 			}
 			k := 0
-			for k < limit && commonDir[k] == dirSegs[k] {
+			for k < limit && commonAnimeAncestor[k] == animeDirSegs[k] {
 				k++
 			}
-			commonDir = commonDir[:k]
+			commonAnimeAncestor = commonAnimeAncestor[:k]
 		}
 	}
 
-	stripCount := 0
 	commonDirPath := ""
 	commonDirName := ""
-	if len(commonDir) > 0 {
-		stripCount = len(commonDir) - 1
-		commonDirPath = strings.Join(commonDir, "/")
-		commonDirName = commonDir[len(commonDir)-1]
+	if len(commonAnimeAncestor) > 0 {
+		commonDirPath = strings.Join(commonAnimeAncestor, "/")
+		commonDirName = commonAnimeAncestor[len(commonAnimeAncestor)-1]
 	}
 
 	planned := make([]PlannedItem, 0, len(items))
 	for i, it := range items {
 		segs := splitAll[i]
+		stripCount := 0
+		if animeIdxs[i] > 0 && animeIdxs[i] < len(segs) {
+			stripCount = animeIdxs[i]
+		}
 		relSegs := segs
 		if stripCount > 0 && stripCount < len(segs) {
 			relSegs = segs[stripCount:]
@@ -175,7 +204,7 @@ func BuildPlan(items []PlannedItem) Plan {
 	}
 
 	// Natural sort matching AniGUI order (covers first within their directory).
-	sortPlanned(planned)
+	SortPlanned(planned)
 
 	return Plan{
 		CommonDirPath: commonDirPath,
@@ -184,8 +213,212 @@ func BuildPlan(items []PlannedItem) Plan {
 	}
 }
 
-func sortPlanned(items []PlannedItem) {
-	// Insertion/quicksort via slice sort; simple O(n log n) stdlib-free or slices.SortFunc
+func matchKnownFolderIndex(dirSegs []string, knownSegs [][]string) int {
+	bestLen := 0
+	for _, ks := range knownSegs {
+		if len(ks) > len(dirSegs) || len(ks) <= bestLen {
+			continue
+		}
+		match := true
+		for i := range ks {
+			if !strings.EqualFold(strings.TrimSpace(dirSegs[i]), strings.TrimSpace(ks[i])) {
+				match = false
+				break
+			}
+		}
+		if match {
+			bestLen = len(ks)
+		}
+	}
+	if bestLen > 0 {
+		return bestLen - 1
+	}
+	return -1
+}
+
+// InferAnimeRootIndex returns the index inside dirSegs corresponding to the
+// anime directory (skipping top-level category and alphabetical/seasonal
+// buckets such as "Animes", "Letra R", "0-9", or "Temporada 2025").
+// Returns -1 when dirSegs is empty.
+func InferAnimeRootIndex(dirSegs []string) int {
+	if len(dirSegs) == 0 {
+		return -1
+	}
+	for i := 0; i < len(dirSegs)-1; i++ {
+		if isAlphabetBucket(dirSegs[i]) {
+			return i + 1
+		}
+		if IsBucketFolderName(dirSegs[i]) {
+			continue
+		}
+		return i
+	}
+	return len(dirSegs) - 1
+}
+
+func isAlphabetBucket(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	normed := foldAlphaNumLower(trimmed)
+	runes := []rune(trimmed)
+	if len(runes) == 1 && (runes[0] == '#' || unicode.IsLetter(runes[0])) {
+		return true
+	}
+	if normed == "09" || normed == "az" || normed == "0z" {
+		return true
+	}
+	return strings.HasPrefix(lower, "letra ") || strings.HasPrefix(lower, "letras ")
+}
+
+// IsBucketFolderName reports whether a folder inside a media tree (e.g.
+// "Animes", "Filmes", "0-9", "Letra R", "A", "Em Lançamento", or "2025") is a
+// category/grouping container rather than an anime title directory.
+func IsBucketFolderName(name string) bool {
+	if isAlphabetBucket(name) {
+		return true
+	}
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	normed := foldAlphaNumLower(trimmed)
+
+	switch normed {
+	case "numeros", "simbolos",
+		"anime", "animes", "filme", "filmes", "movie", "movies",
+		"serie", "series", "ova", "ovas", "especial", "especiais", "specials",
+		"lancamentos", "emlancamento", "emandamento", "temporada", "temporadas",
+		"novos", "recentes", "outros", "dublados", "dublado", "legendados", "legendado",
+		"completos", "completo", "colecao", "colecoes", "classicos", "donghua", "donghuas",
+		"ost", "osts", "soundtrack", "soundtracks", "musica", "musicas", "music",
+		"bluray", "bd", "4k", "1080p", "720p":
+		return true
+	}
+
+	if len(trimmed) == 4 && isAllASCII4Digits(trimmed) && (strings.HasPrefix(trimmed, "19") || strings.HasPrefix(trimmed, "20")) {
+		return true
+	}
+
+	for _, pref := range []string{
+		"temporada ", "season ", "em lancamento", "em lançamento",
+		"em andamento", "lancamentos ", "lançamentos ", "animes ", "animes(", "filmes ", "filmes(",
+		"donghuas ", "ovas ", "doramas ", "series ", "séries ",
+	} {
+		if strings.HasPrefix(lower, pref) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsAnitsuBucketFolder reports whether seg is an Anitsu top-level grouping
+// bucket ("0-9" or "Letra A".."Letra Z").
+func IsAnitsuBucketFolder(seg string) bool {
+	trimmed := strings.TrimSpace(seg)
+	if trimmed == "" {
+		return false
+	}
+	if trimmed == "0-9" || trimmed == "0–9" {
+		return true
+	}
+	if len(trimmed) == len("Letra A") && strings.EqualFold(trimmed[:len("Letra ")], "Letra ") {
+		c := trimmed[len("Letra ")]
+		return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+	}
+	return false
+}
+
+// ExtractAnitsuBucket scans a remote path (e.g. "Animes/0-9/Hack (Franquia)/...")
+// and returns the normalized Anitsu bucket ("0-9" or "Letra A".."Letra Z") if present.
+func ExtractAnitsuBucket(remotePath string) string {
+	for _, seg := range SplitRemote(remotePath) {
+		if IsAnitsuBucketFolder(seg) {
+			trimmed := strings.TrimSpace(seg)
+			if trimmed == "0-9" || trimmed == "0–9" {
+				return "0-9"
+			}
+			c := trimmed[len("Letra ")]
+			if c >= 'a' && c <= 'z' {
+				c -= 'a' - 'A'
+			}
+			return "Letra " + string(c)
+		}
+	}
+	return ""
+}
+
+// AnitsuBucketForName returns Anitsu Cloud's alphabetical or numeric/symbol
+// bucket folder name ("0-9" or "Letra A".."Letra Z") for an anime directory or
+// container filename (folding accented Latin letters like "Übel Blatt" -> "Letra U").
+func AnitsuBucketForName(name string) string {
+	clean := strings.TrimSpace(name)
+	for _, suf := range []string{".tar.enc", ".TAR.ENC", ".enc", ".ENC"} {
+		if strings.HasSuffix(clean, suf) {
+			clean = strings.TrimSpace(strings.TrimSuffix(clean, suf))
+			break
+		}
+	}
+	if clean == "" {
+		return "0-9"
+	}
+	r := []rune(clean)[0]
+	folded := foldLatinRuneLower(unicode.ToLower(r))
+	if folded >= 'a' && folded <= 'z' {
+		return "Letra " + string(folded-('a'-'A'))
+	}
+	return "0-9"
+}
+
+func foldLatinRuneLower(r rune) rune {
+	switch r {
+	case 'á', 'à', 'â', 'ã', 'ä':
+		return 'a'
+	case 'é', 'ê', 'è', 'ë':
+		return 'e'
+	case 'í', 'ì', 'î', 'ï':
+		return 'i'
+	case 'ñ':
+		return 'n'
+	case 'ó', 'ô', 'õ', 'ò', 'ö':
+		return 'o'
+	case 'ú', 'û', 'ù', 'ü':
+		return 'u'
+	case 'ý', 'ÿ':
+		return 'y'
+	case 'ç':
+		return 'c'
+	default:
+		return r
+	}
+}
+
+func foldAlphaNumLower(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(foldLatinRuneLower(r))
+		}
+	}
+	return b.String()
+}
+
+func isAllASCII4Digits(s string) bool {
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return len(s) == 4
+}
+
+// SortPlanned sorts planned items naturally by directory and filename (covers first).
+func SortPlanned(items []PlannedItem) {
+	// Insertion sort preserves deterministic order cleanly for typical batch sizes.
 	for i := 1; i < len(items); i++ {
 		cur := items[i]
 		j := i - 1

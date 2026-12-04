@@ -137,6 +137,11 @@ func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.tab = TabTransfers
 		}
 		return m, nil
+	case "D":
+		if len(items) > 0 {
+			return m, m.openDownloadModal(items)
+		}
+		return m, nil
 	case "s":
 		if len(items) > 0 {
 			return m, m.openStreamModal(items, false)

@@ -23,6 +23,7 @@ type LocalDownloadOptions struct {
 	Concurrency int  // simultaneous files
 	MinPartSize int64
 	Force       bool
+	Reencode    ReencodeOptions
 	Tracker     *Tracker
 }
 
@@ -45,6 +46,11 @@ func DownloadLocal(ctx context.Context, client *anitsu.Client, plan paths.Plan, 
 	if len(plan.Items) == 0 {
 		return errors.New("nenhum arquivo para baixar")
 	}
+	if opts.Reencode.Enabled {
+		if _, err := ResolveFFmpeg(opts.Reencode.Bin); err != nil {
+			return err
+		}
+	}
 	if opts.Threads < 1 {
 		opts.Threads = 4
 	}
@@ -59,6 +65,10 @@ func DownloadLocal(ctx context.Context, client *anitsu.Client, plan paths.Plan, 
 	if tracker == nil {
 		tracker = NewTracker("Download local", nil)
 	}
+
+	// Limit concurrent FFmpeg processes to 1 so parallel downloads keep running
+	// at full network speed without saturating CPU/RAM during transcoding.
+	encodeSem := make(chan struct{}, 1)
 
 	names := make([]string, len(plan.Items))
 	sizes := make([]int64, len(plan.Items))
@@ -80,6 +90,11 @@ func DownloadLocal(ctx context.Context, client *anitsu.Client, plan paths.Plan, 
 	)
 
 	workers := opts.Concurrency
+	if opts.Reencode.Enabled {
+		if totalRAM := systemTotalRAMBytes(); totalRAM > 0 && totalRAM <= 5<<30 && workers > 1 {
+			workers = 1
+		}
+	}
 	if workers > len(plan.Items) {
 		workers = len(plan.Items)
 	}
@@ -95,7 +110,7 @@ func DownloadLocal(ctx context.Context, client *anitsu.Client, plan paths.Plan, 
 				if !tracker.WaitIfPaused(ctx.Done()) {
 					return
 				}
-				err := downloadSingleItem(ctx, client, j.item, opts, tracker)
+				err := downloadSingleItem(ctx, client, j.item, opts, encodeSem, tracker)
 				if err != nil {
 					if errors.Is(err, context.Canceled) {
 						tracker.UpdateFile(j.item.RelPath, -1, j.item.Size, "cancelado", "")
@@ -146,6 +161,7 @@ func downloadSingleItem(
 	client *anitsu.Client,
 	item paths.PlannedItem,
 	opts LocalDownloadOptions,
+	encodeSem chan struct{},
 	tracker *Tracker,
 ) error {
 	dest := paths.LocalPath(opts.DestDir, item.RelPath)
@@ -176,22 +192,124 @@ func downloadSingleItem(
 		partialOK = pr.Partial
 	}
 
-	// Skip already completed file unless Force is set.
-	if !opts.Force && total > 0 {
-		if info, err := os.Stat(dest); err == nil && info.Size() == total {
+	reencodeVideo := opts.Reencode.Enabled && IsVideoFile(dest)
+	if !reencodeVideo {
+		// Skip already completed file unless Force is set.
+		if !opts.Force && total > 0 {
+			if info, err := os.Stat(dest); err == nil && info.Size() == total {
+				tracker.AddBytes(total)
+				tracker.UpdateFile(item.RelPath, total, total, "pulado", "")
+				return nil
+			}
+		}
+
+		tracker.UpdateFile(item.RelPath, 0, total, "baixando", "")
+		if err := fetchRemoteFileToPath(ctx, client, item.RemotePath, item.RelPath, dest, total, partialOK, opts, tracker); err != nil {
+			return err
+		}
+		tracker.UpdateFile(item.RelPath, total, total, "ok", "")
+		return nil
+	}
+
+	finalDest := ReencodeOutputLocalPath(dest)
+	finalRel := ReencodeOutputRelPath(item.RelPath)
+	rawPath := finalDest + ".src"
+	_, hasSrc := os.Stat(rawPath)
+	_, hasSrcPart := os.Stat(rawPath + ".part")
+
+	// Skip if an already re-encoded output exists cleanly (unless --force).
+	if !opts.Force && hasSrc != nil && hasSrcPart != nil {
+		if info, err := os.Stat(finalDest); err == nil && info.Size() > 0 && (total <= 0 || info.Size() != total) {
 			tracker.AddBytes(total)
 			tracker.UpdateFile(item.RelPath, total, total, "pulado", "")
 			return nil
 		}
 	}
 
-	tracker.UpdateFile(item.RelPath, 0, total, "baixando", "")
+	// If the exact original file is already on disk, transcode it in place cleanly.
+	encodeInput := rawPath
+	removeInputAfter := true
+	if !opts.Force && total > 0 && hasSrc != nil && hasSrcPart != nil {
+		if info, err := os.Stat(dest); err == nil && info.Size() == total {
+			tracker.AddBytes(total)
+			encodeInput = dest
+			removeInputAfter = dest != finalDest
+		}
+	}
 
-	// Choose parallel WriteAt vs single sequential stream.
+	if encodeInput == rawPath {
+		if info, err := os.Stat(rawPath); err == nil && total > 0 && info.Size() == total {
+			tracker.AddBytes(total)
+		} else {
+			tracker.UpdateFile(item.RelPath, 0, total, "baixando", "")
+			if err := fetchRemoteFileToPath(ctx, client, item.RemotePath, item.RelPath, rawPath, total, partialOK, opts, tracker); err != nil {
+				return err
+			}
+		}
+	}
+
+	dec := DecideLocalReencode(ctx, encodeInput, opts.Reencode)
+	if dec.SkipAll {
+		if encodeInput == rawPath {
+			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+				return err
+			}
+			if err := os.Rename(rawPath, dest); err != nil {
+				return fmt.Errorf("mover vídeo %s: %w", item.RelPath, err)
+			}
+		}
+		codecTag := dec.DetectedCodec
+		if codecTag == "" {
+			codecTag = opts.Reencode.TargetCodecLabel()
+		}
+		tracker.SetActivity(fmt.Sprintf("ffmpeg: pulado (%s já em %s)", paths.SafeName(filepath.Base(dest)), codecTag))
+		status := "ok"
+		if encodeInput == dest {
+			status = "pulado"
+		}
+		tracker.UpdateFile(item.RelPath, total, total, status, "")
+		return nil
+	}
+
+	select {
+	case encodeSem <- struct{}{}:
+		defer func() { <-encodeSem }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if !tracker.WaitIfPaused(ctx.Done()) {
+		return context.Canceled
+	}
+
+	tracker.UpdateFile(item.RelPath, total, total, "re-enc", "")
+	tmpOut := finalDest + ".reenc.mkv"
+	if err := ReencodeFile(ctx, encodeInput, tmpOut, dec.EffectiveOpts, tracker, finalRel); err != nil {
+		_ = os.Remove(tmpOut)
+		return err
+	}
+	if err := os.Rename(tmpOut, finalDest); err != nil {
+		_ = os.Remove(tmpOut)
+		return fmt.Errorf("mover vídeo re-encodado %s: %w", finalRel, err)
+	}
+	if removeInputAfter {
+		_ = os.Remove(encodeInput)
+	}
+	tracker.UpdateFile(item.RelPath, total, total, "ok", "")
+	return nil
+}
+
+func fetchRemoteFileToPath(
+	ctx context.Context,
+	client *anitsu.Client,
+	remotePath, relPath, dest string,
+	total int64,
+	partialOK bool,
+	opts LocalDownloadOptions,
+	tracker *Tracker,
+) error {
 	if opts.Threads > 1 && partialOK && total >= opts.MinPartSize*2 {
-		err := downloadParallelWriteAt(ctx, client, item.RemotePath, item.RelPath, dest, total, opts.Threads, opts.MinPartSize, tracker)
+		err := downloadParallelWriteAt(ctx, client, remotePath, relPath, dest, total, opts.Threads, opts.MinPartSize, tracker)
 		if err == nil {
-			tracker.UpdateFile(item.RelPath, total, total, "ok", "")
 			return nil
 		}
 		if !errors.Is(err, anitsu.ErrRangeIgnored) {
@@ -201,12 +319,7 @@ func downloadSingleItem(
 		_ = os.Remove(dest + ".part.state")
 		_ = os.Remove(dest + ".part")
 	}
-
-	if err := downloadSequential(ctx, client, item.RemotePath, item.RelPath, dest, total, tracker); err != nil {
-		return err
-	}
-	tracker.UpdateFile(item.RelPath, total, total, "ok", "")
-	return nil
+	return downloadSequential(ctx, client, remotePath, relPath, dest, total, tracker)
 }
 
 func downloadSequential(
