@@ -1,0 +1,414 @@
+package tui
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/paths"
+	"anicli-tui/internal/transfer"
+)
+
+type localDirEntry struct {
+	Name  string
+	Path  string
+	IsDir bool
+	Size  int64
+}
+
+func newLocalAddInput() textinput.Model {
+	in := textinput.New()
+	in.Placeholder = "Ex.: ~/Videos/Re-Zero ou /caminho/ep.mkv"
+	in.CharLimit = 512
+	return in
+}
+
+func (m *Model) defaultLocalStartDir() string {
+	candidates := []string{strings.TrimSpace(m.settings.DownloadDir)}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidates = append(candidates, home)
+	}
+	if cwd, err := os.Getwd(); err == nil && cwd != "" {
+		candidates = append(candidates, cwd)
+	}
+	for _, c := range candidates {
+		if c == "" {
+			continue
+		}
+		expanded := paths.ExpandLocalPath(c)
+		if st, err := os.Stat(expanded); err == nil && st.IsDir() {
+			return expanded
+		}
+	}
+	return "/"
+}
+
+func (m *Model) ensureLocalLoaded() {
+	if m.localLoaded && m.localDir != "" {
+		return
+	}
+	m.loadLocalDir(m.defaultLocalStartDir(), "")
+}
+
+func (m *Model) loadLocalDir(dir, focusName string) {
+	expanded := paths.ExpandLocalPath(dir)
+	if expanded == "" {
+		expanded = m.defaultLocalStartDir()
+	}
+	abs, err := filepath.Abs(expanded)
+	if err != nil {
+		m.localErr = err.Error()
+		m.localLoaded = true
+		return
+	}
+	entries, err := os.ReadDir(abs)
+	if err != nil {
+		m.localErr = err.Error()
+		m.localLoaded = true
+		return
+	}
+
+	m.localErr = ""
+	m.localDir = abs
+	m.localLoaded = true
+
+	out := make([]localDirEntry, 0, len(entries))
+	for _, e := range entries {
+		name := e.Name()
+		isDir := e.IsDir()
+		var sz int64
+		if info, ierr := e.Info(); ierr == nil {
+			sz = info.Size()
+			if e.Type()&os.ModeSymlink != 0 {
+				if targetSt, serr := os.Stat(filepath.Join(abs, name)); serr == nil {
+					isDir = targetSt.IsDir()
+					sz = targetSt.Size()
+				}
+			}
+		}
+		out = append(out, localDirEntry{
+			Name:  name,
+			Path:  filepath.Join(abs, name),
+			IsDir: isDir,
+			Size:  sz,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].IsDir != out[j].IsDir {
+			return out[i].IsDir
+		}
+		return paths.NaturalCompare(out[i].Name, out[j].Name) < 0
+	})
+	m.localAll = out
+	m.localCur = 0
+	m.localOff = 0
+	m.filterLocalEntries()
+	if focusName != "" {
+		for i, it := range m.localVis {
+			if it.Name == focusName {
+				m.localCur = i
+				break
+			}
+		}
+	}
+}
+
+func (m *Model) filterLocalEntries() {
+	q := strings.TrimSpace(m.localFilter)
+	if q == "" {
+		m.localVis = m.localAll
+	} else {
+		var out []localDirEntry
+		for _, e := range m.localAll {
+			if catalog.Matches(e.Name, q) {
+				out = append(out, e)
+			}
+		}
+		m.localVis = out
+	}
+	if m.localCur >= len(m.localVis) {
+		m.localCur = max(0, len(m.localVis)-1)
+	}
+}
+
+func (m *Model) activeLocalTargets() []string {
+	if len(m.selected) > 0 {
+		return m.selectedList()
+	}
+	if len(m.localVis) > 0 && m.localCur < len(m.localVis) {
+		return []string{paths.FormatLocalTarget(m.localVis[m.localCur].Path)}
+	}
+	return nil
+}
+
+func (m *Model) openLocalLocation(localPath string, enterIfDir bool) tea.Cmd {
+	expanded := paths.ExpandLocalPath(localPath)
+	if expanded == "" {
+		return nil
+	}
+	abs, err := filepath.Abs(expanded)
+	if err != nil {
+		m.setToast(err.Error(), true)
+		return nil
+	}
+	m.modal = ModalNone
+	m.tab = TabLocal
+	m.localFilter = ""
+	m.filterInput.SetValue("")
+	m.filterActive = false
+	m.filterInput.Blur()
+	if enterIfDir {
+		if st, serr := os.Stat(abs); serr == nil && st.IsDir() {
+			m.loadLocalDir(abs, "")
+			return nil
+		}
+	}
+	parent := filepath.Dir(abs)
+	leaf := filepath.Base(abs)
+	m.loadLocalDir(parent, leaf)
+	m.setToast("Local aberto: "+leaf, false)
+	return nil
+}
+
+func (m *Model) handleLocalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+
+	if m.localAddMode {
+		switch key {
+		case "esc":
+			m.localAddMode = false
+			m.localAddIn.Blur()
+			m.localAddIn.SetValue("")
+			return m, nil
+		case "enter":
+			raw := paths.ExpandLocalPath(m.localAddIn.Value())
+			m.localAddMode = false
+			m.localAddIn.Blur()
+			m.localAddIn.SetValue("")
+			if raw != "" {
+				abs, err := filepath.Abs(raw)
+				if err != nil {
+					m.setToast(err.Error(), true)
+					return m, nil
+				}
+				if _, err := os.Stat(abs); err != nil {
+					m.setToast("Não encontrado: "+abs, true)
+					return m, nil
+				}
+				if m.selected == nil {
+					m.selected = make(map[string]bool)
+				}
+				m.selected[paths.FormatLocalTarget(abs)] = true
+				m.setToast("Local adicionado à seleção: "+filepath.Base(abs), false)
+			}
+			return m, nil
+		default:
+			var cmd tea.Cmd
+			m.localAddIn, cmd = m.localAddIn.Update(msg)
+			return m, cmd
+		}
+	}
+
+	switch key {
+	case "up", "k":
+		if m.localCur > 0 {
+			m.localCur--
+		}
+	case "down", "j":
+		if m.localCur+1 < len(m.localVis) {
+			m.localCur++
+		}
+	case "pgup":
+		m.localCur = max(0, m.localCur-10)
+	case "pgdown":
+		m.localCur = min(max(0, len(m.localVis)-1), m.localCur+10)
+	case "g":
+		m.localCur = 0
+	case "G":
+		m.localCur = max(0, len(m.localVis)-1)
+	case "enter", "l", "right":
+		if len(m.localVis) > 0 && m.localCur < len(m.localVis) {
+			e := m.localVis[m.localCur]
+			if e.IsDir {
+				m.localFilter = ""
+				m.filterInput.SetValue("")
+				m.loadLocalDir(e.Path, "")
+			} else {
+				m.toggleSelected(paths.FormatLocalTarget(e.Path))
+			}
+		}
+	case "backspace", "h", "left":
+		if m.localDir != "" {
+			parent := filepath.Dir(m.localDir)
+			if parent != "" && parent != m.localDir {
+				exited := filepath.Base(m.localDir)
+				m.localFilter = ""
+				m.filterInput.SetValue("")
+				m.loadLocalDir(parent, exited)
+			}
+		}
+	case "~":
+		m.localFilter = ""
+		m.filterInput.SetValue("")
+		m.loadLocalDir(m.defaultLocalStartDir(), "")
+	case "r":
+		focusName := ""
+		if len(m.localVis) > 0 && m.localCur < len(m.localVis) {
+			focusName = m.localVis[m.localCur].Name
+		}
+		m.loadLocalDir(m.localDir, focusName)
+	case "f":
+		m.filterActive = true
+		m.filterInput.Placeholder = "Filtrar arquivos locais..."
+		m.filterInput.SetValue(m.localFilter)
+		m.filterInput.Focus()
+	case "esc":
+		if m.localFilter != "" {
+			m.localFilter = ""
+			m.filterInput.SetValue("")
+			m.filterLocalEntries()
+		}
+	case " ":
+		if len(m.localVis) > 0 && m.localCur < len(m.localVis) {
+			m.toggleSelected(paths.FormatLocalTarget(m.localVis[m.localCur].Path))
+			if m.localCur+1 < len(m.localVis) {
+				m.localCur++
+			}
+		}
+	case "a":
+		if m.selected == nil {
+			m.selected = make(map[string]bool)
+		}
+		for _, e := range m.localVis {
+			m.selected[paths.FormatLocalTarget(e.Path)] = true
+		}
+		m.setToast(fmt.Sprintf("%d item(ns) selecionado(s)", len(m.selected)), false)
+	case "c":
+		m.clearSelection()
+		m.setToast("Seleção limpa", false)
+	case "+":
+		m.localAddMode = true
+		m.localAddIn.SetValue("")
+		m.localAddIn.Focus()
+	case "i":
+		if len(m.localVis) > 0 && m.localCur < len(m.localVis) {
+			return m, m.openInspectModal(paths.FormatLocalTarget(m.localVis[m.localCur].Path))
+		}
+	case "z":
+		targets := m.activeLocalTargets()
+		if len(targets) > 0 {
+			return m, m.openSizeModal(targets)
+		}
+	case "U":
+		targets := m.activeLocalTargets()
+		if len(targets) > 0 {
+			cmd, _ := m.dispatchTargetAction("s", targets, false, len(m.selected) > 0)
+			return m, cmd
+		}
+	case "d", "D", "s", "v", "w":
+		targets := m.activeLocalTargets()
+		if len(targets) > 0 {
+			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)
+			return m, cmd
+		}
+	}
+	return m, nil
+}
+
+func (m *Model) viewLocal(w, h int) string {
+	if !m.isNarrow() {
+		leftW := (w * 64) / 100
+		rightW := w - leftW - 1
+		return lipgloss.JoinHorizontal(lipgloss.Top, m.viewLocalList(leftW, h), " ", m.viewSidebar(rightW, h))
+	}
+	return m.viewLocalList(w, h)
+}
+
+func (m *Model) viewLocalList(w, h int) string {
+	m.ensureLocalLoaded()
+
+	var topLines []string
+	curLabel := nonEmptyStr(m.localDir, "/")
+	hdr := " ▸ " + truncLeft(curLabel, max(10, w-12)) + fmt.Sprintf(" (%d)", len(m.localVis))
+	topLines = append(topLines, styleCyan.Render(truncW(hdr, w)))
+
+	if m.localAddMode {
+		m.localAddIn.Width = max(12, w-10)
+		topLines = append(topLines, " "+styleAccent.Render("+: ")+m.localAddIn.View())
+	} else if m.filterActive && m.tab == TabLocal {
+		m.filterInput.Width = max(12, w-12)
+		topLines = append(topLines, " "+styleAccent.Render("Filtro: ")+m.filterInput.View())
+	} else if m.localFilter != "" {
+		topLines = append(topLines, " "+styleAmber.Render(truncW("Filtro: "+m.localFilter+" (Esc limpa)", w-2)))
+	} else if h >= 10 {
+		hint := "Esp:Marcar Ent:Abrir Bksp:Subir +:Caminho s:Stream w:Lista"
+		if w < 54 {
+			hint = "Esp:Mc Ent:Ab +:Cam s:Str w:Lst"
+		}
+		topLines = append(topLines, " "+styleDim.Render(truncW(hint, w-2)))
+	}
+
+	previewBlock, previewH := m.focusedPreviewBlock(w, h, len(topLines), func() (string, string, string) {
+		if len(m.localVis) == 0 || m.localCur >= len(m.localVis) {
+			return "", "", ""
+		}
+		e := m.localVis[m.localCur]
+		tag := "PASTA LOCAL"
+		if !e.IsDir {
+			tag = transfer.FormatBytes(e.Size)
+		}
+		return e.Name, tag, e.Path
+	})
+
+	availH := max(2, h-len(topLines)-previewH)
+	rowH := 1
+	if m.isNarrow() {
+		rowH = 2
+	}
+	visibleRows := max(1, availH/rowH)
+	if m.localCur < m.localOff {
+		m.localCur = max(0, m.localCur)
+		m.localOff = m.localCur
+	}
+	if m.localCur >= m.localOff+visibleRows {
+		m.localOff = m.localCur - visibleRows + 1
+	}
+	if maxOff := max(0, len(m.localVis)-visibleRows); m.localOff > maxOff {
+		m.localOff = maxOff
+	}
+	if arrows := scrollBadge(m.localOff, visibleRows, len(m.localVis)); arrows != "" && len(topLines) > 1 {
+		topLines[1] = truncW(topLines[1]+" "+styleMuted.Render(arrows), w)
+	}
+
+	var listLines []string
+	switch {
+	case m.localErr != "":
+		listLines = append(listLines, "", " "+styleRed.Render(truncW("Erro: "+m.localErr, max(12, w-2))))
+		listLines = append(listLines, "", " "+styleDim.Render(truncW("Bksp:Subir  ~:Início  r:Recarregar", max(12, w-2))))
+	case len(m.localVis) == 0:
+		listLines = append(listLines, "", " "+styleMuted.Render("Diretório vazio."))
+	default:
+		end := min(len(m.localVis), m.localOff+visibleRows)
+		for i := m.localOff; i < end; i++ {
+			e := m.localVis[i]
+			checked := m.selected[paths.FormatLocalTarget(e.Path)]
+			focused := i == m.localCur
+			icon := "·"
+			meta := transfer.FormatBytes(e.Size)
+			if e.IsDir {
+				icon = "▸"
+				meta = "PASTA"
+			}
+			listLines = append(listLines, renderListItem(w, m.isNarrow(), focused, checked, icon, e.Name, meta)...)
+		}
+	}
+
+	return composePane(w, h, topLines, listLines, previewBlock)
+}

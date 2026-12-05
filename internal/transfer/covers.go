@@ -139,7 +139,8 @@ func DownloadCoversOnly(
 	destDir string,
 	onProgress func(done, total int, name string),
 ) (int, error) {
-	matched := catalog.MatchCovers(entries, remoteTargets)
+	anitsuTargets, _, _ := paths.PartitionTargets(remoteTargets)
+	matched := catalog.MatchCovers(entries, anitsuTargets)
 	if len(matched) == 0 {
 		return 0, fmt.Errorf("nenhuma capa encontrada no catálogo para os caminhos informados")
 	}

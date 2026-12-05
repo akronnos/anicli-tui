@@ -4,29 +4,37 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
 
 ## Recursos
 
-- **TUI interativa responsiva (9:20 + desktop)**: 8 abas (`[1] Acervo`, `[2] Buscar`, `[3] Catálogo`, `[4] MAL`, `[5] Listas`, `[6] Remoto`, `[7] Transf.`, `[8] Config.`) com suporte a telas a partir de 36 colunas (inclusive com teclado virtual aberto em `36×14`), navegação `hjkl`/setas e mouse/toque.
-  - **Memória de navegação e atalhos de localização**: voltar (`Bksp`/`←`/`h`) no Acervo ou Remoto reposiciona o cursor na pasta recém-saída; `o`/`O` abre diretamente a pasta/local exato de itens em Buscar, Catálogo, MAL, Listas, Acervo e no Gerenciador de Seleção (`e`).
+- **TUI interativa responsiva (9:20 + desktop)**: 9 abas (`[1] Acervo`, `[2] Buscar`, `[3] Catálogo`, `[4] MAL`, `[5] Listas`, `[6] Remoto`, `[7] Local`, `[8] Transf.`, `[9] Config.`) com suporte a telas a partir de 36 colunas (inclusive teclado virtual em `36×14`), navegação `hjkl`/setas, modal de texto completo (`I`) para nomes longos em telas estreitas e mouse/toque.
+  - **Memória de navegação e atalhos de localização**: voltar (`Bksp`/`←`/`h`) no Acervo, Remoto ou Local reposiciona o cursor na pasta recém-saída; `o`/`O` abre diretamente a pasta/local exato em Buscar, Catálogo, MAL, Listas, Acervo e no Gerenciador de Seleção (`e`).
 - **Autenticação Anitsu (Discord OAuth2 PKCE)**: callback automático em `http://localhost:3000/auth/callback` com **fallback manual** (colar URL de retorno ou `code`) para SSH, WSL2 e Termux, e renovação automática de sessão.
 - **Upload stream criptografado para Google Drive via `rclone` (zero disco)**:
-  - Pipeline otimizado: downloads HTTP/1.1 multi-conexão em **buffer circular limitado em RAM** (`64 MiB` padrão) → `tar` sem compressão com **índice PAX embutido (`ANICLI-IDX-V1`)** → **OpenSSL AES-256-CBC/PBKDF2** (`.tar.enc`) → `rclone rcat --size <exato> --drive-chunk-size 64M`.
-  - Compatível diretamente com `openssl enc -d -aes-256-cbc -pbkdf2` e com `anicli decrypt`.
-- **Remoto: Espiar (`peek`) e Restauração Total/Parcial (`restore`)**:
-  - Acesso aleatório AES-256-CBC em arquivos `.tar.enc` no remoto (`rclone serve http` via HTTP Range com fallback `rclone cat`): leitura instantânea ($O(1)$) em contêineres com índice PAX embutido ou busca esparsa de cabeçalhos `tar` (~8 KiB/entrada), cache local de índices em disco (sem gravar senhas ou chaves), filtro e extração seletiva por pasta/arquivo/glob (`--only`) com leituras agrupadas.
-- **Integração MyAnimeList (`anicli mal` / aba `4MAL`)**:
-  - OAuth2 PKCE + cruzamento multi-camada entre sua lista MAL, títulos alternativos Jikan e índice ao vivo de pastas na nuvem Anitsu (`cloud_folders.json`): identifica correspondências por MAL ID, título/Romaji e séries/temporadas/OVAs/filmes da mesma franquia, exibe badges em Buscar/Catálogo e permite editar status, nota e episódios direto pelo app (`m` ou `anicli mal update`).
-- **Inspeção de Vídeo e Tamanho (`anicli inspect` / `anicli size`)**:
-  - Analisa contêineres MKV/MP4 via HTTP Range (`ffprobe` + parser nativo MKV/EBML em Go) exibindo codecs, faixas de áudio/legendas, bit-depth/HDR e nota de qualidade `0–100` (`S`–`F`), além de calcular tamanho de pastas e estimativa `.tar.enc` sem baixar os arquivos.
-- **Estrutura de pastas preservada (LCA) e Capas (`cover.jpg`)**: mantém a primeira pasta comum no topo entre todos os arquivos selecionados — tanto em downloads locais quanto **dentro** do contêiner `.tar.enc` (mesmo quando `--container` é personalizado) — e baixa/embute capas do catálogo automaticamente.
-- **Downloads otimizados, resiliência e métricas**:
-  - Múltiplos arquivos simultâneos + HTTP Range via `WriteAt` direto em `.part` (retomada segura, sem concatenação pós-download), watchdog de ociosidade (`25s`) com reconexão automática e backoff, além de exibição em tempo real da velocidade (janela deslizante de `30s`), tempo decorrido (`Tempo`) e média (`Méd`) em downloads, streams e restaurações.
-- **Listas e Senhas flexíveis**: criação/edição de listas (`--list`, `--per-entry`), suporte a `ANICLI_PASSWORD`, `--password-stdin`, `--ask-password`, senha padrão salva em `0600` (`anicli config set-password`) ou prompt mascarado.
-- **Benchmarks e Calibração (`anicli bench`)**: suíte Go em `benchmarks/` + benchmark offline sintético e `--live` no Anitsu/rclone para calibrar `threads` e `drive_chunk_size` (com `anicli config reset` para restaurar os padrões).
+  - Pipeline otimizado: downloads HTTP/1.1 multi-conexão (ou arquivos locais / Nyaa / remoto reempacotados) em **buffer circular limitado em RAM** (`64 MiB` padrão) → `tar` sem compressão com **índice PAX embutido (`ANICLI-IDX-V1`)** → **OpenSSL AES-256-CBC/PBKDF2** (`.tar.enc`) → `rclone rcat --size <exato> --drive-chunk-size 64M`.
+  - **Nomenclatura e organização no Drive**: por padrão gera o nome do contêiner pelas **iniciais maiúsculas do anime** (ex.: `No Game No Life` → `NGNL.tar.enc`) dentro da estrutura do Anitsu (`0-9`, `Letra A`–`Letra Z`, ou `--flat`), preservando dentro do arquivo a pasta do anime/temporadas. Compatível com `openssl enc -d -aes-256-cbc -pbkdf2` e `anicli decrypt`.
+- **Upload local (`anicli upload` / `[7] Local`) e Fontes Mistas com posicionamento (`=> destino`)**:
+  - Envia pastas/arquivos locais diretamente para `.tar.enc` (`anicli upload` ou `U`/`7`), ou combina itens **Anitsu**, **Locais**, **Remoto** (`remote:<arq.tar.enc>|<subcaminho>`) e **Nyaa** (`nyaa:<fonte>|<subcaminho>`) no mesmo lote/lista.
+  - Permite definir subpasta de destino por item via `<alvo> => <subcaminho>` na CLI, em listas ou interativamente em **Seleção (`e`) → `m`** (com autocompletar de pastas existentes via `Tab`/`↑↓`), evitando aninhamento duplo.
+- **Integração Nyaa / BitTorrent (`anicli nyaa` / `N` ou `t` em Buscar)**:
+  - Busca, inspeção (`peek`), download local e streaming direto para `.tar.enc` a partir de ID/URL/magnet/`.torrent`, com seleção parcial de arquivos (`-i`/`--select`), `--stage-first` em `temp_dir`, controle de `--seed-ratio` e perfil de rede conservador (prioridade TCP com DHT passivo sob demanda para evitar sobrecarga de NAT/conntrack ao encerrar ou cancelar).
+- **Remoto: Espiar (`peek`), Inspecionar (`i`) e Restaurar (`restore`)**:
+  - Acesso aleatório AES-256-CBC em `.tar.enc` no remoto (`rclone serve http` via HTTP Range com fallback `rclone cat`): leitura instantânea ($O(1)$) via índice PAX embutido ou busca esparsa de cabeçalhos `tar`, cache local de índices em disco (sem gravar senhas), adição de entradas remotas à seleção (`+`/`s` no Peek) e extração seletiva por pasta/arquivo/glob (`--only`).
+  - **Inspeção de Vídeo Remoto (`i` em `6Rem`/Peek/Seleção e `anicli inspect`)**: analisa metadados de vídeo/áudio/legendas e nota de qualidade sem baixar o contêiner inteiro tanto em `remote:<arq.tar.enc>|<entrada>` quanto em arquivos não criptografados no remoto (`gdrive:...`).
+- **Re-encode opcional com FFmpeg e Staging remoto (`--reencode`, `--temp-remote`)**:
+  - Transcodificação opcional (H.265/CRF configurável via `--vcodec`, `--crf`, `--preset`, `--acodec`, `ffmpeg_skip_same_codec`, `ffmpeg_skip_codecs`, `--force-reencode`) em downloads, streams, uploads, restaurações e torrents, lendo entradas remotas/.tar.enc/torrent via HTTP Range local (`--http-input`) e com suporte a `--temp-remote` para staging em lotes grandes.
+- **Integração MyAnimeList (`anicli mal` / aba `[4] MAL`)**:
+  - OAuth2 PKCE + cruzamento multi-camada entre sua lista MAL, títulos alternativos e relações de franquia Jikan (continuações, filmes, OVAs, especiais) e o índice de pastas na nuvem (`cloud_folders.json`); inclui filtros por status (`a`/`p`/`C`/`h`/`x`/`t`), ordenação (`S`), filtro Anitsu/Local (`o`/`O`), exportação (`E`) e edição direta (`m` / `anicli mal update`).
+- **Inspeção e Tamanho (`anicli inspect` / `anicli size`)**:
+  - Analisa MKV/MP4 via HTTP Range (`ffprobe` + parser nativo MKV/EBML em Go) exibindo codecs, faixas, bit-depth/HDR e nota `0–100` (`S`–`F`), além de calcular tamanho combinado (Anitsu/Local/Remoto/Nyaa) e estimativa `.tar.enc` (`z`).
+- **Capas (`cover.jpg`) e OST (`--ost`)**: preserva a estrutura de pastas (LCA ou `=> destino`), baixa capas do catálogo e inclui opcionalmente faixas/pastas de OST em `<Anime>/OST/*` (`--ost` / `include_ost`).
+- **Sync criptografado do aplicativo (`anicli sync` / `Y` em `5Listas`)**:
+  - Sincroniza configurações, listas salvas e sessões (Anitsu/MAL) criptografadas em AES-256-CBC via `rclone` (`merge`, `push`, `pull`, `status`, `--conflict`, `sync_remote`).
+- **Downloads otimizados, Listas, Senhas e Benchmarks (`anicli bench`)**:
+  - HTTP Range multi-conexão com `WriteAt` direto em `.part`, watchdog de ociosidade (`25s`), janela deslizante de velocidade (`30s`), tempo e média; suporte a `ANICLI_PASSWORD`, `--password-stdin`, `--ask-password`, `anicli config set-password` (`0600`), suíte `benchmarks/` e calibração `--live`.
 
 ## Requisitos e Compilação
 
 - **Go** `1.27+` (para compilar a partir do código-fonte)
-- **`rclone`** no `PATH` (necessário para `stream`, `remote`, restauração remota e benchmark `--live` de upload)
-- **`ffprobe`** (opcional; `inspect` possui parser nativo MKV em Go como fallback) e **`openssl`** (opcional, caso queira extrair `.tar.enc` manualmente fora do `anicli`)
+- **`rclone`** no `PATH` (necessário para `stream`, `upload`, `remote`, `sync`, restauração remota e benchmark `--live` de upload)
+- **`ffmpeg` / `ffprobe`** (opcionais: `inspect` possui parser nativo MKV em Go como fallback, e `ffmpeg` habilita `--reencode`) e **`openssl`** (opcional, caso queira extrair `.tar.enc` manualmente fora do `anicli`)
 
 ```bash
 go build -o anicli ./cmd/anicli
@@ -59,9 +67,10 @@ GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
 ./anicli search "re:zero"
 ./anicli catalog --refresh
 
-# Inspecionar vídeo (codecs, áudio, legendas, specs + nota de qualidade 0–100) sem baixar
+# Inspecionar vídeo (Anitsu, local, .tar.enc remoto ou rclone) sem baixar o arquivo todo
 ./anicli inspect "Animes/Letra R/Re-Zero"
 ./anicli inspect "Animes/Letra R/Re-Zero/ep01.mkv" --json
+./anicli inspect "remote:gdrive:Animes/Letra N/NGNL.tar.enc|Extras/NCOP.mkv"
 
 # Calcular tamanho total de vídeos/pastas/listas na nuvem (sem baixar arquivos)
 ./anicli size "Animes/Letra R/Re-Zero"
@@ -76,12 +85,27 @@ GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
 ./anicli mal stream --status plan_to_watch --per-entry --skip-existing
 ./anicli mal update "Re:Zero" --status watching --episodes 12 --score 9
 
-# Download local (preserva primeira pasta comum + cover.jpg)
+# Download local (preserva pasta base + cover.jpg; --ost inclui OST; --reencode converte com FFmpeg)
 ./anicli download "Animes/Letra R/Re-Zero"
+./anicli download --ost --reencode "Animes/Letra R/Re-Zero"
 
-# Stream criptografado zero-disco para Google Drive (.tar.enc)
+# Stream criptografado zero-disco para Google Drive (.tar.enc com iniciais do anime por padrão)
 ANICLI_PASSWORD="sua-senha" ./anicli stream "Animes/Letra R/Re-Zero"
 ./anicli stream --container MeuBackup "Animes/Letra R/Re-Zero"
+
+# Upload de pastas/arquivos locais para .tar.enc e combinação mista com destino customizado (=>)
+./anicli upload ./AnimeLocal
+./anicli stream "Animes/Letra N/[Anitsu] No Game No Life" "remote:gdrive:Animes/Letra N/NGNL_Extras.tar.enc|Extras => [Anitsu] No Game No Life/Extras"
+
+# Nyaa: buscar, espiar, baixar ou fazer stream direto para .tar.enc
+./anicli nyaa search "frieren"
+./anicli nyaa peek 1234567
+./anicli nyaa download -i "Extras/" 1234567
+./anicli nyaa stream --stage-first 1234567
+
+# Sincronizar listas, configurações e sessões (criptografado via rclone)
+./anicli sync status
+./anicli sync merge --conflict merge
 
 # Listar, espiar (peek) e restaurar total/parcialmente arquivos .tar.enc do remoto
 ./anicli remote ls
@@ -112,16 +136,21 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 
 | Tecla | Ação |
 |---|---|
-| `1`–`8` / `Tab` | Alternar entre abas (`Acervo`, `Buscar`, `Catálogo`, `MAL`, `Listas`, `Remoto`, `Transf.`, `Config.`) |
+| `1`–`9` / `Tab` | Alternar entre abas (`Acervo`, `Buscar`, `Catálogo`, `MAL`, `Listas`, `Remoto`, `Local`, `Transf.`, `Config.`) |
 | `↑↓` / `j k` / `PgUp PgDn` | Mover cursor / rolar listas e modais |
-| `Enter` / `→` / `Bksp` / `←` | Entrar na pasta (ou abrir no Acervo) / voltar restaurando cursor na pasta anterior |
-| `Espaço` / `a` / `c` / `e` | Marcar item / marcar tudo / limpar seleção / abrir Gerenciador de Seleção |
-| `o` / `O` | Abrir local exato da pasta/arquivo no Acervo (ou buscar no Anitsu em `MAL`, se ausente) |
-| `/` ou `Ctrl+F` / `f` | Busca global / filtrar na aba atual (`f`) |
-| `i` / `z` / `m` | Inspecionar vídeo + nota / calcular tamanho / editar status no MAL |
-| `d` / `s` / `v` / `w` | Baixar local / Stream `.tar.enc` / baixar só capas / salvar lista |
-| `p` / `r` / `g` *(aba Remoto)* | Espiar `.tar.enc` / restaurar (total ou parcial) / trocar pasta remota rclone |
-| `p` / `x` / `c` *(aba Transf.)* | Pausar-retomar / cancelar / limpar concluídas |
+| `Enter` / `→` / `Bksp` / `←` | Entrar na pasta (ou abrir no Acervo / Peek no Nyaa) / voltar restaurando cursor na pasta anterior |
+| `Espaço` / `a` / `c` / `e` | Marcar item (Anitsu/Remoto/Local) / marcar todos / limpar seleção / Gerenciador de Seleção |
+| `o` / `O` | Abrir local exato da pasta/arquivo no Acervo (ou filtrar/localizar na aba `MAL`) |
+| `/` ou `Ctrl+F` / `f` | Busca global (catálogo + nuvem) / filtrar lista ou pasta atual (`f`) |
+| `N` / `t` *(Buscar)* | Buscar torrents no Nyaa (`p`/`Enter` espia arquivos; `+`/`s` no Peek adiciona/envia) |
+| `U` / `7` | Abrir aba `Local` para navegar e selecionar arquivos/pastas locais |
+| `i` / `I` / `z` | Inspecionar vídeo + nota (Anitsu, Remoto, Peek e Seleção) / texto completo (`I`) / tamanho (`z`) |
+| `m` | Editar entrada no MAL ou definir pasta de destino (`=>`) na Seleção (`Tab`/`↑↓` sugere) |
+| `a`/`p`/`C`/`h`/`x`/`t` *(MAL)* | Filtrar lista MAL (Assistindo, Planejado, Completo, Em pausa, Dropado, Todos) · `S` ordena · `E` exporta |
+| `d` / `D` / `s` / `S` / `v` / `w` | Baixar (`D` opções OST/FFmpeg) / Stream `.tar.enc` (`S` opções) / baixar capas / salvar lista |
+| `Y` / `y` *(Listas/Login)* | Sync criptografado do aplicativo (listas, configurações e sessões via rclone) |
+| `p` / `i` / `r` / `g` *(Remoto)* | Espiar `.tar.enc` / inspecionar vídeo / restaurar (total ou parcial) / trocar pasta rclone |
+| `p` / `x` / `u` / `c` *(Transf.)* | Pausar-retomar / cancelar / priorizar fila / limpar concluídas |
 | `?` / `Esc` / `q` | Ajuda completa / limpar filtro ou fechar modal / sair |
 
 ## Benchmarks

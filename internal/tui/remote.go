@@ -155,6 +155,8 @@ func (m *Model) openRemotePeekModal(entry archive.RemoteEntry) tea.Cmd {
 		m.peekCancel()
 		m.peekCancel = nil
 	}
+	m.peekIsTorrent = false
+	m.nyaaPeekSource = ""
 	m.peekTarget = entry.RemotePath
 	m.peekName = entry.Name
 	m.peekSize = entry.Size
@@ -488,6 +490,10 @@ func (m *Model) openRemoteRestoreModal(target, name string, knownSize int64, idx
 	m.restoreSelect = append([]string(nil), selectPaths...)
 	m.restorePartial = len(selectPaths) > 0
 	m.restoreForce = false
+	m.restoreReencode = m.settings.FFmpegReencode
+	m.restoreSkipSame = m.settings.FFmpegSkipSameCodec
+	m.restoreSkipCodecs = config.ParseSkipCodecs(m.settings.FFmpegSkipCodecs...)
+	m.restoreHTTPInput = m.settings.FFmpegHTTPInput
 	m.restoreFromPeek = fromPeek
 	m.restoreFocus = 0
 	m.modalScroll = 0
@@ -508,6 +514,21 @@ func (m *Model) openRemoteRestoreModal(target, name string, knownSize int64, idx
 	m.modal = ModalRemoteRestore
 }
 
+func (m *Model) restoreExtraFocusIndices() (httpIdx, partialIdx, maxFocus int) {
+	httpIdx = -1
+	partialIdx = -1
+	maxFocus = 4
+	if m.restoreReencode {
+		maxFocus++
+		httpIdx = maxFocus
+	}
+	if len(m.restoreSelect) > 0 {
+		maxFocus++
+		partialIdx = maxFocus
+	}
+	return httpIdx, partialIdx, maxFocus
+}
+
 func (m *Model) syncRestoreFocus() {
 	m.restoreDestIn.Blur()
 	m.restorePassIn.Blur()
@@ -519,7 +540,7 @@ func (m *Model) syncRestoreFocus() {
 	}
 }
 
-func (m *Model) startRestoreJob(target, name string, knownSize int64, destDir, password string, selectPaths []string, idx *archive.ArchiveIndex, force bool) {
+func (m *Model) startRestoreJob(target, name string, knownSize int64, destDir, password string, selectPaths []string, idx *archive.ArchiveIndex, force bool, reenc transfer.ReencodeOptions) {
 	prefix := "↓ Restaurar "
 	if len(selectPaths) > 0 {
 		prefix = fmt.Sprintf("↓ Parcial (%d) ", len(selectPaths))
@@ -538,6 +559,7 @@ func (m *Model) startRestoreJob(target, name string, knownSize int64, destDir, p
 			Force:       force,
 			RcloneBin:   settings.RcloneBin,
 			RcloneFlags: settings.RcloneFlags,
+			Reencode:    reenc,
 			Tracker:     job.Tracker,
 		})
 		if err != nil {
@@ -593,6 +615,33 @@ func (m *Model) handleRemoteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.remotePathIn.SetValue(nonEmptyStr(m.remoteDir, m.settings.DefaultRemote))
 		m.remotePathIn.Focus()
 		return m, nil
+	case " ":
+		if len(m.remoteVis) > 0 && m.remoteCur < len(m.remoteVis) {
+			e := m.remoteVis[m.remoteCur]
+			if e.IsArchive {
+				m.toggleSelected(paths.FormatRemotePartialTarget(e.RemotePath, ""))
+				if m.remoteCur+1 < len(m.remoteVis) {
+					m.remoteCur++
+				}
+			} else {
+				m.setToast("Entre na pasta ou selecione um .tar.enc", false)
+			}
+		}
+	case "c":
+		m.clearSelection()
+		m.setToast("Seleção limpa", false)
+	case "d", "D", "s", "w", "z":
+		targets := m.selectedList()
+		if len(targets) == 0 && len(m.remoteVis) > 0 && m.remoteCur < len(m.remoteVis) && m.remoteVis[m.remoteCur].IsArchive {
+			targets = []string{paths.FormatRemotePartialTarget(m.remoteVis[m.remoteCur].RemotePath, "")}
+		}
+		if len(targets) > 0 {
+			if key == "z" {
+				return m, m.openSizeModal(targets)
+			}
+			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)
+			return m, cmd
+		}
 	case "f":
 		m.filterActive = true
 		m.filterInput.Placeholder = "Filtrar arquivos remotos..."
@@ -625,13 +674,29 @@ func (m *Model) handleRemoteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.setToast("Apenas contêineres .tar.enc podem ser inspecionados", true)
 		}
-	case "p", "i":
+	case "p":
 		if len(m.remoteVis) > 0 && m.remoteCur < len(m.remoteVis) {
 			entry := m.remoteVis[m.remoteCur]
 			if entry.IsArchive {
 				return m, m.openRemotePeekModal(entry)
 			}
 			m.setToast("Selecione um arquivo .tar.enc para espiar", true)
+		}
+	case "i":
+		if len(m.remoteVis) > 0 && m.remoteCur < len(m.remoteVis) {
+			entry := m.remoteVis[m.remoteCur]
+			if entry.IsArchive {
+				if m.effectiveRemotePassword("") == "" {
+					cmd := m.openRemotePeekModal(entry)
+					m.setToast("Informe a senha do .tar.enc para inspecionar", false)
+					return m, cmd
+				}
+				return m, m.openInspectModal(paths.FormatRemotePartialTarget(entry.RemotePath, ""))
+			}
+			if !entry.IsDir {
+				return m, m.openInspectPlainRemoteModal(ModalNone, entry.RemotePath, entry.Size)
+			}
+			m.setToast("Entre na pasta e escolha um .tar.enc ou vídeo", true)
 		}
 	case "r":
 		if len(m.remoteVis) > 0 && m.remoteCur < len(m.remoteVis) {
@@ -722,6 +787,9 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.tab = TabTransfers
 		return m, nil
 	case "u":
+		if m.peekIsTorrent {
+			return m, m.startNyaaPeek(m.nyaaPeekSource, m.peekName, m.peekSize)
+		}
 		if m.peekCache != nil {
 			delete(m.peekCache, m.peekTarget)
 		}
@@ -751,6 +819,9 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.peekFilterIn.Focus()
 		}
 	case "p":
+		if m.peekIsTorrent {
+			return m, nil
+		}
 		// Re-prompt for password (e.g. if wrong password was used for this archive).
 		m.peekNeedPass = true
 		m.peekErr = ""
@@ -768,6 +839,31 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					m.peekSelected[row.Path] = true
 				}
 			}
+		}
+	case "i":
+		if m.peekIsTorrent {
+			m.setToast("Inspeção de vídeo Nyaa requer baixar/transmitir", true)
+			return m, nil
+		}
+		if m.peekIndex != nil && len(m.peekRows) > 0 && m.peekCur < len(m.peekRows) {
+			row := m.peekRows[m.peekCur]
+			return m, m.openInspectModalFrom(ModalRemotePeek, paths.FormatRemotePartialTarget(m.peekTarget, row.Path))
+		}
+	case "I":
+		if m.peekIndex != nil && len(m.peekRows) > 0 && m.peekCur < len(m.peekRows) {
+			row := m.peekRows[m.peekCur]
+			kind := "Arquivo"
+			if row.IsDir {
+				kind = fmt.Sprintf("Pasta (%d itens)", row.FileCount)
+			}
+			m.openFullDetailsModal("Item em foco (Peek)", []string{
+				"Alvo:", m.peekName,
+				"", "Item (" + kind + "):", row.Label,
+				"", "Caminho completo:", row.Path,
+				"", "Tamanho:", transfer.FormatBytes(row.Size),
+			})
+		} else if m.peekName != "" {
+			m.openFullDetailsModal("Alvo (Peek)", []string{"Alvo:", m.peekName, "", "Origem:", m.peekTarget})
 		}
 	case "a":
 		if m.peekIndex != nil {
@@ -813,9 +909,55 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if len(sel) == 0 && len(m.peekRows) > 0 && m.peekCur < len(m.peekRows) {
 			sel = []string{m.peekRows[m.peekCur].Path}
 		}
+		if m.peekIsTorrent {
+			targets := m.nyaaPeekTargets(sel)
+			return m, m.openDownloadModal(targets)
+		}
 		m.openRemoteRestoreModal(m.peekTarget, m.peekName, m.peekSize, m.peekIndex, sel, true)
-	case "R":
-		if m.peekIndex != nil {
+	case "+", "s":
+		if m.peekIndex == nil {
+			return m, nil
+		}
+		sel, _ := m.peekSelectedPathsAndBytes()
+		if len(sel) == 0 && len(m.peekRows) > 0 && m.peekCur < len(m.peekRows) {
+			sel = []string{m.peekRows[m.peekCur].Path}
+		}
+		if m.peekIsTorrent && key == "s" {
+			targets := m.nyaaPeekTargets(sel)
+			return m, m.openStreamModal(targets, false)
+		}
+		if len(sel) > 0 {
+			if m.selected == nil {
+				m.selected = make(map[string]bool)
+			}
+			for _, p := range sel {
+				if m.peekIsTorrent {
+					t := paths.FormatNyaaTarget(m.nyaaPeekSource, p)
+					m.cacheNyaaTitle(t, m.peekName+" › "+p)
+					m.selected[t] = true
+				} else {
+					m.selected[paths.FormatRemotePartialTarget(m.peekTarget, p)] = true
+				}
+			}
+			m.peekSelected = make(map[string]bool)
+			if m.peekIsTorrent {
+				m.setToast(fmt.Sprintf("+%d item(ns) Nyaa na seleção (total: %d)", len(sel), len(m.selected)), false)
+			} else {
+				m.setToast(fmt.Sprintf("+%d item(ns) remotos na seleção (total: %d)", len(sel), len(m.selected)), false)
+			}
+		}
+	case "d", "R":
+		if m.peekIsTorrent {
+			var sel []string
+			if key == "d" {
+				sel, _ = m.peekSelectedPathsAndBytes()
+				if len(sel) == 0 && len(m.peekRows) > 0 && m.peekCur < len(m.peekRows) {
+					sel = []string{m.peekRows[m.peekCur].Path}
+				}
+			}
+			return m, m.openDownloadModal(m.nyaaPeekTargets(sel))
+		}
+		if key == "R" && m.peekIndex != nil {
 			m.openRemoteRestoreModal(m.peekTarget, m.peekName, m.peekSize, m.peekIndex, nil, true)
 		}
 	case "r":
@@ -827,16 +969,59 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			// Restore the currently focused folder or file directly!
 			sel = []string{m.peekRows[m.peekCur].Path}
 		}
+		if m.peekIsTorrent {
+			return m, m.openDownloadModal(m.nyaaPeekTargets(sel))
+		}
 		m.openRemoteRestoreModal(m.peekTarget, m.peekName, m.peekSize, m.peekIndex, sel, true)
 	}
 	return m, nil
 }
 
+func (m *Model) nyaaPeekTargets(sel []string) []string {
+	if len(sel) == 0 {
+		t := paths.FormatNyaaTarget(m.nyaaPeekSource, "")
+		m.cacheNyaaTitle(t, m.peekName)
+		return []string{t}
+	}
+	out := make([]string, 0, len(sel))
+	for _, p := range sel {
+		t := paths.FormatNyaaTarget(m.nyaaPeekSource, p)
+		m.cacheNyaaTitle(t, m.peekName+" › "+p)
+		out = append(out, t)
+	}
+	return out
+}
+
 func (m *Model) handleRemoteRestoreModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
-	maxField := 2
-	if len(m.restoreSelect) > 0 {
-		maxField = 3
+	httpIdx, partialIdx, maxField := m.restoreExtraFocusIndices()
+
+	toggleFocused := func() bool {
+		switch m.restoreFocus {
+		case 2:
+			m.restoreForce = !m.restoreForce
+			return true
+		case 3:
+			m.restoreReencode = !m.restoreReencode
+			_, _, newMax := m.restoreExtraFocusIndices()
+			if m.restoreFocus > newMax {
+				m.restoreFocus = newMax
+			}
+			return true
+		case 4:
+			m.openSkipCodecsModal(ModalRemoteRestore)
+			return true
+		default:
+			if httpIdx >= 0 && m.restoreFocus == httpIdx {
+				m.restoreHTTPInput = !m.restoreHTTPInput
+				return true
+			}
+			if partialIdx >= 0 && m.restoreFocus == partialIdx {
+				m.restorePartial = !m.restorePartial
+				return true
+			}
+		}
+		return false
 	}
 
 	switch key {
@@ -849,21 +1034,11 @@ func (m *Model) handleRemoteRestoreModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 		m.syncRestoreFocus()
 		return m, nil
 	case " ":
-		if m.restoreFocus == 2 {
-			m.restoreForce = !m.restoreForce
-			return m, nil
-		}
-		if m.restoreFocus == 3 && len(m.restoreSelect) > 0 {
-			m.restorePartial = !m.restorePartial
+		if toggleFocused() {
 			return m, nil
 		}
 	case "enter":
-		if m.restoreFocus == 2 {
-			m.restoreForce = !m.restoreForce
-			return m, nil
-		}
-		if m.restoreFocus == 3 && len(m.restoreSelect) > 0 {
-			m.restorePartial = !m.restorePartial
+		if toggleFocused() {
 			return m, nil
 		}
 		dest := strings.TrimSpace(m.restoreDestIn.Value())
@@ -883,7 +1058,13 @@ func (m *Model) handleRemoteRestoreModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 		if m.restorePartial && len(m.restoreSelect) > 0 {
 			sel = m.restoreSelect
 		}
-		m.startRestoreJob(m.restoreTarget, m.restoreName, m.restoreSize, dest, pass, sel, m.restoreIndex, m.restoreForce)
+		reenc := transfer.ReencodeOptionsFromSettings(m.settings)
+		reenc.Enabled = m.restoreReencode
+		reenc.DisableSkipSameCodec = !m.restoreSkipSame
+		reenc.SkipCodecs = append([]string(nil), m.restoreSkipCodecs...)
+		reenc.HTTPInput = m.restoreHTTPInput
+
+		m.startRestoreJob(m.restoreTarget, m.restoreName, m.restoreSize, dest, pass, sel, m.restoreIndex, m.restoreForce, reenc)
 
 		// Keep the peeked archive open after starting a partial restore so the
 		// user can continue browsing or queuing more files without re-peeking!
@@ -949,12 +1130,13 @@ func (m *Model) viewRemoteList(w, h int) string {
 	} else if q := strings.TrimSpace(m.remoteFilter); q != "" {
 		topLines = append(topLines, " "+styleAmber.Render(truncW("Filtro: "+q+" (Esc limpa)", w-2)))
 	} else if h >= 10 {
-		topLines = append(topLines, " "+styleDim.Render(truncW("Ent/p:Espiar r:Rest U:Upload g:Cam", w-2)))
+		topLines = append(topLines, " "+styleDim.Render(truncW("Ent/p:Esp i:Insp Esp:Mc r:Rest g:Cam", w-2)))
 	}
 
-	var previewBlock string
-	previewH := 0
-	if m.isNarrow() && m.height >= 22 && h >= 14 && len(m.remoteVis) > 0 && m.remoteCur < len(m.remoteVis) {
+	previewBlock, previewH := m.focusedPreviewBlock(w, h, len(topLines), func() (string, string, string) {
+		if len(m.remoteVis) == 0 || m.remoteCur >= len(m.remoteVis) {
+			return "", "", ""
+		}
 		e := m.remoteVis[m.remoteCur]
 		tag := "PASTA"
 		if e.IsArchive {
@@ -962,9 +1144,8 @@ func (m *Model) viewRemoteList(w, h int) string {
 		} else if !e.IsDir {
 			tag = transfer.FormatBytes(e.Size)
 		}
-		previewBlock = renderFocusedPreview(w, e.Name, tag, e.RemotePath)
-		previewH = lipgloss.Height(previewBlock)
-	}
+		return e.Name, tag, e.RemotePath
+	})
 
 	availH := max(2, h-len(topLines)-previewH)
 	rowH := 1
@@ -1021,7 +1202,8 @@ func (m *Model) viewRemoteList(w, h int) string {
 					meta = "ENC · " + transfer.FormatBytes(e.Size)
 				}
 			}
-			listLines = append(listLines, renderListItem(w, m.isNarrow(), focused, false, icon, e.Name, meta)...)
+			checked := e.IsArchive && m.selected[paths.FormatRemotePartialTarget(e.RemotePath, "")]
+			listLines = append(listLines, renderListItem(w, m.isNarrow(), focused, checked, icon, e.Name, meta)...)
 		}
 	}
 
@@ -1052,6 +1234,14 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 		if !m.peekStartedAt.IsZero() {
 			elapsedStr = " · " + transfer.FormatElapsed(time.Since(m.peekStartedAt))
 		}
+		if m.peekIsTorrent {
+			lines = append(lines,
+				styleCyan.Render(truncW("Carregando arquivos do torrent…"+elapsedStr, innerW)),
+				styleMuted.Render(truncW(m.peekName, innerW)),
+				styleDim.Render(truncW("Baixando .torrent ou metadados DHT/magnet.", innerW)),
+			)
+			return m.renderScrollableModal(w, h, boxW, "Nyaa — Arquivos", lines, "[Esc] Cancelar", -1)
+		}
 		progLine := "Conectando ao remoto (acesso aleatório AES-CBC)…" + elapsedStr
 		if m.peekDiscovered != nil {
 			if n := m.peekDiscovered.Load(); n > 0 {
@@ -1070,6 +1260,9 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 		for _, ln := range strings.Split(wrapHard("Erro: "+m.peekErr, innerW), "\n") {
 			lines = append(lines, styleRed.Render(ln))
 		}
+		if m.peekIsTorrent {
+			return m.renderScrollableModal(w, h, boxW, "Nyaa — Arquivos", lines, "[u] Tentar de novo · [Esc] Fechar", -1)
+		}
 		lines = append(lines, "", styleDim.Render("Pressione 'p' para informar outra senha."))
 		return m.renderScrollableModal(w, h, boxW, "Espiar Contêiner", lines, "[p] Outra senha · [Esc] Fechar", -1)
 	}
@@ -1082,6 +1275,14 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 	summary := fmt.Sprintf("%d arq · %s", m.peekIndex.TotalFiles, transfer.FormatBytes(m.peekIndex.TotalBytes))
 	if len(selPaths) > 0 {
 		summary += fmt.Sprintf(" · %d sel (%s)", len(selPaths), transfer.FormatBytes(selBytes))
+	}
+	if len(m.peekName) > max(10, innerW-10) {
+		for ni, nl := range strings.Split(wrapHard(m.peekName, innerW), "\n") {
+			if ni >= 3 {
+				break
+			}
+			lines = append(lines, styleRowNormal.Render(nl))
+		}
 	}
 	lines = append(lines, styleCyan.Render(truncW(summary, innerW)))
 	if m.peekCurDir != "" {
@@ -1132,7 +1333,24 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 
 			if focused {
 				focusLine = len(lines)
-				lines = append(lines, styleAccent.Render("┃ ")+styleRowFocused.Width(max(10, innerW-2)).Render(truncW(mark+" "+text, innerW-2)))
+				fullText := mark + " "
+				if row.IsDir {
+					fullText += fmt.Sprintf("▸ %s (%d·%s)", strings.TrimSpace(row.Label), row.FileCount, sizeStr)
+				} else {
+					fullText += fmt.Sprintf("%s · %s", strings.TrimSpace(row.Label), sizeStr)
+				}
+				rowW := max(10, innerW-2)
+				for _, wl := range strings.Split(wrapHard(fullText, rowW), "\n") {
+					lines = append(lines, styleAccent.Render("┃ ")+styleRowFocused.Width(rowW).Render(wl))
+				}
+				if row.Path != "" && row.Path != row.Label && len(row.Path) > len(row.Label)+2 {
+					for pi, pl := range strings.Split(wrapHard(row.Path, rowW-2), "\n") {
+						if pi >= 2 {
+							break
+						}
+						lines = append(lines, styleAccent.Render("┃ ")+styleRowFocusedMuted.Width(rowW).Render("  "+pl))
+					}
+				}
 			} else if row.IsDir {
 				lines = append(lines, "  "+markSt+" "+styleCyan.Render(truncW(text, max(8, innerW-4))))
 			} else {
@@ -1141,11 +1359,18 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 		}
 	}
 
-	hint := "Ent:Abr Bksp:Vol Esp:Mc r:Rst R:Td /:Fl Esc"
-	if innerW < 46 {
-		hint = "Ent Bksp Esp r:Rst /:Fl Esc"
+	hint := "Ent:Abr i:Insp +/s:Sel r:Rst R:Td Esc"
+	titlePrefix := "Espiar: "
+	if m.peekIsTorrent {
+		hint = "Ent/d:Bax Esp:Mc +:Sel s:Str /:Fl Esc"
+		titlePrefix = "Nyaa: "
+		if innerW < 46 {
+			hint = "Ent/d +:Sel s:Str Esc"
+		}
+	} else if innerW < 46 {
+		hint = "Ent i:Ins +/s r:Rst Esc"
 	}
-	return m.renderScrollableModal(w, h, boxW, "Espiar: "+truncW(m.peekName, max(10, innerW-10)), lines, hint, focusLine)
+	return m.renderScrollableModal(w, h, boxW, titlePrefix+truncW(m.peekName, max(10, innerW-10)), lines, hint, focusLine)
 }
 
 func (m *Model) viewRemoteRestoreModal(w, h, boxW, innerW int) string {
@@ -1162,7 +1387,12 @@ func (m *Model) viewRemoteRestoreModal(w, h, boxW, innerW int) string {
 	var lines []string
 	focusLine := 0
 
-	lines = append(lines, styleCyan.Render(truncW("Contêiner: "+m.restoreName, innerW)))
+	for ci, ln := range strings.Split(wrapHard("Contêiner: "+m.restoreName, innerW), "\n") {
+		if ci >= 3 {
+			break
+		}
+		lines = append(lines, styleCyan.Render(ln))
+	}
 	if m.restorePartial && len(m.restoreSelect) > 0 {
 		var selBytes int64
 		if m.restoreIndex != nil {
@@ -1203,15 +1433,42 @@ func (m *Model) viewRemoteRestoreModal(w, h, boxW, innerW int) string {
 	}
 	lines = append(lines, lbl(2, forceChk))
 
-	if len(m.restoreSelect) > 0 {
+	chk := func(b bool) string {
+		if b {
+			return "[✓]"
+		}
+		return "[ ]"
+	}
+	ffHint := fmt.Sprintf("%s CRF %d", nonEmptyStr(m.settings.FFmpegCodec, "libx265"), m.settings.FFmpegCRF)
+	skipHint := config.FormatSkipSummary(m.restoreSkipSame, m.settings.FFmpegCodec, m.restoreSkipCodecs)
+
+	if m.restoreFocus == 3 {
+		focusLine = len(lines)
+	}
+	lines = append(lines, lbl(3, fmt.Sprintf("%s Re-enc FFmpeg (%s)", chk(m.restoreReencode), ffHint)))
+
+	if m.restoreFocus == 4 {
+		focusLine = len(lines)
+	}
+	lines = append(lines, lbl(4, "Pular: "+skipHint+" (Espaço)"))
+
+	httpIdx, partialIdx, _ := m.restoreExtraFocusIndices()
+	if httpIdx >= 0 {
+		if m.restoreFocus == httpIdx {
+			focusLine = len(lines)
+		}
+		lines = append(lines, lbl(httpIdx, fmt.Sprintf("%s Entrada HTTP direto (zero .src)", chk(m.restoreHTTPInput))))
+	}
+
+	if partialIdx >= 0 && len(m.restoreSelect) > 0 {
 		partChk := fmt.Sprintf("[✓] Restaurar só seleção (%d)", len(m.restoreSelect))
 		if !m.restorePartial {
 			partChk = "[ ] Restaurar arquivo inteiro"
 		}
-		if m.restoreFocus == 3 {
+		if m.restoreFocus == partialIdx {
 			focusLine = len(lines)
 		}
-		lines = append(lines, lbl(3, partChk))
+		lines = append(lines, lbl(partialIdx, partChk))
 	}
 
 	return m.renderScrollableModal(w, h, boxW, "Restaurar do Remoto", lines, "Tab/↑↓:Campo  Enter:Iniciar  Esc:Voltar", focusLine)

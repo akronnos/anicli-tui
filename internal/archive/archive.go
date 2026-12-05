@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/transfer"
 )
 
@@ -223,15 +224,18 @@ func matchWildcard(pattern, text string) bool {
 }
 
 type RestoreOptions struct {
-	DestDir     string
-	Password    string
-	SelectPaths []string      // empty = full archive restore; non-empty = targeted partial restore
-	Index       *ArchiveIndex // optional pre-peeked index to skip re-peeking on partial restore
-	KnownSize   int64
-	Force       bool
-	RcloneBin   string
-	RcloneFlags []string
-	Tracker     *transfer.Tracker
+	DestDir           string
+	Password          string
+	SelectPaths       []string            // empty = full archive restore; non-empty = targeted partial restore
+	MapRelPath        func(string) string // optional relative extraction path remapper (for "=> dest" overrides)
+	Index             *ArchiveIndex       // optional pre-peeked index to skip re-peeking on partial restore
+	KnownSize         int64
+	Force             bool
+	SuppressDoneStage bool // when true (e.g. intermediate StreamMixed staging), report activity without marking parent tracker Done
+	RcloneBin         string
+	RcloneFlags       []string
+	Reencode          transfer.ReencodeOptions
+	Tracker           *transfer.Tracker
 }
 
 type RestoreResult struct {
@@ -277,8 +281,14 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 		return RestoreResult{}, err
 	}
 
+	if opts.Reencode.Enabled {
+		if _, rerr := transfer.ResolveFFmpeg(opts.Reencode.Bin); rerr != nil {
+			return fail(rerr)
+		}
+	}
+
 	mode := openModeFull
-	if len(opts.SelectPaths) > 0 {
+	if len(opts.SelectPaths) > 0 || opts.Reencode.Enabled {
 		mode = openModePartial
 	}
 	src, err := openRemoteSource(ctx, target, opts.RcloneBin, opts.RcloneFlags, opts.KnownSize, mode)
@@ -287,7 +297,7 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 	}
 	defer src.Close()
 
-	if mode == openModeFull {
+	if len(opts.SelectPaths) == 0 && !opts.Reencode.Enabled {
 		return restoreFull(ctx, src, absDest, opts, tracker, started, fail)
 	}
 	return restorePartial(ctx, src, absDest, opts, tracker, started, fail)
@@ -349,7 +359,12 @@ func restoreFull(
 		return fail(closeErr)
 	}
 
-	tracker.SetStage(transfer.StageDone, fmt.Sprintf("Restaurado: %d arquivo(s) (%s)", stats.Files, transfer.FormatBytes(stats.Bytes)))
+	doneMsg := fmt.Sprintf("Restaurado: %d arquivo(s) (%s)", stats.Files, transfer.FormatBytes(stats.Bytes))
+	if opts.SuppressDoneStage {
+		tracker.SetActivity(doneMsg)
+	} else {
+		tracker.SetStage(transfer.StageDone, doneMsg)
+	}
 	return RestoreResult{
 		Target:   src.Target(),
 		DestDir:  absDest,
@@ -403,29 +418,145 @@ func restorePartial(
 	tracker.InitFiles(names, sizes)
 	tracker.SetStage(transfer.StageRunning, fmt.Sprintf("Restaurando %d/%d arquivo(s) -> %s", len(selected), idx.TotalFiles, absDest))
 
-	// Skip already-restored files unless Force is set.
+	// Skip already-restored files unless Force is set. When Reencode.Enabled,
+	// split remaining videos into direct loopback HTTP transcode vs direct extraction.
 	var (
-		todo         []crypto.TarEntryMeta
-		skippedCount int
+		todo          []crypto.TarEntryMeta
+		httpReencJobs []crypto.TarEntryMeta
+		rawReencMap   = make(map[string]crypto.TarEntryMeta)
+		skippedCount  int
 		restoredFiles int
 		restoredBytes int64
 	)
+	mapOutRel := func(rel string) string {
+		if opts.MapRelPath != nil {
+			if mapped := strings.Trim(strings.ReplaceAll(opts.MapRelPath(rel), "\\", "/"), "/"); mapped != "" {
+				return mapped
+			}
+		}
+		return rel
+	}
 	for _, e := range selected {
-		dest, err := crypto.SafeJoinExtract(absDest, e.Path)
+		outRel := mapOutRel(e.Path)
+		dest, err := crypto.SafeJoinExtract(absDest, outRel)
 		if err != nil {
 			return fail(err)
 		}
+		isReencVid := opts.Reencode.Enabled && e.Size > 0 && transfer.IsVideoFile(outRel)
+		finalDest := dest
+		if isReencVid {
+			finalDest = transfer.ReencodeOutputLocalPath(dest)
+		}
 		if !opts.Force && e.Size >= 0 {
-			if info, serr := os.Stat(dest); serr == nil && !info.IsDir() && info.Size() == e.Size {
+			if isReencVid {
+				if info, serr := os.Stat(finalDest); serr == nil && !info.IsDir() && info.Size() > 0 && info.Size() != e.Size {
+					skippedCount++
+					restoredBytes += info.Size()
+					tracker.AddBytes(e.Size)
+					tracker.UpdateFile(outRel, e.Size, e.Size, "pulado", "")
+					tracker.IncDoneFiles()
+					continue
+				}
+			} else if info, serr := os.Stat(dest); serr == nil && !info.IsDir() && info.Size() == e.Size {
 				skippedCount++
 				restoredBytes += e.Size
 				tracker.AddBytes(e.Size)
-				tracker.UpdateFile(e.Path, e.Size, e.Size, "pulado", "")
+				tracker.UpdateFile(outRel, e.Size, e.Size, "pulado", "")
 				tracker.IncDoneFiles()
 				continue
 			}
 		}
-		todo = append(todo, e)
+		if isReencVid && opts.Reencode.HTTPInput {
+			httpReencJobs = append(httpReencJobs, e)
+		} else {
+			if isReencVid {
+				rawReencMap[e.Path] = e
+			}
+			todo = append(todo, e)
+		}
+	}
+
+	if len(httpReencJobs) > 0 {
+		raDec, rerr := crypto.NewRandomAccessDecryptor(src, src.Size(), opts.Password)
+		if rerr != nil {
+			return fail(rerr)
+		}
+		ffprobeBin := transfer.ResolveFFprobe(opts.Reencode.Bin)
+		for _, e := range httpReencJobs {
+			if ctx.Err() != nil {
+				return fail(ctx.Err())
+			}
+			if !tracker.WaitIfPaused(ctx.Done()) {
+				return fail(context.Canceled)
+			}
+			outRel := mapOutRel(e.Path)
+			dest, err := crypto.SafeJoinExtract(absDest, outRel)
+			if err != nil {
+				return fail(err)
+			}
+			finalDest := transfer.ReencodeOutputLocalPath(dest)
+			finalRel := transfer.ReencodeOutputRelPath(outRel)
+			ra := io.NewSectionReader(raDec, e.DataOffset, e.Size)
+			httpURL, closeHTTP, herr := transfer.StartReaderAtHTTPInput(ctx, e.Path, ra, e.Size)
+			if herr != nil {
+				// Fall back to temp .src extraction if loopback listener cannot start.
+				rawReencMap[e.Path] = e
+				todo = append(todo, e)
+				continue
+			}
+			dec := transfer.DecideReencodeFromInfo(inspect.VideoInfo{}, nil, opts.Reencode)
+			if opts.Reencode.HasSkipRules() {
+				uinfo, uerr := inspect.InspectURLWithFFprobe(ctx, httpURL, ffprobeBin, e.Path, e.Size)
+				dec = transfer.DecideReencodeFromInfo(uinfo, uerr, opts.Reencode)
+			}
+			if dec.SkipAll {
+				closeHTTP()
+				codecTag := transfer.FormatSkippedCodecsSummary([]string{dec.DetectedCodec}, opts.Reencode)
+				tracker.SetActivity(fmt.Sprintf("ffmpeg: pulado (%s em %s)", filepath.Base(dest), codecTag))
+				// Extract original file directly without re-encoding.
+				todo = append(todo, e)
+				continue
+			}
+
+			if err := os.MkdirAll(filepath.Dir(finalDest), 0o755); err != nil {
+				closeHTTP()
+				return fail(err)
+			}
+			tmpOut := finalDest + ".reenc.mkv"
+			tracker.UpdateFile(e.Path, 0, e.Size, "re-enc", "")
+			encErr := transfer.ReencodeFile(ctx, httpURL, tmpOut, dec.EffectiveOpts, tracker, finalRel)
+			closeHTTP()
+			if encErr != nil {
+				_ = os.Remove(tmpOut)
+				if ctx.Err() != nil || strings.Contains(strings.ToLower(encErr.Error()), "no space left on device") {
+					return fail(encErr)
+				}
+				// Fallback to single temporary .src extraction on this entry.
+				tracker.SetActivity("ffmpeg: entrada HTTP falhou, extraindo temporário...")
+				rawReencMap[e.Path] = e
+				todo = append(todo, e)
+				continue
+			}
+			if !e.ModTime.IsZero() {
+				_ = os.Chtimes(tmpOut, e.ModTime, e.ModTime)
+			}
+			if err := os.Rename(tmpOut, finalDest); err != nil {
+				_ = os.Remove(tmpOut)
+				return fail(err)
+			}
+			var outSz int64 = e.Size
+			if info, serr := os.Stat(finalDest); serr == nil {
+				outSz = info.Size()
+			}
+			restoredFiles++
+			restoredBytes += outSz
+			tracker.AddBytes(e.Size)
+			tracker.UpdateFile(e.Path, e.Size, e.Size, "ok", "")
+			tracker.IncDoneFiles()
+		}
+		sort.Slice(todo, func(i, j int) bool {
+			return todo[i].DataOffset < todo[j].DataOffset
+		})
 	}
 
 	// Group contiguous/nearby entries into coalesced runs to minimize Range requests.
@@ -492,7 +623,8 @@ func restorePartial(
 				cursor += gap
 			}
 
-			dest, err := crypto.SafeJoinExtract(absDest, e.Path)
+			outRel := mapOutRel(e.Path)
+			dest, err := crypto.SafeJoinExtract(absDest, outRel)
 			if err != nil {
 				_ = rawStream.Close()
 				return fail(err)
@@ -502,8 +634,13 @@ func restorePartial(
 				return fail(err)
 			}
 
-			tracker.UpdateFile(e.Path, 0, e.Size, "baixando", "")
-			partPath := dest + ".part"
+			_, needsRawReenc := rawReencMap[e.Path]
+			extractDest := dest
+			if needsRawReenc {
+				extractDest = transfer.ReencodeOutputLocalPath(dest) + ".src"
+			}
+			tracker.UpdateFile(outRel, 0, e.Size, "baixando", "")
+			partPath := extractDest + ".part"
 			f, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 			if err != nil {
 				_ = rawStream.Close()
@@ -560,10 +697,56 @@ func restorePartial(
 			if !e.ModTime.IsZero() {
 				_ = os.Chtimes(partPath, e.ModTime, e.ModTime)
 			}
-			if err := os.Rename(partPath, dest); err != nil {
+			if err := os.Rename(partPath, extractDest); err != nil {
 				_ = os.Remove(partPath)
 				_ = rawStream.Close()
 				return fail(err)
+			}
+
+			if needsRawReenc {
+				finalDest := transfer.ReencodeOutputLocalPath(dest)
+				finalRel := transfer.ReencodeOutputRelPath(e.Path)
+				dec := transfer.DecideLocalReencode(ctx, extractDest, opts.Reencode)
+				if dec.SkipAll {
+					if err := os.Rename(extractDest, dest); err != nil {
+						_ = os.Remove(extractDest)
+						_ = rawStream.Close()
+						return fail(err)
+					}
+					codecTag := transfer.FormatSkippedCodecsSummary([]string{dec.DetectedCodec}, opts.Reencode)
+					tracker.SetActivity(fmt.Sprintf("ffmpeg: pulado (%s em %s)", filepath.Base(dest), codecTag))
+					restoredFiles++
+					restoredBytes += written
+					tracker.UpdateFile(e.Path, e.Size, e.Size, "ok", "")
+					tracker.IncDoneFiles()
+					continue
+				}
+				tmpOut := finalDest + ".reenc.mkv"
+				tracker.UpdateFile(e.Path, e.Size, e.Size, "re-enc", "")
+				if rerr := transfer.ReencodeFile(ctx, extractDest, tmpOut, dec.EffectiveOpts, tracker, finalRel); rerr != nil {
+					_ = os.Remove(tmpOut)
+					_ = os.Remove(extractDest)
+					_ = rawStream.Close()
+					return fail(rerr)
+				}
+				_ = os.Remove(extractDest)
+				if !e.ModTime.IsZero() {
+					_ = os.Chtimes(tmpOut, e.ModTime, e.ModTime)
+				}
+				if err := os.Rename(tmpOut, finalDest); err != nil {
+					_ = os.Remove(tmpOut)
+					_ = rawStream.Close()
+					return fail(err)
+				}
+				var outSz int64 = written
+				if info, serr := os.Stat(finalDest); serr == nil {
+					outSz = info.Size()
+				}
+				restoredFiles++
+				restoredBytes += outSz
+				tracker.UpdateFile(e.Path, e.Size, e.Size, "ok", "")
+				tracker.IncDoneFiles()
+				continue
 			}
 
 			restoredFiles++
@@ -579,15 +762,23 @@ func restorePartial(
 		}
 	}
 
-	msg := fmt.Sprintf("Restauração parcial: %d arquivo(s) (%s)", restoredFiles, transfer.FormatBytes(restoredBytes))
+	kindLabel := "completa"
+	if len(opts.SelectPaths) > 0 {
+		kindLabel = "parcial"
+	}
+	msg := fmt.Sprintf("Restauração %s: %d arquivo(s) (%s)", kindLabel, restoredFiles, transfer.FormatBytes(restoredBytes))
 	if skippedCount > 0 {
 		msg += fmt.Sprintf(", %d pulado(s)", skippedCount)
 	}
-	tracker.SetStage(transfer.StageDone, msg)
+	if opts.SuppressDoneStage {
+		tracker.SetActivity(msg)
+	} else {
+		tracker.SetStage(transfer.StageDone, msg)
+	}
 	return RestoreResult{
 		Target:   src.Target(),
 		DestDir:  absDest,
-		Partial:  true,
+		Partial:  len(opts.SelectPaths) > 0,
 		Files:    restoredFiles,
 		Skipped:  skippedCount,
 		Bytes:    restoredBytes,
@@ -660,4 +851,169 @@ func (p *progressPauseReader) Read(buf []byte) (int, error) {
 		p.tracker.AddBytes(int64(n))
 	}
 	return n, err
+}
+
+// RemoteInspectOptions configures ffprobe/native inspection of encrypted
+// .tar.enc entries or unencrypted rclone remote media files via random-access range reads.
+type RemoteInspectOptions struct {
+	Password    string
+	Index       *ArchiveIndex
+	KnownSize   int64
+	FFprobeBin  string
+	RcloneBin   string
+	RcloneFlags []string
+}
+
+func inspectReaderAtMedia(ctx context.Context, ra io.ReaderAt, targetPath string, totalSize int64, ffprobeBin string) (inspect.VideoInfo, error) {
+	if totalSize <= 0 {
+		return inspect.VideoInfo{}, fmt.Errorf("arquivo %q vazio ou tamanho desconhecido", targetPath)
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+
+	var probeErr error
+	httpURL, closeHTTP, herr := transfer.StartReaderAtHTTPInput(probeCtx, targetPath, ra, totalSize)
+	if herr == nil {
+		info, perr := inspect.InspectURLWithFFprobe(probeCtx, httpURL, transfer.ResolveFFprobe(ffprobeBin), targetPath, totalSize)
+		closeHTTP()
+		if perr == nil {
+			return info, nil
+		}
+		probeErr = perr
+	} else {
+		probeErr = herr
+	}
+
+	// Fallback: pure-Go MKV/EBML header parser over the first 512 KiB of the decrypted stream.
+	headLen := min(int64(512*1024), totalSize)
+	buf := make([]byte, headLen)
+	n, rerr := io.ReadFull(io.NewSectionReader(ra, 0, headLen), buf)
+	if n > 0 {
+		if info, merr := inspect.ParseMKVHeader(buf[:n], totalSize); merr == nil {
+			info.Target = targetPath
+			return info, nil
+		}
+	}
+	if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
+		return inspect.VideoInfo{}, rerr
+	}
+	return inspect.VideoInfo{}, probeErr
+}
+
+func pickInspectArchiveEntry(entries []crypto.TarEntryMeta, selector string) (*crypto.TarEntryMeta, inspect.SizeSummary, error) {
+	cleanSel := strings.Trim(strings.ReplaceAll(strings.TrimSpace(selector), "\\", "/"), "/")
+	var matched []crypto.TarEntryMeta
+	if cleanSel == "" {
+		matched = FilterEntries(entries, nil)
+	} else {
+		matched = FilterEntries(entries, []string{cleanSel})
+	}
+	if len(matched) == 0 {
+		if cleanSel == "" {
+			return nil, inspect.SizeSummary{}, errors.New("contêiner remoto vazio")
+		}
+		return nil, inspect.SizeSummary{}, fmt.Errorf("nenhum arquivo correspondente a %q no contêiner", cleanSel)
+	}
+
+	var sum inspect.SizeSummary
+	sum.TotalFiles = len(matched)
+	var exactIdx = -1
+	var firstVideoIdx = -1
+	for i, e := range matched {
+		sum.TotalBytes += e.Size
+		if transfer.IsVideoFile(e.Path) {
+			sum.VideoFiles++
+			if firstVideoIdx < 0 {
+				firstVideoIdx = i
+			}
+		}
+		if cleanSel != "" && strings.EqualFold(strings.Trim(strings.ReplaceAll(e.Path, "\\", "/"), "/"), cleanSel) {
+			exactIdx = i
+		}
+	}
+
+	if exactIdx >= 0 {
+		e := matched[exactIdx]
+		return &e, sum, nil
+	}
+	if firstVideoIdx >= 0 {
+		e := matched[firstVideoIdx]
+		return &e, sum, nil
+	}
+	if len(matched) == 1 {
+		e := matched[0]
+		return &e, sum, nil
+	}
+	return nil, sum, fmt.Errorf("nenhum vídeo encontrado em %q (%d arquivo(s))", nonEmptyArchiveSel(cleanSel), len(matched))
+}
+
+func nonEmptyArchiveSel(s string) string {
+	if s == "" {
+		return "(raiz do contêiner)"
+	}
+	return s
+}
+
+// InspectRemoteEntry inspects an encrypted entry (or first video inside a
+// folder/archive) inside a .tar.enc container using random-access range
+// decryption without downloading the full archive or video payload.
+func InspectRemoteEntry(
+	ctx context.Context,
+	archiveTarget string,
+	selector string,
+	opts RemoteInspectOptions,
+) (inspect.VideoInfo, *ArchiveIndex, error) {
+	if opts.Password == "" {
+		return inspect.VideoInfo{}, opts.Index, crypto.ErrEmptyPassword
+	}
+	knownSize := opts.KnownSize
+	if knownSize <= 0 && opts.Index != nil {
+		knownSize = opts.Index.CipherSize
+	}
+	src, err := openRemoteSource(ctx, archiveTarget, opts.RcloneBin, opts.RcloneFlags, knownSize, openModePartial)
+	if err != nil {
+		return inspect.VideoInfo{}, opts.Index, err
+	}
+	defer src.Close()
+
+	idx := opts.Index
+	if idx == nil {
+		peeked, perr := peekFromSource(ctx, src, opts.Password, time.Now(), nil)
+		if perr != nil {
+			return inspect.VideoInfo{}, nil, perr
+		}
+		idx = peeked
+	}
+
+	targetEntry, folderSum, err := pickInspectArchiveEntry(idx.Entries, selector)
+	if err != nil {
+		return inspect.VideoInfo{}, idx, err
+	}
+
+	raDec, err := crypto.NewRandomAccessDecryptor(src, src.Size(), opts.Password)
+	if err != nil {
+		return inspect.VideoInfo{}, idx, err
+	}
+	ra := io.NewSectionReader(raDec, targetEntry.DataOffset, targetEntry.Size)
+	info, err := inspectReaderAtMedia(ctx, ra, targetEntry.Path, targetEntry.Size, opts.FFprobeBin)
+	if err != nil {
+		return inspect.VideoInfo{}, idx, err
+	}
+	if folderSum.TotalFiles > 1 || (selector == "" && folderSum.TotalFiles > 0) {
+		info.FolderTotalBytes = folderSum.TotalBytes
+		info.FolderFileCount = folderSum.TotalFiles
+		info.FolderVideoCount = folderSum.VideoFiles
+	}
+	return info, idx, nil
+}
+
+// InspectRemotePlainFile inspects a standalone non-encrypted remote file on
+// an rclone remote using random-access HTTP Range reads via FFprobe/native fallback.
+func InspectRemotePlainFile(ctx context.Context, remoteTarget string, opts RemoteInspectOptions) (inspect.VideoInfo, error) {
+	src, err := openRemoteSource(ctx, remoteTarget, opts.RcloneBin, opts.RcloneFlags, opts.KnownSize, openModePartial)
+	if err != nil {
+		return inspect.VideoInfo{}, err
+	}
+	defer src.Close()
+	return inspectReaderAtMedia(ctx, src, remoteTarget, src.Size(), opts.FFprobeBin)
 }

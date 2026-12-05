@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/paths"
 )
 
@@ -180,6 +181,11 @@ func downloadSingleItem(
 		return nil
 	}
 
+	// Local source item (e.g. consolidated alongside Anitsu/remote downloads).
+	if item.LocalPath != "" {
+		return consolidateLocalSingleItem(ctx, item, dest, opts, encodeSem, tracker)
+	}
+
 	// Determine exact size & Range capability if unknown.
 	total := item.Size
 	partialOK := true
@@ -237,6 +243,66 @@ func downloadSingleItem(
 		}
 	}
 
+	// If raw isn't already on disk and loopback HTTP input is enabled, skip writing
+	// a multi-GB .src file to disk by inspecting & transcoding directly over localhost HTTP.
+	if encodeInput == rawPath && opts.Reencode.HTTPInput && hasSrc != nil && hasSrcPart != nil {
+		if httpURL, closeHTTP, herr := StartRemoteHTTPInput(ctx, client, item.RemotePath, total); herr == nil {
+			dec := ReencodeDecision{EffectiveOpts: opts.Reencode.withDefaults()}
+			if opts.Reencode.HasSkipRules() {
+				info, ierr := inspect.InspectRemoteFile(ctx, client, item.RemotePath, total)
+				dec = DecideReencodeFromInfo(info, ierr, opts.Reencode)
+				if dec.DetectedCodec == "" {
+					if uinfo, uerr := inspect.InspectURLWithFFprobe(ctx, httpURL, siblingFFprobe(opts.Reencode.Bin), item.RelPath, total); uerr == nil {
+						dec = DecideReencodeFromInfo(uinfo, nil, opts.Reencode)
+					}
+				}
+			}
+			if dec.SkipAll {
+				closeHTTP()
+				tracker.UpdateFile(item.RelPath, 0, total, "baixando", "")
+				if err := fetchRemoteFileToPath(ctx, client, item.RemotePath, item.RelPath, dest, total, partialOK, opts, tracker); err != nil {
+					return err
+				}
+				codecTag := FormatSkippedCodecsSummary([]string{dec.DetectedCodec}, opts.Reencode)
+				tracker.SetActivity(fmt.Sprintf("ffmpeg: pulado (%s em %s)", paths.SafeName(filepath.Base(dest)), codecTag))
+				tracker.UpdateFile(item.RelPath, total, total, "ok", "")
+				return nil
+			}
+
+			select {
+			case encodeSem <- struct{}{}:
+			case <-ctx.Done():
+				closeHTTP()
+				return ctx.Err()
+			}
+			if !tracker.WaitIfPaused(ctx.Done()) {
+				<-encodeSem
+				closeHTTP()
+				return context.Canceled
+			}
+
+			tracker.UpdateFile(item.RelPath, 0, total, "re-enc", "")
+			tmpOut := finalDest + ".reenc.mkv"
+			rerr := ReencodeFile(ctx, httpURL, tmpOut, dec.EffectiveOpts, tracker, finalRel)
+			<-encodeSem
+			closeHTTP()
+			if rerr == nil {
+				if err := os.Rename(tmpOut, finalDest); err != nil {
+					_ = os.Remove(tmpOut)
+					return fmt.Errorf("mover vídeo re-encodado %s: %w", finalRel, err)
+				}
+				tracker.AddBytes(total)
+				tracker.UpdateFile(item.RelPath, total, total, "ok", "")
+				return nil
+			}
+			_ = os.Remove(tmpOut)
+			if ctx.Err() != nil || isFFmpegNoSpaceError(rerr, rerr.Error()) {
+				return rerr
+			}
+			tracker.SetActivity("ffmpeg: entrada HTTP falhou, baixando arquivo temporário...")
+		}
+	}
+
 	if encodeInput == rawPath {
 		if info, err := os.Stat(rawPath); err == nil && total > 0 && info.Size() == total {
 			tracker.AddBytes(total)
@@ -250,7 +316,67 @@ func downloadSingleItem(
 
 	dec := DecideLocalReencode(ctx, encodeInput, opts.Reencode)
 	if dec.SkipAll {
-		if encodeInput == rawPath {
+		// If raw isn't already on disk and loopback HTTP input is enabled, skip writing
+	// a multi-GB .src file to disk by inspecting & transcoding directly over localhost HTTP.
+	if encodeInput == rawPath && opts.Reencode.HTTPInput && hasSrc != nil && hasSrcPart != nil {
+		if httpURL, closeHTTP, herr := StartRemoteHTTPInput(ctx, client, item.RemotePath, total); herr == nil {
+			dec := ReencodeDecision{EffectiveOpts: opts.Reencode.withDefaults()}
+			if opts.Reencode.HasSkipRules() {
+				info, ierr := inspect.InspectRemoteFile(ctx, client, item.RemotePath, total)
+				dec = DecideReencodeFromInfo(info, ierr, opts.Reencode)
+				if dec.DetectedCodec == "" {
+					if uinfo, uerr := inspect.InspectURLWithFFprobe(ctx, httpURL, siblingFFprobe(opts.Reencode.Bin), item.RelPath, total); uerr == nil {
+						dec = DecideReencodeFromInfo(uinfo, nil, opts.Reencode)
+					}
+				}
+			}
+			if dec.SkipAll {
+				closeHTTP()
+				tracker.UpdateFile(item.RelPath, 0, total, "baixando", "")
+				if err := fetchRemoteFileToPath(ctx, client, item.RemotePath, item.RelPath, dest, total, partialOK, opts, tracker); err != nil {
+					return err
+				}
+				codecTag := FormatSkippedCodecsSummary([]string{dec.DetectedCodec}, opts.Reencode)
+				tracker.SetActivity(fmt.Sprintf("ffmpeg: pulado (%s em %s)", paths.SafeName(filepath.Base(dest)), codecTag))
+				tracker.UpdateFile(item.RelPath, total, total, "ok", "")
+				return nil
+			}
+
+			select {
+			case encodeSem <- struct{}{}:
+			case <-ctx.Done():
+				closeHTTP()
+				return ctx.Err()
+			}
+			if !tracker.WaitIfPaused(ctx.Done()) {
+				<-encodeSem
+				closeHTTP()
+				return context.Canceled
+			}
+
+			tracker.UpdateFile(item.RelPath, 0, total, "re-enc", "")
+			tmpOut := finalDest + ".reenc.mkv"
+			rerr := ReencodeFile(ctx, httpURL, tmpOut, dec.EffectiveOpts, tracker, finalRel)
+			<-encodeSem
+			closeHTTP()
+			if rerr == nil {
+				if err := os.Rename(tmpOut, finalDest); err != nil {
+					_ = os.Remove(tmpOut)
+					return fmt.Errorf("mover vídeo re-encodado %s: %w", finalRel, err)
+				}
+				tracker.AddBytes(total)
+				tracker.UpdateFile(item.RelPath, total, total, "ok", "")
+				return nil
+			}
+			_ = os.Remove(tmpOut)
+			if ctx.Err() != nil || isFFmpegNoSpaceError(rerr, rerr.Error()) {
+				return rerr
+			}
+			tracker.SetActivity("ffmpeg: entrada HTTP falhou, baixando arquivo temporário...")
+		}
+	}
+
+	if encodeInput == rawPath {
 			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 				return err
 			}
@@ -293,6 +419,161 @@ func downloadSingleItem(
 	}
 	tracker.UpdateFile(item.RelPath, total, total, "ok", "")
 	return nil
+}
+
+func consolidateLocalSingleItem(
+	ctx context.Context,
+	item paths.PlannedItem,
+	dest string,
+	opts LocalDownloadOptions,
+	encodeSem chan struct{},
+	tracker *Tracker,
+) error {
+	st, err := os.Stat(item.LocalPath)
+	if err != nil {
+		return fmt.Errorf("ler arquivo local %s: %w", item.RelPath, err)
+	}
+	total := st.Size()
+	sameSrcDst := pathsAreSameFile(item.LocalPath, dest)
+
+	reencodeVideo := opts.Reencode.Enabled && IsVideoFile(dest)
+	if !reencodeVideo {
+		if sameSrcDst || (!opts.Force && total > 0 && sameSizeFile(dest, total)) {
+			tracker.AddBytes(total)
+			tracker.UpdateFile(item.RelPath, total, total, "pulado", "")
+			return nil
+		}
+		tracker.UpdateFile(item.RelPath, 0, total, "copiando", "")
+		if err := copyFileAtomic(ctx, item.LocalPath, dest, tracker); err != nil {
+			return err
+		}
+		tracker.UpdateFile(item.RelPath, total, total, "ok", "")
+		return nil
+	}
+
+	finalDest := ReencodeOutputLocalPath(dest)
+	finalRel := ReencodeOutputRelPath(item.RelPath)
+	dec := DecideLocalReencode(ctx, item.LocalPath, opts.Reencode)
+	if dec.SkipAll {
+		codecTag := FormatSkippedCodecsSummary([]string{dec.DetectedCodec}, opts.Reencode)
+		tracker.SetActivity(fmt.Sprintf("ffmpeg: pulado (%s em %s)", paths.SafeName(filepath.Base(dest)), codecTag))
+		if sameSrcDst || (!opts.Force && total > 0 && sameSizeFile(dest, total)) {
+			tracker.AddBytes(total)
+			tracker.UpdateFile(item.RelPath, total, total, "pulado", "")
+			return nil
+		}
+		tracker.UpdateFile(item.RelPath, 0, total, "copiando", "")
+		if err := copyFileAtomic(ctx, item.LocalPath, dest, tracker); err != nil {
+			return err
+		}
+		tracker.UpdateFile(item.RelPath, total, total, "ok", "")
+		return nil
+	}
+
+	if !opts.Force && !pathsAreSameFile(item.LocalPath, finalDest) && sameNonZeroDifferentSize(finalDest, total) {
+		tracker.AddBytes(total)
+		tracker.UpdateFile(item.RelPath, total, total, "pulado", "")
+		return nil
+	}
+
+	select {
+	case encodeSem <- struct{}{}:
+		defer func() { <-encodeSem }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if !tracker.WaitIfPaused(ctx.Done()) {
+		return context.Canceled
+	}
+
+	tracker.UpdateFile(item.RelPath, 0, total, "re-enc", "")
+	tmpOut := finalDest + ".reenc.mkv"
+	if err := ReencodeFile(ctx, item.LocalPath, tmpOut, dec.EffectiveOpts, tracker, finalRel); err != nil {
+		_ = os.Remove(tmpOut)
+		return err
+	}
+	if err := os.Rename(tmpOut, finalDest); err != nil {
+		_ = os.Remove(tmpOut)
+		return fmt.Errorf("mover vídeo re-encodado %s: %w", finalRel, err)
+	}
+	tracker.AddBytes(total)
+	tracker.UpdateFile(item.RelPath, total, total, "ok", "")
+	return nil
+}
+
+func pathsAreSameFile(a, b string) bool {
+	ca, ea := filepath.Abs(a)
+	cb, eb := filepath.Abs(b)
+	if ea == nil && eb == nil && ca == cb {
+		return true
+	}
+	sa, ea := os.Stat(a)
+	sb, eb := os.Stat(b)
+	return ea == nil && eb == nil && os.SameFile(sa, sb)
+}
+
+func sameSizeFile(p string, want int64) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.Size() == want
+}
+
+func sameNonZeroDifferentSize(p string, rawSize int64) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.Size() > 0 && (rawSize <= 0 || info.Size() != rawSize)
+}
+
+func copyFileAtomic(ctx context.Context, src, dst string, tracker *Tracker) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	part := dst + ".part"
+	out, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	buf := make([]byte, 256*1024)
+	var copyErr error
+	for {
+		if ctx.Err() != nil {
+			copyErr = ctx.Err()
+			break
+		}
+		if tracker != nil && !tracker.WaitIfPaused(ctx.Done()) {
+			copyErr = context.Canceled
+			break
+		}
+		n, rerr := in.Read(buf)
+		if n > 0 {
+			if _, werr := out.Write(buf[:n]); werr != nil {
+				copyErr = werr
+				break
+			}
+			if tracker != nil {
+				tracker.AddBytes(int64(n))
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			copyErr = rerr
+			break
+		}
+	}
+	if cerr := out.Close(); copyErr == nil && cerr != nil {
+		copyErr = cerr
+	}
+	if copyErr != nil {
+		_ = os.Remove(part)
+		return copyErr
+	}
+	return os.Rename(part, dst)
 }
 
 func fetchRemoteFileToPath(

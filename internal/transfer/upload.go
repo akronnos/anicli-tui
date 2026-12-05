@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -12,24 +13,13 @@ import (
 	"time"
 
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/paths"
 )
 
 // ExpandLocalPath expands a leading "~" or "~/" into the current user's home directory.
 func ExpandLocalPath(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	if s == "~" || strings.HasPrefix(s, "~/") || strings.HasPrefix(s, "~\\") {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			if s == "~" {
-				return home
-			}
-			return filepath.Join(home, s[2:])
-		}
-	}
-	return s
+	return paths.ExpandLocalPath(raw)
 }
 
 type localResolvedTarget struct {
@@ -320,18 +310,43 @@ func UploadLocalToRemote(ctx context.Context, targets []string, opts StreamOptio
 	}
 
 	if opts.Reencode.Enabled {
-		type uploadEncJob struct {
-			planIdx  int
-			decision ReencodeDecision
+		cleanup, rerr := ReencodeLocalPlanItems(ctx, &plan, opts, tracker)
+		if cleanup != nil {
+			defer cleanup()
 		}
-		var jobs []uploadEncJob
-		var skippedCount int
-		var skippedCodecs []string
-		var totalRawVideo int64
-		for i, it := range plan.Items {
-			if !IsVideoFile(it.LocalPath) {
-				continue
-			}
+		if rerr != nil {
+			return fail(rerr)
+		}
+	}
+
+	return streamSourceToRemote(ctx, nil, plan, opts, started)
+}
+
+// ReencodeLocalPlanItems transcodes any video entries in plan with LocalPath != ""
+// or seekable OpenStream != nil (e.g. Nyaa direct HTTP swarm) according to opts.Reencode,
+// updating their LocalPath/OpenStream, RelPath, and Size in place. When
+// opts.Reencode.TempRemote is set, each encoded file is uploaded immediately to the
+// scratch remote and removed locally so local disk only holds one episode at a time.
+func ReencodeLocalPlanItems(ctx context.Context, plan *paths.Plan, opts StreamOptions, tracker *Tracker) (cleanup func(), err error) {
+	if !opts.Reencode.Enabled || plan == nil || len(plan.Items) == 0 {
+		return nil, nil
+	}
+	type localEncJob struct {
+		planIdx  int
+		decision ReencodeDecision
+		isStream bool
+	}
+	var jobs []localEncJob
+	var skippedCount int
+	var skippedCodecs []string
+	var totalRawVideo int64
+	normOpts := opts.Reencode.withDefaults()
+
+	for i, it := range plan.Items {
+		if it.IsCover || !IsVideoFile(it.RelPath) {
+			continue
+		}
+		if it.LocalPath != "" {
 			dec := DecideLocalReencode(ctx, it.LocalPath, opts.Reencode)
 			if dec.SkipAll {
 				skippedCount++
@@ -340,66 +355,168 @@ func UploadLocalToRemote(ctx context.Context, targets []string, opts StreamOptio
 				}
 				continue
 			}
-			jobs = append(jobs, uploadEncJob{planIdx: i, decision: dec})
+			jobs = append(jobs, localEncJob{planIdx: i, decision: dec})
+			totalRawVideo += it.Size
+			continue
+		}
+		if it.OpenStream != nil {
+			dec := ReencodeDecision{EffectiveOpts: normOpts}
+			if opts.Reencode.HasSkipRules() && opts.Reencode.HTTPInput {
+				if url, closeHTTP, herr := StartHTTPReadSeekerServer(ctx, it.RelPath, it.Size, func(rctx context.Context) (io.ReadSeeker, error) {
+					rc, oerr := it.OpenStream(rctx)
+					if oerr != nil {
+						return nil, oerr
+					}
+					rs, ok := rc.(io.ReadSeeker)
+					if !ok {
+						_ = rc.Close()
+						return nil, errors.New("stream não suporta Seek para entrada HTTP")
+					}
+					return rs, nil
+				}); herr == nil {
+					pctx, cancelProbe := context.WithTimeout(ctx, 45*time.Second)
+					uinfo, uerr := inspect.InspectURLWithFFprobe(pctx, url, siblingFFprobe(opts.Reencode.Bin), it.RelPath, it.Size)
+					cancelProbe()
+					closeHTTP()
+					dec = DecideReencodeFromInfo(uinfo, uerr, opts.Reencode)
+					if dec.SkipAll {
+						skippedCount++
+						if dec.DetectedCodec != "" {
+							skippedCodecs = append(skippedCodecs, dec.DetectedCodec)
+						}
+						continue
+					}
+				}
+			}
+			jobs = append(jobs, localEncJob{planIdx: i, decision: dec, isStream: true})
 			totalRawVideo += it.Size
 		}
-		if len(jobs) > 0 {
-			tmpDir, availBytes, derr := CreateReencodeTempDir(opts.Reencode, "anicli-upload-reenc-")
-			if derr != nil {
-				return fail(fmt.Errorf("criar pasta temporária re-encode: %w", derr))
-			}
-			defer os.RemoveAll(tmpDir)
-			if availBytes > 0 && availBytes < 64<<20 && uint64(totalRawVideo) > availBytes {
-				return fail(fmt.Errorf("espaço em disco insuficiente em %s (%s livres)", tmpDir, FormatBytes(int64(availBytes))))
-			}
-
-			names := make([]string, len(jobs))
-			sizes := make([]int64, len(jobs))
-			for ji, j := range jobs {
-				names[ji] = plan.Items[j.planIdx].RelPath
-				sizes[ji] = plan.Items[j.planIdx].Size
-			}
-			tracker.InitFiles(names, sizes)
-			tracker.SetTotalBytes(totalRawVideo)
-			stageMsg := fmt.Sprintf("Re-encodando %d vídeo(s) com FFmpeg...", len(jobs))
-			if skippedCount > 0 {
-				stageMsg = fmt.Sprintf("Re-encodando %d vídeo(s) (%d em %s, pulado(s))...", len(jobs), skippedCount, FormatSkippedCodecsSummary(skippedCodecs, opts.Reencode))
-			}
-			tracker.SetStage(StageTranscoding, stageMsg)
-
-			for ji, j := range jobs {
-				if ctx.Err() != nil {
-					return fail(ctx.Err())
-				}
-				if !tracker.WaitIfPaused(ctx.Done()) {
-					return fail(context.Canceled)
-				}
-				it := plan.Items[j.planIdx]
-				outRel := ReencodeOutputRelPath(it.RelPath)
-				reencPath := filepath.Join(tmpDir, fmt.Sprintf("enc-%d.mkv", ji))
-
-				tracker.UpdateFile(it.RelPath, 0, it.Size, "re-enc", "")
-				if rerr := ReencodeFile(ctx, it.LocalPath, reencPath, j.decision.EffectiveOpts, tracker, outRel); rerr != nil {
-					return fail(rerr)
-				}
-				st, serr := os.Stat(reencPath)
-				if serr != nil {
-					return fail(serr)
-				}
-				plan.Items[j.planIdx].LocalPath = reencPath
-				plan.Items[j.planIdx].RelPath = outRel
-				plan.Items[j.planIdx].Size = st.Size()
-				tracker.AddBytes(it.Size)
-				tracker.UpdateFile(it.RelPath, it.Size, it.Size, "ok", "")
-				tracker.IncDoneFiles()
-			}
-			paths.SortPlanned(plan.Items)
-		} else if skippedCount > 0 {
+	}
+	if len(jobs) == 0 {
+		if skippedCount > 0 && tracker != nil {
 			tracker.SetActivity(fmt.Sprintf("Todos %d vídeo(s) em %s — enviando direto", skippedCount, FormatSkippedCodecsSummary(skippedCodecs, opts.Reencode)))
 		}
+		return nil, nil
 	}
 
-	return streamSourceToRemote(ctx, nil, plan, opts, started)
+	scratch, serr := NewRcloneScratchSession(opts.Reencode.TempRemote, opts.RcloneBin, opts.RcloneFlags, opts.DriveChunkSize, tracker)
+	if serr != nil {
+		return nil, serr
+	}
+
+	tmpDir, availBytes, derr := CreateReencodeTempDir(opts.Reencode, "anicli-local-reenc-")
+	if derr != nil {
+		if scratch != nil {
+			scratch.Cleanup()
+		}
+		return nil, fmt.Errorf("criar pasta temporária re-encode: %w", derr)
+	}
+	cleanupFn := func() {
+		if tmpDir != "" {
+			_ = os.RemoveAll(tmpDir)
+		}
+		if scratch != nil {
+			scratch.Cleanup()
+		}
+	}
+	if scratch == nil && availBytes > 0 && availBytes < 64<<20 && uint64(totalRawVideo) > availBytes {
+		cleanupFn()
+		return nil, fmt.Errorf("espaço em disco insuficiente em %s (%s livres)", tmpDir, FormatBytes(int64(availBytes)))
+	}
+
+	if tracker != nil {
+		names := make([]string, len(jobs))
+		sizes := make([]int64, len(jobs))
+		for ji, j := range jobs {
+			names[ji] = plan.Items[j.planIdx].RelPath
+			sizes[ji] = plan.Items[j.planIdx].Size
+		}
+		tracker.InitFiles(names, sizes)
+		tracker.SetTotalBytes(totalRawVideo)
+		stageMsg := fmt.Sprintf("Re-encodando %d vídeo(s) com FFmpeg...", len(jobs))
+		if scratch != nil {
+			stageMsg = fmt.Sprintf("Re-encodando %d vídeo(s) (temp_remote)...", len(jobs))
+		}
+		if skippedCount > 0 {
+			stageMsg = fmt.Sprintf("%s (%d em %s, pulado(s))", stageMsg, skippedCount, FormatSkippedCodecsSummary(skippedCodecs, opts.Reencode))
+		}
+		tracker.SetStage(StageTranscoding, stageMsg)
+	}
+
+	for ji, j := range jobs {
+		if ctx.Err() != nil {
+			return cleanupFn, ctx.Err()
+		}
+		if tracker != nil && !tracker.WaitIfPaused(ctx.Done()) {
+			return cleanupFn, context.Canceled
+		}
+		it := plan.Items[j.planIdx]
+		outRel := ReencodeOutputRelPath(it.RelPath)
+		encName := fmt.Sprintf("enc-%d.mkv", ji)
+		if scratch != nil {
+			encName = "enc-current.mkv"
+		}
+		reencPath := filepath.Join(tmpDir, encName)
+
+		if tracker != nil {
+			tracker.UpdateFile(it.RelPath, 0, it.Size, "re-enc", "")
+		}
+
+		if j.isStream {
+			url, closeHTTP, herr := StartHTTPReadSeekerServer(ctx, it.RelPath, it.Size, func(rctx context.Context) (io.ReadSeeker, error) {
+				rc, oerr := it.OpenStream(rctx)
+				if oerr != nil {
+					return nil, oerr
+				}
+				rs, ok := rc.(io.ReadSeeker)
+				if !ok {
+					_ = rc.Close()
+					return nil, errors.New("stream não suporta Seek para entrada HTTP")
+				}
+				return rs, nil
+			})
+			if herr != nil {
+				return cleanupFn, herr
+			}
+			rerr := ReencodeFile(ctx, url, reencPath, j.decision.EffectiveOpts, tracker, outRel)
+			closeHTTP()
+			if rerr != nil {
+				return cleanupFn, rerr
+			}
+		} else {
+			if rerr := ReencodeFile(ctx, it.LocalPath, reencPath, j.decision.EffectiveOpts, tracker, outRel); rerr != nil {
+				return cleanupFn, rerr
+			}
+		}
+
+		if scratch != nil {
+			sz, openFn, stErr := scratch.StageEncodedFile(ctx, reencPath, fmt.Sprintf("enc-%d.mkv", ji), outRel)
+			if stErr != nil {
+				_ = os.Remove(reencPath)
+				return cleanupFn, stErr
+			}
+			plan.Items[j.planIdx].LocalPath = ""
+			plan.Items[j.planIdx].OpenStream = openFn
+			plan.Items[j.planIdx].RelPath = outRel
+			plan.Items[j.planIdx].Size = sz
+		} else {
+			st, serr := os.Stat(reencPath)
+			if serr != nil {
+				return cleanupFn, serr
+			}
+			plan.Items[j.planIdx].LocalPath = reencPath
+			plan.Items[j.planIdx].OpenStream = nil
+			plan.Items[j.planIdx].RelPath = outRel
+			plan.Items[j.planIdx].Size = st.Size()
+		}
+		if tracker != nil {
+			tracker.AddBytes(it.Size)
+			tracker.UpdateFile(it.RelPath, it.Size, it.Size, "ok", "")
+			tracker.IncDoneFiles()
+		}
+	}
+	paths.SortPlanned(plan.Items)
+	return cleanupFn, nil
 }
 
 func splitLocalDirSegments(absPath string) []string {

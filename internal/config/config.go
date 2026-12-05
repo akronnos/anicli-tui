@@ -20,20 +20,24 @@ const (
 	EnvMALClientSecret = "ANICLI_MAL_CLIENT_SECRET"
 	DefaultBaseURL     = "https://nuvem.twicestans.moe"
 	DefaultMALRedirect = "http://localhost:3001/mal/callback"
+	DefaultNyaaURL     = "https://nyaa.si"
 )
 
 // Settings stores all user preferences, including optional default encryption
 // password, default rclone remote path, and MAL API v2 OAuth client settings.
 // Saved with 0600 permissions.
 type Settings struct {
-	DownloadDir     string   `json:"download_dir"`
-	DefaultRemote   string   `json:"default_remote"`
-	DefaultPassword string   `json:"default_password,omitempty"`
+	DownloadDir         string   `json:"download_dir"`
+	DefaultRemote       string   `json:"default_remote"`
+	SyncRemote          string   `json:"sync_remote,omitempty"`
+	DefaultPassword     string   `json:"default_password,omitempty"`
 	IncludeCovers       bool     `json:"include_covers"`
 	IncludeOST          bool     `json:"include_ost"`
 	TempDir             string   `json:"temp_dir,omitempty"`
+	TempRemote          string   `json:"temp_remote,omitempty"`
 	FFmpegBin           string   `json:"ffmpeg_bin,omitempty"`
 	FFmpegReencode      bool     `json:"ffmpeg_reencode"`
+	FFmpegHTTPInput     bool     `json:"ffmpeg_http_input"`
 	FFmpegSkipSameCodec bool     `json:"ffmpeg_skip_same_codec"`
 	FFmpegSkipCodecs    []string `json:"ffmpeg_skip_codecs,omitempty"`
 	FFmpegCodec         string   `json:"ffmpeg_codec,omitempty"`
@@ -49,8 +53,12 @@ type Settings struct {
 	DriveChunkSize  string   `json:"drive_chunk_size"`
 	RcloneFlags     []string `json:"rclone_flags,omitempty"`
 	RcloneBin       string   `json:"rclone_bin"`
-	BaseURL         string   `json:"base_url"`
-	MALClientID     string   `json:"mal_client_id,omitempty"`
+	BaseURL          string   `json:"base_url"`
+	NyaaBaseURL      string   `json:"nyaa_base_url,omitempty"`
+	NyaaCategory     string   `json:"nyaa_category,omitempty"`
+	NyaaFilter       string   `json:"nyaa_filter,omitempty"`
+	TorrentSeedRatio float64  `json:"torrent_seed_ratio,omitempty"`
+	MALClientID      string   `json:"mal_client_id,omitempty"`
 	MALClientSecret string   `json:"mal_client_secret,omitempty"`
 	MALRedirectURI  string   `json:"mal_redirect_uri,omitempty"`
 }
@@ -71,6 +79,7 @@ func DefaultSettings() Settings {
 		IncludeOST:     false,
 		FFmpegBin:           "ffmpeg",
 		FFmpegReencode:      false,
+		FFmpegHTTPInput:     true,
 		FFmpegSkipSameCodec: true,
 		FFmpegCodec:         "libx265",
 		FFmpegCRF:      24,
@@ -85,6 +94,9 @@ func DefaultSettings() Settings {
 		RcloneFlags:    nil,
 		RcloneBin:      "rclone",
 		BaseURL:        DefaultBaseURL,
+		NyaaBaseURL:    DefaultNyaaURL,
+		NyaaCategory:   "1_0",
+		NyaaFilter:     "0",
 		MALRedirectURI: DefaultMALRedirect,
 	}
 }
@@ -95,8 +107,10 @@ func (s Settings) Clamped() Settings {
 		s.DownloadDir = def.DownloadDir
 	}
 	s.TempDir = strings.TrimSpace(s.TempDir)
+	s.TempRemote = strings.TrimSpace(s.TempRemote)
 	s.FFmpegSkipCodecs = ParseSkipCodecs(s.FFmpegSkipCodecs...)
 	s.DefaultRemote = strings.TrimSpace(s.DefaultRemote)
+	s.SyncRemote = strings.TrimSpace(s.SyncRemote)
 	s.FFmpegBin = strings.TrimSpace(s.FFmpegBin)
 	if s.FFmpegBin == "" {
 		s.FFmpegBin = def.FFmpegBin
@@ -157,6 +171,25 @@ func (s Settings) Clamped() Settings {
 		s.BaseURL = def.BaseURL
 	}
 	s.BaseURL = strings.TrimRight(s.BaseURL, "/")
+	s.NyaaBaseURL = strings.TrimRight(strings.TrimSpace(s.NyaaBaseURL), "/")
+	if s.NyaaBaseURL == "" {
+		s.NyaaBaseURL = def.NyaaBaseURL
+	}
+	s.NyaaCategory = strings.TrimSpace(s.NyaaCategory)
+	if s.NyaaCategory == "" {
+		s.NyaaCategory = def.NyaaCategory
+	}
+	s.NyaaFilter = strings.TrimSpace(s.NyaaFilter)
+	switch s.NyaaFilter {
+	case "0", "1", "2":
+	default:
+		s.NyaaFilter = def.NyaaFilter
+	}
+	if s.TorrentSeedRatio < -1 {
+		s.TorrentSeedRatio = -1
+	} else if s.TorrentSeedRatio > 100 {
+		s.TorrentSeedRatio = 100
+	}
 	s.MALClientID = strings.TrimSpace(s.MALClientID)
 	s.MALClientSecret = strings.TrimSpace(s.MALClientSecret)
 	s.MALRedirectURI = strings.TrimSpace(s.MALRedirectURI)
@@ -232,6 +265,14 @@ func SessionPath() string {
 
 func MALSessionPath() string {
 	return filepath.Join(DataDir(), "mal_session.json")
+}
+
+func MALRelationsCachePath() string {
+	return filepath.Join(CacheDir(), "mal_relations.json")
+}
+
+func SyncStatePath() string {
+	return filepath.Join(DataDir(), "sync_state.json")
 }
 
 func CatalogCachePath() string {

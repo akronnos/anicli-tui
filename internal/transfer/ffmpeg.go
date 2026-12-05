@@ -31,6 +31,8 @@ type ReencodeOptions struct {
 	SkipCodecs           []string // extra codec families/names to skip (e.g. "AV1", "AV2", "H.266")
 	TempDir              string   // optional explicit scratch directory override
 	FallbackTempDir      string   // optional disk-backed fallback (e.g., <download_dir>/.tmp)
+	TempRemote           string   // optional rclone scratch remote path to offload batch encodes
+	HTTPInput            bool     // read remote/archive/torrent inputs directly via loopback HTTP Range
 	Bin                  string   // default "ffmpeg"
 	VideoCodec           string   // default "libx265"
 	CRF                  int      // default 24 (ignored if < 0 or copy)
@@ -54,6 +56,8 @@ func ReencodeOptionsFromSettings(s config.Settings) ReencodeOptions {
 		SkipCodecs:           append([]string(nil), s.FFmpegSkipCodecs...),
 		TempDir:              s.TempDir,
 		FallbackTempDir:      fallbackTmp,
+		TempRemote:           s.TempRemote,
+		HTTPInput:            s.FFmpegHTTPInput,
 		Bin:                  s.FFmpegBin,
 		VideoCodec:           s.FFmpegCodec,
 		CRF:                  s.FFmpegCRF,
@@ -344,6 +348,12 @@ func DecideLocalReencode(ctx context.Context, filePath string, opts ReencodeOpti
 }
 
 func siblingFFprobe(ffmpegBin string) string {
+	return ResolveFFprobe(ffmpegBin)
+}
+
+// ResolveFFprobe resolves ffprobe as a sibling of ffmpegBin when ffmpegBin is an
+// explicit path, or returns "" so callers fall back to PATH lookup.
+func ResolveFFprobe(ffmpegBin string) string {
 	b := strings.TrimSpace(ffmpegBin)
 	if b == "" || b == "ffmpeg" {
 		return ""

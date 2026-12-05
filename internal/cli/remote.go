@@ -271,6 +271,7 @@ func newRemoteRestoreCmd() *cobra.Command {
 		force         bool
 		askPassword   bool
 		passwordStdin bool
+		reencFlags    cliReencodeFlags
 	)
 	cmd := &cobra.Command{
 		Use:     "restore <arquivo.tar.enc> [caminhos-ou-globs...]",
@@ -302,6 +303,7 @@ func newRemoteRestoreCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			reenc := reencFlags.resolve(cmd, settings)
 
 			pr := NewProgressRenderer(os.Stderr)
 			tracker := transfer.NewTracker(filepath.Base(target), pr.Update)
@@ -313,6 +315,7 @@ func newRemoteRestoreCmd() *cobra.Command {
 				Force:       force,
 				RcloneBin:   settings.RcloneBin,
 				RcloneFlags: settings.RcloneFlags,
+				Reencode:    reenc,
 				Tracker:     tracker,
 			})
 			snap := tracker.Snapshot()
@@ -346,5 +349,6 @@ func newRemoteRestoreCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&force, "force", false, "Sobrescrever arquivos já existentes com mesmo tamanho")
 	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha interativamente")
 	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
+	reencFlags.register(cmd)
 	return cmd
 }

@@ -20,30 +20,33 @@ const (
 var (
 	reBracketBlock = regexp.MustCompile(`[\(\[][^\)\]]+[\)\]]`)
 
-	// Trailing sequel/season/part/media markers stripped iteratively to find
-	// an anime's franchise root folder on Anitsu Cloud.
+	// Leading/trailing sequel, season, part, movie, OVA, special, and arc markers
+	// stripped iteratively to find an anime's franchise root folder on Anitsu Cloud.
+	reLeadingPrefixes = regexp.MustCompile(`(?i)^\s*(?:shin\s+gekijouban|gekijouban|the\s+movie|movie|eiga|ova|oad|ona|specials?|spin-?off)\b\s*[-:–—,/!?\~]*\s*`)
 	reTrailingSuffixes = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)\s*[-:–—,/!?\~]*\s*\b(?:the\s+final\s+(?:season|chapters?|part)|final\s+(?:season|chapters?|part))\s*$`),
+		regexp.MustCompile(`(?i)\s*[-:–—,/!?\~]*\s*\b(?:the\s+final\s+(?:season|chapters?|part)|final\s+(?:season|chapters?|part))\s*(?:part\s*[0-9ivx]+)?\s*$`),
 		regexp.MustCompile(`(?i)\s*[-:–—,/!?\~]*\s*\b(?:[1-9](?:st|nd|rd|th)|1[0-9]th|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth)\s+(?:season|cour|part|chapter|chapters)\s*$`),
 		regexp.MustCompile(`(?i)\s*[-:–—,/!?\~]*\s*\b(?:season|cour|part|temporada|vol\.?|volume)\s+(?:[0-9]+|viii|vii|vi|iv|iii|ii|i|v)\s*$`),
 		regexp.MustCompile(`(?i)\s*[-:–—,/!?\~]*\s*\b(?:[1-9](?:ª|a)\s+temporada|dai\s*[0-9]+-?ki|[0-9]+-?ki|ii-?ki|s[1-9]|s1[0-9])\s*$`),
-		regexp.MustCompile(`(?i)\s*[-:–—,/!?\~]*\s*\b(?:the\s+movie|movie|gekijouban|film|filme|ova|oad|ona|specials|special|recap|picture\s+drama|mini\s+anime|short|prologue|epilogue|extra\s+edition|director'?s\s+cut)\s*$`),
-		regexp.MustCompile(`(?i)\s*[-:–—,/!?\~]*\s*\b(?:viii|vii|vi|iv|iii|ii|v|r2)\s*$`),
+		regexp.MustCompile(`(?i)\s*[-:–—,/!?\~]*\s*\b(?:the\s+movie|movie|gekijouban|eiga|film|filme|ova|oad|ona|specials?|sp|recap|picture\s+drama|mini\s+anime|short|shorts|omake|gaiden|side\s+story|spin-?off|after\s+story|another\s+story|prologue|epilogue|extra\s+edition|director'?s\s+cut|soushuuhen|tokubetsu-?hen|kanketsu-?hen|zoku-?hen|zoku|zenpen|kouhen|kessen|brotherhood|shippuuden|shippuden|kan)\b(?:\s*(?:[0-9]+|viii|vii|vi|iv|iii|ii|i|v))?\s*$`),
+		regexp.MustCompile(`(?i)\s*[-:–—,/!?\~]*\s*\b(?:viii|vii|vi|iv|iii|ii|v|r2|kai|gou|sotsu)\s*$`),
 	}
 	reTrailingDigit = regexp.MustCompile(`\s+([02-9])\s*$`)
 )
 
-// MatchAgainstCatalog pairs each MAL list entry with its Anitsu catalog entry:
-//  1. Exact MAL ID match (`mal_id`)
-//  2. Exact normalized or Romaji-folded title match across all MAL & catalog
-//     title variants (`title`), stripping release/year noise tags and handling
-//     dual-title folders and Unicode variants (e.g. `×` vs `x`, `&` vs `and`).
-//  3. Franchise / season / sequel / OVA / movie matching (`franchise`) so
-//     multi-season entries (e.g. "Re:Zero 3rd Season", "86 Part 2",
-//     "Sword Art Online: Alicization") match their parent Anitsu folder.
-//  4. Safe word-boundary prefix matching (`franchise`) guarded by >= 2 words
-//     and >= 10 normalized characters to prevent unrelated false positives.
+// MatchAgainstCatalog pairs each MAL list entry with its Anitsu catalog entry.
 func MatchAgainstCatalog(items []UserAnimeItem, entries []catalog.Entry) []MatchedAnime {
+	return MatchAgainstCatalogWithRelations(items, entries, nil)
+}
+
+// MatchAgainstCatalogWithRelations extends MatchAgainstCatalog by resolving any
+// remaining unmatched sequels, specials, OVAs, or spin-offs through MAL's
+// `related_anime` graph (up to 2 hops) when relation edges are provided.
+func MatchAgainstCatalogWithRelations(
+	items []UserAnimeItem,
+	entries []catalog.Entry,
+	relations map[int64][]RelatedAnime,
+) []MatchedAnime {
 	byMALID := make(map[int64]*catalog.Entry, len(entries))
 	byExactNorm := make(map[string]*catalog.Entry, len(entries)*3)
 	byExactFolded := make(map[string]*catalog.Entry, len(entries)*3)
@@ -95,21 +98,19 @@ func MatchAgainstCatalog(items []UserAnimeItem, entries []catalog.Entry) []Match
 				}
 
 				nw := splitNormWords(variant)
-				if len(nw) >= 2 {
-					nlen := joinedWordLen(nw)
-					if nlen >= 10 {
-						fw := foldWords(nw)
-						key := strings.Join(nw, " ")
-						if _, dup := seenWordKey[key]; !dup {
-							seenWordKey[key] = struct{}{}
-							wordIndex = append(wordIndex, wordEntry{
-								entry:       e,
-								normWords:   nw,
-								foldedWords: fw,
-								normLen:     nlen,
-								foldedLen:   joinedWordLen(fw),
-							})
-						}
+				nlen := joinedWordLen(nw)
+				if (len(nw) >= 2 && nlen >= 8) || (len(nw) == 1 && nlen >= 6) {
+					fw := foldWords(nw)
+					key := strings.Join(nw, " ")
+					if _, dup := seenWordKey[key]; !dup {
+						seenWordKey[key] = struct{}{}
+						wordIndex = append(wordIndex, wordEntry{
+							entry:       e,
+							normWords:   nw,
+							foldedWords: fw,
+							normLen:     nlen,
+							foldedLen:   joinedWordLen(fw),
+						})
 					}
 				}
 
@@ -125,57 +126,137 @@ func MatchAgainstCatalog(items []UserAnimeItem, entries []catalog.Entry) []Match
 		}
 	}
 
-	out := make([]MatchedAnime, len(items))
-	for i, it := range items {
-		match, kind := matchSingleMALItem(it, byMALID, byExactNorm, byExactFolded, byDerivedNorm, byDerivedFolded, func(malWords, malFolded []string) *catalog.Entry {
-			var best *catalog.Entry
-			bestLen := 0
-			malNormLen := joinedWordLen(malWords)
-			malFoldLen := joinedWordLen(malFolded)
+	prefixLookup := func(rawCandidate string, malWords, malFolded []string) *catalog.Entry {
+		var best *catalog.Entry
+		bestLen := 0
+		malNormLen := joinedWordLen(malWords)
+		malFoldLen := joinedWordLen(malFolded)
 
-			for _, we := range wordIndex {
-				// Case A: Catalog folder is a word-boundary prefix of MAL title
-				// (e.g. "Sword Art Online" -> "Sword Art Online Alicization",
-				//  "Yahari Ore no Seishun..." -> "... Zoku").
-				if len(we.normWords) < len(malWords) && we.normLen >= 10 && hasWordPrefix(malWords, we.normWords) {
-					if we.normLen > bestLen {
-						best = we.entry
-						bestLen = we.normLen
-					}
-					continue
+		for _, we := range wordIndex {
+			// Case A: Catalog folder is a word-boundary prefix of MAL title
+			// (e.g. "Sword Art Online" -> "Sword Art Online Alicization",
+			//  "One Piece" -> "One Piece Film: Red",
+			//  "Overlord" -> "Overlord IV" / "Overlord: Sei Oukoku-hen").
+			if len(we.normWords) < len(malWords) && hasWordPrefix(malWords, we.normWords) {
+				safe := (len(we.normWords) >= 2 && we.normLen >= 8) ||
+					(len(we.normWords) == 1 && we.normLen >= 6 && isSafeSingleWordContinuation(rawCandidate, malWords[0], malWords[1:]))
+				if safe && we.normLen > bestLen {
+					best = we.entry
+					bestLen = we.normLen
 				}
-				if len(we.foldedWords) < len(malFolded) && we.foldedLen >= 10 && hasWordPrefix(malFolded, we.foldedWords) {
-					if we.foldedLen > bestLen {
-						best = we.entry
-						bestLen = we.foldedLen
-					}
-					continue
+				continue
+			}
+			if len(we.foldedWords) < len(malFolded) && hasWordPrefix(malFolded, we.foldedWords) {
+				safe := (len(we.foldedWords) >= 2 && we.foldedLen >= 8) ||
+					(len(we.foldedWords) == 1 && we.foldedLen >= 6 && isSafeSingleWordContinuation(rawCandidate, malFolded[0], malFolded[1:]))
+				if safe && we.foldedLen > bestLen {
+					best = we.entry
+					bestLen = we.foldedLen
 				}
-				// Case B: MAL title is a word-boundary prefix of catalog folder
-				// (e.g. MAL "Tensei shitara Slime Datta Ken" vs Anitsu "Tensei shitara Slime Datta Ken Complete").
-				if len(malWords) >= 2 && malNormLen >= 10 && len(malWords) < len(we.normWords) && hasWordPrefix(we.normWords, malWords) {
-					if malNormLen > bestLen {
-						best = we.entry
-						bestLen = malNormLen
-					}
-					continue
+				continue
+			}
+			// Case B: MAL title is a word-boundary prefix of catalog folder
+			// (strict: requires >= 2 words & >= 10 chars so "Monster" never false-matches "Monster Musume").
+			if len(malWords) >= 2 && malNormLen >= 10 && len(malWords) < len(we.normWords) && hasWordPrefix(we.normWords, malWords) {
+				if malNormLen > bestLen {
+					best = we.entry
+					bestLen = malNormLen
 				}
-				if len(malFolded) >= 2 && malFoldLen >= 10 && len(malFolded) < len(we.foldedWords) && hasWordPrefix(we.foldedWords, malFolded) {
-					if malFoldLen > bestLen {
-						best = we.entry
-						bestLen = malFoldLen
-					}
+				continue
+			}
+			if len(malFolded) >= 2 && malFoldLen >= 10 && len(malFolded) < len(we.foldedWords) && hasWordPrefix(we.foldedWords, malFolded) {
+				if malFoldLen > bestLen {
+					best = we.entry
+					bestLen = malFoldLen
 				}
 			}
-			return best
-		})
+		}
+		return best
+	}
+
+	out := make([]MatchedAnime, len(items))
+	matchedByMALID := make(map[int64]*catalog.Entry, len(items))
+	for i, it := range items {
+		match, kind := matchSingleMALItem(it, byMALID, byExactNorm, byExactFolded, byDerivedNorm, byDerivedFolded, prefixLookup)
 		out[i] = MatchedAnime{
 			Item:        it,
 			AnitsuEntry: match,
 			MatchKind:   kind,
 		}
+		if match != nil && it.Node.ID > 0 {
+			matchedByMALID[it.Node.ID] = match
+		}
+	}
+
+	if len(relations) > 0 {
+		for i := range out {
+			if out[i].AnitsuEntry != nil || out[i].Item.Node.ID <= 0 {
+				continue
+			}
+			if relEntry := resolveViaRelations(out[i].Item.Node.ID, relations, byMALID, matchedByMALID, byExactNorm, byExactFolded, byDerivedNorm, byDerivedFolded, prefixLookup); relEntry != nil {
+				out[i].AnitsuEntry = relEntry
+				out[i].MatchKind = MatchFranchise
+			}
+		}
 	}
 	return out
+}
+
+func resolveViaRelations(
+	startID int64,
+	relations map[int64][]RelatedAnime,
+	byMALID, matchedByMALID map[int64]*catalog.Entry,
+	byExactNorm, byExactFolded map[string]*catalog.Entry,
+	byDerivedNorm, byDerivedFolded map[string]*catalog.Entry,
+	prefixLookup func(rawCandidate string, normWords, foldedWords []string) *catalog.Entry,
+) *catalog.Entry {
+	type qNode struct {
+		id    int64
+		depth int
+	}
+	visited := map[int64]bool{startID: true}
+	queue := []qNode{{id: startID, depth: 0}}
+
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if cur.depth >= 2 {
+			continue
+		}
+		rels := relations[cur.id]
+		for _, r := range rels {
+			if r.MALID <= 0 || !isFranchiseRelationType(r.RelationType) {
+				continue
+			}
+			if e := byMALID[r.MALID]; e != nil {
+				return e
+			}
+			if e := matchedByMALID[r.MALID]; e != nil {
+				return e
+			}
+			if r.Title != "" {
+				syn := UserAnimeItem{Node: AnimeNode{ID: 0, Title: r.Title}}
+				if e, _ := matchSingleMALItem(syn, nil, byExactNorm, byExactFolded, byDerivedNorm, byDerivedFolded, prefixLookup); e != nil {
+					return e
+				}
+			}
+			if !visited[r.MALID] {
+				visited[r.MALID] = true
+				queue = append(queue, qNode{id: r.MALID, depth: cur.depth + 1})
+			}
+		}
+	}
+	return nil
+}
+
+func isFranchiseRelationType(rt string) bool {
+	switch strings.ToLower(strings.TrimSpace(rt)) {
+	case "parent_story", "prequel", "full_story", "sequel", "side_story",
+		"alternative_version", "alternative_setting", "summary", "spin_off":
+		return true
+	default:
+		return false
+	}
 }
 
 func matchSingleMALItem(
@@ -183,7 +264,7 @@ func matchSingleMALItem(
 	byMALID map[int64]*catalog.Entry,
 	byExactNorm, byExactFolded map[string]*catalog.Entry,
 	byDerivedNorm, byDerivedFolded map[string]*catalog.Entry,
-	prefixLookup func(normWords, foldedWords []string) *catalog.Entry,
+	prefixLookup func(rawCandidate string, normWords, foldedWords []string) *catalog.Entry,
 ) (*catalog.Entry, string) {
 	// Tier 1: Exact MAL ID match
 	if it.Node.ID > 0 {
@@ -267,14 +348,16 @@ func matchSingleMALItem(
 		}
 	}
 
-	// Tier 4: Safe word-boundary prefix match (>= 2 words and >= 10 normalized chars)
-	for _, v := range variants {
-		nw := splitNormWords(v)
-		if len(nw) < 2 {
-			continue
-		}
-		if e := prefixLookup(nw, foldWords(nw)); e != nil {
-			return e, MatchFranchise
+	// Tier 4: Safe word-boundary prefix match across title variants and derived bases.
+	if prefixLookup != nil {
+		for _, cand := range append(append([]string(nil), variants...), bases...) {
+			nw := splitNormWords(cand)
+			if len(nw) < 2 {
+				continue
+			}
+			if e := prefixLookup(cand, nw, foldWords(nw)); e != nil {
+				return e, MatchFranchise
+			}
 		}
 	}
 
@@ -334,8 +417,9 @@ func extractTitleVariants(raw string) []string {
 		if isNoiseBracketTag(inner) {
 			return " "
 		}
-		// Only strip/extract non-noise parens if there is substantial title text outside.
-		if match[0] == '(' && len(catalog.Normalize(inner)) >= 4 {
+		// Strip/extract non-noise parens or brackets when substantial title text exists outside
+		// (handles "Fate/stay night [Unlimited Blade Works]" without stripping "[Oshi no Ko]").
+		if len(catalog.Normalize(raw)) > len(catalog.Normalize(inner))+5 && len(catalog.Normalize(inner)) >= 4 {
 			extraAlts = append(extraAlts, inner)
 			return " "
 		}
@@ -390,12 +474,16 @@ func isNoiseBracketTag(inner string) bool {
 	}
 	for _, w := range words {
 		switch w {
-		case "tv", "ova", "oad", "ona", "movie", "film", "filme", "special", "specials",
+		case "tv", "ova", "oad", "ona", "movie", "film", "filme", "special", "specials", "sp",
 			"bd", "bdrip", "bluray", "dvd", "dvdrip", "web", "webrip", "webdl", "hdtv",
-			"1080p", "720p", "480p", "2160p", "4k", "hevc", "x265", "x264", "av1", "10bit", "8bit", "flac", "aac",
-			"dub", "dublado", "dublados", "leg", "legendado", "legendados", "dual", "dualaudio", "multi",
-			"sub", "ptbr", "pt", "br", "eng", "jpn", "raw",
-			"uncensored", "remastered", "remaster", "completo", "complete", "batch", "anime", "animes":
+			"1080p", "720p", "480p", "2160p", "4k", "fhd", "hd", "uhd",
+			"hevc", "x265", "x264", "h265", "h264", "av1", "vp9", "10bit", "8bit", "10", "8", "bit",
+			"flac", "aac", "opus", "ddp", "ac3", "dts", "hdr", "sdr",
+			"dub", "dublado", "dublados", "dubbed", "leg", "legendado", "legendados", "dual", "dualaudio", "multi",
+			"sub", "subbed", "fansub", "ptbr", "pt", "br", "eng", "jpn", "raw",
+			"s1", "s2", "s3", "s4", "ep", "eps", "episodio", "episodios", "temporada",
+			"uncensored", "remastered", "remaster", "completo", "completa", "complete", "batch",
+			"anime", "animes", "filmes", "movies", "ovas":
 			continue
 		default:
 			// Also allow year tokens inside tags like "BD 2020"
@@ -435,15 +523,21 @@ func extractFranchiseBases(title string) []string {
 		out = append(out, s)
 	}
 
-	// 1. Strip trailing season/part/cour/movie/OVA/roman/digit suffixes iteratively.
+	// 1. Strip leading/trailing season, part, cour, movie, OVA, and arc markers iteratively.
 	stripped := stripTrailingSeasonMarkers(title)
 	if stripped != "" && stripped != title {
 		add(stripped)
 	}
+	if leadStripped := stripLeadingMediaPrefixes(title); leadStripped != "" && leadStripped != title {
+		add(leadStripped)
+		if lsTrail := stripTrailingSeasonMarkers(leadStripped); lsTrail != "" && lsTrail != leadStripped {
+			add(lsTrail)
+		}
+	}
 
 	// 2. Split on subtitle delimiters (": ", " - ", " — ", " – ", "? ", "! ", "~ ")
-	//    keeping only sufficiently specific left-hand franchise roots (len >= 6).
-	for _, src := range []string{title, stripped} {
+	//    keeping sufficiently specific left-hand (and long unique right-hand) roots.
+	for _, src := range []string{title, stripped, stripLeadingMediaPrefixes(title)} {
 		if src == "" {
 			continue
 		}
@@ -471,6 +565,20 @@ func extractFranchiseBases(title string) []string {
 							}
 						}
 					}
+					if leftLead := stripLeadingMediaPrefixes(left); leftLead != "" && leftLead != left {
+						add(leftLead)
+						add(stripTrailingSeasonMarkers(leftLead))
+					}
+				}
+				// Right-hand side when specific enough (e.g. "Demon Slayer: Kimetsu no Yaiba",
+				// "Tensura Nikki: Tensei shitara Slime Datta Ken").
+				if len(splitNormWords(right)) >= 2 && len(catalog.Normalize(right)) >= 12 {
+					add(right)
+					if rightStripped := stripTrailingSeasonMarkers(right); rightStripped != "" && rightStripped != right {
+						if len(catalog.Normalize(rightStripped)) >= 8 {
+							add(rightStripped)
+						}
+					}
 				}
 				idx = splitAt + len(delim)
 			}
@@ -487,6 +595,55 @@ func extractFranchiseBases(title string) []string {
 	}
 
 	return out
+}
+
+func stripLeadingMediaPrefixes(s string) string {
+	cur := strings.TrimSpace(s)
+	for iter := 0; iter < 3; iter++ {
+		next := strings.TrimSpace(reLeadingPrefixes.ReplaceAllString(cur, ""))
+		if next == cur || len(catalog.Normalize(next)) < 5 {
+			break
+		}
+		cur = next
+	}
+	return cur
+}
+
+func isSafeSingleWordContinuation(rawTitle, catalogWord string, restWords []string) bool {
+	if len(restWords) == 0 {
+		return false
+	}
+	nextWord := restWords[0]
+	switch nextWord {
+	case "season", "part", "cour", "ova", "oad", "ona", "movie", "film", "filme",
+		"special", "specials", "sp", "vol", "volume", "chronicle", "memories", "recap",
+		"gaiden", "omake", "zoku", "zokuhen", "kai", "shin", "gou", "sotsu", "pleiades",
+		"shippuuden", "shippuden", "brotherhood", "arc", "hen", "0", "2", "3", "4", "5",
+		"6", "7", "8", "9", "ii", "iii", "iv", "v", "vi", "r2", "s2", "s3", "s4",
+		"2nd", "3rd", "4th":
+		return true
+	}
+	if strings.HasSuffix(nextWord, "hen") && len(nextWord) > 3 {
+		return true
+	}
+	lastWord := restWords[len(restWords)-1]
+	switch lastWord {
+	case "pleiades", "ova", "ovas", "special", "specials", "movie", "recap", "chronicle":
+		return true
+	}
+	// Check if rawTitle places an explicit franchise delimiter right after catalogWord
+	// (e.g. "Overlord: Sei Oukoku-hen", "Gintama': Enchousen", "Bleach: Thousand-Year...").
+	lower := strings.ToLower(strings.TrimSpace(rawTitle))
+	if idx := strings.Index(lower, catalogWord); idx >= 0 {
+		after := strings.TrimSpace(lower[idx+len(catalogWord):])
+		if len(after) > 0 {
+			switch after[0] {
+			case ':', ';', '-', '!', '?', '/', '\'', '.':
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func stripTrailingSeasonMarkers(s string) string {

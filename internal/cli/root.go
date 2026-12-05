@@ -68,6 +68,8 @@ func NewRootCmd(launchTUI TUILauncher) *cobra.Command {
 		newStreamCmd(),
 		newUploadCmd(),
 		newRemoteCmd(),
+		newSyncCmd(),
+		newNyaaCmd(),
 		newCoversCmd(),
 		newListCmd(),
 		newDecryptCmd(),
@@ -531,28 +533,63 @@ func formatCatalogMeta(e catalog.Entry) string {
 // --- Inspect video command ---
 
 func newInspectCmd() *cobra.Command {
-	var asJSON bool
+	var (
+		asJSON        bool
+		askPassword   bool
+		passwordStdin bool
+	)
 	cmd := &cobra.Command{
 		Use:   "inspect <caminho-remoto-ou-local>",
-		Short: "Inspeciona vídeo (codecs, áudio, legendas, specs) e calcula nota de qualidade sem baixar o arquivo",
+		Short: "Inspeciona vídeo (Anitsu, local, remote:.tar.enc|arq ou rclone:) e calcula nota sem baixar tudo",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			target := args[0]
+			raw := args[0]
+			pt := paths.ParseTarget(raw)
 
 			var (
 				info inspect.VideoInfo
 				err  error
 			)
-			if st, serr := os.Stat(target); serr == nil && !st.IsDir() {
-				info, err = inspect.InspectLocal(ctx, target)
-			} else {
-				client, _, cerr := requireClient(ctx)
-				if cerr != nil {
-					return cerr
+			switch {
+			case pt.Kind == paths.TargetLocal:
+				info, err = inspect.InspectLocal(ctx, pt.LocalPath)
+			case pt.Kind == paths.TargetRemotePartial:
+				settings, _ := config.Load()
+				pass, perr := config.ResolvePassword(settings, config.PasswordOptions{
+					AskInteractive: askPassword,
+					FromStdin:      passwordStdin,
+					PromptLabel:    "Senha do contêiner (.tar.enc)",
+				})
+				if perr != nil {
+					return perr
 				}
-				fmt.Fprintf(os.Stderr, "Inspecionando cabeçalho via HTTP Range: %s...\n", target)
-				info, err = inspect.InspectRemote(ctx, client, target)
+				fmt.Fprintf(os.Stderr, "Inspecionando entrada remota criptografada: %s...\n", pt.Raw)
+				info, _, err = archive.InspectRemoteEntry(ctx, pt.RemoteArchive, pt.InnerPath, archive.RemoteInspectOptions{
+					Password:    pass,
+					FFprobeBin:  settings.FFmpegBin,
+					RcloneBin:   settings.RcloneBin,
+					RcloneFlags: settings.RcloneFlags,
+				})
+			default:
+				if st, serr := os.Stat(raw); serr == nil && !st.IsDir() {
+					info, err = inspect.InspectLocal(ctx, raw)
+				} else if strings.Contains(raw, ":") && !strings.HasPrefix(strings.ToLower(raw), "http") {
+					settings, _ := config.Load()
+					fmt.Fprintf(os.Stderr, "Inspecionando arquivo remoto rclone: %s...\n", raw)
+					info, err = archive.InspectRemotePlainFile(ctx, raw, archive.RemoteInspectOptions{
+						FFprobeBin:  settings.FFmpegBin,
+						RcloneBin:   settings.RcloneBin,
+						RcloneFlags: settings.RcloneFlags,
+					})
+				} else {
+					client, _, cerr := requireClient(ctx)
+					if cerr != nil {
+						return cerr
+					}
+					fmt.Fprintf(os.Stderr, "Inspecionando cabeçalho via HTTP Range: %s...\n", pt.AnitsuPath)
+					info, err = inspect.InspectRemote(ctx, client, pt.AnitsuPath)
+				}
 			}
 			if err != nil {
 				return err
@@ -569,6 +606,8 @@ func newInspectCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Exibir relatório completo em JSON")
+	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar senha do .tar.enc interativamente")
+	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler senha do .tar.enc do stdin")
 	return cmd
 }
 
@@ -691,23 +730,42 @@ func newSizeCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "size [caminhos...]",
-		Short: "Calcula o tamanho total de vídeos/pastas/listas na nuvem (sem baixar arquivos)",
+		Short: "Calcula o tamanho total de vídeos/pastas/listas (Anitsu, Remoto, Local e Nyaa)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			client, _, err := requireClient(ctx)
-			if err != nil {
-				return err
-			}
 			targets, err := collectTargets(args, listFile)
 			if err != nil {
 				return err
 			}
+			tg := paths.PartitionAllTargets(targets)
+
+			var (
+				client   *anitsu.Client
+				settings config.Settings
+			)
+			if len(tg.Anitsu) > 0 {
+				client, settings, err = requireClient(ctx)
+				if err != nil {
+					return err
+				}
+			} else {
+				settings, _ = config.Load()
+			}
 
 			fmt.Fprintf(os.Stderr, "Calculando tamanho de %d alvo(s)...\n", len(targets))
-			sum, err := inspect.ComputeSize(ctx, client, targets, func(n int) {
-				fmt.Fprintf(os.Stderr, "\rItens mapeados: %d", n)
-			})
-			fmt.Fprintln(os.Stderr)
+			var sum inspect.SizeSummary
+			if len(tg.Locals) == 0 && len(tg.Remotes) == 0 && len(tg.Nyaas) == 0 {
+				sum, err = inspect.ComputeSize(ctx, client, tg.Anitsu, func(n int) {
+					fmt.Fprintf(os.Stderr, "\rItens mapeados: %d", n)
+				})
+				fmt.Fprintln(os.Stderr)
+			} else {
+				pass := os.Getenv(config.EnvPasswordVar)
+				if pass == "" {
+					pass = settings.DefaultPassword
+				}
+				sum, err = archive.ComputeMixedSize(ctx, client, targets, nil, settings.RcloneBin, settings.RcloneFlags, pass)
+			}
 			if err != nil {
 				return err
 			}
@@ -785,6 +843,8 @@ type cliReencodeFlags struct {
 	skipSameCodec bool
 	skipCodecs    []string
 	tempDir       string
+	tempRemote    string
+	httpInput     bool
 	vcodec        string
 	crf           int
 	preset        string
@@ -800,6 +860,8 @@ func (f *cliReencodeFlags) register(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&f.skipSameCodec, "skip-same-codec", true, "Pular re-encode se o vídeo já estiver no codec alvo")
 	cmd.Flags().StringSliceVar(&f.skipCodecs, "skip-codecs", nil, "Codecs de vídeo extras p/ pular re-encode (ex.: av1,av2,h266; none limpa)")
 	cmd.Flags().StringVar(&f.tempDir, "temp-dir", "", "Pasta temporária para re-encode (padrão: maior disco disponível)")
+	cmd.Flags().StringVar(&f.tempRemote, "temp-remote", "", "Remoto rclone temporário p/ staging de lote FFmpeg (ex.: gdrive:.anicli-tmp)")
+	cmd.Flags().BoolVar(&f.httpInput, "http-input", true, "Ler entradas remotas/torrent/.tar.enc direto via HTTP loopback no FFmpeg")
 	cmd.Flags().StringVar(&f.vcodec, "vcodec", "", "Codec de vídeo FFmpeg (padrão config: libx265)")
 	cmd.Flags().IntVar(&f.crf, "crf", -1, "CRF de qualidade FFmpeg (0–51; padrão config: 24)")
 	cmd.Flags().StringVar(&f.preset, "preset", "", "Preset FFmpeg (ex.: fast, medium, slow)")
@@ -828,6 +890,12 @@ func (f *cliReencodeFlags) resolve(cmd *cobra.Command, settings config.Settings)
 	if strings.TrimSpace(f.tempDir) != "" {
 		out.TempDir = strings.TrimSpace(f.tempDir)
 	}
+	if cmd.Flags().Changed("temp-remote") {
+		out.TempRemote = strings.TrimSpace(f.tempRemote)
+	}
+	if cmd.Flags().Changed("http-input") {
+		out.HTTPInput = f.httpInput
+	}
 	if strings.TrimSpace(f.vcodec) != "" {
 		out.VideoCodec = strings.TrimSpace(f.vcodec)
 	}
@@ -853,27 +921,48 @@ func (f *cliReencodeFlags) resolve(cmd *cobra.Command, settings config.Settings)
 
 func newDownloadCmd() *cobra.Command {
 	var (
-		listFile    string
-		outDir      string
-		threads     int
-		concurrency int
-		force       bool
-		extras      cliExtrasFlags
-		reencFlags  cliReencodeFlags
+		listFile      string
+		outDir        string
+		threads       int
+		concurrency   int
+		seedRatio     float64
+		force         bool
+		askPassword   bool
+		passwordStdin bool
+		extras        cliExtrasFlags
+		reencFlags    cliReencodeFlags
 	)
 	cmd := &cobra.Command{
 		Use:   "download [caminhos...]",
 		Short: "Baixa pastas/arquivos preservando a primeira pasta comum no topo",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			client, settings, err := requireClient(ctx)
-			if err != nil {
-				return err
-			}
-
 			targets, err := collectTargets(args, listFile)
 			if err != nil {
 				return err
+			}
+			tg := paths.PartitionAllTargets(targets)
+			anitsuT, localT, remoteT, nyaaT := tg.Anitsu, tg.Locals, tg.Remotes, tg.Nyaas
+
+			var (
+				client   *anitsu.Client
+				settings config.Settings
+			)
+			if len(anitsuT) > 0 {
+				client, settings, err = requireClient(ctx)
+				if err != nil {
+					return err
+				}
+			} else {
+				settings, err = config.Load()
+				if err != nil {
+					return err
+				}
+				if includeOST := extras.ost && !extras.noOST; includeOST {
+					if c, _, cerr := requireClient(ctx); cerr == nil {
+						client = c
+					}
+				}
 			}
 
 			if outDir == "" {
@@ -887,6 +976,64 @@ func newDownloadCmd() *cobra.Command {
 			}
 			includeCovers, includeOST := extras.resolve(cmd, settings)
 			reenc := reencFlags.resolve(cmd, settings)
+			if client == nil && includeOST && len(nyaaT) > 0 {
+				if c, _, cerr := requireClient(ctx); cerr == nil {
+					client = c
+				}
+			}
+			effSeedRatio := settings.TorrentSeedRatio
+			if cmd.Flags().Changed("seed-ratio") {
+				effSeedRatio = seedRatio
+			}
+
+			if len(localT) > 0 || len(remoteT) > 0 || len(nyaaT) > 0 || tg.HasDestOverrides {
+				var remotePass string
+				if len(remoteT) > 0 {
+					remotePass, err = config.ResolvePassword(settings, config.PasswordOptions{
+						AskInteractive: askPassword,
+						FromStdin:      passwordStdin,
+						PromptLabel:    "Senha do contêiner (.tar.enc)",
+					})
+					if err != nil {
+						return err
+					}
+				}
+				var catEntries []catalog.Entry
+				if (len(anitsuT) > 0 || len(nyaaT) > 0) && (includeCovers || includeOST) {
+					catEntries, _ = catalog.LoadOrFetch(ctx, false, nil)
+				}
+				renderer := NewProgressRenderer(os.Stderr)
+				tracker := transfer.NewTracker("Download", renderer.Update)
+				err = archive.DownloadMixed(ctx, client, targets, archive.MixedDownloadOptions{
+					DestDir:          outDir,
+					RemotePassword:   remotePass,
+					IncludeCovers:    includeCovers,
+					IncludeOST:       includeOST,
+					Force:            force,
+					Threads:          threads,
+					Concurrency:      concurrency,
+					RcloneBin:        settings.RcloneBin,
+					RcloneFlags:      settings.RcloneFlags,
+					Reencode:         reenc,
+					Catalog:          catEntries,
+					NyaaBaseURL:      settings.NyaaBaseURL,
+					TorrentSeedRatio: effSeedRatio,
+					Tracker:          tracker,
+				})
+				snap := tracker.Snapshot()
+				renderer.Finish(snap)
+				if err != nil {
+					return err
+				}
+				fmt.Printf("Download concluído: %d arquivo(s) (%s em %s • média %s) em %s\n",
+					snap.DoneFiles,
+					transfer.FormatBytes(snap.DoneBytes),
+					transfer.FormatElapsed(snap.Elapsed),
+					transfer.FormatSpeed(snap.AvgSpeedBPS),
+					outDir,
+				)
+				return nil
+			}
 
 			fmt.Fprintf(os.Stderr, "Mapeando %d alvo(s) na nuvem...\n", len(targets))
 			files, err := client.ResolveTargets(ctx, targets, func(n int) {
@@ -949,6 +1096,9 @@ func newDownloadCmd() *cobra.Command {
 	cmd.Flags().IntVarP(&threads, "threads", "t", 0, "Conexões HTTP Range por arquivo")
 	cmd.Flags().IntVarP(&concurrency, "concurrency", "c", 0, "Arquivos simultâneos")
 	cmd.Flags().BoolVar(&force, "force", false, "Sobrescrever arquivos já existentes")
+	cmd.Flags().Float64Var(&seedRatio, "seed-ratio", 0, "Seed ratio para torrents Nyaa (0 = parar; -1 = contínuo)")
+	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar senha interativamente p/ itens remotos")
+	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler senha via stdin p/ itens remotos")
 	return cmd
 }
 
@@ -969,6 +1119,7 @@ func newStreamCmd() *cobra.Command {
 		passwordStdin  bool
 		skipExisting   bool
 		flat           bool
+		stageFirst     bool
 		extras         cliExtrasFlags
 		reencFlags     cliReencodeFlags
 	)
@@ -977,14 +1128,25 @@ func newStreamCmd() *cobra.Command {
 		Short: "Transmite direto para Google Drive em .tar.enc (OpenSSL AES-256-CBC) via rclone sem gravar em disco",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			client, settings, err := requireClient(ctx)
-			if err != nil {
-				return err
-			}
-
 			targets, err := collectTargets(args, listFile)
 			if err != nil {
 				return err
+			}
+			anitsuAll, _, _ := paths.PartitionTargets(targets)
+			var (
+				client   *anitsu.Client
+				settings config.Settings
+			)
+			if len(anitsuAll) > 0 {
+				client, settings, err = requireClient(ctx)
+				if err != nil {
+					return err
+				}
+			} else {
+				settings, err = config.Load()
+				if err != nil {
+					return err
+				}
 			}
 
 			if strings.TrimSpace(remoteDir) == "" {
@@ -1039,59 +1201,99 @@ func newStreamCmd() *cobra.Command {
 			for idx, batch := range batches {
 				if len(batches) > 1 {
 					fmt.Fprintf(os.Stderr, "\n[%d/%d] Preparando: %s\n", idx+1, len(batches), batch[0])
-				} else {
-					fmt.Fprintf(os.Stderr, "Mapeando %d alvo(s) na nuvem...\n", len(batch))
 				}
 
-				files, err := client.ResolveTargets(ctx, batch, func(n int) {
-					fmt.Fprintf(os.Stderr, "\rItens descobertos: %d", n)
-				})
-				fmt.Fprintln(os.Stderr)
-				if err != nil {
-					return err
-				}
-				if len(files) == 0 {
-					fmt.Fprintf(os.Stderr, "Aviso: nenhum arquivo em %v (pulado)\n", batch)
-					continue
-				}
-
-				plan := transfer.BuildPlanWithExtras(ctx, files, transfer.PlanExtrasOptions{
-					Client:        client,
-					Catalog:       catEntries,
-					IncludeCovers: includeCovers,
-					IncludeOST:    includeOST,
-					OnStatus: func(s string) {
-						fmt.Fprintln(os.Stderr, s)
-					},
-				})
-
+				tgBatch := paths.PartitionAllTargets(batch)
+				localPart, remPart, nyaaPart := tgBatch.Locals, tgBatch.Remotes, tgBatch.Nyaas
 				cName := containerName
 				if perEntry && len(batches) > 1 {
 					cName = "" // each entry uses its own LCA dir name
 				}
-				finalContainer := paths.ContainerFilename(cName, plan.DefaultContainerName())
-				fmt.Fprintf(os.Stderr, "Contêiner: %s | Pasta interna: %s/ | %d arquivo(s)\n",
-					finalContainer, nonEmpty(plan.CommonDirName, "."), len(plan.Items))
 
-				renderer := NewProgressRenderer(os.Stderr)
-				tracker := transfer.NewTracker(finalContainer, renderer.Update)
+				var res transfer.StreamResult
+				if len(localPart) > 0 || len(remPart) > 0 || len(nyaaPart) > 0 || tgBatch.HasDestOverrides {
+					if client == nil && includeOST && len(nyaaPart) > 0 {
+						if c, _, cerr := requireClient(ctx); cerr == nil {
+							client = c
+						}
+					}
+					fmt.Fprintf(os.Stderr, "Preparando transmissão mista (%d alvo(s))...\n", len(batch))
+					renderer := NewProgressRenderer(os.Stderr)
+					tracker := transfer.NewTracker(nonEmpty(cName, "Stream"), renderer.Update)
+					res, err = archive.StreamMixed(ctx, client, batch, archive.MixedStreamOptions{
+						StreamOptions: transfer.StreamOptions{
+							RemoteDir:      remoteDir,
+							ContainerName:  cName,
+							Flat:           flat,
+							Password:       pass,
+							Threads:        threads,
+							ChunkSizeMB:    chunkMB,
+							RAMBufferMB:    ramMB,
+							DriveChunkSize: driveChunkSize,
+							RcloneBin:      settings.RcloneBin,
+							RcloneFlags:    extraFlags,
+							SkipExisting:   skipExisting,
+							Reencode:       reenc,
+							Tracker:        tracker,
+						},
+						IncludeCovers:  includeCovers,
+						IncludeOST:     includeOST,
+						Catalog:        catEntries,
+						NyaaBaseURL:    settings.NyaaBaseURL,
+						NyaaStageFirst: stageFirst,
+					})
+					renderer.Finish(tracker.Snapshot())
+				} else {
+					if len(batches) == 1 {
+						fmt.Fprintf(os.Stderr, "Mapeando %d alvo(s) na nuvem...\n", len(batch))
+					}
 
-				res, err := transfer.StreamToRemote(ctx, client, plan, transfer.StreamOptions{
-					RemoteDir:      remoteDir,
-					ContainerName:  cName,
-					Flat:           flat,
-					Password:       pass,
-					Threads:        threads,
-					ChunkSizeMB:    chunkMB,
-					RAMBufferMB:    ramMB,
-					DriveChunkSize: driveChunkSize,
-					RcloneBin:      settings.RcloneBin,
-					RcloneFlags:    extraFlags,
-					SkipExisting:   skipExisting,
-					Reencode:       reenc,
-					Tracker:        tracker,
-				})
-				renderer.Finish(tracker.Snapshot())
+					files, rerr := client.ResolveTargets(ctx, batch, func(n int) {
+						fmt.Fprintf(os.Stderr, "\rItens descobertos: %d", n)
+					})
+					fmt.Fprintln(os.Stderr)
+					if rerr != nil {
+						return rerr
+					}
+					if len(files) == 0 {
+						fmt.Fprintf(os.Stderr, "Aviso: nenhum arquivo em %v (pulado)\n", batch)
+						continue
+					}
+
+					plan := transfer.BuildPlanWithExtras(ctx, files, transfer.PlanExtrasOptions{
+						Client:        client,
+						Catalog:       catEntries,
+						IncludeCovers: includeCovers,
+						IncludeOST:    includeOST,
+						OnStatus: func(s string) {
+							fmt.Fprintln(os.Stderr, s)
+						},
+					})
+
+					finalContainer := paths.ContainerFilename(cName, plan.DefaultContainerName())
+					fmt.Fprintf(os.Stderr, "Contêiner: %s | Pasta interna: %s/ | %d arquivo(s)\n",
+						finalContainer, nonEmpty(plan.CommonDirName, "."), len(plan.Items))
+
+					renderer := NewProgressRenderer(os.Stderr)
+					tracker := transfer.NewTracker(finalContainer, renderer.Update)
+
+					res, err = transfer.StreamToRemote(ctx, client, plan, transfer.StreamOptions{
+						RemoteDir:      remoteDir,
+						ContainerName:  cName,
+						Flat:           flat,
+						Password:       pass,
+						Threads:        threads,
+						ChunkSizeMB:    chunkMB,
+						RAMBufferMB:    ramMB,
+						DriveChunkSize: driveChunkSize,
+						RcloneBin:      settings.RcloneBin,
+						RcloneFlags:    extraFlags,
+						SkipExisting:   skipExisting,
+						Reencode:       reenc,
+						Tracker:        tracker,
+					})
+					renderer.Finish(tracker.Snapshot())
+				}
 				if err != nil {
 					return err
 				}
@@ -1115,7 +1317,7 @@ func newStreamCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&listFile, "list", "l", "", "Arquivo ou nome de lista de downloads")
 	cmd.Flags().BoolVar(&perEntry, "per-entry", false, "Gerar um contêiner .tar.enc separado para cada item da lista")
-	cmd.Flags().StringVarP(&containerName, "container", "n", "", "Nome do contêiner (padrão: primeira pasta comum)")
+	cmd.Flags().StringVarP(&containerName, "container", "n", "", "Nome do contêiner (padrão: iniciais do anime)")
 	cmd.Flags().StringVarP(&remoteDir, "remote", "r", "", "Destino rclone (ex.: gdrive:Animes)")
 	extras.register(cmd)
 	reencFlags.register(cmd)
@@ -1128,6 +1330,7 @@ func newStreamCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
 	cmd.Flags().BoolVar(&skipExisting, "skip-existing", false, "Pular se o contêiner já existir no remoto")
 	cmd.Flags().BoolVar(&flat, "flat", false, "Enviar direto na pasta remota sem criar subpasta Anitsu (0-9 / Letra X)")
+	cmd.Flags().BoolVar(&stageFirst, "stage-first", false, "Para Nyaa: baixar peças completas em temp_dir antes de enviar")
 	return cmd
 }
 
@@ -1144,6 +1347,7 @@ func newUploadCmd() *cobra.Command {
 		passwordStdin  bool
 		skipExisting   bool
 		flat           bool
+		stageFirst     bool
 		reencFlags     cliReencodeFlags
 	)
 	cmd := &cobra.Command{
@@ -1244,7 +1448,7 @@ func newUploadCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&perEntry, "per-entry", false, "Gerar um contêiner .tar.enc separado para cada argumento")
-	cmd.Flags().StringVarP(&containerName, "container", "n", "", "Nome do contêiner (padrão: pasta comum)")
+	cmd.Flags().StringVarP(&containerName, "container", "n", "", "Nome do contêiner (padrão: iniciais do anime)")
 	cmd.Flags().StringVarP(&remoteDir, "remote", "r", "", "Destino rclone (ex.: gdrive:Animes)")
 	reencFlags.register(cmd)
 	cmd.Flags().StringVar(&driveChunkSize, "drive-chunk-size", "", "Tamanho de chunk Google Drive do rclone (ex.: 64M)")
@@ -1253,6 +1457,7 @@ func newUploadCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
 	cmd.Flags().BoolVar(&skipExisting, "skip-existing", false, "Pular se o contêiner já existir no remoto")
 	cmd.Flags().BoolVar(&flat, "flat", false, "Enviar direto na pasta remota sem criar subpasta Anitsu (0-9 / Letra X)")
+	cmd.Flags().BoolVar(&stageFirst, "stage-first", false, "Para Nyaa: baixar peças completas em temp_dir antes de enviar")
 	return cmd
 }
 
@@ -1392,6 +1597,45 @@ func newListCmd() *cobra.Command {
 			},
 		},
 	)
+
+	var importMerge bool
+	impCmd := &cobra.Command{
+		Use:   "import <arquivo-origem> [nome-destino]",
+		Short: "Importa uma lista externa (.txt/.list) para as listas salvas",
+		Args:  cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			destName := ""
+			if len(args) > 1 {
+				destName = args[1]
+			}
+			savedPath, count, err := lists.Import(args[0], destName, importMerge)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Lista importada em %s (%d item(ns)).\n", savedPath, count)
+			return nil
+		},
+	}
+	impCmd.Flags().BoolVar(&importMerge, "merge", false, "Mesclar com a lista existente ao invés de sobrescrever")
+
+	expCmd := &cobra.Command{
+		Use:   "export <nome-ou-lista> <arquivo-destino|->",
+		Short: "Exporta uma lista salva para arquivo texto simples (ou stdout com '-')",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if args[1] == "-" {
+				_, err := lists.ExportToWriter(args[0], os.Stdout)
+				return err
+			}
+			written, count, err := lists.Export(args[0], args[1])
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Lista exportada em %s (%d item(ns)).\n", written, count)
+			return nil
+		},
+	}
+	cmd.AddCommand(impCmd, expCmd)
 	return cmd
 }
 
@@ -1567,11 +1811,18 @@ func newConfigCmd() *cobra.Command {
 				}
 				fmt.Printf("download_dir     = %s\n", s.DownloadDir)
 				fmt.Printf("temp_dir         = %s\n", nonEmpty(s.TempDir, "(automática — maior disco)"))
+				fmt.Printf("temp_remote      = %s\n", nonEmpty(s.TempRemote, "(desativado)"))
 				fmt.Printf("default_remote   = %s\n", nonEmpty(s.DefaultRemote, "(não definido)"))
+				syncDisplay := s.SyncRemote
+				if syncDisplay == "" && s.DefaultRemote != "" {
+					syncDisplay = transfer.JoinRclonePath(s.DefaultRemote, ".anicli") + " (auto)"
+				}
+				fmt.Printf("sync_remote      = %s\n", nonEmpty(syncDisplay, "(não definido)"))
 				fmt.Printf("default_password = %s\n", passMask)
 				fmt.Printf("include_covers    = %v\n", s.IncludeCovers)
 				fmt.Printf("include_ost       = %v\n", s.IncludeOST)
 				fmt.Printf("ffmpeg_reencode        = %v\n", s.FFmpegReencode)
+				fmt.Printf("ffmpeg_http_input      = %v\n", s.FFmpegHTTPInput)
 				fmt.Printf("ffmpeg_skip_same_codec = %v\n", s.FFmpegSkipSameCodec)
 				fmt.Printf("ffmpeg_skip_codecs     = %s\n", nonEmpty(config.FormatSkipCodecs(s.FFmpegSkipCodecs), "(nenhum)"))
 				fmt.Printf("ffmpeg_bin             = %s\n", s.FFmpegBin)
@@ -1588,7 +1839,11 @@ func newConfigCmd() *cobra.Command {
 				fmt.Printf("drive_chunk_size = %s\n", s.DriveChunkSize)
 				fmt.Printf("rclone_bin       = %s\n", s.RcloneBin)
 				fmt.Printf("rclone_flags     = %s\n", strings.Join(s.RcloneFlags, " "))
-				fmt.Printf("base_url         = %s\n", s.BaseURL)
+				fmt.Printf("base_url           = %s\n", s.BaseURL)
+				fmt.Printf("nyaa_base_url      = %s\n", s.NyaaBaseURL)
+				fmt.Printf("nyaa_category      = %s\n", s.NyaaCategory)
+				fmt.Printf("nyaa_filter        = %s\n", s.NyaaFilter)
+				fmt.Printf("torrent_seed_ratio = %.2f\n", s.TorrentSeedRatio)
 				malIDMask := "(não definido)"
 				if s.EffectiveMALClientID() != "" {
 					malIDMask = "configurado"
@@ -1614,8 +1869,12 @@ func newConfigCmd() *cobra.Command {
 					s.DownloadDir = val
 				case "temp_dir":
 					s.TempDir = val
+				case "temp_remote":
+					s.TempRemote = val
 				case "default_remote", "remote":
 					s.DefaultRemote = val
+				case "sync_remote", "sync_dir":
+					s.SyncRemote = val
 				case "default_password", "password":
 					s.DefaultPassword = val
 				case "include_covers", "covers":
@@ -1636,6 +1895,12 @@ func newConfigCmd() *cobra.Command {
 						return fmt.Errorf("valor booleano inválido: %w", err)
 					}
 					s.FFmpegReencode = b
+				case "ffmpeg_http_input", "http_input":
+					b, err := strconv.ParseBool(val)
+					if err != nil {
+						return fmt.Errorf("valor booleano inválido: %w", err)
+					}
+					s.FFmpegHTTPInput = b
 				case "ffmpeg_skip_same_codec", "skip_same_codec":
 					b, err := strconv.ParseBool(val)
 					if err != nil {
@@ -1702,6 +1967,18 @@ func newConfigCmd() *cobra.Command {
 					}
 				case "base_url":
 					s.BaseURL = val
+				case "nyaa_base_url", "nyaa_url":
+					s.NyaaBaseURL = val
+				case "nyaa_category":
+					s.NyaaCategory = val
+				case "nyaa_filter":
+					s.NyaaFilter = val
+				case "torrent_seed_ratio", "seed_ratio":
+					f, err := strconv.ParseFloat(val, 64)
+					if err != nil {
+						return fmt.Errorf("valor numérico inválido: %w", err)
+					}
+					s.TorrentSeedRatio = f
 				case "mal_client_id":
 					s.MALClientID = val
 				case "mal_client_secret":

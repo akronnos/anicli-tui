@@ -1,6 +1,8 @@
 package paths
 
 import (
+	"context"
+	"io"
 	"path"
 	"path/filepath"
 	"strings"
@@ -10,12 +12,14 @@ import (
 // PlannedItem maps an Anitsu remote path (or local upload path / cover virtual
 // item) to its normalized relative path rooted at the anime directory.
 type PlannedItem struct {
-	RemotePath string // exact remote path on Anitsu (preserved verbatim, including any trailing spaces)
-	LocalPath  string // optional local source file path (used by local directory uploads)
-	RelPath    string // slash-separated safe path starting at the anime folder (used in tar & local dest)
-	Size       int64
-	IsCover    bool
-	CoverData  []byte
+	RemotePath      string                                        // exact remote path on Anitsu (preserved verbatim, including any trailing spaces)
+	LocalPath       string                                        // optional local source file path (used by local directory uploads)
+	OpenStream      func(ctx context.Context) (io.ReadCloser, error) // optional streaming reader (e.g. Nyaa torrent file reader)
+	RelPath         string                                        // slash-separated safe path starting at the anime folder (used in tar & local dest)
+	PreserveRelPath bool                                          // true when RelPath came from an explicit "=> dest" override
+	Size            int64
+	IsCover         bool
+	CoverData       []byte
 }
 
 // Plan represents the resolved file structure and container naming for a batch.
@@ -24,25 +28,70 @@ type Plan struct {
 	// folders in this batch (e.g. "Animes/Letra R/Re-Zero"), or "" if none.
 	CommonDirPath string
 	// CommonDirName is the leaf folder name of CommonDirPath (e.g. "Re-Zero"),
-	// used as the default container filename when --container is omitted.
+	// still preserved inside the tar archive even when the outer container uses initials.
 	CommonDirName string
 	// Items are naturally sorted by RelPath.
 	Items []PlannedItem
 }
 
-// DefaultContainerName returns the default container filename (without directory,
-// ending in ".tar.enc") derived from the LCA directory name.
-func (p Plan) DefaultContainerName() string {
-	if p.CommonDirName != "" {
-		return ContainerFilename("", p.CommonDirName)
+// AnimeInitials builds uppercase initials from an anime name or directory title
+// by splitting on spaces and punctuation separators ('-', ':', '/', '_', etc.)
+// while keeping apostrophes inside words (e.g. "JoJo's") and preserving full
+// integers (e.g. "Sousou no Frieren" -> "SNF", "Mob Psycho 100" -> "MP100",
+// "86 Eighty-Six" -> "86ES", "Re-Zero" -> "RZ", "Overlord" -> "O").
+func AnimeInitials(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return ""
 	}
-	if len(p.Items) == 1 {
+	var b strings.Builder
+	const (
+		tokNone = iota
+		tokWord
+		tokNumber
+		tokWordAfterNumber
+	)
+	state := tokNone
+	for _, r := range trimmed {
+		if r == '\'' || r == '’' {
+			continue
+		}
+		switch {
+		case unicode.IsDigit(r):
+			state = tokNumber
+			b.WriteRune(r)
+		case unicode.IsLetter(r):
+			if state == tokNone {
+				folded := foldLatinRuneLower(unicode.ToLower(r))
+				b.WriteRune(unicode.ToUpper(folded))
+				state = tokWord
+			} else if state == tokNumber {
+				state = tokWordAfterNumber
+			}
+		default:
+			state = tokNone
+		}
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return SafeName(b.String())
+}
+
+// DefaultContainerName returns the default container filename (without directory,
+// ending in ".tar.enc") derived from the anime's uppercase initials.
+func (p Plan) DefaultContainerName() string {
+	baseTitle := strings.TrimSpace(p.CommonDirName)
+	if baseTitle == "" && len(p.Items) == 1 {
 		base := path.Base(p.Items[0].RelPath)
 		ext := path.Ext(base)
-		stem := strings.TrimSuffix(base, ext)
-		if stem != "" {
-			return ContainerFilename("", stem)
-		}
+		baseTitle = strings.TrimSuffix(base, ext)
+	}
+	if initials := AnimeInitials(baseTitle); initials != "" {
+		return ContainerFilename("", initials)
+	}
+	if baseTitle != "" {
+		return ContainerFilename("", baseTitle)
 	}
 	return "anitsu-archive.tar.enc"
 }
@@ -290,7 +339,8 @@ func IsBucketFolderName(name string) bool {
 	switch normed {
 	case "numeros", "simbolos",
 		"anime", "animes", "filme", "filmes", "movie", "movies",
-		"serie", "series", "ova", "ovas", "especial", "especiais", "specials",
+		"serie", "series", "ova", "ovas", "especial", "especiais", "special", "specials",
+		"spinoff", "spinoffs", "curtas", "shorts",
 		"lancamentos", "emlancamento", "emandamento", "temporada", "temporadas",
 		"novos", "recentes", "outros", "dublados", "dublado", "legendados", "legendado",
 		"completos", "completo", "colecao", "colecoes", "classicos", "donghua", "donghuas",

@@ -1,0 +1,233 @@
+package transfer
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"path"
+	"strings"
+	"sync"
+	"time"
+
+	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/paths"
+)
+
+// StartHTTPReadSeekerServer starts an ephemeral loopback HTTP server on
+// 127.0.0.1 serving content returned by openRS with full HTTP Range support
+// (via net/http.ServeContent) so FFmpeg/FFprobe can read remote/archive/torrent
+// streams without staging duplicate raw files on disk.
+func StartHTTPReadSeekerServer(
+	ctx context.Context,
+	filename string,
+	size int64,
+	openRS func(ctx context.Context) (io.ReadSeeker, error),
+) (mediaURL string, closeFn func(), err error) {
+	if openRS == nil {
+		return "", nil, errors.New("fonte ReadSeeker nil para servidor HTTP loopback")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, fmt.Errorf("iniciar listener HTTP loopback: %w", err)
+	}
+
+	var tokBuf [12]byte
+	_, _ = rand.Read(tokBuf[:])
+	token := hex.EncodeToString(tokBuf[:])
+
+	base := paths.SafeName(path.Base(strings.ReplaceAll(filename, "\\", "/")))
+	if base == "" {
+		base = "input.mkv"
+	}
+	safeExt := strings.ToLower(path.Ext(base))
+	switch safeExt {
+	case ".mkv", ".mp4", ".m4v", ".avi", ".webm", ".mov", ".ts", ".m2ts", ".mpg", ".mpeg", ".flv", ".wmv", ".ogm":
+	default:
+		safeExt = ".mkv"
+	}
+	routePath := "/" + token + "/media" + safeExt
+
+	// Use a direct HandlerFunc instead of http.ServeMux so Go 1.22+ pattern
+	// syntax (e.g. `{...}` in torrent/anime filenames) can never panic.
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != routePath {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if ctx.Err() != nil {
+			http.Error(w, "cancelled", http.StatusServiceUnavailable)
+			return
+		}
+		rs, oerr := openRS(r.Context())
+		if oerr != nil {
+			http.Error(w, oerr.Error(), http.StatusBadGateway)
+			return
+		}
+		if rs == nil {
+			http.Error(w, "empty stream reader", http.StatusBadGateway)
+			return
+		}
+		if cl, ok := rs.(io.Closer); ok {
+			defer cl.Close()
+		}
+		w.Header().Set("Accept-Ranges", "bytes")
+		http.ServeContent(w, r, base, time.Time{}, rs)
+	})
+
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	var closeOnce sync.Once
+	cleanup := func() {
+		closeOnce.Do(func() {
+			sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(sctx)
+			_ = ln.Close()
+		})
+	}
+	go func() {
+		<-ctx.Done()
+		cleanup()
+	}()
+	go func() {
+		_ = srv.Serve(ln)
+	}()
+
+	u := fmt.Sprintf("http://%s%s", ln.Addr().String(), routePath)
+	return u, cleanup, nil
+}
+
+// StartReaderAtHTTPInput exposes a thread-safe io.ReaderAt of exact known size
+// over a loopback HTTP Range server (e.g., decrypted .tar.enc slices).
+func StartReaderAtHTTPInput(ctx context.Context, filename string, ra io.ReaderAt, size int64) (string, func(), error) {
+	if ra == nil {
+		return "", nil, errors.New("ReaderAt nil para servidor HTTP")
+	}
+	return StartHTTPReadSeekerServer(ctx, filename, size, func(context.Context) (io.ReadSeeker, error) {
+		return io.NewSectionReader(ra, 0, size), nil
+	})
+}
+
+// StartRemoteHTTPInput exposes an Anitsu Cloud remote file over an ephemeral
+// loopback HTTP Range server backed by a buffered sequential stream reader
+// with automatic Range repositioning on seeks.
+func StartRemoteHTTPInput(ctx context.Context, client *anitsu.Client, remotePath string, totalSize int64) (string, func(), error) {
+	if client == nil {
+		return "", nil, errors.New("cliente Anitsu nil para entrada HTTP")
+	}
+	if totalSize <= 0 {
+		pr, err := client.Probe(ctx, remotePath)
+		if err != nil {
+			return "", nil, fmt.Errorf("probe entrada HTTP %s: %w", remotePath, err)
+		}
+		totalSize = pr.Total
+	}
+	return StartHTTPReadSeekerServer(ctx, remotePath, totalSize, func(reqCtx context.Context) (io.ReadSeeker, error) {
+		return &remoteRangeReadSeeker{
+			ctx:        reqCtx,
+			client:     client,
+			remotePath: remotePath,
+			size:       totalSize,
+		}, nil
+	})
+}
+
+type remoteRangeReadSeeker struct {
+	ctx        context.Context
+	client     *anitsu.Client
+	remotePath string
+	size       int64
+	pos        int64
+	streamPos  int64
+	resp       *http.Response
+	br         *bufio.Reader
+}
+
+func (r *remoteRangeReadSeeker) closeStream() {
+	if r.resp != nil {
+		_ = r.resp.Body.Close()
+		r.resp = nil
+	}
+	r.br = nil
+}
+
+func (r *remoteRangeReadSeeker) Close() error {
+	r.closeStream()
+	return nil
+}
+
+func (r *remoteRangeReadSeeker) Seek(offset int64, whence int) (int64, error) {
+	var next int64
+	switch whence {
+	case io.SeekStart:
+		next = offset
+	case io.SeekCurrent:
+		next = r.pos + offset
+	case io.SeekEnd:
+		if r.size < 0 {
+			return 0, errors.New("tamanho desconhecido para SeekEnd")
+		}
+		next = r.size + offset
+	default:
+		return 0, errors.New("whence inválido")
+	}
+	if next < 0 {
+		return 0, errors.New("offset negativo em remoteRangeReadSeeker")
+	}
+	r.pos = next
+	return r.pos, nil
+}
+
+func (r *remoteRangeReadSeeker) Read(p []byte) (int, error) {
+	if r.ctx.Err() != nil {
+		return 0, r.ctx.Err()
+	}
+	if r.size >= 0 && r.pos >= r.size {
+		return 0, io.EOF
+	}
+
+	const maxForwardDrain = 256 * 1024
+	if r.br != nil && r.pos != r.streamPos {
+		delta := r.pos - r.streamPos
+		if delta > 0 && delta <= maxForwardDrain {
+			n, err := io.CopyN(io.Discard, r.br, delta)
+			r.streamPos += n
+			if err != nil {
+				r.closeStream()
+			}
+		} else {
+			r.closeStream()
+		}
+	}
+
+	if r.br == nil {
+		resp, err := r.client.OpenDownload(r.ctx, r.remotePath, r.pos, -1)
+		if err != nil {
+			return 0, err
+		}
+		r.resp = resp
+		r.br = bufio.NewReaderSize(resp.Body, 512*1024)
+		r.streamPos = r.pos
+	}
+
+	n, err := r.br.Read(p)
+	r.pos += int64(n)
+	r.streamPos += int64(n)
+	if err != nil && !errors.Is(err, io.EOF) {
+		r.closeStream()
+	}
+	return n, err
+}

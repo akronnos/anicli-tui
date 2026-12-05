@@ -4,14 +4,24 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/inspect"
+	"anicli-tui/internal/paths"
+	"anicli-tui/internal/transfer"
 )
 
 func buildTestArchiveFile(t *testing.T, destPath, password string, entries map[string][]byte, order []string) {
@@ -326,5 +336,662 @@ func TestRemoteRcloneListPeekAndPartialFullRestore(t *testing.T) {
 	resolved := archive.ResolveRemoteArchiveTarget(context.Background(), rcloneRemoteDir, "86 Eighty-Six.tar.enc", rcloneBin)
 	if resolved != rcloneRemoteDir+"/0-9/86 Eighty-Six.tar.enc" {
 		t.Fatalf("ResolveRemoteArchiveTarget = %q, want .../0-9/86 Eighty-Six.tar.enc", resolved)
+	}
+}
+
+func TestMixedDownloadAndStreamAnitsuRemoteAndLocal(t *testing.T) {
+	rcloneBin, err := exec.LookPath("rclone")
+	if err != nil {
+		t.Skip("rclone not installed")
+	}
+
+	anitsuBytes := []byte("ANITSU-EP01-DATA-FOR-MIXED-TEST")
+	remPartBytes := []byte("REMOTE-PARTIAL-EP02-DATA-FROM-TAR-ENC")
+	remSkipBytes := []byte("SHOULD-NOT-BE-INCLUDED-EP99")
+	localBytes := []byte("LOCAL-BONUS-EP03-DATA")
+
+	// 1. Mock Anitsu server serving /api/files and /api/download.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/files":
+			p := strings.Trim(r.URL.Query().Get("path"), "/")
+			if p == "Animes/Letra R/Re-Zero" {
+				_ = json.NewEncoder(w).Encode(anitsu.DirectoryListing{
+					Path: p,
+					Files: []anitsu.FileInfo{
+						{Name: "ep01.mkv", Size: int64(len(anitsuBytes)), IsDirectory: false},
+					},
+				})
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		case "/api/download":
+			p := strings.Trim(r.URL.Query().Get("path"), "/")
+			if p != "Animes/Letra R/Re-Zero/ep01.mkv" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			total := int64(len(anitsuBytes))
+			if rng := r.Header.Get("Range"); strings.HasPrefix(rng, "bytes=") {
+				spec := strings.TrimPrefix(rng, "bytes=")
+				a, b, _ := strings.Cut(spec, "-")
+				start, _ := strconv.ParseInt(strings.TrimSpace(a), 10, 64)
+				end := total - 1
+				if strings.TrimSpace(b) != "" {
+					if parsed, perr := strconv.ParseInt(strings.TrimSpace(b), 10, 64); perr == nil && parsed < total {
+						end = parsed
+					}
+				}
+				slice := anitsuBytes[start : end+1]
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
+				w.Header().Set("Content-Length", strconv.Itoa(len(slice)))
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(slice)
+				return
+			}
+			w.Header().Set("Content-Length", strconv.FormatInt(total, 10))
+			_, _ = w.Write(anitsuBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := anitsu.NewClientWithCookie(srv.URL, "session=mixedtest")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Remote encrypted archive containing ep02 (partial target) + ep99 (excluded).
+	const pass = "mixed-secret-pass"
+	srcRemoteDir := t.TempDir()
+	srcArch := filepath.Join(srcRemoteDir, "Re-Zero.tar.enc")
+	buildTestArchiveFile(t, srcArch, pass, map[string][]byte{
+		"Re-Zero/ep02.mkv": remPartBytes,
+		"Re-Zero/ep99.mkv": remSkipBytes,
+	}, []string{"Re-Zero/ep02.mkv", "Re-Zero/ep99.mkv"})
+
+	// 3. Local file on disk.
+	localSrcDir := t.TempDir()
+	localEp := filepath.Join(localSrcDir, "ep03_local.mkv")
+	if err := os.WriteFile(localEp, localBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	targets := []string{
+		"Animes/Letra R/Re-Zero",
+		paths.FormatRemotePartialTarget(":local:"+srcArch, "Re-Zero/ep02.mkv"),
+		paths.FormatLocalTarget(localEp),
+	}
+
+	// 4. ComputeMixedSize sums all 3 sources accurately.
+	sum, err := archive.ComputeMixedSize(context.Background(), client, targets, nil, rcloneBin, nil, pass)
+	if err != nil {
+		t.Fatalf("ComputeMixedSize failed: %v", err)
+	}
+	wantTotal := int64(len(anitsuBytes) + len(remPartBytes) + len(localBytes))
+	if sum.TotalFiles != 3 || sum.TotalBytes != wantTotal {
+		t.Fatalf("ComputeMixedSize = (%d files, %d bytes), want (3, %d)", sum.TotalFiles, sum.TotalBytes, wantTotal)
+	}
+
+	// 5. DownloadMixed consolidates Anitsu + Remote partial + Local into destDir cleanly.
+	dlOut := t.TempDir()
+	err = archive.DownloadMixed(context.Background(), client, targets, archive.MixedDownloadOptions{
+		DestDir:        dlOut,
+		RemotePassword: pass,
+		RcloneBin:      rcloneBin,
+		Threads:        2,
+		Concurrency:    2,
+	})
+	if err != nil {
+		t.Fatalf("DownloadMixed failed: %v", err)
+	}
+	for rel, want := range map[string][]byte{
+		filepath.Join("Re-Zero", "ep01.mkv"):       anitsuBytes,
+		filepath.Join("Re-Zero", "ep02.mkv"):       remPartBytes,
+		filepath.Join("Re-Zero", "ep03_local.mkv"): localBytes,
+	} {
+		got, rerr := os.ReadFile(filepath.Join(dlOut, rel))
+		if rerr != nil || !bytes.Equal(got, want) {
+			t.Fatalf("DownloadMixed file %s = (%q, %v), want %q", rel, got, rerr, want)
+		}
+	}
+	if _, serr := os.Stat(filepath.Join(dlOut, "Re-Zero", "ep99.mkv")); !os.IsNotExist(serr) {
+		t.Fatalf("DownloadMixed leaked non-selected ep99.mkv")
+	}
+
+	// 6. StreamMixed merges Anitsu + Remote partial + Local into ONE .tar.enc under Letra R.
+	streamRemoteDir := t.TempDir()
+	res, err := archive.StreamMixed(context.Background(), client, targets, archive.MixedStreamOptions{
+		StreamOptions: transfer.StreamOptions{
+			RemoteDir:      ":local:" + streamRemoteDir,
+			ContainerName:  "Re-Zero-Mixed",
+			Password:       pass,
+			RcloneBin:      rcloneBin,
+			Threads:        2,
+			ChunkSizeMB:    1,
+			RAMBufferMB:    8,
+			DriveChunkSize: "16M",
+		},
+		SourcePassword: pass,
+	})
+	if err != nil {
+		t.Fatalf("StreamMixed failed: %v", err)
+	}
+	wantRemoteTarget := ":local:" + streamRemoteDir + "/Letra R/Re-Zero-Mixed.tar.enc"
+	if res.RemoteTarget != wantRemoteTarget || res.FilesCount != 3 {
+		t.Fatalf("StreamMixed unexpected result: %+v", res)
+	}
+
+	verifyOut := t.TempDir()
+	if _, err := archive.Restore(context.Background(), res.RemoteTarget, archive.RestoreOptions{
+		DestDir:   verifyOut,
+		Password:  pass,
+		RcloneBin: rcloneBin,
+	}); err != nil {
+		t.Fatalf("Restore of streamed mixed container failed: %v", err)
+	}
+	for rel, want := range map[string][]byte{
+		filepath.Join("Re-Zero", "ep01.mkv"):       anitsuBytes,
+		filepath.Join("Re-Zero", "ep02.mkv"):       remPartBytes,
+		filepath.Join("Re-Zero", "ep03_local.mkv"): localBytes,
+	} {
+		got, rerr := os.ReadFile(filepath.Join(verifyOut, rel))
+		if rerr != nil || !bytes.Equal(got, want) {
+			t.Fatalf("StreamMixed restored file %s = (%q, %v), want %q", rel, got, rerr, want)
+		}
+	}
+}
+
+func TestMergeMixedPlansRebasesLocalReleaseSubfoldersIntoAnimeDir(t *testing.T) {
+	animeRoot := "Re-Zero kara Hajimeru Isekai Seikatsu"
+	anitsuPlan := paths.BuildPlan([]paths.PlannedItem{
+		{RemotePath: "Animes/Letra R/" + animeRoot + "/[2019] Shin Henshuu-ban/ep01.mkv", Size: 10},
+		{RemotePath: "Animes/Letra R/" + animeRoot + "/[2020] 2nd Season/ep01.mkv", Size: 10},
+	})
+
+	// Case 1: Local path on disk sits inside Downloads/Anitsu/<AnimeRoot>/[2024] 3rd Season/[akronnos] ...
+	localDiskPath := "/home/akron/Downloads/Anitsu/" + animeRoot + "/[2024] 3rd Season/[akronnos] 3rd Season/ep01.mkv"
+	localPlan := paths.Plan{
+		CommonDirName: "[akronnos] 3rd Season",
+		Items: []paths.PlannedItem{
+			{LocalPath: localDiskPath, RelPath: "[akronnos] 3rd Season/ep01.mkv", Size: 20},
+		},
+	}
+	merged := archive.MergeMixedPlans(anitsuPlan, nil, localPlan, "")
+	if merged.CommonDirName != animeRoot || len(merged.Items) != 3 {
+		t.Fatalf("unexpected merged plan: %+v", merged)
+	}
+	wantRel := animeRoot + "/[2024] 3rd Season/[akronnos] 3rd Season/ep01.mkv"
+	found := false
+	for _, it := range merged.Items {
+		if it.RelPath == wantRel {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected local subfolder nested as %q inside anime dir, got %+v", wantRel, merged.Items)
+	}
+
+	// Case 2: Local folder from arbitrary path without <AnimeRoot> in ancestor nests directly under <AnimeRoot>/...
+	extPlan := paths.Plan{
+		CommonDirName: "BonusOVA",
+		Items: []paths.PlannedItem{
+			{LocalPath: "/tmp/usb/BonusOVA/ova01.mkv", RelPath: "BonusOVA/ova01.mkv", Size: 15},
+		},
+	}
+	mergedExt := archive.MergeMixedPlans(anitsuPlan, nil, extPlan, "")
+	wantExtRel := animeRoot + "/BonusOVA/ova01.mkv"
+	foundExt := false
+	for _, it := range mergedExt.Items {
+		if it.RelPath == wantExtRel {
+			foundExt = true
+			break
+		}
+	}
+	if !foundExt {
+		t.Fatalf("expected external local folder nested as %q, got %+v", wantExtRel, mergedExt.Items)
+	}
+
+	// Case 3: Multi-anime batch ("Animes" bucket) keeps distinct anime roots at top level without nesting under "Animes/".
+	multiAnitsu := paths.BuildPlan([]paths.PlannedItem{
+		{RemotePath: "Animes/Letra R/Re-Zero/ep01.mkv", Size: 10},
+		{RemotePath: "Animes/Letra B/Bleach/ep01.mkv", Size: 10},
+	})
+	otherLocal := paths.Plan{
+		CommonDirName: "Lain",
+		Items: []paths.PlannedItem{
+			{LocalPath: "/tmp/Lain/ep01.mkv", RelPath: "Lain/ep01.mkv", Size: 10},
+		},
+	}
+	mergedMulti := archive.MergeMixedPlans(multiAnitsu, nil, otherLocal, "")
+	if mergedMulti.CommonDirName != "Animes" {
+		t.Fatalf("expected multi-anime CommonDirName=Animes, got %q", mergedMulti.CommonDirName)
+	}
+	for _, it := range mergedMulti.Items {
+		if strings.HasPrefix(it.RelPath, "Animes/") {
+			t.Fatalf("did not expect items nested under Animes/ bucket in multi-anime batch: %q", it.RelPath)
+		}
+	}
+}
+
+func TestListRemoteFiltersInternalSyncDir(t *testing.T) {
+	rcloneBin, err := exec.LookPath("rclone")
+	if err != nil {
+		t.Skip("rclone not installed")
+	}
+
+	remDir := t.TempDir()
+	syncDir := filepath.Join(remDir, ".anicli")
+	if err := os.MkdirAll(syncDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(syncDir, "anicli-sync.tar.enc"), []byte("enc"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(remDir, ".anicli-sync.tar.enc"), []byte("enc"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(remDir, "Re-Zero.tar.enc"), []byte("enc"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, err := archive.ListRemote(context.Background(), archive.ListOptions{
+		RemoteDir: ":local:" + remDir,
+		Recursive: true,
+		RcloneBin: rcloneBin,
+	})
+	if err != nil {
+		t.Fatalf("ListRemote failed: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name != "Re-Zero.tar.enc" {
+		t.Fatalf("expected only Re-Zero.tar.enc (hidden .anicli filtered), got %+v", entries)
+	}
+
+	allEntries, err := archive.ListRemote(context.Background(), archive.ListOptions{
+		RemoteDir:  ":local:" + remDir,
+		Recursive:  true,
+		IncludeAll: true,
+		RcloneBin:  rcloneBin,
+	})
+	if err != nil {
+		t.Fatalf("ListRemote IncludeAll failed: %v", err)
+	}
+	if len(allEntries) < 3 {
+		t.Fatalf("expected IncludeAll=true to expose .anicli entries too, got %+v", allEntries)
+	}
+}
+
+func TestMergeMixedPlansWithNyaaRebasesIntoSingleAnimeDir(t *testing.T) {
+	animeRoot := "Re-Zero kara Hajimeru Isekai Seikatsu"
+	anitsuPlan := paths.BuildPlan([]paths.PlannedItem{
+		{RemotePath: "Animes/Letra R/" + animeRoot + "/[2019] Shin Henshuu-ban/ep01.mkv", Size: 10},
+	})
+	nyaaPlan := paths.Plan{
+		CommonDirName: "Re Zero 3rd Season",
+		Items: []paths.PlannedItem{
+			{RelPath: "Re Zero 3rd Season/[akronnos] Re Zero 3rd Season/ep01.mkv", Size: 20},
+		},
+	}
+	merged := archive.MergeMixedPlansWithNyaa(anitsuPlan, nil, paths.Plan{}, nyaaPlan, "")
+	if merged.CommonDirName != animeRoot || len(merged.Items) != 2 {
+		t.Fatalf("unexpected merged plan: %+v", merged)
+	}
+	wantRel := animeRoot + "/Re Zero 3rd Season/[akronnos] Re Zero 3rd Season/ep01.mkv"
+	found := false
+	for _, it := range merged.Items {
+		if it.RelPath == wantRel {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected Nyaa plan nested under %q, got %+v", wantRel, merged.Items)
+	}
+}
+
+func TestRestoreWithFFmpegHTTPReencodeAndSkip(t *testing.T) {
+	ffmpegBin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	rcloneBin, err := exec.LookPath("rclone")
+	if err != nil {
+		t.Skip("rclone not available")
+	}
+
+	tmp := t.TempDir()
+	inMP4 := filepath.Join(tmp, "ep01.mp4")
+	buildCmd := exec.Command(ffmpegBin,
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "color=c=purple:s=160x120:d=1",
+		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+		inMP4,
+	)
+	if out, cerr := buildCmd.CombinedOutput(); cerr != nil {
+		t.Skipf("unable to create H264 input: %v (%s)", cerr, string(out))
+	}
+	rawMP4, err := os.ReadFile(inMP4)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const pass = "restore-reenc-pass!"
+	archFile := filepath.Join(tmp, "remote", "Show.tar.enc")
+	buildTestArchiveFile(t, archFile, pass, map[string][]byte{
+		"Show/cover.jpg":   []byte("JPEG"),
+		"Show/ep01.mp4":    rawMP4,
+	}, []string{"Show/cover.jpg", "Show/ep01.mp4"})
+
+	rcloneTarget := ":local:" + archFile
+
+	// 1. Restore with FFmpeg re-encode via loopback HTTP (zero raw .src extraction!).
+	outReenc := filepath.Join(tmp, "out-reenc")
+	res, err := archive.Restore(context.Background(), rcloneTarget, archive.RestoreOptions{
+		DestDir:   outReenc,
+		Password:  pass,
+		RcloneBin: rcloneBin,
+		Reencode: transfer.ReencodeOptions{
+			Enabled:    true,
+			HTTPInput:  true,
+			VideoCodec: "libx265",
+			CRF:        30,
+			Preset:     "ultrafast",
+			AudioCodec: "copy",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Restore with FFmpeg HTTPInput failed: %v", err)
+	}
+	if res.Partial {
+		t.Fatalf("expected full restore Partial=false when SelectPaths is empty")
+	}
+	gotCov, err := os.ReadFile(filepath.Join(outReenc, "Show", "cover.jpg"))
+	if err != nil || string(gotCov) != "JPEG" {
+		t.Fatalf("expected cover.jpg extracted cleanly, got (%q, %v)", gotCov, err)
+	}
+	outMKV := filepath.Join(outReenc, "Show", "ep01.mkv")
+	vinfo, err := inspect.InspectLocal(context.Background(), outMKV)
+	if err != nil || len(vinfo.Video) == 0 || vinfo.Video[0].Codec != "HEVC" {
+		t.Fatalf("expected re-encoded HEVC Show/ep01.mkv, got info=%+v err=%v", vinfo, err)
+	}
+	if _, serr := os.Stat(outMKV + ".src"); serr == nil {
+		t.Fatalf("expected no leftover .src temp file")
+	}
+
+	// 2. Skip-codecs rule ("h264") must extract original ep01.mp4 directly without re-encoding to .mkv!
+	outSkip := filepath.Join(tmp, "out-skip")
+	if _, err := archive.Restore(context.Background(), rcloneTarget, archive.RestoreOptions{
+		DestDir:     outSkip,
+		Password:    pass,
+		SelectPaths: []string{"Show/ep01.mp4"},
+		RcloneBin:   rcloneBin,
+		Reencode: transfer.ReencodeOptions{
+			Enabled:    true,
+			HTTPInput:  true,
+			SkipCodecs: []string{"h264"},
+			VideoCodec: "libx265",
+			Preset:     "ultrafast",
+		},
+	}); err != nil {
+		t.Fatalf("Restore with skip_codecs failed: %v", err)
+	}
+	rawExtracted := filepath.Join(outSkip, "Show", "ep01.mp4")
+	gotRaw, err := os.ReadFile(rawExtracted)
+	if err != nil || !bytes.Equal(gotRaw, rawMP4) {
+		t.Fatalf("expected skipped H264 entry extracted verbatim as ep01.mp4, err=%v len=%d/%d", err, len(gotRaw), len(rawMP4))
+	}
+}
+
+func TestMixedDownloadAndStreamDestOverridePlacesRemoteAndLocalInsideTargetSubfolder(t *testing.T) {
+	rcloneBin, err := exec.LookPath("rclone")
+	if err != nil {
+		t.Skip("rclone not installed")
+	}
+
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+
+	epData := []byte("NGNL-EP01-DATA")
+	movieData := []byte("NGNL-ZERO-MOVIE-DATA")
+	ncopData := []byte("NGNL-EXTRAS-NCOP")
+	menuData := []byte("NGNL-EXTRAS-MENU")
+	localNote := []byte("LOCAL-BOOKLET-PDF")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/files":
+			p := strings.Trim(r.URL.Query().Get("path"), "/")
+			if p == "Animes/Letra N/No Game No Life/[2014] No Game No Life/[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]" {
+				_ = json.NewEncoder(w).Encode(anitsu.DirectoryListing{
+					Path: p,
+					Files: []anitsu.FileInfo{
+						{Name: "NGNL - 01.mkv", Size: int64(len(epData)), IsDirectory: false},
+					},
+				})
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		case "/api/download":
+			p := strings.Trim(r.URL.Query().Get("path"), "/")
+			var payload []byte
+			switch p {
+			case "Animes/Letra N/No Game No Life/[2014] No Game No Life/[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]/NGNL - 01.mkv":
+				payload = epData
+			case "Animes/Letra N/No Game No Life/[2017] No Game No Life - Zero/[Anitsu] No Game No Life Zero [BD 1080p x265 Opus] [DUAL][D92C8EC5].mkv":
+				payload = movieData
+			default:
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			total := int64(len(payload))
+			if r.Method == http.MethodHead {
+				w.Header().Set("Content-Length", strconv.FormatInt(total, 10))
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			if rng := r.Header.Get("Range"); strings.HasPrefix(rng, "bytes=") {
+				spec := strings.TrimPrefix(rng, "bytes=")
+				a, b, _ := strings.Cut(spec, "-")
+				start, _ := strconv.ParseInt(strings.TrimSpace(a), 10, 64)
+				end := total - 1
+				if strings.TrimSpace(b) != "" {
+					if parsed, perr := strconv.ParseInt(strings.TrimSpace(b), 10, 64); perr == nil && parsed < total {
+						end = parsed
+					}
+				}
+				slice := payload[start : end+1]
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
+				w.Header().Set("Content-Length", strconv.Itoa(len(slice)))
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(slice)
+				return
+			}
+			w.Header().Set("Content-Length", strconv.FormatInt(total, 10))
+			_, _ = w.Write(payload)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := anitsu.NewClientWithCookie(srv.URL, "session=ngnltest")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const pass = "ngnl-pass"
+	srcRemoteDir := t.TempDir()
+	extrasArch := filepath.Join(srcRemoteDir, "NGNL_Extras.tar.enc")
+	buildTestArchiveFile(t, extrasArch, pass, map[string][]byte{
+		"Extras/NCOP.mkv":          ncopData,
+		"Extras/Menus/Menu01.mkv":  menuData,
+		"Unwanted/Trailer.mkv":     []byte("SKIP-ME"),
+	}, []string{"Extras/NCOP.mkv", "Extras/Menus/Menu01.mkv", "Unwanted/Trailer.mkv"})
+
+	localSrcDir := t.TempDir()
+	bookletPath := filepath.Join(localSrcDir, "Booklet.txt")
+	if err := os.WriteFile(bookletPath, localNote, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	destExtrasSub := "No Game No Life/[2014] No Game No Life/[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]/Extras"
+	targets := []string{
+		"Animes/Letra N/No Game No Life/[2014] No Game No Life/[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]",
+		"Animes/Letra N/No Game No Life/[2017] No Game No Life - Zero/[Anitsu] No Game No Life Zero [BD 1080p x265 Opus] [DUAL][D92C8EC5].mkv",
+		paths.FormatRemotePartialTarget(":local:"+extrasArch, "Extras") + " => " + destExtrasSub,
+		paths.FormatLocalTarget(bookletPath) + " => " + destExtrasSub,
+	}
+
+	// 1. DownloadMixed places Extras & local file directly under [Anitsu] ... [DUAL]/Extras/.
+	dlOut := t.TempDir()
+	if err := archive.DownloadMixed(context.Background(), client, targets, archive.MixedDownloadOptions{
+		DestDir:        dlOut,
+		RemotePassword: pass,
+		RcloneBin:      rcloneBin,
+		Threads:        2,
+		Concurrency:    2,
+	}); err != nil {
+		t.Fatalf("DownloadMixed with => override failed: %v", err)
+	}
+
+	wantMap := map[string][]byte{
+		filepath.Join("No Game No Life", "[2014] No Game No Life", "[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]", "NGNL - 01.mkv"):                          epData,
+		filepath.Join("No Game No Life", "[2017] No Game No Life - Zero", "[Anitsu] No Game No Life Zero [BD 1080p x265 Opus] [DUAL][D92C8EC5].mkv"):                  movieData,
+		filepath.Join("No Game No Life", "[2014] No Game No Life", "[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]", "Extras", "NCOP.mkv"):                      ncopData,
+		filepath.Join("No Game No Life", "[2014] No Game No Life", "[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]", "Extras", "Menus", "Menu01.mkv"):             menuData,
+		filepath.Join("No Game No Life", "[2014] No Game No Life", "[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]", "Extras", "Booklet.txt"):                   localNote,
+	}
+	for rel, want := range wantMap {
+		got, rerr := os.ReadFile(filepath.Join(dlOut, rel))
+		if rerr != nil || !bytes.Equal(got, want) {
+			t.Fatalf("DownloadMixed file %s = (%q, %v), want %q", rel, got, rerr, want)
+		}
+	}
+	if _, serr := os.Stat(filepath.Join(dlOut, "Extras")); !os.IsNotExist(serr) {
+		t.Fatalf("expected Extras NOT to be extracted at top-level %s", filepath.Join(dlOut, "Extras"))
+	}
+
+	// 2. StreamMixed bundles all entries into Letra N/NGNL.tar.enc with exact nested Extras layout
+	//    without prematurely setting StageDone during remote partial pre-staging.
+	streamRemoteDir := t.TempDir()
+	var stagesSeen []transfer.Stage
+	streamTracker := transfer.NewTracker("NGNL Stream", func(s transfer.Snapshot) {
+		if len(stagesSeen) == 0 || stagesSeen[len(stagesSeen)-1] != s.Stage {
+			stagesSeen = append(stagesSeen, s.Stage)
+		}
+	})
+	res, err := archive.StreamMixed(context.Background(), client, targets, archive.MixedStreamOptions{
+		StreamOptions: transfer.StreamOptions{
+			RemoteDir:   ":local:" + streamRemoteDir,
+			Password:    pass,
+			RcloneBin:   rcloneBin,
+			Threads:     2,
+			ChunkSizeMB: 1,
+			RAMBufferMB: 8,
+			Tracker:     streamTracker,
+		},
+		SourcePassword: pass,
+	})
+	if err != nil {
+		t.Fatalf("StreamMixed with => override failed: %v", err)
+	}
+	doneCount := 0
+	for i, st := range stagesSeen {
+		if st == transfer.StageDone {
+			doneCount++
+			if i != len(stagesSeen)-1 {
+				t.Fatalf("expected StageDone only at final completion, saw stages: %v", stagesSeen)
+			}
+		}
+	}
+	if doneCount != 1 {
+		t.Fatalf("expected exactly one StageDone at end of StreamMixed, got stages=%v", stagesSeen)
+	}
+	wantRemote := ":local:" + streamRemoteDir + "/Letra N/NGNL.tar.enc"
+	if res.RemoteTarget != wantRemote || res.FilesCount != 5 {
+		t.Fatalf("StreamMixed got %+v, want target=%q FilesCount=5", res, wantRemote)
+	}
+
+	verifyOut := t.TempDir()
+	if _, err := archive.Restore(context.Background(), res.RemoteTarget, archive.RestoreOptions{
+		DestDir:   verifyOut,
+		Password:  pass,
+		RcloneBin: rcloneBin,
+	}); err != nil {
+		t.Fatalf("Restore streamed archive failed: %v", err)
+	}
+	for rel, want := range wantMap {
+		got, rerr := os.ReadFile(filepath.Join(verifyOut, rel))
+		if rerr != nil || !bytes.Equal(got, want) {
+			t.Fatalf("StreamMixed restored %s = (%q, %v), want %q", rel, got, rerr, want)
+		}
+	}
+}
+
+func TestInspectRemoteEntryAndPlainFileWithRealFFprobeAndRclone(t *testing.T) {
+	rcloneBin, err := exec.LookPath("rclone")
+	if err != nil {
+		t.Skip("rclone not installed")
+	}
+	ffmpegBin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	ffprobeBin, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe not installed")
+	}
+
+	tmp := t.TempDir()
+	sampleMKV := filepath.Join(tmp, "ncop.mkv")
+	cmd := exec.Command(ffmpegBin,
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "color=c=black:s=640x360:d=0.4",
+		"-c:v", "libx264", "-preset", "ultrafast",
+		sampleMKV,
+	)
+	if out, cerr := cmd.CombinedOutput(); cerr != nil {
+		t.Skipf("ffmpeg sample generation failed: %v (%s)", cerr, out)
+	}
+	mkvBytes, err := os.ReadFile(sampleMKV)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const pass = "inspect-rem-pass"
+	archPath := filepath.Join(tmp, "NGNL_Extras.tar.enc")
+	buildTestArchiveFile(t, archPath, pass, map[string][]byte{
+		"Extras/readme.txt": []byte("notes"),
+		"Extras/NCOP.mkv":   mkvBytes,
+	}, []string{"Extras/readme.txt", "Extras/NCOP.mkv"})
+
+	// 1. Inspecting folder selector picks first video file inside container and returns Peek index.
+	info, idx, err := archive.InspectRemoteEntry(context.Background(), ":local:"+archPath, "Extras", archive.RemoteInspectOptions{
+		Password:   pass,
+		FFprobeBin: ffprobeBin,
+		RcloneBin:  rcloneBin,
+	})
+	if err != nil {
+		t.Fatalf("InspectRemoteEntry(folder) failed: %v", err)
+	}
+	if idx == nil || len(idx.Entries) != 2 || info.Target != "Extras/NCOP.mkv" {
+		t.Fatalf("unexpected InspectRemoteEntry result: target=%q idx=%+v", info.Target, idx)
+	}
+	if len(info.Video) == 0 || info.Video[0].Height != 360 || info.FolderFileCount != 2 || info.FolderVideoCount != 1 {
+		t.Fatalf("unexpected inspected video/folder specs: %+v", info)
+	}
+
+	// 2. Inspecting standalone unencrypted remote video via rclone range access.
+	plainInfo, err := archive.InspectRemotePlainFile(context.Background(), ":local:"+sampleMKV, archive.RemoteInspectOptions{
+		FFprobeBin: ffprobeBin,
+		RcloneBin:  rcloneBin,
+	})
+	if err != nil {
+		t.Fatalf("InspectRemotePlainFile failed: %v", err)
+	}
+	if len(plainInfo.Video) == 0 || plainInfo.Video[0].Height != 360 {
+		t.Fatalf("unexpected plain remote video specs: %+v", plainInfo)
 	}
 }

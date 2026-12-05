@@ -2,6 +2,8 @@ package tui
 
 import (
 	"fmt"
+	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -13,7 +15,14 @@ import (
 
 func newSelectionInput() textinput.Model {
 	in := textinput.New()
-	in.Placeholder = "Ex.: Animes/Letra R/Re-Zero"
+	in.Placeholder = "Ex.: Animes/..., local:~/... ou magnet:?"
+	in.CharLimit = 512
+	return in
+}
+
+func newSelectionDestInput() textinput.Model {
+	in := textinput.New()
+	in.Placeholder = "Ex.: Anime/[Release]/Extras (vazio = padrão)"
 	in.CharLimit = 512
 	return in
 }
@@ -22,6 +31,12 @@ func (m *Model) openSelectionModal() {
 	m.selAddMode = false
 	m.selAddIn.Blur()
 	m.selAddIn.SetValue("")
+	m.selDestMode = false
+	m.selDestTarget = ""
+	m.selDestSugg = nil
+	m.selDestIdx = 0
+	m.selDestIn.Blur()
+	m.selDestIn.SetValue("")
 	items := m.selectedList()
 	if m.selCur >= len(items) {
 		m.selCur = max(0, len(items)-1)
@@ -30,8 +45,264 @@ func (m *Model) openSelectionModal() {
 	m.modal = ModalSelection
 }
 
+func targetSourceLeafAndBase(raw string) (srcWithoutDest string, leaf string) {
+	pt := paths.ParseTarget(raw)
+	switch pt.Kind {
+	case paths.TargetLocal:
+		srcWithoutDest = paths.FormatLocalTarget(pt.LocalPath)
+		leaf = strings.TrimSpace(filepath.Base(filepath.Clean(pt.LocalPath)))
+	case paths.TargetRemotePartial:
+		srcWithoutDest = paths.FormatRemotePartialTarget(pt.RemoteArchive, pt.InnerPath)
+		if pt.InnerPath != "" {
+			leaf = path.Base(pt.InnerPath)
+		}
+	case paths.TargetNyaa:
+		srcWithoutDest = paths.FormatNyaaTarget(pt.NyaaSource, pt.InnerPath)
+		if pt.InnerPath != "" {
+			leaf = path.Base(pt.InnerPath)
+		}
+	default:
+		srcWithoutDest = pt.AnitsuPath
+		trimmed := strings.TrimRight(pt.AnitsuPath, "/")
+		if trimmed != "" {
+			leaf = path.Base(trimmed)
+		}
+	}
+	if leaf == "." || leaf == "/" {
+		leaf = ""
+	}
+	return srcWithoutDest, leaf
+}
+
+func applyTargetDestOverride(rawTarget, rawDest string) string {
+	srcOnly, _ := targetSourceLeafAndBase(rawTarget)
+	if srcOnly == "" {
+		return ""
+	}
+	if cleanDest := paths.CleanDestOverride(rawDest); cleanDest != "" {
+		return srcOnly + " => " + cleanDest
+	}
+	return srcOnly
+}
+
+func containerFolderFromTarget(raw string) string {
+	pt := paths.ParseTarget(raw)
+	if pt.DestOverride != "" {
+		return pt.DestOverride
+	}
+	switch pt.Kind {
+	case paths.TargetAnitsu:
+		trimmed := strings.Trim(strings.ReplaceAll(pt.AnitsuPath, "\\", "/"), "/")
+		if trimmed == "" {
+			return ""
+		}
+		// Compute relative container path matching paths.BuildPlan (stripping "Animes/Letra X/").
+		plan := paths.BuildPlan([]paths.PlannedItem{{RemotePath: trimmed + "/__item"}})
+		if len(plan.Items) == 0 {
+			return ""
+		}
+		dir := path.Dir(plan.Items[0].RelPath)
+		if dir == "." || dir == "/" {
+			return ""
+		}
+		if looksLikeMediaFile(trimmed) {
+			return path.Dir(dir)
+		}
+		return dir
+	case paths.TargetRemotePartial:
+		return pt.InnerPath
+	case paths.TargetLocal:
+		clean := filepath.Clean(pt.LocalPath)
+		if paths.SafeName(filepath.Base(clean)) != "" {
+			return paths.SafeName(filepath.Base(clean))
+		}
+	}
+	return ""
+}
+
+func looksLikeMediaFile(p string) bool {
+	ext := strings.ToLower(path.Ext(p))
+	switch ext {
+	case ".mkv", ".mp4", ".m4v", ".avi", ".webm", ".mov", ".ts", ".m2ts", ".mpg", ".mpeg", ".flv", ".wmv", ".ogm", ".flac", ".mp3", ".opus", ".aac", ".ass", ".srt", ".pdf":
+		return true
+	}
+	return false
+}
+
+func wrapClean(s string, width int) []string {
+	if width <= 4 {
+		return strings.Split(wrapHard(s, max(1, width)), "\n")
+	}
+	var out []string
+	remain := strings.TrimSpace(s)
+	for remain != "" {
+		runes := []rune(remain)
+		if len(runes) <= width {
+			out = append(out, remain)
+			break
+		}
+		cut := -1
+		for i := width; i > width/3; i-- {
+			r := runes[i-1]
+			if r == '/' || r == ' ' || r == '-' {
+				cut = i
+				break
+			}
+		}
+		if cut <= 0 {
+			cut = width
+		}
+		chunk := strings.TrimRight(string(runes[:cut]), " ")
+		if chunk != "" {
+			out = append(out, chunk)
+		}
+		remain = strings.TrimLeft(string(runes[cut:]), " ")
+	}
+	if len(out) == 0 {
+		return []string{""}
+	}
+	return out
+}
+
+func buildSelDestSuggestions(targetRaw string, allItems []string) []string {
+	_, leaf := targetSourceLeafAndBase(targetRaw)
+	var out []string
+	seen := make(map[string]struct{})
+	addSugg := func(s string) {
+		clean := paths.CleanDestOverride(s)
+		if clean == "" {
+			return
+		}
+		key := strings.ToLower(clean)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, clean)
+	}
+
+	var commonRoot string
+	for _, item := range allItems {
+		if item == targetRaw {
+			continue
+		}
+		relDir := containerFolderFromTarget(item)
+		if relDir == "" || relDir == "." {
+			continue
+		}
+		if commonRoot == "" {
+			if idx := strings.IndexByte(relDir, '/'); idx >= 0 {
+				commonRoot = relDir[:idx]
+			} else {
+				commonRoot = relDir
+			}
+		}
+		if leaf != "" && !strings.EqualFold(path.Base(relDir), leaf) {
+			addSugg(path.Join(relDir, leaf))
+		} else {
+			addSugg(relDir)
+		}
+	}
+	if commonRoot != "" && leaf != "" {
+		addSugg(path.Join(commonRoot, leaf))
+	}
+	for _, item := range allItems {
+		if item == targetRaw {
+			continue
+		}
+		pt := paths.ParseTarget(item)
+		if pt.Kind == paths.TargetAnitsu && looksLikeMediaFile(strings.TrimRight(pt.AnitsuPath, "/")) {
+			continue
+		}
+		if relDir := containerFolderFromTarget(item); relDir != "" && relDir != "." {
+			addSugg(relDir)
+		}
+	}
+	return out
+}
+
 func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+
+	// Inline destination override editor ("m" key on selected item)
+	if m.selDestMode {
+		switch key {
+		case "esc":
+			m.selDestMode = false
+			m.selDestTarget = ""
+			m.selDestSugg = nil
+			m.selDestIn.Blur()
+			m.selDestIn.SetValue("")
+			return m, nil
+		case "tab", "down":
+			if len(m.selDestSugg) > 0 {
+				if m.selDestIdx < 0 {
+					m.selDestIdx = 0
+				} else {
+					m.selDestIdx = (m.selDestIdx + 1) % len(m.selDestSugg)
+				}
+				m.selDestIn.SetValue(m.selDestSugg[m.selDestIdx])
+				m.selDestIn.CursorEnd()
+			}
+			return m, nil
+		case "shift+tab", "up":
+			if len(m.selDestSugg) > 0 {
+				if m.selDestIdx < 0 {
+					m.selDestIdx = len(m.selDestSugg) - 1
+				} else {
+					m.selDestIdx = (m.selDestIdx - 1 + len(m.selDestSugg)) % len(m.selDestSugg)
+				}
+				m.selDestIn.SetValue(m.selDestSugg[m.selDestIdx])
+				m.selDestIn.CursorEnd()
+			}
+			return m, nil
+		case "enter":
+			oldRaw := m.selDestTarget
+			newRaw := applyTargetDestOverride(oldRaw, m.selDestIn.Value())
+			m.selDestMode = false
+			m.selDestTarget = ""
+			m.selDestSugg = nil
+			m.selDestIn.Blur()
+			m.selDestIn.SetValue("")
+			if newRaw != "" {
+				if m.selected == nil {
+					m.selected = make(map[string]bool)
+				}
+				if oldRaw != newRaw {
+					delete(m.selected, oldRaw)
+					if title, ok := m.nyaaTitleCache[oldRaw]; ok {
+						m.cacheNyaaTitle(newRaw, title)
+					}
+				}
+				m.selected[newRaw] = true
+				for i, it := range m.selectedList() {
+					if it == newRaw {
+						m.selCur = i
+						break
+					}
+				}
+				pt := paths.ParseTarget(newRaw)
+				if pt.DestOverride != "" {
+					m.setToast("Destino: "+pt.DestOverride, false)
+				} else {
+					m.setToast("Destino padrão restaurado", false)
+				}
+			}
+			return m, nil
+		default:
+			var cmd tea.Cmd
+			m.selDestIn, cmd = m.selDestIn.Update(msg)
+			cur := strings.TrimSpace(m.selDestIn.Value())
+			m.selDestIdx = -1
+			for i, s := range m.selDestSugg {
+				if strings.EqualFold(cur, s) {
+					m.selDestIdx = i
+					break
+				}
+			}
+			return m, cmd
+		}
+	}
 
 	// Inline "add remote path" mode
 	if m.selAddMode {
@@ -42,11 +313,14 @@ func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.selAddIn.SetValue("")
 			return m, nil
 		case "enter":
-			raw := strings.TrimLeft(strings.TrimRight(m.selAddIn.Value(), "\r\n"), " \t/")
+			raw := paths.NormalizeTargetLine(m.selAddIn.Value())
 			m.selAddMode = false
 			m.selAddIn.Blur()
 			m.selAddIn.SetValue("")
 			if raw != "" {
+				if m.selected == nil {
+					m.selected = make(map[string]bool)
+				}
 				m.selected[raw] = true
 				items := m.selectedList()
 				for i, it := range items {
@@ -55,7 +329,8 @@ func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 						break
 					}
 				}
-				m.setToast("Adicionado à seleção: "+lastSeg(raw), false)
+				_, lbl, _ := paths.FormatTargetDisplay(raw)
+				m.setToast("Adicionado à seleção: "+lbl, false)
 			}
 			return m, nil
 		default:
@@ -101,6 +376,30 @@ func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.selAddIn.SetValue("")
 		m.selAddIn.Focus()
 		return m, nil
+	case "m":
+		if len(items) > 0 && m.selCur < len(items) {
+			target := items[m.selCur]
+			pt := paths.ParseTarget(target)
+			m.selDestMode = true
+			m.selDestTarget = target
+			m.selDestSugg = buildSelDestSuggestions(target, items)
+			m.selDestIdx = 0
+			initial := pt.DestOverride
+			if initial == "" && len(m.selDestSugg) > 0 {
+				initial = m.selDestSugg[0]
+			} else if initial != "" {
+				for i, s := range m.selDestSugg {
+					if strings.EqualFold(s, initial) {
+						m.selDestIdx = i
+						break
+					}
+				}
+			}
+			m.selDestIn.SetValue(initial)
+			m.selDestIn.CursorEnd()
+			m.selDestIn.Focus()
+		}
+		return m, nil
 	case "x", "delete", "backspace", " ":
 		if len(items) > 0 && m.selCur < len(items) {
 			rm := items[m.selCur]
@@ -119,13 +418,12 @@ func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "enter":
 		if len(items) > 0 && m.selCur < len(items) {
-			target := items[m.selCur]
-			return m, m.openPathInBrowser(target, looksLikeFilePath(target))
+			return m, m.openAnyTargetLocation(items[m.selCur], true)
 		}
 		return m, nil
 	case "o", "O":
 		if len(items) > 0 && m.selCur < len(items) {
-			return m, m.openPathLocation(items[m.selCur])
+			return m, m.openAnyTargetLocation(items[m.selCur], false)
 		}
 		return m, nil
 	case "d", "D", "s", "v", "w":
@@ -145,7 +443,21 @@ func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "i":
 		if len(items) > 0 && m.selCur < len(items) {
-			return m, m.openInspectModal(items[m.selCur])
+			return m, m.openInspectModalFrom(ModalSelection, items[m.selCur])
+		}
+		return m, nil
+	case "I":
+		if len(items) > 0 && m.selCur < len(items) {
+			p := items[m.selCur]
+			badge, name, detail := paths.FormatTargetDisplay(p)
+			if cached := m.nyaaTitleCache[p]; cached != "" && badge == "[Nyaa]" {
+				name = cached
+			}
+			m.openFullDetailsModal("Item selecionado", []string{
+				"Tipo:", badge,
+				"", "Título / Nome:", name,
+				"", "Caminho / Origem:", nonEmptyStr(detail, p),
+			})
 		}
 		return m, nil
 	}
@@ -161,21 +473,105 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 	var lines []string
 	focusLine := -1
 
-	// Preview computed common top-level directory (LCA) & cached size if available.
+	// Dedicated uncluttered Destination Editor screen when "m" is active
+	if m.selDestMode {
+		badge, itemName, itemDetail := paths.FormatTargetDisplay(m.selDestTarget)
+		if badge == "[Anitsu]" && strings.HasPrefix(itemName, "[Anitsu] ") {
+			badge = ""
+		}
+		head := strings.TrimSpace(strings.TrimSpace(badge) + " " + itemName)
+		for _, ln := range wrapClean("Destino de: "+head, innerW) {
+			lines = append(lines, styleAccent.Render(ln))
+		}
+		if itemDetail != "" && itemDetail != itemName {
+			baseDetail := itemDetail
+			if idx := strings.Index(baseDetail, " -> "); idx >= 0 {
+				baseDetail = baseDetail[:idx]
+			}
+			for _, dl := range wrapClean("Origem: "+baseDetail, innerW) {
+				lines = append(lines, styleMuted.Render(dl))
+			}
+		}
+		lines = append(lines, dividerLine(innerW))
+		m.selDestIn.Width = max(10, innerW-4)
+		lines = append(lines, m.selDestIn.View())
+		focusLine = len(lines) - 1
+
+		curVal := strings.TrimSpace(m.selDestIn.Value())
+		activeSugg := m.selDestIdx >= 0 && m.selDestIdx < len(m.selDestSugg) && strings.EqualFold(curVal, m.selDestSugg[m.selDestIdx])
+		if curVal == "" {
+			lines = append(lines, styleMuted.Render("  (vazio = destino padrão automático)"))
+		} else if !activeSugg {
+			for _, wl := range wrapClean(curVal, max(10, innerW-2)) {
+				lines = append(lines, styleCyan.Render("  "+wl))
+			}
+		}
+		if len(m.selDestSugg) > 0 {
+			lines = append(lines, styleDim.Render(fmt.Sprintf("Sugestões (Tab/↑↓ · %d · vazio=padrão):", len(m.selDestSugg))))
+			rowW := max(10, innerW-2)
+			for si, sugg := range m.selDestSugg {
+				numPfx := fmt.Sprintf("%d. ", si+1)
+				if si == m.selDestIdx {
+					focusLine = len(lines)
+					for wi, wl := range wrapClean(numPfx+sugg, rowW) {
+						pfx := "  "
+						if wi == 0 {
+							pfx = "▸ "
+						}
+						lines = append(lines, styleAccent.Render(pfx)+styleRowFocused.Width(rowW).Render(wl))
+					}
+					if len(wrapClean(numPfx+sugg, rowW)) > 1 {
+						focusLine = len(lines) - 1
+					}
+				} else {
+					avail := max(6, rowW-len(numPfx)-2)
+					lines = append(lines, "  "+styleMuted.Render(numPfx+truncLeft(sugg, avail)))
+				}
+			}
+		}
+		footer := "[Enter] Aplicar · [Tab] Sugestão · [Esc] Cancelar"
+		if innerW < 46 {
+			footer = "Ent:Ok Tab:Sug Esc:Voltar"
+		}
+		return m.renderScrollableModal(w, h, boxW, "Seleção · Destino", lines, footer, focusLine)
+	}
+
+	// Preview source mix or common directory (LCA) & cached size if available.
 	if len(items) > 0 {
-		planItems := make([]paths.PlannedItem, len(items))
+		tg := paths.PartitionAllTargets(items)
+		anitsu, locals, remotes, nyaas := tg.Anitsu, tg.Locals, tg.Remotes, tg.Nyaas
 		var knownBytes int64
 		knownCount := 0
-		for i, p := range items {
-			planItems[i] = paths.PlannedItem{RemotePath: p}
+		for _, p := range items {
 			if cs, ok := m.folderSizes[strings.Trim(p, "/")]; ok && cs.Bytes > 0 {
 				knownBytes += cs.Bytes
 				knownCount++
 			}
 		}
-		plan := paths.BuildPlan(planItems)
-		rootLabel := nonEmptyStr(plan.CommonDirName, "(raiz)")
-		summary := fmt.Sprintf("Pasta comum: %s", rootLabel)
+		var summary string
+		if len(locals) == 0 && len(remotes) == 0 && len(nyaas) == 0 {
+			planItems := make([]paths.PlannedItem, len(anitsu))
+			for i, p := range anitsu {
+				planItems[i] = paths.PlannedItem{RemotePath: p}
+			}
+			plan := paths.BuildPlan(planItems)
+			summary = fmt.Sprintf("Pasta comum: %s", nonEmptyStr(plan.CommonDirName, "(raiz)"))
+		} else {
+			var parts []string
+			if len(anitsu) > 0 {
+				parts = append(parts, fmt.Sprintf("%d Anitsu", len(anitsu)))
+			}
+			if len(remotes) > 0 {
+				parts = append(parts, fmt.Sprintf("%d Remoto", len(remotes)))
+			}
+			if len(locals) > 0 {
+				parts = append(parts, fmt.Sprintf("%d Local", len(locals)))
+			}
+			if len(nyaas) > 0 {
+				parts = append(parts, fmt.Sprintf("%d Nyaa", len(nyaas)))
+			}
+			summary = "Misto: " + strings.Join(parts, " + ")
+		}
 		if knownCount == len(items) && knownBytes > 0 {
 			summary += " · " + transfer.FormatBytes(knownBytes)
 		} else if knownBytes > 0 {
@@ -185,8 +581,8 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 	}
 
 	if m.selAddMode {
-		m.selAddIn.Width = max(12, innerW-2)
-		lines = append(lines, styleAccent.Render("› Adicionar caminho remoto:"))
+		m.selAddIn.Width = max(10, innerW-4)
+		lines = append(lines, styleAccent.Render("› Adicionar (Anitsu, local:, remote:, magnet:?):"))
 		lines = append(lines, m.selAddIn.View())
 		focusLine = len(lines) - 1
 	}
@@ -198,22 +594,55 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 	} else {
 		for i, p := range items {
 			focused := !m.selAddMode && i == m.selCur
-			name := lastSeg(p)
+			pt := paths.ParseTarget(p)
+			badge, name, detail := paths.FormatTargetDisplay(p)
+			if cached := m.nyaaTitleCache[p]; cached != "" && badge == "[Nyaa]" {
+				name = cached
+			}
+			// Avoid ugly "[Anitsu] [Anitsu] ..." repetition when release folder starts with "[Anitsu] ".
+			if badge == "[Anitsu]" && strings.HasPrefix(name, "[Anitsu] ") {
+				name = strings.TrimPrefix(name, "[Anitsu] ")
+			}
+			originDetail := detail
+			if pt.DestOverride != "" {
+				if idx := strings.Index(originDetail, " -> "); idx >= 0 {
+					originDetail = originDetail[:idx]
+				}
+			}
 			sizeTag := ""
 			if cs, ok := m.folderSizes[strings.Trim(p, "/")]; ok && cs.Bytes > 0 {
 				sizeTag = " · " + transfer.FormatBytes(cs.Bytes)
 			}
-			numPrefix := fmt.Sprintf("%d. ", i+1)
+			numPrefix := fmt.Sprintf("%d. %s ", i+1, badge)
 			if focused {
 				focusLine = len(lines)
-				lines = append(lines, styleAccent.Render("┃ ")+styleRowFocused.Width(max(10, innerW-2)).Render(truncW(numPrefix+name+sizeTag, innerW-2)))
-				if p != name {
-					lines = append(lines, styleAccent.Render("┃ ")+styleRowFocusedMuted.Width(max(10, innerW-2)).Render("  "+truncLeft(p, max(8, innerW-4))))
+				rowW := max(10, innerW-2)
+				for _, wl := range strings.Split(wrapHard(numPrefix+name+sizeTag, rowW), "\n") {
+					lines = append(lines, styleAccent.Render("┃ ")+styleRowFocused.Width(rowW).Render(wl))
+				}
+				if originDetail != "" && originDetail != name {
+					for di, dl := range strings.Split(wrapHard(originDetail, max(8, rowW-2)), "\n") {
+						if di >= 2 {
+							break
+						}
+						lines = append(lines, styleAccent.Render("┃ ")+styleRowFocusedMuted.Width(rowW).Render("  "+dl))
+					}
+				}
+				if pt.DestOverride != "" {
+					for di, dl := range strings.Split(wrapHard("↳ "+pt.DestOverride, max(8, rowW-2)), "\n") {
+						if di >= 3 {
+							break
+						}
+						lines = append(lines, styleAccent.Render("┃ ")+styleGreen.Render("  "+dl))
+					}
 				}
 			} else {
 				lines = append(lines, "  "+styleRowNormal.Render(truncW(numPrefix+name+sizeTag, innerW-2)))
-				if p != name {
-					lines = append(lines, "  "+styleDim.Render("  "+truncLeft(p, max(8, innerW-4))))
+				if originDetail != "" && originDetail != name {
+					lines = append(lines, "  "+styleDim.Render("  "+truncLeft(originDetail, max(8, innerW-4))))
+				}
+				if pt.DestOverride != "" {
+					lines = append(lines, "  "+styleGreen.Render("  ↳ "+truncLeft(pt.DestOverride, max(8, innerW-6))))
 				}
 			}
 		}
@@ -223,9 +652,9 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 	if m.selOriginList != "" {
 		title = fmt.Sprintf("Seleção (%d · %s)", len(items), m.selOriginList)
 	}
-	footer := "Enter:Abr o:Local x:Rem c:Lmp +:Add d/s/w/z Esc"
+	footer := "Ent:Abr m:Dest i:Insp x:Rem + d/s/w/z Esc"
 	if innerW < 46 {
-		footer = "Ent o:Loc x:Rem + d/s/w Esc"
+		footer = "m:Dest i:Ins x:Rem + d/s/w Esc"
 	}
 	if m.selAddMode {
 		footer = "[Enter] Adicionar · [Esc] Cancelar"

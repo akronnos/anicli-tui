@@ -174,6 +174,10 @@ func (t *Tracker) SetStage(st Stage, msg string) {
 		t.encSpeedMult = 0
 		t.encRemainSec = 0
 		t.encEpTotalSec = 0
+	} else {
+		// Transitioning into a new live phase (e.g. after pre-staging) must unfreeze
+		// the finish clock so Elapsed, SpeedBPS, and AvgSpeedBPS reflect this phase.
+		t.finishedAt = time.Time{}
 	}
 	t.mu.Unlock()
 	t.EmitForce()
@@ -251,7 +255,11 @@ func (t *Tracker) ResetTransferPhase(names []string, sizes []int64, totalBytes i
 	t.mu.Lock()
 	now := t.nowLocked()
 	t.transferAt = time.Time{}
+	t.finishedAt = time.Time{}
+	t.pausedAt = time.Time{}
+	t.pausedTotal = 0
 	t.lastProgAt = time.Time{}
+	t.err = nil
 	t.currentFile = ""
 	t.currentStatus = ""
 	t.currentDone = 0

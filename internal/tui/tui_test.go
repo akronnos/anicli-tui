@@ -3,8 +3,11 @@ package tui
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +24,8 @@ import (
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/lists"
 	"anicli-tui/internal/mal"
+	"anicli-tui/internal/nyaa"
+	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
 
@@ -68,9 +73,11 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 		{48, 16},  // Narrow terminal with software keyboard OPEN!
 		{36, 60},  // Ultra-narrow 9:20 phone portrait (keyboard closed)
 		{48, 28},  // Narrow split pane / portrait terminal
-		{120, 35}, // Wide desktop terminal
+		{60, 24},  // Boundary width between compact and padded tab pills
+		{120, 35}, // Compact wide desktop terminal
+		{132, 35}, // Full-label desktop terminal
 	}
-	tabs := []Tab{TabBrowser, TabSearch, TabCatalog, TabMAL, TabLists, TabRemote, TabTransfers, TabSettings}
+	tabs := []Tab{TabBrowser, TabSearch, TabCatalog, TabMAL, TabLists, TabRemote, TabLocal, TabTransfers, TabSettings}
 
 	// Populate sample remote archives to exercise TabRemote across all sizes.
 	m.remoteDir = "gdrive:Animes/Backups"
@@ -108,15 +115,15 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 			}
 			stripped := ansi.Strip(out)
 
-			// Verify header username AND ALL 6 tabs survive ANSI styling without truncation!
+			// Verify header username AND ALL 9 tabs survive ANSI styling without truncation!
 			if !strings.Contains(stripped, "akron") {
 				t.Errorf("%dx%d tab=%d missing username in header:\n%s", dim[0], dim[1], tab, stripped)
 			}
-			expectedTabs := []string{"1Aq", "2Bs", "3Ct", "4ML", "5Ls", "6Rm", "7Tr", "8Cf"}
-			if dim[0] >= 116 {
-				expectedTabs = []string{"[1] Acervo", "[2] Buscar", "[3] Catálogo", "[4] MAL", "[5] Listas", "[6] Remoto", "[7] Transf.", "[8] Config."}
+			expectedTabs := []string{"1Ac", "2Bs", "3Ct", "4ML", "5Ls", "6Rm", "7Lc", "8Tr", "9Cf"}
+			if dim[0] >= 128 {
+				expectedTabs = []string{"[1] Acervo", "[2] Buscar", "[3] Catálogo", "[4] MAL", "[5] Listas", "[6] Remoto", "[7] Local", "[8] Transf.", "[9] Config."}
 			} else if dim[0] >= 46 {
-				expectedTabs = []string{"1Arq", "2Bus", "3Cat", "4MAL", "5Lst", "6Rem", "7Trf", "8Cfg"}
+				expectedTabs = []string{"1Arq", "2Bus", "3Cat", "4MAL", "5Lst", "6Rem", "7Loc", "8Trf", "9Cfg"}
 			}
 			for _, lbl := range expectedTabs {
 				if !strings.Contains(stripped, lbl) {
@@ -277,13 +284,22 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 			}
 		}
 
-		m.openUploadLocalModal(nil)
-		upv := m.View()
-		if !strings.Contains(ansi.Strip(upv), "Upload Local") {
-			t.Errorf("upload local modal missing title at %dx%d:\n%s", dim[0], dim[1], ansi.Strip(upv))
+		// Verify Import/Export list modals + SkipCodecs fit every size cleanly!
+		m.openImportListModal()
+		imv := m.View()
+		if !strings.Contains(ansi.Strip(imv), "Importar") {
+			t.Errorf("import list modal missing title at %dx%d:\n%s", dim[0], dim[1], ansi.Strip(imv))
 		}
-		if gotLines := len(strings.Split(upv, "\n")); gotLines > dim[1] {
-			t.Errorf("upload local modal height overflow at %dx%d: %d > %d lines", dim[0], dim[1], gotLines, dim[1])
+		if gotLines := len(strings.Split(imv, "\n")); gotLines > dim[1] {
+			t.Errorf("import list modal height overflow at %dx%d: %d > %d lines", dim[0], dim[1], gotLines, dim[1])
+		}
+		m.openExportListModal("minha-lista", "")
+		exv := m.View()
+		if !strings.Contains(ansi.Strip(exv), "Exportar") {
+			t.Errorf("export list modal missing title at %dx%d:\n%s", dim[0], dim[1], ansi.Strip(exv))
+		}
+		if gotLines := len(strings.Split(exv, "\n")); gotLines > dim[1] {
+			t.Errorf("export list modal height overflow at %dx%d: %d > %d lines", dim[0], dim[1], gotLines, dim[1])
 		}
 		m.openSkipCodecsModal(ModalNone)
 		skv := m.View()
@@ -1016,7 +1032,7 @@ func TestSkipCodecsModalSelectionAndPersistence(t *testing.T) {
 		t.Fatalf("expected per-modal download skip change not to mutate global settings")
 	}
 
-	// 3. Nested Skip Codecs picker from ModalStream and ModalUploadLocal also preserves parent modals.
+	// 3. Nested Skip Codecs picker from ModalStream preserves parent modal cleanly.
 	m.openStreamModal([]string{"Animes/Letra R/Re-Zero"}, false)
 	m.streamFocus = 6
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
@@ -1028,15 +1044,634 @@ func TestSkipCodecsModalSelectionAndPersistence(t *testing.T) {
 	if m.modal != ModalStream || len(m.streamSkipCodecs) != 0 {
 		t.Fatalf("expected ModalStream updated cleanly, got modal=%d extra=%v", m.modal, m.streamSkipCodecs)
 	}
+}
 
-	m.openUploadLocalModal(nil)
-	m.uploadFocus = 5
+func TestMixedSelectionLocalPeekAnitsuAndListImportExport(t *testing.T) {
+	cfgDir := t.TempDir()
+	dataDir := t.TempDir()
+	localDir := t.TempDir()
+	t.Setenv("ANICLI_CONFIG_DIR", cfgDir)
+	t.Setenv("ANICLI_DATA_DIR", dataDir)
+
+	localSub := filepath.Join(localDir, "Re-Zero Bonus")
+	if err := os.MkdirAll(localSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	localFile := filepath.Join(localDir, "OVA.mkv")
+	if err := os.WriteFile(localFile, []byte("ova-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewModel(context.Background())
+	m.authLoading = false
+	m.loggedIn = true
+	m.settings.DownloadDir = localDir
+
+	// 1. Browse & select Anitsu item in TabBrowser.
+	m.selected["Animes/Letra R/Re-Zero"] = true
+
+	// 2. Peek remote archive and push marked partial into shared m.selected via '+' / 's'.
+	m.tab = TabRemote
+	m.peekTarget = "gdrive:Animes/Letra R/Re-Zero.tar.enc"
+	m.peekName = "Re-Zero.tar.enc"
+	m.peekIndex = &archive.ArchiveIndex{
+		Target: m.peekTarget,
+		Name:   m.peekName,
+		Entries: []crypto.TarEntryMeta{
+			{Path: "Re-Zero/ep12.mkv", Size: 100},
+		},
+	}
+	m.peekSelected = map[string]bool{"Re-Zero/ep12.mkv": true}
+	m.peekCurDir = ""
+	m.rebuildPeekRows()
+	m.modal = ModalRemotePeek
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'+'}})
+	if !m.selected["remote:gdrive:Animes/Letra R/Re-Zero.tar.enc|Re-Zero/ep12.mkv"] {
+		t.Fatalf("expected '+' in Peek to add remote partial to shared selection, got %+v", m.selected)
+	}
+	m.modal = ModalNone
+
+	// 3. Switch to TabLocal via 'U' shortcut, select local file with Space, navigate & combine!
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'U'}})
+	if m.tab != TabLocal || m.localDir != localDir {
+		t.Fatalf("expected 'U' to activate TabLocal in DownloadDir %q, got tab=%d dir=%q", localDir, m.tab, m.localDir)
+	}
+	// Entries are sorted Dirs first ([0]=Re-Zero Bonus, [1]=OVA.mkv).
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
-	if m.modal != ModalSkipCodecs || m.skipReturnModal != ModalUploadLocal {
-		t.Fatalf("expected ModalSkipCodecs from ModalUploadLocal, got modal=%d return=%d", m.modal, m.skipReturnModal)
+	wantLocalSel := "local:" + localFile
+	if !m.selected[wantLocalSel] || len(m.selected) != 3 {
+		t.Fatalf("expected 3 mixed items selected (Anitsu + Remote partial + Local), got %+v", m.selected)
+	}
+
+	// 4. Open Selection Manager ('e') -> renders all 3 source badges cleanly & opens ModalSaveList -> Export & Import!
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	selView := ansi.Strip(m.View())
+	for _, tok := range []string{"Misto:", "[Anitsu]", "[Rem]", "[Local]"} {
+		if !strings.Contains(selView, tok) {
+			t.Fatalf("expected Selection modal to show %q:\n%s", tok, selView)
+		}
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'w'}})
+	for _, r := range "combinada" {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.modal != ModalUploadLocal || len(m.uploadSkipCodecs) != 4 {
-		t.Fatalf("expected ModalUploadLocal updated cleanly, got modal=%d extra=%v", m.modal, m.uploadSkipCodecs)
+	if len(m.selected) != 0 {
+		t.Fatalf("expected saving mixed list to clear selection, got %+v", m.selected)
+	}
+
+	// Export via TabLists ('E') and re-import via TabLists ('i').
+	saved, err := lists.ListSaved()
+	if err != nil || len(saved) != 1 {
+		t.Fatalf("expected 1 saved list, got %+v (%v)", saved, err)
+	}
+	m.savedLists = saved
+	m.listCur = 0
+	m.tab = TabLists
+	expPath := filepath.Join(localDir, "exported_mix.txt")
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'E'}})
+	if m.modal != ModalExportList {
+		t.Fatalf("expected 'E' on TabLists to open ModalExportList, got %d", m.modal)
+	}
+	m.exportDestIn.SetValue(expPath)
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modal != ModalNone {
+		t.Fatalf("expected ModalExportList submit to close modal: %s", m.statusMsg)
+	}
+
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
+	if m.modal != ModalImportList {
+		t.Fatalf("expected 'i' on TabLists to open ModalImportList, got %d", m.modal)
+	}
+	m.importSrcIn.SetValue(expPath)
+	m.importNameIn.SetValue("reimportada")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modal != ModalNone {
+		t.Fatalf("expected ModalImportList submit to close modal: %s", m.statusMsg)
+	}
+	reloaded, err := lists.Load("reimportada")
+	if err != nil || len(reloaded) != 3 {
+		t.Fatalf("expected 3 items in reimportada, got (%v, %v)", reloaded, err)
+	}
+}
+
+func TestAppSyncModalShortcutsAndNarrowView(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+
+	m := NewModel(context.Background())
+	m.authLoading = false
+	m.loggedIn = false
+	m.Update(tea.WindowSizeMsg{Width: 36, Height: 20}) // 9:20 narrow terminal
+
+	// 1. From login screen on fresh device, 'Y' opens ModalAppSync defaulted to Pull ↓.
+	loginView := ansi.Strip(m.View())
+	if !strings.Contains(loginView, "Sync") {
+		t.Fatalf("expected login view to hint encrypted Sync shortcut:\n%s", loginView)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'Y'}})
+	if m.modal != ModalAppSync || m.syncModeIdx != 2 {
+		t.Fatalf("expected 'Y' on login screen to open ModalAppSync in Pull mode (2), got modal=%d mode=%d", m.modal, m.syncModeIdx)
+	}
+	viewNarrow := ansi.Strip(m.View())
+	if !strings.Contains(viewNarrow, "Sync Criptografado") || !strings.Contains(viewNarrow, "Pull") {
+		t.Fatalf("expected narrow ModalAppSync render cleanly:\n%s", viewNarrow)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.modal != ModalNone {
+		t.Fatalf("expected Esc to close ModalAppSync")
+	}
+
+	// 2. When logged in, TabLists 'y' and global 'Y' open ModalAppSync defaulted to Merge 3-vias.
+	m.loggedIn = true
+	m.tab = TabLists
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	if m.modal != ModalAppSync || m.syncModeIdx != 0 {
+		t.Fatalf("expected 'y' in TabLists to open ModalAppSync in Merge mode (0), got modal=%d mode=%d", m.modal, m.syncModeIdx)
+	}
+	m.syncFocus = 2
+	m.syncAppSyncFocus()
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}}) // cycle Merge -> Push
+	if m.syncModeIdx != 1 {
+		t.Fatalf("expected Space on Mode row to cycle to Push (1), got %d", m.syncModeIdx)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyDown}) // move to Listas checkbox
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	if m.syncLists {
+		t.Fatalf("expected Space to toggle syncLists=false")
+	}
+	viewWide := ansi.Strip(m.View())
+	if !strings.Contains(viewWide, "Push") {
+		t.Fatalf("expected wide render to show Push mode:\n%s", viewWide)
+	}
+}
+
+func TestNyaaSearchPeekSelectionAndNarrowView(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+
+	m := NewModel(context.Background())
+	m.authLoading = false
+	m.loggedIn = true
+	m.Update(tea.WindowSizeMsg{Width: 36, Height: 20}) // 9:20 narrow terminal
+
+	// 1. Global 'N' opens TabSearch directly in Nyaa source mode cleanly without adding a 10th top tab.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'N'}})
+	if m.tab != TabSearch || m.searchSource != 1 || !m.gSearchFocused {
+		t.Fatalf("expected 'N' to open TabSearch in Nyaa mode focused, got tab=%d src=%d foc=%v", m.tab, m.searchSource, m.gSearchFocused)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc}) // unfocus search input
+
+	// Inject search results and verify narrow 9:20 rendering, selection toggle, and Nyaa file-tree Peek.
+	m.nyaaSeq = 1
+	m.nyaaLoading = true
+	m.Update(msgNyaaSearchDone{
+		seq: 1,
+		result: nyaa.SearchResult{
+			Page:        1,
+			HasNextPage: true,
+			Items: []nyaa.TorrentItem{
+				{
+					ID:        "1890001",
+					Title:     "[SubsPlease] Sousou no Frieren (01-28) [1080p]",
+					ViewURL:   "https://nyaa.si/view/1890001",
+					SizeText:  "14.2 GiB",
+					SizeBytes: 14 << 30,
+					Seeders:   180,
+					Leechers:  9,
+					Trusted:   true,
+				},
+			},
+		},
+	})
+	narrowView := ansi.Strip(m.View())
+	if !strings.Contains(narrowView, "Nyaa:") || !strings.Contains(narrowView, "Frieren") || !strings.Contains(narrowView, "14.2 GiB") {
+		t.Fatalf("expected narrow Nyaa view to render search row:\n%s", narrowView)
+	}
+
+	// Press Space to mark whole torrent in shared selection.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	wantWhole := "nyaa:https://nyaa.si/view/1890001"
+	if !m.selected[wantWhole] {
+		t.Fatalf("expected Space on Nyaa row to select %q, got %+v", wantWhole, m.selected)
+	}
+	m.clearSelection()
+
+	// Open Nyaa Peek via msgNyaaPeekDone, drill down, mark single episode, '+' adds partial to selection.
+	m.peekSeq = 1
+	m.peekIsTorrent = true
+	m.nyaaPeekSource = "https://nyaa.si/view/1890001"
+	m.peekTarget = wantWhole
+	m.peekName = "[SubsPlease] Sousou no Frieren"
+	m.peekLoading = true
+	m.peekSelected = make(map[string]bool)
+	m.modal = ModalRemotePeek
+	m.Update(msgNyaaPeekDone{
+		seq:    1,
+		source: "https://nyaa.si/view/1890001",
+		meta: nyaa.TorrentMeta{
+			Title:       "[SubsPlease] Sousou no Frieren",
+			TotalSize:   2048,
+			IsMultiFile: true,
+			Files: []nyaa.FileEntry{
+				{Index: 0, Path: "[SubsPlease] Sousou no Frieren/Season 1/ep01.mkv", Size: 1024},
+				{Index: 1, Path: "[SubsPlease] Sousou no Frieren/Season 1/ep02.mkv", Size: 1024},
+			},
+		},
+	})
+	if m.peekIndex == nil || len(m.peekRows) != 1 || !m.peekRows[0].IsDir {
+		t.Fatalf("expected Nyaa Peek root dir row, got %+v", m.peekRows)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // enter [SubsPlease] ...
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // enter Season 1
+	if len(m.peekRows) != 2 || m.peekRows[0].Label != "ep01.mkv" {
+		t.Fatalf("expected ep01.mkv & ep02.mkv inside Season 1, got %+v", m.peekRows)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}}) // mark ep01.mkv
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'+'}}) // add partial to shared selection
+	wantPart := "nyaa:https://nyaa.si/view/1890001|[SubsPlease] Sousou no Frieren/Season 1/ep01.mkv"
+	if !m.selected[wantPart] {
+		t.Fatalf("expected '+' in Nyaa Peek to add %q, got %+v", wantPart, m.selected)
+	}
+	m.modal = ModalNone
+
+	// Selection modal displays [Nyaa] badge and 's' shows stage-first toggle in ModalStream!
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	selView := ansi.Strip(m.View())
+	if !strings.Contains(selView, "1 Nyaa") || !strings.Contains(selView, "[Nyaa]") {
+		t.Fatalf("expected Selection modal to show [Nyaa] count/badge:\n%s", selView)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	if m.modal != ModalStream || !m.streamHasNyaa {
+		t.Fatalf("expected 's' on Nyaa selection to open ModalStream with streamHasNyaa=true, got modal=%d flag=%v", m.modal, m.streamHasNyaa)
+	}
+	// On compact 36x20 height, Shift+Tab focuses the bottom Nyaa stage-first toggle and scrolls it cleanly into view.
+	m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	if !m.streamStageFirst {
+		t.Fatalf("expected Shift+Tab + Space in ModalStream to toggle streamStageFirst=true")
+	}
+	streamView := ansi.Strip(m.View())
+	if !strings.Contains(streamView, "Baixar Nyaa") {
+		t.Fatalf("expected ModalStream with Nyaa item to render stage-first option after scrolling to focus:\n%s", streamView)
+	}
+}
+
+func TestMALSpecificListsNavigationAndRestoreReencodeModal(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+
+	m := NewModel(context.Background())
+	m.loggedIn = true
+	m.malConnected = true
+	m.malUser = "akron"
+	m.catAll = []catalog.Entry{
+		{ID: 1, MALID: 31240, Name: "Re-Zero", Path: "Animes/Letra R", Title: "Re:Zero"},
+	}
+	m.malRaw = []mal.UserAnimeItem{
+		{Node: mal.AnimeNode{ID: 31240, Title: "Re:Zero", NumEpisodes: 25}, ListStatus: mal.ListStatus{Status: mal.StatusWatching, NumEpisodesWatched: 12, Score: 9}},
+		{Node: mal.AnimeNode{ID: 52991, Title: "Sousou no Frieren", NumEpisodes: 28}, ListStatus: mal.ListStatus{Status: mal.StatusPlanToWatch}},
+		{Node: mal.AnimeNode{ID: 5114, Title: "FMAB", NumEpisodes: 64}, ListStatus: mal.ListStatus{Status: mal.StatusCompleted, Score: 10}},
+		{Node: mal.AnimeNode{ID: 100, Title: "Paused Show"}, ListStatus: mal.ListStatus{Status: mal.StatusOnHold}},
+		{Node: mal.AnimeNode{ID: 200, Title: "Dropped Show"}, ListStatus: mal.ListStatus{Status: mal.StatusDropped}},
+	}
+	m.rematchMAL()
+	m.tab = TabMAL
+
+	for _, dim := range [][2]int{{36, 20}, {120, 38}} {
+		m.Update(tea.WindowSizeMsg{Width: dim[0], Height: dim[1]})
+		out := ansi.Strip(m.View())
+		if dim[0] >= 72 && !strings.Contains(out, "a:Assist(1)") {
+			t.Errorf("expected desktop TabMAL pill bar with counts, got:\n%s", out)
+		}
+		if dim[0] < 46 && !strings.Contains(out, "A:1") {
+			t.Errorf("expected narrow 9:20 TabMAL pill bar with compact counts, got:\n%s", out)
+		}
+		if gotLines := len(strings.Split(out, "\n")); gotLines > dim[1] {
+			t.Errorf("TabMAL %dx%d height overflow: %d > %d", dim[0], dim[1], gotLines, dim[1])
+		}
+	}
+
+	// Direct list jump keys: a (watching), p (plan_to_watch), C (completed), h (on_hold), x (dropped), t (all)
+	checks := []struct {
+		key      rune
+		wantStat string
+		wantTit  string
+	}{
+		{'a', mal.StatusWatching, "Re:Zero"},
+		{'p', mal.StatusPlanToWatch, "Sousou no Frieren"},
+		{'C', mal.StatusCompleted, "FMAB"},
+		{'h', mal.StatusOnHold, "Paused Show"},
+		{'x', mal.StatusDropped, "Dropped Show"},
+	}
+	for _, tc := range checks {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{tc.key}})
+		if m.malStatusFilter != tc.wantStat || len(m.malVis) != 1 || m.malVis[0].Item.Node.Title != tc.wantTit {
+			t.Fatalf("key %q: got status=%q vis=%+v, want status=%q title=%q",
+				tc.key, m.malStatusFilter, m.malVis, tc.wantStat, tc.wantTit)
+		}
+	}
+	// Back to Todos ('t') and cycle sort ('S')
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
+	if m.malStatusFilter != mal.StatusAll || len(m.malVis) != 5 {
+		t.Fatalf("expected 't' to restore Todos with 5 items, got status=%q len=%d", m.malStatusFilter, len(m.malVis))
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'S'}}) // Available first
+	if !m.malVis[0].AvailableInAnitsu() || m.malVis[0].Item.Node.Title != "Re:Zero" {
+		t.Fatalf("expected 'S' sort AvailableFirst to put Re:Zero first, got %+v", m.malVis[0].Item.Node.Title)
+	}
+
+	// Mouse click on pill row 4 clicks "Assistindo" pill in narrow 36x20 too!
+	m.Update(tea.WindowSizeMsg{Width: 36, Height: 20})
+	pills := m.computeMALStatusPills(36)
+	var watchPill *malStatusPillSlot
+	for i := range pills {
+		if pills[i].status == mal.StatusWatching {
+			watchPill = &pills[i]
+			break
+		}
+	}
+	if watchPill == nil {
+		t.Fatalf("expected Assistindo pill to fit on 36-col screen, got %+v", pills)
+	}
+	m.Update(tea.MouseMsg{X: watchPill.start, Y: 4, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	if m.malStatusFilter != mal.StatusWatching {
+		t.Fatalf("expected clicking pill at x=%d to select watching, got %q", watchPill.start, m.malStatusFilter)
+	}
+
+	// Verify ModalRemoteRestore shows FFmpeg + SkipCodecs + HTTP input options cleanly at 36x20!
+	m.openRemoteRestoreModal(":local:/tmp/Show.tar.enc", "Show.tar.enc", 4096, nil, []string{"Show/ep01.mkv"}, false)
+	// Navigate to Re-enc toggle (idx 3) and toggle it on
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	if !m.restoreReencode {
+		t.Fatalf("expected Tab x3 + Space in ModalRemoteRestore to toggle restoreReencode=true")
+	}
+	rrv := ansi.Strip(m.View())
+	if !strings.Contains(rrv, "Entrada HTTP") || !strings.Contains(rrv, "Re-enc FFmpeg") {
+		t.Fatalf("expected ModalRemoteRestore to show FFmpeg & HTTP input toggles:\n%s", rrv)
+	}
+}
+
+func TestFullTitlesAndFilenamesVisibleAcrossNyaaPeekSelectionAndDetails(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+
+	longTitle := "[Judas] Sousou no Frieren (Frieren Beyond Journey's End) (Season 1) [1080p][HEVC x265 10bit][Multi-Subs][BatchCompleteTag]"
+	longFile := "[Judas] Sousou no Frieren - Special Episode 28 Finale END [1080p][HEVC x265 10bit][ABCD9988].mkv"
+
+	m := NewModel(context.Background())
+	m.loggedIn = true
+	m.tab = TabSearch
+	m.searchSource = 1
+	m.gSearchFocused = false
+	m.nyaaItems = []nyaa.TorrentItem{
+		{
+			Title:     longTitle,
+			ViewURL:   "https://nyaa.si/view/1999999",
+			Magnet:    "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+			SizeText:  "9.8 GiB",
+			Seeders:   88,
+			Leechers:  4,
+			Trusted:   true,
+		},
+	}
+
+	// Narrow 9:20 terminal (36x20 height < 22!) must show the full end of longTitle in bottom preview!
+	m.Update(tea.WindowSizeMsg{Width: 36, Height: 20})
+	narrowOut := ansi.Strip(m.View())
+	if !strings.Contains(narrowOut, "BatchCompleteTag]") {
+		t.Fatalf("expected 36x20 Nyaa preview to show untruncated end of release title:\n%s", narrowOut)
+	}
+	if gotLines := len(strings.Split(narrowOut, "\n")); gotLines > 20 {
+		t.Fatalf("36x20 Nyaa view height overflow: %d > 20", gotLines)
+	}
+
+	// Desktop Nyaa list must also show full release title cleanly.
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	wideOut := ansi.Strip(m.View())
+	if !strings.Contains(wideOut, "BatchCompleteTag]") {
+		t.Fatalf("expected 100x30 Nyaa view to show full release title:\n%s", wideOut)
+	}
+
+	// Press 'I' in Nyaa Search -> opens ModalDetails with full untruncated info, Esc closes cleanly.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'I'}})
+	if m.modal != ModalDetails {
+		t.Fatalf("expected 'I' to open ModalDetails, got modal=%d", m.modal)
+	}
+	detOut := ansi.Strip(m.View())
+	if !strings.Contains(detOut, "BatchCompleteTag]") || !strings.Contains(detOut, "1999999") {
+		t.Fatalf("expected ModalDetails to contain full title and URL:\n%s", detOut)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.modal != ModalNone {
+		t.Fatalf("expected Esc from ModalDetails to return to ModalNone, got modal=%d", m.modal)
+	}
+
+	// Inside ModalRemotePeek (Nyaa), focused file must wrap completely on narrow screen, and 'I' opens details returning to Peek!
+	m.Update(tea.WindowSizeMsg{Width: 36, Height: 20})
+	m.peekSeq = 2
+	m.peekIsTorrent = true
+	m.nyaaPeekSource = "https://nyaa.si/view/1999999"
+	m.peekName = longTitle
+	m.peekSelected = make(map[string]bool)
+	m.modal = ModalRemotePeek
+	m.Update(msgNyaaPeekDone{
+		seq:    2,
+		source: m.nyaaPeekSource,
+		meta: nyaa.TorrentMeta{
+			Title: longTitle,
+			Files: []nyaa.FileEntry{
+				{Index: 0, Path: longFile, Size: 512 << 20},
+			},
+		},
+	})
+	peekOut := ansi.Strip(m.View())
+	if !strings.Contains(peekOut, "[ABCD9988].mkv") {
+		t.Fatalf("expected ModalRemotePeek to wrap focused long filename cleanly without truncation:\n%s", peekOut)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'I'}})
+	if m.modal != ModalDetails || m.detailsReturnModal != ModalRemotePeek {
+		t.Fatalf("expected 'I' inside ModalRemotePeek to open ModalDetails with returnModal=Peek")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.modal != ModalRemotePeek {
+		t.Fatalf("expected Esc from Peek ModalDetails to restore ModalRemotePeek, got %d", m.modal)
+	}
+	m.modal = ModalNone
+
+	// Inside ModalSelection, focused item wraps completely!
+	tgt := "nyaa:https://nyaa.si/view/1999999"
+	m.cacheNyaaTitle(tgt, longTitle)
+	m.toggleSelected(tgt)
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	selOut := ansi.Strip(m.View())
+	if !strings.Contains(selOut, "BatchCompleteTag]") {
+		t.Fatalf("expected ModalSelection focused item to display untruncated title:\n%s", selOut)
+	}
+}
+
+func TestQuitAndShutdownCancelJobsAndWaitForQueueCleanup(t *testing.T) {
+	m := NewModel(context.Background())
+	m.loggedIn = true
+
+	started := make(chan struct{})
+	var cleaned atomic.Bool
+	m.enqueueJob("download", "Torrent Cleanup Test", func(jctx context.Context, _ *TransferJob) {
+		close(started)
+		<-jctx.Done()
+		time.Sleep(35 * time.Millisecond)
+		cleaned.Store(true)
+	})
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for queued job to start")
+	}
+
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
+	if cmd == nil {
+		t.Fatalf("expected 'q' to return tea.Quit command")
+	}
+
+	m.shutdown(2 * time.Second)
+	if !cleaned.Load() {
+		t.Fatalf("expected shutdown to wait for active transfer/torrent cleanup after 'q'")
+	}
+}
+
+func TestSelectionModalSetDestinationWithTabSuggestions(t *testing.T) {
+	m := NewModel(context.Background())
+	m.loggedIn = true
+	anitsuSeries := "Animes/Letra N/No Game No Life/[2014] No Game No Life/[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]"
+	anitsuMovie := "Animes/Letra N/No Game No Life/[2017] No Game No Life - Zero/[Anitsu] No Game No Life Zero [BD 1080p x265 Opus] [DUAL][D92C8EC5].mkv"
+	remoteExtras := "remote:gdrive:Animes/Letra N/NGNL_Extras.tar.enc|Extras"
+
+	m.selected = map[string]bool{
+		anitsuSeries: true,
+		anitsuMovie:  true,
+		remoteExtras: true,
+	}
+
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	if m.modal != ModalSelection {
+		t.Fatalf("expected ModalSelection, got %d", m.modal)
+	}
+
+	// Highlight remoteExtras inside sorted selectedList().
+	items := m.selectedList()
+	remIdx := -1
+	for i, it := range items {
+		if it == remoteExtras {
+			remIdx = i
+			break
+		}
+	}
+	if remIdx < 0 {
+		t.Fatalf("remoteExtras missing from selectedList()")
+	}
+	m.selCur = remIdx
+
+	// Verify narrow 48x24 selection list has no redundant "[Anitsu] [Anitsu]" and stays within box width.
+	m.Update(tea.WindowSizeMsg{Width: 48, Height: 24})
+	listOut := ansi.Strip(m.View())
+	if strings.Contains(listOut, "[Anitsu] [Anitsu]") {
+		t.Fatalf("expected redundant [Anitsu] prefix suppressed in ModalSelection:\n%s", listOut)
+	}
+	for li, ln := range strings.Split(listOut, "\n") {
+		if runewidth.StringWidth(ln) > 48 {
+			t.Fatalf("ModalSelection narrow line %d exceeded width 48 (%d cols): %q", li, runewidth.StringWidth(ln), ln)
+		}
+	}
+
+	// Press 'm' -> enters dedicated Destination Editor showing wrapped full destination and suggestions cleanly on 48x24.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}})
+	if !m.selDestMode {
+		t.Fatalf("expected 'm' to enter selDestMode")
+	}
+	wantFirst := "No Game No Life/[2014] No Game No Life/[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]/Extras"
+	if m.selDestIn.Value() != wantFirst {
+		t.Fatalf("expected prefilled destination %q, got %q (suggs=%v)", wantFirst, m.selDestIn.Value(), m.selDestSugg)
+	}
+
+	destOut := ansi.Strip(m.View())
+	t.Logf("48x24 Selection Destination Editor snapshot:\n%s", destOut)
+	for li, ln := range strings.Split(destOut, "\n") {
+		if runewidth.StringWidth(ln) > 48 {
+			t.Fatalf("selDestMode narrow line %d exceeded width 48 (%d cols): %q", li, runewidth.StringWidth(ln), ln)
+		}
+	}
+	if !strings.Contains(destOut, "No Game No Life/[2014] No Game No Life") || !strings.Contains(destOut, "[DUAL]/Extras") {
+		t.Fatalf("expected full wrapped destination path in selDestMode:\n%s", destOut)
+	}
+
+	// Cycling Tab moves to next suggestion, Shift+Tab moves back to first.
+	if len(m.selDestSugg) > 1 {
+		m.Update(tea.KeyMsg{Type: tea.KeyTab})
+		if m.selDestIn.Value() == wantFirst {
+			t.Fatalf("expected Tab to cycle to another destination suggestion")
+		}
+		m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+		if m.selDestIn.Value() != wantFirst {
+			t.Fatalf("expected Shift+Tab back to %q, got %q", wantFirst, m.selDestIn.Value())
+		}
+	}
+
+	// Enter applies the override directly in m.selected and displays green destination indicator.
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.selDestMode {
+		t.Fatalf("expected Enter to exit selDestMode")
+	}
+	wantUpdated := remoteExtras + " => " + wantFirst
+	if !m.selected[wantUpdated] || m.selected[remoteExtras] {
+		t.Fatalf("expected m.selected updated to %q, got %+v", wantUpdated, m.selected)
+	}
+
+	// Inspecting remote item in ModalSelection opens ModalInspect and Esc returns cleanly to ModalSelection.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
+	if m.modal != ModalInspect || m.inspectReturnModal != ModalSelection || m.inspectTarget != wantUpdated {
+		t.Fatalf("expected 'i' in ModalSelection to inspect %q returning to ModalSelection, got modal=%d ret=%d target=%q",
+			wantUpdated, m.modal, m.inspectReturnModal, m.inspectTarget)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.modal != ModalSelection {
+		t.Fatalf("expected Esc from ModalInspect to return to ModalSelection, got %d", m.modal)
+	}
+
+	// Clearing destination input restores default unmapped target.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}})
+	m.selDestIn.SetValue("")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.selected[remoteExtras] || m.selected[wantUpdated] {
+		t.Fatalf("expected empty Enter to restore default target %q, got %+v", remoteExtras, m.selected)
+	}
+
+	// Inside ModalRemotePeek, pressing 'i' inspects focused entry and returns to ModalRemotePeek on 'i'/Esc.
+	m.modal = ModalRemotePeek
+	m.peekIsTorrent = false
+	m.peekTarget = "gdrive:Animes/Letra N/NGNL_Extras.tar.enc"
+	m.peekIndex = &archive.ArchiveIndex{
+		Target:  m.peekTarget,
+		Entries: []crypto.TarEntryMeta{{Path: "Extras/NCOP.mkv", Size: 1024}},
+	}
+	m.peekRows = []peekRow{{Path: "Extras/NCOP.mkv", Label: "NCOP.mkv", Size: 1024}}
+	m.peekCur = 0
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
+	wantPeekTarget := paths.FormatRemotePartialTarget(m.peekTarget, "Extras/NCOP.mkv")
+	if m.modal != ModalInspect || m.inspectReturnModal != ModalRemotePeek || m.inspectTarget != wantPeekTarget {
+		t.Fatalf("expected 'i' in ModalRemotePeek to open ModalInspect for %q returning to Peek, got modal=%d ret=%d target=%q",
+			wantPeekTarget, m.modal, m.inspectReturnModal, m.inspectTarget)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
+	if m.modal != ModalRemotePeek {
+		t.Fatalf("expected 'i' from ModalInspect to restore ModalRemotePeek, got %d", m.modal)
 	}
 }

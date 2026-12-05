@@ -138,6 +138,19 @@ func InspectLocal(ctx context.Context, filePath string) (VideoInfo, error) {
 	return InspectLocalWithFFprobe(ctx, filePath, "")
 }
 
+// InspectURLWithFFprobe inspects a loopback or remote HTTP media URL via
+// ffprobe and returns metadata attributed to displayTarget and totalSize.
+func InspectURLWithFFprobe(ctx context.Context, mediaURL, ffprobeBin, displayTarget string, totalSize int64) (VideoInfo, error) {
+	if strings.TrimSpace(ffprobeBin) == "" {
+		bin, err := exec.LookPath("ffprobe")
+		if err != nil {
+			return VideoInfo{}, err
+		}
+		ffprobeBin = bin
+	}
+	return runFFprobe(ctx, ffprobeBin, mediaURL, displayTarget, totalSize)
+}
+
 // InspectLocalWithFFprobe inspects a local video file using the given ffprobe
 // binary path (falling back to PATH lookup and the native MKV/EBML parser).
 func InspectLocalWithFFprobe(ctx context.Context, filePath, ffprobeBin string) (VideoInfo, error) {

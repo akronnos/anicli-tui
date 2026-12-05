@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"anicli-tui/internal/auth"
 	"anicli-tui/internal/catalog"
@@ -56,6 +58,39 @@ type msgMALUpdated struct {
 	status  mal.ListStatus
 	title   string
 	err     error
+}
+
+type msgMALRelationsResolved struct {
+	relations map[int64][]mal.RelatedAnime
+	changed   bool
+}
+
+type malStatusPillSlot struct {
+	status string
+	label  string
+	start  int
+	end    int
+}
+
+const (
+	malSortDefault   = 0
+	malSortAvailable = 1
+	malSortScore     = 2
+	malSortTitle     = 3
+	malSortCount     = 4
+)
+
+func malSortLabel(mode int) string {
+	switch mode {
+	case malSortAvailable:
+		return "Anitsu ✓"
+	case malSortScore:
+		return "Nota ★"
+	case malSortTitle:
+		return "A-Z"
+	default:
+		return "Recente"
+	}
 }
 
 // --- Commands ---
@@ -185,10 +220,56 @@ func (m *Model) cmdDeleteMAL(malID int64, title string) tea.Cmd {
 
 // --- Matching & Filtering ---
 
+func (m *Model) cmdResolveMALRelations() tea.Cmd {
+	if m.malClient == nil || m.malRelationsResolving || len(m.malMatched) == 0 {
+		return nil
+	}
+	hasUnmatched := false
+	for _, it := range m.malMatched {
+		if !it.AvailableInAnitsu() && it.Item.Node.ID > 0 {
+			hasUnmatched = true
+			break
+		}
+	}
+	if !hasUnmatched {
+		return nil
+	}
+	m.malRelationsResolving = true
+	ctx := m.ctx
+	client := m.malClient
+	matchedCopy := append([]mal.MatchedAnime(nil), m.malMatched...)
+	return func() tea.Msg {
+		rels, changed := mal.ResolveMissingRelations(ctx, client, matchedCopy, 30)
+		return msgMALRelationsResolved{relations: rels, changed: changed}
+	}
+}
+
 func (m *Model) rematchMAL() {
+	if len(m.malRelations) == 0 {
+		m.malRelations = mal.LoadRelationsCache()
+	}
 	entries := catalog.MergeEntries(m.catAll, m.cloudFolders)
-	m.malMatched = mal.MatchAgainstCatalog(m.malRaw, entries)
+	m.malMatched = mal.MatchAgainstCatalogWithRelations(m.malRaw, entries, m.malRelations)
 	m.malIndex = mal.BuildIndex(m.malMatched)
+	m.filterMAL()
+}
+
+func (m *Model) malStatusCounts() map[string]int {
+	counts := make(map[string]int, len(mal.AllStatuses))
+	for _, it := range m.malMatched {
+		if m.malAvailOnly && !it.AvailableInAnitsu() {
+			continue
+		}
+		counts[""]++
+		counts[it.Item.ListStatus.Status]++
+	}
+	return counts
+}
+
+func (m *Model) setMALStatusFilter(status string) {
+	m.malStatusFilter = status
+	m.malCur = 0
+	m.malOff = 0
 	m.filterMAL()
 }
 
@@ -211,6 +292,28 @@ func (m *Model) filterMAL() {
 			}
 		}
 		out = append(out, it)
+	}
+	switch m.malSortMode {
+	case malSortAvailable:
+		sort.SliceStable(out, func(i, j int) bool {
+			ai, aj := out[i].AvailableInAnitsu(), out[j].AvailableInAnitsu()
+			if ai != aj {
+				return ai
+			}
+			return out[i].Item.ListStatus.Score > out[j].Item.ListStatus.Score
+		})
+	case malSortScore:
+		sort.SliceStable(out, func(i, j int) bool {
+			si, sj := out[i].Item.ListStatus.Score, out[j].Item.ListStatus.Score
+			if si != sj {
+				return si > sj
+			}
+			return strings.ToLower(out[i].Item.Node.Title) < strings.ToLower(out[j].Item.Node.Title)
+		})
+	case malSortTitle:
+		sort.SliceStable(out, func(i, j int) bool {
+			return strings.ToLower(out[i].Item.Node.Title) < strings.ToLower(out[j].Item.Node.Title)
+		})
 	}
 	m.malVis = out
 	if m.malCur >= len(m.malVis) {
@@ -453,6 +556,24 @@ func (m *Model) handleMALKey(key string) (tea.Model, tea.Cmd) {
 		m.cycleMALStatusFilter(-1)
 	case "]":
 		m.cycleMALStatusFilter(1)
+	case "t":
+		m.setMALStatusFilter(mal.StatusAll)
+	case "a":
+		m.setMALStatusFilter(mal.StatusWatching)
+	case "p":
+		m.setMALStatusFilter(mal.StatusPlanToWatch)
+	case "C":
+		m.setMALStatusFilter(mal.StatusCompleted)
+	case "h":
+		m.setMALStatusFilter(mal.StatusOnHold)
+	case "x":
+		m.setMALStatusFilter(mal.StatusDropped)
+	case "S":
+		m.malSortMode = (m.malSortMode + 1) % malSortCount
+		m.malCur = 0
+		m.malOff = 0
+		m.filterMAL()
+		m.setToast("MAL ordem: "+malSortLabel(m.malSortMode), false)
 	case "o":
 		m.malAvailOnly = !m.malAvailOnly
 		m.malCur = 0
@@ -748,8 +869,13 @@ func (m *Model) viewMALList(w, h int) string {
 	if m.malAvailOnly {
 		head += " ✓"
 	}
+	if m.malSortMode != malSortDefault && w >= 42 {
+		head += " · " + malSortLabel(m.malSortMode)
+	}
 	if m.malLoading {
 		head = " Sincronizando MAL..."
+	} else if m.malRelationsResolving && w >= 48 {
+		head += " · ligando seq..."
 	}
 	countStr := fmt.Sprintf(" (%d·%d✓)", len(m.malVis), availTotal)
 	topLines = append(topLines, truncW(styleCyan.Render(head)+styleMuted.Render(countStr), w))
@@ -759,13 +885,14 @@ func (m *Model) viewMALList(w, h int) string {
 		topLines = append(topLines, " "+styleAccent.Render("Filtro: ")+m.filterInput.View())
 	} else if q := strings.TrimSpace(m.malFilter); q != "" {
 		topLines = append(topLines, " "+styleAmber.Render(truncW("Filtro: "+q+" (Esc limpa)", w-2)))
-	} else if h >= 10 {
-		topLines = append(topLines, " "+styleDim.Render(truncW("[/]:St o:Anit O:Loc/Bus m:Ed E:Exp", w-2)))
+	} else {
+		topLines = append(topLines, m.renderMALStatusPills(w))
 	}
 
-	var previewBlock string
-	previewH := 0
-	if m.isNarrow() && m.height >= 22 && h >= 14 && len(m.malVis) > 0 && m.malCur < len(m.malVis) {
+	previewBlock, previewH := m.focusedPreviewBlock(w, h, len(topLines), func() (string, string, string) {
+		if len(m.malVis) == 0 || m.malCur >= len(m.malVis) {
+			return "", "", ""
+		}
 		it := m.malVis[m.malCur]
 		tag := formatMALItemMeta(it)
 		fp := it.AnitsuFolder()
@@ -774,9 +901,8 @@ func (m *Model) viewMALList(w, h int) string {
 		} else if it.IsFranchiseMatch() {
 			fp = fp + " (franquia)"
 		}
-		previewBlock = renderFocusedPreview(w, it.Item.Node.Title, tag, fp)
-		previewH = lipgloss.Height(previewBlock)
-	}
+		return it.Item.Node.Title, tag, fp
+	})
 
 	availH := max(2, h-len(topLines)-previewH)
 	rowH := 1
@@ -817,6 +943,117 @@ func (m *Model) viewMALList(w, h int) string {
 	}
 
 	return composePane(w, h, topLines, listLines, previewBlock)
+}
+
+func malPillShortName(status string, w int) string {
+	switch status {
+	case mal.StatusWatching:
+		if w >= 68 {
+			return "a:Assist"
+		}
+		return "A"
+	case mal.StatusPlanToWatch:
+		if w >= 68 {
+			return "p:Planejo"
+		}
+		return "P"
+	case mal.StatusCompleted:
+		if w >= 68 {
+			return "C:Compl"
+		}
+		return "C"
+	case mal.StatusOnHold:
+		if w >= 68 {
+			return "h:Pausa"
+		}
+		return "H"
+	case mal.StatusDropped:
+		if w >= 68 {
+			return "x:Drop"
+		}
+		return "D"
+	default:
+		if w >= 68 {
+			return "t:Todos"
+		}
+		return "T"
+	}
+}
+
+func (m *Model) computeMALStatusPills(w int) []malStatusPillSlot {
+	counts := m.malStatusCounts()
+	all := make([]malStatusPillSlot, len(mal.AllStatuses))
+	activeIdx := 0
+	for i, st := range mal.AllStatuses {
+		if st == m.malStatusFilter {
+			activeIdx = i
+		}
+		short := malPillShortName(st, w)
+		lbl := fmt.Sprintf("%s:%d", short, counts[st])
+		if w >= 72 {
+			lbl = fmt.Sprintf("%s(%d)", short, counts[st])
+		}
+		all[i] = malStatusPillSlot{status: st, label: lbl}
+	}
+
+	availW := max(10, w-1)
+	totalW := func(from, to int) int {
+		sum := 0
+		for i := from; i <= to; i++ {
+			sum += ansi.StringWidth(all[i].label)
+			if i > from {
+				sum++
+			}
+		}
+		return sum
+	}
+
+	left, right := 0, len(all)-1
+	if totalW(left, right) > availW {
+		// Expand greedily from activeIdx so the active specific list always stays visible on narrow screens.
+		left, right = activeIdx, activeIdx
+		for {
+			canRight := right+1 < len(all) && totalW(left, right+1) <= availW
+			canLeft := left > 0 && totalW(left-1, right) <= availW
+			if canRight {
+				right++
+				if left > 0 && totalW(left-1, right) <= availW {
+					left--
+				}
+			} else if canLeft {
+				left--
+			} else {
+				break
+			}
+		}
+	}
+
+	vis := append([]malStatusPillSlot(nil), all[left:right+1]...)
+	x := 1
+	for i := range vis {
+		cw := ansi.StringWidth(vis[i].label)
+		vis[i].start = x
+		vis[i].end = x + cw
+		x += cw + 1
+	}
+	return vis
+}
+
+func (m *Model) renderMALStatusPills(w int) string {
+	slots := m.computeMALStatusPills(w)
+	var b strings.Builder
+	b.WriteByte(' ')
+	for i, sl := range slots {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		if sl.status == m.malStatusFilter {
+			b.WriteString(styleTabActive.Render(sl.label))
+		} else {
+			b.WriteString(styleDim.Render(sl.label))
+		}
+	}
+	return truncW(b.String(), w)
 }
 
 func formatMALItemMeta(it mal.MatchedAnime) string {

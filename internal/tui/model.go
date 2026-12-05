@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/appsync"
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/auth"
 	"anicli-tui/internal/catalog"
@@ -23,6 +26,7 @@ import (
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/lists"
 	"anicli-tui/internal/mal"
+	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
@@ -36,11 +40,12 @@ const (
 	TabMAL
 	TabLists
 	TabRemote
+	TabLocal
 	TabTransfers
 	TabSettings
 )
 
-const tabCount = 8
+const tabCount = 9
 
 type ModalKind int
 
@@ -52,7 +57,8 @@ const (
 	ModalSelection
 	ModalDownload
 	ModalStream
-	ModalUploadLocal
+	ModalImportList
+	ModalExportList
 	ModalSaveList
 	ModalEditSetting
 	ModalMALLogin
@@ -60,6 +66,8 @@ const (
 	ModalRemotePeek
 	ModalRemoteRestore
 	ModalSkipCodecs
+	ModalAppSync
+	ModalDetails
 )
 
 type TransferJob struct {
@@ -152,10 +160,12 @@ type msgToast struct {
 }
 
 type msgInspectDone struct {
-	seq    int
-	target string
-	info   inspect.VideoInfo
-	err    error
+	seq           int
+	target        string
+	archiveTarget string
+	archiveIndex  *archive.ArchiveIndex
+	info          inspect.VideoInfo
+	err           error
 }
 
 type msgSizeDone struct {
@@ -205,6 +215,21 @@ type Model struct {
 	// Global Search (Buscar tab: local catalog + Anitsu /api/search)
 	gSearchFocused bool
 	gSearchInput   textinput.Model
+	searchSource   int // 0=Anitsu+Catálogo, 1=Nyaa
+	nyaaSeq        int
+	nyaaLoading    bool
+	nyaaErr        string
+	nyaaItems      []nyaa.TorrentItem
+	nyaaCur        int
+	nyaaOff        int
+	nyaaPage       int
+	nyaaHasNext    bool
+	nyaaCatIdx     int
+	nyaaFilterIdx  int
+	nyaaSortIdx    int
+	nyaaTitleCache map[string]string
+	streamHasNyaa  bool
+	streamStageFirst bool
 	gSearchSeq     int
 	gSearchQuery   string
 	gSearchLoading bool
@@ -254,6 +279,7 @@ type Model struct {
 	jobs         []*TransferJob
 	jobQueue     []*queuedTransferJob
 	queueRunning bool
+	queueDone    chan struct{}
 	nextJobID    int
 	transfCur    int
 	transfOff    int
@@ -263,12 +289,13 @@ type Model struct {
 	cfgOff int
 
 	// Modal scroll, Video Inspector & Size Analyzer
-	modalScroll    int
-	inspectSeq     int
-	inspectLoading bool
-	inspectTarget  string
-	inspectInfo    *inspect.VideoInfo
-	inspectErr     string
+	modalScroll        int
+	inspectSeq         int
+	inspectReturnModal ModalKind
+	inspectLoading     bool
+	inspectTarget      string
+	inspectInfo        *inspect.VideoInfo
+	inspectErr         string
 
 	sizeSeq     int
 	sizeLoading bool
@@ -283,13 +310,15 @@ type Model struct {
 	// Download Options Modal (D)
 	dlTargets       []string
 	dlFromSelection bool
+	dlHasRemote     bool
 	dlDestIn        textinput.Model
+	dlPassIn        textinput.Model
 	dlCovers        bool
 	dlOST           bool
 	dlReencode      bool
 	dlSkipSame      bool
 	dlSkipCodecs    []string
-	dlFocus         int // 0=dest, 1=covers, 2=ost, 3=reencode, 4=skipCodecs
+	dlFocus         int // 0=dest, 1=covers, 2=ost, 3=reencode, 4=skipCodecs, 5=remotePass
 
 	// Stream Modal inputs
 	streamTargets       []string
@@ -306,22 +335,26 @@ type Model struct {
 	streamRemoteIn      textinput.Model
 	streamPassIn        textinput.Model
 
-	// Upload Local Modal inputs (U)
-	uploadBrowseDir   string
-	uploadDirEntries  []localDirEntry
-	uploadCur         int
-	uploadSelected    map[string]bool
-	uploadAddMode     bool
-	uploadAddIn       textinput.Model
-	uploadContainerIn textinput.Model
-	uploadRemoteIn    textinput.Model
-	uploadPassIn      textinput.Model
-	uploadReencode    bool
-	uploadSkipSame    bool
-	uploadSkipCodecs  []string
-	uploadPerEntry    bool
-	uploadFocus       int // 0=browser, 1=container, 2=remote, 3=pass, 4=reencode, 5=skipCodecs, 6=perEntry/submit, 7=submit
-	uploadErr         string
+	// Local Files browser tab (7Loc / U)
+	localDir     string
+	localAll     []localDirEntry
+	localVis     []localDirEntry
+	localCur     int
+	localOff     int
+	localFilter  string
+	localLoaded  bool
+	localErr     string
+	localAddMode bool
+	localAddIn   textinput.Model
+
+	// Import / Export List modals
+	importSrcIn    textinput.Model
+	importNameIn   textinput.Model
+	importMerge    bool
+	importFocus    int
+	exportDestIn   textinput.Model
+	exportSrcPath  string
+	exportListName string
 
 	// Skip Codecs Picker Modal
 	skipReturnModal ModalKind
@@ -345,22 +378,30 @@ type Model struct {
 	selCur        int
 	selAddMode    bool
 	selAddIn      textinput.Model
+	selDestMode   bool
+	selDestTarget string
+	selDestIn     textinput.Model
+	selDestSugg   []string
+	selDestIdx    int
 	selOriginList string
 
 	// MyAnimeList (MAL) state & modals
-	malConnected     bool
-	malLoading       bool
-	malClient        *mal.Client
-	malUser          string
-	malRaw           []mal.UserAnimeItem
-	malMatched       []mal.MatchedAnime
-	malVis           []mal.MatchedAnime
-	malIndex         mal.Index
-	malStatusFilter  string
-	malAvailOnly     bool
-	malFilter        string
-	malCur           int
-	malOff           int
+	malConnected          bool
+	malLoading            bool
+	malClient             *mal.Client
+	malUser               string
+	malRaw                []mal.UserAnimeItem
+	malMatched            []mal.MatchedAnime
+	malVis                []mal.MatchedAnime
+	malIndex              mal.Index
+	malRelations          map[int64][]mal.RelatedAnime
+	malRelationsResolving bool
+	malStatusFilter       string
+	malAvailOnly          bool
+	malSortMode           int
+	malFilter             string
+	malCur                int
+	malOff                int
 
 	malLoginStep     int // 0=credentials, 1=authorize/paste
 	malLoginFocus    int
@@ -411,6 +452,8 @@ type Model struct {
 	peekCancel      context.CancelFunc
 	peekDiscovered  *atomic.Int64
 	peekStartedAt   time.Time
+	peekIsTorrent   bool
+	nyaaPeekSource  string
 	peekRows        []peekRow
 	peekSelected     map[string]bool
 	peekCurDir       string
@@ -420,22 +463,47 @@ type Model struct {
 	peekFilterIn     textinput.Model
 	peekCur          int
 
-	restoreTarget   string
-	restoreName     string
-	restoreSize     int64
-	restoreIndex    *archive.ArchiveIndex
-	restoreSelect   []string
-	restorePartial  bool
-	restoreForce    bool
-	restoreFromPeek bool
-	restoreFocus    int // 0=dest, 1=pass, 2=force, 3=partial/full
-	restoreDestIn   textinput.Model
-	restorePassIn   textinput.Model
+	restoreTarget     string
+	restoreName       string
+	restoreSize       int64
+	restoreIndex      *archive.ArchiveIndex
+	restoreSelect     []string
+	restorePartial    bool
+	restoreForce      bool
+	restoreReencode   bool
+	restoreSkipSame   bool
+	restoreSkipCodecs []string
+	restoreHTTPInput  bool
+	restoreFromPeek   bool
+	restoreFocus      int // 0=dest, 1=pass, 2=force, 3=reencode, 4=skip_codecs, [5=http_input], [6=partial/full]
+	restoreDestIn     textinput.Model
+	restorePassIn     textinput.Model
+
+	// Encrypted rclone app-data sync modal (ModalAppSync)
+	syncSeq         int
+	syncFocus       int // 0=remote, 1=pass, 2=mode, 3=lists, 4=settings, 5=sessions, 6=conflict/force
+	syncModeIdx     int // 0=merge, 1=push, 2=pull, 3=status
+	syncConflictIdx int // 0=merge, 1=local, 2=remote, 3=keep-both
+	syncLists       bool
+	syncSettings    bool
+	syncSessions    bool
+	syncForce       bool
+	syncLoading     bool
+	syncErr         string
+	syncReport      *appsync.Report
+	syncRemoteIn    textinput.Model
+	syncPassIn      textinput.Model
+
+	// Universal full-text detail modal ('I')
+	detailsReturnModal ModalKind
+	detailsTitle       string
+	detailsLines       []string
 }
 
 func Run(ctx context.Context) error {
 	m := NewModel(ctx)
 	defer func() {
+		m.shutdown(3 * time.Second)
 		if m.loginCB != nil {
 			m.loginCB.Close()
 		}
@@ -472,7 +540,7 @@ func NewModel(ctx context.Context) *Model {
 	gSearchIn.CharLimit = 160
 
 	scIn := textinput.New()
-	scIn.Placeholder = "(automático: primeira pasta comum)"
+	scIn.Placeholder = "(automático: iniciais do anime)"
 	scIn.CharLimit = 160
 
 	srIn := textinput.New()
@@ -494,7 +562,8 @@ func NewModel(ctx context.Context) *Model {
 
 	malCID, malSec, malRedir, malCode, malScore, malEps := newMALInputs()
 	remPathIn, peekPassIn, peekFiltIn, restDestIn, restPassIn := newRemoteInputs()
-	dlDestIn, upContIn, upRemIn, upPassIn, upAddIn := newDownloadAndUploadInputs()
+	dlDestIn, dlPassIn, impSrcIn, impNameIn, expDestIn := newDownloadAndListInputs()
+	syncRemIn, syncPassIn := newAppSyncInputs()
 
 	skipAdd := textinput.New()
 	skipAdd.Placeholder = "Ex.: av1, av2, h266, prores"
@@ -508,8 +577,9 @@ func NewModel(ctx context.Context) *Model {
 		authLoading:       true,
 		tab:               TabBrowser,
 		selected:          make(map[string]bool),
-		uploadSelected:    make(map[string]bool),
 		skipModalSet:      make(map[string]bool),
+		nyaaPage:          1,
+		nyaaTitleCache:    make(map[string]string),
 		browserDirFocus:   make(map[string]string),
 		folderSizes:       make(map[string]cachedFolderSize),
 		peekCache:         make(map[string]*archive.ArchiveIndex),
@@ -518,17 +588,19 @@ func NewModel(ctx context.Context) *Model {
 		filterInput:       filterIn,
 		gSearchInput:      gSearchIn,
 		dlDestIn:          dlDestIn,
+		dlPassIn:          dlPassIn,
 		streamContainerIn: scIn,
 		streamRemoteIn:    srIn,
 		streamPassIn:      spIn,
-		uploadContainerIn: upContIn,
-		uploadRemoteIn:    upRemIn,
-		uploadPassIn:      upPassIn,
-		uploadAddIn:       upAddIn,
+		localAddIn:        newLocalAddInput(),
+		importSrcIn:       impSrcIn,
+		importNameIn:      impNameIn,
+		exportDestIn:      expDestIn,
 		skipAddIn:         skipAdd,
 		saveListIn:        slIn,
 		editSettingIn:     esIn,
 		selAddIn:          newSelectionInput(),
+		selDestIn:         newSelectionDestInput(),
 		malClientIDIn:     malCID,
 		malSecretIn:       malSec,
 		malRedirectIn:     malRedir,
@@ -540,6 +612,11 @@ func NewModel(ctx context.Context) *Model {
 		peekFilterIn:      peekFiltIn,
 		restoreDestIn:     restDestIn,
 		restorePassIn:     restPassIn,
+		syncRemoteIn:      syncRemIn,
+		syncPassIn:        syncPassIn,
+		syncLists:         true,
+		syncSettings:      true,
+		syncSessions:      true,
 		lastClickRow:      -1,
 	}
 }
@@ -656,23 +733,82 @@ func cmdSearchDebounce(seq int, query string) tea.Cmd {
 	})
 }
 
-func (m *Model) cmdInspectVideo(seq int, remotePath string) tea.Cmd {
+func (m *Model) cmdInspectVideo(seq int, target string) tea.Cmd {
 	client := m.client
 	ctx := m.ctx
+	pt := paths.ParseTarget(target)
+	settings := m.settings
+	remPass := m.effectiveRemotePassword("")
+	var cachedIdx *archive.ArchiveIndex
+	if pt.Kind == paths.TargetRemotePartial && m.peekCache != nil {
+		cachedIdx = m.peekCache[pt.RemoteArchive]
+	}
 	return func() tea.Msg {
-		if client == nil {
-			return msgInspectDone{seq: seq, target: remotePath, err: errors.New("não autenticado")}
+		switch pt.Kind {
+		case paths.TargetLocal:
+			probeTarget := pt.LocalPath
+			if st, serr := os.Stat(probeTarget); serr == nil && st.IsDir() {
+				var firstVid string
+				_ = filepath.WalkDir(probeTarget, func(cur string, d fs.DirEntry, werr error) error {
+					if werr != nil || d.IsDir() {
+						return nil
+					}
+					if transfer.IsVideoFile(cur) {
+						firstVid = cur
+						return filepath.SkipAll
+					}
+					return nil
+				})
+				if firstVid == "" {
+					return msgInspectDone{seq: seq, target: target, err: errors.New("nenhum vídeo encontrado na pasta local")}
+				}
+				probeTarget = firstVid
+			}
+			info, err := inspect.InspectLocalWithFFprobe(ctx, probeTarget, "")
+			return msgInspectDone{seq: seq, target: probeTarget, info: info, err: err}
+		case paths.TargetRemotePartial:
+			if remPass == "" {
+				return msgInspectDone{
+					seq:    seq,
+					target: target,
+					err:    errors.New("informe a senha em 6Rem (Peek), ANICLI_PASSWORD ou default_password para inspecionar contêiner remoto"),
+				}
+			}
+			info, idx, err := archive.InspectRemoteEntry(ctx, pt.RemoteArchive, pt.InnerPath, archive.RemoteInspectOptions{
+				Password:    remPass,
+				Index:       cachedIdx,
+				FFprobeBin:  settings.FFmpegBin,
+				RcloneBin:   settings.RcloneBin,
+				RcloneFlags: settings.RcloneFlags,
+			})
+			return msgInspectDone{
+				seq:           seq,
+				target:        target,
+				archiveTarget: pt.RemoteArchive,
+				archiveIndex:  idx,
+				info:          info,
+				err:           err,
+			}
+		default:
+			if client == nil {
+				return msgInspectDone{seq: seq, target: target, err: errors.New("não autenticado")}
+			}
+			info, err := inspect.InspectRemote(ctx, client, pt.AnitsuPath)
+			return msgInspectDone{seq: seq, target: pt.AnitsuPath, info: info, err: err}
 		}
-		info, err := inspect.InspectRemote(ctx, client, remotePath)
-		return msgInspectDone{seq: seq, target: remotePath, info: info, err: err}
 	}
 }
 
 func (m *Model) openInspectModal(remotePath string) tea.Cmd {
+	return m.openInspectModalFrom(ModalNone, remotePath)
+}
+
+func (m *Model) openInspectModalFrom(returnModal ModalKind, remotePath string) tea.Cmd {
 	if strings.TrimSpace(remotePath) == "" {
 		return nil
 	}
 	m.inspectSeq++
+	m.inspectReturnModal = returnModal
 	m.inspectTarget = remotePath
 	m.inspectLoading = true
 	m.inspectInfo = nil
@@ -682,15 +818,44 @@ func (m *Model) openInspectModal(remotePath string) tea.Cmd {
 	return m.cmdInspectVideo(m.inspectSeq, remotePath)
 }
 
+func (m *Model) openInspectPlainRemoteModal(returnModal ModalKind, remotePath string, knownSize int64) tea.Cmd {
+	if strings.TrimSpace(remotePath) == "" {
+		return nil
+	}
+	m.inspectSeq++
+	seq := m.inspectSeq
+	m.inspectReturnModal = returnModal
+	m.inspectTarget = remotePath
+	m.inspectLoading = true
+	m.inspectInfo = nil
+	m.inspectErr = ""
+	m.modalScroll = 0
+	m.modal = ModalInspect
+	ctx := m.ctx
+	settings := m.settings
+	return func() tea.Msg {
+		info, err := archive.InspectRemotePlainFile(ctx, remotePath, archive.RemoteInspectOptions{
+			KnownSize:   knownSize,
+			FFprobeBin:  settings.FFmpegBin,
+			RcloneBin:   settings.RcloneBin,
+			RcloneFlags: settings.RcloneFlags,
+		})
+		return msgInspectDone{seq: seq, target: remotePath, info: info, err: err}
+	}
+}
+
 func (m *Model) cmdComputeSize(seq int, forModal bool, targets []string) tea.Cmd {
 	client := m.client
 	ctx := m.ctx
 	tCopy := append([]string(nil), targets...)
+	idxCopy := make(map[string]*archive.ArchiveIndex, len(m.peekCache))
+	for k, v := range m.peekCache {
+		idxCopy[k] = v
+	}
+	settings := m.settings
+	remPass := m.effectiveRemotePassword("")
 	return func() tea.Msg {
-		if client == nil {
-			return msgSizeDone{seq: seq, forModal: forModal, err: errors.New("não autenticado")}
-		}
-		sum, err := inspect.ComputeSize(ctx, client, tCopy, nil)
+		sum, err := archive.ComputeMixedSize(ctx, client, tCopy, idxCopy, settings.RcloneBin, settings.RcloneFlags, remPass)
 		return msgSizeDone{seq: seq, forModal: forModal, sum: sum, err: err}
 	}
 }
@@ -905,6 +1070,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.cloudFolders = msg.entries
 			if len(m.malRaw) > 0 {
 				m.rematchMAL()
+				return m, m.cmdResolveMALRelations()
 			}
 		}
 		return m, nil
@@ -953,7 +1119,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.malUser = msg.user
 		m.malRaw = msg.items
 		m.rematchMAL()
-		return m, nil
+		return m, m.cmdResolveMALRelations()
 
 	case msgMALListLoaded:
 		m.malLoading = false
@@ -964,6 +1130,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.malRaw = msg.items
 		m.rematchMAL()
 		m.setToast(fmt.Sprintf("MAL sincronizado (%d animes)", len(msg.items)), false)
+		return m, m.cmdResolveMALRelations()
+
+	case msgMALRelationsResolved:
+		m.malRelationsResolving = false
+		if len(msg.relations) > 0 {
+			m.malRelations = msg.relations
+		}
+		if msg.changed && len(m.malRaw) > 0 {
+			m.rematchMAL()
+		}
 		return m, nil
 
 	case msgMALLoginStarted:
@@ -1093,11 +1269,28 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case msgAppSyncDone:
+		return m, m.handleAppSyncDone(msg)
+
+	case msgNyaaSearchDone:
+		m.handleNyaaSearchDone(msg)
+		return m, nil
+
+	case msgNyaaPeekDone:
+		m.handleNyaaPeekDone(msg)
+		return m, nil
+
 	case msgInspectDone:
 		if msg.seq != m.inspectSeq {
 			return m, nil
 		}
 		m.inspectLoading = false
+		if msg.archiveTarget != "" && msg.archiveIndex != nil {
+			if m.peekCache == nil {
+				m.peekCache = make(map[string]*archive.ArchiveIndex)
+			}
+			m.peekCache[msg.archiveTarget] = msg.archiveIndex
+		}
 		if msg.err != nil {
 			m.inspectErr = msg.err.Error()
 			m.inspectInfo = nil
@@ -1240,6 +1433,32 @@ func looksLikeFilePath(p string) bool {
 		return true
 	}
 	return false
+}
+
+// openAnyTargetLocation navigates to the source tab and entry corresponding to any
+// mixed target (Anitsu, Local file/dir, or Remote .tar.enc archive/partial).
+func (m *Model) openAnyTargetLocation(rawTarget string, enterIfDir bool) tea.Cmd {
+	pt := paths.ParseTarget(rawTarget)
+	switch pt.Kind {
+	case paths.TargetLocal:
+		return m.openLocalLocation(pt.LocalPath, enterIfDir)
+	case paths.TargetRemotePartial:
+		parent, archName := archive.SplitRemoteParent(pt.RemoteArchive)
+		m.modal = ModalNone
+		m.tab = TabRemote
+		if parent != "" {
+			return m.loadRemoteDirFocus(parent, archName)
+		}
+		m.setToast("Remoto: "+pt.RemoteArchive, false)
+		return nil
+	case paths.TargetNyaa:
+		return m.startNyaaPeek(pt.NyaaSource, m.nyaaTitleCache[rawTarget], 0)
+	default:
+		if enterIfDir {
+			return m.openPathInBrowser(pt.AnitsuPath, looksLikeFilePath(pt.AnitsuPath))
+		}
+		return m.openPathLocation(pt.AnitsuPath)
+	}
 }
 
 // openPathLocation switches to TabBrowser and opens the containing directory of
@@ -1412,6 +1631,11 @@ func (m *Model) openGlobalSearch() tea.Cmd {
 	m.tab = TabSearch
 	m.filterActive = false
 	m.filterInput.Blur()
+	if m.searchSource == 0 {
+		m.gSearchInput.Placeholder = "Ex.: re:zero, 86, frieren..."
+	} else {
+		m.gSearchInput.Placeholder = "Buscar no Nyaa ou colar magnet:/URL..."
+	}
 	m.gSearchFocused = true
 	m.gSearchInput.Focus()
 	if !m.catLoaded && !m.catLoading {
@@ -1442,12 +1666,17 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if !m.loggedIn {
 		if m.authLoading {
 			if key == "q" {
+				m.cancelAllJobs()
 				return m, tea.Quit
 			}
 			return m, nil
 		}
+		if m.modal == ModalAppSync {
+			return m.handleModalKey(msg)
+		}
 		switch key {
 		case "esc":
+			m.cancelAllJobs()
 			return m, tea.Quit
 		case "enter":
 			raw := strings.TrimSpace(m.loginInput.Value())
@@ -1467,7 +1696,12 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.loginInput, cmd = m.loginInput.Update(msg)
 				return m, cmd
 			}
+			if key == "y" || key == "Y" {
+				m.openAppSyncModal(true)
+				return m, nil
+			}
 			if key == "q" {
+				m.cancelAllJobs()
 				return m, tea.Quit
 			}
 		}
@@ -1482,6 +1716,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// Global Search input focused (Buscar tab)
 	if m.tab == TabSearch && m.gSearchFocused {
 		switch key {
+		case "ctrl+s":
+			return m, m.setSearchSource(1 - m.searchSource)
 		case "esc":
 			m.gSearchFocused = false
 			m.gSearchInput.Blur()
@@ -1495,6 +1731,13 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.gSearchFocused = false
 			m.gSearchInput.Blur()
 			q := strings.TrimSpace(m.gSearchInput.Value())
+			if m.searchSource == 1 {
+				if looksLikeDirectNyaaInput(q) {
+					return m, m.startNyaaPeek(q, q, 0)
+				}
+				m.nyaaPage = 1
+				return m, m.cmdNyaaSearch(q)
+			}
 			m.gSearchQuery = q
 			m.gSearchCur = 0
 			m.gSearchOff = 0
@@ -1510,6 +1753,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			prev := m.gSearchInput.Value()
 			var cmd tea.Cmd
 			m.gSearchInput, cmd = m.gSearchInput.Update(msg)
+			if m.searchSource == 1 {
+				return m, cmd
+			}
 			q := strings.TrimSpace(m.gSearchInput.Value())
 			if m.gSearchInput.Value() != prev {
 				m.gSearchQuery = q
@@ -1529,12 +1775,15 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// Remote path switcher input focused
+	// Remote path switcher & Local custom path inputs focused
 	if m.tab == TabRemote && m.remotePathEdit {
 		return m.handleRemoteKey(msg)
 	}
+	if m.tab == TabLocal && m.localAddMode {
+		return m.handleLocalKey(msg)
+	}
 
-	// Local in-tab filter input active (Acervo 'f', Catálogo '/', Remoto 'f')
+	// Local in-tab filter input active (Acervo 'f', Catálogo '/', Remoto 'f', Local 'f')
 	if m.filterActive {
 		switch key {
 		case "esc":
@@ -1553,6 +1802,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			} else if m.tab == TabRemote {
 				m.remoteFilter = ""
 				m.filterRemoteEntries()
+			} else if m.tab == TabLocal {
+				m.localFilter = ""
+				m.filterLocalEntries()
 			}
 			return m, nil
 		case "enter":
@@ -1574,6 +1826,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			} else if m.tab == TabRemote {
 				m.remoteFilter = m.filterInput.Value()
 				m.filterRemoteEntries()
+			} else if m.tab == TabLocal {
+				m.localFilter = m.filterInput.Value()
+				m.filterLocalEntries()
 			}
 			return m, cmd
 		}
@@ -1582,6 +1837,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// Global navigation keys
 	switch key {
 	case "q":
+		m.cancelAllJobs()
 		return m, tea.Quit
 	case "?":
 		m.modalScroll = 0
@@ -1590,9 +1846,19 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "e":
 		m.openSelectionModal()
 		return m, nil
-	case "U":
-		m.openUploadLocalModal(nil)
+	case "Y":
+		m.openAppSyncModal(false)
 		return m, nil
+	case "I":
+		m.openTabFullDetails()
+		return m, nil
+	case "N":
+		return m, m.openNyaaSearch()
+	case "U":
+		if m.tab == TabLocal {
+			return m.handleLocalKey(msg)
+		}
+		return m, m.activateTab(TabLocal)
 	case "ctrl+f":
 		return m, m.openGlobalSearch()
 	case "/":
@@ -1617,69 +1883,36 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.filterInput.Focus()
 			return m, nil
 		}
+		if m.tab == TabLocal {
+			m.filterActive = true
+			m.filterInput.Placeholder = "Filtrar arquivos locais..."
+			m.filterInput.SetValue(m.localFilter)
+			m.filterInput.Focus()
+			return m, nil
+		}
 		return m, m.openGlobalSearch()
 	case "1":
-		m.tab = TabBrowser
-		return m, nil
+		return m, m.activateTab(TabBrowser)
 	case "2":
 		return m, m.openGlobalSearch()
 	case "3":
-		m.tab = TabCatalog
-		if !m.catLoaded && !m.catLoading {
-			m.catLoading = true
-			return m, m.cmdLoadCatalog(false)
-		}
-		return m, nil
+		return m, m.activateTab(TabCatalog)
 	case "4":
-		m.tab = TabMAL
-		return m, m.ensureMALIndexLoaded()
+		return m, m.activateTab(TabMAL)
 	case "5":
-		m.tab = TabLists
-		return m, m.cmdLoadLists()
+		return m, m.activateTab(TabLists)
 	case "6":
-		m.tab = TabRemote
-		return m, m.ensureRemoteLoaded()
+		return m, m.activateTab(TabRemote)
 	case "7":
-		m.tab = TabTransfers
-		return m, nil
+		return m, m.activateTab(TabLocal)
 	case "8":
-		m.tab = TabSettings
-		return m, nil
+		return m, m.activateTab(TabTransfers)
+	case "9":
+		return m, m.activateTab(TabSettings)
 	case "tab":
-		m.tab = Tab((int(m.tab) + 1) % tabCount)
-		if m.tab == TabSearch {
-			return m, m.openGlobalSearch()
-		}
-		if m.tab == TabCatalog && !m.catLoaded && !m.catLoading {
-			m.catLoading = true
-			return m, m.cmdLoadCatalog(false)
-		}
-		if m.tab == TabMAL {
-			return m, m.ensureMALIndexLoaded()
-		}
-		if m.tab == TabLists {
-			return m, m.cmdLoadLists()
-		}
-		if m.tab == TabRemote {
-			return m, m.ensureRemoteLoaded()
-		}
-		return m, nil
+		return m, m.activateTab(Tab((int(m.tab) + 1) % tabCount))
 	case "shift+tab":
-		m.tab = Tab((int(m.tab) + tabCount - 1) % tabCount)
-		if m.tab == TabSearch {
-			return m, m.openGlobalSearch()
-		}
-		if m.tab == TabCatalog && !m.catLoaded && !m.catLoading {
-			m.catLoading = true
-			return m, m.cmdLoadCatalog(false)
-		}
-		if m.tab == TabMAL {
-			return m, m.ensureMALIndexLoaded()
-		}
-		if m.tab == TabRemote {
-			return m, m.ensureRemoteLoaded()
-		}
-		return m, nil
+		return m, m.activateTab(Tab((int(m.tab) + tabCount - 1) % tabCount))
 	}
 
 	switch m.tab {
@@ -1695,6 +1928,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleListsKey(key)
 	case TabRemote:
 		return m.handleRemoteKey(msg)
+	case TabLocal:
+		return m.handleLocalKey(msg)
 	case TabTransfers:
 		return m.handleTransfersKey(key)
 	case TabSettings:
@@ -1703,8 +1938,38 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *Model) activateTab(t Tab) tea.Cmd {
+	if t == TabSearch {
+		return m.openGlobalSearch()
+	}
+	m.gSearchFocused = false
+	m.gSearchInput.Blur()
+	m.tab = t
+	switch t {
+	case TabCatalog:
+		if !m.catLoaded && !m.catLoading {
+			m.catLoading = true
+			return m.cmdLoadCatalog(false)
+		}
+	case TabMAL:
+		return m.ensureMALIndexLoaded()
+	case TabLists:
+		return m.cmdLoadLists()
+	case TabRemote:
+		return m.ensureRemoteLoaded()
+	case TabLocal:
+		m.ensureLocalLoaded()
+	}
+	return nil
+}
+
 func (m *Model) handleSearchKey(key string) (tea.Model, tea.Cmd) {
+	if m.searchSource == 1 {
+		return m.handleNyaaListKey(key)
+	}
 	switch key {
+	case "t":
+		return m, m.setSearchSource(1)
 	case "f":
 		m.gSearchFocused = true
 		m.gSearchInput.Focus()
@@ -1999,9 +2264,19 @@ func (m *Model) handleListsKey(key string) (tea.Model, tea.Cmd) {
 			m.openSelectionModal()
 			m.setToast(fmt.Sprintf("Lista %q carregada na seleção (%d itens)", m.selOriginList, len(m.selected)), false)
 		}
+	case "i":
+		m.openImportListModal()
+	case "E":
+		if m.listCur < len(m.savedLists) {
+			l := m.savedLists[m.listCur]
+			m.openExportListModal(l.Name, l.Path)
+		}
+	case "y":
+		m.openAppSyncModal(false)
+		return m, nil
 	case "o", "O":
 		if len(m.listPreview) > 0 {
-			return m, m.openPathLocation(m.listPreview[0])
+			return m, m.openAnyTargetLocation(m.listPreview[0], false)
 		}
 	case "n":
 		targets := m.selectedList()
@@ -2134,6 +2409,10 @@ func (m *Model) configRows() []cfgRow {
 	if m.settings.FFmpegReencode {
 		reencStr = "Sim"
 	}
+	httpInputStr := "Não"
+	if m.settings.FFmpegHTTPInput {
+		httpInputStr = "Sim"
+	}
 	skipSameStr := "Não (re-encodar alvo)"
 	if m.settings.FFmpegSkipSameCodec {
 		skipSameStr = "Sim (pular iguais)"
@@ -2151,14 +2430,26 @@ func (m *Model) configRows() []cfgRow {
 	if m.settings.FFmpegThreads > 0 {
 		ffThreadsStr = strconv.Itoa(m.settings.FFmpegThreads)
 	}
+	syncRemoteStr := m.settings.SyncRemote
+	if syncRemoteStr == "" {
+		if m.settings.DefaultRemote != "" {
+			syncRemoteStr = "(auto: " + m.settings.DefaultRemote + "/.anicli)"
+		} else {
+			syncRemoteStr = "(não definido)"
+		}
+	}
 	return []cfgRow{
 		{"download_dir", "Pasta de downloads", m.settings.DownloadDir},
 		{"temp_dir", "Pasta temporária", nonEmptyStr(m.settings.TempDir, "(auto — maior disco)")},
+		{"temp_remote", "Remoto temp. rclone", nonEmptyStr(m.settings.TempRemote, "(desativado)")},
 		{"default_remote", "Remoto nuvem padrão", nonEmptyStr(m.settings.DefaultRemote, "(não definido)")},
+		{"sync_remote", "Remoto de sync app", syncRemoteStr},
+		{"app_sync", "Sincronizar dados (.tar.enc)", "Listas, config, sessões [Y]"},
 		{"default_password", "Senha padrão (.tar.enc)", passMask},
 		{"include_covers", "Baixar capas (cover.jpg)", coversStr},
 		{"include_ost", "Baixar OST junto", ostStr},
 		{"ffmpeg_reencode", "Re-encodar vídeo (FFmpeg)", reencStr},
+		{"ffmpeg_http_input", "FFmpeg entrada HTTP direto", httpInputStr},
 		{"ffmpeg_skip_same_codec", "Pular mesmo codec alvo", skipSameStr},
 		{"ffmpeg_skip_codecs", "Pular codecs FFmpeg", skipCodecsStr},
 		{"ffmpeg_codec", "Codec vídeo FFmpeg", m.settings.FFmpegCodec},
@@ -2176,6 +2467,10 @@ func (m *Model) configRows() []cfgRow {
 		{"mal_account", "Conta MyAnimeList", malStatusVal},
 		{"mal_client_id", "MAL Client ID", malCIDVal},
 		{"mal_redirect_uri", "MAL Redirect URI", m.settings.MALRedirectURI},
+		{"nyaa_base_url", "URL base Nyaa", m.settings.NyaaBaseURL},
+		{"nyaa_category", "Categoria Nyaa padrão", nyaa.CategoryLabel(m.settings.NyaaCategory)},
+		{"nyaa_filter", "Filtro Nyaa padrão", nyaa.FilterLabel(m.settings.NyaaFilter)},
+		{"torrent_seed_ratio", "Torrent Seed Ratio", fmt.Sprintf("%.2f (0=parar, -1=cont)", m.settings.TorrentSeedRatio)},
 		{"logout", "Sair da conta (Logout)", m.userName},
 	}
 }
@@ -2209,12 +2504,40 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 			m.settings.FFmpegReencode = !m.settings.FFmpegReencode
 			_ = config.Save(m.settings)
 			m.setToast("Re-encode FFmpeg padrão atualizado", false)
+		case "ffmpeg_http_input":
+			m.settings.FFmpegHTTPInput = !m.settings.FFmpegHTTPInput
+			_ = config.Save(m.settings)
+			m.setToast("Entrada HTTP FFmpeg atualizada", false)
 		case "ffmpeg_skip_same_codec":
 			m.settings.FFmpegSkipSameCodec = !m.settings.FFmpegSkipSameCodec
 			_ = config.Save(m.settings)
 			m.setToast("Pulo de mesmo codec atualizado", false)
 		case "ffmpeg_skip_codecs":
 			m.openSkipCodecsModal(ModalNone)
+		case "app_sync":
+			m.openAppSyncModal(false)
+		case "nyaa_category":
+			idx := 0
+			for i, c := range nyaa.CategoryOptions {
+				if c.ID == m.settings.NyaaCategory {
+					idx = (i + 1) % len(nyaa.CategoryOptions)
+					break
+				}
+			}
+			m.settings.NyaaCategory = nyaa.CategoryOptions[idx].ID
+			_ = config.Save(m.settings)
+			m.setToast("Categoria Nyaa: "+nyaa.CategoryOptions[idx].Label, false)
+		case "nyaa_filter":
+			idx := 0
+			for i, f := range nyaa.FilterOptions {
+				if f.ID == m.settings.NyaaFilter {
+					idx = (i + 1) % len(nyaa.FilterOptions)
+					break
+				}
+			}
+			m.settings.NyaaFilter = nyaa.FilterOptions[idx].ID
+			_ = config.Save(m.settings)
+			m.setToast("Filtro Nyaa: "+nyaa.FilterOptions[idx].Label, false)
 		case "mal_account":
 			if m.malConnected {
 				_ = mal.ClearToken()
@@ -2248,9 +2571,15 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 			case "default_remote":
 				m.editSettingIn.SetValue(m.settings.DefaultRemote)
 				m.editSettingIn.Placeholder = "ex.: gdrive:Animes"
+			case "sync_remote":
+				m.editSettingIn.SetValue(m.settings.SyncRemote)
+				m.editSettingIn.Placeholder = "ex.: gdrive:AnitsuSync (vazio = Remoto/.anicli)"
 			case "temp_dir":
 				m.editSettingIn.SetValue(m.settings.TempDir)
 				m.editSettingIn.Placeholder = "vazio = auto (maior disco)"
+			case "temp_remote":
+				m.editSettingIn.SetValue(m.settings.TempRemote)
+				m.editSettingIn.Placeholder = "ex.: gdrive:.anicli-tmp (vazio = off)"
 			case "rclone_flags":
 				m.editSettingIn.SetValue(strings.Join(m.settings.RcloneFlags, " "))
 				m.editSettingIn.Placeholder = "ex.: --fast-list --tpslimit 8"
@@ -2266,6 +2595,12 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 			case "ffmpeg_threads":
 				m.editSettingIn.SetValue(strconv.Itoa(m.settings.FFmpegThreads))
 				m.editSettingIn.Placeholder = "0 = auto (com folga), ou 1..64"
+			case "nyaa_base_url":
+				m.editSettingIn.SetValue(m.settings.NyaaBaseURL)
+				m.editSettingIn.Placeholder = config.DefaultNyaaURL
+			case "torrent_seed_ratio":
+				m.editSettingIn.SetValue(strconv.FormatFloat(m.settings.TorrentSeedRatio, 'f', -1, 64))
+				m.editSettingIn.Placeholder = "0 = parar ao concluir, >0 = ratio, -1 = contínuo"
 			default:
 				m.editSettingIn.SetValue(row.value)
 				m.editSettingIn.Placeholder = ""
@@ -2280,7 +2615,7 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	if key == "esc" {
-		if m.modal == ModalSelection && m.selAddMode {
+		if m.modal == ModalSelection && (m.selAddMode || m.selDestMode) {
 			return m.handleSelectionModalKey(msg)
 		}
 		if m.modal == ModalRemoteRestore && m.restoreFromPeek && m.peekIndex != nil {
@@ -2306,6 +2641,15 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.modal = m.skipReturnModal
 			return m, nil
 		}
+		if m.modal == ModalDetails {
+			m.modal = m.detailsReturnModal
+			return m, nil
+		}
+		if m.modal == ModalInspect {
+			m.modal = m.inspectReturnModal
+			m.inspectReturnModal = ModalNone
+			return m, nil
+		}
 		if m.modal == ModalMALLogin && m.malLoginCB != nil {
 			m.malLoginCB.Close()
 			m.malLoginCB = nil
@@ -2321,8 +2665,11 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case ModalDownload:
 		return m.handleDownloadModalKey(msg)
 
-	case ModalUploadLocal:
-		return m.handleUploadModalKey(msg)
+	case ModalImportList:
+		return m.handleImportListModalKey(msg)
+
+	case ModalExportList:
+		return m.handleExportListModalKey(msg)
 
 	case ModalRemotePeek:
 		return m.handleRemotePeekModalKey(msg)
@@ -2332,6 +2679,28 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case ModalSkipCodecs:
 		return m.handleSkipCodecsModalKey(msg)
+
+	case ModalAppSync:
+		return m.handleAppSyncModalKey(msg)
+
+	case ModalDetails:
+		switch key {
+		case "I", "i", "enter", "q":
+			m.modal = m.detailsReturnModal
+		case "up", "k":
+			if m.modalScroll > 0 {
+				m.modalScroll--
+			}
+		case "down", "j":
+			m.modalScroll++
+		case "pgup":
+			m.modalScroll = max(0, m.modalScroll-6)
+		case "pgdown":
+			m.modalScroll += 6
+		case "g":
+			m.modalScroll = 0
+		}
+		return m, nil
 
 	case ModalMALLogin:
 		return m.handleMALLoginModalKey(msg)
@@ -2359,7 +2728,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case ModalInspect:
 		switch key {
 		case "i", "enter", "q":
-			m.modal = ModalNone
+			m.modal = m.inspectReturnModal
+			m.inspectReturnModal = ModalNone
 		case "up", "k":
 			if m.modalScroll > 0 {
 				m.modalScroll--
@@ -2446,10 +2816,7 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case ModalStream:
-		maxFocus := 6
-		if m.streamFromList && len(m.streamTargets) > 1 {
-			maxFocus = 7
-		}
+		perEntryIdx, stageFirstIdx, maxFocus := m.streamExtraFocusIndices()
 		switch key {
 		case "tab", "down":
 			m.streamFocus = (m.streamFocus + 1) % (maxFocus + 1)
@@ -2473,9 +2840,15 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			case 6:
 				m.openSkipCodecsModal(ModalStream)
 				return m, nil
-			case 7:
-				m.streamPerEntry = !m.streamPerEntry
-				return m, nil
+			default:
+				if perEntryIdx >= 0 && m.streamFocus == perEntryIdx {
+					m.streamPerEntry = !m.streamPerEntry
+					return m, nil
+				}
+				if stageFirstIdx >= 0 && m.streamFocus == stageFirstIdx {
+					m.streamStageFirst = !m.streamStageFirst
+					return m, nil
+				}
 			}
 		case "enter":
 			remote := strings.TrimSpace(m.streamRemoteIn.Value())
@@ -2594,26 +2967,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			slots, _ := computeTabSlots(m.width)
 			for _, sl := range slots {
 				if msg.X >= sl.start && msg.X < sl.end {
-					if sl.tab == TabSearch {
-						return m, m.openGlobalSearch()
-					}
-					m.gSearchFocused = false
-					m.gSearchInput.Blur()
-					m.tab = sl.tab
-					if m.tab == TabCatalog && !m.catLoaded && !m.catLoading {
-						m.catLoading = true
-						return m, m.cmdLoadCatalog(false)
-					}
-					if m.tab == TabMAL {
-						return m, m.ensureMALIndexLoaded()
-					}
-					if m.tab == TabLists {
-						return m, m.cmdLoadLists()
-					}
-					if m.tab == TabRemote {
-						return m, m.ensureRemoteLoaded()
-					}
-					break
+					return m, m.activateTab(sl.tab)
 				}
 			}
 			return m, nil
@@ -2642,11 +2996,25 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.gSearchInput.Focus()
 			return m, nil
 		}
+		// Tapping the MAL specific-lists pill bar on row 4 switches filter directly.
+		if m.tab == TabMAL && m.malConnected && !m.filterActive && m.malFilter == "" && msg.Y == 4 {
+			paneW := m.width
+			if !m.isNarrow() {
+				paneW = (m.width * 64) / 100
+			}
+			for _, sl := range m.computeMALStatusPills(paneW) {
+				if msg.X >= sl.start && msg.X < sl.end {
+					m.setMALStatusFilter(sl.status)
+					return m, nil
+				}
+			}
+			return m, nil
+		}
 		// List area tap (Header=0, Tabs=1, Divider=2, Top1=3, Top2=4, List starts at row 5)
 		listStart := 5
 		if msg.Y >= listStart && msg.Y < 3+bodyH {
 			rowHeight := 1
-			if m.isNarrow() && (m.tab == TabBrowser || m.tab == TabSearch || m.tab == TabCatalog || m.tab == TabMAL || m.tab == TabRemote) {
+			if m.isNarrow() && (m.tab == TabBrowser || m.tab == TabSearch || m.tab == TabCatalog || m.tab == TabMAL || m.tab == TabRemote || m.tab == TabLocal) {
 				rowHeight = 2
 			}
 			relRow := (msg.Y - listStart) / rowHeight
@@ -2667,6 +3035,21 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			case TabSearch:
 				m.gSearchFocused = false
 				m.gSearchInput.Blur()
+				if m.searchSource == 1 {
+					idx := m.nyaaOff + relRow
+					if idx >= 0 && idx < len(m.nyaaItems) {
+						now := time.Now()
+						if idx == m.lastClickRow && now.Sub(m.lastClickAt) < 450*time.Millisecond {
+							m.nyaaCur = idx
+							m.lastClickRow = -1
+							return m.handleNyaaListKey("enter")
+						}
+						m.nyaaCur = idx
+						m.lastClickRow = idx
+						m.lastClickAt = now
+					}
+					break
+				}
 				idx := m.gSearchOff + relRow
 				if idx >= 0 && idx < len(m.gSearchHits) {
 					now := time.Now()
@@ -2724,6 +3107,19 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 					m.lastClickRow = idx
 					m.lastClickAt = now
 				}
+			case TabLocal:
+				idx := m.localOff + relRow
+				if idx >= 0 && idx < len(m.localVis) {
+					now := time.Now()
+					if idx == m.lastClickRow && now.Sub(m.lastClickAt) < 450*time.Millisecond {
+						m.localCur = idx
+						m.lastClickRow = -1
+						return m.handleLocalKey(tea.KeyMsg{Type: tea.KeyEnter})
+					}
+					m.localCur = idx
+					m.lastClickRow = idx
+					m.lastClickAt = now
+				}
 			case TabSettings:
 				cfgRowH := 1
 				if m.isNarrow() {
@@ -2742,11 +3138,28 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 
 // --- Modal helpers ---
 
+func (m *Model) streamExtraFocusIndices() (perEntryIdx, stageFirstIdx, maxFocus int) {
+	perEntryIdx = -1
+	stageFirstIdx = -1
+	maxFocus = 6
+	if m.streamFromList && len(m.streamTargets) > 1 {
+		maxFocus++
+		perEntryIdx = maxFocus
+	}
+	if m.streamHasNyaa {
+		maxFocus++
+		stageFirstIdx = maxFocus
+	}
+	return perEntryIdx, stageFirstIdx, maxFocus
+}
+
 func (m *Model) openStreamModal(targets []string, fromList bool) tea.Cmd {
 	m.streamTargets = append([]string(nil), targets...)
 	m.streamFromList = fromList
 	m.streamFromSelection = false
 	m.streamPerEntry = false
+	m.streamHasNyaa = len(paths.PartitionAllTargets(targets).Nyaas) > 0
+	m.streamStageFirst = false
 	m.streamCovers = m.settings.IncludeCovers
 	m.streamOST = m.settings.IncludeOST
 	m.streamReencode = m.settings.FFmpegReencode
@@ -2767,15 +3180,10 @@ func (m *Model) openStreamModal(targets []string, fromList bool) tea.Cmd {
 	}
 	m.syncStreamFocus()
 	m.modal = ModalStream
-	if m.client != nil {
-		m.streamSizeSeq++
-		m.streamSizeLoading = true
-		m.streamSizeSum = nil
-		return m.cmdComputeSize(m.streamSizeSeq, false, targets)
-	}
-	m.streamSizeLoading = false
+	m.streamSizeSeq++
+	m.streamSizeLoading = true
 	m.streamSizeSum = nil
-	return nil
+	return m.cmdComputeSize(m.streamSizeSeq, false, targets)
 }
 
 func (m *Model) syncStreamFocus() {
@@ -2806,10 +3214,14 @@ func (m *Model) applySettingEdit(key, val string) error {
 		m.settings.DownloadDir = val
 	case "temp_dir":
 		m.settings.TempDir = val
+	case "temp_remote":
+		m.settings.TempRemote = val
 	case "default_remote":
 		m.settings.DefaultRemote = val
 		m.remoteDir = strings.TrimSpace(val)
 		m.remoteLoaded = false
+	case "sync_remote":
+		m.settings.SyncRemote = val
 	case "default_password":
 		m.settings.DefaultPassword = val
 	case "threads":
@@ -2868,6 +3280,14 @@ func (m *Model) applySettingEdit(key, val string) error {
 		m.settings.MALClientID = val
 	case "mal_redirect_uri":
 		m.settings.MALRedirectURI = val
+	case "nyaa_base_url":
+		m.settings.NyaaBaseURL = val
+	case "torrent_seed_ratio":
+		f, err := strconv.ParseFloat(val, 64)
+		if err != nil {
+			return err
+		}
+		m.settings.TorrentSeedRatio = f
 	}
 	m.settings = m.settings.Clamped()
 	return nil
@@ -2887,6 +3307,13 @@ func (m *Model) clearSelection() {
 func (m *Model) dispatchTargetAction(key string, targets []string, fromList, fromSelection bool) (tea.Cmd, bool) {
 	switch key {
 	case "d":
+		if targetsHaveRemoteArchive(targets) && m.effectiveRemotePassword("") == "" {
+			cmd := m.openDownloadModal(targets)
+			m.dlFromSelection = fromSelection
+			m.dlFocus = 5
+			m.syncDownloadFocus()
+			return cmd, true
+		}
 		m.modal = ModalNone
 		m.startDownloadJob(targets)
 		if fromSelection {
@@ -2991,7 +3418,9 @@ func (m *Model) enqueueJob(kind, label string, run func(context.Context, *Transf
 	m.refreshQueueMessagesLocked()
 	if !m.queueRunning {
 		m.queueRunning = true
-		go m.runJobQueue()
+		done := make(chan struct{})
+		m.queueDone = done
+		go m.runJobQueue(done)
 	}
 	m.jobsMu.Unlock()
 	if hasRunning || queuePos > 1 {
@@ -3037,7 +3466,12 @@ func (m *Model) promoteQueuedJobLocked(job *TransferJob) int {
 	return idx
 }
 
-func (m *Model) runJobQueue() {
+func (m *Model) runJobQueue(done chan struct{}) {
+	defer func() {
+		if done != nil {
+			close(done)
+		}
+	}()
 	for {
 		m.jobsMu.Lock()
 		if len(m.jobQueue) == 0 || m.ctx.Err() != nil {
@@ -3069,7 +3503,14 @@ func (m *Model) runJobQueue() {
 
 		// Reset job elapsed clock when actually dequeued so queue wait time does not skew Elapsed / AvgSpeed.
 		item.job.Tracker.SetClock(nil)
-		item.run(item.ctx, item.job)
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					item.job.Tracker.SetError(fmt.Errorf("erro interno na transferência: %v", r))
+				}
+			}()
+			item.run(item.ctx, item.job)
+		}()
 
 		m.jobsMu.Lock()
 		item.job.Running = false
@@ -3082,63 +3523,52 @@ func (m *Model) startDownloadJob(targets []string) {
 	m.startDownloadJobWithOpts(
 		targets,
 		m.settings.DownloadDir,
+		m.effectiveRemotePassword(""),
 		m.settings.IncludeCovers,
 		m.settings.IncludeOST,
 		transfer.ReencodeOptionsFromSettings(m.settings),
 	)
 }
 
-func (m *Model) startDownloadJobWithOpts(targets []string, destDir string, includeCovers, includeOST bool, reencode transfer.ReencodeOptions) {
+func (m *Model) startDownloadJobWithOpts(targets []string, destDir, remotePass string, includeCovers, includeOST bool, reencode transfer.ReencodeOptions) {
 	label := fmt.Sprintf("Download (%d alvo(s))", len(targets))
 	if len(targets) == 1 {
-		segs := paths.SplitRemote(targets[0])
-		if len(segs) > 0 {
-			label = "↓ " + segs[len(segs)-1]
+		_, nm, _ := paths.FormatTargetDisplay(targets[0])
+		if nm != "" {
+			label = "↓ " + nm
 		}
 	}
 	client := m.client
 	settings := m.settings
 	catEntries := append([]catalog.Entry(nil), m.catAll...)
 	targetsCopy := append([]string(nil), targets...)
+	idxCache := make(map[string]*archive.ArchiveIndex, len(m.peekCache))
+	for k, v := range m.peekCache {
+		idxCache[k] = v
+	}
 	if strings.TrimSpace(destDir) == "" {
 		destDir = settings.DownloadDir
 	}
+	if remotePass == "" {
+		remotePass = m.effectiveRemotePassword("")
+	}
 
 	m.enqueueJob("download", label, func(jobCtx context.Context, job *TransferJob) {
-		if client == nil {
-			job.Tracker.SetError(errors.New("cliente Anitsu não autenticado"))
-			return
-		}
-		job.Tracker.SetStage(transfer.StageScanning, "Mapeando arquivos na nuvem...")
-		files, err := client.ResolveTargets(jobCtx, targetsCopy, func(n int) {
-			job.Tracker.SetStage(transfer.StageScanning, fmt.Sprintf("%d itens encontrados...", n))
-		})
-		if err != nil {
-			job.Tracker.SetError(err)
-			return
-		}
-		if len(files) == 0 {
-			job.Tracker.SetError(errors.New("nenhum arquivo encontrado"))
-			return
-		}
-		if (includeCovers || includeOST) && len(catEntries) == 0 {
-			catEntries, _ = catalog.LoadOrFetch(jobCtx, false, nil)
-		}
-		plan := transfer.BuildPlanWithExtras(jobCtx, files, transfer.PlanExtrasOptions{
-			Client:        client,
-			Catalog:       catEntries,
-			IncludeCovers: includeCovers,
-			IncludeOST:    includeOST,
-			OnStatus: func(s string) {
-				job.Tracker.SetStage(transfer.StageCovers, s)
-			},
-		})
-		if err := transfer.DownloadLocal(jobCtx, client, plan, transfer.LocalDownloadOptions{
-			DestDir:     destDir,
-			Threads:     settings.Threads,
-			Concurrency: settings.Concurrency,
-			Reencode:    reencode,
-			Tracker:     job.Tracker,
+		if err := archive.DownloadMixed(jobCtx, client, targetsCopy, archive.MixedDownloadOptions{
+			DestDir:        destDir,
+			RemotePassword: remotePass,
+			IndexCache:     idxCache,
+			IncludeCovers:  includeCovers,
+			IncludeOST:     includeOST,
+			Threads:        settings.Threads,
+			Concurrency:    settings.Concurrency,
+			RcloneBin:      settings.RcloneBin,
+			RcloneFlags:    settings.RcloneFlags,
+			Reencode:         reencode,
+			Catalog:          catEntries,
+			NyaaBaseURL:      settings.NyaaBaseURL,
+			TorrentSeedRatio: settings.TorrentSeedRatio,
+			Tracker:          job.Tracker,
 		}); err != nil {
 			snap := job.Tracker.Snapshot()
 			if snap.Stage != transfer.StageError && snap.Stage != transfer.StageCancelled {
@@ -3174,6 +3604,11 @@ func (m *Model) startStreamJobWithOpts(targets []string, remoteDir, containerNam
 	client := m.client
 	settings := m.settings
 	catEntries := append([]catalog.Entry(nil), m.catAll...)
+	srcPass := m.effectiveRemotePassword("")
+	idxCache := make(map[string]*archive.ArchiveIndex, len(m.peekCache))
+	for k, v := range m.peekCache {
+		idxCache[k] = v
+	}
 
 	for _, batch := range batches {
 		b := append([]string(nil), batch...)
@@ -3181,91 +3616,31 @@ func (m *Model) startStreamJobWithOpts(targets []string, remoteDir, containerNam
 		if perEntry && len(batches) > 1 {
 			cName = ""
 		}
-		label := "↑ Stream " + nonEmptyStr(cName, lastSeg(b[0]))
+		_, firstLabel, _ := paths.FormatTargetDisplay(b[0])
+		label := "↑ Stream " + nonEmptyStr(cName, firstLabel)
 		cont := cName
 		m.enqueueJob("stream", label, func(jctx context.Context, j *TransferJob) {
-			if client == nil {
-				j.Tracker.SetError(errors.New("cliente Anitsu não autenticado"))
-				return
-			}
-			j.Tracker.SetStage(transfer.StageScanning, "Mapeando arquivos para stream...")
-			files, err := client.ResolveTargets(jctx, b, func(n int) {
-				j.Tracker.SetStage(transfer.StageScanning, fmt.Sprintf("%d itens encontrados...", n))
-			})
-			if err != nil {
-				j.Tracker.SetError(err)
-				return
-			}
-			if len(files) == 0 {
-				j.Tracker.SetError(errors.New("nenhum arquivo encontrado"))
-				return
-			}
-			if (includeCovers || includeOST) && len(catEntries) == 0 {
-				catEntries, _ = catalog.LoadOrFetch(jctx, false, nil)
-			}
-			plan := transfer.BuildPlanWithExtras(jctx, files, transfer.PlanExtrasOptions{
-				Client:        client,
-				Catalog:       catEntries,
-				IncludeCovers: includeCovers,
-				IncludeOST:    includeOST,
-				OnStatus: func(s string) {
-					j.Tracker.SetStage(transfer.StageCovers, s)
+			if _, err := archive.StreamMixed(jctx, client, b, archive.MixedStreamOptions{
+				StreamOptions: transfer.StreamOptions{
+					RemoteDir:      remoteDir,
+					ContainerName:  cont,
+					Password:       password,
+					Threads:        settings.Threads,
+					ChunkSizeMB:    settings.ChunkSizeMB,
+					RAMBufferMB:    settings.RAMBufferMB,
+					DriveChunkSize: settings.DriveChunkSize,
+					RcloneBin:      settings.RcloneBin,
+					RcloneFlags:    settings.RcloneFlags,
+					Reencode:       reencode,
+					Tracker:        j.Tracker,
 				},
-			})
-			if _, err := transfer.StreamToRemote(jctx, client, plan, transfer.StreamOptions{
-				RemoteDir:      remoteDir,
-				ContainerName:  cont,
-				Password:       password,
-				Threads:        settings.Threads,
-				ChunkSizeMB:    settings.ChunkSizeMB,
-				RAMBufferMB:    settings.RAMBufferMB,
-				DriveChunkSize: settings.DriveChunkSize,
-				RcloneBin:      settings.RcloneBin,
-				RcloneFlags:    settings.RcloneFlags,
-				Reencode:       reencode,
-				Tracker:        j.Tracker,
-			}); err != nil {
-				snap := j.Tracker.Snapshot()
-				if snap.Stage != transfer.StageError && snap.Stage != transfer.StageCancelled {
-					j.Tracker.SetError(err)
-				}
-			}
-		})
-	}
-}
-
-func (m *Model) startUploadLocalJob(targets []string, remoteDir, containerName, password string, perEntry bool, reencode transfer.ReencodeOptions) {
-	var batches [][]string
-	if perEntry && len(targets) > 1 {
-		for _, t := range targets {
-			batches = append(batches, []string{t})
-		}
-	} else {
-		batches = [][]string{targets}
-	}
-
-	settings := m.settings
-	for _, batch := range batches {
-		b := append([]string(nil), batch...)
-		cName := containerName
-		if perEntry && len(batches) > 1 {
-			cName = ""
-		}
-		label := "↑ Upload " + nonEmptyStr(cName, lastSeg(strings.ReplaceAll(b[0], "\\", "/")))
-		cont := cName
-		m.enqueueJob("upload", label, func(jctx context.Context, j *TransferJob) {
-			if _, err := transfer.UploadLocalToRemote(jctx, b, transfer.StreamOptions{
-				RemoteDir:      remoteDir,
-				ContainerName:  cont,
-				Password:       password,
-				Threads:        settings.Threads,
-				ChunkSizeMB:    settings.ChunkSizeMB,
-				RAMBufferMB:    settings.RAMBufferMB,
-				DriveChunkSize: settings.DriveChunkSize,
-				RcloneBin:      settings.RcloneBin,
-				RcloneFlags:    settings.RcloneFlags,
-				Reencode:       reencode,
-				Tracker:        j.Tracker,
+				IncludeCovers:  includeCovers,
+				IncludeOST:     includeOST,
+				Catalog:        catEntries,
+				SourcePassword: srcPass,
+				IndexCache:     idxCache,
+				NyaaBaseURL:    settings.NyaaBaseURL,
+				NyaaStageFirst: m.streamStageFirst,
 			}); err != nil {
 				snap := j.Tracker.Snapshot()
 				if snap.Stage != transfer.StageError && snap.Stage != transfer.StageCancelled {
@@ -3305,6 +3680,10 @@ func (m *Model) startCoversJob(targets []string) {
 }
 
 func (m *Model) cancelAllJobs() {
+	if m.peekCancel != nil {
+		m.peekCancel()
+		m.peekCancel = nil
+	}
 	m.jobsMu.Lock()
 	defer m.jobsMu.Unlock()
 	for _, j := range m.jobs {
@@ -3317,6 +3696,25 @@ func (m *Model) cancelAllJobs() {
 		}
 	}
 	m.jobQueue = nil
+}
+
+// shutdown cancels any active peek/jobs and waits boundedly for the transfer
+// queue goroutine so embedded BitTorrent/rclone sessions close sockets cleanly.
+func (m *Model) shutdown(timeout time.Duration) {
+	m.cancelAllJobs()
+	m.jobsMu.Lock()
+	done := m.queueDone
+	m.jobsMu.Unlock()
+	if done == nil {
+		return
+	}
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	select {
+	case <-done:
+	case <-time.After(timeout):
+	}
 }
 
 func (m *Model) cycleCatalogLetter(delta int) {

@@ -361,3 +361,98 @@ func TestMatchAgainstCatalogMultiSeasonAltTitlesAndNoFalsePositives(t *testing.T
 		t.Fatalf("expected BuildIndex ByFolder to prefer exact MALID match (31240), got ok=%v id=%d", ok, it.Node.ID)
 	}
 }
+
+func TestMatchSequelsSpecialsAndRelations(t *testing.T) {
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+
+	catEntries := []catalog.Entry{
+		{ID: 1, MALID: 29803, Name: "Overlord", Path: "Animes/Letra O", Title: "Overlord"},
+		{ID: 2, MALID: 21, Name: "One Piece", Path: "Animes/Letra O", Title: "One Piece"},
+		{ID: 3, MALID: 40748, Name: "Jujutsu Kaisen", Path: "Animes/Letra J", Title: "Jujutsu Kaisen"},
+		{ID: 4, MALID: 356, Name: "Fate-stay night", Path: "Animes/Letra F", Title: "Fate/stay night"},
+		{ID: 5, MALID: 38000, Name: "Kimetsu no Yaiba", Path: "Animes/Letra K", Title: "Kimetsu no Yaiba"},
+		{ID: 6, MALID: 37430, Name: "Tensei shitara Slime Datta Ken", Path: "Animes/Letra T", Title: "Tensei shitara Slime Datta Ken"},
+		{ID: 7, MALID: 5081, Name: "Bakemonogatari", Path: "Animes/Letra B", Title: "Bakemonogatari"},
+		{ID: 8, MALID: 19, Name: "Monster", Path: "Animes/Letra M", Title: "Monster"},
+	}
+
+	// Mock MAL API v2 returning `/anime/{id}?fields=related_anime` (2-hop chain: Owarimonogatari -> Nisemonogatari -> Bakemonogatari).
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/anime/11597":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": 11597,
+				"related_anime": []map[string]any{
+					{"node": map[string]any{"id": 5081, "title": "Bakemonogatari"}, "relation_type": "prequel"},
+				},
+			})
+		case "/v2/anime/31181":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": 31181,
+				"related_anime": []map[string]any{
+					{"node": map[string]any{"id": 11597, "title": "Nisemonogatari"}, "relation_type": "prequel"},
+				},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 0, "related_anime": []any{}})
+		}
+	}))
+	defer srv.Close()
+
+	items := []UserAnimeItem{
+		{Node: AnimeNode{ID: 48895, Title: "Overlord IV"}, ListStatus: ListStatus{Status: StatusWatching}},
+		{Node: AnimeNode{ID: 48896, Title: "Overlord Movie 3: Sei Oukoku-hen"}},
+		{Node: AnimeNode{ID: 31138, Title: "Overlord Ple Ple Pleiades"}},
+		{Node: AnimeNode{ID: 50410, Title: "One Piece Film: Red"}},
+		{Node: AnimeNode{ID: 485610, Title: "Gekijouban Jujutsu Kaisen 0"}},
+		{Node: AnimeNode{ID: 22297, Title: "Fate/stay night [Unlimited Blade Works]"}},
+		{Node: AnimeNode{ID: 47778, Title: "Kimetsu no Yaiba: Yuukaku-hen", AlternativeTitles: AltTitles{En: "Demon Slayer: Kimetsu no Yaiba Entertainment District Arc"}}},
+		{Node: AnimeNode{ID: 41487, Title: "Tensura Nikki: Tensei shitara Slime Datta Ken"}},
+		{Node: AnimeNode{ID: 11597, Title: "Nisemonogatari"}, ListStatus: ListStatus{Status: StatusPlanToWatch}},
+		{Node: AnimeNode{ID: 31181, Title: "Owarimonogatari"}, ListStatus: ListStatus{Status: StatusPlanToWatch}},
+		// Single-word prefix safety: "Monster" in catalog MUST NOT match "Monster Musume"!
+		{Node: AnimeNode{ID: 30307, Title: "Monster Musume no Iru Nichijou"}},
+	}
+
+	pre := MatchAgainstCatalog(items, catEntries)
+	// First 8 items must match locally without relation API calls; Monogatari items wait for relation resolution.
+	localWants := []string{
+		"Animes/Letra O/Overlord",
+		"Animes/Letra O/Overlord",
+		"Animes/Letra O/Overlord",
+		"Animes/Letra O/One Piece",
+		"Animes/Letra J/Jujutsu Kaisen",
+		"Animes/Letra F/Fate-stay night",
+		"Animes/Letra K/Kimetsu no Yaiba",
+		"Animes/Letra T/Tensei shitara Slime Datta Ken",
+	}
+	for i, want := range localWants {
+		if got := pre[i].AnitsuFolder(); got != want {
+			t.Errorf("local match %d (%q): got %q, want %q", i, items[i].Node.Title, got, want)
+		}
+	}
+	if got := pre[10].AnitsuFolder(); got != "" {
+		t.Fatalf("expected zero false match for %q vs Monster, got %q", items[10].Node.Title, got)
+	}
+
+	cli := NewClientWithBases(srv.URL+"/v2", srv.URL+"/oauth", "", "", Token{
+		AccessToken: "tok",
+		ExpiresAt:   time.Now().Add(time.Hour).Unix(),
+	}, false)
+	rels, changed := ResolveMissingRelations(context.Background(), cli, pre, 20)
+	if !changed {
+		t.Fatalf("expected ResolveMissingRelations to fetch missing edges")
+	}
+	post := MatchAgainstCatalogWithRelations(items, catEntries, rels)
+	if got := post[8].AnitsuFolder(); got != "Animes/Letra B/Bakemonogatari" {
+		t.Errorf("expected Nisemonogatari -> Bakemonogatari via 1-hop relation, got %q", got)
+	}
+	if got := post[9].AnitsuFolder(); got != "Animes/Letra B/Bakemonogatari" {
+		t.Errorf("expected Owarimonogatari -> Bakemonogatari via 2-hop relation, got %q", got)
+	}
+	if got := post[10].AnitsuFolder(); got != "" {
+		t.Errorf("expected Monster Musume to stay unmatched after relation check, got %q", got)
+	}
+}

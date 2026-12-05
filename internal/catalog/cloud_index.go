@@ -16,7 +16,7 @@ import (
 
 const (
 	CloudFoldersCacheTTL = 2 * time.Hour
-	cloudIndexMaxCalls   = 150
+	cloudIndexMaxCalls   = 500
 	cloudIndexWorkers    = 6
 )
 
@@ -36,7 +36,7 @@ type cloudFoldersCache struct {
 	Entries   []Entry `json:"entries"`
 }
 
-const cloudFoldersSchemaVersion = 1
+const cloudFoldersSchemaVersion = 2
 
 func LoadCloudFoldersCache(maxAge time.Duration) ([]Entry, bool) {
 	return loadFolderIndexCache(config.CloudFoldersCachePath(), maxAge)
@@ -119,7 +119,7 @@ func fetchCategoryFolders(
 		return nil, nil
 	}
 
-	scanCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	scanCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
 
 	rootItems, err := listFn(scanCtx, "")

@@ -3,6 +3,7 @@ package lists
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -43,29 +44,35 @@ func ResolvePath(nameOrPath string) string {
 	return filepath.Join(config.ListsDir(), paths.SafeName(s)+".txt")
 }
 
-// Load reads a plain-text download list (one remote path per line, `#` comments,
+// Load reads a plain-text download list (one target per line, `#` comments,
 // blank lines ignored), preserving order and removing exact duplicates.
 func Load(filePath string) ([]string, error) {
-	resolved := ResolvePath(filePath)
+	return loadFromExactPath(ResolvePath(filePath))
+}
+
+func loadFromExactPath(resolved string) ([]string, error) {
 	f, err := os.Open(resolved)
 	if err != nil {
 		return nil, fmt.Errorf("abrir lista %s: %w", resolved, err)
 	}
 	defer f.Close()
 
+	items, err := ParseReader(f)
+	if err != nil {
+		return nil, fmt.Errorf("ler lista %s: %w", resolved, err)
+	}
+	return items, nil
+}
+
+// ParseReader parses plain-text target entries from r, preserving order and
+// removing comments, blank lines, and exact duplicates.
+func ParseReader(r io.Reader) ([]string, error) {
 	seen := make(map[string]struct{})
 	var items []string
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
-		line := strings.TrimRight(sc.Text(), "\r\n")
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		// Keep any meaningful trailing space on Anitsu folder names unless the whole
-		// line was indented, while trimming leading spaces and slashes.
-		item := strings.TrimLeft(line, " \t/")
+		item := paths.NormalizeTargetLine(sc.Text())
 		if item == "" {
 			continue
 		}
@@ -76,33 +83,165 @@ func Load(filePath string) ([]string, error) {
 		items = append(items, item)
 	}
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("ler lista %s: %w", resolved, err)
+		return nil, err
 	}
 	return items, nil
+}
+
+// ParseBytes parses plain-text target entries from data using ParseReader.
+func ParseBytes(data []byte) ([]string, error) {
+	return ParseReader(strings.NewReader(string(data)))
+}
+
+// FormatBytes formats normalized list items into canonical UTF-8 file contents.
+func FormatBytes(items []string) ([]byte, int) {
+	return formatListContent("# Lista de downloads aniCLI (um caminho por linha; suporta local: e remote:)", items)
+}
+
+func formatListContent(header string, items []string) ([]byte, int) {
+	var b strings.Builder
+	b.WriteString(header)
+	if !strings.HasSuffix(header, "\n") {
+		b.WriteByte('\n')
+	}
+	seen := make(map[string]struct{}, len(items))
+	count := 0
+	for _, it := range items {
+		norm := paths.NormalizeTargetLine(it)
+		if norm == "" {
+			continue
+		}
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		b.WriteString(norm)
+		b.WriteByte('\n')
+		count++
+	}
+	return []byte(b.String()), count
 }
 
 // Save writes a plain-text download list atomically.
 func Save(filePath string, items []string) (string, error) {
 	resolved := ResolvePath(filePath)
-	var b strings.Builder
-	b.WriteString("# Lista de downloads aniCLI (um caminho remoto por linha)\n")
-	seen := make(map[string]struct{}, len(items))
-	for _, it := range items {
-		it = strings.TrimLeft(strings.TrimRight(it, "\r\n"), " \t/")
-		if it == "" || strings.HasPrefix(it, "#") {
-			continue
-		}
-		if _, dup := seen[it]; dup {
-			continue
-		}
-		seen[it] = struct{}{}
-		b.WriteString(it)
-		b.WriteByte('\n')
-	}
-	if err := config.WriteFileSecure(resolved, []byte(b.String())); err != nil {
+	data, _ := formatListContent("# Lista de downloads aniCLI (um caminho por linha; suporta local: e remote:)", items)
+	if err := config.WriteFileSecure(resolved, data); err != nil {
 		return "", err
 	}
 	return resolved, nil
+}
+
+// Import loads entries from an external plain-text file and saves or merges
+// them into config.ListsDir().
+func Import(srcPath, destName string, merge bool) (string, int, error) {
+	src := paths.ExpandLocalPath(srcPath)
+	if src == "" {
+		return "", 0, fmt.Errorf("informe o arquivo de lista de origem")
+	}
+	items, err := loadFromExactPath(src)
+	if err != nil {
+		return "", 0, err
+	}
+	if len(items) == 0 {
+		return "", 0, fmt.Errorf("arquivo %s não contém itens válidos", src)
+	}
+
+	name := strings.TrimSpace(destName)
+	if name == "" {
+		base := filepath.Base(src)
+		ext := filepath.Ext(base)
+		name = strings.TrimSuffix(base, ext)
+	}
+	var targetPath string
+	if strings.ContainsRune(name, filepath.Separator) || strings.ContainsRune(name, '/') {
+		targetPath = paths.ExpandLocalPath(name)
+	} else {
+		clean := name
+		if strings.HasSuffix(strings.ToLower(clean), ".txt") || strings.HasSuffix(strings.ToLower(clean), ".list") {
+			clean = strings.TrimSuffix(clean, filepath.Ext(clean))
+		}
+		safe := paths.SafeName(clean)
+		if safe == "" {
+			safe = "lista"
+		}
+		targetPath = filepath.Join(config.ListsDir(), safe+".txt")
+	}
+
+	if merge {
+		return Add(targetPath, items)
+	}
+	savedPath, err := Save(targetPath, items)
+	if err != nil {
+		return "", 0, err
+	}
+	return savedPath, len(items), nil
+}
+
+// Export writes a saved list to an external plain-text file (0644 atomic write).
+// If destPath points to a directory, <list>.txt is created inside it.
+func Export(nameOrPath, destPath string) (string, int, error) {
+	items, err := Load(nameOrPath)
+	if err != nil {
+		return "", 0, err
+	}
+	dest := paths.ExpandLocalPath(destPath)
+	if dest == "" {
+		return "", 0, fmt.Errorf("informe o arquivo ou pasta de destino para exportar")
+	}
+	baseName := strings.TrimSpace(nameOrPath)
+	baseName = strings.TrimSuffix(filepath.Base(baseName), filepath.Ext(baseName))
+	if baseName == "" || baseName == "." {
+		baseName = "lista"
+	}
+	if strings.HasSuffix(dest, "/") || strings.HasSuffix(dest, string(filepath.Separator)) {
+		dest = filepath.Join(dest, paths.SafeName(baseName)+".txt")
+	} else if info, serr := os.Stat(dest); serr == nil && info.IsDir() {
+		dest = filepath.Join(dest, paths.SafeName(baseName)+".txt")
+	}
+
+	dir := filepath.Dir(dest)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", 0, fmt.Errorf("criar diretório %s: %w", dir, err)
+	}
+	data, count := formatListContent("# Lista exportada aniCLI (Anitsu / local: / remote:)", items)
+	tmp, err := os.CreateTemp(dir, ".export-*")
+	if err != nil {
+		return "", 0, fmt.Errorf("criar arquivo temporário: %w", err)
+	}
+	tmpName := tmp.Name()
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return "", 0, err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return "", 0, err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return "", 0, err
+	}
+	if err := os.Rename(tmpName, dest); err != nil {
+		_ = os.Remove(tmpName)
+		return "", 0, err
+	}
+	return dest, count, nil
+}
+
+// ExportToWriter streams a saved list in plain-text format to w.
+func ExportToWriter(nameOrPath string, w io.Writer) (int, error) {
+	items, err := Load(nameOrPath)
+	if err != nil {
+		return 0, err
+	}
+	data, count := formatListContent("# Lista exportada aniCLI (Anitsu / local: / remote:)", items)
+	if _, err := w.Write(data); err != nil {
+		return 0, err
+	}
+	return count, nil
 }
 
 func Add(filePath string, entries []string) (string, int, error) {
@@ -133,7 +272,9 @@ func Remove(filePath string, targets []string) (int, error) {
 	}
 	drop := make(map[string]struct{}, len(targets))
 	for _, t := range targets {
-		drop[strings.TrimLeft(strings.TrimRight(t, "\r\n"), " \t/")] = struct{}{}
+		if norm := paths.NormalizeTargetLine(t); norm != "" {
+			drop[norm] = struct{}{}
+		}
 	}
 	kept := make([]string, 0, len(existing))
 	removed := 0

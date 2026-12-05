@@ -260,6 +260,16 @@ func parseRcloneTime(raw string) time.Time {
 	return time.Time{}
 }
 
+func isInternalSyncEntry(rel string) bool {
+	parts := strings.Split(strings.Trim(strings.ReplaceAll(rel, "\\", "/"), "/"), "/")
+	for _, p := range parts {
+		if strings.HasPrefix(strings.ToLower(p), ".anicli") {
+			return true
+		}
+	}
+	return false
+}
+
 // ListRemote lists archives (and subdirectories when non-recursive) in
 // opts.RemoteDir via `rclone lsjson`.
 func ListRemote(ctx context.Context, opts ListOptions) ([]RemoteEntry, error) {
@@ -308,6 +318,9 @@ func ListRemote(ctx context.Context, opts ListOptions) ([]RemoteEntry, error) {
 		}
 		isArch := !it.IsDir && IsArchiveName(name)
 		if !opts.IncludeAll {
+			if isInternalSyncEntry(rel) {
+				continue
+			}
 			if it.IsDir && opts.Recursive {
 				continue
 			}

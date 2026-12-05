@@ -18,8 +18,8 @@ func TestBuildPlanSingleAnimeMultiSeasonLCA(t *testing.T) {
 	if plan.CommonDirName != "Re-Zero" {
 		t.Fatalf("CommonDirName = %q, want Re-Zero", plan.CommonDirName)
 	}
-	if got := plan.DefaultContainerName(); got != "Re-Zero.tar.enc" {
-		t.Fatalf("DefaultContainerName = %q, want Re-Zero.tar.enc", got)
+	if got := plan.DefaultContainerName(); got != "RZ.tar.enc" {
+		t.Fatalf("DefaultContainerName = %q, want RZ.tar.enc", got)
 	}
 	want := []string{
 		"Re-Zero/Season 1/ep2.mkv",
@@ -42,8 +42,8 @@ func TestBuildPlanMultiAnimeInOwnDirectories(t *testing.T) {
 	if plan.CommonDirName != "Animes" {
 		t.Fatalf("CommonDirName = %q, want Animes", plan.CommonDirName)
 	}
-	if got := plan.DefaultContainerName(); got != "Animes.tar.enc" {
-		t.Fatalf("DefaultContainerName = %q, want Animes.tar.enc", got)
+	if got := plan.DefaultContainerName(); got != "A.tar.enc" {
+		t.Fatalf("DefaultContainerName = %q, want A.tar.enc", got)
 	}
 	if plan.Items[0].RelPath != "Bleach/ep01.mkv" ||
 		plan.Items[1].RelPath != "Re-Zero/ep01.mkv" {
@@ -56,7 +56,7 @@ func TestBuildPlanSingleAnimeNestedReleaseAndBucketEdgeCases(t *testing.T) {
 	p86 := BuildPlan([]PlannedItem{
 		{RemotePath: "Animes/0-9/86 Eighty-Six/[ANSK] 86 Eighty-Six [BD 1080p]/86 - Eighty Six BD 01-11/01.mkv", Size: 100},
 	})
-	if p86.CommonDirName != "86 Eighty-Six" || p86.DefaultContainerName() != "86 Eighty-Six.tar.enc" {
+	if p86.CommonDirName != "86 Eighty-Six" || p86.DefaultContainerName() != "86ES.tar.enc" {
 		t.Fatalf("86 CommonDirName=%q container=%q", p86.CommonDirName, p86.DefaultContainerName())
 	}
 	want86 := "86 Eighty-Six/_ANSK_ 86 Eighty-Six [BD 1080p]/86 - Eighty Six BD 01-11/01.mkv"
@@ -122,6 +122,30 @@ func TestSafeNameReservedAndInvalidChars(t *testing.T) {
 	}
 }
 
+func TestAnimeInitials(t *testing.T) {
+	cases := map[string]string{
+		"Sousou no Frieren":                 "SNF",
+		"Mob Psycho 100":                    "MP100",
+		"86 Eighty-Six":                     "86ES",
+		"86-EightySix":                      "86E",
+		"Re-Zero":                           "RZ",
+		"Re:Zero kara Hajimeru Isekai Seikatsu": "RZKHIS",
+		"Overlord":                          "O",
+		"JoJo's Bizarre Adventure":          "JBA",
+		"Frieren: Beyond Journey’s End":     "FBJE",
+		"Steins;Gate 0":                     "SG0",
+		"Sword Art Online 2nd Season":       "SAO2S",
+		"Übel Blatt":                        "UB",
+		".hack//Sign":                       "HS",
+		"---":                               "",
+	}
+	for in, want := range cases {
+		if got := AnimeInitials(in); got != want {
+			t.Errorf("AnimeInitials(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestAnitsuBucketHelpers(t *testing.T) {
 	cases := map[string]string{
 		"Re-Zero.tar.enc":        "Letra R",
@@ -143,5 +167,127 @@ func TestAnitsuBucketHelpers(t *testing.T) {
 	}
 	if !IsAnitsuBucketFolder("0-9") || !IsAnitsuBucketFolder("Letra r") || IsAnitsuBucketFolder("Animes") {
 		t.Fatalf("unexpected IsAnitsuBucketFolder results")
+	}
+}
+
+func TestMixedTargetParseFormatAndPartition(t *testing.T) {
+	locEnc := FormatLocalTarget("/tmp/animes/Re-Zero")
+	if locEnc != "local:/tmp/animes/Re-Zero" {
+		t.Fatalf("FormatLocalTarget = %q", locEnc)
+	}
+	remEnc := FormatRemotePartialTarget("gdrive:Animes/Weird|Name.tar.enc", "Re-Zero/Show #01.mkv")
+	ptRem := ParseTarget(remEnc)
+	if ptRem.Kind != TargetRemotePartial || ptRem.RemoteArchive != "gdrive:Animes/Weird|Name.tar.enc" || ptRem.InnerPath != "Re-Zero/Show #01.mkv" {
+		t.Fatalf("ParseTarget(remote) = %+v", ptRem)
+	}
+	ptAni := ParseTarget("Animes/Letra N/Narue no Sekai ")
+	if ptAni.Kind != TargetAnitsu || ptAni.AnitsuPath != "Animes/Letra N/Narue no Sekai " {
+		t.Fatalf("ParseTarget(anitsu) = %+v", ptAni)
+	}
+	anitsu, locals, remotes := PartitionTargets([]string{ptAni.Raw, locEnc, remEnc})
+	if len(anitsu) != 1 || len(locals) != 1 || len(remotes) != 1 {
+		t.Fatalf("unexpected PartitionTargets counts: %v %v %v", anitsu, locals, remotes)
+	}
+	b, l, _ := FormatTargetDisplay(remEnc)
+	if b != "[Rem]" || l != "Show #01.mkv" {
+		t.Fatalf("FormatTargetDisplay(remote) = (%q, %q)", b, l)
+	}
+	b2, l2, _ := FormatTargetDisplay(locEnc)
+	if b2 != "[Local]" || l2 != "Re-Zero" {
+		t.Fatalf("FormatTargetDisplay(local) = (%q, %q)", b2, l2)
+	}
+}
+
+func TestNyaaTargetParseFormatAndPartition(t *testing.T) {
+	mag := "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Sousou+no+Frieren"
+	ptBare := ParseTarget(mag)
+	if ptBare.Kind != TargetNyaa || ptBare.NyaaSource != mag || ptBare.InnerPath != "" {
+		t.Fatalf("ParseTarget(bare magnet) = %+v", ptBare)
+	}
+
+	nyaaPart := FormatNyaaTarget("https://nyaa.si/view/1890001", "Season 2/ep01.mkv")
+	ptPart := ParseTarget(nyaaPart)
+	if ptPart.Kind != TargetNyaa || ptPart.NyaaSource != "https://nyaa.si/view/1890001" || ptPart.InnerPath != "Season 2/ep01.mkv" {
+		t.Fatalf("ParseTarget(nyaa partial) = %+v", ptPart)
+	}
+
+	tg := PartitionAllTargets([]string{
+		"Animes/Letra F/Frieren",
+		FormatLocalTarget("/tmp/ep.mkv"),
+		FormatRemotePartialTarget("gdrive:Animes/X.tar.enc", "X/01.mkv"),
+		nyaaPart,
+		ptBare.Raw,
+	})
+	if len(tg.Anitsu) != 1 || len(tg.Locals) != 1 || len(tg.Remotes) != 1 || len(tg.Nyaas) != 2 {
+		t.Fatalf("unexpected PartitionAllTargets: %+v", tg)
+	}
+	b, l, _ := FormatTargetDisplay(ptBare.Raw)
+	if b != "[Nyaa]" || l != "Sousou no Frieren" {
+		t.Fatalf("FormatTargetDisplay(magnet) = (%q, %q)", b, l)
+	}
+	bP, lP, _ := FormatTargetDisplay(nyaaPart)
+	if bP != "[Nyaa]" || lP != "ep01.mkv" {
+		t.Fatalf("FormatTargetDisplay(nyaa partial) = (%q, %q)", bP, lP)
+	}
+}
+
+func TestDestOverrideParseNormalizeAndRebase(t *testing.T) {
+	remLine := "remote:gdrive:Animes/Letra N/NGNL_Extras.tar.enc|Extras => No Game No Life/[2014] No Game No Life/[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]/Extras"
+	pt := ParseTarget(remLine)
+	if pt.Kind != TargetRemotePartial ||
+		pt.RemoteArchive != "gdrive:Animes/Letra N/NGNL_Extras.tar.enc" ||
+		pt.InnerPath != "Extras" ||
+		pt.DestOverride != "No Game No Life/[2014] No Game No Life/[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]/Extras" {
+		t.Fatalf("ParseTarget(remote override) = %+v", pt)
+	}
+	_, _, detail := FormatTargetDisplay(remLine)
+	if !strings.Contains(detail, "-> No Game No Life/[2014] No Game No Life/[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]/Extras") {
+		t.Fatalf("expected FormatTargetDisplay detail to show destination override, got %q", detail)
+	}
+
+	// Magnet query params containing '=' must never split without surrounding whitespace around '=>'.
+	mag := "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Foo=Bar => Anime/Extras"
+	ptMag := ParseTarget(mag)
+	if ptMag.Kind != TargetNyaa || !strings.Contains(ptMag.NyaaSource, "dn=Foo=Bar") || ptMag.DestOverride != "Anime/Extras" {
+		t.Fatalf("ParseTarget(magnet with =>) = %+v", ptMag)
+	}
+
+	// Sanitization drops traversal segments while keeping valid folder structure.
+	if got := CleanDestOverride("/../No Game No Life/./Extras/"); got != "No Game No Life/Extras" {
+		t.Fatalf("CleanDestOverride = %q", got)
+	}
+
+	// Rebase folder without double nesting ("Extras/... => .../Extras" -> ".../Extras/...").
+	gotFolder := RebaseRelPathWithOverride("Extras/Sub/NCOP.mkv", "Extras", pt.DestOverride)
+	wantFolder := "No Game No Life/[2014] No Game No Life/[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]/Extras/Sub/NCOP.mkv"
+	if gotFolder != wantFolder {
+		t.Fatalf("RebaseRelPathWithOverride(folder) = %q, want %q", gotFolder, wantFolder)
+	}
+
+	// Wrapped folder (e.g. Nyaa "[Group] Release/Extras/PV.mkv" selected via "|Extras").
+	gotWrapped := RebaseRelPathWithOverride("[Group] NGNL/Extras/PV.mkv", "Extras", pt.DestOverride)
+	wantWrapped := "No Game No Life/[2014] No Game No Life/[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]/Extras/PV.mkv"
+	if gotWrapped != wantWrapped {
+		t.Fatalf("RebaseRelPathWithOverride(wrapped) = %q, want %q", gotWrapped, wantWrapped)
+	}
+
+	// Single file into directory containing a dot ("Dr.STONE") must nest inside directory, not rename to Dr.STONE!
+	gotDotDir := RebaseRelPathWithOverride("Extras/SP01.mkv", "Extras/SP01.mkv", "Dr.STONE")
+	if gotDotDir != "Dr.STONE/SP01.mkv" {
+		t.Fatalf("RebaseRelPathWithOverride(single file -> dot dir) = %q", gotDotDir)
+	}
+
+	// Single file with matching extension renames target file explicitly.
+	gotRename := RebaseRelPathWithOverride("Extras/SP01.mkv", "Extras/SP01.mkv", "Anime/Extras/Special 01.mkv")
+	if gotRename != "Anime/Extras/Special 01.mkv" {
+		t.Fatalf("RebaseRelPathWithOverride(single file rename) = %q", gotRename)
+	}
+
+	tg := PartitionAllTargets([]string{
+		"Animes/Letra N/No Game No Life",
+		remLine,
+	})
+	if !tg.HasDestOverrides || len(tg.Anitsu) != 1 || len(tg.AnitsuTargets) != 1 || len(tg.Remotes) != 1 {
+		t.Fatalf("PartitionAllTargets override mismatch: %+v", tg)
 	}
 }
