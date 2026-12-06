@@ -79,7 +79,8 @@ func AnimeInitials(name string) string {
 }
 
 // DefaultContainerName returns the default container filename (without directory,
-// ending in ".tar.enc") derived from the anime's uppercase initials.
+// ending in ".tar.enc") derived from the anime's folder/title name with spaces
+// replaced by underscores (e.g. "No Game No Life" -> "No_Game_No_Life.tar.enc").
 func (p Plan) DefaultContainerName() string {
 	baseTitle := strings.TrimSpace(p.CommonDirName)
 	if baseTitle == "" && len(p.Items) == 1 {
@@ -87,11 +88,8 @@ func (p Plan) DefaultContainerName() string {
 		ext := path.Ext(base)
 		baseTitle = strings.TrimSuffix(base, ext)
 	}
-	if initials := AnimeInitials(baseTitle); initials != "" {
-		return ContainerFilename("", initials)
-	}
-	if baseTitle != "" {
-		return ContainerFilename("", baseTitle)
+	if fields := strings.Fields(baseTitle); len(fields) > 0 {
+		return ContainerFilename("", strings.Join(fields, "_"))
 	}
 	return "anitsu-archive.tar.enc"
 }
@@ -181,7 +179,7 @@ func BuildPlanWithFolders(items []PlannedItem, knownAnimeFolders []string) Plan 
 
 	knownSegs := make([][]string, 0, len(knownAnimeFolders))
 	for _, kf := range knownAnimeFolders {
-		if ks := SplitRemote(kf); len(ks) > 0 {
+		if ks := splitPlanRemoteSegs(kf); len(ks) > 0 {
 			knownSegs = append(knownSegs, ks)
 		}
 	}
@@ -191,7 +189,7 @@ func BuildPlanWithFolders(items []PlannedItem, knownAnimeFolders []string) Plan 
 	var commonAnimeAncestor []string
 
 	for i, it := range items {
-		segs := SplitRemote(it.RemotePath)
+		segs := splitPlanRemoteSegs(it.RemotePath)
 		splitAll[i] = segs
 		var dirSegs []string
 		if len(segs) > 1 {
@@ -260,6 +258,13 @@ func BuildPlanWithFolders(items []PlannedItem, knownAnimeFolders []string) Plan 
 		CommonDirName: commonDirName,
 		Items:         planned,
 	}
+}
+
+func splitPlanRemoteSegs(remotePath string) []string {
+	if _, rel, ok := SplitWorldsubPath(remotePath); ok && rel != "" {
+		return SplitRemote(rel)
+	}
+	return SplitRemote(remotePath)
 }
 
 func matchKnownFolderIndex(dirSegs []string, knownSegs [][]string) int {

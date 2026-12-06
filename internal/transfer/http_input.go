@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/paths"
 )
 
@@ -112,12 +113,44 @@ func StartHTTPReadSeekerServer(
 
 // StartReaderAtHTTPInput exposes a thread-safe io.ReaderAt of exact known size
 // over a loopback HTTP Range server (e.g., decrypted .tar.enc slices).
+// When ra implements inspect.ContextReaderAt, incoming HTTP request cancellations
+// propagate immediately into range fetches.
 func StartReaderAtHTTPInput(ctx context.Context, filename string, ra io.ReaderAt, size int64) (string, func(), error) {
 	if ra == nil {
 		return "", nil, errors.New("ReaderAt nil para servidor HTTP")
 	}
-	return StartHTTPReadSeekerServer(ctx, filename, size, func(context.Context) (io.ReadSeeker, error) {
+	cra, isCtxRA := ra.(inspect.ContextReaderAt)
+	return StartHTTPReadSeekerServer(ctx, filename, size, func(reqCtx context.Context) (io.ReadSeeker, error) {
+		if isCtxRA {
+			return io.NewSectionReader(&readerAtCtxAdapter{ctx: reqCtx, ra: cra}, 0, size), nil
+		}
 		return io.NewSectionReader(ra, 0, size), nil
+	})
+}
+
+type readerAtCtxAdapter struct {
+	ctx context.Context
+	ra  inspect.ContextReaderAt
+}
+
+func (a *readerAtCtxAdapter) ReadAt(p []byte, off int64) (int, error) {
+	return a.ra.ReadAtContext(a.ctx, p, off)
+}
+
+// StartStreamHTTPInput exposes any offset-seekable sequential stream over an
+// ephemeral loopback HTTP Range server backed by a 512 KiB buffered reader
+// with automatic forward drain and stream repositioning on seeks.
+func StartStreamHTTPInput(
+	ctx context.Context,
+	filename string,
+	totalSize int64,
+	openAt func(reqCtx context.Context, offset int64) (io.ReadCloser, error),
+) (string, func(), error) {
+	if openAt == nil {
+		return "", nil, errors.New("função openAt nil para entrada HTTP")
+	}
+	return StartHTTPReadSeekerServer(ctx, filename, totalSize, func(reqCtx context.Context) (io.ReadSeeker, error) {
+		return NewSeekableStreamReader(reqCtx, totalSize, 512*1024, openAt), nil
 	})
 }
 
@@ -135,31 +168,50 @@ func StartRemoteHTTPInput(ctx context.Context, client *anitsu.Client, remotePath
 		}
 		totalSize = pr.Total
 	}
-	return StartHTTPReadSeekerServer(ctx, remotePath, totalSize, func(reqCtx context.Context) (io.ReadSeeker, error) {
-		return &remoteRangeReadSeeker{
-			ctx:        reqCtx,
-			client:     client,
-			remotePath: remotePath,
-			size:       totalSize,
-		}, nil
+	return StartStreamHTTPInput(ctx, remotePath, totalSize, func(reqCtx context.Context, off int64) (io.ReadCloser, error) {
+		resp, err := client.OpenDownload(reqCtx, remotePath, off, -1)
+		if err != nil {
+			return nil, err
+		}
+		return resp.Body, nil
 	})
 }
 
+// NewSeekableStreamReader wraps a sequential offset-openable stream with
+// buffering, small-gap forward draining (<=256 KiB), and lazy Range repositioning
+// on seeks, implementing io.ReadSeekCloser.
+func NewSeekableStreamReader(
+	ctx context.Context,
+	totalSize int64,
+	bufSize int,
+	openAt func(ctx context.Context, offset int64) (io.ReadCloser, error),
+) io.ReadSeekCloser {
+	if bufSize <= 0 {
+		bufSize = 256 * 1024
+	}
+	return &remoteRangeReadSeeker{
+		ctx:     ctx,
+		openAt:  openAt,
+		size:    totalSize,
+		bufSize: bufSize,
+	}
+}
+
 type remoteRangeReadSeeker struct {
-	ctx        context.Context
-	client     *anitsu.Client
-	remotePath string
-	size       int64
-	pos        int64
-	streamPos  int64
-	resp       *http.Response
-	br         *bufio.Reader
+	ctx       context.Context
+	openAt    func(ctx context.Context, offset int64) (io.ReadCloser, error)
+	size      int64
+	bufSize   int
+	pos       int64
+	streamPos int64
+	rc        io.ReadCloser
+	br        *bufio.Reader
 }
 
 func (r *remoteRangeReadSeeker) closeStream() {
-	if r.resp != nil {
-		_ = r.resp.Body.Close()
-		r.resp = nil
+	if r.rc != nil {
+		_ = r.rc.Close()
+		r.rc = nil
 	}
 	r.br = nil
 }
@@ -198,6 +250,9 @@ func (r *remoteRangeReadSeeker) Read(p []byte) (int, error) {
 	if r.size >= 0 && r.pos >= r.size {
 		return 0, io.EOF
 	}
+	if len(p) == 0 {
+		return 0, nil
+	}
 
 	const maxForwardDrain = 256 * 1024
 	if r.br != nil && r.pos != r.streamPos {
@@ -214,16 +269,22 @@ func (r *remoteRangeReadSeeker) Read(p []byte) (int, error) {
 	}
 
 	if r.br == nil {
-		resp, err := r.client.OpenDownload(r.ctx, r.remotePath, r.pos, -1)
+		rc, err := r.openAt(r.ctx, r.pos)
 		if err != nil {
 			return 0, err
 		}
-		r.resp = resp
-		r.br = bufio.NewReaderSize(resp.Body, 512*1024)
+		r.rc = rc
+		r.br = bufio.NewReaderSize(rc, r.bufSize)
 		r.streamPos = r.pos
 	}
 
-	n, err := r.br.Read(p)
+	readBuf := p
+	if r.size >= 0 {
+		if rem := r.size - r.pos; int64(len(readBuf)) > rem {
+			readBuf = p[:int(rem)]
+		}
+	}
+	n, err := r.br.Read(readBuf)
 	r.pos += int64(n)
 	r.streamPos += int64(n)
 	if err != nil && !errors.Is(err, io.EOF) {

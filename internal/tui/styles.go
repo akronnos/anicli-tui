@@ -202,6 +202,161 @@ func dividerLine(w int) string {
 	return styleDim.Render(strings.Repeat("─", w))
 }
 
+// wrapWords wraps text cleanly to maxWidth terminal cells on space boundaries
+// (keeping tokens like "[PT-BR]" and "2.0" together), falling back to separator
+// or rune splits only when a single token is wider than maxWidth.
+func wrapWords(s string, maxWidth int) string {
+	if maxWidth <= 0 || s == "" {
+		return s
+	}
+	rawLines := strings.Split(s, "\n")
+	out := make([]string, 0, len(rawLines))
+	for _, raw := range rawLines {
+		if runewidth.StringWidth(raw) <= maxWidth {
+			out = append(out, raw)
+			continue
+		}
+		out = append(out, wrapSingleParagraph(raw, maxWidth)...)
+	}
+	return strings.Join(out, "\n")
+}
+
+func wrapSingleParagraph(s string, maxWidth int) []string {
+	leadLen := 0
+	for leadLen < len(s) && s[leadLen] == ' ' {
+		leadLen++
+	}
+	lead := ""
+	if leadLen > 0 && leadLen < maxWidth-4 {
+		lead = s[:leadLen]
+	}
+	words := strings.Fields(s)
+	if len(words) == 0 {
+		return []string{""}
+	}
+
+	var lines []string
+	cur := lead
+	curW := runewidth.StringWidth(cur)
+	firstInLine := true
+
+	appendHardToken := func(tok string) {
+		r := []rune(tok)
+		for len(r) > 0 {
+			w := 0
+			cut := 0
+			lastSep := -1
+			for i, ch := range r {
+				rw := runewidth.RuneWidth(ch)
+				if w+rw > maxWidth {
+					break
+				}
+				w += rw
+				cut = i + 1
+				if ch == '/' || ch == '_' || ch == '-' || ch == ']' {
+					lastSep = i + 1
+				}
+			}
+			if cut == 0 {
+				cut = 1
+			}
+			if lastSep > 0 && lastSep < len(r) && lastSep*100 >= cut*45 {
+				cut = lastSep
+			}
+			lines = append(lines, string(r[:cut]))
+			r = r[cut:]
+		}
+	}
+
+	for _, w := range words {
+		ww := runewidth.StringWidth(w)
+		if firstInLine {
+			if curW+ww <= maxWidth {
+				cur += w
+				curW += ww
+				firstInLine = false
+				continue
+			}
+			if cur != "" {
+				lines = append(lines, cur)
+				cur = ""
+				curW = 0
+			}
+			if ww <= maxWidth {
+				cur = w
+				curW = ww
+				firstInLine = false
+			} else {
+				appendHardToken(w)
+				firstInLine = true
+			}
+			continue
+		}
+		if curW+1+ww <= maxWidth {
+			cur += " " + w
+			curW += 1 + ww
+			continue
+		}
+		lines = append(lines, cur)
+		cur = ""
+		curW = 0
+		if ww <= maxWidth {
+			cur = w
+			curW = ww
+			firstInLine = false
+		} else {
+			appendHardToken(w)
+			firstInLine = true
+		}
+	}
+	if !firstInLine && cur != "" {
+		lines = append(lines, cur)
+	}
+	if len(lines) == 0 {
+		return []string{""}
+	}
+	return lines
+}
+
+// formatChipLines packs bracketed tag chips like "[1080p]", "[PT-BR]" onto
+// lines of at most maxWidth cells without ever splitting inside a single chip.
+func formatChipLines(tags []string, maxWidth int) []string {
+	if len(tags) == 0 || maxWidth <= 0 {
+		return nil
+	}
+	var out []string
+	cur := ""
+	curW := 0
+	for _, t := range tags {
+		chip := "[" + t + "]"
+		cw := runewidth.StringWidth(chip)
+		if cw > maxWidth {
+			if cur != "" {
+				out = append(out, cur)
+				cur = ""
+				curW = 0
+			}
+			out = append(out, wrapSingleParagraph(chip, maxWidth)...)
+			continue
+		}
+		if cur == "" {
+			cur = chip
+			curW = cw
+		} else if curW+1+cw <= maxWidth {
+			cur += " " + chip
+			curW += 1 + cw
+		} else {
+			out = append(out, cur)
+			cur = chip
+			curW = cw
+		}
+	}
+	if cur != "" {
+		out = append(out, cur)
+	}
+	return out
+}
+
 func renderProgressBar(pct float64, width int) string {
 	if width < 4 {
 		width = 4

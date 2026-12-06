@@ -248,7 +248,7 @@ func (m *Model) rematchMAL() {
 	if len(m.malRelations) == 0 {
 		m.malRelations = mal.LoadRelationsCache()
 	}
-	entries := catalog.MergeEntries(m.catAll, m.cloudFolders)
+	entries := catalog.MergeEntries(m.allCatalogEntries(), m.cloudFolders)
 	m.malMatched = mal.MatchAgainstCatalogWithRelations(m.malRaw, entries, m.malRelations)
 	m.malIndex = mal.BuildIndex(m.malMatched)
 	m.filterMAL()
@@ -501,10 +501,10 @@ func (m *Model) openMALEditFromCurrentTab() {
 			}
 			m.openMALEditFor(malID, h.Name, eps, ex)
 		}
-	case TabBrowser:
+		case TabBrowser:
 		if len(m.visFiles) > 0 && m.browserCur < len(m.visFiles) {
 			rp := paths.JoinRemote(m.curPath, m.visFiles[m.browserCur].Name)
-			matched := catalog.MatchCovers(m.catAll, []string{rp})
+			matched := catalog.MatchCovers(m.allCatalogEntries(), []string{rp})
 			for _, e := range matched {
 				eps := 0
 				if e.Episodes != nil {
@@ -601,6 +601,10 @@ func (m *Model) handleMALKey(key string) (tea.Model, tea.Cmd) {
 		if !m.catLoading {
 			m.catLoading = true
 			cmds = append(cmds, m.cmdLoadCatalog(true))
+		}
+		if !m.wsLoading {
+			m.wsLoading = true
+			cmds = append(cmds, m.cmdLoadWorldsubCatalog(true))
 		}
 		if m.client != nil && !m.cloudLoading {
 			m.cloudLoading = true

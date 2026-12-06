@@ -84,9 +84,11 @@ func (e *StatusError) Is(target error) bool {
 
 // Client is a high-performance, concurrency-safe Anitsu Cloud client.
 type Client struct {
-	base    string
-	apiHTTP *http.Client
-	dlHTTP  *http.Client
+	base         string
+	worldsubBase string
+	publicGDI    bool
+	apiHTTP      *http.Client
+	dlHTTP       *http.Client
 
 	mu      sync.RWMutex
 	session auth.Session
@@ -177,6 +179,44 @@ func NewClientWithSession(base string, session auth.Session, persist bool) (*Cli
 	}, nil
 }
 
+// NewPublicClient creates a sessionless Client for public endpoints such as World Cloud.
+func NewPublicClient(base string) *Client {
+	b := strings.TrimRight(strings.TrimSpace(base), "/")
+	if b == "" {
+		b = DefaultWorldsubBase
+	}
+	wsBase := b
+	publicGDI := true
+	if strings.Contains(strings.ToLower(b), "twicestans") {
+		wsBase = DefaultWorldsubBase
+		publicGDI = false
+	}
+	return &Client{
+		base:         b,
+		worldsubBase: wsBase,
+		publicGDI:    publicGDI,
+		apiHTTP:      &http.Client{Transport: NewTunedTransport(false), Timeout: 30 * time.Second},
+		dlHTTP:       &http.Client{Transport: NewDownloadTransport()},
+	}
+}
+
+// SetWorldsubBase overrides the base URL used for World Cloud requests (handy for tests).
+func (c *Client) SetWorldsubBase(base string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.worldsubBase = strings.TrimRight(strings.TrimSpace(base), "/")
+}
+
+// IsPublicOnly reports whether the client has no Anitsu session/cookie configured.
+func (c *Client) IsPublicOnly() bool {
+	if c == nil {
+		return true
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.session == nil && c.cookie == ""
+}
+
 func (c *Client) Base() string { return c.base }
 
 // CloseIdleDownloads drops idle download sockets (useful when recovering from
@@ -194,6 +234,9 @@ func (c *Client) getCookie(ctx context.Context) (string, error) {
 	c.mu.RUnlock()
 
 	if sess == nil {
+		if cookie == "" {
+			return "", ErrUnauthorized
+		}
 		return cookie, nil
 	}
 	if !auth.NeedsRefresh(sess, time.Now().Unix()) {
@@ -324,6 +367,9 @@ func (c *Client) doAPI(ctx context.Context, endpoint string, q url.Values, accep
 }
 
 func (c *Client) List(ctx context.Context, remotePath string) (*DirectoryListing, error) {
+	if target, ok := c.worldsubTarget(remotePath); ok {
+		return c.listWorldsub(ctx, target)
+	}
 	q := url.Values{}
 	q.Set("path", remotePath)
 	resp, err := c.doAPI(ctx, "/api/files", q, true)
@@ -339,6 +385,9 @@ func (c *Client) List(ctx context.Context, remotePath string) (*DirectoryListing
 }
 
 func (c *Client) Search(ctx context.Context, query string) (*SearchResponse, error) {
+	if isWorldsubHost(c.base) || c.IsPublicOnly() {
+		return c.searchWorldsub(ctx, query)
+	}
 	q := url.Values{}
 	q.Set("q", query)
 	resp, err := c.doAPI(ctx, "/api/search", q, true)
@@ -356,6 +405,9 @@ func (c *Client) Search(ctx context.Context, query string) (*SearchResponse, err
 // Probe fetches the file size without downloading the body via `Range: bytes=0-0`
 // (HEAD is not supported on nuvem.twicestans.moe).
 func (c *Client) Probe(ctx context.Context, remotePath string) (ProbeResult, error) {
+	if target, ok := c.worldsubTarget(remotePath); ok {
+		return c.probeWorldsub(ctx, target)
+	}
 	cookie, err := c.getCookie(ctx)
 	if err != nil {
 		return ProbeResult{}, err
@@ -432,6 +484,9 @@ func (c *Client) Probe(ctx context.Context, remotePath string) (ProbeResult, err
 // requests `bytes=start-end`; if start > 0 && end < 0, requests `bytes=start-`;
 // otherwise performs a plain full GET.
 func (c *Client) OpenDownload(ctx context.Context, remotePath string, start, end int64) (*http.Response, error) {
+	if target, ok := c.worldsubTarget(remotePath); ok {
+		return c.openDownloadWorldsub(ctx, target, start, end)
+	}
 	cookie, err := c.getCookie(ctx)
 	if err != nil {
 		return nil, err
@@ -496,7 +551,11 @@ func (c *Client) OpenDownload(ctx context.Context, remotePath string, start, end
 // ScanFolder recursively walks a remote Anitsu directory using bounded parallel
 // workers (6 concurrent API calls) for fast discovery of large anime trees.
 func (c *Client) ScanFolder(ctx context.Context, root string, onSeen func(count int)) ([]RemoteFile, error) {
-	root = strings.Trim(root, "/")
+	if target, ok := c.worldsubTarget(root); ok {
+		root = target
+	} else {
+		root = strings.Trim(root, "/")
+	}
 	var (
 		mu       sync.Mutex
 		files    []RemoteFile
@@ -611,6 +670,9 @@ func (c *Client) ResolveTargets(ctx context.Context, targets []string, onSeen fu
 
 	for _, raw := range targets {
 		target := strings.Trim(raw, "/")
+		if norm, ok := c.worldsubTarget(raw); ok {
+			target = norm
+		}
 		if target == "" {
 			continue
 		}

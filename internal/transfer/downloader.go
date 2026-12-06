@@ -657,7 +657,7 @@ func downloadSequential(
 			}
 			retryMsg = fmt.Sprintf("↻ Reconectando download (%d/%d)…", consecutiveErrs, maxSeqErrs)
 			tracker.SetActivity(retryMsg)
-			sleepTransferBackoff(ctx, consecutiveErrs-1)
+			SleepTransferBackoff(ctx, consecutiveErrs-1)
 			continue
 		}
 
@@ -696,7 +696,7 @@ func downloadSequential(
 				readErr = context.Canceled
 				break
 			}
-			n, rerr := readOnceWithIdleTimeout(reqCtx, resp.Body, reqCancel, buf, GetReadIdleTimeout())
+			n, rerr := ReadOnceWithIdleTimeout(reqCtx, resp.Body, reqCancel, buf, GetReadIdleTimeout())
 			if n > 0 {
 				consecutiveErrs = 0
 				if retryMsg != "" {
@@ -746,7 +746,7 @@ func downloadSequential(
 		}
 		retryMsg = fmt.Sprintf("↻ Retomando download (%d/%d)…", consecutiveErrs, maxSeqErrs)
 		tracker.SetActivity(retryMsg)
-		sleepTransferBackoff(ctx, consecutiveErrs-1)
+		SleepTransferBackoff(ctx, consecutiveErrs-1)
 	}
 	return os.Rename(partPath, dest)
 }
@@ -880,7 +880,7 @@ func downloadParallelWriteAt(
 					return
 				}
 				if attempt > 0 {
-					sleepTransferBackoff(dlCtx, stalls)
+					SleepTransferBackoff(dlCtx, stalls)
 					if dlCtx.Err() != nil {
 						return
 					}
@@ -947,7 +947,7 @@ func downloadParallelWriteAt(
 						readErr = context.Canceled
 						break
 					}
-					n, rerr := readOnceWithIdleTimeout(reqCtx, resp.Body, reqCancel, buf, GetReadIdleTimeout())
+					n, rerr := ReadOnceWithIdleTimeout(reqCtx, resp.Body, reqCancel, buf, GetReadIdleTimeout())
 					if n > 0 {
 						stalls = 0
 						if retryMsg != "" {

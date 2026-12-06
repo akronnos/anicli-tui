@@ -80,6 +80,9 @@ func NewRootCmd(launchTUI TUILauncher) *cobra.Command {
 }
 
 func Execute(launchTUI TUILauncher) int {
+	archive.EnableWarmServePool(true)
+	defer archive.CloseWarmServes()
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -107,13 +110,23 @@ func newTUICmd(launchTUI TUILauncher) *cobra.Command {
 }
 
 func requireClient(ctx context.Context) (*anitsu.Client, config.Settings, error) {
+	return requireClientForTargets(ctx, nil)
+}
+
+func requireClientForTargets(ctx context.Context, targets []string) (*anitsu.Client, config.Settings, error) {
 	settings, err := config.Load()
 	if err != nil {
 		return nil, settings, err
 	}
+	if config.IsWorldsubBaseURL(settings.BaseURL) {
+		return anitsu.NewPublicClient(settings.BaseURL), settings, nil
+	}
 	sess, err := auth.LoadSession()
 	if err != nil {
 		if errors.Is(err, auth.ErrNoSess) {
+			if len(targets) > 0 && paths.AllWorldsubTargets(targets) {
+				return anitsu.NewPublicClient(""), settings, nil
+			}
 			return nil, settings, errors.New("você não está autenticado; execute `anicli login` primeiro")
 		}
 		return nil, settings, err
@@ -129,6 +142,30 @@ func requireClient(ctx context.Context) (*anitsu.Client, config.Settings, error)
 		return nil, settings, err
 	}
 	return client, settings, nil
+}
+
+func loadCombinedCatalogForTargets(ctx context.Context, targets []string, refresh bool, onProgress func(done, total int)) []catalog.Entry {
+	wantAnitsu := len(targets) == 0
+	wantWorldsub := len(targets) == 0
+	for _, t := range targets {
+		if paths.IsWorldsubTarget(t) {
+			wantWorldsub = true
+		} else if strings.TrimSpace(t) != "" {
+			wantAnitsu = true
+		}
+	}
+	var anitsuEntries, wsEntries []catalog.Entry
+	if wantAnitsu {
+		anitsuEntries, _ = catalog.LoadOrFetch(ctx, refresh, onProgress)
+	}
+	if wantWorldsub {
+		var pfn func(done, total int)
+		if !wantAnitsu {
+			pfn = onProgress
+		}
+		wsEntries, _ = catalog.LoadOrFetchWorldsub(ctx, refresh, pfn)
+	}
+	return catalog.MergeEntries(anitsuEntries, wsEntries)
 }
 
 // --- Auth commands ---
@@ -329,17 +366,42 @@ func newLsCmd() *cobra.Command {
 		Short: "Lista pastas e arquivos na nuvem Anitsu",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			client, _, err := requireClient(cmd.Context())
-			if err != nil {
-				return err
-			}
 			remotePath := ""
 			if len(args) > 0 {
 				remotePath = args[0]
 			}
-			listing, err := client.List(cmd.Context(), remotePath)
+			var targetCheck []string
+			if strings.TrimSpace(remotePath) != "" {
+				targetCheck = []string{remotePath}
+			}
+			client, _, err := requireClientForTargets(cmd.Context(), targetCheck)
 			if err != nil {
 				return err
+			}
+			var listing *anitsu.DirectoryListing
+			normWS := paths.NormalizeWorldsubTarget(remotePath)
+			if normWS == paths.WorldsubTargetPrefix || normWS == paths.WorldsubTargetPrefix+"/0:" || (remotePath == "" && client.IsPublicOnly()) {
+				entries, werr := catalog.LoadOrFetchWorldsub(cmd.Context(), false, nil)
+				if werr != nil {
+					return werr
+				}
+				wsFiles := make([]anitsu.FileInfo, 0, len(entries))
+				for _, e := range entries {
+					rel := strings.TrimPrefix(e.Folder(), paths.WorldsubTargetPrefix+"/0:/")
+					wsFiles = append(wsFiles, anitsu.FileInfo{
+						Name:        rel,
+						IsDirectory: true,
+					})
+				}
+				listing = &anitsu.DirectoryListing{
+					Path:  paths.WorldsubTargetPrefix + "/0:",
+					Files: wsFiles,
+				}
+			} else {
+				listing, err = client.List(cmd.Context(), remotePath)
+				if err != nil {
+					return err
+				}
 			}
 			files := append([]anitsu.FileInfo(nil), listing.Files...)
 			sort.Slice(files, func(i, j int) bool {
@@ -381,14 +443,15 @@ func newLsCmd() *cobra.Command {
 
 func newSearchCmd() *cobra.Command {
 	var (
-		useServer bool
-		useLocal  bool
-		refresh   bool
-		limit     int
+		useServer    bool
+		useLocal     bool
+		worldsubOnly bool
+		refresh      bool
+		limit        int
 	)
 	cmd := &cobra.Command{
 		Use:   "search <consulta>",
-		Short: "Busca global no catálogo local + nuvem Anitsu (/api/search)",
+		Short: "Busca global no catálogo local (Anitsu + World Cloud) e /api/search",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			query := strings.Join(args, " ")
@@ -398,9 +461,27 @@ func newSearchCmd() *cobra.Command {
 			var serverHits []catalog.ServerHit
 
 			if !useServer {
-				entries, err := catalog.LoadOrFetch(ctx, refresh, nil)
+				var entries []catalog.Entry
+				var err error
+				if worldsubOnly {
+					entries, err = catalog.LoadOrFetchWorldsub(ctx, refresh, nil)
+				} else {
+					entries, err = catalog.LoadOrFetch(ctx, refresh, nil)
+					if err != nil {
+						if useLocal {
+							fmt.Fprintf(os.Stderr, "Aviso: catálogo Anitsu indisponível (%v)\n", err)
+						}
+					}
+					wsEntries, werr := catalog.LoadOrFetchWorldsub(ctx, refresh, nil)
+					if werr != nil && len(entries) == 0 {
+						err = werr
+					} else {
+						err = nil
+						entries = catalog.MergeEntries(entries, wsEntries)
+					}
+				}
 				if err != nil {
-					if useLocal {
+					if useLocal || worldsubOnly {
 						return err
 					}
 					fmt.Fprintf(os.Stderr, "Aviso: catálogo local indisponível (%v)\n", err)
@@ -409,21 +490,23 @@ func newSearchCmd() *cobra.Command {
 				}
 			}
 
-			if !useLocal {
+			if !useLocal && !worldsubOnly {
 				client, _, err := requireClient(ctx)
 				if err != nil {
 					if useServer {
 						return err
 					}
-				} else if res, serr := client.Search(ctx, query); serr != nil {
-					if useServer {
-						return serr
-					}
-					fmt.Fprintf(os.Stderr, "Aviso: busca na nuvem falhou (%v)\n", serr)
-				} else {
-					serverHits = make([]catalog.ServerHit, len(res.Results))
-					for i, r := range res.Results {
-						serverHits[i] = catalog.ServerHit{Name: r.Name, Path: r.Path, Kind: r.Kind}
+				} else if !client.IsPublicOnly() || useServer {
+					if res, serr := client.Search(ctx, query); serr != nil {
+						if useServer {
+							return serr
+						}
+						fmt.Fprintf(os.Stderr, "Aviso: busca na nuvem falhou (%v)\n", serr)
+					} else {
+						serverHits = make([]catalog.ServerHit, len(res.Results))
+						for i, r := range res.Results {
+							serverHits[i] = catalog.ServerHit{Name: r.Name, Path: r.Path, Kind: r.Kind}
+						}
 					}
 				}
 			}
@@ -444,6 +527,9 @@ func newSearchCmd() *cobra.Command {
 					fmt.Println("\nOutros resultados (aproximados):")
 				}
 				var metaParts []string
+				if paths.IsWorldsubTarget(h.Path) {
+					metaParts = append(metaParts, "World Cloud")
+				}
 				if h.Kind != "" {
 					metaParts = append(metaParts, h.Kind)
 				}
@@ -467,6 +553,7 @@ func newSearchCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&useServer, "server", false, "Consultar apenas /api/search no servidor Anitsu")
 	cmd.Flags().BoolVar(&useLocal, "local", false, "Consultar apenas o catálogo local (sem login)")
+	cmd.Flags().BoolVar(&worldsubOnly, "worldsub", false, "Buscar apenas no catálogo World Cloud (worldfansub.xyz)")
 	cmd.Flags().BoolVar(&refresh, "refresh", false, "Atualizar cache do catálogo antes de buscar")
 	cmd.Flags().IntVar(&limit, "limit", 30, "Máximo de resultados exibidos (0 = todos)")
 	return cmd
@@ -474,17 +561,28 @@ func newSearchCmd() *cobra.Command {
 
 func newCatalogCmd() *cobra.Command {
 	var (
-		letter  string
-		refresh bool
-		limit   int
+		letter       string
+		refresh      bool
+		worldsubOnly bool
+		limit        int
 	)
 	cmd := &cobra.Command{
 		Use:   "catalog",
-		Short: "Lista o catálogo de animes com metadados (ano, nota, episódios)",
+		Short: "Lista o catálogo de animes com metadados (Anitsu / World Cloud)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			entries, err := catalog.LoadOrFetch(cmd.Context(), refresh, func(done, total int) {
-				fmt.Fprintf(os.Stderr, "\rCarregando catálogo: %d/%d", done, total)
-			})
+			var (
+				entries []catalog.Entry
+				err     error
+			)
+			if worldsubOnly {
+				entries, err = catalog.LoadOrFetchWorldsub(cmd.Context(), refresh, func(done, total int) {
+					fmt.Fprintf(os.Stderr, "\rCarregando World Cloud: %d/%d", done, total)
+				})
+			} else {
+				entries, err = catalog.LoadOrFetch(cmd.Context(), refresh, func(done, total int) {
+					fmt.Fprintf(os.Stderr, "\rCarregando catálogo: %d/%d", done, total)
+				})
+			}
 			if err != nil {
 				return err
 			}
@@ -509,6 +607,7 @@ func newCatalogCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&letter, "letter", "", "Filtrar por letra inicial (A-Z ou #)")
 	cmd.Flags().BoolVar(&refresh, "refresh", false, "Forçar atualização do cache do catálogo")
+	cmd.Flags().BoolVar(&worldsubOnly, "worldsub", false, "Listar o catálogo do World Cloud (worldfansub.xyz)")
 	cmd.Flags().IntVar(&limit, "limit", 40, "Máximo de itens exibidos (0 = todos)")
 	return cmd
 }
@@ -574,7 +673,7 @@ func newInspectCmd() *cobra.Command {
 			default:
 				if st, serr := os.Stat(raw); serr == nil && !st.IsDir() {
 					info, err = inspect.InspectLocal(ctx, raw)
-				} else if strings.Contains(raw, ":") && !strings.HasPrefix(strings.ToLower(raw), "http") {
+				} else if strings.Contains(raw, ":") && !strings.HasPrefix(strings.ToLower(raw), "http") && !paths.IsWorldsubTarget(raw) {
 					settings, _ := config.Load()
 					fmt.Fprintf(os.Stderr, "Inspecionando arquivo remoto rclone: %s...\n", raw)
 					info, err = archive.InspectRemotePlainFile(ctx, raw, archive.RemoteInspectOptions{
@@ -583,7 +682,7 @@ func newInspectCmd() *cobra.Command {
 						RcloneFlags: settings.RcloneFlags,
 					})
 				} else {
-					client, _, cerr := requireClient(ctx)
+					client, _, cerr := requireClientForTargets(ctx, []string{pt.AnitsuPath})
 					if cerr != nil {
 						return cerr
 					}
@@ -744,7 +843,7 @@ func newSizeCmd() *cobra.Command {
 				settings config.Settings
 			)
 			if len(tg.Anitsu) > 0 {
-				client, settings, err = requireClient(ctx)
+				client, settings, err = requireClientForTargets(ctx, tg.Anitsu)
 				if err != nil {
 					return err
 				}
@@ -949,7 +1048,7 @@ func newDownloadCmd() *cobra.Command {
 				settings config.Settings
 			)
 			if len(anitsuT) > 0 {
-				client, settings, err = requireClient(ctx)
+				client, settings, err = requireClientForTargets(ctx, anitsuT)
 				if err != nil {
 					return err
 				}
@@ -1000,7 +1099,7 @@ func newDownloadCmd() *cobra.Command {
 				}
 				var catEntries []catalog.Entry
 				if (len(anitsuT) > 0 || len(nyaaT) > 0) && (includeCovers || includeOST) {
-					catEntries, _ = catalog.LoadOrFetch(ctx, false, nil)
+					catEntries = loadCombinedCatalogForTargets(ctx, anitsuT, false, nil)
 				}
 				renderer := NewProgressRenderer(os.Stderr)
 				tracker := transfer.NewTracker("Download", renderer.Update)
@@ -1049,7 +1148,7 @@ func newDownloadCmd() *cobra.Command {
 
 			var catEntries []catalog.Entry
 			if includeCovers || includeOST {
-				catEntries, _ = catalog.LoadOrFetch(ctx, false, nil)
+				catEntries = loadCombinedCatalogForTargets(ctx, targets, false, nil)
 			}
 			plan := transfer.BuildPlanWithExtras(ctx, files, transfer.PlanExtrasOptions{
 				Client:        client,
@@ -1138,7 +1237,7 @@ func newStreamCmd() *cobra.Command {
 				settings config.Settings
 			)
 			if len(anitsuAll) > 0 {
-				client, settings, err = requireClient(ctx)
+				client, settings, err = requireClientForTargets(ctx, anitsuAll)
 				if err != nil {
 					return err
 				}
@@ -1185,7 +1284,7 @@ func newStreamCmd() *cobra.Command {
 
 			var catEntries []catalog.Entry
 			if includeCovers || includeOST {
-				catEntries, _ = catalog.LoadOrFetch(ctx, false, nil)
+				catEntries = loadCombinedCatalogForTargets(ctx, targets, false, nil)
 			}
 
 			// Decide batches: single combined container (default) or one per entry (--per-entry).
@@ -1317,7 +1416,7 @@ func newStreamCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&listFile, "list", "l", "", "Arquivo ou nome de lista de downloads")
 	cmd.Flags().BoolVar(&perEntry, "per-entry", false, "Gerar um contêiner .tar.enc separado para cada item da lista")
-	cmd.Flags().StringVarP(&containerName, "container", "n", "", "Nome do contêiner (padrão: iniciais do anime)")
+	cmd.Flags().StringVarP(&containerName, "container", "n", "", "Nome do contêiner (padrão: nome do anime)")
 	cmd.Flags().StringVarP(&remoteDir, "remote", "r", "", "Destino rclone (ex.: gdrive:Animes)")
 	extras.register(cmd)
 	reencFlags.register(cmd)
@@ -1448,7 +1547,7 @@ func newUploadCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&perEntry, "per-entry", false, "Gerar um contêiner .tar.enc separado para cada argumento")
-	cmd.Flags().StringVarP(&containerName, "container", "n", "", "Nome do contêiner (padrão: iniciais do anime)")
+	cmd.Flags().StringVarP(&containerName, "container", "n", "", "Nome do contêiner (padrão: nome do anime)")
 	cmd.Flags().StringVarP(&remoteDir, "remote", "r", "", "Destino rclone (ex.: gdrive:Animes)")
 	reencFlags.register(cmd)
 	cmd.Flags().StringVar(&driveChunkSize, "drive-chunk-size", "", "Tamanho de chunk Google Drive do rclone (ex.: 64M)")
@@ -1482,9 +1581,9 @@ func newCoversCmd() *cobra.Command {
 			if outDir == "" {
 				outDir = settings.DownloadDir
 			}
-			entries, err := catalog.LoadOrFetch(ctx, refresh, nil)
-			if err != nil {
-				return err
+			entries := loadCombinedCatalogForTargets(ctx, targets, refresh, nil)
+			if len(entries) == 0 {
+				return errors.New("nenhum catálogo disponível para buscar capas")
 			}
 			saved, err := transfer.DownloadCoversOnly(ctx, targets, entries, outDir, func(done, total int, name string) {
 				fmt.Fprintf(os.Stderr, "\rCapas [%d/%d] %s", done, total, truncateStr(name, 40))

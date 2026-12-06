@@ -326,6 +326,9 @@ func normalizeSourceTargetLine(raw string) string {
 	if looksLikeBareMagnetOrNyaaURL(trimmed) {
 		return FormatNyaaTarget(trimmed, "")
 	}
+	if IsWorldsubTarget(trimmed) {
+		return NormalizeWorldsubTarget(leftTrim)
+	}
 	return strings.TrimLeft(line, " \t/")
 }
 
@@ -484,7 +487,19 @@ func FormatTargetDisplay(raw string) (badge, label, detail string) {
 				name = segs[len(segs)-1]
 			}
 		}
-		badge, label, detail = "[Anitsu]", name, pt.AnitsuPath
+		if _, rel, ok := SplitWorldsubPath(pt.AnitsuPath); ok {
+			if rel == "" {
+				name = "World Cloud"
+			} else if rsegs := SplitRemote(rel); len(rsegs) > 0 {
+				name = strings.TrimSpace(rsegs[len(rsegs)-1])
+				if name == "" {
+					name = rsegs[len(rsegs)-1]
+				}
+			}
+			badge, label, detail = "[World]", name, pt.AnitsuPath
+		} else {
+			badge, label, detail = "[Anitsu]", name, pt.AnitsuPath
+		}
 	}
 	if pt.DestOverride != "" {
 		if detail != "" {

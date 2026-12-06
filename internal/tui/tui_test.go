@@ -859,12 +859,27 @@ func TestSelectionClearedAfterListStreamAndDownload(t *testing.T) {
 		t.Fatalf("expected 2 saved items in minha-lista, got len=%d err=%v", len(items), err)
 	}
 
-	// 2. Quick download ('d') clears selection; Download options modal ('D') preserves on Esc
-	//    and clears on Enter submit.
+	// 2. Both 'd' and 'D' open ModalDownload (prompting covers, OST, FFmpeg),
+	//    preserving selection on Esc and clearing on Enter submit.
+	m.tab = TabBrowser
 	m.selected = map[string]bool{"Animes/Letra R/Re-Zero": true}
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
-	if len(m.selected) != 0 || m.tab != TabTransfers {
-		t.Fatalf("expected 'd' download to clear selection and jump to TabTransfers, got len=%d tab=%d", len(m.selected), m.tab)
+	if m.modal != ModalDownload {
+		t.Fatalf("expected 'd' to open ModalDownload prompting covers/OST/FFmpeg, got %d", m.modal)
+	}
+	dlOut := ansi.Strip(m.viewModal(60, 22))
+	if !strings.Contains(dlOut, "Incluir capas") || !strings.Contains(dlOut, "Baixar OST junto") {
+		t.Fatalf("expected 'd' ModalDownload to prompt for cover and OST:\n%s", dlOut)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if len(m.selected) != 1 || m.modal != ModalNone {
+		t.Fatalf("expected Esc in 'd' ModalDownload to preserve selection, got len=%d modal=%d", len(m.selected), m.modal)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modal != ModalNone || len(m.selected) != 0 || m.tab != TabTransfers {
+		t.Fatalf("expected submitting 'd' ModalDownload to clear selection and jump to TabTransfers, got modal=%d len=%d tab=%d",
+			m.modal, len(m.selected), m.tab)
 	}
 	waitQueueIdle()
 
@@ -920,6 +935,10 @@ func TestSelectionClearedAfterListStreamAndDownload(t *testing.T) {
 	m.listPreview = []string{"Animes/Letra B/Bleach"}
 	m.selected = map[string]bool{"Animes/Letra R/Re-Zero": true}
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	if m.modal != ModalDownload {
+		t.Fatalf("expected 'd' in TabLists to open ModalDownload, got %d", m.modal)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if len(m.selected) != 1 || m.tab != TabTransfers {
 		t.Fatalf("expected direct TabLists download not to wipe unrelated selection, got len=%d tab=%d", len(m.selected), m.tab)
 	}
@@ -939,6 +958,10 @@ func TestSelectionClearedAfterListStreamAndDownload(t *testing.T) {
 	m.selected = map[string]bool{"Animes/Letra R/Re-Zero": true}
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	if m.modal != ModalDownload {
+		t.Fatalf("expected 'd' in ModalSelection to open ModalDownload, got %d", m.modal)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if m.modal != ModalNone || len(m.selected) != 0 || m.tab != TabTransfers {
 		t.Fatalf("expected download from ModalSelection to clear selection, got modal=%d len=%d tab=%d",
 			m.modal, len(m.selected), m.tab)
@@ -1673,5 +1696,188 @@ func TestSelectionModalSetDestinationWithTabSuggestions(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
 	if m.modal != ModalRemotePeek {
 		t.Fatalf("expected 'i' from ModalInspect to restore ModalRemotePeek, got %d", m.modal)
+	}
+}
+
+func TestInspectModalNarrowNoRightTruncation(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+
+	m := NewModel(context.Background())
+	m.authLoading = false
+	m.loggedIn = true
+
+	sampleInfo := inspect.VideoInfo{
+		Target:            "[Anitsu] Overlord - 01 [BD 1080p x265 AAC] [DUAL].mkv",
+		Container:         "Matroska / MKV",
+		FileSize:          (626*1024 + 205) * 1024,
+		DurationSec:       24*60 + 19,
+		OverallBitrateBPS: 3_600_000,
+		Video:             []inspect.VideoStream{{Codec: "HEVC", Width: 1920, Height: 1080, FPS: 23.976, BitDepth: 10}},
+		Audio: []inspect.AudioStream{
+			{Codec: "AAC", Channels: 2, SampleRate: 48000, Language: "ja", Title: "JPN AAC 2.0", Default: true},
+			{Codec: "AAC", Channels: 2, SampleRate: 48000, Language: "pt", Title: "PT-BR AAC 2.0"},
+		},
+		Subtitles: []inspect.SubtitleStream{
+			{Codec: "ASS/SSA", Language: "pt", Title: "Yami FULL", Default: true},
+			{Codec: "ASS/SSA", Language: "pt", Title: "Sinais/Placas"},
+			{Codec: "ASS/SSA", Language: "en", Title: "English"},
+		},
+		FontCount:    2,
+		ChapterCount: 0,
+		Engine:       "ffprobe",
+	}
+	sampleInfo.Score = inspect.Evaluate(sampleInfo)
+
+	m.inspectLoading = false
+	m.inspectInfo = &sampleInfo
+	m.inspectErr = ""
+	m.inspectTarget = sampleInfo.Target
+
+	for _, dim := range [][2]int{{46, 52}, {36, 60}} {
+		m.Update(tea.WindowSizeMsg{Width: dim[0], Height: dim[1]})
+		m.modalScroll = 0
+		m.modal = ModalInspect
+
+		stripped := ansi.Strip(m.View())
+		lines := strings.Split(stripped, "\n")
+		if len(lines) > dim[1] {
+			t.Fatalf("ModalInspect height overflow at %dx%d: %d > %d", dim[0], dim[1], len(lines), dim[1])
+		}
+		for li, ln := range lines {
+			if w := runewidth.StringWidth(ln); w > dim[0] {
+				t.Fatalf("ModalInspect line %d exceeded width %d (%d cols): %q", li, dim[0], w, ln)
+			}
+		}
+
+		// Score breakdown, container/motor, and stream tokens must wrap cleanly at word boundaries without right truncation.
+		if strings.Contains(stripped, "…") {
+			t.Fatalf("ModalInspect at %dx%d still truncated text with ellipsis:\n%s", dim[0], dim[1], stripped)
+		}
+		for _, want := range []string{
+			"Res ", "Cod ", "Bit ", "Áud ", "Leg ",
+			"ffprobe", "Motor:",
+			"626.2 MiB", "24:19", "3.60 Mbps",
+			"1920x1080", "23.98fps",
+			"PT-BR", "48.0kHz", "2.0",
+			"Yami FULL", "Sinais/Placas", "English",
+		} {
+			if !strings.Contains(stripped, want) {
+				t.Fatalf("ModalInspect at %dx%d missing unbroken token %q:\n%s", dim[0], dim[1], want, stripped)
+			}
+		}
+		if strings.Count(stripped, "/15") < 2 {
+			t.Fatalf("ModalInspect at %dx%d clipped Áud/Leg '/15' breakdown scores:\n%s", dim[0], dim[1], stripped)
+		}
+		for _, tag := range sampleInfo.Score.Tags {
+			chip := "[" + tag + "]"
+			if !strings.Contains(stripped, chip) {
+				t.Fatalf("ModalInspect at %dx%d split/missing tag chip %q:\n%s", dim[0], dim[1], chip, stripped)
+			}
+		}
+	}
+}
+
+func TestWorldsubPublicModeBrowseSearchAndModals(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+
+	m := NewModel(context.Background())
+	m.authLoading = false
+	m.loggedIn = false
+	m.Update(tea.WindowSizeMsg{Width: 36, Height: 20})
+
+	loginOut := ansi.Strip(m.View())
+	if !strings.Contains(loginOut, "[W] World Cloud") {
+		t.Fatalf("expected [W] World Cloud shortcut on login screen:\n%s", loginOut)
+	}
+
+	// Press 'W' to enter World Cloud without Anitsu authentication.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'W'}})
+	if !m.loggedIn || !m.isPublicOnlyMode() || m.curPath != "worldsub:/0:" {
+		t.Fatalf("expected public World Cloud mode at worldsub:/0:, got loggedIn=%v pub=%v cur=%q",
+			m.loggedIn, m.isPublicOnlyMode(), m.curPath)
+	}
+
+	wsEntries := []catalog.Entry{
+		{
+			ID:    -101,
+			Title: "Seitokai ni mo Ana wa Aru!",
+			Path:  "worldsub:/0:",
+			Name:  "Seitokai ni mo Ana wa Aru! [TV]",
+			Image: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx171234.jpg",
+		},
+		{
+			ID:    -202,
+			Title: "Oshi no Ko S03",
+			Path:  "worldsub:/0:/Oshi no Ko",
+			Name:  "Oshi no Ko S03",
+		},
+	}
+	m.Update(msgWorldsubCatalogLoaded{entries: wsEntries})
+
+	if len(m.visFiles) != 2 || !m.visFiles[0].IsDirectory {
+		t.Fatalf("expected 2 World Cloud folders in Acervo, got %+v", m.visFiles)
+	}
+	browserOut := ansi.Strip(m.View())
+	if !strings.Contains(browserOut, "World Cloud") {
+		t.Fatalf("expected World Cloud breadcrumb in Acervo:\n%s", browserOut)
+	}
+
+	// Select Seitokai (or second sorted item) and open ModalStream -> verify full underscore container name.
+	for i, f := range m.visFiles {
+		if strings.Contains(f.Name, "Seitokai") {
+			m.browserCur = i
+			break
+		}
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	if m.modal != ModalStream {
+		t.Fatalf("expected 's' on World Cloud folder to open ModalStream, got %d", m.modal)
+	}
+	if len(m.streamTargets) != 1 || m.streamTargets[0] != "worldsub:/0:/Seitokai ni mo Ana wa Aru! [TV]" {
+		t.Fatalf("unexpected World Cloud stream targets: %+v", m.streamTargets)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	// Global search in public World Cloud mode merges wsAll and shows WORLD badge.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+	m.gSearchInput.SetValue("Seitokai")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if len(m.gSearchHits) != 1 || m.gSearchHits[0].Path != "worldsub:/0:/Seitokai ni mo Ana wa Aru! [TV]" {
+		t.Fatalf("expected Seitokai World Cloud hit in TabSearch, got %+v", m.gSearchHits)
+	}
+	searchOut := ansi.Strip(m.View())
+	if !strings.Contains(searchOut, "WORLD") {
+		t.Fatalf("expected WORLD badge in TabSearch output:\n%s", searchOut)
+	}
+
+	// Press 'd' on Search hit -> opens ModalDownload directly without requiring Anitsu login.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	if m.modal != ModalDownload {
+		t.Fatalf("expected 'd' on World Cloud Search hit to open ModalDownload, got %d", m.modal)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	// Logged-in Anitsu mode at root "" pins World Cloud virtual bridge at index 0.
+	c, err := anitsu.NewClientWithCookie("https://nuvem.twicestans.moe", "sb-access-token=test")
+	if err != nil {
+		t.Fatalf("NewClientWithCookie: %v", err)
+	}
+	m.client = c
+	m.applyListing(&anitsu.DirectoryListing{
+		Path:  "",
+		Files: []anitsu.FileInfo{{Name: "Animes", IsDirectory: true}},
+	})
+	if len(m.visFiles) != 2 || m.visFiles[0].Name != "worldsub:/0:" {
+		t.Fatalf("expected World Cloud bridge pinned first at Anitsu root, got %+v", m.visFiles)
+	}
+	// Attempting 'd' directly on the root virtual bridge must warn rather than download the whole cloud.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
+	m.browserCur = 0
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	if m.modal != ModalNone || !strings.Contains(m.statusMsg, "Enter") {
+		t.Fatalf("expected warning toast instead of ModalDownload on root World Cloud bridge, got modal=%d msg=%q", m.modal, m.statusMsg)
 	}
 }

@@ -7,42 +7,94 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"anicli-tui/internal/anitsu"
 )
 
-// OrderedRangeReader downloads a remote file using N parallel HTTP Range
-// goroutines into a strictly bounded RAM ring buffer and exposes the bytes
-// sequentially via io.Reader (ideal for zero-disk tar streaming).
-type OrderedRangeReader struct {
-	ctx        context.Context
-	cancel     context.CancelFunc
-	client     *anitsu.Client
-	remotePath string
-	totalSize  int64
-	chunkSize  int64
-	threads    int
-	maxSlots   int
-	numChunks  int64
-	tracker    *Tracker
+const (
+	defaultRangeStragglerTimeout = 12 * time.Second
+	maxRangeStragglerAborts      = 2
+)
 
-	mu        sync.Mutex
-	cond      *sync.Cond
-	nextFetch int64
-	nextEmit  int64
-	ready     map[int64][]byte
-	bufPool   chan []byte
-	err       error
-	started   bool
-	closed    bool
+var rangeStragglerTimeoutNanos atomic.Int64
+
+func init() {
+	rangeStragglerTimeoutNanos.Store(int64(defaultRangeStragglerTimeout))
+}
+
+// GetRangeStragglerTimeout returns how long OrderedRangeReader waits for a
+// head-of-line chunk while >=2 later chunks are already buffered before retrying it.
+func GetRangeStragglerTimeout() time.Duration {
+	d := time.Duration(rangeStragglerTimeoutNanos.Load())
+	if d <= 0 {
+		return defaultRangeStragglerTimeout
+	}
+	return d
+}
+
+// SetRangeStragglerTimeout overrides the straggler timeout (primarily for tests)
+// and returns a restore function.
+func SetRangeStragglerTimeout(d time.Duration) func() {
+	if d <= 0 {
+		d = defaultRangeStragglerTimeout
+	}
+	prev := rangeStragglerTimeoutNanos.Swap(int64(d))
+	return func() {
+		rangeStragglerTimeoutNanos.Store(prev)
+	}
+}
+
+// RangeFetchFunc populates dst with the inclusive byte range [start, end].
+// Wrapping a failure in FatalRangeError (or returning anitsu.ErrRangeIgnored)
+// stops chunk retries immediately.
+type RangeFetchFunc func(ctx context.Context, start, end int64, dst []byte) error
+
+// FatalRangeError wraps non-retryable range fetch errors.
+type FatalRangeError struct {
+	Err error
+}
+
+func (e FatalRangeError) Error() string { return e.Err.Error() }
+func (e FatalRangeError) Unwrap() error { return e.Err }
+
+// OrderedRangeReader downloads a byte stream using N parallel Range goroutines
+// into a strictly bounded RAM ring buffer and exposes the bytes sequentially via
+// io.Reader (ideal for zero-disk tar streaming and fast remote restores).
+type OrderedRangeReader struct {
+	ctx       context.Context
+	cancel    context.CancelFunc
+	fetcher   RangeFetchFunc
+	totalSize int64
+	chunkSize int64
+	threads   int
+	maxSlots  int
+	numChunks int64
+	tracker   *Tracker
+
+	mu              sync.Mutex
+	cond            *sync.Cond
+	nextFetch       int64
+	nextEmit        int64
+	ready           map[int64][]byte
+	inFlightCancel  map[int64]context.CancelFunc
+	inFlightGen     map[int64]uint64
+	nextGen         uint64
+	attemptAborted  map[int64]bool
+	stragglerAborts map[int64]int
+	bufPool         chan []byte
+	err             error
+	started         bool
+	closed          bool
 
 	curBuf []byte
 	curOff int
 	wg     sync.WaitGroup
 }
 
-// NewOrderedRangeReader creates a bounded-RAM parallel HTTP Range reader.
-// ramBudgetBytes caps the maximum simultaneously buffered chunks in memory.
+// NewOrderedRangeReader creates a bounded-RAM parallel HTTP Range reader over
+// an Anitsu Cloud remote file.
 func NewOrderedRangeReader(
 	parent context.Context,
 	client *anitsu.Client,
@@ -52,6 +104,48 @@ func NewOrderedRangeReader(
 	chunkSize int64,
 	ramBudgetBytes int64,
 	tracker *Tracker,
+) *OrderedRangeReader {
+	fetcher := func(reqCtx context.Context, start, end int64, dst []byte) error {
+		fetchCtx, fetchCancel := context.WithCancel(reqCtx)
+		defer fetchCancel()
+
+		resp, err := client.OpenDownload(fetchCtx, remotePath, start, end)
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode == http.StatusOK {
+			_ = resp.Body.Close()
+			return anitsu.ErrRangeIgnored
+		}
+		if resp.StatusCode != http.StatusPartialContent {
+			_ = resp.Body.Close()
+			return fmt.Errorf("HTTP %d para range %d-%d", resp.StatusCode, start, end)
+		}
+		if crStart, ok := anitsu.ParseContentRangeStart(resp.Header.Get("Content-Range")); !ok || crStart != start {
+			_ = resp.Body.Close()
+			return fmt.Errorf("Content-Range inesperado (%s)", resp.Header.Get("Content-Range"))
+		}
+
+		_, rerr := ReadFullWithIdleTimeout(fetchCtx, resp.Body, fetchCancel, dst, GetReadIdleTimeout())
+		_ = resp.Body.Close()
+		if errors.Is(rerr, ErrReadIdleTimeout) {
+			client.CloseIdleDownloads()
+		}
+		return rerr
+	}
+	return NewFuncOrderedRangeReader(parent, totalSize, threads, chunkSize, ramBudgetBytes, tracker, fetcher)
+}
+
+// NewFuncOrderedRangeReader creates a bounded-RAM parallel Range reader backed
+// by any RangeFetchFunc implementation (Anitsu HTTP, rclone serve http, etc.).
+func NewFuncOrderedRangeReader(
+	parent context.Context,
+	totalSize int64,
+	threads int,
+	chunkSize int64,
+	ramBudgetBytes int64,
+	tracker *Tracker,
+	fetcher RangeFetchFunc,
 ) *OrderedRangeReader {
 	if threads < 1 {
 		threads = 1
@@ -82,18 +176,21 @@ func NewOrderedRangeReader(
 
 	ctx, cancel := context.WithCancel(parent)
 	r := &OrderedRangeReader{
-		ctx:        ctx,
-		cancel:     cancel,
-		client:     client,
-		remotePath: remotePath,
-		totalSize:  totalSize,
-		chunkSize:  chunkSize,
-		threads:    threads,
-		maxSlots:   maxSlots,
-		numChunks:  numChunks,
-		tracker:    tracker,
-		ready:      make(map[int64][]byte, maxSlots),
-		bufPool:    make(chan []byte, maxSlots),
+		ctx:             ctx,
+		cancel:          cancel,
+		fetcher:         fetcher,
+		totalSize:       totalSize,
+		chunkSize:       chunkSize,
+		threads:         threads,
+		maxSlots:        maxSlots,
+		numChunks:       numChunks,
+		tracker:         tracker,
+		ready:           make(map[int64][]byte, maxSlots),
+		inFlightCancel:  make(map[int64]context.CancelFunc, threads),
+		inFlightGen:     make(map[int64]uint64, threads),
+		attemptAborted:  make(map[int64]bool, threads),
+		stragglerAborts: make(map[int64]int, threads),
+		bufPool:         make(chan []byte, maxSlots),
 	}
 	r.cond = sync.NewCond(&r.mu)
 	return r
@@ -209,8 +306,9 @@ func (r *OrderedRangeReader) worker() {
 func (r *OrderedRangeReader) fetchChunkWithRetry(chunkIdx, start, end int64, expected int) ([]byte, error) {
 	buf := r.acquireBuf(expected)
 	var (
-		lastErr  error
-		retryMsg string
+		lastErr       error
+		retryMsg      string
+		prevStraggler bool
 	)
 	const maxAttempts = 8
 	for attempt := 0; attempt < maxAttempts; attempt++ {
@@ -222,8 +320,8 @@ func (r *OrderedRangeReader) fetchChunkWithRetry(chunkIdx, start, end int64, exp
 			r.releaseBuf(buf)
 			return nil, context.Canceled
 		}
-		if attempt > 0 {
-			sleepTransferBackoff(r.ctx, attempt-1)
+		if attempt > 0 && !prevStraggler {
+			SleepTransferBackoff(r.ctx, attempt-1)
 			if r.ctx.Err() != nil {
 				r.releaseBuf(buf)
 				return nil, r.ctx.Err()
@@ -233,48 +331,34 @@ func (r *OrderedRangeReader) fetchChunkWithRetry(chunkIdx, start, end int64, exp
 				return nil, context.Canceled
 			}
 		}
+		prevStraggler = false
 
-		reqCtx, reqCancel := context.WithCancel(r.ctx)
-		resp, err := r.client.OpenDownload(reqCtx, r.remotePath, start, end)
-		if err != nil {
-			reqCancel()
-			if r.ctx.Err() != nil {
-				r.releaseBuf(buf)
-				return nil, r.ctx.Err()
-			}
-			lastErr = err
-			if r.tracker != nil {
-				retryMsg = fmt.Sprintf("↻ Reconectando bloco %d/%d (tentativa %d/%d)…", chunkIdx+1, r.numChunks, attempt+2, maxAttempts)
-				r.tracker.SetActivity(retryMsg)
-			}
-			continue
-		}
-		if resp.StatusCode == http.StatusOK {
-			_ = resp.Body.Close()
-			reqCancel()
+		attemptCtx, attemptCancel := context.WithCancel(r.ctx)
+		r.mu.Lock()
+		if r.closed || r.err != nil {
+			r.mu.Unlock()
+			attemptCancel()
 			r.releaseBuf(buf)
-			return nil, anitsu.ErrRangeIgnored
+			return nil, r.ctx.Err()
 		}
-		if resp.StatusCode != http.StatusPartialContent {
-			_ = resp.Body.Close()
-			reqCancel()
-			lastErr = fmt.Errorf("HTTP %d para range %d-%d", resp.StatusCode, start, end)
-			if r.tracker != nil {
-				retryMsg = fmt.Sprintf("↻ HTTP %d no bloco %d/%d (tentativa %d/%d)…", resp.StatusCode, chunkIdx+1, r.numChunks, attempt+2, maxAttempts)
-				r.tracker.SetActivity(retryMsg)
-			}
-			continue
-		}
-		if crStart, ok := anitsu.ParseContentRangeStart(resp.Header.Get("Content-Range")); !ok || crStart != start {
-			_ = resp.Body.Close()
-			reqCancel()
-			lastErr = fmt.Errorf("Content-Range inesperado (%s)", resp.Header.Get("Content-Range"))
-			continue
-		}
+		r.nextGen++
+		gen := r.nextGen
+		r.inFlightCancel[chunkIdx] = attemptCancel
+		r.inFlightGen[chunkIdx] = gen
+		r.mu.Unlock()
 
-		_, rerr := readFullWithIdleTimeout(reqCtx, resp.Body, reqCancel, buf[:expected], GetReadIdleTimeout())
-		_ = resp.Body.Close()
-		reqCancel()
+		rerr := r.fetcher(attemptCtx, start, end, buf[:expected])
+
+		r.mu.Lock()
+		if r.inFlightGen[chunkIdx] == gen {
+			delete(r.inFlightCancel, chunkIdx)
+			delete(r.inFlightGen, chunkIdx)
+		}
+		wasStraggler := r.attemptAborted[chunkIdx]
+		delete(r.attemptAborted, chunkIdx)
+		r.mu.Unlock()
+		attemptCancel()
+
 		if rerr == nil {
 			if r.tracker != nil && retryMsg != "" {
 				r.tracker.ClearActivity(retryMsg)
@@ -285,13 +369,21 @@ func (r *OrderedRangeReader) fetchChunkWithRetry(chunkIdx, start, end int64, exp
 			r.releaseBuf(buf)
 			return nil, r.ctx.Err()
 		}
-		if errors.Is(rerr, ErrReadIdleTimeout) {
-			r.client.CloseIdleDownloads()
+		var fatal FatalRangeError
+		if errors.Is(rerr, anitsu.ErrRangeIgnored) || errors.As(rerr, &fatal) {
+			r.releaseBuf(buf)
+			if errors.As(rerr, &fatal) && fatal.Err != nil {
+				return nil, fatal.Err
+			}
+			return nil, rerr
 		}
 		lastErr = rerr
+		prevStraggler = wasStraggler
 		if r.tracker != nil {
 			reason := "erro de leitura"
-			if errors.Is(rerr, ErrReadIdleTimeout) {
+			if wasStraggler {
+				reason = "bloco lento"
+			} else if errors.Is(rerr, ErrReadIdleTimeout) {
 				reason = "conexão estagnada"
 			}
 			retryMsg = fmt.Sprintf("↻ Bloco %d/%d: %s (tentativa %d/%d)…", chunkIdx+1, r.numChunks, reason, attempt+2, maxAttempts)
@@ -326,6 +418,20 @@ func (r *OrderedRangeReader) Read(p []byte) (int, error) {
 		return n, nil
 	}
 
+	var (
+		activeTimer *time.Timer
+		activeIdx   int64 = -1
+		activeGen   uint64
+	)
+	stopTimer := func() {
+		if activeTimer != nil {
+			activeTimer.Stop()
+			activeTimer = nil
+		}
+		activeIdx = -1
+		activeGen = 0
+	}
+
 	r.mu.Lock()
 	for {
 		if buf, ok := r.ready[r.nextEmit]; ok {
@@ -333,6 +439,7 @@ func (r *OrderedRangeReader) Read(p []byte) (int, error) {
 			r.nextEmit++
 			r.cond.Broadcast()
 			r.mu.Unlock()
+			stopTimer()
 
 			r.curBuf = buf
 			r.curOff = 0
@@ -348,16 +455,55 @@ func (r *OrderedRangeReader) Read(p []byte) (int, error) {
 		if r.err != nil {
 			err := r.err
 			r.mu.Unlock()
+			stopTimer()
 			return 0, err
 		}
 		if r.nextEmit >= r.numChunks {
 			r.mu.Unlock()
+			stopTimer()
 			return 0, io.EOF
 		}
 		if r.closed {
 			r.mu.Unlock()
+			stopTimer()
 			return 0, context.Canceled
 		}
+
+		// Head-of-line straggler guard: if >=2 future chunks are already buffered
+		// while nextEmit is stuck in flight, recycle that stuck socket after stragglerTimeout.
+		waitedIdx := r.nextEmit
+		curGen := r.inFlightGen[waitedIdx]
+		if len(r.ready) >= 2 && curGen > 0 && r.inFlightCancel[waitedIdx] != nil && r.stragglerAborts[waitedIdx] < maxRangeStragglerAborts {
+			if activeTimer == nil || activeIdx != waitedIdx || activeGen != curGen {
+				stopTimer()
+				activeIdx = waitedIdx
+				activeGen = curGen
+				targetIdx := waitedIdx
+				targetGen := curGen
+				activeTimer = time.AfterFunc(GetRangeStragglerTimeout(), func() {
+					r.mu.Lock()
+					var cancelFn context.CancelFunc
+					if !r.closed && r.err == nil && r.nextEmit == targetIdx && r.ready[targetIdx] == nil &&
+						len(r.ready) >= 2 && r.inFlightGen[targetIdx] == targetGen && r.stragglerAborts[targetIdx] < maxRangeStragglerAborts {
+						if fn := r.inFlightCancel[targetIdx]; fn != nil {
+							r.stragglerAborts[targetIdx]++
+							r.attemptAborted[targetIdx] = true
+							cancelFn = fn
+						}
+					}
+					r.mu.Unlock()
+					if cancelFn != nil {
+						if r.tracker != nil {
+							r.tracker.SetActivity(fmt.Sprintf("↻ Bloco %d/%d lento — abrindo nova conexão…", targetIdx+1, r.numChunks))
+						}
+						cancelFn()
+					}
+				})
+			}
+		} else if curGen == 0 || len(r.ready) < 2 {
+			stopTimer()
+		}
+
 		r.cond.Wait()
 	}
 }

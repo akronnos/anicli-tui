@@ -1491,6 +1491,16 @@ func (m *Model) handleRemoteListMsg(msg msgRemoteListDone) {
 	m.remoteDir = msg.dir
 	m.remoteEntries = msg.entries
 	m.filterRemoteEntries()
+	hasInspectable := false
+	for _, e := range msg.entries {
+		if !e.IsDir {
+			hasInspectable = true
+			break
+		}
+	}
+	if hasInspectable {
+		archive.PrewarmServeDir(m.ctx, msg.dir, m.settings.RcloneBin, m.settings.RcloneFlags)
+	}
 	if target := strings.TrimSpace(m.remotePendingFocus); target != "" {
 		m.remotePendingFocus = ""
 		idx := -1

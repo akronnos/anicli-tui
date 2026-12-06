@@ -1095,7 +1095,7 @@ func streamRemoteFileToTar(
 				retryMsg = fmt.Sprintf("↻ Reconectando stream sequencial (%d/%d)…", consecutiveErrs, maxSeqErrs)
 				tracker.SetActivity(retryMsg)
 			}
-			sleepTransferBackoff(ctx, consecutiveErrs-1)
+			SleepTransferBackoff(ctx, consecutiveErrs-1)
 			continue
 		}
 		if written > 0 && resp.StatusCode != 206 {
@@ -1113,7 +1113,7 @@ func streamRemoteFileToTar(
 				readErr = context.Canceled
 				break
 			}
-			n, rerr := readOnceWithIdleTimeout(reqCtx, resp.Body, reqCancel, copyBuf, GetReadIdleTimeout())
+			n, rerr := ReadOnceWithIdleTimeout(reqCtx, resp.Body, reqCancel, copyBuf, GetReadIdleTimeout())
 			if n > 0 {
 				consecutiveErrs = 0
 				if tracker != nil && retryMsg != "" {
@@ -1165,7 +1165,7 @@ func streamRemoteFileToTar(
 				retryMsg = fmt.Sprintf("↻ Retomando stream (%d/%d)…", consecutiveErrs, maxSeqErrs)
 				tracker.SetActivity(retryMsg)
 			}
-			sleepTransferBackoff(ctx, consecutiveErrs-1)
+			SleepTransferBackoff(ctx, consecutiveErrs-1)
 		}
 	}
 	return nil

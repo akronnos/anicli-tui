@@ -170,7 +170,7 @@ func (m *Model) viewLogin(w, h int) string {
 	} else if m.loginURL == "" {
 		lines = append(lines, "")
 		lines = append(lines, strings.Split(wrapHard("Entre com sua conta Discord usada no Anitsu.", innerW), "\n")...)
-		lines = append(lines, "", styleGreen.Render("[Enter] Entrar com Discord"), styleCyan.Render("[Y] Restaurar Sync (rclone)"), styleMuted.Render("[Esc/q] Sair"))
+		lines = append(lines, "", styleGreen.Render("[Enter] Entrar com Discord"), styleCyan.Render("[W] World Cloud (sem login)"), styleCyan.Render("[Y] Restaurar Sync (rclone)"), styleMuted.Render("[Esc/q] Sair"))
 		if m.loginNote != "" {
 			lines = append(lines, "")
 			for _, ln := range strings.Split(wrapHard(m.loginNote, innerW), "\n") {
@@ -303,7 +303,16 @@ func (m *Model) viewBrowserList(w, h int) string {
 	}
 	crumbMax := max(8, w-ansi.StringWidth(prefix)-ansi.StringWidth(countTag)-1)
 	crumbPath := "/"
-	if m.curPath != "" {
+	if strings.HasPrefix(m.curPath, paths.WorldsubTargetPrefix) {
+		rel := strings.TrimPrefix(m.curPath, paths.WorldsubTargetPrefix+"/0:")
+		rel = strings.TrimLeft(strings.TrimPrefix(rel, paths.WorldsubTargetPrefix), "/")
+		if rel == "" {
+			prefix = " ▸ "
+			crumbPath = "World Cloud"
+		} else {
+			crumbPath = truncLeft("World/"+rel, crumbMax)
+		}
+	} else if m.curPath != "" {
 		crumbPath = truncLeft("/"+m.curPath, crumbMax)
 	}
 	if m.dirLoading {
@@ -332,13 +341,17 @@ func (m *Model) viewBrowserList(w, h int) string {
 		}
 		f := m.visFiles[m.browserCur]
 		rp := paths.JoinRemote(m.curPath, f.Name)
+		dispName := f.Name
 		tag := "PASTA"
-		if !f.IsDirectory {
+		if f.Name == paths.WorldsubTargetPrefix+"/0:" {
+			dispName = "World Cloud (worldsub)"
+			tag = "NUVEM PÚBLICA"
+		} else if !f.IsDirectory {
 			tag = transfer.FormatBytes(f.Size)
 		} else if cs, ok := m.folderSizes[strings.Trim(rp, "/")]; ok && cs.Bytes > 0 {
 			tag = fmt.Sprintf("PASTA · %s (%d)", transfer.FormatBytes(cs.Bytes), cs.Files)
 		}
-		return f.Name, tag, rp
+		return dispName, tag, rp
 	})
 
 	availH := max(2, h-len(topLines)-previewH)
@@ -375,15 +388,20 @@ func (m *Model) viewBrowserList(w, h int) string {
 			checked := m.selected[rp]
 			focused := i == m.browserCur
 			icon := "·"
+			dispName := f.Name
 			meta := transfer.FormatBytes(f.Size)
-			if f.IsDirectory {
+			if f.Name == paths.WorldsubTargetPrefix+"/0:" {
+				icon = "🌐"
+				dispName = "World Cloud (worldsub)"
+				meta = "PÚBLICO"
+			} else if f.IsDirectory {
 				icon = "▸"
 				meta = "PASTA"
 				if cs, ok := m.folderSizes[strings.Trim(rp, "/")]; ok && cs.Bytes > 0 {
 					meta = fmt.Sprintf("%s (%d)", transfer.FormatBytes(cs.Bytes), cs.Files)
 				}
 			}
-			listLines = append(listLines, renderListItem(w, m.isNarrow(), focused, checked, icon, f.Name, meta)...)
+			listLines = append(listLines, renderListItem(w, m.isNarrow(), focused, checked, icon, dispName, meta)...)
 		}
 	}
 
@@ -484,12 +502,15 @@ func (m *Model) viewSearchList(w, h int) string {
 				tag = "~" + tag
 			}
 			var metaParts []string
+			if paths.IsWorldsubTarget(hit.Path) {
+				metaParts = append(metaParts, "WORLD")
+			}
 			if m.malConnected {
 				if mit, ok := m.malIndex.Lookup(hit.MALID, hit.Path); ok {
 					metaParts = append(metaParts, mal.FormatInlineBadge(mit))
 				}
 			}
-			if tag != "" {
+			if tag != "" && !(paths.IsWorldsubTarget(hit.Path) && strings.EqualFold(tag, "Catálogo")) {
 				metaParts = append(metaParts, strings.ToUpper(tag))
 			}
 			if hit.Year != nil {
@@ -584,6 +605,13 @@ func (m *Model) viewCatalogList(w, h int) string {
 			checked := m.selected[e.Folder()]
 			focused := i == m.catCur
 			meta := formatCatalogEntryMeta(e)
+			if paths.IsWorldsubTarget(e.Folder()) {
+				if meta != "" {
+					meta = "WORLD · " + meta
+				} else {
+					meta = "WORLD"
+				}
+			}
 			if m.malConnected {
 				if mit, ok := m.malIndex.Lookup(e.MALID, e.Folder()); ok {
 					badge := mal.FormatInlineBadge(mit)
@@ -1011,7 +1039,7 @@ func (m *Model) viewSidebar(w, h int) string {
 	b.WriteString("  m       Editar no MAL\n")
 	b.WriteString("  Espaço  Selecionar\n")
 	b.WriteString("  e       Ver/editar seleção\n")
-	b.WriteString("  d / D   Baixar / Opções download\n")
+	b.WriteString("  d / D   Baixar (capa/OST/FFmpeg)\n")
 	b.WriteString("  s / U   Stream / Upload local\n")
 	b.WriteString("  v       Só capas\n")
 	b.WriteString("  w       Salvar lista\n")
@@ -1064,6 +1092,13 @@ func (m *Model) focusedItemDetails() (title, meta, fullPath string) {
 		if len(m.catVis) > 0 && m.catCur < len(m.catVis) {
 			e := m.catVis[m.catCur]
 			meta := formatCatalogEntryMeta(e)
+			if paths.IsWorldsubTarget(e.Folder()) {
+				if meta != "" {
+					meta = "WORLD · " + meta
+				} else {
+					meta = "WORLD"
+				}
+			}
 			if m.malConnected {
 				if mit, ok := m.malIndex.Lookup(e.MALID, e.Folder()); ok {
 					meta = strings.TrimSpace(meta + " " + mal.FormatInlineBadge(mit))
@@ -1217,7 +1252,7 @@ func (m *Model) viewModal(w, h int) string {
 				continue
 			}
 			isHdr := strings.HasSuffix(raw, ":") && len(raw) < 32
-			for _, wl := range strings.Split(wrapHard(raw, innerW), "\n") {
+			for _, wl := range strings.Split(wrapWords(raw, innerW), "\n") {
 				if isHdr {
 					lines = append(lines, styleAccent.Render(wl))
 				} else {
@@ -1234,23 +1269,23 @@ func (m *Model) viewModal(w, h int) string {
 		return m.viewMALEditModal(w, h, boxW, innerW)
 
 	case ModalHelp:
-		lines := []string{
+		rawHelp := []string{
 			"1-9 / Tab    Trocar aba (6=Rem, 7=Loc)",
 			"/ ou Ctrl+F  Busca global (cat + nuvem)",
 			"N / t(Bus)   Buscar no Nyaa (Torrents)",
 			"p / Ent(Ny)  Espiar arquivos do torrent",
 			"e / m(Sel)   Ver seleção / definir destino",
 			"o / O        Abrir local da pasta/arq.",
-			"i / I        Inspecionar vídeo (Anitsu/Rem/Loc) / Nome",
+			"i / I        Inspecionar vídeo / detalhes",
 			"z            Ver tamanho (misto/pasta)",
-			"m            Editar MAL / Destino em Seleção",
+			"m            Editar MAL / Destino em Sel.",
 			"a/p/C/h/x/t  Listas MAL (Ass/Plan/Comp...)",
 			"S / o / O    Ordem / Só Anit / Local (MAL)",
 			"E (MAL)      Exportar lista MAL",
 			"i / E (Lst)  Importar / Exportar lista",
 			"Y / y (Lst)  Sync app criptografado",
-			"p / i / r    Espiar / Inspec. / Rest. (Remoto)",
-			"+ / s (Peek) Add item(ns) rem. à seleção",
+			"p / i / r    Espiar / Inspec. / Rest. (Rem)",
+			"+ / s (Peek) Add item(ns) à seleção",
 			"g (Remoto)   Trocar pasta remota rclone",
 			"U / 7        Abrir aba Arquivos Locais",
 			"f            Filtrar pasta atual",
@@ -1260,15 +1295,30 @@ func (m *Model) viewModal(w, h int) string {
 			"Espaço       Marcar (Anitsu/Rem/Local)",
 			"a / c        Marcar todos / limpar",
 			"[ / ]        Letra no Catálogo",
-			"d / D        Baixar/Consolidar (OST/FFmpg)",
+			"d / D        Baixar (capa/OST/FFmpeg)",
 			"s / S        Stream .tar.enc (GDrive)",
 			"v            Baixar apenas capas",
 			"w            Salvar seleção em lista",
-			"p / x / u    Pausar / cancel. / priorizar fila",
+			"p / x / u    Pausar / cancel. / priorizar",
 			"Esc          Limpar filtro / fechar",
 			"q / Ctrl+C   Sair",
 			"",
-			styleMuted.Render("Toque/Mouse: abas, linhas, barra prog.->8Tr."),
+			"Toque/Mouse: abas, linhas, barra prog.->8Tr.",
+		}
+		var lines []string
+		for idx, raw := range rawHelp {
+			if raw == "" {
+				lines = append(lines, "")
+				continue
+			}
+			isLast := idx == len(rawHelp)-1
+			for _, wl := range strings.Split(wrapWords(raw, innerW), "\n") {
+				if isLast {
+					lines = append(lines, styleMuted.Render(wl))
+				} else {
+					lines = append(lines, wl)
+				}
+			}
 		}
 		return m.renderScrollableModal(w, h, boxW, "Ajuda — aniCLI TUI", lines, "↑↓ Rolar · [Esc] Fechar", -1)
 
@@ -1495,21 +1545,20 @@ func formatInspectModalLines(info inspect.VideoInfo, w int) []string {
 	lines = append(lines,
 		gradeStyle.Render(fmt.Sprintf("Nota %s (%d/100)", sc.Grade, sc.Total))+" "+renderProgressBar(float64(sc.Total), barW),
 	)
-	for _, ln := range strings.Split(wrapHard(sc.Summary, w), "\n") {
+	for _, ln := range strings.Split(wrapWords(sc.Summary, w), "\n") {
 		lines = append(lines, styleMuted.Render(ln))
 	}
 	b := sc.Breakdown
-	lines = append(lines, styleDim.Render(truncW(
-		fmt.Sprintf("Res %d/25 · Cod %d/25 · Bit %d/20 · Áud %d/15 · Leg %d/15", b.Resolution, b.CodecAndDepth, b.Bitrate, b.Audio, b.Subtitles), w,
-	)))
-	if len(sc.Tags) > 0 {
-		for _, ln := range strings.Split(wrapHard("["+strings.Join(sc.Tags, "] [")+"]", w), "\n") {
-			lines = append(lines, styleCyan.Render(ln))
-		}
+	breakdownText := fmt.Sprintf("Res %d/25 · Cod %d/25 · Bit %d/20 · Áud %d/15 · Leg %d/15", b.Resolution, b.CodecAndDepth, b.Bitrate, b.Audio, b.Subtitles)
+	for _, ln := range strings.Split(wrapWords(breakdownText, w), "\n") {
+		lines = append(lines, styleDim.Render(ln))
+	}
+	for _, ln := range formatChipLines(sc.Tags, w) {
+		lines = append(lines, styleCyan.Render(ln))
 	}
 
 	lines = append(lines, dividerLine(w))
-	for _, ln := range strings.Split(wrapHard(lastSeg(info.Target), w), "\n") {
+	for _, ln := range strings.Split(wrapWords(lastSeg(info.Target), w), "\n") {
 		lines = append(lines, styleRowNormal.Render(ln))
 	}
 	dur := transfer.FormatDuration(time.Duration(info.DurationSec * float64(time.Second)))
@@ -1517,8 +1566,20 @@ func formatInspectModalLines(info inspect.VideoInfo, w int) []string {
 	if info.OverallBitrateBPS > 0 {
 		br = fmt.Sprintf("%.2f Mbps", float64(info.OverallBitrateBPS)/1_000_000.0)
 	}
-	// Dedicated prominent Size + Duration/Bitrate line (never truncated by container name!)
-	lines = append(lines, styleGreen.Render("Tamanho: "+transfer.FormatBytes(info.FileSize))+styleMuted.Render(fmt.Sprintf(" · %s · %s", dur, br)))
+	// Wrap cleanly so duration/bitrate never clip off the right edge on narrow screens.
+	sizePrefix := "Tamanho: " + transfer.FormatBytes(info.FileSize)
+	sizeFull := fmt.Sprintf("%s · %s · %s", sizePrefix, dur, br)
+	sizeWrapped := strings.Split(wrapWords(sizeFull, w), "\n")
+	for idx, ln := range sizeWrapped {
+		if idx == 0 && strings.HasPrefix(ln, sizePrefix) {
+			rest := strings.TrimPrefix(ln, sizePrefix)
+			lines = append(lines, styleGreen.Render(sizePrefix)+styleMuted.Render(rest))
+		} else if idx == 0 {
+			lines = append(lines, styleGreen.Render(ln))
+		} else {
+			lines = append(lines, styleMuted.Render(ln))
+		}
+	}
 	if info.FolderTotalBytes > 0 && info.FolderFileCount > 1 {
 		avgStr := ""
 		if info.FolderVideoCount > 0 {
@@ -1526,13 +1587,17 @@ func formatInspectModalLines(info inspect.VideoInfo, w int) []string {
 		}
 		folderLine := fmt.Sprintf("Pasta: %s (%d víd/%d arq)%s",
 			transfer.FormatBytes(info.FolderTotalBytes), info.FolderVideoCount, info.FolderFileCount, avgStr)
-		for _, ln := range strings.Split(wrapHard(folderLine, w), "\n") {
+		for _, ln := range strings.Split(wrapWords(folderLine, w), "\n") {
 			lines = append(lines, styleCyan.Render(ln))
 		}
 	}
-	lines = append(lines, styleMuted.Render(truncW(info.Container+" · Motor: "+info.Engine, w)))
+	for _, ln := range strings.Split(wrapWords(info.Container+" · Motor: "+info.Engine, w), "\n") {
+		lines = append(lines, styleMuted.Render(ln))
+	}
 	if info.FontCount > 0 || info.ChapterCount > 0 {
-		lines = append(lines, styleMuted.Render(fmt.Sprintf("Fontes: %d · Capítulos: %d", info.FontCount, info.ChapterCount)))
+		for _, ln := range strings.Split(wrapWords(fmt.Sprintf("Fontes: %d · Capítulos: %d", info.FontCount, info.ChapterCount), w), "\n") {
+			lines = append(lines, styleMuted.Render(ln))
+		}
 	}
 
 	if len(info.Video) > 0 {
@@ -1558,7 +1623,7 @@ func formatInspectModalLines(info inspect.VideoInfo, w int) []string {
 			if v.BitrateBPS > 0 {
 				parts = append(parts, fmt.Sprintf("%.2fMbps", float64(v.BitrateBPS)/1_000_000.0))
 			}
-			for _, ln := range strings.Split(wrapHard(fmt.Sprintf("#%d %s", i+1, strings.Join(parts, " · ")), w), "\n") {
+			for _, ln := range strings.Split(wrapWords(fmt.Sprintf("#%d %s", i+1, strings.Join(parts, " · ")), w), "\n") {
 				lines = append(lines, styleRowNormal.Render(ln))
 			}
 		}
@@ -1588,7 +1653,7 @@ func formatInspectModalLines(info inspect.VideoInfo, w int) []string {
 		if a.Default {
 			parts = append(parts, "[padrão]")
 		}
-		for _, ln := range strings.Split(wrapHard(fmt.Sprintf("#%d %s", i+1, strings.Join(parts, " · ")), w), "\n") {
+		for _, ln := range strings.Split(wrapWords(fmt.Sprintf("#%d %s", i+1, strings.Join(parts, " · ")), w), "\n") {
 			lines = append(lines, styleRowNormal.Render(ln))
 		}
 	}
@@ -1609,7 +1674,7 @@ func formatInspectModalLines(info inspect.VideoInfo, w int) []string {
 		if s.Forced {
 			parts = append(parts, "[forçada]")
 		}
-		for _, ln := range strings.Split(wrapHard(fmt.Sprintf("#%d %s", i+1, strings.Join(parts, " · ")), w), "\n") {
+		for _, ln := range strings.Split(wrapWords(fmt.Sprintf("#%d %s", i+1, strings.Join(parts, " · ")), w), "\n") {
 			lines = append(lines, styleRowNormal.Render(ln))
 		}
 	}
@@ -1621,10 +1686,14 @@ func formatSizeModalLines(sum inspect.SizeSummary, w int) []string {
 	lines = append(lines, styleGreen.Render("Total: "+transfer.FormatBytes(sum.TotalBytes)))
 	lines = append(lines, styleRowNormal.Render(fmt.Sprintf("%d arquivo(s) · %d vídeo(s)", sum.TotalFiles, sum.VideoFiles)))
 	if sum.VideoFiles > 0 {
-		lines = append(lines, styleCyan.Render(fmt.Sprintf("Vídeos: %s (média %s/víd)",
-			transfer.FormatBytes(sum.VideoBytes), transfer.FormatBytes(sum.AvgVideoBytes))))
-		lines = append(lines, styleMuted.Render(fmt.Sprintf("Menor: %s · Maior: %s",
-			transfer.FormatBytes(sum.MinVideoBytes), transfer.FormatBytes(sum.MaxVideoBytes))))
+		for _, ln := range strings.Split(wrapWords(fmt.Sprintf("Vídeos: %s (média %s/víd)",
+			transfer.FormatBytes(sum.VideoBytes), transfer.FormatBytes(sum.AvgVideoBytes)), w), "\n") {
+			lines = append(lines, styleCyan.Render(ln))
+		}
+		for _, ln := range strings.Split(wrapWords(fmt.Sprintf("Menor: %s · Maior: %s",
+			transfer.FormatBytes(sum.MinVideoBytes), transfer.FormatBytes(sum.MaxVideoBytes)), w), "\n") {
+			lines = append(lines, styleMuted.Render(ln))
+		}
 	}
 	lines = append(lines, styleMuted.Render("Contêiner .tar.enc: ~"+transfer.FormatBytes(sum.EstimatedTar)))
 	if len(sum.Subfolders) > 0 {
@@ -1634,7 +1703,9 @@ func formatSizeModalLines(sum inspect.SizeSummary, w int) []string {
 			if sf.Videos == 0 {
 				head = fmt.Sprintf("%s (%d arq)", transfer.FormatBytes(sf.TotalBytes), sf.Files)
 			}
-			lines = append(lines, styleRowNormal.Render(truncW("▸ "+sf.Name+" · "+head, w)))
+			for _, ln := range strings.Split(wrapWords("▸ "+sf.Name+" · "+head, w), "\n") {
+				lines = append(lines, styleRowNormal.Render(ln))
+			}
 			if sf.Path != "" && sf.Path != sf.Name {
 				lines = append(lines, styleDim.Render("  "+truncLeft(sf.Path, max(8, w-2))))
 			}

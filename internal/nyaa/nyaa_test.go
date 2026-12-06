@@ -293,8 +293,8 @@ func TestLoopbackTorrentPartialDownloadAndDirectStreamToEncryptedArchive(t *test
 	if err != nil {
 		t.Fatalf("StreamToRemote over Nyaa OpenStream failed: %v", err)
 	}
-	if !strings.HasSuffix(res.RemoteTarget, "/Letra S/SNF.tar.enc") {
-		t.Fatalf("expected bucketed container under Letra S/SNF.tar.enc, got %q", res.RemoteTarget)
+	if !strings.HasSuffix(res.RemoteTarget, "/Letra S/Sousou_no_Frieren.tar.enc") {
+		t.Fatalf("expected bucketed container under Letra S/Sousou_no_Frieren.tar.enc, got %q", res.RemoteTarget)
 	}
 
 	verifyOut := t.TempDir()

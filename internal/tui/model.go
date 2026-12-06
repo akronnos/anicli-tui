@@ -97,10 +97,12 @@ type msgInitDone struct {
 }
 
 type msgDirLoaded struct {
-	seq     int
-	path    string
-	listing *anitsu.DirectoryListing
-	err     error
+	seq       int
+	path      string
+	listing   *anitsu.DirectoryListing
+	wsEntries []catalog.Entry
+	wsLoaded  bool
+	err       error
 }
 
 type msgCatalogLoaded struct {
@@ -109,6 +111,11 @@ type msgCatalogLoaded struct {
 }
 
 type msgCloudFoldersLoaded struct {
+	entries []catalog.Entry
+	err     error
+}
+
+type msgWorldsubCatalogLoaded struct {
 	entries []catalog.Entry
 	err     error
 }
@@ -266,6 +273,9 @@ type Model struct {
 	cloudLoading bool
 	cloudLoaded  bool
 	cloudFolders []catalog.Entry
+	wsLoading    bool
+	wsLoaded     bool
+	wsAll        []catalog.Entry
 
 	// Listas
 	savedLists  []lists.SavedList
@@ -501,9 +511,11 @@ type Model struct {
 }
 
 func Run(ctx context.Context) error {
+	archive.EnableWarmServePool(true)
 	m := NewModel(ctx)
 	defer func() {
 		m.shutdown(3 * time.Second)
+		archive.CloseWarmServes()
 		if m.loginCB != nil {
 			m.loginCB.Close()
 		}
@@ -540,7 +552,7 @@ func NewModel(ctx context.Context) *Model {
 	gSearchIn.CharLimit = 160
 
 	scIn := textinput.New()
-	scIn.Placeholder = "(automático: iniciais do anime)"
+	scIn.Placeholder = "(automático: nome_do_anime)"
 	scIn.CharLimit = 160
 
 	srIn := textinput.New()
@@ -636,10 +648,84 @@ func tickCmd() tea.Cmd {
 	})
 }
 
+func (m *Model) allCatalogEntries() []catalog.Entry {
+	switch {
+	case len(m.wsAll) == 0:
+		return m.catAll
+	case len(m.catAll) == 0:
+		return m.wsAll
+	default:
+		return catalog.MergeEntries(m.catAll, m.wsAll)
+	}
+}
+
+func (m *Model) isPublicOnlyMode() bool {
+	return m.client == nil || m.client.IsPublicOnly()
+}
+
+func worldsubVirtualListingFrom(entries []catalog.Entry, targetPath string) *anitsu.DirectoryListing {
+	norm := paths.NormalizeWorldsubTarget(targetPath)
+	driveRoot := paths.WorldsubTargetPrefix + "/0:"
+	prefix := ""
+	if norm == "" || norm == paths.WorldsubTargetPrefix || norm == driveRoot {
+		norm = driveRoot
+	} else {
+		prefix = norm + "/"
+	}
+	seen := make(map[string]struct{})
+	files := make([]anitsu.FileInfo, 0, len(entries))
+	for _, e := range entries {
+		folder := paths.NormalizeWorldsubTarget(e.Folder())
+		if folder == "" {
+			continue
+		}
+		var name string
+		if prefix == "" {
+			name = strings.TrimPrefix(folder, driveRoot+"/")
+			if name == folder || name == "" {
+				continue
+			}
+		} else {
+			if len(folder) <= len(prefix) || !strings.EqualFold(folder[:len(prefix)], prefix) {
+				continue
+			}
+			rest := folder[len(prefix):]
+			if rest == "" {
+				continue
+			}
+			if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+				rest = rest[:slash]
+			}
+			name = rest
+		}
+		key := strings.ToLower(name)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		files = append(files, anitsu.FileInfo{
+			Name:        name,
+			IsDirectory: true,
+		})
+	}
+	return &anitsu.DirectoryListing{
+		Path:  norm,
+		Files: files,
+	}
+}
+
 func (m *Model) cmdInitAuth() tea.Cmd {
 	baseURL := m.settings.BaseURL
 	ctx := m.ctx
 	return func() tea.Msg {
+		if config.IsWorldsubBaseURL(baseURL) {
+			client := anitsu.NewPublicClient(baseURL)
+			return msgInitDone{
+				client:   client,
+				listing:  &anitsu.DirectoryListing{Path: paths.WorldsubTargetPrefix + "/0:"},
+				userName: "World Cloud",
+			}
+		}
 		sess, err := auth.LoadSession()
 		if err != nil {
 			return msgInitDone{err: err}
@@ -672,7 +758,33 @@ func (m *Model) cmdLoadDir(path string) tea.Cmd {
 	seq := m.browserSeq
 	client := m.client
 	ctx := m.ctx
+	norm := path
+	if paths.IsWorldsubTarget(path) {
+		norm = paths.NormalizeWorldsubTarget(path)
+	}
+	wsSnap := append([]catalog.Entry(nil), m.wsAll...)
+	wsAlreadyLoaded := m.wsLoaded
 	return func() tea.Msg {
+		if norm == paths.WorldsubTargetPrefix || norm == paths.WorldsubTargetPrefix+"/0:" {
+			if wsAlreadyLoaded && len(wsSnap) > 0 {
+				return msgDirLoaded{
+					seq:     seq,
+					path:    paths.WorldsubTargetPrefix + "/0:",
+					listing: worldsubVirtualListingFrom(wsSnap, paths.WorldsubTargetPrefix+"/0:"),
+				}
+			}
+			entries, err := catalog.LoadOrFetchWorldsub(ctx, false, nil)
+			if err != nil {
+				return msgDirLoaded{seq: seq, path: paths.WorldsubTargetPrefix + "/0:", err: err}
+			}
+			return msgDirLoaded{
+				seq:       seq,
+				path:      paths.WorldsubTargetPrefix + "/0:",
+				listing:   worldsubVirtualListingFrom(entries, paths.WorldsubTargetPrefix+"/0:"),
+				wsEntries: entries,
+				wsLoaded:  true,
+			}
+		}
 		if client == nil {
 			return msgDirLoaded{seq: seq, path: path, err: errors.New("não autenticado")}
 		}
@@ -686,6 +798,14 @@ func (m *Model) cmdLoadCatalog(force bool) tea.Cmd {
 	return func() tea.Msg {
 		entries, err := catalog.LoadOrFetch(ctx, force, nil)
 		return msgCatalogLoaded{entries: entries, err: err}
+	}
+}
+
+func (m *Model) cmdLoadWorldsubCatalog(force bool) tea.Cmd {
+	ctx := m.ctx
+	return func() tea.Msg {
+		entries, err := catalog.LoadOrFetchWorldsub(ctx, force, nil)
+		return msgWorldsubCatalogLoaded{entries: entries, err: err}
 	}
 }
 
@@ -739,9 +859,23 @@ func (m *Model) cmdInspectVideo(seq int, target string) tea.Cmd {
 	pt := paths.ParseTarget(target)
 	settings := m.settings
 	remPass := m.effectiveRemotePassword("")
-	var cachedIdx *archive.ArchiveIndex
+	var (
+		cachedIdx *archive.ArchiveIndex
+		knownSize int64
+	)
 	if pt.Kind == paths.TargetRemotePartial && m.peekCache != nil {
 		cachedIdx = m.peekCache[pt.RemoteArchive]
+		if cachedIdx != nil && cachedIdx.CipherSize > 0 {
+			knownSize = cachedIdx.CipherSize
+		}
+	}
+	if knownSize <= 0 && pt.Kind == paths.TargetRemotePartial {
+		for _, re := range m.remoteEntries {
+			if re.RemotePath == pt.RemoteArchive && re.Size > 0 {
+				knownSize = re.Size
+				break
+			}
+		}
 	}
 	return func() tea.Msg {
 		switch pt.Kind {
@@ -777,6 +911,7 @@ func (m *Model) cmdInspectVideo(seq int, target string) tea.Cmd {
 			info, idx, err := archive.InspectRemoteEntry(ctx, pt.RemoteArchive, pt.InnerPath, archive.RemoteInspectOptions{
 				Password:    remPass,
 				Index:       cachedIdx,
+				KnownSize:   knownSize,
 				FFprobeBin:  settings.FFmpegBin,
 				RcloneBin:   settings.RcloneBin,
 				RcloneFlags: settings.RcloneFlags,
@@ -997,11 +1132,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.client = msg.client
 		m.userName = msg.userName
 		m.applyListing(msg.listing)
+		if m.isPublicOnlyMode() {
+			m.setToast("World Cloud conectado (modo público)", false)
+			m.wsLoading = true
+			return m, m.cmdLoadWorldsubCatalog(false)
+		}
 		m.setToast(fmt.Sprintf("Conectado como %s", msg.userName), false)
-		// Pre-load catalog and live cloud folder index in background for instant search, covers & MAL matching.
+		// Pre-load catalog, live cloud folder index, and World Cloud index in background.
 		m.catLoading = true
 		m.cloudLoading = true
-		return m, tea.Batch(m.cmdLoadCatalog(false), m.cmdLoadCloudFolders(false))
+		m.wsLoading = true
+		return m, tea.Batch(m.cmdLoadCatalog(false), m.cmdLoadCloudFolders(false), m.cmdLoadWorldsubCatalog(false))
 
 	case msgLoginStarted:
 		if m.loginCB != nil {
@@ -1040,16 +1181,33 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.dirLoading = true
 		m.catLoading = true
 		m.cloudLoading = true
+		m.wsLoading = true
 		m.statusMsg = "Login realizado com sucesso!"
 		m.statusIsErr = false
-		return m, tea.Batch(m.cmdLoadDir(""), m.cmdLoadCatalog(false), m.cmdLoadCloudFolders(false))
+		return m, tea.Batch(m.cmdLoadDir(""), m.cmdLoadCatalog(false), m.cmdLoadCloudFolders(false), m.cmdLoadWorldsubCatalog(false))
 
 	case msgDirLoaded:
 		if msg.seq != 0 && msg.seq != m.browserSeq {
 			return m, nil
 		}
 		m.dirLoading = false
+		if msg.wsLoaded {
+			m.wsLoaded = true
+			m.wsLoading = false
+			m.wsAll = msg.wsEntries
+			m.filterCatalog()
+			if m.gSearchQuery != "" {
+				m.rebuildGlobalSearch()
+			}
+		}
 		if msg.err != nil {
+			if paths.IsWorldsubTarget(msg.path) && len(m.wsAll) > 0 {
+				if vlist := worldsubVirtualListingFrom(m.wsAll, msg.path); vlist != nil && len(vlist.Files) > 0 {
+					m.browserFallback = ""
+					m.applyListing(vlist)
+					return m, nil
+				}
+			}
 			if fb := strings.TrimSpace(m.browserFallback); fb != "" {
 				m.browserFallback = ""
 				return m, m.openPathLocation(fb)
@@ -1101,6 +1259,30 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.gSearchQuery != "" {
 			m.rebuildGlobalSearch()
+		}
+		return m, nil
+
+	case msgWorldsubCatalogLoaded:
+		m.wsLoading = false
+		if msg.err != nil {
+			if m.curPath == paths.WorldsubTargetPrefix+"/0:" {
+				m.dirLoading = false
+				m.setToast("World Cloud: "+msg.err.Error(), true)
+			}
+			return m, nil
+		}
+		m.wsLoaded = true
+		m.wsAll = msg.entries
+		m.filterCatalog()
+		if len(m.malRaw) > 0 {
+			m.rematchMAL()
+		}
+		if m.gSearchQuery != "" {
+			m.rebuildGlobalSearch()
+		}
+		if m.curPath == paths.WorldsubTargetPrefix+"/0:" || m.curPath == paths.WorldsubTargetPrefix {
+			m.dirLoading = false
+			m.applyListing(worldsubVirtualListingFrom(m.wsAll, paths.WorldsubTargetPrefix+"/0:"))
 		}
 		return m, nil
 
@@ -1360,6 +1542,19 @@ func (m *Model) applyListing(l *anitsu.DirectoryListing) {
 		}
 		return paths.NaturalCompare(files[i].Name, files[j].Name) < 0
 	})
+	if m.curPath == "" && !m.isPublicOnlyMode() {
+		wsRootName := paths.WorldsubTargetPrefix + "/0:"
+		hasWS := false
+		for _, f := range files {
+			if f.Name == wsRootName {
+				hasWS = true
+				break
+			}
+		}
+		if !hasWS {
+			files = append([]anitsu.FileInfo{{Name: wsRootName, IsDirectory: true}}, files...)
+		}
+	}
 	m.allFiles = files
 	m.browserCur = 0
 	m.browserOff = 0
@@ -1537,11 +1732,15 @@ func (m *Model) openSearchWithQuery(query string) tea.Cmd {
 	m.gSearchOff = 0
 	m.rebuildGlobalSearch()
 	var cmds []tea.Cmd
-	if !m.catLoaded && !m.catLoading {
+	if !m.catLoaded && !m.catLoading && !m.isPublicOnlyMode() {
 		m.catLoading = true
 		cmds = append(cmds, m.cmdLoadCatalog(false))
 	}
-	if q != "" && m.client != nil {
+	if !m.wsLoaded && !m.wsLoading {
+		m.wsLoading = true
+		cmds = append(cmds, m.cmdLoadWorldsubCatalog(false))
+	}
+	if q != "" && m.client != nil && !m.isPublicOnlyMode() {
 		m.gSearchSeq++
 		m.gSearchLoading = true
 		cmds = append(cmds, m.cmdServerSearch(m.gSearchSeq, q))
@@ -1571,7 +1770,7 @@ func (m *Model) filterBrowser() {
 }
 
 func (m *Model) filterCatalog() {
-	base := m.catAll
+	base := m.allCatalogEntries()
 	if m.catLetter != 0 {
 		base = catalog.FilterByLetter(base, m.catLetter)
 	}
@@ -1594,7 +1793,7 @@ func (m *Model) rebuildGlobalSearch() {
 		m.gSearchOff = 0
 		return
 	}
-	localHits := catalog.Search(m.catAll, q)
+	localHits := catalog.Search(m.allCatalogEntries(), q)
 	if len(localHits) > 200 {
 		localHits = localHits[:200]
 	}
@@ -1610,11 +1809,15 @@ func (m *Model) rebuildGlobalSearch() {
 
 func (m *Model) ensureMALIndexLoaded() tea.Cmd {
 	var cmds []tea.Cmd
-	if !m.catLoaded && !m.catLoading {
+	if !m.catLoaded && !m.catLoading && !m.isPublicOnlyMode() {
 		m.catLoading = true
 		cmds = append(cmds, m.cmdLoadCatalog(false))
 	}
-	if !m.cloudLoaded && !m.cloudLoading && m.client != nil {
+	if !m.wsLoaded && !m.wsLoading {
+		m.wsLoading = true
+		cmds = append(cmds, m.cmdLoadWorldsubCatalog(false))
+	}
+	if !m.cloudLoaded && !m.cloudLoading && m.client != nil && !m.isPublicOnlyMode() {
 		m.cloudLoading = true
 		cmds = append(cmds, m.cmdLoadCloudFolders(false))
 	}
@@ -1638,11 +1841,19 @@ func (m *Model) openGlobalSearch() tea.Cmd {
 	}
 	m.gSearchFocused = true
 	m.gSearchInput.Focus()
-	if !m.catLoaded && !m.catLoading {
+	var cmds []tea.Cmd
+	if !m.catLoaded && !m.catLoading && !m.isPublicOnlyMode() {
 		m.catLoading = true
-		return m.cmdLoadCatalog(false)
+		cmds = append(cmds, m.cmdLoadCatalog(false))
 	}
-	return nil
+	if !m.wsLoaded && !m.wsLoading {
+		m.wsLoading = true
+		cmds = append(cmds, m.cmdLoadWorldsubCatalog(false))
+	}
+	if len(cmds) == 0 {
+		return nil
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m *Model) activeSearchTargets() []string {
@@ -1695,6 +1906,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				var cmd tea.Cmd
 				m.loginInput, cmd = m.loginInput.Update(msg)
 				return m, cmd
+			}
+			if key == "w" || key == "W" {
+				return m, m.enterWorldsubPublicMode()
 			}
 			if key == "y" || key == "Y" {
 				m.openAppSyncModal(true)
@@ -1947,9 +2161,17 @@ func (m *Model) activateTab(t Tab) tea.Cmd {
 	m.tab = t
 	switch t {
 	case TabCatalog:
-		if !m.catLoaded && !m.catLoading {
+		var cmds []tea.Cmd
+		if !m.catLoaded && !m.catLoading && !m.isPublicOnlyMode() {
 			m.catLoading = true
-			return m.cmdLoadCatalog(false)
+			cmds = append(cmds, m.cmdLoadCatalog(false))
+		}
+		if !m.wsLoaded && !m.wsLoading {
+			m.wsLoading = true
+			cmds = append(cmds, m.cmdLoadWorldsubCatalog(false))
+		}
+		if len(cmds) > 0 {
+			return tea.Batch(cmds...)
 		}
 	case TabMAL:
 		return m.ensureMALIndexLoaded()
@@ -2092,7 +2314,17 @@ func (m *Model) handleBrowserKey(key string) (tea.Model, tea.Cmd) {
 			m.toggleSelected(rp)
 		}
 	case "backspace", "h", "left":
-		if m.curPath != "" {
+		wsDriveRoot := paths.WorldsubTargetPrefix + "/0:"
+		if m.curPath == wsDriveRoot || m.curPath == paths.WorldsubTargetPrefix {
+			if !m.isPublicOnlyMode() {
+				m.browserPendingFocus = wsDriveRoot
+				m.browserFallback = ""
+				m.dirLoading = true
+				m.browserFilter = ""
+				m.filterInput.SetValue("")
+				return m, m.cmdLoadDir("")
+			}
+		} else if m.curPath != "" {
 			parent, exited := splitRemoteParent(m.curPath)
 			m.browserPendingFocus = exited
 			m.browserFallback = ""
@@ -2125,7 +2357,12 @@ func (m *Model) handleBrowserKey(key string) (tea.Model, tea.Cmd) {
 		}
 	case " ":
 		if len(m.visFiles) > 0 && m.browserCur < len(m.visFiles) {
-			rp := paths.JoinRemote(m.curPath, m.visFiles[m.browserCur].Name)
+			f := m.visFiles[m.browserCur]
+			if f.Name == paths.WorldsubTargetPrefix+"/0:" && m.curPath == "" {
+				m.setToast("Pressione Enter para abrir o World Cloud", false)
+				return m, nil
+			}
+			rp := paths.JoinRemote(m.curPath, f.Name)
 			m.toggleSelected(rp)
 			if m.browserCur+1 < len(m.visFiles) {
 				m.browserCur++
@@ -2133,6 +2370,9 @@ func (m *Model) handleBrowserKey(key string) (tea.Model, tea.Cmd) {
 		}
 	case "a":
 		for _, f := range m.visFiles {
+			if f.Name == paths.WorldsubTargetPrefix+"/0:" && m.curPath == "" {
+				continue
+			}
 			m.selected[paths.JoinRemote(m.curPath, f.Name)] = true
 		}
 		m.statusMsg = fmt.Sprintf("%d item(ns) selecionado(s)", len(m.selected))
@@ -2147,21 +2387,37 @@ func (m *Model) handleBrowserKey(key string) (tea.Model, tea.Cmd) {
 		}
 		m.browserFallback = ""
 		m.dirLoading = true
+		if m.curPath == paths.WorldsubTargetPrefix+"/0:" || m.curPath == paths.WorldsubTargetPrefix {
+			m.wsLoading = true
+			return m, m.cmdLoadWorldsubCatalog(true)
+		}
 		return m, m.cmdLoadDir(m.curPath)
 	case "d", "D", "s", "v", "w":
 		targets := m.activeBrowserTargets()
+		if len(m.selected) == 0 && len(targets) == 1 && (targets[0] == paths.WorldsubTargetPrefix+"/0:" || targets[0] == paths.WorldsubTargetPrefix) {
+			m.setToast("Pressione Enter para abrir o World Cloud", false)
+			return m, nil
+		}
 		if len(targets) > 0 {
 			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)
 			return m, cmd
 		}
 	case "z":
 		targets := m.activeBrowserTargets()
+		if len(m.selected) == 0 && len(targets) == 1 && (targets[0] == paths.WorldsubTargetPrefix+"/0:" || targets[0] == paths.WorldsubTargetPrefix) {
+			m.setToast("Pressione Enter para abrir o World Cloud", false)
+			return m, nil
+		}
 		if len(targets) > 0 {
 			return m, m.openSizeModal(targets)
 		}
 	case "i":
 		if len(m.visFiles) > 0 && m.browserCur < len(m.visFiles) {
 			rp := paths.JoinRemote(m.curPath, m.visFiles[m.browserCur].Name)
+			if rp == paths.WorldsubTargetPrefix+"/0:" || rp == paths.WorldsubTargetPrefix {
+				m.setToast("Pressione Enter para abrir o World Cloud", false)
+				return m, nil
+			}
 			return m, m.openInspectModal(rp)
 		}
 	case "m":
@@ -2195,8 +2451,14 @@ func (m *Model) handleCatalogKey(key string) (tea.Model, tea.Cmd) {
 	case "]":
 		m.cycleCatalogLetter(1)
 	case "r":
-		m.catLoading = true
-		return m, m.cmdLoadCatalog(true)
+		var cmds []tea.Cmd
+		if !m.isPublicOnlyMode() {
+			m.catLoading = true
+			cmds = append(cmds, m.cmdLoadCatalog(true))
+		}
+		m.wsLoading = true
+		cmds = append(cmds, m.cmdLoadWorldsubCatalog(true))
+		return m, tea.Batch(cmds...)
 	case " ":
 		if len(m.catVis) > 0 && m.catCur < len(m.catVis) {
 			m.toggleSelected(m.catVis[m.catCur].Folder())
@@ -3306,24 +3568,13 @@ func (m *Model) clearSelection() {
 // m.selected once a transfer is queued or list save succeeds when fromSelection is true.
 func (m *Model) dispatchTargetAction(key string, targets []string, fromList, fromSelection bool) (tea.Cmd, bool) {
 	switch key {
-	case "d":
-		if targetsHaveRemoteArchive(targets) && m.effectiveRemotePassword("") == "" {
-			cmd := m.openDownloadModal(targets)
-			m.dlFromSelection = fromSelection
-			m.dlFocus = 5
-			m.syncDownloadFocus()
-			return cmd, true
-		}
-		m.modal = ModalNone
-		m.startDownloadJob(targets)
-		if fromSelection {
-			m.clearSelection()
-		}
-		m.tab = TabTransfers
-		return nil, true
-	case "D":
+	case "d", "D":
 		cmd := m.openDownloadModal(targets)
 		m.dlFromSelection = fromSelection
+		if targetsHaveRemoteArchive(targets) && m.effectiveRemotePassword("") == "" {
+			m.dlFocus = 5
+			m.syncDownloadFocus()
+		}
 		return cmd, true
 	case "s":
 		cmd := m.openStreamModal(targets, fromList)
@@ -3540,7 +3791,7 @@ func (m *Model) startDownloadJobWithOpts(targets []string, destDir, remotePass s
 	}
 	client := m.client
 	settings := m.settings
-	catEntries := append([]catalog.Entry(nil), m.catAll...)
+	catEntries := append([]catalog.Entry(nil), m.allCatalogEntries()...)
 	targetsCopy := append([]string(nil), targets...)
 	idxCache := make(map[string]*archive.ArchiveIndex, len(m.peekCache))
 	for k, v := range m.peekCache {
@@ -3603,7 +3854,7 @@ func (m *Model) startStreamJobWithOpts(targets []string, remoteDir, containerNam
 
 	client := m.client
 	settings := m.settings
-	catEntries := append([]catalog.Entry(nil), m.catAll...)
+	catEntries := append([]catalog.Entry(nil), m.allCatalogEntries()...)
 	srcPass := m.effectiveRemotePassword("")
 	idxCache := make(map[string]*archive.ArchiveIndex, len(m.peekCache))
 	for k, v := range m.peekCache {
@@ -3653,16 +3904,23 @@ func (m *Model) startStreamJobWithOpts(targets []string, remoteDir, containerNam
 
 func (m *Model) startCoversJob(targets []string) {
 	settings := m.settings
-	catEntries := append([]catalog.Entry(nil), m.catAll...)
+	catEntries := append([]catalog.Entry(nil), m.allCatalogEntries()...)
 	targetsCopy := append([]string(nil), targets...)
 
 	m.enqueueJob("covers", fmt.Sprintf("Capas (%d alvo(s))", len(targets)), func(jobCtx context.Context, job *TransferJob) {
 		job.Tracker.SetStage(transfer.StageCovers, "Carregando catálogo...")
 		if len(catEntries) == 0 {
-			var err error
-			catEntries, err = catalog.LoadOrFetch(jobCtx, false, nil)
-			if err != nil {
-				job.Tracker.SetError(err)
+			anitsuCat, aerr := catalog.LoadOrFetch(jobCtx, false, nil)
+			wsCat, werr := catalog.LoadOrFetchWorldsub(jobCtx, false, nil)
+			catEntries = catalog.MergeEntries(anitsuCat, wsCat)
+			if len(catEntries) == 0 {
+				if aerr != nil {
+					job.Tracker.SetError(aerr)
+				} else if werr != nil {
+					job.Tracker.SetError(werr)
+				} else {
+					job.Tracker.SetError(errors.New("catálogo vazio"))
+				}
 				return
 			}
 		}
@@ -3702,6 +3960,7 @@ func (m *Model) cancelAllJobs() {
 // queue goroutine so embedded BitTorrent/rclone sessions close sockets cleanly.
 func (m *Model) shutdown(timeout time.Duration) {
 	m.cancelAllJobs()
+	archive.CloseWarmServes()
 	m.jobsMu.Lock()
 	done := m.queueDone
 	m.jobsMu.Unlock()
@@ -3715,6 +3974,27 @@ func (m *Model) shutdown(timeout time.Duration) {
 	case <-done:
 	case <-time.After(timeout):
 	}
+}
+
+func (m *Model) enterWorldsubPublicMode() tea.Cmd {
+	m.loggedIn = true
+	m.authLoading = false
+	m.client = anitsu.NewPublicClient("")
+	m.userName = "World Cloud"
+	m.loginURL = ""
+	m.loginNote = ""
+	m.tab = TabBrowser
+	m.browserFilter = ""
+	m.filterInput.SetValue("")
+	m.curPath = paths.WorldsubTargetPrefix + "/0:"
+	if m.wsLoaded && len(m.wsAll) > 0 {
+		m.dirLoading = false
+		m.applyListing(worldsubVirtualListingFrom(m.wsAll, m.curPath))
+		return nil
+	}
+	m.dirLoading = true
+	m.wsLoading = true
+	return m.cmdLoadWorldsubCatalog(false)
 }
 
 func (m *Model) cycleCatalogLetter(delta int) {

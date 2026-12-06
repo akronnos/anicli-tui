@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
+	"time"
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/catalog"
@@ -144,6 +147,144 @@ func walkStagedDirItems(root string) ([]paths.PlannedItem, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+func sanitizeArchiveRelPath(raw string) (string, error) {
+	if _, err := crypto.SafeJoinExtract(".", raw); err != nil {
+		return "", err
+	}
+	cleaned := path.Clean(strings.Trim(strings.ReplaceAll(raw, "\\", "/"), "/"))
+	parts := strings.Split(cleaned, "/")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p == "" || p == "." || p == ".." {
+			continue
+		}
+		if sn := paths.SafeName(p); sn != "" {
+			out = append(out, sn)
+		}
+	}
+	if len(out) == 0 {
+		return "", fmt.Errorf("caminho de entrada inválido no contêiner: %q", raw)
+	}
+	return strings.Join(out, "/"), nil
+}
+
+func buildZeroDiskRemoteStreamItems(
+	ctx context.Context,
+	groups []archiveSelectGroup,
+	password string,
+	cache map[string]*ArchiveIndex,
+	opts transfer.StreamOptions,
+	tracker *transfer.Tracker,
+) ([]paths.PlannedItem, func(), error) {
+	if len(groups) == 0 {
+		return nil, nil, nil
+	}
+	if password == "" {
+		return nil, nil, crypto.ErrEmptyPassword
+	}
+
+	sources := make(map[string]*RemoteSource, len(groups))
+	idxMap := make(map[string]*ArchiveIndex, len(groups))
+	cleanup := func() {
+		for _, s := range sources {
+			if s != nil {
+				_ = s.Close()
+			}
+		}
+	}
+
+	var items []paths.PlannedItem
+	for _, grp := range groups {
+		idx := idxMap[grp.Archive]
+		if idx == nil && cache != nil {
+			idx = cache[grp.Archive]
+		}
+		if idx == nil || len(idx.KeyMat.Key) == 0 {
+			var knownSize int64
+			if idx != nil && idx.CipherSize > 0 {
+				knownSize = idx.CipherSize
+			}
+			_, archName := SplitRemoteParent(grp.Archive)
+			if tracker != nil {
+				tracker.SetStage(transfer.StageScanning, fmt.Sprintf("Lendo índice de %s…", nonEmptyArchiveSel(archName)))
+			}
+			peekSrc, err := openRemoteSource(ctx, grp.Archive, opts.RcloneBin, opts.RcloneFlags, knownSize, openModePeek)
+			if err != nil {
+				return nil, cleanup, err
+			}
+			peeked, perr := peekFromSource(ctx, peekSrc, password, time.Now(), func(count int, _ crypto.TarEntryMeta) {
+				if tracker != nil {
+					tracker.SetActivity(fmt.Sprintf("Lendo índice: %d arquivo(s)…", count))
+				}
+			})
+			_ = peekSrc.Close()
+			if tracker != nil {
+				tracker.SetActivity("")
+			}
+			if perr != nil {
+				return nil, cleanup, perr
+			}
+			idx = peeked
+			idxMap[grp.Archive] = idx
+		}
+
+		streamSrc := sources[grp.Archive]
+		if streamSrc == nil {
+			s, err := openRemoteSource(ctx, grp.Archive, opts.RcloneBin, opts.RcloneFlags, idx.CipherSize, openModeStream)
+			if err != nil {
+				return nil, cleanup, err
+			}
+			sources[grp.Archive] = s
+			streamSrc = s
+		}
+
+		var sel []string
+		if !grp.FullArchive {
+			sel = grp.SelectPaths
+		}
+		matched := FilterEntries(idx.Entries, sel)
+		if len(matched) == 0 {
+			return nil, cleanup, errors.New("nenhum arquivo no contêiner corresponde à seleção informada")
+		}
+		sort.Slice(matched, func(i, j int) bool {
+			return matched[i].DataOffset < matched[j].DataOffset
+		})
+
+		sOpts := RemoteStreamOptions{
+			Threads:        opts.Threads,
+			RAMBufferBytes: int64(opts.RAMBufferMB) * 1024 * 1024,
+			Tracker:        tracker,
+		}
+		km := idx.KeyMat
+		src := streamSrc
+		for _, e := range matched {
+			safeRel, serr := sanitizeArchiveRelPath(e.Path)
+			if serr != nil {
+				return nil, cleanup, serr
+			}
+			mappedRel := safeRel
+			preserveRel := false
+			if grp.DestOverride != "" {
+				mappedRel = paths.RebaseRelPathWithOverride(safeRel, grp.Selector, grp.DestOverride)
+				preserveRel = true
+			}
+			entry := e
+			items = append(items, paths.PlannedItem{
+				RelPath:         mappedRel,
+				PreserveRelPath: preserveRel,
+				Size:            entry.Size,
+				OpenStream: func(streamCtx context.Context) (io.ReadCloser, error) {
+					return transfer.NewSeekableStreamReader(streamCtx, entry.Size, 256*1024, func(reqCtx context.Context, off int64) (io.ReadCloser, error) {
+						return openArchiveEntryReader(reqCtx, src, km, entry.DataOffset+off, entry.Size-off, sOpts)
+					}), nil
+				},
+			})
+		}
+	}
+
+	return items, cleanup, nil
 }
 
 func firstPathSegment(rel string) string {
@@ -521,6 +662,8 @@ func stageRemoteArchiveGroups(
 	cache map[string]*ArchiveIndex,
 	force bool,
 	finalStep bool,
+	threads int,
+	ramBufferMB int,
 	rcloneBin string,
 	rcloneFlags []string,
 	reenc transfer.ReencodeOptions,
@@ -553,6 +696,8 @@ func stageRemoteArchiveGroups(
 			KnownSize:         knownSize,
 			Force:             force,
 			SuppressDoneStage: !finalStep || gi < len(groups)-1,
+			Threads:           threads,
+			RAMBufferMB:       ramBufferMB,
 			RcloneBin:         rcloneBin,
 			RcloneFlags:       rcloneFlags,
 			Reencode:          reenc,
@@ -616,7 +761,7 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 	// Fast path: pure remote archive restore (with or without FFmpeg HTTP re-encode)
 	// writes directly to DestDir without duplicate local temporary copies.
 	if len(anitsuPaths) == 0 && len(localPaths) == 0 && len(nyaaTargets) == 0 && len(groups) > 0 {
-		return stageRemoteArchiveGroups(ctx, destDir, groups, opts.RemotePassword, opts.IndexCache, opts.Force, true, opts.RcloneBin, opts.RcloneFlags, opts.Reencode, tracker)
+		return stageRemoteArchiveGroups(ctx, destDir, groups, opts.RemotePassword, opts.IndexCache, opts.Force, true, opts.Threads, 64, opts.RcloneBin, opts.RcloneFlags, opts.Reencode, tracker)
 	}
 
 	anitsuPlan, err := resolveAnitsuMixedPlan(ctx, client, tg.AnitsuTargets, opts.Catalog, opts.IncludeCovers, opts.IncludeOST, tracker)
@@ -634,7 +779,7 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 	var remoteItems []paths.PlannedItem
 	if len(groups) > 0 {
 		isFinalRemote := len(anitsuPlan.Items) == 0 && len(localPlan.Items) == 0 && len(nyaaTargets) == 0
-		if err := stageRemoteArchiveGroups(ctx, destDir, groups, opts.RemotePassword, opts.IndexCache, opts.Force, isFinalRemote, opts.RcloneBin, opts.RcloneFlags, opts.Reencode, tracker); err != nil {
+		if err := stageRemoteArchiveGroups(ctx, destDir, groups, opts.RemotePassword, opts.IndexCache, opts.Force, isFinalRemote, opts.Threads, 64, opts.RcloneBin, opts.RcloneFlags, opts.Reencode, tracker); err != nil {
 			return err
 		}
 		if isFinalRemote {
@@ -786,63 +931,79 @@ func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string
 		_, firstArchFile := SplitRemoteParent(groups[0].Archive)
 		fallbackName = strings.TrimSuffix(strings.TrimSuffix(firstArchFile, ".enc"), ".tar")
 
-		stageDir, _, serr := transfer.CreateReencodeTempDir(opts.Reencode, "anicli-mixed-stream-")
-		if serr != nil {
-			tracker.SetError(serr)
-			return transfer.StreamResult{}, serr
-		}
-		defer os.RemoveAll(stageDir)
+		if opts.Reencode.Enabled && !opts.Reencode.HTTPInput {
+			stageDir, _, serr := transfer.CreateReencodeTempDir(opts.Reencode, "anicli-mixed-stream-")
+			if serr != nil {
+				tracker.SetError(serr)
+				return transfer.StreamResult{}, serr
+			}
+			defer os.RemoveAll(stageDir)
 
-		var defaultGroups []archiveSelectGroup
-		var overrideGroups []archiveSelectGroup
-		for _, grp := range groups {
-			if grp.DestOverride != "" {
-				overrideGroups = append(overrideGroups, grp)
-			} else {
-				defaultGroups = append(defaultGroups, grp)
+			var defaultGroups []archiveSelectGroup
+			var overrideGroups []archiveSelectGroup
+			for _, grp := range groups {
+				if grp.DestOverride != "" {
+					overrideGroups = append(overrideGroups, grp)
+				} else {
+					defaultGroups = append(defaultGroups, grp)
+				}
 			}
-		}
 
-		if len(defaultGroups) > 0 {
-			defaultStage, derr := os.MkdirTemp(stageDir, "default-")
-			if derr != nil {
-				tracker.SetError(derr)
-				return transfer.StreamResult{}, derr
+			if len(defaultGroups) > 0 {
+				defaultStage, derr := os.MkdirTemp(stageDir, "default-")
+				if derr != nil {
+					tracker.SetError(derr)
+					return transfer.StreamResult{}, derr
+				}
+				if err := stageRemoteArchiveGroups(ctx, defaultStage, defaultGroups, srcPass, opts.IndexCache, true, false, opts.Threads, opts.RAMBufferMB, opts.RcloneBin, opts.RcloneFlags, transfer.ReencodeOptions{}, tracker); err != nil {
+					return transfer.StreamResult{}, err
+				}
+				staged, werr := walkStagedDirItems(defaultStage)
+				if werr != nil {
+					tracker.SetError(werr)
+					return transfer.StreamResult{}, werr
+				}
+				remoteItems = append(remoteItems, staged...)
 			}
-			if err := stageRemoteArchiveGroups(ctx, defaultStage, defaultGroups, srcPass, opts.IndexCache, true, false, opts.RcloneBin, opts.RcloneFlags, transfer.ReencodeOptions{}, tracker); err != nil {
-				return transfer.StreamResult{}, err
-			}
-			staged, werr := walkStagedDirItems(defaultStage)
-			if werr != nil {
-				tracker.SetError(werr)
-				return transfer.StreamResult{}, werr
-			}
-			remoteItems = append(remoteItems, staged...)
-		}
 
-		for _, grp := range overrideGroups {
-			subStage, oerr := os.MkdirTemp(stageDir, "override-")
-			if oerr != nil {
-				tracker.SetError(oerr)
-				return transfer.StreamResult{}, oerr
+			for _, grp := range overrideGroups {
+				subStage, oerr := os.MkdirTemp(stageDir, "override-")
+				if oerr != nil {
+					tracker.SetError(oerr)
+					return transfer.StreamResult{}, oerr
+				}
+				if err := stageRemoteArchiveGroups(ctx, subStage, []archiveSelectGroup{{
+					Archive:     grp.Archive,
+					FullArchive: grp.FullArchive,
+					SelectPaths: grp.SelectPaths,
+				}}, srcPass, opts.IndexCache, true, false, opts.Threads, opts.RAMBufferMB, opts.RcloneBin, opts.RcloneFlags, transfer.ReencodeOptions{}, tracker); err != nil {
+					return transfer.StreamResult{}, err
+				}
+				staged, werr := walkStagedDirItems(subStage)
+				if werr != nil {
+					tracker.SetError(werr)
+					return transfer.StreamResult{}, werr
+				}
+				for _, it := range staged {
+					it.RelPath = paths.RebaseRelPathWithOverride(it.RelPath, grp.Selector, grp.DestOverride)
+					it.PreserveRelPath = true
+					remoteItems = append(remoteItems, it)
+				}
 			}
-			if err := stageRemoteArchiveGroups(ctx, subStage, []archiveSelectGroup{{
-				Archive:     grp.Archive,
-				FullArchive: grp.FullArchive,
-				SelectPaths: grp.SelectPaths,
-			}}, srcPass, opts.IndexCache, true, false, opts.RcloneBin, opts.RcloneFlags, transfer.ReencodeOptions{}, tracker); err != nil {
-				return transfer.StreamResult{}, err
+		} else {
+			items, cleanupRemote, rerr := buildZeroDiskRemoteStreamItems(ctx, groups, srcPass, opts.IndexCache, opts.StreamOptions, tracker)
+			if cleanupRemote != nil {
+				defer cleanupRemote()
 			}
-			staged, werr := walkStagedDirItems(subStage)
-			if werr != nil {
-				tracker.SetError(werr)
-				return transfer.StreamResult{}, werr
+			if rerr != nil {
+				if errors.Is(rerr, context.Canceled) {
+					tracker.SetStage(transfer.StageCancelled, "Transmissão cancelada")
+				} else {
+					tracker.SetError(rerr)
+				}
+				return transfer.StreamResult{}, rerr
 			}
-			for _, it := range staged {
-				it.RelPath = paths.RebaseRelPathWithOverride(it.RelPath, grp.Selector, grp.DestOverride)
-				it.PreserveRelPath = true
-				remoteItems = append(remoteItems, it)
-			}
+			remoteItems = items
 		}
 	}
 

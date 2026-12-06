@@ -42,10 +42,10 @@ func SetReadIdleTimeout(d time.Duration) func() {
 	}
 }
 
-// readOnceWithIdleTimeout executes a single Read on body guarded by an idle
+// ReadOnceWithIdleTimeout executes a single Read on body guarded by an idle
 // watchdog. If no bytes arrive within timeout, cancelReq is invoked and body is
 // closed to unblock Read immediately, returning ErrReadIdleTimeout.
-func readOnceWithIdleTimeout(
+func ReadOnceWithIdleTimeout(
 	ctx context.Context,
 	body io.ReadCloser,
 	cancelReq context.CancelFunc,
@@ -74,9 +74,9 @@ func readOnceWithIdleTimeout(
 	return n, err
 }
 
-// readFullWithIdleTimeout reads exactly len(buf) bytes from body, resetting the
+// ReadFullWithIdleTimeout reads exactly len(buf) bytes from body, resetting the
 // idle watchdog every time at least one byte arrives.
-func readFullWithIdleTimeout(
+func ReadFullWithIdleTimeout(
 	ctx context.Context,
 	body io.ReadCloser,
 	cancelReq context.CancelFunc,
@@ -88,7 +88,7 @@ func readFullWithIdleTimeout(
 		if ctx.Err() != nil {
 			return total, ctx.Err()
 		}
-		n, err := readOnceWithIdleTimeout(ctx, body, cancelReq, buf[total:], timeout)
+		n, err := ReadOnceWithIdleTimeout(ctx, body, cancelReq, buf[total:], timeout)
 		total += n
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -103,7 +103,9 @@ func readFullWithIdleTimeout(
 	return total, nil
 }
 
-func sleepTransferBackoff(ctx context.Context, attempt int) {
+// SleepTransferBackoff sleeps with bounded exponential backoff + jitter, exiting
+// immediately if ctx is canceled.
+func SleepTransferBackoff(ctx context.Context, attempt int) {
 	shift := attempt
 	if shift > 5 {
 		shift = 5

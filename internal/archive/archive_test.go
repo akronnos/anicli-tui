@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -873,7 +875,7 @@ func TestMixedDownloadAndStreamDestOverridePlacesRemoteAndLocalInsideTargetSubfo
 		t.Fatalf("expected Extras NOT to be extracted at top-level %s", filepath.Join(dlOut, "Extras"))
 	}
 
-	// 2. StreamMixed bundles all entries into Letra N/NGNL.tar.enc with exact nested Extras layout
+	// 2. StreamMixed bundles all entries into Letra N/No_Game_No_Life.tar.enc with exact nested Extras layout
 	//    without prematurely setting StageDone during remote partial pre-staging.
 	streamRemoteDir := t.TempDir()
 	var stagesSeen []transfer.Stage
@@ -909,7 +911,7 @@ func TestMixedDownloadAndStreamDestOverridePlacesRemoteAndLocalInsideTargetSubfo
 	if doneCount != 1 {
 		t.Fatalf("expected exactly one StageDone at end of StreamMixed, got stages=%v", stagesSeen)
 	}
-	wantRemote := ":local:" + streamRemoteDir + "/Letra N/NGNL.tar.enc"
+	wantRemote := ":local:" + streamRemoteDir + "/Letra N/No_Game_No_Life.tar.enc"
 	if res.RemoteTarget != wantRemote || res.FilesCount != 5 {
 		t.Fatalf("StreamMixed got %+v, want target=%q FilesCount=5", res, wantRemote)
 	}
@@ -993,5 +995,233 @@ func TestInspectRemoteEntryAndPlainFileWithRealFFprobeAndRclone(t *testing.T) {
 	}
 	if len(plainInfo.Video) == 0 || plainInfo.Video[0].Height != 360 {
 		t.Fatalf("unexpected plain remote video specs: %+v", plainInfo)
+	}
+}
+
+func TestStreamMixedZeroDiskRemoteArchiveAndDestOverride(t *testing.T) {
+	rcloneBin, err := exec.LookPath("rclone")
+	if err != nil {
+		t.Skip("rclone not installed")
+	}
+
+	tmp := t.TempDir()
+	const pass = "zero-disk-remote-pass"
+	srcArch := filepath.Join(tmp, "SRC", "TNK.tar.enc")
+	mainData := bytes.Repeat([]byte("Tenki-No-Ko-4K-Stream-"), 60000) // ~1.3 MiB
+	extraData := []byte("cover-or-ncop-bytes")
+	buildTestArchiveFile(t, srcArch, pass, map[string][]byte{
+		"Tenki no Ko/[Anitsu] Tenki no Ko.mkv": mainData,
+		"Extras/NCOP.mkv":                      extraData,
+	}, []string{
+		"Tenki no Ko/[Anitsu] Tenki no Ko.mkv",
+		"Extras/NCOP.mkv",
+	})
+
+	// Point Reencode.TempDir to a regular file: any code attempting to create a
+	// temp staging dir on disk would fail immediately, proving zero-disk execution!
+	nonDirSentinel := filepath.Join(tmp, "not-a-dir")
+	if err := os.WriteFile(nonDirSentinel, []byte("no-disk-stage"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	outRemoteDir := filepath.Join(tmp, "out-remote")
+	if err := os.MkdirAll(outRemoteDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var stages []transfer.Stage
+	var mu sync.Mutex
+	tracker := transfer.NewTracker("TNK ZeroDisk", func(s transfer.Snapshot) {
+		mu.Lock()
+		if len(stages) == 0 || stages[len(stages)-1] != s.Stage {
+			stages = append(stages, s.Stage)
+		}
+		mu.Unlock()
+	})
+
+	targets := []string{
+		paths.FormatRemotePartialTarget(":local:"+srcArch, "Tenki no Ko"),
+		paths.FormatRemotePartialTarget(":local:"+srcArch, "Extras") + " => Tenki no Ko/Extras",
+	}
+	res, err := archive.StreamMixed(context.Background(), nil, targets, archive.MixedStreamOptions{
+		StreamOptions: transfer.StreamOptions{
+			RemoteDir:   ":local:" + outRemoteDir,
+			Flat:        true,
+			Password:    pass,
+			RcloneBin:   rcloneBin,
+			Threads:     2,
+			ChunkSizeMB: 1,
+			RAMBufferMB: 8,
+			Tracker:     tracker,
+			Reencode: transfer.ReencodeOptions{
+				Enabled: false,
+				TempDir: nonDirSentinel,
+			},
+		},
+		SourcePassword: pass,
+	})
+	if err != nil {
+		t.Fatalf("zero-disk remote StreamMixed failed: %v", err)
+	}
+	for _, st := range stages {
+		if st == transfer.StageRunning {
+			t.Fatalf("expected zero-disk remote StreamMixed to never enter StageRunning (disk download), got stages=%v", stages)
+		}
+	}
+
+	verifyOut := t.TempDir()
+	if _, err := archive.Restore(context.Background(), res.RemoteTarget, archive.RestoreOptions{
+		DestDir:   verifyOut,
+		Password:  pass,
+		RcloneBin: rcloneBin,
+		Threads:   2,
+	}); err != nil {
+		t.Fatalf("Restore streamed output failed: %v", err)
+	}
+	gotMain, err := os.ReadFile(filepath.Join(verifyOut, "Tenki no Ko", "[Anitsu] Tenki no Ko.mkv"))
+	if err != nil || !bytes.Equal(gotMain, mainData) {
+		t.Fatalf("main entry mismatch: len=%d want=%d err=%v", len(gotMain), len(mainData), err)
+	}
+	gotExtra, err := os.ReadFile(filepath.Join(verifyOut, "Tenki no Ko", "Extras", "NCOP.mkv"))
+	if err != nil || !bytes.Equal(gotExtra, extraData) {
+		t.Fatalf("extra override mismatch: got=%q err=%v", gotExtra, err)
+	}
+}
+
+func TestRemoteSourceParallelServeFlagsAndRangeRecovery(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh unavailable")
+	}
+
+	tmp := t.TempDir()
+	const payloadLen = 1024*1024 + 12345 // >4 chunks of 256 KiB
+	payload := bytes.Repeat([]byte("RCLONE-SERVE-HTTP-PARALLEL-CHUNK-"), payloadLen/33+1)[:payloadLen]
+
+	var (
+		mu         sync.Mutex
+		rangeReqs  int
+		failFirstChunk bool = true
+		truncSecond    bool = true
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rangeHdr := r.Header.Get("Range")
+		if rangeHdr == "" {
+			http.Error(w, "missing range", http.StatusBadRequest)
+			return
+		}
+		var start, end int64
+		if _, err := fmt.Sscanf(rangeHdr, "bytes=%d-%d", &start, &end); err != nil {
+			http.Error(w, "bad range", http.StatusBadRequest)
+			return
+		}
+		if end >= int64(len(payload)) {
+			end = int64(len(payload)) - 1
+		}
+
+		// Skip fault injection on initial 16-byte OpenSSL header probe (0-15).
+		if end-start > 32 {
+			mu.Lock()
+			rangeReqs++
+			if start == 0 && failFirstChunk {
+				failFirstChunk = false
+				mu.Unlock()
+				http.Error(w, "transient 503", http.StatusServiceUnavailable)
+				return
+			}
+			if start > 0 && truncSecond {
+				truncSecond = false
+				mu.Unlock()
+				slice := payload[start : end+1]
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+				w.Header().Set("Content-Length", strconv.Itoa(len(slice)))
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(slice[:len(slice)/2]) // premature disconnect mid-chunk
+				return
+			}
+			mu.Unlock()
+		}
+
+		slice := payload[start : end+1]
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", strconv.Itoa(len(slice)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(slice)
+	}))
+	defer srv.Close()
+
+	port := strings.TrimPrefix(srv.URL, "http://127.0.0.1:")
+	argsLog := filepath.Join(tmp, "rclone-args.log")
+	fakeRclone := filepath.Join(tmp, "rclone")
+	script := fmt.Sprintf(`#!/bin/sh
+echo "$@" >> %q
+if [ "$1" = "serve" ]; then
+  echo "2026/12/06 00:00:00 NOTICE: Serving on [http://127.0.0.1:%s/]" >&2
+  exec sleep 60
+fi
+exit 1
+`, argsLog, port)
+	if err := os.WriteFile(fakeRclone, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// OpenRemoteSource (openModePeek) must pass 64K VFS chunk flags.
+	peekSrc, err := archive.OpenRemoteSource(context.Background(), "gdrive:Bucket/movie.mkv", fakeRclone, nil, int64(len(payload)))
+	if err != nil {
+		t.Fatalf("OpenRemoteSource failed: %v", err)
+	}
+	_ = peekSrc.Close()
+
+	// OpenRemoteStreamSource (openModeStream) must pass --buffer-size 0 and 8M fixed VFS chunk flags.
+	streamSrc, err := archive.OpenRemoteStreamSource(context.Background(), "gdrive:Bucket/movie.mkv", fakeRclone, nil, int64(len(payload)))
+	if err != nil {
+		t.Fatalf("OpenRemoteStreamSource failed: %v", err)
+	}
+	defer streamSrc.Close()
+
+	// Exercise parallel OpenBufferedRangeStream across transient 503 + premature EOF chunk drop.
+	rc, err := streamSrc.OpenBufferedRangeStream(context.Background(), 0, int64(len(payload)), archive.RemoteStreamOptions{
+		Threads:        3,
+		ChunkSizeBytes: 256 * 1024,
+		RAMBufferBytes: 2 * 1024 * 1024,
+	})
+	if err != nil {
+		t.Fatalf("OpenBufferedRangeStream failed: %v", err)
+	}
+	got, rerr := io.ReadAll(rc)
+	_ = rc.Close()
+	if rerr != nil {
+		t.Fatalf("ReadAll parallel RemoteSource failed: %v", rerr)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("parallel RemoteSource mismatch: len=%d want=%d", len(got), len(payload))
+	}
+
+	// Exercise single-chunk resumed path (Threads=1) over the middle subrange.
+	subRC, err := streamSrc.OpenBufferedRangeStream(context.Background(), 1000, 128*1024, archive.RemoteStreamOptions{
+		Threads:        1,
+		ChunkSizeBytes: 256 * 1024,
+	})
+	if err != nil {
+		t.Fatalf("OpenBufferedRangeStream single failed: %v", err)
+	}
+	subGot, serr := io.ReadAll(subRC)
+	_ = subRC.Close()
+	if serr != nil || !bytes.Equal(subGot, payload[1000:1000+128*1024]) {
+		t.Fatalf("single resumed subrange mismatch: len=%d err=%v", len(subGot), serr)
+	}
+
+	logged, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(logged)), "\n")
+	if len(lines) < 2 {
+		t.Fatalf("expected 2 rclone serve calls in log, got %q", string(logged))
+	}
+	if !strings.Contains(lines[0], "--vfs-read-chunk-size 64K") || !strings.Contains(lines[0], "--vfs-read-chunk-size-limit 64K") {
+		t.Fatalf("expected peek mode to pass 64K VFS chunk flags, got %q", lines[0])
+	}
+	if !strings.Contains(lines[1], "--buffer-size 0") || !strings.Contains(lines[1], "--vfs-read-chunk-size 8M") || !strings.Contains(lines[1], "--vfs-read-chunk-size-limit 8M") {
+		t.Fatalf("expected stream mode to pass 8M fixed VFS chunk flags, got %q", lines[1])
 	}
 }

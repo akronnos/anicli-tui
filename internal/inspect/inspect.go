@@ -202,14 +202,14 @@ func InspectRemote(ctx context.Context, client *anitsu.Client, remotePath string
 
 	// If remotePath was a folder (different from resolved videoPath), scan folder
 	// sizes concurrently in the background while probing the video header!
-	var (
-		folderSumCh chan SizeSummary
-	)
+	var folderSumCh chan SizeSummary
 	cleanTarget := strings.Trim(remotePath, "/")
 	if cleanTarget != "" && cleanTarget != strings.Trim(videoPath, "/") {
 		folderSumCh = make(chan SizeSummary, 1)
+		scanCtx, scanCancel := context.WithTimeout(ctx, 10*time.Second)
 		go func() {
-			if files, serr := client.ScanFolder(ctx, cleanTarget, nil); serr == nil {
+			defer scanCancel()
+			if files, serr := client.ScanFolder(scanCtx, cleanTarget, nil); serr == nil {
 				folderSumCh <- SummarizeFiles([]string{cleanTarget}, files)
 			} else {
 				folderSumCh <- SizeSummary{}
@@ -219,10 +219,14 @@ func InspectRemote(ctx context.Context, client *anitsu.Client, remotePath string
 
 	attachFolder := func(info VideoInfo) VideoInfo {
 		if folderSumCh != nil {
-			sum := <-folderSumCh
-			info.FolderTotalBytes = sum.TotalBytes
-			info.FolderVideoCount = sum.VideoFiles
-			info.FolderFileCount = sum.TotalFiles
+			select {
+			case sum := <-folderSumCh:
+				info.FolderTotalBytes = sum.TotalBytes
+				info.FolderVideoCount = sum.VideoFiles
+				info.FolderFileCount = sum.TotalFiles
+			case <-time.After(4 * time.Second):
+			case <-ctx.Done():
+			}
 		}
 		return info
 	}
@@ -243,13 +247,14 @@ func InspectRemoteFile(ctx context.Context, client *anitsu.Client, videoPath str
 			size = pr.Total
 		}
 	}
-	// Primary path: ffprobe over an ephemeral localhost Range proxy (cookie stays in-process).
+	// Primary path: ffprobe over an ephemeral localhost Range proxy with 1 MiB
+	// LRU block caching & block-1 prefetch (cookie stays in-process).
 	if ffprobeBin, err := exec.LookPath("ffprobe"); err == nil {
-		proxyURL, closeProxy, perr := startRangeProxy(client, videoPath, size)
+		probeCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		defer cancel()
+		proxyURL, closeProxy, perr := startRangeProxy(probeCtx, client, videoPath, size)
 		if perr == nil {
 			defer closeProxy()
-			probeCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
-			defer cancel()
 			info, ferr := runFFprobe(probeCtx, ffprobeBin, proxyURL, videoPath, size)
 			if ferr == nil {
 				return info, nil
@@ -279,7 +284,7 @@ func InspectRemoteFile(ctx context.Context, client *anitsu.Client, videoPath str
 	return info, nil
 }
 
-func startRangeProxy(client *anitsu.Client, remotePath string, totalSize int64) (string, func(), error) {
+func startRangeProxy(ctx context.Context, client *anitsu.Client, remotePath string, totalSize int64) (string, func(), error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return "", nil, err
@@ -288,8 +293,34 @@ func startRangeProxy(client *anitsu.Client, remotePath string, totalSize int64) 
 	if ext == "" {
 		ext = ".mkv"
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+
+	var bra *BufferedBlockReaderAt
+	if totalSize > 0 {
+		bra = NewBufferedBlockFuncReaderAt(totalSize, 1<<20, 8, func(reqCtx context.Context, p []byte, off int64) (int, error) {
+			end := off + int64(len(p)) - 1
+			if end >= totalSize {
+				end = totalSize - 1
+			}
+			resp, err := client.OpenDownload(reqCtx, remotePath, off, end)
+			if err != nil {
+				return 0, err
+			}
+			defer resp.Body.Close()
+			return io.ReadFull(resp.Body, p)
+		})
+		bra.PrefetchAsync(ctx, 0)
+		if totalSize > 1<<20 {
+			bra.PrefetchAsync(ctx, 1)
+		}
+	}
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if bra != nil {
+			w.Header().Set("Accept-Ranges", "bytes")
+			rs := io.NewSectionReader(&ctxReadSeekerAdapter{ctx: r.Context(), cra: bra}, 0, totalSize)
+			http.ServeContent(w, r, "media"+ext, time.Time{}, rs)
+			return
+		}
 		if r.Method == http.MethodHead {
 			w.Header().Set("Accept-Ranges", "bytes")
 			if totalSize > 0 {
@@ -311,19 +342,6 @@ func startRangeProxy(client *anitsu.Client, remotePath string, totalSize int64) 
 				}
 			}
 		}
-		if totalSize > 0 && start >= totalSize {
-			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
-			return
-		}
-		// Cap unbounded reads from ffprobe to 2 MiB per request so it never downloads
-		// a full episode when probing!
-		if end < 0 && totalSize > 0 {
-			end = start + 2*1024*1024 - 1
-			if end >= totalSize {
-				end = totalSize - 1
-			}
-		}
-
 		resp, err := client.OpenDownload(r.Context(), remotePath, start, end)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
@@ -343,7 +361,7 @@ func startRangeProxy(client *anitsu.Client, remotePath string, totalSize int64) 
 	})
 
 	srv := &http.Server{
-		Handler:           mux,
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() { _ = srv.Serve(ln) }()
@@ -354,6 +372,15 @@ func startRangeProxy(client *anitsu.Client, remotePath string, totalSize int64) 
 		_ = ln.Close()
 	}
 	return fmt.Sprintf("http://%s/media%s", ln.Addr().String(), ext), cleanup, nil
+}
+
+type ctxReadSeekerAdapter struct {
+	ctx context.Context
+	cra ContextReaderAt
+}
+
+func (a *ctxReadSeekerAdapter) ReadAt(p []byte, off int64) (int, error) {
+	return a.cra.ReadAtContext(a.ctx, p, off)
 }
 
 type ffprobeOut struct {
@@ -393,8 +420,8 @@ func runFFprobe(ctx context.Context, ffprobeBin, input, targetLabel string, know
 		"-show_format",
 		"-show_streams",
 		"-show_chapters",
-		"-analyzeduration", "5000000",
-		"-probesize", "5000000",
+		"-analyzeduration", "1000000",
+		"-probesize", "1500000",
 		input,
 	)
 	var stdout, stderr bytes.Buffer

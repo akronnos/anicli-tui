@@ -12,6 +12,12 @@ import (
 	"time"
 )
 
+// ContextReaderAt extends io.ReaderAt with request cancellation support.
+type ContextReaderAt interface {
+	io.ReaderAt
+	ReadAtContext(ctx context.Context, p []byte, off int64) (int, error)
+}
+
 // SafeJoinExtract validates that entryName does not escape absBase (blocking
 // zip-slip / path traversal) and returns the clean joined destination path.
 func SafeJoinExtract(absBase, entryName string) (string, error) {
@@ -247,11 +253,51 @@ func NewRandomAccessDecryptor(ra io.ReaderAt, cipherSize int64, password string)
 	}, nil
 }
 
+// NewRandomAccessDecryptorWithKey constructs a RandomAccessDecryptor using
+// pre-verified key material and plaintext length (skipping redundant header/tail
+// round-trips and PBKDF2 key derivation).
+func NewRandomAccessDecryptorWithKey(ra io.ReaderAt, cipherSize, plainSize int64, km KeyMaterial) (*RandomAccessDecryptor, error) {
+	if ra == nil {
+		return nil, errors.New("ReaderAt nil em RandomAccessDecryptor")
+	}
+	if cipherSize < int64(HeaderSize+AESBlockSize) {
+		return nil, ErrInvalidHeader
+	}
+	ctLen := cipherSize - int64(HeaderSize)
+	if ctLen%int64(AESBlockSize) != 0 {
+		return nil, ErrInvalidPadding
+	}
+	if plainSize < 0 || plainSize > ctLen {
+		return nil, ErrInvalidPadding
+	}
+	if len(km.Key) != 32 || len(km.IV) != AESBlockSize {
+		return nil, errors.New("material de chave inválido")
+	}
+	block, err := aes.NewCipher(km.Key)
+	if err != nil {
+		return nil, err
+	}
+	return &RandomAccessDecryptor{
+		ra:         ra,
+		cipherSize: cipherSize,
+		plainSize:  plainSize,
+		km:         km,
+		block:      block,
+	}, nil
+}
+
 func (d *RandomAccessDecryptor) PlainSize() int64         { return d.plainSize }
 func (d *RandomAccessDecryptor) CipherSize() int64        { return d.cipherSize }
 func (d *RandomAccessDecryptor) KeyMaterial() KeyMaterial { return d.km }
 
 func (d *RandomAccessDecryptor) ReadAt(p []byte, off int64) (int, error) {
+	return d.ReadAtContext(context.Background(), p, off)
+}
+
+func (d *RandomAccessDecryptor) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
 	if off < 0 {
 		return 0, errors.New("offset negativo em RandomAccessDecryptor")
 	}
@@ -273,7 +319,7 @@ func (d *RandomAccessDecryptor) ReadAt(p []byte, off int64) (int, error) {
 		return 0, err
 	}
 	raw := make([]byte, cr.Length)
-	if err := readFullAt(d.ra, raw, cr.Offset); err != nil {
+	if err := readFullAtContext(ctx, d.ra, raw, cr.Offset); err != nil {
 		return 0, err
 	}
 
@@ -507,9 +553,25 @@ func (b *bufferedReadSeeker) Seek(offset int64, whence int) (int64, error) {
 }
 
 func readFullAt(ra io.ReaderAt, buf []byte, off int64) error {
+	return readFullAtContext(context.Background(), ra, buf, off)
+}
+
+func readFullAtContext(ctx context.Context, ra io.ReaderAt, buf []byte, off int64) error {
 	done := 0
+	cra, hasCtx := ra.(ContextReaderAt)
 	for done < len(buf) {
-		n, err := ra.ReadAt(buf[done:], off+int64(done))
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var (
+			n   int
+			err error
+		)
+		if hasCtx && ctx != nil {
+			n, err = cra.ReadAtContext(ctx, buf[done:], off+int64(done))
+		} else {
+			n, err = ra.ReadAt(buf[done:], off+int64(done))
+		}
 		done += n
 		if done == len(buf) {
 			return nil

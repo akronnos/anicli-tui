@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -264,7 +266,7 @@ func TestEndToEndZeroDiskStreamWithRealRcloneAndOpenSSL(t *testing.T) {
 	const pass = "e2e-stream-secret!"
 	remoteDir := t.TempDir()
 
-	// Case A: omitted container name -> RZ.tar.enc containing Re-Zero/...
+	// Case A: omitted container name -> Re-Zero.tar.enc containing Re-Zero/...
 	res, err := transfer.StreamToRemote(context.Background(), client, plan, transfer.StreamOptions{
 		RemoteDir:      remoteDir,
 		ContainerName:  "",
@@ -278,10 +280,10 @@ func TestEndToEndZeroDiskStreamWithRealRcloneAndOpenSSL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StreamToRemote default container failed: %v", err)
 	}
-	if res.ContainerName != "RZ.tar.enc" {
-		t.Fatalf("ContainerName = %q, want RZ.tar.enc", res.ContainerName)
+	if res.ContainerName != "Re-Zero.tar.enc" {
+		t.Fatalf("ContainerName = %q, want Re-Zero.tar.enc", res.ContainerName)
 	}
-	encFile := filepath.Join(remoteDir, "Letra R", "RZ.tar.enc")
+	encFile := filepath.Join(remoteDir, "Letra R", "Re-Zero.tar.enc")
 	if res.RemoteTarget != encFile {
 		t.Fatalf("RemoteTarget = %q, want %q", res.RemoteTarget, encFile)
 	}
@@ -807,7 +809,7 @@ func TestLocalUploadWithReencodeAndEmbeddedIndexAndDownloadReencode(t *testing.T
 	if err != nil {
 		t.Fatalf("BuildLocalPlan failed: %v", err)
 	}
-	if plan.CommonDirName != "Re-Zero" || plan.DefaultContainerName() != "RZ.tar.enc" {
+	if plan.CommonDirName != "Re-Zero" || plan.DefaultContainerName() != "Re-Zero.tar.enc" {
 		t.Fatalf("unexpected local plan LCA: CommonDirName=%q default=%q", plan.CommonDirName, plan.DefaultContainerName())
 	}
 
@@ -830,12 +832,12 @@ func TestLocalUploadWithReencodeAndEmbeddedIndexAndDownloadReencode(t *testing.T
 	if err != nil {
 		t.Fatalf("UploadLocalToRemote failed: %v", err)
 	}
-	if res.ContainerName != "RZ.tar.enc" || res.FilesCount != 2 {
+	if res.ContainerName != "Re-Zero.tar.enc" || res.FilesCount != 2 {
 		t.Fatalf("unexpected upload result: %+v", res)
 	}
 
-	// Verify Peek reads embedded PAX index instantaneously under Letra R/RZ.tar.enc!
-	encPath := filepath.Join(remoteDir, "Letra R", "RZ.tar.enc")
+	// Verify Peek reads embedded PAX index instantaneously under Letra R/Re-Zero.tar.enc!
+	encPath := filepath.Join(remoteDir, "Letra R", "Re-Zero.tar.enc")
 	if res.RemoteTarget != encPath {
 		t.Fatalf("upload RemoteTarget = %q, want %q", res.RemoteTarget, encPath)
 	}
@@ -1063,7 +1065,7 @@ func TestDecideReencodeAndSkipSameCodecAcrossUploadDownloadStream(t *testing.T) 
 	if err != nil {
 		t.Fatalf("UploadLocalToRemote mixed failed: %v", err)
 	}
-	wantUp86 := filepath.Join(uploadRemote, "0-9", "86E.tar.enc")
+	wantUp86 := filepath.Join(uploadRemote, "0-9", "86-EightySix.tar.enc")
 	if upRes.RemoteTarget != wantUp86 {
 		t.Fatalf("expected 86 local upload placed in Anitsu 0-9 bucket %q, got %q", wantUp86, upRes.RemoteTarget)
 	}
@@ -1261,7 +1263,7 @@ func TestResolveRemoteTargetAnitsuBuckets(t *testing.T) {
 		CommonDirPath: "Animes/0-9/86 Eighty-Six",
 		CommonDirName: "86 Eighty-Six",
 	})
-	if c1 != "86ES.tar.enc" || t1 != "gdrive:Animes/0-9/86ES.tar.enc" {
+	if c1 != "86_Eighty-Six.tar.enc" || t1 != "gdrive:Animes/0-9/86_Eighty-Six.tar.enc" {
 		t.Fatalf("got (%q, %q)", c1, t1)
 	}
 
@@ -1270,7 +1272,7 @@ func TestResolveRemoteTargetAnitsuBuckets(t *testing.T) {
 		CommonDirPath: "Animes/Letra R/Re-Zero",
 		CommonDirName: "Re-Zero",
 	})
-	if t2 != "gdrive:Animes/Letra R/RZ.tar.enc" {
+	if t2 != "gdrive:Animes/Letra R/Re-Zero.tar.enc" {
 		t.Fatalf("double-nested bucket: %q", t2)
 	}
 
@@ -1279,7 +1281,7 @@ func TestResolveRemoteTargetAnitsuBuckets(t *testing.T) {
 		CommonDirPath: "Animes/0-9/Hack (Franquia)/Hack Sign",
 		CommonDirName: "Hack Sign",
 	})
-	if t3 != "gdrive:Animes/0-9/HS.tar.enc" {
+	if t3 != "gdrive:Animes/0-9/Hack_Sign.tar.enc" {
 		t.Fatalf("expected inherited 0-9 bucket for Hack Sign, got %q", t3)
 	}
 
@@ -1287,16 +1289,16 @@ func TestResolveRemoteTargetAnitsuBuckets(t *testing.T) {
 	_, t4 := transfer.ResolveRemoteTarget(transfer.StreamOptions{RemoteDir: "gdrive:Animes", Flat: true}, paths.Plan{
 		CommonDirName: "Re-Zero",
 	})
-	if t4 != "gdrive:Animes/RZ.tar.enc" {
-		t.Fatalf("expected flat target gdrive:Animes/RZ.tar.enc, got %q", t4)
+	if t4 != "gdrive:Animes/Re-Zero.tar.enc" {
+		t.Fatalf("expected flat target gdrive:Animes/Re-Zero.tar.enc, got %q", t4)
 	}
 
-	// Leading symbol folder (".hack//Sign") keeps "0-9" bucket even though initials start with 'H'.
+	// Leading symbol folder (".hack Sign") keeps "0-9" bucket and preserves full name without spaces.
 	c5, t5 := transfer.ResolveRemoteTarget(transfer.StreamOptions{RemoteDir: "gdrive:Animes"}, paths.Plan{
-		CommonDirName: ".hack//Sign",
+		CommonDirName: ".hack Sign",
 	})
-	if c5 != "HS.tar.enc" || t5 != "gdrive:Animes/0-9/HS.tar.enc" {
-		t.Fatalf("expected .hack//Sign -> HS.tar.enc inside 0-9, got (%q, %q)", c5, t5)
+	if c5 != ".hack_Sign.tar.enc" || t5 != "gdrive:Animes/0-9/.hack_Sign.tar.enc" {
+		t.Fatalf("expected .hack Sign -> .hack_Sign.tar.enc inside 0-9, got (%q, %q)", c5, t5)
 	}
 }
 
@@ -1504,5 +1506,124 @@ func TestHTTPInputAndRcloneTempRemoteStagingFFmpeg(t *testing.T) {
 	}
 	if _, serr := os.Stat(dlMKV + ".src"); serr == nil {
 		t.Fatalf("expected zero .src temp file when HTTPInput succeeded")
+	}
+}
+
+func TestFuncOrderedRangeReaderStragglerRecoveryAndFatalError(t *testing.T) {
+	restoreStraggler := transfer.SetRangeStragglerTimeout(40 * time.Millisecond)
+	defer restoreStraggler()
+
+	const chunkSz = 256 * 1024
+	const totalSz = 4*chunkSz + 777 // 5 chunks
+	want := bytes.Repeat([]byte("STRAGGLER-DATA-0123456789ABCDEF!"), totalSz/32+1)[:totalSz]
+
+	var (
+		mu             sync.Mutex
+		chunk0Attempts int
+		sawAborted     bool
+		activities     []string
+	)
+	tracker := transfer.NewTracker("straggler", func(s transfer.Snapshot) {
+		if s.Activity != "" {
+			mu.Lock()
+			activities = append(activities, s.Activity)
+			mu.Unlock()
+		}
+	})
+
+	rr := transfer.NewFuncOrderedRangeReader(context.Background(), totalSz, 3, chunkSz, 4*chunkSz, tracker, func(reqCtx context.Context, start, end int64, dst []byte) error {
+		if start == 0 {
+			mu.Lock()
+			chunk0Attempts++
+			attempt := chunk0Attempts
+			mu.Unlock()
+			if attempt == 1 {
+				// Simulate a single throttled/stalled TCP socket while chunks 1..2 finish fast.
+				<-reqCtx.Done()
+				mu.Lock()
+				sawAborted = true
+				mu.Unlock()
+				return reqCtx.Err()
+			}
+		}
+		copy(dst, want[start:end+1])
+		return nil
+	})
+	defer rr.Close()
+
+	got, err := io.ReadAll(rr)
+	if err != nil {
+		t.Fatalf("OrderedRangeReader straggler recovery failed: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("OrderedRangeReader data mismatch: len=%d want=%d", len(got), len(want))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !sawAborted || chunk0Attempts < 2 {
+		t.Fatalf("expected straggler timeout to abort attempt 1 and retry chunk 0, sawAborted=%v attempts=%d", sawAborted, chunk0Attempts)
+	}
+
+	// FatalRangeError must stop retries immediately without backing off 8 times.
+	var calls atomic.Int32
+	fatalErr := errors.New("range unsupported fatal")
+	frr := transfer.NewFuncOrderedRangeReader(context.Background(), chunkSz, 1, chunkSz, chunkSz, nil, func(reqCtx context.Context, start, end int64, dst []byte) error {
+		calls.Add(1)
+		return transfer.FatalRangeError{Err: fatalErr}
+	})
+	defer frr.Close()
+	_, rerr := io.ReadAll(frr)
+	if !errors.Is(rerr, fatalErr) {
+		t.Fatalf("expected FatalRangeError, got %v", rerr)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected FatalRangeError to abort after 1 attempt, got %d", calls.Load())
+	}
+}
+
+func TestSeekableStreamReaderSeekDrainAndReposition(t *testing.T) {
+	payload := make([]byte, 512*1024)
+	for i := range payload {
+		payload[i] = byte(i * 31)
+	}
+	var opens atomic.Int32
+	rs := transfer.NewSeekableStreamReader(context.Background(), int64(len(payload)), 64*1024, func(ctx context.Context, off int64) (io.ReadCloser, error) {
+		opens.Add(1)
+		return io.NopCloser(bytes.NewReader(payload[off:])), nil
+	})
+	defer rs.Close()
+
+	// Forward Seek within <=256 KiB should drain in-place without reopening stream.
+	buf := make([]byte, 1024)
+	if _, err := io.ReadFull(rs, buf); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rs.Seek(64*1024, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	buf2 := make([]byte, 1024)
+	if _, err := io.ReadFull(rs, buf2); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(buf2, payload[64*1024:64*1024+1024]) {
+		t.Fatalf("forward drain mismatch")
+	}
+	if opens.Load() != 1 {
+		t.Fatalf("expected 1 open for small forward seek, got %d", opens.Load())
+	}
+
+	// SeekEnd should work cleanly and reopen at exact tail.
+	if _, err := rs.Seek(-512, io.SeekEnd); err != nil {
+		t.Fatal(err)
+	}
+	tail, err := io.ReadAll(rs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(tail, payload[len(payload)-512:]) {
+		t.Fatalf("SeekEnd tail mismatch")
+	}
+	if opens.Load() != 2 {
+		t.Fatalf("expected 2 opens after SeekEnd, got %d", opens.Load())
 	}
 }

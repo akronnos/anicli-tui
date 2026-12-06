@@ -14,13 +14,15 @@ import (
 )
 
 const (
-	AppName            = "anicli-tui"
-	EnvPasswordVar     = "ANICLI_PASSWORD"
-	EnvMALClientID     = "ANICLI_MAL_CLIENT_ID"
-	EnvMALClientSecret = "ANICLI_MAL_CLIENT_SECRET"
-	DefaultBaseURL     = "https://nuvem.twicestans.moe"
-	DefaultMALRedirect = "http://localhost:3001/mal/callback"
-	DefaultNyaaURL     = "https://nyaa.si"
+	AppName                = "anicli-tui"
+	EnvPasswordVar         = "ANICLI_PASSWORD"
+	EnvMALClientID         = "ANICLI_MAL_CLIENT_ID"
+	EnvMALClientSecret     = "ANICLI_MAL_CLIENT_SECRET"
+	DefaultBaseURL         = "https://nuvem.twicestans.moe"
+	DefaultWorldsubBase    = "https://cloud.worldsub.workers.dev"
+	DefaultWorldfansubBase = "https://worldfansub.xyz"
+	DefaultMALRedirect     = "http://localhost:3001/mal/callback"
+	DefaultNyaaURL         = "https://nyaa.si"
 )
 
 // Settings stores all user preferences, including optional default encryption
@@ -285,6 +287,15 @@ func CloudFoldersCachePath() string {
 
 func CloudOSTFoldersCachePath() string {
 	return filepath.Join(CacheDir(), "cloud_ost_folders.json")
+}
+
+func WorldsubCatalogCachePath() string {
+	return filepath.Join(CacheDir(), "worldsub_catalog.json")
+}
+
+// IsWorldsubBaseURL reports whether base targets a World Cloud (GDI) worker endpoint.
+func IsWorldsubBaseURL(base string) bool {
+	return strings.Contains(strings.ToLower(strings.TrimSpace(base)), "worldsub")
 }
 
 func CoversCacheDir() string {

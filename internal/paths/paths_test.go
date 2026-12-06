@@ -18,8 +18,8 @@ func TestBuildPlanSingleAnimeMultiSeasonLCA(t *testing.T) {
 	if plan.CommonDirName != "Re-Zero" {
 		t.Fatalf("CommonDirName = %q, want Re-Zero", plan.CommonDirName)
 	}
-	if got := plan.DefaultContainerName(); got != "RZ.tar.enc" {
-		t.Fatalf("DefaultContainerName = %q, want RZ.tar.enc", got)
+	if got := plan.DefaultContainerName(); got != "Re-Zero.tar.enc" {
+		t.Fatalf("DefaultContainerName = %q, want Re-Zero.tar.enc", got)
 	}
 	want := []string{
 		"Re-Zero/Season 1/ep2.mkv",
@@ -42,8 +42,8 @@ func TestBuildPlanMultiAnimeInOwnDirectories(t *testing.T) {
 	if plan.CommonDirName != "Animes" {
 		t.Fatalf("CommonDirName = %q, want Animes", plan.CommonDirName)
 	}
-	if got := plan.DefaultContainerName(); got != "A.tar.enc" {
-		t.Fatalf("DefaultContainerName = %q, want A.tar.enc", got)
+	if got := plan.DefaultContainerName(); got != "Animes.tar.enc" {
+		t.Fatalf("DefaultContainerName = %q, want Animes.tar.enc", got)
 	}
 	if plan.Items[0].RelPath != "Bleach/ep01.mkv" ||
 		plan.Items[1].RelPath != "Re-Zero/ep01.mkv" {
@@ -56,7 +56,7 @@ func TestBuildPlanSingleAnimeNestedReleaseAndBucketEdgeCases(t *testing.T) {
 	p86 := BuildPlan([]PlannedItem{
 		{RemotePath: "Animes/0-9/86 Eighty-Six/[ANSK] 86 Eighty-Six [BD 1080p]/86 - Eighty Six BD 01-11/01.mkv", Size: 100},
 	})
-	if p86.CommonDirName != "86 Eighty-Six" || p86.DefaultContainerName() != "86ES.tar.enc" {
+	if p86.CommonDirName != "86 Eighty-Six" || p86.DefaultContainerName() != "86_Eighty-Six.tar.enc" {
 		t.Fatalf("86 CommonDirName=%q container=%q", p86.CommonDirName, p86.DefaultContainerName())
 	}
 	want86 := "86 Eighty-Six/_ANSK_ 86 Eighty-Six [BD 1080p]/86 - Eighty Six BD 01-11/01.mkv"
@@ -110,6 +110,10 @@ func TestBuildPlanSingleFileAndCustomContainer(t *testing.T) {
 	}
 	if got := ContainerFilename("MeuBackup.tar.enc", ""); got != "MeuBackup.tar.enc" {
 		t.Fatalf("ContainerFilename double suffix = %q", got)
+	}
+	pNGNL := Plan{CommonDirName: "No Game No Life"}
+	if got := pNGNL.DefaultContainerName(); got != "No_Game_No_Life.tar.enc" {
+		t.Fatalf("No Game No Life DefaultContainerName = %q, want No_Game_No_Life.tar.enc", got)
 	}
 }
 
@@ -289,5 +293,56 @@ func TestDestOverrideParseNormalizeAndRebase(t *testing.T) {
 	})
 	if !tg.HasDestOverrides || len(tg.Anitsu) != 1 || len(tg.AnitsuTargets) != 1 || len(tg.Remotes) != 1 {
 		t.Fatalf("PartitionAllTargets override mismatch: %+v", tg)
+	}
+}
+
+func TestWorldsubNormalizationAndPlan(t *testing.T) {
+	url1 := "https://cloud.worldsub.workers.dev/0:/Seitokai%20ni%20mo%20Ana%20wa%20Aru!%20%5BTV%5D/?preview=1#top"
+	want1 := "worldsub:/0:/Seitokai ni mo Ana wa Aru! [TV]"
+	if !IsWorldsubTarget(url1) {
+		t.Fatalf("IsWorldsubTarget(%q) = false", url1)
+	}
+	if got := NormalizeWorldsubTarget(url1); got != want1 {
+		t.Fatalf("NormalizeWorldsubTarget(%q) = %q, want %q", url1, got, want1)
+	}
+
+	// Drive segment with %3A and literal '+' inside title must preserve '+' cleanly.
+	url2 := "https://cloud.worldsub.workers.dev/0%3A/Koukaku%20Kidoutai%3A%20The%20Ghost%20in%20the%20Shell%20+1%20%5BTV%5D/"
+	want2 := "worldsub:/0:/Koukaku Kidoutai: The Ghost in the Shell +1 [TV]"
+	if got := NormalizeWorldsubTarget(url2); got != want2 {
+		t.Fatalf("NormalizeWorldsubTarget(%q) = %q, want %q", url2, got, want2)
+	}
+
+	pt := ParseTarget(url1 + " => CustomAnime")
+	if pt.Kind != TargetAnitsu || pt.AnitsuPath != want1 || pt.DestOverride != "CustomAnime" {
+		t.Fatalf("ParseTarget Worldsub mismatch: %+v", pt)
+	}
+	badge, label, detail := FormatTargetDisplay(pt.Raw)
+	if badge != "[World]" || label != "Seitokai ni mo Ana wa Aru! [TV]" || !strings.Contains(detail, "-> CustomAnime") {
+		t.Fatalf("FormatTargetDisplay = (%q, %q, %q)", badge, label, detail)
+	}
+
+	if !AllWorldsubTargets([]string{url1, want2}) || AllWorldsubTargets([]string{url1, "Animes/Letra A/Akira"}) {
+		t.Fatalf("AllWorldsubTargets returned unexpected classification")
+	}
+
+	plan := BuildPlan([]PlannedItem{
+		{RemotePath: want1 + "/ep01.mkv", Size: 100},
+		{RemotePath: want1 + "/OST/track01.flac", Size: 50},
+	})
+	if plan.CommonDirName != "Seitokai ni mo Ana wa Aru! [TV]" {
+		t.Fatalf("CommonDirName = %q, want anime folder", plan.CommonDirName)
+	}
+	if got := plan.DefaultContainerName(); got != "Seitokai_ni_mo_Ana_wa_Aru!_[TV].tar.enc" {
+		t.Fatalf("DefaultContainerName = %q", got)
+	}
+	if got := plan.Items[0].RelPath; got != "Seitokai ni mo Ana wa Aru! [TV]/ep01.mkv" {
+		t.Fatalf("unexpected RelPath[0] = %q", got)
+	}
+	if got := plan.Items[1].RelPath; got != "Seitokai ni mo Ana wa Aru! [TV]/OST/track01.flac" {
+		t.Fatalf("unexpected RelPath[1] = %q", got)
+	}
+	if got := AnitsuBucketForName(ContainerFilename("", plan.DefaultContainerName())); got != "Letra S" {
+		t.Fatalf("AnitsuBucketForName = %q, want Letra S", got)
 	}
 }

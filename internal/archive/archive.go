@@ -50,7 +50,7 @@ func Peek(ctx context.Context, target string, opts PeekOptions) (*ArchiveIndex, 
 		return nil, crypto.ErrEmptyPassword
 	}
 	started := time.Now()
-	src, err := OpenRemoteSource(ctx, target, opts.RcloneBin, opts.RcloneFlags, opts.KnownSize)
+	src, err := openRemoteSourceForMode(ctx, target, opts.RcloneBin, opts.RcloneFlags, opts.KnownSize, openModePeek, false)
 	if err != nil {
 		return nil, err
 	}
@@ -66,6 +66,10 @@ func peekFromSource(
 	started time.Time,
 	onEntry func(count int, entry crypto.TarEntryMeta),
 ) (*ArchiveIndex, error) {
+	// Fetch head (0..64 KiB, containing OpenSSL header + PAX TOC) and tail (PKCS#7 block)
+	// in a single parallel HTTP round-trip before decrypting.
+	src.PrefetchPeekWindow(ctx)
+
 	dec, err := crypto.NewRandomAccessDecryptor(src, src.Size(), password)
 	if err != nil {
 		return nil, err
@@ -232,6 +236,8 @@ type RestoreOptions struct {
 	KnownSize         int64
 	Force             bool
 	SuppressDoneStage bool // when true (e.g. intermediate StreamMixed staging), report activity without marking parent tracker Done
+	Threads           int
+	RAMBufferMB       int
 	RcloneBin         string
 	RcloneFlags       []string
 	Reencode          transfer.ReencodeOptions
@@ -287,11 +293,31 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 		}
 	}
 
-	mode := openModeFull
-	if len(opts.SelectPaths) > 0 || opts.Reencode.Enabled {
-		mode = openModePartial
+	// Peek with 64K VFS chunks first if a partial/transcode restore has no index yet,
+	// avoiding multi-MB header jumps before switching to high-throughput 8M stream mode.
+	knownSize := opts.KnownSize
+	if (len(opts.SelectPaths) > 0 || opts.Reencode.Enabled) && (opts.Index == nil || len(opts.Index.KeyMat.Key) == 0) {
+		peekSrc, perr := openRemoteSource(ctx, target, opts.RcloneBin, opts.RcloneFlags, knownSize, openModePeek)
+		if perr != nil {
+			return fail(perr)
+		}
+		knownSize = peekSrc.Size()
+		tracker.SetStage(transfer.StageScanning, fmt.Sprintf("Lendo índice de %s…", peekSrc.Name()))
+		idx, ierr := peekFromSource(ctx, peekSrc, opts.Password, started, func(count int, _ crypto.TarEntryMeta) {
+			tracker.SetActivity(fmt.Sprintf("Lendo índice: %d arquivo(s)…", count))
+		})
+		_ = peekSrc.Close()
+		if ierr != nil {
+			return fail(ierr)
+		}
+		tracker.SetActivity("")
+		opts.Index = idx
+		if knownSize <= 0 && idx.CipherSize > 0 {
+			knownSize = idx.CipherSize
+		}
 	}
-	src, err := openRemoteSource(ctx, target, opts.RcloneBin, opts.RcloneFlags, opts.KnownSize, mode)
+
+	src, err := openRemoteSource(ctx, target, opts.RcloneBin, opts.RcloneFlags, knownSize, openModeStream)
 	if err != nil {
 		return fail(err)
 	}
@@ -327,9 +353,15 @@ func restoreFull(
 	}
 	tracker.SetStage(transfer.StageRunning, fmt.Sprintf("Restaurando %s -> %s", src.Name(), absDest))
 
-	stream, err := src.OpenFullStream(ctx, func(line string) {
-		tracker.SetActivity("rclone: " + line)
-	})
+	streamOpts := RemoteStreamOptions{
+		Threads:        opts.Threads,
+		RAMBufferBytes: int64(opts.RAMBufferMB) * 1024 * 1024,
+		Tracker:        tracker,
+		OnStderr: func(line string) {
+			tracker.SetActivity("rclone: " + line)
+		},
+	}
+	stream, err := src.OpenBufferedFullStream(ctx, streamOpts)
 	if err != nil {
 		return fail(err)
 	}
@@ -477,9 +509,10 @@ func restorePartial(
 	}
 
 	if len(httpReencJobs) > 0 {
-		raDec, rerr := crypto.NewRandomAccessDecryptor(src, src.Size(), opts.Password)
-		if rerr != nil {
-			return fail(rerr)
+		streamOpts := RemoteStreamOptions{
+			Threads:        opts.Threads,
+			RAMBufferBytes: int64(opts.RAMBufferMB) * 1024 * 1024,
+			Tracker:        tracker,
 		}
 		ffprobeBin := transfer.ResolveFFprobe(opts.Reencode.Bin)
 		for _, e := range httpReencJobs {
@@ -496,8 +529,13 @@ func restorePartial(
 			}
 			finalDest := transfer.ReencodeOutputLocalPath(dest)
 			finalRel := transfer.ReencodeOutputRelPath(outRel)
-			ra := io.NewSectionReader(raDec, e.DataOffset, e.Size)
-			httpURL, closeHTTP, herr := transfer.StartReaderAtHTTPInput(ctx, e.Path, ra, e.Size)
+			entry := e
+			httpURL, closeHTTP, herr := transfer.StartStreamHTTPInput(ctx, entry.Path, entry.Size, func(reqCtx context.Context, off int64) (io.ReadCloser, error) {
+				if off >= entry.Size {
+					return io.NopCloser(strings.NewReader("")), nil
+				}
+				return openArchiveEntryReader(reqCtx, src, idx.KeyMat, entry.DataOffset+off, entry.Size-off, streamOpts)
+			})
 			if herr != nil {
 				// Fall back to temp .src extraction if loopback listener cannot start.
 				rawReencMap[e.Path] = e
@@ -593,7 +631,11 @@ func restorePartial(
 		if err != nil {
 			return fail(err)
 		}
-		rawStream, err := src.OpenRangeStream(ctx, cr.Offset, cr.Length)
+		rawStream, err := src.OpenBufferedRangeStream(ctx, cr.Offset, cr.Length, RemoteStreamOptions{
+			Threads:        opts.Threads,
+			RAMBufferBytes: int64(opts.RAMBufferMB) * 1024 * 1024,
+			Tracker:        tracker,
+		})
 		if err != nil {
 			return fail(err)
 		}
@@ -868,11 +910,23 @@ func inspectReaderAtMedia(ctx context.Context, ra io.ReaderAt, targetPath string
 	if totalSize <= 0 {
 		return inspect.VideoInfo{}, fmt.Errorf("arquivo %q vazio ou tamanho desconhecido", targetPath)
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 
+	// Wrap raw remote/decrypted reader in a 1 MiB LRU block cache and immediately
+	// prefetch the opening 2 MiB in parallel so ffprobe never triggers dozens of
+	// synchronous 32 KiB Google Drive round-trips.
+	bra, ok := ra.(*inspect.BufferedBlockReaderAt)
+	if !ok {
+		bra = inspect.NewBufferedBlockReaderAt(ra, totalSize, 1<<20, 8)
+	}
+	bra.PrefetchAsync(probeCtx, 0)
+	if totalSize > 1<<20 {
+		bra.PrefetchAsync(probeCtx, 1)
+	}
+
 	var probeErr error
-	httpURL, closeHTTP, herr := transfer.StartReaderAtHTTPInput(probeCtx, targetPath, ra, totalSize)
+	httpURL, closeHTTP, herr := transfer.StartReaderAtHTTPInput(probeCtx, targetPath, bra, totalSize)
 	if herr == nil {
 		info, perr := inspect.InspectURLWithFFprobe(probeCtx, httpURL, transfer.ResolveFFprobe(ffprobeBin), targetPath, totalSize)
 		closeHTTP()
@@ -884,10 +938,10 @@ func inspectReaderAtMedia(ctx context.Context, ra io.ReaderAt, targetPath string
 		probeErr = herr
 	}
 
-	// Fallback: pure-Go MKV/EBML header parser over the first 512 KiB of the decrypted stream.
+	// Fallback: pure-Go MKV/EBML header parser over the first 512 KiB (usually already in block 0).
 	headLen := min(int64(512*1024), totalSize)
 	buf := make([]byte, headLen)
-	n, rerr := io.ReadFull(io.NewSectionReader(ra, 0, headLen), buf)
+	n, rerr := bra.ReadAtContext(ctx, buf, 0)
 	if n > 0 {
 		if info, merr := inspect.ParseMKVHeader(buf[:n], totalSize); merr == nil {
 			info.Target = targetPath
@@ -954,6 +1008,40 @@ func nonEmptyArchiveSel(s string) string {
 	return s
 }
 
+type archiveEntryReadCloser struct {
+	dec io.Reader
+	rc  io.Closer
+}
+
+func (a *archiveEntryReadCloser) Read(p []byte) (int, error) { return a.dec.Read(p) }
+func (a *archiveEntryReadCloser) Close() error               { return a.rc.Close() }
+
+func openArchiveEntryReader(
+	ctx context.Context,
+	src *RemoteSource,
+	km crypto.KeyMaterial,
+	dataOffset, size int64,
+	streamOpts RemoteStreamOptions,
+) (io.ReadCloser, error) {
+	if size <= 0 {
+		return io.NopCloser(strings.NewReader("")), nil
+	}
+	cr, err := crypto.CipherRangeForPlain(dataOffset, size)
+	if err != nil {
+		return nil, err
+	}
+	rawStream, err := src.OpenBufferedRangeStream(ctx, cr.Offset, cr.Length, streamOpts)
+	if err != nil {
+		return nil, err
+	}
+	dec, err := crypto.NewSubrangeDecryptReader(rawStream, km, cr)
+	if err != nil {
+		_ = rawStream.Close()
+		return nil, err
+	}
+	return &archiveEntryReadCloser{dec: dec, rc: rawStream}, nil
+}
+
 // InspectRemoteEntry inspects an encrypted entry (or first video inside a
 // folder/archive) inside a .tar.enc container using random-access range
 // decryption without downloading the full archive or video payload.
@@ -970,7 +1058,7 @@ func InspectRemoteEntry(
 	if knownSize <= 0 && opts.Index != nil {
 		knownSize = opts.Index.CipherSize
 	}
-	src, err := openRemoteSource(ctx, archiveTarget, opts.RcloneBin, opts.RcloneFlags, knownSize, openModePartial)
+	src, err := openRemoteSourceForMode(ctx, archiveTarget, opts.RcloneBin, opts.RcloneFlags, knownSize, openModeInspect, false)
 	if err != nil {
 		return inspect.VideoInfo{}, opts.Index, err
 	}
@@ -990,11 +1078,18 @@ func InspectRemoteEntry(
 		return inspect.VideoInfo{}, idx, err
 	}
 
-	raDec, err := crypto.NewRandomAccessDecryptor(src, src.Size(), opts.Password)
+	var raDec *crypto.RandomAccessDecryptor
+	if len(idx.KeyMat.Key) == 32 && idx.PlainSize > 0 && idx.CipherSize == src.Size() {
+		raDec, err = crypto.NewRandomAccessDecryptorWithKey(src, src.Size(), idx.PlainSize, idx.KeyMat)
+	}
+	if raDec == nil || err != nil {
+		src.PrefetchPeekWindow(ctx)
+		raDec, err = crypto.NewRandomAccessDecryptor(src, src.Size(), opts.Password)
+	}
 	if err != nil {
 		return inspect.VideoInfo{}, idx, err
 	}
-	ra := io.NewSectionReader(raDec, targetEntry.DataOffset, targetEntry.Size)
+	ra := inspect.NewSectionContextReaderAt(raDec, targetEntry.DataOffset, targetEntry.Size)
 	info, err := inspectReaderAtMedia(ctx, ra, targetEntry.Path, targetEntry.Size, opts.FFprobeBin)
 	if err != nil {
 		return inspect.VideoInfo{}, idx, err
@@ -1010,7 +1105,7 @@ func InspectRemoteEntry(
 // InspectRemotePlainFile inspects a standalone non-encrypted remote file on
 // an rclone remote using random-access HTTP Range reads via FFprobe/native fallback.
 func InspectRemotePlainFile(ctx context.Context, remoteTarget string, opts RemoteInspectOptions) (inspect.VideoInfo, error) {
-	src, err := openRemoteSource(ctx, remoteTarget, opts.RcloneBin, opts.RcloneFlags, opts.KnownSize, openModePartial)
+	src, err := openRemoteSourceForMode(ctx, remoteTarget, opts.RcloneBin, opts.RcloneFlags, opts.KnownSize, openModeInspect, false)
 	if err != nil {
 		return inspect.VideoInfo{}, err
 	}

@@ -6,10 +6,10 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
 
 - **TUI interativa responsiva (9:20 + desktop)**: 9 abas (`[1] Acervo`, `[2] Buscar`, `[3] Catálogo`, `[4] MAL`, `[5] Listas`, `[6] Remoto`, `[7] Local`, `[8] Transf.`, `[9] Config.`) com suporte a telas a partir de 36 colunas (inclusive teclado virtual em `36×14`), navegação `hjkl`/setas, modal de texto completo (`I`) para nomes longos em telas estreitas e mouse/toque.
   - **Memória de navegação e atalhos de localização**: voltar (`Bksp`/`←`/`h`) no Acervo, Remoto ou Local reposiciona o cursor na pasta recém-saída; `o`/`O` abre diretamente a pasta/local exato em Buscar, Catálogo, MAL, Listas, Acervo e no Gerenciador de Seleção (`e`).
-- **Autenticação Anitsu (Discord OAuth2 PKCE)**: callback automático em `http://localhost:3000/auth/callback` com **fallback manual** (colar URL de retorno ou `code`) para SSH, WSL2 e Termux, e renovação automática de sessão.
+- **Autenticação Anitsu + suporte público ao World Cloud (`cloud.worldsub.workers.dev`)**: Discord OAuth2 PKCE com fallback manual para Anitsu, mais integração completa com o catálogo **World Fansub / World Cloud** (sem necessidade de login; atalho `W` na tela inicial, pasta virtual `World Cloud (worldsub)` em `1Ace`, busca unificada `[WORLD]` em `2Bus`/`3Cat`/MAL, download Range, inspeção e stream `.tar.enc` direto para Drive via URLs `cloud.worldsub.workers.dev/0:/...` ou `worldsub:/0:/...`).
 - **Upload stream criptografado para Google Drive via `rclone` (zero disco)**:
   - Pipeline otimizado: downloads HTTP/1.1 multi-conexão (ou arquivos locais / Nyaa / remoto reempacotados) em **buffer circular limitado em RAM** (`64 MiB` padrão) → `tar` sem compressão com **índice PAX embutido (`ANICLI-IDX-V1`)** → **OpenSSL AES-256-CBC/PBKDF2** (`.tar.enc`) → `rclone rcat --size <exato> --drive-chunk-size 64M`.
-  - **Nomenclatura e organização no Drive**: por padrão gera o nome do contêiner pelas **iniciais maiúsculas do anime** (ex.: `No Game No Life` → `NGNL.tar.enc`) dentro da estrutura do Anitsu (`0-9`, `Letra A`–`Letra Z`, ou `--flat`), preservando dentro do arquivo a pasta do anime/temporadas. Compatível com `openssl enc -d -aes-256-cbc -pbkdf2` e `anicli decrypt`.
+  - **Nomenclatura e organização no Drive**: por padrão gera o nome do contêiner a partir do **nome do anime/pasta sem espaços** (`_` no lugar de espaços, ex.: `No Game No Life` → `No_Game_No_Life.tar.enc`) dentro da estrutura do Anitsu (`0-9`, `Letra A`–`Letra Z`, ou `--flat`), preservando dentro do arquivo a pasta original do anime/temporadas. Compatível com `openssl enc -d -aes-256-cbc -pbkdf2` e `anicli decrypt`.
 - **Upload local (`anicli upload` / `[7] Local`) e Fontes Mistas com posicionamento (`=> destino`)**:
   - Envia pastas/arquivos locais diretamente para `.tar.enc` (`anicli upload` ou `U`/`7`), ou combina itens **Anitsu**, **Locais**, **Remoto** (`remote:<arq.tar.enc>|<subcaminho>`) e **Nyaa** (`nyaa:<fonte>|<subcaminho>`) no mesmo lote/lista.
   - Permite definir subpasta de destino por item via `<alvo> => <subcaminho>` na CLI, em listas ou interativamente em **Seleção (`e`) → `m`** (com autocompletar de pastas existentes via `Tab`/`↑↓`), evitando aninhamento duplo.
@@ -62,10 +62,15 @@ GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
 ./anicli config show
 ./anicli config reset                  # restaura threads/buffers/chunk padrão
 
-# Navegar e buscar (catálogo local com títulos alternativos + nuvem Anitsu)
+# Navegar e buscar (catálogo local com títulos alternativos + Anitsu + World Cloud sem login)
 ./anicli ls "Animes/Letra R/Re-Zero"
+./anicli ls worldsub:
 ./anicli search "re:zero"
-./anicli catalog --refresh
+./anicli catalog --worldsub --refresh
+
+# Baixar ou transmitir direto do World Cloud sem precisar de login Anitsu
+./anicli download "https://cloud.worldsub.workers.dev/0:/Seitokai%20ni%20mo%20Ana%20wa%20Aru!%20%5BTV%5D/"
+./anicli stream "worldsub:/0:/Seitokai ni mo Ana wa Aru! [TV]"
 
 # Inspecionar vídeo (Anitsu, local, .tar.enc remoto ou rclone) sem baixar o arquivo todo
 ./anicli inspect "Animes/Letra R/Re-Zero"
@@ -89,7 +94,7 @@ GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
 ./anicli download "Animes/Letra R/Re-Zero"
 ./anicli download --ost --reencode "Animes/Letra R/Re-Zero"
 
-# Stream criptografado zero-disco para Google Drive (.tar.enc com iniciais do anime por padrão)
+# Stream criptografado zero-disco para Google Drive (.tar.enc com Nome_do_Anime por padrão)
 ANICLI_PASSWORD="sua-senha" ./anicli stream "Animes/Letra R/Re-Zero"
 ./anicli stream --container MeuBackup "Animes/Letra R/Re-Zero"
 
@@ -147,8 +152,9 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `i` / `I` / `z` | Inspecionar vídeo + nota (Anitsu, Remoto, Peek e Seleção) / texto completo (`I`) / tamanho (`z`) |
 | `m` | Editar entrada no MAL ou definir pasta de destino (`=>`) na Seleção (`Tab`/`↑↓` sugere) |
 | `a`/`p`/`C`/`h`/`x`/`t` *(MAL)* | Filtrar lista MAL (Assistindo, Planejado, Completo, Em pausa, Dropado, Todos) · `S` ordena · `E` exporta |
-| `d` / `D` / `s` / `S` / `v` / `w` | Baixar (`D` opções OST/FFmpeg) / Stream `.tar.enc` (`S` opções) / baixar capas / salvar lista |
+| `d` / `D` / `s` / `S` / `v` / `w` | Baixar (abre opções de capa/OST/FFmpeg) / Stream `.tar.enc` (`S` opções) / baixar capas / salvar lista |
 | `Y` / `y` *(Listas/Login)* | Sync criptografado do aplicativo (listas, configurações e sessões via rclone) |
+| `W` *(Login)* / `Enter` | Entrar no World Cloud (público, sem login) / Entrar com Discord OAuth |
 | `p` / `i` / `r` / `g` *(Remoto)* | Espiar `.tar.enc` / inspecionar vídeo / restaurar (total ou parcial) / trocar pasta rclone |
 | `p` / `x` / `u` / `c` *(Transf.)* | Pausar-retomar / cancelar / priorizar fila / limpar concluídas |
 | `?` / `Esc` / `q` | Ajuda completa / limpar filtro ou fechar modal / sair |
