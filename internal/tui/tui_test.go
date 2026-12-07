@@ -1,10 +1,15 @@
 package tui
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1880,4 +1885,287 @@ func TestWorldsubPublicModeBrowseSearchAndModals(t *testing.T) {
 	if m.modal != ModalNone || !strings.Contains(m.statusMsg, "Enter") {
 		t.Fatalf("expected warning toast instead of ModalDownload on root World Cloud bridge, got modal=%d msg=%q", m.modal, m.statusMsg)
 	}
+}
+
+func TestSelectionLayoutTreeCreateRenameMoveWrapUnwrapAndModalReturn(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+
+	m := NewModel(context.Background())
+	m.authLoading = false
+	m.loggedIn = true
+	m.Update(tea.WindowSizeMsg{Width: 36, Height: 20})
+
+	m.selected = map[string]bool{
+		"Animes/Letra N/No Game No Life/[2014] No Game No Life/[Anitsu] NGNL [BD]": true,
+		"remote:gdrive:Animes/Letra N/NGNL_Extras.tar.enc|Extras":                  true,
+	}
+
+	// Open Selection ('e') and switch into Layout Tree Mode ('L').
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'L'}})
+	if !m.selLayoutMode {
+		t.Fatalf("expected 'L' in ModalSelection to enable selLayoutMode")
+	}
+
+	// Create a new folder via 'n'.
+	m.selLayoutCur = 0
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	if m.selLayoutOp != "mkdir" {
+		t.Fatalf("expected selLayoutOp=mkdir, got %q", m.selLayoutOp)
+	}
+	m.selLayoutIn.SetValue("No Game No Life/Notes")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.selected["mkdir:No Game No Life/Notes"] {
+		t.Fatalf("expected created mkdir:No Game No Life/Notes in m.selected, got %+v", m.selected)
+	}
+
+	// Focus folder "No Game No Life" and rename it ('r') to "NGNL Collection".
+	tree := paths.BuildLayoutTree(m.selectedList())
+	ngnlIdx := -1
+	for i, n := range tree.Nodes {
+		if n.IsFolder && n.FolderPath == "No Game No Life" {
+			ngnlIdx = i
+			break
+		}
+	}
+	if ngnlIdx < 0 {
+		t.Fatalf("missing No Game No Life folder node in %+v", tree.Nodes)
+	}
+	m.selLayoutCur = ngnlIdx
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	if m.selLayoutOp != "rename" {
+		t.Fatalf("expected selLayoutOp=rename, got %q", m.selLayoutOp)
+	}
+	m.selLayoutIn.SetValue("NGNL Collection")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.selected["mkdir:NGNL Collection/Notes"] {
+		t.Fatalf("expected renamed folder NGNL Collection/Notes in m.selected, got %+v", m.selected)
+	}
+
+	// Unwrap "NGNL Collection/[2014] No Game No Life" ('u').
+	tree = paths.BuildLayoutTree(m.selectedList())
+	seasonIdx := -1
+	for i, n := range tree.Nodes {
+		if n.IsFolder && n.FolderPath == "NGNL Collection/[2014] No Game No Life" {
+			seasonIdx = i
+			break
+		}
+	}
+	if seasonIdx < 0 {
+		t.Fatalf("missing renamed season subfolder in %+v", tree.Nodes)
+	}
+	m.selLayoutCur = seasonIdx
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
+	wantUnwrap := "Animes/Letra N/No Game No Life/[2014] No Game No Life/[Anitsu] NGNL [BD] => NGNL Collection/[Anitsu] NGNL [BD]"
+	if !m.selected[wantUnwrap] {
+		t.Fatalf("expected unwrapped target %q in %+v", wantUnwrap, m.selected)
+	}
+
+	// Render Layout Tree at 36x20 and ensure zero horizontal line overflows.
+	layoutView := ansi.Strip(m.View())
+	for li, ln := range strings.Split(layoutView, "\n") {
+		if w := runewidth.StringWidth(ln); w > 36 {
+			t.Fatalf("Layout mode narrow line %d exceeded 36 cols (%d): %q", li, w, ln)
+		}
+	}
+
+	// Close Selection, open ModalStream ('s'), press Ctrl+L -> Layout, wrap all ('W'), return ('Esc') -> updates streamTargets!
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	if m.modal != ModalStream {
+		t.Fatalf("expected ModalStream, got %d", m.modal)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlL})
+	if m.modal != ModalSelection || !m.selLayoutMode || m.selLayoutReturnModal != ModalStream {
+		t.Fatalf("expected Ctrl+L to open Layout Editor returning to ModalStream, got modal=%d lay=%v ret=%d",
+			m.modal, m.selLayoutMode, m.selLayoutReturnModal)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'W'}})
+	m.selLayoutIn.SetValue("Master_Bundle")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.modal != ModalStream {
+		t.Fatalf("expected Esc from ModalStream Layout Editor to return to ModalStream, got %d", m.modal)
+	}
+	stTree := paths.BuildLayoutTree(m.streamTargets)
+	if stTree.CommonRoot != "Master_Bundle" || stTree.ContainerName != "Master_Bundle.tar.enc" {
+		t.Fatalf("expected synced streamTargets wrapped in Master_Bundle, got root=%q cont=%q targets=%+v",
+			stTree.CommonRoot, stTree.ContainerName, m.streamTargets)
+	}
+}
+
+func TestLocalTabMkdirAndRename(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+
+	rootDir := t.TempDir()
+	m := NewModel(context.Background())
+	m.authLoading = false
+	m.loggedIn = true
+	m.tab = TabLocal
+	m.loadLocalDir(rootDir, "")
+
+	// Press 'n' in TabLocal -> creates subfolder "Season_01".
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	if m.localActionMode != "mkdir" {
+		t.Fatalf("expected localActionMode=mkdir, got %q", m.localActionMode)
+	}
+	m.localAddIn.SetValue("Season_01")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if st, err := os.Stat(filepath.Join(rootDir, "Season_01")); err != nil || !st.IsDir() {
+		t.Fatalf("expected Season_01 dir on disk: err=%v", err)
+	}
+
+	// Press 'R' in TabLocal -> renames focused folder "Season_01" -> "Temporada 1".
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
+	if m.localActionMode != "rename" {
+		t.Fatalf("expected localActionMode=rename, got %q", m.localActionMode)
+	}
+	m.localAddIn.SetValue("Temporada 1")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if _, err := os.Stat(filepath.Join(rootDir, "Season_01")); !os.IsNotExist(err) {
+		t.Fatalf("expected Season_01 to be renamed away, stat err=%v", err)
+	}
+	if st, err := os.Stat(filepath.Join(rootDir, "Temporada 1")); err != nil || !st.IsDir() {
+		t.Fatalf("expected renamed dir Temporada 1 on disk: err=%v", err)
+	}
+}
+
+func TestRemoteTabCoverOSTKeybindingsAndRestoreModal(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+
+	tenkiCover := []byte("tenki-cover-data")
+	ngnlTrack := []byte("ngnl-ost-track")
+	ngnlCover := []byte("ngnl-cover-data")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/tenki.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(tenkiCover)
+		case "/ngnl.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(ngnlCover)
+		case "/api/files":
+			p := strings.Trim(r.URL.Query().Get("path"), "/")
+			var files []anitsu.FileInfo
+			switch p {
+			case "":
+				files = []anitsu.FileInfo{{Name: "OSTs", IsDirectory: true}}
+			case "OSTs":
+				files = []anitsu.FileInfo{{Name: "No Game No Life OST", IsDirectory: true}}
+			case "OSTs/No Game No Life OST":
+				files = []anitsu.FileInfo{{Name: "01.flac", Size: int64(len(ngnlTrack))}}
+			}
+			_ = json.NewEncoder(w).Encode(anitsu.DirectoryListing{Path: p, Files: files})
+		case "/api/search":
+			_ = json.NewEncoder(w).Encode(anitsu.SearchResponse{})
+		case "/api/download":
+			w.Header().Set("Content-Length", strconv.Itoa(len(ngnlTrack)))
+			_, _ = w.Write(ngnlTrack)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := anitsu.NewClientWithCookie(srv.URL, "sb-auth-auth-token.0=test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dlDir := t.TempDir()
+	m := NewModel(context.Background())
+	defer m.cancelAllJobs()
+	m.width = 36
+	m.height = 20
+	m.authLoading = false
+	m.loggedIn = true
+	m.client = client
+	m.settings.DownloadDir = dlDir
+	m.settings.IncludeCovers = true
+	m.settings.IncludeOST = true
+	m.catAll = []catalog.Entry{
+		{ID: 101, Name: "Tenki no Ko", Path: "Animes/Letra T", Title: "Tenki no Ko", Image: srv.URL + "/tenki.jpg"},
+		{ID: 102, Name: "No Game No Life", Path: "Animes/Letra N", Title: "No Game No Life", Image: srv.URL + "/ngnl.jpg"},
+	}
+
+	m.tab = TabRemote
+	m.remoteDir = "gdrive:Animes"
+	m.remoteEntries = []archive.RemoteEntry{
+		{Name: "No Game No Life", RemotePath: "gdrive:Animes/Letra N/No Game No Life", IsDir: true},
+		{Name: "Tenki_no_Ko.tar.enc", RemotePath: "gdrive:Animes/Tenki_no_Ko.tar.enc", IsArchive: true, Size: 1024},
+	}
+	m.filterRemoteEntries()
+	m.remoteCur = 1
+
+	// 1. ModalRemoteRestore shows Covers & OST checkboxes and supports Tab+Space toggling in 36x20!
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	if m.modal != ModalRemoteRestore || !m.restoreCovers || !m.restoreOST {
+		t.Fatalf("expected ModalRemoteRestore with covers=true, ost=true; got modal=%d cov=%v ost=%v",
+			m.modal, m.restoreCovers, m.restoreOST)
+	}
+	_, coversIdx, ostIdx, _, _ := m.restoreExtraFocusIndices()
+	for m.restoreFocus != coversIdx {
+		m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	if m.restoreCovers {
+		t.Fatalf("expected Space on coversIdx to toggle restoreCovers=false")
+	}
+	modalView := ansi.Strip(m.View())
+	if !strings.Contains(modalView, "Baixar capa (cover.jpg)") || !strings.Contains(modalView, "Baixar OST (Anitsu)") {
+		t.Fatalf("expected Covers and OST options in ModalRemoteRestore:\n%s", modalView)
+	}
+	for li, ln := range strings.Split(modalView, "\n") {
+		if w := runewidth.StringWidth(ln); w > 36 {
+			t.Fatalf("ModalRemoteRestore narrow line %d exceeded 36 cols (%d): %q", li, w, ln)
+		}
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if m.restoreFocus != ostIdx {
+		t.Fatalf("expected Tab from coversIdx to reach ostIdx=%d, got %d", ostIdx, m.restoreFocus)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	if m.restoreOST {
+		t.Fatalf("expected Space on ostIdx to toggle restoreOST=false")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	// 2. Pressing 'v' on Tenki_no_Ko.tar.enc in [6] Remoto downloads Tenki no Ko/cover.jpg cleanly!
+	m.tab = TabRemote
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'v'}})
+	if m.tab != TabTransfers {
+		t.Fatalf("expected TabTransfers after pressing v, got %d", m.tab)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if data, rerr := os.ReadFile(filepath.Join(dlDir, "Tenki no Ko", "cover.jpg")); rerr == nil && bytes.Equal(data, tenkiCover) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if data, rerr := os.ReadFile(filepath.Join(dlDir, "Tenki no Ko", "cover.jpg")); rerr != nil || !bytes.Equal(data, tenkiCover) {
+		t.Fatalf("expected Tenki no Ko cover.jpg downloaded via 'v' on [6] Remoto, err=%v", rerr)
+	}
+
+	// 3. Pressing 'O' on plain folder No Game No Life in [6] Remoto downloads cover.jpg + OST/01.flac!
+	m.tab = TabRemote
+	m.remoteCur = 0
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'O'}})
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		gotC, errC := os.ReadFile(filepath.Join(dlDir, "No Game No Life", "cover.jpg"))
+		gotT, errT := os.ReadFile(filepath.Join(dlDir, "No Game No Life", "OST", "01.flac"))
+		if errC == nil && errT == nil && bytes.Equal(gotC, ngnlCover) && bytes.Equal(gotT, ngnlTrack) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("expected No Game No Life cover.jpg and OST/01.flac downloaded via 'O' in [6] Remoto")
 }

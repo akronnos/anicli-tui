@@ -15,7 +15,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/paths"
@@ -494,6 +496,8 @@ func (m *Model) openRemoteRestoreModal(target, name string, knownSize int64, idx
 	m.restoreSkipSame = m.settings.FFmpegSkipSameCodec
 	m.restoreSkipCodecs = config.ParseSkipCodecs(m.settings.FFmpegSkipCodecs...)
 	m.restoreHTTPInput = m.settings.FFmpegHTTPInput
+	m.restoreCovers = m.settings.IncludeCovers
+	m.restoreOST = m.settings.IncludeOST
 	m.restoreFromPeek = fromPeek
 	m.restoreFocus = 0
 	m.modalScroll = 0
@@ -514,7 +518,7 @@ func (m *Model) openRemoteRestoreModal(target, name string, knownSize int64, idx
 	m.modal = ModalRemoteRestore
 }
 
-func (m *Model) restoreExtraFocusIndices() (httpIdx, partialIdx, maxFocus int) {
+func (m *Model) restoreExtraFocusIndices() (httpIdx, coversIdx, ostIdx, partialIdx, maxFocus int) {
 	httpIdx = -1
 	partialIdx = -1
 	maxFocus = 4
@@ -522,11 +526,15 @@ func (m *Model) restoreExtraFocusIndices() (httpIdx, partialIdx, maxFocus int) {
 		maxFocus++
 		httpIdx = maxFocus
 	}
+	maxFocus++
+	coversIdx = maxFocus
+	maxFocus++
+	ostIdx = maxFocus
 	if len(m.restoreSelect) > 0 {
 		maxFocus++
 		partialIdx = maxFocus
 	}
-	return httpIdx, partialIdx, maxFocus
+	return httpIdx, coversIdx, ostIdx, partialIdx, maxFocus
 }
 
 func (m *Model) syncRestoreFocus() {
@@ -540,7 +548,7 @@ func (m *Model) syncRestoreFocus() {
 	}
 }
 
-func (m *Model) startRestoreJob(target, name string, knownSize int64, destDir, password string, selectPaths []string, idx *archive.ArchiveIndex, force bool, reenc transfer.ReencodeOptions) {
+func (m *Model) startRestoreJob(target, name string, knownSize int64, destDir, password string, selectPaths []string, idx *archive.ArchiveIndex, force, includeCovers, includeOST bool, reenc transfer.ReencodeOptions) {
 	prefix := "↓ Restaurar "
 	if len(selectPaths) > 0 {
 		prefix = fmt.Sprintf("↓ Parcial (%d) ", len(selectPaths))
@@ -548,19 +556,28 @@ func (m *Model) startRestoreJob(target, name string, knownSize int64, destDir, p
 	label := prefix + nonEmptyStr(name, lastSeg(target))
 	settings := m.settings
 	selCopy := append([]string(nil), selectPaths...)
+	catEntries := append([]catalog.Entry(nil), m.allCatalogEntries()...)
 
 	m.enqueueJob("restore", label, func(jobCtx context.Context, job *TransferJob) {
+		var ostClient *anitsu.Client
+		if includeOST {
+			ostClient = m.ostClientOrCurrent(jobCtx)
+		}
 		_, err := archive.Restore(jobCtx, target, archive.RestoreOptions{
-			DestDir:     destDir,
-			Password:    password,
-			SelectPaths: selCopy,
-			Index:       idx,
-			KnownSize:   knownSize,
-			Force:       force,
-			RcloneBin:   settings.RcloneBin,
-			RcloneFlags: settings.RcloneFlags,
-			Reencode:    reenc,
-			Tracker:     job.Tracker,
+			DestDir:       destDir,
+			Password:      password,
+			SelectPaths:   selCopy,
+			Index:         idx,
+			KnownSize:     knownSize,
+			Force:         force,
+			RcloneBin:     settings.RcloneBin,
+			RcloneFlags:   settings.RcloneFlags,
+			Reencode:      reenc,
+			IncludeCovers: includeCovers,
+			IncludeOST:    includeOST,
+			Client:        ostClient,
+			Catalog:       catEntries,
+			Tracker:       job.Tracker,
 		})
 		if err != nil {
 			snap := job.Tracker.Snapshot()
@@ -573,8 +590,103 @@ func (m *Model) startRestoreJob(target, name string, knownSize int64, destDir, p
 
 // --- Key handlers ---
 
+type msgRemoteFsOpDone struct {
+	dir       string
+	focusName string
+	toast     string
+	err       error
+}
+
+func (m *Model) cmdMakeRemoteDir(parentDir, relNew string) tea.Cmd {
+	ctx := m.ctx
+	bin := m.settings.RcloneBin
+	flags := append([]string(nil), m.settings.RcloneFlags...)
+	cleanRel := paths.CleanDestOverride(relNew)
+	target := transfer.JoinRclonePath(parentDir, cleanRel)
+	topChild := strings.Split(cleanRel, "/")[0]
+	return func() tea.Msg {
+		err := archive.MakeRemoteDir(ctx, target, bin, flags)
+		return msgRemoteFsOpDone{
+			dir:       parentDir,
+			focusName: topChild,
+			toast:     "Pasta remota criada: " + cleanRel,
+			err:       err,
+		}
+	}
+}
+
+func (m *Model) cmdRenameRemote(parentDir, srcRemote, newName string) tea.Cmd {
+	ctx := m.ctx
+	bin := m.settings.RcloneBin
+	flags := append([]string(nil), m.settings.RcloneFlags...)
+	cleanNew := paths.SafeName(strings.TrimSpace(newName))
+	dst := transfer.JoinRclonePath(parentDir, cleanNew)
+	return func() tea.Msg {
+		if cleanNew == "" {
+			return msgRemoteFsOpDone{err: errors.New("novo nome inválido")}
+		}
+		err := archive.RenameRemote(ctx, srcRemote, dst, bin, flags)
+		return msgRemoteFsOpDone{
+			dir:       parentDir,
+			focusName: cleanNew,
+			toast:     "Remoto renomeado: " + cleanNew,
+			err:       err,
+		}
+	}
+}
+
+func (m *Model) handleRemoteFsOpMsg(msg msgRemoteFsOpDone) tea.Cmd {
+	if msg.err != nil {
+		m.setToast("Remoto: "+msg.err.Error(), true)
+		return nil
+	}
+	if msg.toast != "" {
+		m.setToast(msg.toast, false)
+	}
+	return m.loadRemoteDirFocus(msg.dir, msg.focusName)
+}
+
 func (m *Model) handleRemoteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+
+	if m.remoteActionMode != "" {
+		switch key {
+		case "esc":
+			m.remoteActionMode = ""
+			m.remoteActionCtx = ""
+			m.remotePathIn.Blur()
+			m.remotePathIn.SetValue("")
+			m.remotePathIn.Placeholder = "gdrive:Animes/Backups"
+			return m, nil
+		case "enter":
+			mode := m.remoteActionMode
+			srcCtx := m.remoteActionCtx
+			val := strings.TrimSpace(m.remotePathIn.Value())
+			m.remoteActionMode = ""
+			m.remoteActionCtx = ""
+			m.remotePathIn.Blur()
+			m.remotePathIn.SetValue("")
+			m.remotePathIn.Placeholder = "gdrive:Animes/Backups"
+			if val == "" {
+				return m, nil
+			}
+			curDir := nonEmptyStr(m.remoteDir, m.settings.DefaultRemote)
+			if mode == "mkdir" {
+				if clean := paths.CleanDestOverride(val); clean != "" && curDir != "" {
+					m.setToast("Criando pasta remota...", false)
+					return m, m.cmdMakeRemoteDir(curDir, clean)
+				}
+			} else if mode == "rename" && srcCtx != "" {
+				m.setToast("Renomeando no remoto...", false)
+				return m, m.cmdRenameRemote(curDir, srcCtx, val)
+			}
+			return m, nil
+		default:
+			var cmd tea.Cmd
+			m.remotePathIn, cmd = m.remotePathIn.Update(msg)
+			return m, cmd
+		}
+	}
 
 	if m.remotePathEdit {
 		switch key {
@@ -612,8 +724,31 @@ func (m *Model) handleRemoteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.remoteCur = min(max(0, len(m.remoteVis)-1), m.remoteCur+10)
 	case "g":
 		m.remotePathEdit = true
+		m.remotePathIn.Placeholder = "gdrive:Animes/Backups"
 		m.remotePathIn.SetValue(nonEmptyStr(m.remoteDir, m.settings.DefaultRemote))
 		m.remotePathIn.Focus()
+		return m, nil
+	case "n":
+		if dir := nonEmptyStr(m.remoteDir, m.settings.DefaultRemote); dir != "" {
+			m.remoteActionMode = "mkdir"
+			m.remoteActionCtx = dir
+			m.remotePathIn.Placeholder = "Nova pasta remota (ex.: Letra N)"
+			m.remotePathIn.SetValue("")
+			m.remotePathIn.Focus()
+		} else {
+			m.setToast("Configure default_remote em 8Cfg ou pressione 'g'", true)
+		}
+		return m, nil
+	case "R":
+		if len(m.remoteVis) > 0 && m.remoteCur < len(m.remoteVis) {
+			e := m.remoteVis[m.remoteCur]
+			m.remoteActionMode = "rename"
+			m.remoteActionCtx = e.RemotePath
+			m.remotePathIn.Placeholder = "Novo nome"
+			m.remotePathIn.SetValue(e.Name)
+			m.remotePathIn.CursorEnd()
+			m.remotePathIn.Focus()
+		}
 		return m, nil
 	case " ":
 		if len(m.remoteVis) > 0 && m.remoteCur < len(m.remoteVis) {
@@ -630,14 +765,27 @@ func (m *Model) handleRemoteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "c":
 		m.clearSelection()
 		m.setToast("Seleção limpa", false)
-	case "d", "D", "s", "w", "z":
+	case "d", "D", "s", "w", "z", "v", "O":
 		targets := m.selectedList()
-		if len(targets) == 0 && len(m.remoteVis) > 0 && m.remoteCur < len(m.remoteVis) && m.remoteVis[m.remoteCur].IsArchive {
-			targets = []string{paths.FormatRemotePartialTarget(m.remoteVis[m.remoteCur].RemotePath, "")}
+		if len(targets) == 0 && len(m.remoteVis) > 0 && m.remoteCur < len(m.remoteVis) {
+			e := m.remoteVis[m.remoteCur]
+			if e.IsArchive {
+				targets = []string{paths.FormatRemotePartialTarget(e.RemotePath, "")}
+			} else if key == "v" || key == "O" {
+				targets = []string{e.RemotePath}
+			}
 		}
 		if len(targets) > 0 {
 			if key == "z" {
 				return m, m.openSizeModal(targets)
+			}
+			if key == "O" {
+				m.startExtrasJob(targets, true, true)
+				if len(m.selected) > 0 {
+					m.clearSelection()
+				}
+				m.tab = TabTransfers
+				return m, nil
 			}
 			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)
 			return m, cmd
@@ -994,7 +1142,7 @@ func (m *Model) nyaaPeekTargets(sel []string) []string {
 
 func (m *Model) handleRemoteRestoreModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
-	httpIdx, partialIdx, maxField := m.restoreExtraFocusIndices()
+	httpIdx, coversIdx, ostIdx, partialIdx, maxField := m.restoreExtraFocusIndices()
 
 	toggleFocused := func() bool {
 		switch m.restoreFocus {
@@ -1003,13 +1151,19 @@ func (m *Model) handleRemoteRestoreModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 			return true
 		case 3:
 			m.restoreReencode = !m.restoreReencode
-			_, _, newMax := m.restoreExtraFocusIndices()
+			_, _, _, _, newMax := m.restoreExtraFocusIndices()
 			if m.restoreFocus > newMax {
 				m.restoreFocus = newMax
 			}
 			return true
 		case 4:
 			m.openSkipCodecsModal(ModalRemoteRestore)
+			return true
+		case coversIdx:
+			m.restoreCovers = !m.restoreCovers
+			return true
+		case ostIdx:
+			m.restoreOST = !m.restoreOST
 			return true
 		default:
 			if httpIdx >= 0 && m.restoreFocus == httpIdx {
@@ -1064,7 +1218,7 @@ func (m *Model) handleRemoteRestoreModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 		reenc.SkipCodecs = append([]string(nil), m.restoreSkipCodecs...)
 		reenc.HTTPInput = m.restoreHTTPInput
 
-		m.startRestoreJob(m.restoreTarget, m.restoreName, m.restoreSize, dest, pass, sel, m.restoreIndex, m.restoreForce, reenc)
+		m.startRestoreJob(m.restoreTarget, m.restoreName, m.restoreSize, dest, pass, sel, m.restoreIndex, m.restoreForce, m.restoreCovers, m.restoreOST, reenc)
 
 		// Keep the peeked archive open after starting a partial restore so the
 		// user can continue browsing or queuing more files without re-peeking!
@@ -1121,7 +1275,13 @@ func (m *Model) viewRemoteList(w, h int) string {
 	}
 	topLines = append(topLines, truncW(" "+styleCyan.Render(truncLeft(headLabel, max(12, w-len(metaTag)-2)))+styleMuted.Render(metaTag), w))
 
-	if m.remotePathEdit {
+	if m.remoteActionMode == "mkdir" {
+		m.remotePathIn.Width = max(12, w-14)
+		topLines = append(topLines, " "+styleAccent.Render("Nova pasta: ")+m.remotePathIn.View())
+	} else if m.remoteActionMode == "rename" {
+		m.remotePathIn.Width = max(12, w-12)
+		topLines = append(topLines, " "+styleAccent.Render("Renomear: ")+m.remotePathIn.View())
+	} else if m.remotePathEdit {
 		m.remotePathIn.Width = max(12, w-10)
 		topLines = append(topLines, " "+styleAccent.Render("Remoto: ")+m.remotePathIn.View())
 	} else if m.filterActive && m.tab == TabRemote {
@@ -1130,7 +1290,7 @@ func (m *Model) viewRemoteList(w, h int) string {
 	} else if q := strings.TrimSpace(m.remoteFilter); q != "" {
 		topLines = append(topLines, " "+styleAmber.Render(truncW("Filtro: "+q+" (Esc limpa)", w-2)))
 	} else if h >= 10 {
-		topLines = append(topLines, " "+styleDim.Render(truncW("Ent/p:Esp i:Insp Esp:Mc r:Rest g:Cam", w-2)))
+		topLines = append(topLines, " "+styleDim.Render(truncW("Ent:Esp r:Rest v:Capa O:OST n:Pasta", w-2)))
 	}
 
 	previewBlock, previewH := m.focusedPreviewBlock(w, h, len(topLines), func() (string, string, string) {
@@ -1452,13 +1612,23 @@ func (m *Model) viewRemoteRestoreModal(w, h, boxW, innerW int) string {
 	}
 	lines = append(lines, lbl(4, "Pular: "+skipHint+" (Espaço)"))
 
-	httpIdx, partialIdx, _ := m.restoreExtraFocusIndices()
+	httpIdx, coversIdx, ostIdx, partialIdx, _ := m.restoreExtraFocusIndices()
 	if httpIdx >= 0 {
 		if m.restoreFocus == httpIdx {
 			focusLine = len(lines)
 		}
 		lines = append(lines, lbl(httpIdx, fmt.Sprintf("%s Entrada HTTP direto (zero .src)", chk(m.restoreHTTPInput))))
 	}
+
+	if m.restoreFocus == coversIdx {
+		focusLine = len(lines)
+	}
+	lines = append(lines, lbl(coversIdx, fmt.Sprintf("%s Baixar capa (cover.jpg)", chk(m.restoreCovers))))
+
+	if m.restoreFocus == ostIdx {
+		focusLine = len(lines)
+	}
+	lines = append(lines, lbl(ostIdx, fmt.Sprintf("%s Baixar OST (Anitsu)", chk(m.restoreOST))))
 
 	if partialIdx >= 0 && len(m.restoreSelect) > 0 {
 		partChk := fmt.Sprintf("[✓] Restaurar só seleção (%d)", len(m.restoreSelect))

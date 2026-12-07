@@ -180,6 +180,71 @@ func (m *Model) openLocalLocation(localPath string, enterIfDir bool) tea.Cmd {
 func (m *Model) handleLocalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 
+	if m.localActionMode != "" {
+		switch key {
+		case "esc":
+			m.localActionMode = ""
+			m.localActionCtx = ""
+			m.localAddIn.Blur()
+			m.localAddIn.SetValue("")
+			m.localAddIn.Placeholder = "Ex.: ~/Videos/Re-Zero ou /caminho/ep.mkv"
+			return m, nil
+		case "enter":
+			mode := m.localActionMode
+			oldPath := m.localActionCtx
+			rawVal := strings.TrimSpace(m.localAddIn.Value())
+			m.localActionMode = ""
+			m.localActionCtx = ""
+			m.localAddIn.Blur()
+			m.localAddIn.SetValue("")
+			m.localAddIn.Placeholder = "Ex.: ~/Videos/Re-Zero ou /caminho/ep.mkv"
+			if rawVal == "" {
+				return m, nil
+			}
+			switch mode {
+			case "mkdir":
+				cleanRel := paths.CleanDestOverride(rawVal)
+				if cleanRel == "" || m.localDir == "" {
+					return m, nil
+				}
+				targetDir := filepath.Join(m.localDir, filepath.FromSlash(cleanRel))
+				if err := os.MkdirAll(targetDir, 0o755); err != nil {
+					m.setToast("Criar pasta falhou: "+err.Error(), true)
+					return m, nil
+				}
+				topChild := strings.Split(cleanRel, "/")[0]
+				m.loadLocalDir(m.localDir, topChild)
+				m.setToast("Pasta criada: "+cleanRel, false)
+			case "rename":
+				if oldPath == "" {
+					return m, nil
+				}
+				cleanNew := paths.SafeName(strings.TrimSpace(rawVal))
+				if cleanNew == "" {
+					return m, nil
+				}
+				dst := filepath.Join(filepath.Dir(oldPath), cleanNew)
+				if dst != oldPath {
+					if err := os.Rename(oldPath, dst); err != nil {
+						m.setToast("Renomear falhou: "+err.Error(), true)
+						return m, nil
+					}
+					if oldKey := paths.FormatLocalTarget(oldPath); m.selected[oldKey] {
+						delete(m.selected, oldKey)
+						m.selected[paths.FormatLocalTarget(dst)] = true
+					}
+					m.loadLocalDir(m.localDir, cleanNew)
+					m.setToast("Renomeado para: "+cleanNew, false)
+				}
+			}
+			return m, nil
+		default:
+			var cmd tea.Cmd
+			m.localAddIn, cmd = m.localAddIn.Update(msg)
+			return m, cmd
+		}
+	}
+
 	if m.localAddMode {
 		switch key {
 		case "esc":
@@ -295,8 +360,27 @@ func (m *Model) handleLocalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.setToast("Seleção limpa", false)
 	case "+":
 		m.localAddMode = true
+		m.localAddIn.Placeholder = "Ex.: ~/Videos/Re-Zero ou /caminho/ep.mkv"
 		m.localAddIn.SetValue("")
 		m.localAddIn.Focus()
+	case "n":
+		if m.localDir != "" {
+			m.localActionMode = "mkdir"
+			m.localActionCtx = m.localDir
+			m.localAddIn.Placeholder = "Nome da nova pasta (ex.: Extras)"
+			m.localAddIn.SetValue("")
+			m.localAddIn.Focus()
+		}
+	case "R":
+		if len(m.localVis) > 0 && m.localCur < len(m.localVis) {
+			e := m.localVis[m.localCur]
+			m.localActionMode = "rename"
+			m.localActionCtx = e.Path
+			m.localAddIn.Placeholder = "Novo nome"
+			m.localAddIn.SetValue(e.Name)
+			m.localAddIn.CursorEnd()
+			m.localAddIn.Focus()
+		}
 	case "i":
 		if len(m.localVis) > 0 && m.localCur < len(m.localVis) {
 			return m, m.openInspectModal(paths.FormatLocalTarget(m.localVis[m.localCur].Path))
@@ -339,7 +423,13 @@ func (m *Model) viewLocalList(w, h int) string {
 	hdr := " ▸ " + truncLeft(curLabel, max(10, w-12)) + fmt.Sprintf(" (%d)", len(m.localVis))
 	topLines = append(topLines, styleCyan.Render(truncW(hdr, w)))
 
-	if m.localAddMode {
+	if m.localActionMode == "mkdir" {
+		m.localAddIn.Width = max(12, w-14)
+		topLines = append(topLines, " "+styleAccent.Render("Nova pasta: ")+m.localAddIn.View())
+	} else if m.localActionMode == "rename" {
+		m.localAddIn.Width = max(12, w-12)
+		topLines = append(topLines, " "+styleAccent.Render("Renomear: ")+m.localAddIn.View())
+	} else if m.localAddMode {
 		m.localAddIn.Width = max(12, w-10)
 		topLines = append(topLines, " "+styleAccent.Render("+: ")+m.localAddIn.View())
 	} else if m.filterActive && m.tab == TabLocal {
@@ -348,9 +438,9 @@ func (m *Model) viewLocalList(w, h int) string {
 	} else if m.localFilter != "" {
 		topLines = append(topLines, " "+styleAmber.Render(truncW("Filtro: "+m.localFilter+" (Esc limpa)", w-2)))
 	} else if h >= 10 {
-		hint := "Esp:Marcar Ent:Abrir Bksp:Subir +:Caminho s:Stream w:Lista"
-		if w < 54 {
-			hint = "Esp:Mc Ent:Ab +:Cam s:Str w:Lst"
+		hint := "Esp:Mc Ent:Abr n:NovaPasta R:Renom +:Cam s:Str w:Lst"
+		if w < 56 {
+			hint = "Esp:Mc n:Pasta R:Ren +:Cam s:Str"
 		}
 		topLines = append(topLines, " "+styleDim.Render(truncW(hint, w-2)))
 	}

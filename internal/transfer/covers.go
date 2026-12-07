@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -141,24 +142,71 @@ func DownloadCoversOnly(
 ) (int, error) {
 	anitsuTargets, _, _ := paths.PartitionTargets(remoteTargets)
 	matched := catalog.MatchCovers(entries, anitsuTargets)
-	if len(matched) == 0 {
-		return 0, fmt.Errorf("nenhuma capa encontrada no catálogo para os caminhos informados")
-	}
 
 	type coverTarget struct {
-		folder string
-		entry  catalog.Entry
+		folder      string
+		exactRelDir string
+		entry       catalog.Entry
 	}
 	list := make([]coverTarget, 0, len(matched))
-	items := make([]paths.PlannedItem, 0, len(matched))
+	var items []paths.PlannedItem
+	coveredFolders := make(map[string]struct{}, len(matched))
+
 	for folder, e := range matched {
 		fname := catalog.CoverFilename(e.Image)
+		coveredFolders[strings.ToLower(strings.Trim(folder, "/"))] = struct{}{}
 		list = append(list, coverTarget{folder: folder, entry: e})
 		items = append(items, paths.PlannedItem{
 			RemotePath: paths.JoinRemote(folder, fname),
 			IsCover:    true,
 		})
 	}
+
+	// Fallback title/hint matching for remote .tar.enc, plain rclone dirs,
+	// local folders, Nyaa sources, or renamed Anitsu paths not matching by exact path.
+	var fallbackTargets []string
+	for _, raw := range remoteTargets {
+		pt := paths.ParseTarget(raw)
+		if pt.Kind == paths.TargetDir {
+			continue
+		}
+		if pt.Kind == paths.TargetAnitsu && !strings.Contains(pt.AnitsuPath, ":") || paths.IsWorldsubTarget(raw) {
+			segs := paths.SplitRemote(pt.AnitsuPath)
+			alreadyMatched := false
+			for l := 1; l <= len(segs); l++ {
+				if _, ok := coveredFolders[strings.ToLower(strings.Join(segs[:l], "/"))]; ok {
+					alreadyMatched = true
+					break
+				}
+			}
+			if alreadyMatched && pt.DestOverride == "" {
+				continue
+			}
+		}
+		fallbackTargets = append(fallbackTargets, raw)
+	}
+	if len(fallbackTargets) > 0 {
+		roots, hintsByRoot := ResolveExtraTargetsAndHints(fallbackTargets)
+		seenExtra := make(map[string]struct{})
+		for _, root := range roots {
+			hints := append([]string{root, path.Base(root)}, hintsByRoot[root]...)
+			e, ok := catalog.MatchByHints(hints, entries)
+			if !ok || strings.TrimSpace(e.Image) == "" {
+				continue
+			}
+			rk := strings.ToLower(root)
+			if _, dup := seenExtra[rk]; dup {
+				continue
+			}
+			seenExtra[rk] = struct{}{}
+			list = append(list, coverTarget{folder: root, exactRelDir: root, entry: e})
+		}
+	}
+
+	if len(list) == 0 {
+		return 0, fmt.Errorf("nenhuma capa encontrada no catálogo para os caminhos informados")
+	}
+
 	plan := paths.BuildPlan(items)
 	relByRemote := make(map[string]string, len(plan.Items))
 	for _, it := range plan.Items {
@@ -193,10 +241,15 @@ func DownloadCoversOnly(
 				mu.Unlock()
 				return
 			}
-			remoteKey := paths.JoinRemote(c.folder, fname)
-			rel := relByRemote[remoteKey]
-			if rel == "" {
-				rel = paths.SafeName(c.entry.Name) + "/" + fname
+			var rel string
+			if c.exactRelDir != "" {
+				rel = paths.JoinRemote(c.exactRelDir, fname)
+			} else {
+				remoteKey := paths.JoinRemote(c.folder, fname)
+				rel = relByRemote[remoteKey]
+				if rel == "" {
+					rel = paths.SafeName(c.entry.Name) + "/" + fname
+				}
 			}
 			dest := paths.LocalPath(destDir, rel)
 			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err == nil {

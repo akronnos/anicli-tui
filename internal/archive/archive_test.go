@@ -20,6 +20,7 @@ import (
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/paths"
@@ -1223,5 +1224,387 @@ exit 1
 	}
 	if !strings.Contains(lines[1], "--buffer-size 0") || !strings.Contains(lines[1], "--vfs-read-chunk-size 8M") || !strings.Contains(lines[1], "--vfs-read-chunk-size-limit 8M") {
 		t.Fatalf("expected stream mode to pass 8M fixed VFS chunk flags, got %q", lines[1])
+	}
+}
+
+func TestCustomLayoutEmptyDirsAndArchiveRoundTrip(t *testing.T) {
+	rcloneBin, err := exec.LookPath("rclone")
+	if err != nil {
+		t.Skip("rclone not installed; skipping tar.enc round-trip test")
+	}
+
+	srcDir := filepath.Join(t.TempDir(), "OriginalFolder")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	epData := []byte("MKV-CUSTOM-LAYOUT-PAYLOAD")
+	if err := os.WriteFile(filepath.Join(srcDir, "ep01.mkv"), epData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rawTargets := []string{
+		paths.FormatLocalTarget(srcDir) + " => RenamedCollection/Season 1",
+		"mkdir:RenamedCollection/EmptyNotes",
+	}
+
+	// 1. DownloadMixed creates both renamed subfolders and explicit empty directories on disk.
+	dlOut := t.TempDir()
+	if err := archive.DownloadMixed(context.Background(), nil, rawTargets, archive.MixedDownloadOptions{
+		DestDir: dlOut,
+	}); err != nil {
+		t.Fatalf("DownloadMixed custom layout failed: %v", err)
+	}
+	gotEp, err := os.ReadFile(filepath.Join(dlOut, "RenamedCollection", "Season 1", "ep01.mkv"))
+	if err != nil || !bytes.Equal(gotEp, epData) {
+		t.Fatalf("expected renamed downloaded episode, got=%q err=%v", gotEp, err)
+	}
+	if st, serr := os.Stat(filepath.Join(dlOut, "RenamedCollection", "EmptyNotes")); serr != nil || !st.IsDir() {
+		t.Fatalf("expected DownloadMixed to create empty layout directory EmptyNotes: err=%v", serr)
+	}
+
+	// 2. StreamMixed packs both custom folders and empty tar.TypeDir directory into .tar.enc, then Peek+Restore verify them.
+	remoteDir := ":local:" + filepath.Join(t.TempDir(), "cloud")
+	const pass = "layout-test-pass"
+	res, err := archive.StreamMixed(context.Background(), nil, rawTargets, archive.MixedStreamOptions{
+		StreamOptions: transfer.StreamOptions{
+			RemoteDir:      remoteDir,
+			Password:       pass,
+			RcloneBin:      rcloneBin,
+			DriveChunkSize: "16M",
+		},
+	})
+	if err != nil {
+		t.Fatalf("StreamMixed custom layout failed: %v", err)
+	}
+	if res.ContainerName != "RenamedCollection.tar.enc" {
+		t.Fatalf("ContainerName = %q, want RenamedCollection.tar.enc", res.ContainerName)
+	}
+
+	idx, err := archive.Peek(context.Background(), res.RemoteTarget, archive.PeekOptions{
+		Password:  pass,
+		RcloneBin: rcloneBin,
+	})
+	if err != nil {
+		t.Fatalf("Peek custom layout failed: %v", err)
+	}
+	var sawFile, sawEmptyDir bool
+	for _, e := range idx.Entries {
+		if e.Path == "RenamedCollection/Season 1/ep01.mkv" && !e.IsDir {
+			sawFile = true
+		}
+		if e.Path == "RenamedCollection/EmptyNotes" && e.IsDir {
+			sawEmptyDir = true
+		}
+	}
+	if !sawFile || !sawEmptyDir {
+		t.Fatalf("Peek entries missing custom file/dir (file=%v dir=%v): %+v", sawFile, sawEmptyDir, idx.Entries)
+	}
+
+	restOut := t.TempDir()
+	if _, err := archive.Restore(context.Background(), res.RemoteTarget, archive.RestoreOptions{
+		DestDir:   restOut,
+		Password:  pass,
+		RcloneBin: rcloneBin,
+	}); err != nil {
+		t.Fatalf("Restore custom layout failed: %v", err)
+	}
+	restEp, err := os.ReadFile(filepath.Join(restOut, "RenamedCollection", "Season 1", "ep01.mkv"))
+	if err != nil || !bytes.Equal(restEp, epData) {
+		t.Fatalf("restored episode mismatch: got=%q err=%v", restEp, err)
+	}
+	if st, serr := os.Stat(filepath.Join(restOut, "RenamedCollection", "EmptyNotes")); serr != nil || !st.IsDir() {
+		t.Fatalf("expected Restore to recreate empty layout directory EmptyNotes: err=%v", serr)
+	}
+}
+
+func TestRemoteRestoreDownloadMixedAndStreamMixedWithCoversAndOST(t *testing.T) {
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	rcloneBin, err := exec.LookPath("rclone")
+	if err != nil {
+		t.Skip("rclone not installed")
+	}
+
+	ngnlCover := []byte("ngnl-cover-jpeg-payload")
+	ngnlTrack := []byte("ngnl-ost-flac-payload")
+	epData := bytes.Repeat([]byte("ngnl-ep01-stream-"), 1024)
+
+	dirs := map[string][]anitsu.FileInfo{
+		"":                             {{Name: "OSTs", IsDirectory: true}},
+		"OSTs":                         {{Name: "Letra N", IsDirectory: true}},
+		"OSTs/Letra N":                 {{Name: "No Game No Life OST", IsDirectory: true}},
+		"OSTs/Letra N/No Game No Life OST": {{Name: "01.flac", Size: int64(len(ngnlTrack))}},
+	}
+	downloads := map[string][]byte{
+		"OSTs/Letra N/No Game No Life OST/01.flac": ngnlTrack,
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cover.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(ngnlCover)
+		case "/api/files":
+			p := strings.Trim(r.URL.Query().Get("path"), "/")
+			files, ok := dirs[p]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(anitsu.DirectoryListing{Path: p, Files: files})
+		case "/api/search":
+			_ = json.NewEncoder(w).Encode(anitsu.SearchResponse{})
+		case "/api/download":
+			p := r.URL.Query().Get("path")
+			data, ok := downloads[p]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			_, _ = w.Write(data)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := anitsu.NewClientWithCookie(srv.URL, "sb-auth-auth-token.0=test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := []catalog.Entry{
+		{ID: 101, Name: "No Game No Life", Path: "Animes/Letra N", Title: "No Game No Life", Image: srv.URL + "/cover.jpg"},
+	}
+
+	tmp := t.TempDir()
+	const pass = "remote-extras-pass"
+	srcArch := filepath.Join(tmp, "SRC", "No_Game_No_Life.tar.enc")
+	buildTestArchiveFile(t, srcArch, pass, map[string][]byte{
+		"No Game No Life/ep01.mkv": epData,
+	}, []string{"No Game No Life/ep01.mkv"})
+
+	// 1. Restore with IncludeCovers + IncludeOST attaches cover.jpg and OST/01.flac alongside extracted episodes.
+	restOut := filepath.Join(tmp, "restored")
+	resRest, err := archive.Restore(context.Background(), ":local:"+srcArch, archive.RestoreOptions{
+		DestDir:       restOut,
+		Password:      pass,
+		RcloneBin:     rcloneBin,
+		IncludeCovers: true,
+		IncludeOST:    true,
+		Client:        client,
+		Catalog:       cat,
+	})
+	if err != nil {
+		t.Fatalf("Restore with covers/OST failed: %v", err)
+	}
+	if len(resRest.ExtractedRoots) != 1 || resRest.ExtractedRoots[0] != "No Game No Life" {
+		t.Fatalf("ExtractedRoots = %v, want [No Game No Life]", resRest.ExtractedRoots)
+	}
+	for rel, want := range map[string][]byte{
+		"No Game No Life/ep01.mkv":    epData,
+		"No Game No Life/cover.jpg":   ngnlCover,
+		"No Game No Life/OST/01.flac": ngnlTrack,
+	} {
+		got, gerr := os.ReadFile(filepath.Join(restOut, filepath.FromSlash(rel)))
+		if gerr != nil || !bytes.Equal(got, want) {
+			t.Fatalf("Restore extra %s mismatch: err=%v len=%d", rel, gerr, len(got))
+		}
+	}
+
+	// 2. DownloadMixed on remote:... target attaches cover.jpg + OST/01.flac on disk.
+	dlOut := filepath.Join(tmp, "downloaded")
+	rawTargets := []string{paths.FormatRemotePartialTarget(":local:"+srcArch, "")}
+	if err := archive.DownloadMixed(context.Background(), client, rawTargets, archive.MixedDownloadOptions{
+		DestDir:        dlOut,
+		RemotePassword: pass,
+		RcloneBin:      rcloneBin,
+		IncludeCovers:  true,
+		IncludeOST:     true,
+		Catalog:        cat,
+	}); err != nil {
+		t.Fatalf("DownloadMixed remote extras failed: %v", err)
+	}
+	for rel, want := range map[string][]byte{
+		"No Game No Life/ep01.mkv":    epData,
+		"No Game No Life/cover.jpg":   ngnlCover,
+		"No Game No Life/OST/01.flac": ngnlTrack,
+	} {
+		got, gerr := os.ReadFile(filepath.Join(dlOut, filepath.FromSlash(rel)))
+		if gerr != nil || !bytes.Equal(got, want) {
+			t.Fatalf("DownloadMixed extra %s mismatch: err=%v len=%d", rel, gerr, len(got))
+		}
+	}
+
+	// 3. Zero-disk StreamMixed on remote:... target embeds cover.jpg + OST/01.flac directly inside output .tar.enc.
+	outRemoteDir := filepath.Join(tmp, "out-remote")
+	stRes, err := archive.StreamMixed(context.Background(), client, rawTargets, archive.MixedStreamOptions{
+		StreamOptions: transfer.StreamOptions{
+			RemoteDir:   ":local:" + outRemoteDir,
+			Flat:        true,
+			Password:    pass,
+			RcloneBin:   rcloneBin,
+			Threads:     2,
+			ChunkSizeMB: 1,
+			RAMBufferMB: 8,
+		},
+		SourcePassword: pass,
+		IncludeCovers:  true,
+		IncludeOST:     true,
+		Catalog:        cat,
+	})
+	if err != nil {
+		t.Fatalf("StreamMixed remote extras failed: %v", err)
+	}
+	verifyOut := filepath.Join(tmp, "verify-stream")
+	if _, err := archive.Restore(context.Background(), stRes.RemoteTarget, archive.RestoreOptions{
+		DestDir:   verifyOut,
+		Password:  pass,
+		RcloneBin: rcloneBin,
+	}); err != nil {
+		t.Fatalf("verify restore failed: %v", err)
+	}
+	for rel, want := range map[string][]byte{
+		"No Game No Life/ep01.mkv":    epData,
+		"No Game No Life/cover.jpg":   ngnlCover,
+		"No Game No Life/OST/01.flac": ngnlTrack,
+	} {
+		got, gerr := os.ReadFile(filepath.Join(verifyOut, filepath.FromSlash(rel)))
+		if gerr != nil || !bytes.Equal(got, want) {
+			t.Fatalf("StreamMixed extra %s mismatch: err=%v len=%d", rel, gerr, len(got))
+		}
+	}
+}
+
+func TestMultiSeasonRemoteArchiveRestoreAndStreamWithPerSeasonOST(t *testing.T) {
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	rcloneBin, err := exec.LookPath("rclone")
+	if err != nil {
+		t.Skip("rclone not installed")
+	}
+
+	coverBytes := []byte("rezero-cover-jpg")
+	s1Track := []byte("rezero-s1-flac")
+	s2Track := []byte("rezero-s2-flac")
+	ep1 := bytes.Repeat([]byte("rz-ep1-"), 512)
+	ep2 := bytes.Repeat([]byte("rz-ep2-"), 512)
+
+	dirs := map[string][]anitsu.FileInfo{
+		"":                         {{Name: "OSTs", IsDirectory: true}},
+		"OSTs":                     {{Name: "Re-Zero Season 1 OST", IsDirectory: true}, {Name: "Re-Zero Season 2 OST", IsDirectory: true}},
+		"OSTs/Re-Zero Season 1 OST": {{Name: "s1.flac", Size: int64(len(s1Track))}},
+		"OSTs/Re-Zero Season 2 OST": {{Name: "s2.flac", Size: int64(len(s2Track))}},
+	}
+	downloads := map[string][]byte{
+		"OSTs/Re-Zero Season 1 OST/s1.flac": s1Track,
+		"OSTs/Re-Zero Season 2 OST/s2.flac": s2Track,
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cover.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(coverBytes)
+		case "/api/files":
+			p := strings.Trim(r.URL.Query().Get("path"), "/")
+			if fs, ok := dirs[p]; ok {
+				_ = json.NewEncoder(w).Encode(anitsu.DirectoryListing{Path: p, Files: fs})
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		case "/api/search":
+			_ = json.NewEncoder(w).Encode(anitsu.SearchResponse{})
+		case "/api/download":
+			p := r.URL.Query().Get("path")
+			if data, ok := downloads[p]; ok {
+				w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+				_, _ = w.Write(data)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := anitsu.NewClientWithCookie(srv.URL, "sb-auth-auth-token.0=test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := []catalog.Entry{
+		{ID: 202, Name: "Re-Zero", Path: "Animes/Letra R", Title: "Re-Zero", Image: srv.URL + "/cover.jpg"},
+	}
+
+	tmp := t.TempDir()
+	const pass = "multi-season-ost-pass"
+	srcArch := filepath.Join(tmp, "SRC", "Re-Zero.tar.enc")
+	buildTestArchiveFile(t, srcArch, pass, map[string][]byte{
+		"Re-Zero/Season 1/ep01.mkv": ep1,
+		"Re-Zero/Season 2/ep02.mkv": ep2,
+	}, []string{"Re-Zero/Season 1/ep01.mkv", "Re-Zero/Season 2/ep02.mkv"})
+
+	// 1. Restore places Season 1/OST/s1.flac and Season 2/OST/s2.flac under each season dir!
+	restOut := filepath.Join(tmp, "restored")
+	if _, err := archive.Restore(context.Background(), ":local:"+srcArch, archive.RestoreOptions{
+		DestDir:       restOut,
+		Password:      pass,
+		RcloneBin:     rcloneBin,
+		IncludeCovers: true,
+		IncludeOST:    true,
+		Client:        client,
+		Catalog:       cat,
+	}); err != nil {
+		t.Fatalf("Restore multi-season failed: %v", err)
+	}
+	for rel, want := range map[string][]byte{
+		"Re-Zero/cover.jpg":           coverBytes,
+		"Re-Zero/Season 1/OST/s1.flac": s1Track,
+		"Re-Zero/Season 2/OST/s2.flac": s2Track,
+	} {
+		got, gerr := os.ReadFile(filepath.Join(restOut, filepath.FromSlash(rel)))
+		if gerr != nil || !bytes.Equal(got, want) {
+			t.Fatalf("Restore multi-season %s mismatch: err=%v got=%q", rel, gerr, got)
+		}
+	}
+
+	// 2. Zero-disk StreamMixed packs Season 1/OST and Season 2/OST directly inside .tar.enc container!
+	outRemoteDir := filepath.Join(tmp, "out-remote")
+	stRes, err := archive.StreamMixed(context.Background(), client, []string{paths.FormatRemotePartialTarget(":local:"+srcArch, "")}, archive.MixedStreamOptions{
+		StreamOptions: transfer.StreamOptions{
+			RemoteDir:   ":local:" + outRemoteDir,
+			Flat:        true,
+			Password:    pass,
+			RcloneBin:   rcloneBin,
+			Threads:     2,
+			ChunkSizeMB: 1,
+			RAMBufferMB: 8,
+		},
+		SourcePassword: pass,
+		IncludeCovers:  true,
+		IncludeOST:     true,
+		Catalog:        cat,
+	})
+	if err != nil {
+		t.Fatalf("StreamMixed multi-season failed: %v", err)
+	}
+	verifyOut := filepath.Join(tmp, "verified")
+	if _, err := archive.Restore(context.Background(), stRes.RemoteTarget, archive.RestoreOptions{
+		DestDir:   verifyOut,
+		Password:  pass,
+		RcloneBin: rcloneBin,
+	}); err != nil {
+		t.Fatalf("verify restore failed: %v", err)
+	}
+	for rel, want := range map[string][]byte{
+		"Re-Zero/cover.jpg":            coverBytes,
+		"Re-Zero/Season 1/ep01.mkv":    ep1,
+		"Re-Zero/Season 1/OST/s1.flac": s1Track,
+		"Re-Zero/Season 2/ep02.mkv":    ep2,
+		"Re-Zero/Season 2/OST/s2.flac": s2Track,
+	} {
+		got, gerr := os.ReadFile(filepath.Join(verifyOut, filepath.FromSlash(rel)))
+		if gerr != nil || !bytes.Equal(got, want) {
+			t.Fatalf("StreamMixed multi-season %s mismatch: err=%v got=%q", rel, gerr, got)
+		}
 	}
 }

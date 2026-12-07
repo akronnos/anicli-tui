@@ -1627,3 +1627,331 @@ func TestSeekableStreamReaderSeekDrainAndReposition(t *testing.T) {
 		t.Fatalf("expected 2 opens after SeekEnd, got %d", opens.Load())
 	}
 }
+
+func TestDownloadCoversAndExtrasForRemoteAndPlainTargets(t *testing.T) {
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+
+	ngnlCover := []byte("fake-ngnl-jpg")
+	tenkiCover := []byte("fake-tenki-jpg")
+	ngnlTrack := []byte("ngnl-flac-bytes")
+	tenkiTrack := []byte("tenki-flac-bytes")
+
+	dirs := map[string][]anitsu.FileInfo{
+		"": {
+			{Name: "OSTs", IsDirectory: true},
+		},
+		"OSTs": {
+			{Name: "Letra N", IsDirectory: true},
+			{Name: "Tenki no Ko OST", IsDirectory: true},
+		},
+		"OSTs/Letra N": {
+			{Name: "No Game No Life OST", IsDirectory: true},
+		},
+		"OSTs/Letra N/No Game No Life OST": {
+			{Name: "01.flac", IsDirectory: false, Size: int64(len(ngnlTrack))},
+		},
+		"OSTs/Tenki no Ko OST": {
+			{Name: "02.flac", IsDirectory: false, Size: int64(len(tenkiTrack))},
+		},
+	}
+	downloads := map[string][]byte{
+		"OSTs/Letra N/No Game No Life OST/01.flac": ngnlTrack,
+		"OSTs/Tenki no Ko OST/02.flac":             tenkiTrack,
+	}
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/covers/ngnl.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(ngnlCover)
+		case "/covers/tenki.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(tenkiCover)
+		case "/api/files":
+			p := strings.Trim(r.URL.Query().Get("path"), "/")
+			files, ok := dirs[p]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(anitsu.DirectoryListing{Path: p, Files: files})
+		case "/api/search":
+			_ = json.NewEncoder(w).Encode(anitsu.SearchResponse{})
+		case "/api/download":
+			p := r.URL.Query().Get("path")
+			data, ok := downloads[p]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			_, _ = w.Write(data)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := anitsu.NewClientWithCookie(srv.URL, "sb-auth-auth-token.0=test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	entries := []catalog.Entry{
+		{ID: 101, Name: "No Game No Life", Path: "Animes/Letra N", Title: "No Game No Life", Image: srv.URL + "/covers/ngnl.jpg"},
+		{ID: 102, Name: "Tenki no Ko", Path: "Animes/Letra T", Title: "Tenki no Ko", Image: srv.URL + "/covers/tenki.jpg"},
+	}
+
+	// 1. Standalone covers for .tar.enc container and plain rclone directory.
+	coversOut := t.TempDir()
+	targets := []string{
+		"remote:gdrive:Animes/Letra N/No_Game_No_Life.tar.enc",
+		"gdrive:Animes/Letra T/Tenki no Ko",
+	}
+	savedCovers, err := transfer.DownloadCoversOnly(context.Background(), targets, entries, coversOut, nil)
+	if err != nil {
+		t.Fatalf("DownloadCoversOnly remote failed: %v", err)
+	}
+	if savedCovers != 2 {
+		t.Fatalf("savedCovers = %d, want 2", savedCovers)
+	}
+	if got, gerr := os.ReadFile(filepath.Join(coversOut, "No Game No Life", "cover.jpg")); gerr != nil || !bytes.Equal(got, ngnlCover) {
+		t.Fatalf("NGNL cover mismatch: err=%v got=%q", gerr, got)
+	}
+	if got, gerr := os.ReadFile(filepath.Join(coversOut, "Tenki no Ko", "cover.jpg")); gerr != nil || !bytes.Equal(got, tenkiCover) {
+		t.Fatalf("Tenki cover mismatch: err=%v got=%q", gerr, got)
+	}
+
+	// 2. Standalone DownloadExtrasOnly fetches cover.jpg + OST/* into each anime folder.
+	extrasOut := t.TempDir()
+	savedExtras, err := transfer.DownloadExtrasOnly(context.Background(), client, targets, transfer.PlanExtrasOptions{
+		Catalog:       entries,
+		IncludeCovers: true,
+		IncludeOST:    true,
+	}, transfer.LocalDownloadOptions{
+		DestDir:     extrasOut,
+		Threads:     2,
+		Concurrency: 2,
+	})
+	if err != nil {
+		t.Fatalf("DownloadExtrasOnly remote failed: %v", err)
+	}
+	if savedExtras != 4 {
+		t.Fatalf("savedExtras = %d, want 4", savedExtras)
+	}
+	if got, gerr := os.ReadFile(filepath.Join(extrasOut, "No Game No Life", "OST", "01.flac")); gerr != nil || !bytes.Equal(got, ngnlTrack) {
+		t.Fatalf("NGNL OST mismatch: err=%v got=%q", gerr, got)
+	}
+	if got, gerr := os.ReadFile(filepath.Join(extrasOut, "Tenki no Ko", "OST", "02.flac")); gerr != nil || !bytes.Equal(got, tenkiTrack) {
+		t.Fatalf("Tenki OST mismatch: err=%v got=%q", gerr, got)
+	}
+}
+
+func TestMultiSeasonOSTPlacementBySeasonAndDate(t *testing.T) {
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+
+	y2019 := int64(2019)
+	y2020 := int64(2020)
+
+	tracks := map[string][]byte{
+		"OSTs/Re-Zero Season 1 OST/01.flac":               []byte("rz-s1"),
+		"OSTs/Re-Zero 2nd Season OST/02.flac":             []byte("rz-s2"),
+		"OSTs/Re-Zero Complete/Season 1/Disc 1/03.flac":   []byte("rz-s1-split"),
+		"OSTs/Re-Zero Complete/Season 2/04.flac":          []byte("rz-s2-split"),
+		"OSTs/Re-Zero Vocal Album/05.flac":                []byte("rz-general"),
+		"OSTs/Kaguya-sama (2019) OST/19.flac":             []byte("kg-2019"),
+		"OSTs/Kaguya-sama (2020) OST/20.flac":             []byte("kg-2020"),
+		"OSTs/Spy Fam OST (2022-06-22)/c1.flac":           []byte("spy-c1"),
+		"OSTs/Spy Fam OST (2022-12-21)/c2.flac":           []byte("spy-c2"),
+		"OSTs/Vinland Season 1 OST/v1.flac":               []byte("vin-s1"),
+		"OSTs/Vinland Season 2 OST/v2.flac":               []byte("vin-s2"),
+		"OSTs/Overlord (2015) OST/ov1.flac":               []byte("ov-s1"),
+		"OSTs/Overlord II (2018) OST/ov2.flac":            []byte("ov-s2"),
+	}
+	dirs := map[string][]anitsu.FileInfo{
+		"": {
+			{Name: "OSTs", IsDirectory: true},
+		},
+		"OSTs": {
+			{Name: "Re-Zero Season 1 OST", IsDirectory: true},
+			{Name: "Re-Zero 2nd Season OST", IsDirectory: true},
+			{Name: "Re-Zero Complete", IsDirectory: true},
+			{Name: "Re-Zero Vocal Album", IsDirectory: true},
+			{Name: "Kaguya-sama (2019) OST", IsDirectory: true},
+			{Name: "Kaguya-sama (2020) OST", IsDirectory: true},
+			{Name: "Spy Fam OST (2022-06-22)", IsDirectory: true},
+			{Name: "Spy Fam OST (2022-12-21)", IsDirectory: true},
+			{Name: "Vinland Season 1 OST", IsDirectory: true},
+			{Name: "Vinland Season 2 OST", IsDirectory: true},
+			{Name: "Overlord (2015) OST", IsDirectory: true},
+			{Name: "Overlord II (2018) OST", IsDirectory: true},
+		},
+		"OSTs/Re-Zero Season 1 OST":         {{Name: "01.flac", Size: int64(len(tracks["OSTs/Re-Zero Season 1 OST/01.flac"]))}},
+		"OSTs/Re-Zero 2nd Season OST":       {{Name: "02.flac", Size: int64(len(tracks["OSTs/Re-Zero 2nd Season OST/02.flac"]))}},
+		"OSTs/Re-Zero Complete":             {{Name: "Season 1", IsDirectory: true}, {Name: "Season 2", IsDirectory: true}},
+		"OSTs/Re-Zero Complete/Season 1":    {{Name: "Disc 1", IsDirectory: true}},
+		"OSTs/Re-Zero Complete/Season 1/Disc 1": {{Name: "03.flac", Size: int64(len(tracks["OSTs/Re-Zero Complete/Season 1/Disc 1/03.flac"]))}},
+		"OSTs/Re-Zero Complete/Season 2":    {{Name: "04.flac", Size: int64(len(tracks["OSTs/Re-Zero Complete/Season 2/04.flac"]))}},
+		"OSTs/Re-Zero Vocal Album":          {{Name: "05.flac", Size: int64(len(tracks["OSTs/Re-Zero Vocal Album/05.flac"]))}},
+		"OSTs/Kaguya-sama (2019) OST":       {{Name: "19.flac", Size: int64(len(tracks["OSTs/Kaguya-sama (2019) OST/19.flac"]))}},
+		"OSTs/Kaguya-sama (2020) OST":       {{Name: "20.flac", Size: int64(len(tracks["OSTs/Kaguya-sama (2020) OST/20.flac"]))}},
+		"OSTs/Spy Fam OST (2022-06-22)":     {{Name: "c1.flac", Size: int64(len(tracks["OSTs/Spy Fam OST (2022-06-22)/c1.flac"]))}},
+		"OSTs/Spy Fam OST (2022-12-21)":     {{Name: "c2.flac", Size: int64(len(tracks["OSTs/Spy Fam OST (2022-12-21)/c2.flac"]))}},
+		"OSTs/Vinland Season 1 OST":         {{Name: "v1.flac", Size: int64(len(tracks["OSTs/Vinland Season 1 OST/v1.flac"]))}},
+		"OSTs/Vinland Season 2 OST":         {{Name: "v2.flac", Size: int64(len(tracks["OSTs/Vinland Season 2 OST/v2.flac"]))}},
+		"OSTs/Overlord (2015) OST":          {{Name: "ov1.flac", Size: int64(len(tracks["OSTs/Overlord (2015) OST/ov1.flac"]))}},
+		"OSTs/Overlord II (2018) OST":       {{Name: "ov2.flac", Size: int64(len(tracks["OSTs/Overlord II (2018) OST/ov2.flac"]))}},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/files":
+			p := strings.Trim(r.URL.Query().Get("path"), "/")
+			if fs, ok := dirs[p]; ok {
+				_ = json.NewEncoder(w).Encode(anitsu.DirectoryListing{Path: p, Files: fs})
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		case "/api/search":
+			_ = json.NewEncoder(w).Encode(anitsu.SearchResponse{})
+		case "/api/download":
+			p := r.URL.Query().Get("path")
+			if data, ok := tracks[p]; ok {
+				w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+				_, _ = w.Write(data)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := anitsu.NewClientWithCookie(srv.URL, "sb-auth-auth-token.0=test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := []catalog.Entry{
+		{ID: 1, Name: "Re-Zero", Path: "Animes/Letra R", Title: "Re:Zero"},
+		{ID: 2, Name: "Kaguya-sama", Path: "Animes/Letra K", Title: "Kaguya-sama", Year: &y2019},
+		{ID: 3, Name: "Kaguya-sama 2nd Season", Path: "Animes/Letra K", Title: "Kaguya-sama 2nd Season", Year: &y2020},
+		{ID: 4, Name: "Spy Fam", Path: "Animes/Letra S", Title: "Spy Fam"},
+		{ID: 5, Name: "Vinland", Path: "Animes/Letra V", Title: "Vinland"},
+	}
+
+	// 1. Multi-season by season number + split multi-season OST container + general fallback.
+	planRZ := transfer.BuildPlanWithExtras(context.Background(), []anitsu.RemoteFile{
+		{RemotePath: "Animes/Letra R/Re-Zero/Season 1/ep01.mkv", Size: 100},
+		{RemotePath: "Animes/Letra R/Re-Zero/Season 2/ep02.mkv", Size: 100},
+	}, transfer.PlanExtrasOptions{Client: client, Catalog: cat, IncludeOST: true})
+	relsRZ := make(map[string]bool)
+	for _, it := range planRZ.Items {
+		relsRZ[it.RelPath] = true
+	}
+	for _, want := range []string{
+		"Re-Zero/Season 1/OST/01.flac",
+		"Re-Zero/Season 1/OST/Disc 1/03.flac",
+		"Re-Zero/Season 2/OST/02.flac",
+		"Re-Zero/Season 2/OST/04.flac",
+		"Re-Zero/OST/05.flac",
+	} {
+		if !relsRZ[want] {
+			t.Fatalf("missing %q in Re-Zero plan: %+v", want, relsRZ)
+		}
+	}
+
+	// 2. Selecting ONLY Season 2 places Season 2 OST into Re-Zero/Season 2/OST and excludes Season 1 OST.
+	planRZ2 := transfer.BuildPlanWithExtras(context.Background(), []anitsu.RemoteFile{
+		{RemotePath: "Animes/Letra R/Re-Zero/Season 2/ep02.mkv", Size: 100},
+	}, transfer.PlanExtrasOptions{Client: client, Catalog: cat, IncludeOST: true})
+	for _, it := range planRZ2.Items {
+		if strings.Contains(it.RelPath, "01.flac") || strings.Contains(it.RelPath, "03.flac") {
+			t.Fatalf("Season 2 selection must exclude Season 1 OST %q", it.RelPath)
+		}
+	}
+	var sawS2OST bool
+	for _, it := range planRZ2.Items {
+		if it.RelPath == "Re-Zero/Season 2/OST/02.flac" {
+			sawS2OST = true
+		}
+	}
+	if !sawS2OST {
+		t.Fatalf("expected Re-Zero/Season 2/OST/02.flac in Season 2-only plan: %+v", planRZ2.Items)
+	}
+
+	// 3. Catalog year enrichment routes year-labeled OSTs into Season 1 (2019) and Season 2 (2020).
+	planKG := transfer.BuildPlanWithExtras(context.Background(), []anitsu.RemoteFile{
+		{RemotePath: "Animes/Letra K/Kaguya-sama/Season 1/01.mkv", Size: 100},
+		{RemotePath: "Animes/Letra K/Kaguya-sama/Season 2/01.mkv", Size: 100},
+	}, transfer.PlanExtrasOptions{Client: client, Catalog: cat, IncludeOST: true})
+	relsKG := make(map[string]bool)
+	for _, it := range planKG.Items {
+		relsKG[it.RelPath] = true
+	}
+	if !relsKG["Kaguya-sama/Season 1/OST/19.flac"] || !relsKG["Kaguya-sama/Season 2/OST/20.flac"] {
+		t.Fatalf("expected catalog-year matched OSTs for Kaguya-sama: %+v", relsKG)
+	}
+
+	// 4. Same-year Cours matched by exact YYYY-MM date proximity.
+	planSpy := transfer.BuildPlanWithExtras(context.Background(), []anitsu.RemoteFile{
+		{RemotePath: "Animes/Letra S/Spy Fam/2022-04 - Part 1/01.mkv", Size: 100},
+		{RemotePath: "Animes/Letra S/Spy Fam/2022-10 - Part 2/01.mkv", Size: 100},
+	}, transfer.PlanExtrasOptions{Client: client, Catalog: cat, IncludeOST: true})
+	relsSpy := make(map[string]bool)
+	for _, it := range planSpy.Items {
+		relsSpy[it.RelPath] = true
+	}
+	if !relsSpy["Spy Fam/2022-04 - Part 1/OST/c1.flac"] || !relsSpy["Spy Fam/2022-10 - Part 2/OST/c2.flac"] {
+		t.Fatalf("expected same-year cour date matched OSTs for Spy Fam: %+v", relsSpy)
+	}
+
+	// 5. Date-only subfolders matched by chronological Season 1 / Season 2 OSTs.
+	planVin := transfer.BuildPlanWithExtras(context.Background(), []anitsu.RemoteFile{
+		{RemotePath: "Animes/Letra V/Vinland/[2019] TV/01.mkv", Size: 100},
+		{RemotePath: "Animes/Letra V/Vinland/[2023] Sequel/01.mkv", Size: 100},
+	}, transfer.PlanExtrasOptions{Client: client, Catalog: cat, IncludeOST: true})
+	relsVin := make(map[string]bool)
+	for _, it := range planVin.Items {
+		relsVin[it.RelPath] = true
+	}
+	if !relsVin["Vinland/[2019] TV/OST/v1.flac"] || !relsVin["Vinland/[2023] Sequel/OST/v2.flac"] {
+		t.Fatalf("expected chronological date->season OSTs for Vinland: %+v", relsVin)
+	}
+
+	// 6. Sibling containers via AttachExtrasForRoots & local disk DownloadExtrasOnly keep season OSTs separate.
+	localRZ := filepath.Join(t.TempDir(), "Re-Zero")
+	if err := os.MkdirAll(filepath.Join(localRZ, "Season 1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(localRZ, "Season 2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outLocal := t.TempDir()
+	saved, err := transfer.DownloadExtrasOnly(context.Background(), client, []string{
+		paths.FormatLocalTarget(localRZ),
+		"gdrive:Animes/Letra O/Overlord (2015)",
+		"gdrive:Animes/Letra O/Overlord II (2018)",
+	}, transfer.PlanExtrasOptions{
+		Catalog:    cat,
+		IncludeOST: true,
+	}, transfer.LocalDownloadOptions{DestDir: outLocal, Threads: 2, Concurrency: 2})
+	if err != nil {
+		t.Fatalf("DownloadExtrasOnly multi-season failed: %v", err)
+	}
+	if saved < 6 {
+		t.Fatalf("expected >= 6 OST files across local multi-season + sibling Overlord targets, got %d", saved)
+	}
+	for rel, want := range map[string]string{
+		"Re-Zero/Season 1/OST/01.flac": "rz-s1",
+		"Re-Zero/Season 2/OST/02.flac": "rz-s2",
+		"Overlord (2015)/OST/ov1.flac": "ov-s1",
+		"Overlord II (2018)/OST/ov2.flac": "ov-s2",
+	} {
+		got, gerr := os.ReadFile(filepath.Join(outLocal, filepath.FromSlash(rel)))
+		if gerr != nil || string(got) != want {
+			t.Fatalf("multi-season DownloadExtrasOnly %s: err=%v got=%q want=%q", rel, gerr, got, want)
+		}
+	}
+}

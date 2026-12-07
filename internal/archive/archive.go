@@ -13,8 +13,11 @@ import (
 	"strings"
 	"time"
 
+	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/inspect"
+	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
 
@@ -241,17 +244,23 @@ type RestoreOptions struct {
 	RcloneBin         string
 	RcloneFlags       []string
 	Reencode          transfer.ReencodeOptions
+	IncludeCovers     bool
+	IncludeOST        bool
+	Client            *anitsu.Client
+	Catalog           []catalog.Entry
 	Tracker           *transfer.Tracker
 }
 
 type RestoreResult struct {
-	Target      string
-	DestDir     string
-	Partial     bool
-	Files       int
-	Skipped     int
-	Bytes       int64
-	Duration    time.Duration
+	Target         string
+	DestDir        string
+	Partial        bool
+	Files          int
+	Skipped        int
+	Bytes          int64
+	Duration       time.Duration
+	ExtractedRoots []string
+	ExtractedPaths []string
 }
 
 // Restore downloads and decrypts either an entire .tar.enc archive (single
@@ -323,10 +332,41 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 	}
 	defer src.Close()
 
-	if len(opts.SelectPaths) == 0 && !opts.Reencode.Enabled {
-		return restoreFull(ctx, src, absDest, opts, tracker, started, fail)
+	innerOpts := opts
+	wantsExtras := (opts.IncludeCovers || opts.IncludeOST) && ctx.Err() == nil
+	if wantsExtras {
+		innerOpts.SuppressDoneStage = true
 	}
-	return restorePartial(ctx, src, absDest, opts, tracker, started, fail)
+
+	var (
+		res RestoreResult
+	)
+	if len(opts.SelectPaths) == 0 && !opts.Reencode.Enabled {
+		res, err = restoreFull(ctx, src, absDest, innerOpts, tracker, started, fail)
+	} else {
+		res, err = restorePartial(ctx, src, absDest, innerOpts, tracker, started, fail)
+	}
+	if err != nil {
+		return res, err
+	}
+	if wantsExtras {
+		extraFiles, extraBytes := downloadRestoreExtras(ctx, absDest, src.Target(), src.Name(), res.ExtractedRoots, res.ExtractedPaths, opts, tracker)
+		res.Files += extraFiles
+		res.Bytes += extraBytes
+		res.Duration = time.Since(started)
+		if !opts.SuppressDoneStage {
+			kindLabel := "Restaurado"
+			if res.Partial {
+				kindLabel = "Restauração parcial"
+			}
+			msg := fmt.Sprintf("%s: %d arquivo(s) (%s)", kindLabel, res.Files, transfer.FormatBytes(res.Bytes))
+			if res.Skipped > 0 {
+				msg += fmt.Sprintf(", %d pulado(s)", res.Skipped)
+			}
+			tracker.SetStage(transfer.StageDone, msg)
+		}
+	}
+	return res, nil
 }
 
 func restoreFull(
@@ -372,7 +412,9 @@ func restoreFull(
 		src:     stream,
 		tracker: tracker,
 	}
+	roots := newRelRootSet()
 	stats, extractErr := crypto.DecryptAndExtractTar(ctx, pr, opts.Password, absDest, func(name string, size int64) {
+		roots.AddRel(name)
 		tracker.SetCurrentFile(name, size, size)
 		tracker.IncDoneFiles()
 	})
@@ -397,13 +439,20 @@ func restoreFull(
 	} else {
 		tracker.SetStage(transfer.StageDone, doneMsg)
 	}
+	if roots.Len() == 0 && opts.Index != nil {
+		for _, e := range opts.Index.Entries {
+			roots.AddRel(e.Path)
+		}
+	}
 	return RestoreResult{
-		Target:   src.Target(),
-		DestDir:  absDest,
-		Partial:  false,
-		Files:    stats.Files,
-		Bytes:    stats.Bytes,
-		Duration: time.Since(started),
+		Target:         src.Target(),
+		DestDir:        absDest,
+		Partial:        false,
+		Files:          stats.Files,
+		Bytes:          stats.Bytes,
+		Duration:       time.Since(started),
+		ExtractedRoots: roots.List(),
+		ExtractedPaths: roots.Paths(),
 	}, nil
 }
 
@@ -434,6 +483,33 @@ func restorePartial(
 	selected := FilterEntries(idx.Entries, opts.SelectPaths)
 	if len(selected) == 0 {
 		return fail(errors.New("nenhum arquivo no contêiner corresponde à seleção informada"))
+	}
+
+	var emptyRestoreDirs []string
+	var fileParents []string
+	for _, e := range selected {
+		if d := path.Dir(strings.Trim(e.Path, "/")); d != "." && d != "/" {
+			fileParents = append(fileParents, strings.ToLower(d))
+		}
+	}
+	for _, e := range idx.Entries {
+		if !e.IsDir {
+			continue
+		}
+		if len(opts.SelectPaths) > 0 && !matchesAnySelector(e.Path, opts.SelectPaths) {
+			continue
+		}
+		eLow := strings.ToLower(strings.Trim(e.Path, "/"))
+		hasChildFile := false
+		for _, fp := range fileParents {
+			if fp == eLow || strings.HasPrefix(fp, eLow+"/") {
+				hasChildFile = true
+				break
+			}
+		}
+		if !hasChildFile {
+			emptyRestoreDirs = append(emptyRestoreDirs, e.Path)
+		}
 	}
 
 	// Sort by DataOffset so range coalescing & remote reads proceed monotonically forward.
@@ -468,11 +544,24 @@ func restorePartial(
 		}
 		return rel
 	}
+	for _, ed := range emptyRestoreDirs {
+		if dest, err := crypto.SafeJoinExtract(absDest, mapOutRel(ed)); err == nil {
+			_ = os.MkdirAll(dest, 0o755)
+		}
+	}
 	for _, e := range selected {
 		outRel := mapOutRel(e.Path)
 		dest, err := crypto.SafeJoinExtract(absDest, outRel)
 		if err != nil {
 			return fail(err)
+		}
+		if e.IsDir {
+			if err := os.MkdirAll(dest, 0o755); err != nil {
+				return fail(err)
+			}
+			tracker.UpdateFile(outRel, 0, 0, "ok", "")
+			tracker.IncDoneFiles()
+			continue
 		}
 		isReencVid := opts.Reencode.Enabled && e.Size > 0 && transfer.IsVideoFile(outRel)
 		finalDest := dest
@@ -804,6 +893,27 @@ func restorePartial(
 		}
 	}
 
+	roots := newRelRootSet()
+	for _, e := range httpReencJobs {
+		roots.AddRel(mapOutRel(e.Path))
+	}
+	for _, e := range todo {
+		roots.AddRel(mapOutRel(e.Path))
+	}
+	if skippedCount > 0 {
+		if idx != nil {
+			for _, e := range FilterEntries(idx.Entries, opts.SelectPaths) {
+				if !e.IsDir {
+					roots.AddRel(mapOutRel(e.Path))
+				}
+			}
+		} else {
+			for _, sp := range opts.SelectPaths {
+				roots.AddRel(mapOutRel(sp))
+			}
+		}
+	}
+
 	kindLabel := "completa"
 	if len(opts.SelectPaths) > 0 {
 		kindLabel = "parcial"
@@ -818,14 +928,200 @@ func restorePartial(
 		tracker.SetStage(transfer.StageDone, msg)
 	}
 	return RestoreResult{
-		Target:   src.Target(),
-		DestDir:  absDest,
-		Partial:  len(opts.SelectPaths) > 0,
-		Files:    restoredFiles,
-		Skipped:  skippedCount,
-		Bytes:    restoredBytes,
-		Duration: time.Since(started),
+		Target:         src.Target(),
+		DestDir:        absDest,
+		Partial:        len(opts.SelectPaths) > 0,
+		Files:          restoredFiles,
+		Skipped:        skippedCount,
+		Bytes:          restoredBytes,
+		Duration:       time.Since(started),
+		ExtractedRoots: roots.List(),
+		ExtractedPaths: roots.Paths(),
 	}, nil
+}
+
+type relRootSet struct {
+	seen      map[string]string
+	seenPaths map[string]string
+}
+
+func newRelRootSet() *relRootSet {
+	return &relRootSet{
+		seen:      make(map[string]string),
+		seenPaths: make(map[string]string),
+	}
+}
+
+func (r *relRootSet) AddRel(rel string) {
+	slash := strings.Trim(strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/"), "/")
+	if slash == "" {
+		return
+	}
+	if _, exists := r.seenPaths[strings.ToLower(slash)]; !exists {
+		r.seenPaths[strings.ToLower(slash)] = slash
+	}
+	seg := slash
+	if idx := strings.IndexByte(slash, '/'); idx >= 0 {
+		seg = strings.TrimSpace(slash[:idx])
+	}
+	if seg == "" || seg == "." || seg == ".." {
+		return
+	}
+	low := strings.ToLower(seg)
+	if _, exists := r.seen[low]; !exists {
+		r.seen[low] = seg
+	}
+}
+
+func (r *relRootSet) Len() int {
+	return len(r.seen)
+}
+
+func (r *relRootSet) List() []string {
+	if len(r.seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(r.seen))
+	for _, v := range r.seen {
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (r *relRootSet) Paths() []string {
+	if len(r.seenPaths) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(r.seenPaths))
+	for _, v := range r.seenPaths {
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func downloadRestoreExtras(
+	ctx context.Context,
+	absDest string,
+	target string,
+	archName string,
+	extractedRoots []string,
+	extractedPaths []string,
+	opts RestoreOptions,
+	tracker *transfer.Tracker,
+) (int, int64) {
+	if ctx.Err() != nil || (!opts.IncludeCovers && !opts.IncludeOST) {
+		return 0, 0
+	}
+	archBase := strings.TrimSpace(archName)
+	if archBase == "" {
+		_, archBase = SplitRemoteParent(target)
+	}
+	cleanArch := catalog.ExtractCleanAnimeName(archBase)
+
+	var roots []string
+	hintsByRoot := make(map[string][]string)
+	if len(extractedRoots) > 0 {
+		roots = append(roots, extractedRoots...)
+		for _, r := range extractedRoots {
+			h := []string{r, catalog.ExtractCleanAnimeName(r)}
+			if len(extractedRoots) == 1 && cleanArch != "" {
+				h = append(h, cleanArch, archBase)
+			}
+			hintsByRoot[r] = h
+		}
+	} else if cleanArch != "" {
+		root := paths.SafeName(cleanArch)
+		if root != "" {
+			roots = []string{root}
+			hintsByRoot[root] = []string{cleanArch, archBase}
+		}
+	}
+	if len(roots) == 0 {
+		return 0, 0
+	}
+
+	return downloadPlanExtrasLocal(ctx, absDest, roots, hintsByRoot, extractedPaths, opts.Client, opts.Catalog, opts.IncludeCovers, opts.IncludeOST, opts.Threads, tracker)
+}
+
+func downloadPlanExtrasLocal(
+	ctx context.Context,
+	absDest string,
+	roots []string,
+	hintsByRoot map[string][]string,
+	itemPaths []string,
+	client *anitsu.Client,
+	cat []catalog.Entry,
+	includeCovers bool,
+	includeOST bool,
+	threads int,
+	tracker *transfer.Tracker,
+) (int, int64) {
+	if ctx.Err() != nil || (!includeCovers && !includeOST) || len(roots) == 0 {
+		return 0, 0
+	}
+
+	if tracker != nil {
+		tracker.SetActivity("Verificando capas e OSTs para anime restaurado…")
+	}
+	extrasPlan := transfer.AttachExtrasForRoots(ctx, paths.Plan{}, roots, hintsByRoot, transfer.PlanExtrasOptions{
+		Client:        client,
+		Catalog:       cat,
+		ItemPaths:     itemPaths,
+		IncludeCovers: includeCovers,
+		IncludeOST:    includeOST,
+		OnStatus: func(s string) {
+			if tracker != nil {
+				tracker.SetActivity(s)
+			}
+		},
+	})
+	if len(extrasPlan.Items) == 0 {
+		return 0, 0
+	}
+
+	filtered := paths.Plan{CommonDirName: extrasPlan.CommonDirName}
+	for _, it := range extrasPlan.Items {
+		dest, jerr := crypto.SafeJoinExtract(absDest, it.RelPath)
+		if jerr != nil {
+			continue
+		}
+		if info, serr := os.Stat(dest); serr == nil && !info.IsDir() && info.Size() > 0 && (it.Size <= 0 || info.Size() == it.Size) {
+			continue
+		}
+		filtered.Items = append(filtered.Items, it)
+	}
+	if len(filtered.Items) == 0 {
+		return 0, 0
+	}
+
+	if tracker != nil {
+		tracker.SetActivity(fmt.Sprintf("Baixando %d arquivo(s) de capa/OST…", len(filtered.Items)))
+	}
+	dlTracker := transfer.NewTracker("Capa/OST", nil)
+	if err := transfer.DownloadLocal(ctx, client, filtered, transfer.LocalDownloadOptions{
+		DestDir:     absDest,
+		Threads:     threads,
+		Concurrency: 3,
+		Tracker:     dlTracker,
+	}); err != nil && ctx.Err() == nil && tracker != nil {
+		tracker.SetActivity("Capa/OST parcial: " + err.Error())
+	}
+
+	var extraFiles int
+	var extraBytes int64
+	for _, it := range filtered.Items {
+		dest, jerr := crypto.SafeJoinExtract(absDest, it.RelPath)
+		if jerr != nil {
+			continue
+		}
+		if info, serr := os.Stat(dest); serr == nil && !info.IsDir() && info.Size() > 0 {
+			extraFiles++
+			extraBytes += info.Size()
+		}
+	}
+	return extraFiles, extraBytes
 }
 
 func coalesceRuns(entries []crypto.TarEntryMeta, maxGap int64) [][]crypto.TarEntryMeta {

@@ -348,6 +348,47 @@ func ListRemote(ctx context.Context, opts ListOptions) ([]RemoteEntry, error) {
 	return entries, nil
 }
 
+func runRcloneSimple(ctx context.Context, rcloneBin string, rcloneFlags []string, args ...string) error {
+	bin, err := resolveRcloneBin(rcloneBin)
+	if err != nil {
+		return err
+	}
+	fullArgs := append([]string(nil), args...)
+	fullArgs = append(fullArgs, filterReadFlags(rcloneFlags)...)
+	cmd := exec.CommandContext(ctx, bin, fullArgs...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return fmt.Errorf("rclone %s falhou: %w (%s)", args[0], err, msg)
+		}
+		return fmt.Errorf("rclone %s falhou: %w", args[0], err)
+	}
+	return nil
+}
+
+// MakeRemoteDir creates a directory on an rclone remote (or local path) via `rclone mkdir`.
+func MakeRemoteDir(ctx context.Context, targetDir, rcloneBin string, rcloneFlags []string) error {
+	target := strings.TrimSpace(targetDir)
+	if target == "" {
+		return errors.New("nome da pasta remota vazio")
+	}
+	return runRcloneSimple(ctx, rcloneBin, rcloneFlags, "mkdir", target)
+}
+
+// RenameRemote renames or moves a remote file or directory via `rclone moveto`.
+func RenameRemote(ctx context.Context, srcTarget, dstTarget, rcloneBin string, rcloneFlags []string) error {
+	src := strings.TrimSpace(srcTarget)
+	dst := strings.TrimSpace(dstTarget)
+	if src == "" || dst == "" {
+		return errors.New("caminho de origem/destino inválido")
+	}
+	return runRcloneSimple(ctx, rcloneBin, rcloneFlags, "moveto", src, dst)
+}
+
 // StatRemote inspects the exact byte size and metadata of a single remote (or
 // local) archive file.
 func StatRemote(ctx context.Context, rcloneBin string, rcloneFlags []string, target string) (RemoteEntry, error) {

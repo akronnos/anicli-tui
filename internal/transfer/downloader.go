@@ -170,6 +170,15 @@ func downloadSingleItem(
 		return fmt.Errorf("criar pasta %s: %w", filepath.Dir(dest), err)
 	}
 
+	// Explicit empty directory created via custom layout / mkdir:.
+	if item.IsDir {
+		if err := os.MkdirAll(dest, 0o755); err != nil {
+			return fmt.Errorf("criar pasta %s: %w", dest, err)
+		}
+		tracker.UpdateFile(item.RelPath, 0, 0, "ok", "")
+		return nil
+	}
+
 	// Cover image already fetched in memory.
 	if item.IsCover {
 		tracker.UpdateFile(item.RelPath, 0, int64(len(item.CoverData)), "baixando", "")

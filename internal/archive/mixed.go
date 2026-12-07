@@ -270,6 +270,14 @@ func buildZeroDiskRemoteStreamItems(
 				mappedRel = paths.RebaseRelPathWithOverride(safeRel, grp.Selector, grp.DestOverride)
 				preserveRel = true
 			}
+			if e.IsDir {
+				items = append(items, paths.PlannedItem{
+					RelPath:         mappedRel,
+					PreserveRelPath: preserveRel,
+					IsDir:           true,
+				})
+				continue
+			}
 			entry := e
 			items = append(items, paths.PlannedItem{
 				RelPath:         mappedRel,
@@ -570,6 +578,47 @@ func resolveAnitsuMixedPlan(
 		}
 	}
 
+	if (includeCovers || includeOST) && len(overrideTargets) > 0 && len(plan.Items) > 0 {
+		attachedRoots := make(map[string]struct{})
+		for _, ot := range overrideTargets {
+			var otFiles []string
+			otFiles = append(otFiles, ot.AnitsuPath)
+			matched := catalog.MatchFolders(catEntries, otFiles)
+			var entryPtr *catalog.Entry
+			for _, ce := range matched {
+				c := ce
+				entryPtr = &c
+				break
+			}
+			destRoot := firstPathSegment(ot.DestOverride)
+			if destRoot == "" {
+				destRoot = paths.CleanDestOverride(ot.DestOverride)
+			}
+			if destRoot == "" || (entryPtr == nil && !includeOST) {
+				continue
+			}
+			rootKey := strings.ToLower(destRoot)
+			if _, dup := attachedRoots[rootKey]; dup {
+				continue
+			}
+			attachedRoots[rootKey] = struct{}{}
+			if entryPtr == nil {
+				_, leaf, _ := paths.TargetSourceOnly(ot.AnitsuPath)
+				if leaf != "" {
+					entryPtr = &catalog.Entry{Title: leaf, Name: leaf}
+				}
+			}
+			if entryPtr != nil {
+				plan = transfer.AttachCatalogExtrasToPlan(ctx, plan, destRoot, entryPtr, transfer.PlanExtrasOptions{
+					Client:        client,
+					Catalog:       catEntries,
+					IncludeCovers: includeCovers,
+					IncludeOST:    includeOST,
+				})
+			}
+		}
+	}
+
 	if len(plan.Items) == 0 {
 		return paths.Plan{}, errors.New("nenhum arquivo encontrado no Anitsu")
 	}
@@ -668,13 +717,49 @@ func stageRemoteArchiveGroups(
 	rcloneFlags []string,
 	reenc transfer.ReencodeOptions,
 	tracker *transfer.Tracker,
-) error {
+) ([]string, map[string][]string, []string, error) {
 	if len(groups) == 0 {
-		return nil
+		return nil, nil, nil, nil
 	}
 	if password == "" {
-		return crypto.ErrEmptyPassword
+		return nil, nil, nil, crypto.ErrEmptyPassword
 	}
+	var (
+		allRoots    []string
+		allPaths    []string
+		seenRoot    = make(map[string]struct{})
+		seenPath    = make(map[string]struct{})
+		hintsByRoot = make(map[string][]string)
+	)
+	addExtractedPath := func(p string) {
+		p = strings.Trim(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"), "/")
+		if p == "" {
+			return
+		}
+		k := strings.ToLower(p)
+		if _, dup := seenPath[k]; !dup {
+			seenPath[k] = struct{}{}
+			allPaths = append(allPaths, p)
+		}
+	}
+	addRootHints := func(root string, hints ...string) {
+		root = strings.Trim(strings.ReplaceAll(strings.TrimSpace(root), "\\", "/"), "/")
+		if root == "" {
+			return
+		}
+		low := strings.ToLower(root)
+		if _, exists := seenRoot[low]; !exists {
+			seenRoot[low] = struct{}{}
+			allRoots = append(allRoots, root)
+		}
+		for _, h := range hints {
+			h = strings.TrimSpace(h)
+			if h != "" {
+				hintsByRoot[root] = append(hintsByRoot[root], h)
+			}
+		}
+	}
+
 	for gi, grp := range groups {
 		var cachedIdx *ArchiveIndex
 		if cache != nil {
@@ -688,6 +773,8 @@ func stageRemoteArchiveGroups(
 		if !grp.FullArchive {
 			sel = grp.SelectPaths
 		}
+		_, archBase := SplitRemoteParent(grp.Archive)
+		cleanArch := catalog.ExtractCleanAnimeName(archBase)
 		ropts := RestoreOptions{
 			DestDir:           destDir,
 			Password:          password,
@@ -711,23 +798,99 @@ func stageRemoteArchiveGroups(
 		} else if grp.DestOverride != "" && grp.FullArchive {
 			subStage, err := os.MkdirTemp(destDir, ".anicli-remote-stage-")
 			if err != nil {
-				return fmt.Errorf("criar pasta temporária de restauração: %w", err)
+				return nil, nil, nil, fmt.Errorf("criar pasta temporária de restauração: %w", err)
 			}
 			ropts.DestDir = subStage
 			ropts.Force = true
-			_, rerr := Restore(ctx, grp.Archive, ropts)
+			res, rerr := Restore(ctx, grp.Archive, ropts)
 			if rerr != nil {
 				_ = os.RemoveAll(subStage)
-				return rerr
+				return nil, nil, nil, rerr
 			}
 			merr := moveMappedTempArchiveFiles(subStage, destDir, grp, force)
 			_ = os.RemoveAll(subStage)
 			if merr != nil {
-				return merr
+				return nil, nil, nil, merr
 			}
+			for _, ep := range res.ExtractedPaths {
+				addExtractedPath(paths.RebaseRelPathWithOverride(ep, grp.Selector, grp.DestOverride))
+			}
+			overrideRoot := paths.CleanDestOverride(grp.DestOverride)
+			hints := append([]string{cleanArch, archBase, grp.DestOverride}, res.ExtractedRoots...)
+			addRootHints(overrideRoot, hints...)
 			continue
 		}
-		if _, err := Restore(ctx, grp.Archive, ropts); err != nil {
+		res, err := Restore(ctx, grp.Archive, ropts)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for _, ep := range res.ExtractedPaths {
+			addExtractedPath(ep)
+		}
+		if cleanOverride := paths.CleanDestOverride(grp.DestOverride); cleanOverride != "" {
+			hints := append([]string{cleanArch, archBase, grp.DestOverride}, res.ExtractedRoots...)
+			addRootHints(cleanOverride, hints...)
+			continue
+		}
+		if len(res.ExtractedRoots) > 0 {
+			for _, r := range res.ExtractedRoots {
+				hints := []string{r, catalog.ExtractCleanAnimeName(r)}
+				if len(res.ExtractedRoots) == 1 && cleanArch != "" {
+					hints = append(hints, cleanArch, archBase)
+				}
+				addRootHints(r, hints...)
+			}
+		} else if cleanArch != "" {
+			addRootHints(paths.SafeName(cleanArch), cleanArch, archBase)
+		}
+	}
+	return allRoots, hintsByRoot, allPaths, nil
+}
+
+func appendEmptyDirsToPlan(plan *paths.Plan, emptyDirs []string) {
+	if plan == nil || len(emptyDirs) == 0 {
+		return
+	}
+	seen := make(map[string]struct{}, len(plan.Items))
+	for _, it := range plan.Items {
+		rel := strings.ToLower(strings.Trim(strings.ReplaceAll(it.RelPath, "\\", "/"), "/"))
+		if rel != "" {
+			seen[rel] = struct{}{}
+		}
+	}
+	for _, rawDir := range emptyDirs {
+		d := paths.CleanDestOverride(rawDir)
+		if d == "" {
+			continue
+		}
+		k := strings.ToLower(d)
+		if _, exists := seen[k]; exists {
+			continue
+		}
+		seen[k] = struct{}{}
+		plan.Items = append(plan.Items, paths.PlannedItem{
+			RelPath:         d,
+			PreserveRelPath: true,
+			IsDir:           true,
+		})
+	}
+	paths.SortPlanned(plan.Items)
+	if plan.CommonDirName == "" {
+		plan.CommonDirName = commonTopAnimeSegment(plan.Items)
+	}
+}
+
+func createEmptyDirsLocal(destDir string, emptyDirs []string) error {
+	for _, rawDir := range emptyDirs {
+		d := paths.CleanDestOverride(rawDir)
+		if d == "" {
+			continue
+		}
+		dst, err := crypto.SafeJoinExtract(destDir, d)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(dst, 0o755); err != nil {
 			return err
 		}
 	}
@@ -735,11 +898,11 @@ func stageRemoteArchiveGroups(
 }
 
 // DownloadMixed consolidates Anitsu remote items, remote .tar.enc partial
-// entries, local files, and Nyaa torrents into opts.DestDir with optional covers/OST/FFmpeg.
+// entries, local files, Nyaa torrents, and custom folders into opts.DestDir with optional covers/OST/FFmpeg.
 func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []string, opts MixedDownloadOptions) error {
 	tg := paths.PartitionAllTargets(rawTargets)
-	anitsuPaths, localPaths, remotePartials, nyaaTargets := tg.Anitsu, tg.Locals, tg.Remotes, tg.Nyaas
-	if len(anitsuPaths) == 0 && len(localPaths) == 0 && len(remotePartials) == 0 && len(nyaaTargets) == 0 {
+	anitsuPaths, localPaths, remotePartials, nyaaTargets, emptyDirs := tg.Anitsu, tg.Locals, tg.Remotes, tg.Nyaas, tg.EmptyDirs
+	if len(anitsuPaths) == 0 && len(localPaths) == 0 && len(remotePartials) == 0 && len(nyaaTargets) == 0 && len(emptyDirs) == 0 {
 		return errors.New("nenhum alvo válido para download")
 	}
 
@@ -760,8 +923,33 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 
 	// Fast path: pure remote archive restore (with or without FFmpeg HTTP re-encode)
 	// writes directly to DestDir without duplicate local temporary copies.
+	wantsExtras := opts.IncludeCovers || opts.IncludeOST
 	if len(anitsuPaths) == 0 && len(localPaths) == 0 && len(nyaaTargets) == 0 && len(groups) > 0 {
-		return stageRemoteArchiveGroups(ctx, destDir, groups, opts.RemotePassword, opts.IndexCache, opts.Force, true, opts.Threads, 64, opts.RcloneBin, opts.RcloneFlags, opts.Reencode, tracker)
+		remoteRoots, remoteHints, remotePaths, err := stageRemoteArchiveGroups(ctx, destDir, groups, opts.RemotePassword, opts.IndexCache, opts.Force, !wantsExtras, opts.Threads, 64, opts.RcloneBin, opts.RcloneFlags, opts.Reencode, tracker)
+		if err != nil {
+			return err
+		}
+		if err := createEmptyDirsLocal(destDir, emptyDirs); err != nil {
+			return err
+		}
+		if wantsExtras {
+			extraFiles, extraBytes := downloadPlanExtrasLocal(ctx, destDir, remoteRoots, remoteHints, remotePaths, client, opts.Catalog, opts.IncludeCovers, opts.IncludeOST, opts.Threads, tracker)
+			msg := fmt.Sprintf("Restauração remota concluída")
+			if extraFiles > 0 {
+				msg = fmt.Sprintf("Restauração remota concluída (+%d capa/OST, %s)", extraFiles, transfer.FormatBytes(extraBytes))
+			}
+			tracker.SetStage(transfer.StageDone, msg)
+		}
+		return nil
+	}
+
+	if len(anitsuPaths) == 0 && len(localPaths) == 0 && len(remotePartials) == 0 && len(nyaaTargets) == 0 && len(emptyDirs) > 0 {
+		if err := createEmptyDirsLocal(destDir, emptyDirs); err != nil {
+			tracker.SetError(err)
+			return err
+		}
+		tracker.SetStage(transfer.StageDone, fmt.Sprintf("%d pasta(s) criada(s)", len(emptyDirs)))
+		return nil
 	}
 
 	anitsuPlan, err := resolveAnitsuMixedPlan(ctx, client, tg.AnitsuTargets, opts.Catalog, opts.IncludeCovers, opts.IncludeOST, tracker)
@@ -776,13 +964,31 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 		return err
 	}
 
-	var remoteItems []paths.PlannedItem
+	var (
+		remoteItems []paths.PlannedItem
+		remoteRoots []string
+		remoteHints map[string][]string
+		remotePaths []string
+	)
 	if len(groups) > 0 {
 		isFinalRemote := len(anitsuPlan.Items) == 0 && len(localPlan.Items) == 0 && len(nyaaTargets) == 0
-		if err := stageRemoteArchiveGroups(ctx, destDir, groups, opts.RemotePassword, opts.IndexCache, opts.Force, isFinalRemote, opts.Threads, 64, opts.RcloneBin, opts.RcloneFlags, opts.Reencode, tracker); err != nil {
-			return err
+		var rerr error
+		remoteRoots, remoteHints, remotePaths, rerr = stageRemoteArchiveGroups(ctx, destDir, groups, opts.RemotePassword, opts.IndexCache, opts.Force, isFinalRemote && !wantsExtras, opts.Threads, 64, opts.RcloneBin, opts.RcloneFlags, opts.Reencode, tracker)
+		if rerr != nil {
+			return rerr
 		}
 		if isFinalRemote {
+			if err := createEmptyDirsLocal(destDir, emptyDirs); err != nil {
+				return err
+			}
+			if wantsExtras {
+				extraFiles, extraBytes := downloadPlanExtrasLocal(ctx, destDir, remoteRoots, remoteHints, remotePaths, client, opts.Catalog, opts.IncludeCovers, opts.IncludeOST, opts.Threads, tracker)
+				msg := "Restauração remota concluída"
+				if extraFiles > 0 {
+					msg = fmt.Sprintf("Restauração remota concluída (+%d capa/OST, %s)", extraFiles, transfer.FormatBytes(extraBytes))
+				}
+				tracker.SetStage(transfer.StageDone, msg)
+			}
 			return nil
 		}
 	}
@@ -826,6 +1032,29 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 	}
 
 	combined := MergeMixedPlansWithNyaa(anitsuPlan, remoteItems, localPlan, nyaaPlan, "")
+	if wantsExtras {
+		dlRoots, dlHints := collectMixedDownloadExtras(remoteRoots, remoteHints, tg.LocalTargets, localPlan.Items, anitsuPlan.Items, nyaaPlan.Items)
+		if len(dlRoots) > 0 {
+			dlItemPaths := append([]string(nil), remotePaths...)
+			for _, it := range combined.Items {
+				if it.RelPath != "" {
+					dlItemPaths = append(dlItemPaths, it.RelPath)
+				}
+			}
+			extrasPlan := transfer.AttachExtrasForRoots(ctx, paths.Plan{}, dlRoots, dlHints, transfer.PlanExtrasOptions{
+				Client:        client,
+				Catalog:       opts.Catalog,
+				ItemPaths:     dlItemPaths,
+				IncludeCovers: opts.IncludeCovers,
+				IncludeOST:    opts.IncludeOST,
+				OnStatus: func(s string) {
+					tracker.SetActivity(s)
+				},
+			})
+			mergePlanItemsUnique(&combined, extrasPlan.Items)
+		}
+	}
+	appendEmptyDirsToPlan(&combined, emptyDirs)
 	if len(combined.Items) == 0 {
 		err := errors.New("nenhum arquivo encontrado nos alvos selecionados")
 		tracker.SetError(err)
@@ -883,8 +1112,8 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 // local files, and Nyaa torrents into a single encrypted .tar.enc upload stream via rclone.
 func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string, opts MixedStreamOptions) (transfer.StreamResult, error) {
 	tg := paths.PartitionAllTargets(rawTargets)
-	anitsuPaths, localPaths, remotePartials, nyaaTargets := tg.Anitsu, tg.Locals, tg.Remotes, tg.Nyaas
-	if len(anitsuPaths) == 0 && len(localPaths) == 0 && len(remotePartials) == 0 && len(nyaaTargets) == 0 {
+	anitsuPaths, localPaths, remotePartials, nyaaTargets, emptyDirs := tg.Anitsu, tg.Locals, tg.Remotes, tg.Nyaas, tg.EmptyDirs
+	if len(anitsuPaths) == 0 && len(localPaths) == 0 && len(remotePartials) == 0 && len(nyaaTargets) == 0 && len(emptyDirs) == 0 {
 		return transfer.StreamResult{}, errors.New("nenhum alvo válido para transmissão")
 	}
 
@@ -894,8 +1123,8 @@ func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string
 	}
 	opts.Tracker = tracker
 
-	// Pure local path -> delegate straight to UploadLocalToRemote (includes Reencode & Anitsu buckets).
-	if len(anitsuPaths) == 0 && len(remotePartials) == 0 && len(nyaaTargets) == 0 && !tg.HasDestOverrides {
+	// Pure local path without covers/OST/custom layout -> delegate straight to UploadLocalToRemote.
+	if len(anitsuPaths) == 0 && len(remotePartials) == 0 && len(nyaaTargets) == 0 && !tg.HasCustomLayout() && !opts.IncludeCovers && !opts.IncludeOST {
 		return transfer.UploadLocalToRemote(ctx, localPaths, opts.StreamOptions)
 	}
 
@@ -905,8 +1134,9 @@ func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string
 		return transfer.StreamResult{}, err
 	}
 
-	// Fast zero-disk path for pure Anitsu batches.
-	if len(localPaths) == 0 && len(remotePartials) == 0 && len(nyaaTargets) == 0 {
+	// Fast zero-disk path for pure Anitsu batches (preserving any custom empty folders).
+	if len(localPaths) == 0 && len(remotePartials) == 0 && len(nyaaTargets) == 0 && len(anitsuPaths) > 0 {
+		appendEmptyDirsToPlan(&anitsuPlan, emptyDirs)
 		return transfer.StreamToRemote(ctx, client, anitsuPlan, opts.StreamOptions)
 	}
 
@@ -955,7 +1185,7 @@ func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string
 					tracker.SetError(derr)
 					return transfer.StreamResult{}, derr
 				}
-				if err := stageRemoteArchiveGroups(ctx, defaultStage, defaultGroups, srcPass, opts.IndexCache, true, false, opts.Threads, opts.RAMBufferMB, opts.RcloneBin, opts.RcloneFlags, transfer.ReencodeOptions{}, tracker); err != nil {
+				if _, _, _, err := stageRemoteArchiveGroups(ctx, defaultStage, defaultGroups, srcPass, opts.IndexCache, true, false, opts.Threads, opts.RAMBufferMB, opts.RcloneBin, opts.RcloneFlags, transfer.ReencodeOptions{}, tracker); err != nil {
 					return transfer.StreamResult{}, err
 				}
 				staged, werr := walkStagedDirItems(defaultStage)
@@ -972,7 +1202,7 @@ func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string
 					tracker.SetError(oerr)
 					return transfer.StreamResult{}, oerr
 				}
-				if err := stageRemoteArchiveGroups(ctx, subStage, []archiveSelectGroup{{
+				if _, _, _, err := stageRemoteArchiveGroups(ctx, subStage, []archiveSelectGroup{{
 					Archive:     grp.Archive,
 					FullArchive: grp.FullArchive,
 					SelectPaths: grp.SelectPaths,
@@ -1049,6 +1279,21 @@ func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string
 	}
 
 	combined := MergeMixedPlansWithNyaa(anitsuPlan, remoteItems, localPlan, nyaaPlan, fallbackName)
+	appendEmptyDirsToPlan(&combined, emptyDirs)
+	if opts.IncludeCovers || opts.IncludeOST {
+		stRoots, stHints := collectMixedStreamExtras(combined.Items, anitsuPlan.Items, nyaaPlan.Items, groups, tg.LocalTargets, fallbackName, opts.ContainerName)
+		if len(stRoots) > 0 {
+			combined = transfer.AttachExtrasForRoots(ctx, combined, stRoots, stHints, transfer.PlanExtrasOptions{
+				Client:        client,
+				Catalog:       opts.Catalog,
+				IncludeCovers: opts.IncludeCovers,
+				IncludeOST:    opts.IncludeOST,
+				OnStatus: func(s string) {
+					tracker.SetActivity(s)
+				},
+			})
+		}
+	}
 	if len(combined.Items) == 0 {
 		err := errors.New("nenhum arquivo encontrado nos alvos selecionados")
 		tracker.SetError(err)
@@ -1160,4 +1405,264 @@ func ComputeMixedSize(
 	}
 
 	return inspect.SummarizeFiles(rawTargets, files), nil
+}
+
+func firstRelSeg(rel string) string {
+	s := strings.Trim(strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/"), "/")
+	if s == "" {
+		return ""
+	}
+	if idx := strings.IndexByte(s, '/'); idx >= 0 {
+		return strings.TrimSpace(s[:idx])
+	}
+	return ""
+}
+
+func collectOverridePrefixes(groups []archiveSelectGroup, localTargets []paths.ParsedTarget) []string {
+	var out []string
+	seen := make(map[string]struct{})
+	add := func(ov string) {
+		c := paths.CleanDestOverride(ov)
+		if c == "" {
+			return
+		}
+		k := strings.ToLower(c)
+		if _, dup := seen[k]; dup {
+			return
+		}
+		seen[k] = struct{}{}
+		out = append(out, c)
+	}
+	for _, g := range groups {
+		add(g.DestOverride)
+	}
+	for _, lt := range localTargets {
+		add(lt.DestOverride)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return len(out[i]) > len(out[j])
+	})
+	return out
+}
+
+func placementRootForItem(rel string, overrides []string) string {
+	slash := strings.Trim(strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/"), "/")
+	if slash == "" {
+		return ""
+	}
+	low := strings.ToLower(slash)
+	for _, ov := range overrides {
+		ovLow := strings.ToLower(ov)
+		if low == ovLow || strings.HasPrefix(low, ovLow+"/") {
+			return ov
+		}
+	}
+	return firstRelSeg(slash)
+}
+
+func buildCoveredTopRoots(groups ...[]paths.PlannedItem) map[string]struct{} {
+	set := make(map[string]struct{})
+	for _, items := range groups {
+		for _, it := range items {
+			if it.IsDir {
+				continue
+			}
+			if seg := firstRelSeg(it.RelPath); seg != "" {
+				set[strings.ToLower(seg)] = struct{}{}
+			}
+		}
+	}
+	return set
+}
+
+func collectLocalHintsMap(localTargets []paths.ParsedTarget, overrides []string) (byOverride map[string][]string, bySeg map[string][]string, allHints []string) {
+	byOverride = make(map[string][]string)
+	bySeg = make(map[string][]string)
+	for _, lt := range localTargets {
+		base := filepath.Base(filepath.Clean(lt.LocalPath))
+		clean := catalog.ExtractCleanAnimeName(base)
+		hints := []string{base, clean}
+		if lt.DestOverride != "" {
+			ov := paths.CleanDestOverride(lt.DestOverride)
+			byOverride[strings.ToLower(ov)] = append(byOverride[strings.ToLower(ov)], hints...)
+			continue
+		}
+		if base != "" {
+			bySeg[strings.ToLower(base)] = append(bySeg[strings.ToLower(base)], hints...)
+		}
+		if clean != "" {
+			bySeg[strings.ToLower(clean)] = append(bySeg[strings.ToLower(clean)], hints...)
+		}
+		allHints = append(allHints, hints...)
+	}
+	_ = overrides
+	return byOverride, bySeg, allHints
+}
+
+func collectMixedDownloadExtras(
+	remoteRoots []string,
+	remoteHints map[string][]string,
+	localTargets []paths.ParsedTarget,
+	localItems []paths.PlannedItem,
+	anitsuItems []paths.PlannedItem,
+	nyaaItems []paths.PlannedItem,
+) ([]string, map[string][]string) {
+	covered := buildCoveredTopRoots(anitsuItems, nyaaItems)
+	overrides := collectOverridePrefixes(nil, localTargets)
+	locByOv, locBySeg, locAll := collectLocalHintsMap(localTargets, overrides)
+
+	var roots []string
+	seen := make(map[string]struct{})
+	hintsByRoot := make(map[string][]string)
+	add := func(root string, hints ...string) {
+		root = strings.Trim(strings.ReplaceAll(strings.TrimSpace(root), "\\", "/"), "/")
+		if root == "" {
+			return
+		}
+		top := firstRelSeg(root + "/")
+		if _, isCov := covered[strings.ToLower(top)]; isCov && !strings.Contains(root, "/") {
+			return
+		}
+		rk := strings.ToLower(root)
+		if _, dup := seen[rk]; !dup {
+			seen[rk] = struct{}{}
+			roots = append(roots, root)
+		}
+		for _, h := range hints {
+			if strings.TrimSpace(h) != "" {
+				hintsByRoot[root] = append(hintsByRoot[root], h)
+			}
+		}
+	}
+
+	for _, rr := range remoteRoots {
+		add(rr, remoteHints[rr]...)
+	}
+	var locRootsAdded []string
+	for _, it := range localItems {
+		if it.IsDir || it.IsCover {
+			continue
+		}
+		root := placementRootForItem(it.RelPath, overrides)
+		if root == "" {
+			continue
+		}
+		rk := strings.ToLower(root)
+		hints := []string{root, catalog.ExtractCleanAnimeName(root)}
+		hints = append(hints, locByOv[rk]...)
+		hints = append(hints, locBySeg[rk]...)
+		hints = append(hints, locBySeg[strings.ToLower(firstRelSeg(root+"/"))]...)
+		if _, dup := seen[rk]; !dup {
+			locRootsAdded = append(locRootsAdded, root)
+		}
+		add(root, hints...)
+	}
+	if len(locRootsAdded) == 1 && len(locAll) > 0 {
+		hintsByRoot[locRootsAdded[0]] = append(hintsByRoot[locRootsAdded[0]], locAll...)
+	}
+	return roots, hintsByRoot
+}
+
+func collectMixedStreamExtras(
+	combinedItems []paths.PlannedItem,
+	anitsuItems []paths.PlannedItem,
+	nyaaItems []paths.PlannedItem,
+	groups []archiveSelectGroup,
+	localTargets []paths.ParsedTarget,
+	fallbackName string,
+	containerName string,
+) ([]string, map[string][]string) {
+	covered := buildCoveredTopRoots(anitsuItems, nyaaItems)
+	overrides := collectOverridePrefixes(groups, localTargets)
+	locByOv, locBySeg, locAll := collectLocalHintsMap(localTargets, overrides)
+
+	grpByOv := make(map[string][]string)
+	grpBySelTop := make(map[string][]string)
+	var grpAll []string
+	for _, g := range groups {
+		_, archBase := SplitRemoteParent(g.Archive)
+		cleanArch := catalog.ExtractCleanAnimeName(archBase)
+		hints := []string{cleanArch, archBase}
+		if g.DestOverride != "" {
+			ov := paths.CleanDestOverride(g.DestOverride)
+			grpByOv[strings.ToLower(ov)] = append(grpByOv[strings.ToLower(ov)], hints...)
+		} else if len(g.SelectPaths) > 0 {
+			for _, sp := range g.SelectPaths {
+				if seg := firstRelSeg(sp + "/"); seg != "" {
+					grpBySelTop[strings.ToLower(seg)] = append(grpBySelTop[strings.ToLower(seg)], hints...)
+				}
+			}
+		}
+		grpAll = append(grpAll, hints...)
+	}
+
+	var roots []string
+	seen := make(map[string]struct{})
+	hintsByRoot := make(map[string][]string)
+	for _, it := range combinedItems {
+		if it.IsDir || it.IsCover {
+			continue
+		}
+		root := placementRootForItem(it.RelPath, overrides)
+		if root == "" {
+			cn := strings.TrimSpace(containerName)
+			if cn != "" && !strings.EqualFold(cn, "Selecao-Combinada") {
+				root = paths.SafeName(catalog.ExtractCleanAnimeName(cn))
+			}
+		}
+		if root == "" {
+			continue
+		}
+		top := firstRelSeg(root + "/")
+		if _, isCov := covered[strings.ToLower(top)]; isCov && !strings.Contains(root, "/") {
+			continue
+		}
+		rk := strings.ToLower(root)
+		if _, dup := seen[rk]; !dup {
+			seen[rk] = struct{}{}
+			roots = append(roots, root)
+		}
+		hints := []string{root, catalog.ExtractCleanAnimeName(root)}
+		hints = append(hints, locByOv[rk]...)
+		hints = append(hints, locBySeg[rk]...)
+		hints = append(hints, locBySeg[strings.ToLower(top)]...)
+		hints = append(hints, grpByOv[rk]...)
+		hints = append(hints, grpBySelTop[strings.ToLower(top)]...)
+		hintsByRoot[root] = append(hintsByRoot[root], hints...)
+	}
+	if len(roots) == 1 {
+		r := roots[0]
+		hintsByRoot[r] = append(hintsByRoot[r], locAll...)
+		hintsByRoot[r] = append(hintsByRoot[r], grpAll...)
+		if fb := strings.TrimSpace(fallbackName); fb != "" {
+			hintsByRoot[r] = append(hintsByRoot[r], fb, catalog.ExtractCleanAnimeName(fb))
+		}
+		if cn := strings.TrimSpace(containerName); cn != "" && !strings.EqualFold(cn, "Selecao-Combinada") {
+			hintsByRoot[r] = append(hintsByRoot[r], cn, catalog.ExtractCleanAnimeName(cn))
+		}
+	}
+	return roots, hintsByRoot
+}
+
+func mergePlanItemsUnique(dst *paths.Plan, extra []paths.PlannedItem) {
+	if dst == nil || len(extra) == 0 {
+		return
+	}
+	seen := make(map[string]struct{}, len(dst.Items))
+	for _, it := range dst.Items {
+		seen[strings.ToLower(it.RelPath)] = struct{}{}
+	}
+	added := false
+	for _, it := range extra {
+		k := strings.ToLower(it.RelPath)
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		dst.Items = append(dst.Items, it)
+		added = true
+	}
+	if added {
+		paths.SortPlanned(dst.Items)
+	}
 }

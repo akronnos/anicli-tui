@@ -19,6 +19,7 @@ type PlannedItem struct {
 	PreserveRelPath bool                                          // true when RelPath came from an explicit "=> dest" override
 	Size            int64
 	IsCover         bool
+	IsDir           bool
 	CoverData       []byte
 }
 
@@ -30,6 +31,8 @@ type Plan struct {
 	// CommonDirName is the leaf folder name of CommonDirPath (e.g. "Re-Zero"),
 	// still preserved inside the tar archive even when the outer container uses initials.
 	CommonDirName string
+	// EmptyDirs lists optional explicit slash-separated empty directories to create.
+	EmptyDirs []string
 	// Items are naturally sorted by RelPath.
 	Items []PlannedItem
 }

@@ -346,16 +346,18 @@ type Model struct {
 	streamPassIn        textinput.Model
 
 	// Local Files browser tab (7Loc / U)
-	localDir     string
-	localAll     []localDirEntry
-	localVis     []localDirEntry
-	localCur     int
-	localOff     int
-	localFilter  string
-	localLoaded  bool
-	localErr     string
-	localAddMode bool
-	localAddIn   textinput.Model
+	localDir        string
+	localAll        []localDirEntry
+	localVis        []localDirEntry
+	localCur        int
+	localOff        int
+	localFilter     string
+	localLoaded     bool
+	localErr        string
+	localAddMode    bool
+	localActionMode string // "", "mkdir", "rename"
+	localActionCtx  string
+	localAddIn      textinput.Model
 
 	// Import / Export List modals
 	importSrcIn    textinput.Model
@@ -385,15 +387,24 @@ type Model struct {
 	editSettingIn  textinput.Model
 
 	// Selection Manager Modal
-	selCur        int
-	selAddMode    bool
-	selAddIn      textinput.Model
-	selDestMode   bool
-	selDestTarget string
-	selDestIn     textinput.Model
-	selDestSugg   []string
-	selDestIdx    int
-	selOriginList string
+	selCur               int
+	selAddMode           bool
+	selAddIn             textinput.Model
+	selDestMode          bool
+	selDestIsFolder      bool
+	selDestFolder        string
+	selDestTarget        string
+	selDestIn            textinput.Model
+	selDestSugg          []string
+	selDestIdx           int
+	selOriginList        string
+	selLayoutMode        bool
+	selLayoutCur         int
+	selLayoutOp          string // "", "mkdir", "rename", "wrap"
+	selLayoutOpCtx       string
+	selLayoutIn          textinput.Model
+	selLayoutReturnModal ModalKind
+	selLayoutTargets     []string
 
 	// MyAnimeList (MAL) state & modals
 	malConnected          bool
@@ -446,6 +457,8 @@ type Model struct {
 	remoteOff          int
 	remotePendingFocus string
 	remotePathEdit     bool
+	remoteActionMode   string // "", "mkdir", "rename"
+	remoteActionCtx    string
 	remotePathIn       textinput.Model
 	remotePass         string // session-cached password for remote peek/restore
 
@@ -484,8 +497,10 @@ type Model struct {
 	restoreSkipSame   bool
 	restoreSkipCodecs []string
 	restoreHTTPInput  bool
+	restoreCovers     bool
+	restoreOST        bool
 	restoreFromPeek   bool
-	restoreFocus      int // 0=dest, 1=pass, 2=force, 3=reencode, 4=skip_codecs, [5=http_input], [6=partial/full]
+	restoreFocus      int // 0=dest, 1=pass, 2=force, 3=reencode, 4=skip_codecs, [5+=http_input/covers/ost/partial]
 	restoreDestIn     textinput.Model
 	restorePassIn     textinput.Model
 
@@ -613,6 +628,7 @@ func NewModel(ctx context.Context) *Model {
 		editSettingIn:     esIn,
 		selAddIn:          newSelectionInput(),
 		selDestIn:         newSelectionDestInput(),
+		selLayoutIn:       newSelectionLayoutInput(),
 		malClientIDIn:     malCID,
 		malSecretIn:       malSec,
 		malRedirectIn:     malRedir,
@@ -1236,6 +1252,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case msgRemoteListDone:
 		m.handleRemoteListMsg(msg)
 		return m, nil
+
+	case msgRemoteFsOpDone:
+		return m, m.handleRemoteFsOpMsg(msg)
 
 	case msgRemotePeekDone:
 		m.handleRemotePeekMsg(msg)
@@ -1989,11 +2008,11 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// Remote path switcher & Local custom path inputs focused
-	if m.tab == TabRemote && m.remotePathEdit {
+	// Remote path switcher & Local custom path/folder inputs focused
+	if m.tab == TabRemote && (m.remotePathEdit || m.remoteActionMode != "") {
 		return m.handleRemoteKey(msg)
 	}
-	if m.tab == TabLocal && m.localAddMode {
+	if m.tab == TabLocal && (m.localAddMode || m.localActionMode != "") {
 		return m.handleLocalKey(msg)
 	}
 
@@ -2877,7 +2896,7 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	if key == "esc" {
-		if m.modal == ModalSelection && (m.selAddMode || m.selDestMode) {
+		if m.modal == ModalSelection {
 			return m.handleSelectionModalKey(msg)
 		}
 		if m.modal == ModalRemoteRestore && m.restoreFromPeek && m.peekIndex != nil {
@@ -3078,8 +3097,11 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case ModalStream:
-		perEntryIdx, stageFirstIdx, maxFocus := m.streamExtraFocusIndices()
+		layoutIdx, perEntryIdx, stageFirstIdx, maxFocus := m.streamExtraFocusIndices()
 		switch key {
+		case "ctrl+l":
+			m.openLayoutEditorFrom(ModalStream, m.streamTargets)
+			return m, nil
 		case "tab", "down":
 			m.streamFocus = (m.streamFocus + 1) % (maxFocus + 1)
 			m.syncStreamFocus()
@@ -3103,6 +3125,10 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.openSkipCodecsModal(ModalStream)
 				return m, nil
 			default:
+				if m.streamFocus == layoutIdx {
+					m.openLayoutEditorFrom(ModalStream, m.streamTargets)
+					return m, nil
+				}
 				if perEntryIdx >= 0 && m.streamFocus == perEntryIdx {
 					m.streamPerEntry = !m.streamPerEntry
 					return m, nil
@@ -3113,6 +3139,10 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 			}
 		case "enter":
+			if m.streamFocus == layoutIdx {
+				m.openLayoutEditorFrom(ModalStream, m.streamTargets)
+				return m, nil
+			}
 			remote := strings.TrimSpace(m.streamRemoteIn.Value())
 			if remote == "" {
 				m.statusMsg = "Informe o caminho remoto rclone (ex.: gdrive:Animes)"
@@ -3400,10 +3430,11 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 
 // --- Modal helpers ---
 
-func (m *Model) streamExtraFocusIndices() (perEntryIdx, stageFirstIdx, maxFocus int) {
+func (m *Model) streamExtraFocusIndices() (layoutIdx, perEntryIdx, stageFirstIdx, maxFocus int) {
+	layoutIdx = 7
 	perEntryIdx = -1
 	stageFirstIdx = -1
-	maxFocus = 6
+	maxFocus = 7
 	if m.streamFromList && len(m.streamTargets) > 1 {
 		maxFocus++
 		perEntryIdx = maxFocus
@@ -3412,7 +3443,7 @@ func (m *Model) streamExtraFocusIndices() (perEntryIdx, stageFirstIdx, maxFocus 
 		maxFocus++
 		stageFirstIdx = maxFocus
 	}
-	return perEntryIdx, stageFirstIdx, maxFocus
+	return layoutIdx, perEntryIdx, stageFirstIdx, maxFocus
 }
 
 func (m *Model) openStreamModal(targets []string, fromList bool) tea.Cmd {
@@ -3805,7 +3836,11 @@ func (m *Model) startDownloadJobWithOpts(targets []string, destDir, remotePass s
 	}
 
 	m.enqueueJob("download", label, func(jobCtx context.Context, job *TransferJob) {
-		if err := archive.DownloadMixed(jobCtx, client, targetsCopy, archive.MixedDownloadOptions{
+		dlClient := client
+		if dlClient == nil && includeOST {
+			dlClient = m.ostClientOrCurrent(jobCtx)
+		}
+		if err := archive.DownloadMixed(jobCtx, dlClient, targetsCopy, archive.MixedDownloadOptions{
 			DestDir:        destDir,
 			RemotePassword: remotePass,
 			IndexCache:     idxCache,
@@ -3871,7 +3906,11 @@ func (m *Model) startStreamJobWithOpts(targets []string, remoteDir, containerNam
 		label := "↑ Stream " + nonEmptyStr(cName, firstLabel)
 		cont := cName
 		m.enqueueJob("stream", label, func(jctx context.Context, j *TransferJob) {
-			if _, err := archive.StreamMixed(jctx, client, b, archive.MixedStreamOptions{
+			stClient := client
+			if stClient == nil && includeOST {
+				stClient = m.ostClientOrCurrent(jctx)
+			}
+			if _, err := archive.StreamMixed(jctx, stClient, b, archive.MixedStreamOptions{
 				StreamOptions: transfer.StreamOptions{
 					RemoteDir:      remoteDir,
 					ContainerName:  cont,
@@ -3934,6 +3973,91 @@ func (m *Model) startCoversJob(targets []string) {
 			return
 		}
 		job.Tracker.SetStage(transfer.StageDone, fmt.Sprintf("%d capa(s) salva(s) em %s", saved, settings.DownloadDir))
+	})
+}
+
+func (m *Model) ostClientOrCurrent(ctx context.Context) *anitsu.Client {
+	if m.client != nil && !m.client.IsPublicOnly() {
+		return m.client
+	}
+	sess, err := auth.LoadSession()
+	if err != nil {
+		return m.client
+	}
+	if auth.NeedsRefresh(sess, time.Now().Unix()) {
+		if refreshed, rerr := auth.Refresh(ctx, sess); rerr == nil {
+			sess = refreshed
+			_ = auth.SaveSession(sess)
+		}
+	}
+	base := m.settings.BaseURL
+	if config.IsWorldsubBaseURL(base) {
+		base = ""
+	}
+	if c, cerr := anitsu.NewClientWithSession(base, sess, true); cerr == nil {
+		return c
+	}
+	return m.client
+}
+
+func (m *Model) startExtrasJob(targets []string, includeCovers, includeOST bool) {
+	if !includeCovers && !includeOST {
+		return
+	}
+	settings := m.settings
+	catEntries := append([]catalog.Entry(nil), m.allCatalogEntries()...)
+	targetsCopy := append([]string(nil), targets...)
+
+	kind := "Extras"
+	switch {
+	case includeCovers && !includeOST:
+		kind = "Capas"
+	case includeOST && !includeCovers:
+		kind = "OST"
+	default:
+		kind = "Capa+OST"
+	}
+	label := fmt.Sprintf("%s (%d alvo(s))", kind, len(targets))
+	if len(targets) == 1 {
+		_, nm, _ := paths.FormatTargetDisplay(targets[0])
+		if nm != "" {
+			label = kind + " " + nm
+		}
+	}
+
+	m.enqueueJob("extras", label, func(jobCtx context.Context, job *TransferJob) {
+		var client *anitsu.Client
+		if includeOST {
+			client = m.ostClientOrCurrent(jobCtx)
+		}
+		if len(catEntries) == 0 {
+			job.Tracker.SetStage(transfer.StageCovers, "Carregando catálogo...")
+			anitsuCat, _ := catalog.LoadOrFetch(jobCtx, false, nil)
+			wsCat, _ := catalog.LoadOrFetchWorldsub(jobCtx, false, nil)
+			catEntries = catalog.MergeEntries(anitsuCat, wsCat)
+		}
+		saved, err := transfer.DownloadExtrasOnly(jobCtx, client, targetsCopy, transfer.PlanExtrasOptions{
+			Client:        client,
+			Catalog:       catEntries,
+			IncludeCovers: includeCovers,
+			IncludeOST:    includeOST,
+			OnStatus: func(s string) {
+				job.Tracker.SetActivity(s)
+			},
+		}, transfer.LocalDownloadOptions{
+			DestDir:     settings.DownloadDir,
+			Threads:     settings.Threads,
+			Concurrency: 3,
+			Tracker:     job.Tracker,
+		})
+		if err != nil {
+			snap := job.Tracker.Snapshot()
+			if snap.Stage != transfer.StageError && snap.Stage != transfer.StageCancelled {
+				job.Tracker.SetError(err)
+			}
+			return
+		}
+		job.Tracker.SetStage(transfer.StageDone, fmt.Sprintf("%d arquivo(s) de capa/OST salvo(s) em %s", saved, settings.DownloadDir))
 	})
 }
 

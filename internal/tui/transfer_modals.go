@@ -90,13 +90,20 @@ func (m *Model) syncDownloadFocus() {
 	}
 }
 
+func (m *Model) dlLayoutFocusIdx() (layoutIdx, maxFocus int) {
+	if m.dlHasRemote {
+		return 6, 6
+	}
+	return 5, 5
+}
+
 func (m *Model) handleDownloadModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
-	maxFocus := 4
-	if m.dlHasRemote {
-		maxFocus = 5
-	}
+	layoutIdx, maxFocus := m.dlLayoutFocusIdx()
 	switch key {
+	case "ctrl+l":
+		m.openLayoutEditorFrom(ModalDownload, m.dlTargets)
+		return m, nil
 	case "tab", "down":
 		m.dlFocus = (m.dlFocus + 1) % (maxFocus + 1)
 		m.syncDownloadFocus()
@@ -119,8 +126,17 @@ func (m *Model) handleDownloadModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case 4:
 			m.openSkipCodecsModal(ModalDownload)
 			return m, nil
+		default:
+			if m.dlFocus == layoutIdx {
+				m.openLayoutEditorFrom(ModalDownload, m.dlTargets)
+				return m, nil
+			}
 		}
 	case "enter":
+		if m.dlFocus == layoutIdx {
+			m.openLayoutEditorFrom(ModalDownload, m.dlTargets)
+			return m, nil
+		}
 		dest := strings.TrimSpace(m.dlDestIn.Value())
 		if dest == "" {
 			dest = m.settings.DownloadDir
@@ -226,13 +242,24 @@ func (m *Model) viewDownloadModal(w, h, boxW, innerW int) string {
 	case 4:
 		focusLine = lblStart + 5
 	}
+	layoutIdx, _ := m.dlLayoutFocusIdx()
 	if m.dlHasRemote {
 		lines = append(lines, lbl(5, "Senha (.tar.enc remoto):"), m.dlPassIn.View())
 		if m.dlFocus == 5 {
 			focusLine = len(lines) - 1
 		}
 	}
-	return m.renderScrollableModal(w, h, boxW, "Opções de Download", lines, "[Enter] Baixar · [Tab] Campo · [Esc]", focusLine)
+	tgDL := paths.PartitionAllTargets(m.dlTargets)
+	layoutTag := "Personalizar pastas/nomes (Enter/Ctrl+L)"
+	if tgDL.HasCustomLayout() {
+		tree := paths.BuildLayoutTree(m.dlTargets)
+		layoutTag = fmt.Sprintf("Personalizado (%d ajuste(s) · Enter/Ctrl+L)", tree.CustomCount)
+	}
+	lines = append(lines, lbl(layoutIdx, "Layout: "+layoutTag))
+	if m.dlFocus == layoutIdx {
+		focusLine = len(lines) - 1
+	}
+	return m.renderScrollableModal(w, h, boxW, "Opções de Download", lines, "[Enter] Baixar · [Ctrl+L] Layout · [Esc]", focusLine)
 }
 
 // --- ModalImportList & ModalExportList ---

@@ -1183,7 +1183,7 @@ func PlaceDownloadedFiles(destDir string, prep *PreparedTorrentPlan, keepSourceF
 		return nil
 	}
 	for _, it := range prep.Plan.Items {
-		if it.IsCover || it.LocalPath == "" {
+		if it.IsCover || it.IsDir || it.LocalPath == "" {
 			continue
 		}
 		src := it.LocalPath

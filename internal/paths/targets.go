@@ -16,12 +16,14 @@ const (
 	TargetLocal
 	TargetRemotePartial
 	TargetNyaa
+	TargetDir
 )
 
 const (
 	localTargetPrefix  = "local:"
 	remoteTargetPrefix = "remote:"
 	nyaaTargetPrefix   = "nyaa:"
+	dirTargetPrefix    = "mkdir:"
 )
 
 // ParsedTarget describes a normalized target entry from TUI selection,
@@ -33,19 +35,26 @@ type ParsedTarget struct {
 	LocalPath     string
 	RemoteArchive string
 	NyaaSource    string
+	DirPath       string
 	InnerPath     string
 	DestOverride  string
 }
 
-// TargetGroups partitions raw targets across Anitsu, Local, Remote partial, and Nyaa sources.
+// TargetGroups partitions raw targets across Anitsu, Local, Remote partial, Nyaa, and EmptyDir sources.
 type TargetGroups struct {
 	Anitsu           []string
 	Locals           []string
 	Remotes          []ParsedTarget
 	Nyaas            []ParsedTarget
+	EmptyDirs        []string
 	AnitsuTargets    []ParsedTarget
 	LocalTargets     []ParsedTarget
 	HasDestOverrides bool
+}
+
+// HasCustomLayout reports whether any target uses an explicit destination override or empty directory.
+func (g TargetGroups) HasCustomLayout() bool {
+	return g.HasDestOverrides || len(g.EmptyDirs) > 0
 }
 
 // ExpandLocalPath expands a leading "~" or "~/" into the current user's home directory.
@@ -115,6 +124,15 @@ func FormatNyaaTarget(source, innerPath string) string {
 		encoded += "|" + inner
 	}
 	return encoded
+}
+
+// FormatDirTarget encodes an explicit empty/custom directory path ("mkdir:<relpath>").
+func FormatDirTarget(dirPath string) string {
+	clean := CleanDestOverride(dirPath)
+	if clean == "" {
+		return ""
+	}
+	return dirTargetPrefix + clean
 }
 
 func looksLikeBareMagnetOrNyaaURL(trimmed string) bool {
@@ -323,6 +341,9 @@ func normalizeSourceTargetLine(raw string) string {
 		}
 		return FormatNyaaTarget(unescapePipeSpec(strings.TrimSpace(rest)), "")
 	}
+	if strings.HasPrefix(lower, dirTargetPrefix) {
+		return FormatDirTarget(leftTrim[len(dirTargetPrefix):])
+	}
 	if looksLikeBareMagnetOrNyaaURL(trimmed) {
 		return FormatNyaaTarget(trimmed, "")
 	}
@@ -380,6 +401,15 @@ func ParseTarget(raw string) ParsedTarget {
 			DestOverride: destOverride,
 		}
 	}
+	if strings.HasPrefix(srcNorm, dirTargetPrefix) {
+		dp := CleanDestOverride(srcNorm[len(dirTargetPrefix):])
+		return ParsedTarget{
+			Raw:          norm,
+			Kind:         TargetDir,
+			DirPath:      dp,
+			DestOverride: destOverride,
+		}
+	}
 	return ParsedTarget{
 		Raw:          norm,
 		Kind:         TargetAnitsu,
@@ -409,6 +439,10 @@ func PartitionAllTargets(raws []string) TargetGroups {
 		case TargetNyaa:
 			if pt.NyaaSource != "" {
 				out.Nyaas = append(out.Nyaas, pt)
+			}
+		case TargetDir:
+			if pt.DirPath != "" {
+				out.EmptyDirs = append(out.EmptyDirs, pt.DirPath)
 			}
 		default:
 			if pt.AnitsuPath != "" {
@@ -477,6 +511,12 @@ func FormatTargetDisplay(raw string) (badge, label, detail string) {
 		} else {
 			badge, label, detail = "[Nyaa]", srcLabel, pt.NyaaSource
 		}
+	case TargetDir:
+		base := path.Base(pt.DirPath)
+		if base == "" || base == "." {
+			base = pt.DirPath
+		}
+		badge, label, detail = "[Pasta]", base, "Nova pasta -> "+pt.DirPath
 	default:
 		clean := strings.TrimRight(pt.AnitsuPath, "/")
 		segs := SplitRemote(pt.AnitsuPath)

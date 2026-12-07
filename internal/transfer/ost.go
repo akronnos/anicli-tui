@@ -2,7 +2,12 @@ package transfer
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -17,6 +22,8 @@ type PlanExtrasOptions struct {
 	Client        *anitsu.Client
 	Catalog       []catalog.Entry
 	OSTCatalog    []catalog.Entry // optional preloaded OST index; loaded/cached when nil
+	SearchHints   []string        // optional extra anime title hints (e.g. archive filename stem)
+	ItemPaths     []string        // optional known file/folder RelPaths for per-season OST placement
 	IncludeCovers bool
 	IncludeOST    bool
 	OnStatus      func(string)
@@ -31,7 +38,7 @@ func BuildPlanWithExtras(
 	opts PlanExtrasOptions,
 ) paths.Plan {
 	plan := BuildPlanWithCovers(ctx, files, opts.Catalog, opts.IncludeCovers, opts.OnStatus)
-	if !opts.IncludeOST || opts.Client == nil || len(files) == 0 {
+	if !opts.IncludeOST || opts.Client == nil || opts.Client.IsPublicOnly() || len(files) == 0 {
 		return plan
 	}
 	return attachMatchedOSTs(ctx, plan, files, opts)
@@ -41,6 +48,7 @@ type animeOSTTarget struct {
 	placementFolder string
 	variants        []string
 	searchQuery     string
+	catalogEntry    *catalog.Entry
 }
 
 // AttachCatalogExtrasToPlan embeds cover artwork (when IncludeCovers is true
@@ -53,7 +61,7 @@ func AttachCatalogExtrasToPlan(
 	matchedCatalog *catalog.Entry,
 	opts PlanExtrasOptions,
 ) paths.Plan {
-	safeRoot := paths.SafeName(strings.TrimSpace(rootDir))
+	safeRoot := cleanSlashRel(rootDir)
 	if safeRoot == "" {
 		safeRoot = paths.SafeName(plan.CommonDirName)
 	}
@@ -61,12 +69,22 @@ func AttachCatalogExtrasToPlan(
 		return plan
 	}
 
+	if matchedCatalog == nil && len(opts.Catalog) > 0 {
+		hints := make([]string, 0, 1+len(opts.SearchHints))
+		hints = append(hints, safeRoot)
+		hints = append(hints, opts.SearchHints...)
+		if m, ok := catalog.MatchByHints(hints, opts.Catalog); ok {
+			copyE := m
+			matchedCatalog = &copyE
+		}
+	}
+
 	existingRel := make(map[string]struct{}, len(plan.Items))
 	for _, it := range plan.Items {
 		existingRel[strings.ToLower(it.RelPath)] = struct{}{}
 	}
 
-	if opts.IncludeCovers && matchedCatalog != nil {
+	if opts.IncludeCovers && matchedCatalog != nil && strings.TrimSpace(matchedCatalog.Image) != "" {
 		if opts.OnStatus != nil {
 			opts.OnStatus("Baixando capa de " + safeRoot + "...")
 		}
@@ -85,13 +103,20 @@ func AttachCatalogExtrasToPlan(
 		}
 	}
 
-	if opts.IncludeOST && opts.Client != nil {
+	if opts.IncludeOST && opts.Client != nil && !opts.Client.IsPublicOnly() {
 		variants := buildTitleVariants(matchedCatalog, nil, safeRoot)
+		for _, h := range opts.SearchHints {
+			variants = appendVariantUnique(variants, h)
+			if cleaned := catalog.ExtractCleanAnimeName(h); cleaned != "" {
+				variants = appendVariantUnique(variants, cleaned)
+			}
+		}
 		if len(variants) > 0 {
 			targets := []animeOSTTarget{{
 				placementFolder: safeRoot,
 				variants:        variants,
 				searchQuery:     catalog.StripOSTSuffixes(variants[0]),
+				catalogEntry:    matchedCatalog,
 			}}
 			plan = attachMatchedOSTsForTargets(ctx, plan, targets, opts)
 		}
@@ -99,6 +124,294 @@ func AttachCatalogExtrasToPlan(
 
 	paths.SortPlanned(plan.Items)
 	return plan
+}
+
+// AttachExtrasForRoots resolves covers and OSTs for arbitrary anime placement
+// folders (e.g. extracted remote archives, plain rclone folders, or local dirs),
+// using optional per-root search hints to identify the catalog/OST title.
+func AttachExtrasForRoots(
+	ctx context.Context,
+	plan paths.Plan,
+	roots []string,
+	hintsByRoot map[string][]string,
+	opts PlanExtrasOptions,
+) paths.Plan {
+	if (!opts.IncludeCovers && !opts.IncludeOST) || len(roots) == 0 {
+		return plan
+	}
+	cat := opts.Catalog
+	if len(cat) == 0 {
+		anitsuCat, _ := catalog.LoadOrFetch(ctx, false, nil)
+		wsCat, _ := catalog.LoadOrFetchWorldsub(ctx, false, nil)
+		cat = catalog.MergeEntries(anitsuCat, wsCat)
+		opts.Catalog = cat
+	}
+	seenRoots := make(map[string]struct{}, len(roots))
+	var ostTargets []animeOSTTarget
+	for _, root := range roots {
+		cleanRoot := cleanSlashRel(root)
+		if cleanRoot == "" {
+			continue
+		}
+		rk := strings.ToLower(cleanRoot)
+		if _, dup := seenRoots[rk]; dup {
+			continue
+		}
+		seenRoots[rk] = struct{}{}
+
+		hints := make([]string, 0, 2+len(hintsByRoot[root])+len(hintsByRoot[cleanRoot]))
+		hints = append(hints, cleanRoot)
+		if leaf := path.Base(cleanRoot); leaf != "" && leaf != "." {
+			hints = append(hints, leaf)
+		}
+		hints = append(hints, hintsByRoot[root]...)
+		hints = append(hints, hintsByRoot[cleanRoot]...)
+
+		var matchedPtr *catalog.Entry
+		if len(cat) > 0 {
+			if m, ok := catalog.MatchByHints(hints, cat); ok {
+				copyE := m
+				matchedPtr = &copyE
+			}
+		}
+		rootOpts := opts
+		rootOpts.SearchHints = hints
+		rootOpts.IncludeOST = false
+		plan = AttachCatalogExtrasToPlan(ctx, plan, cleanRoot, matchedPtr, rootOpts)
+
+		if opts.IncludeOST && opts.Client != nil && !opts.Client.IsPublicOnly() {
+			variants := buildTitleVariants(matchedPtr, nil, cleanRoot)
+			for _, h := range hints {
+				variants = appendVariantUnique(variants, h)
+				if cleaned := catalog.ExtractCleanAnimeName(h); cleaned != "" {
+					variants = appendVariantUnique(variants, cleaned)
+				}
+			}
+			if len(variants) > 0 {
+				ostTargets = append(ostTargets, animeOSTTarget{
+					placementFolder: cleanRoot,
+					variants:        variants,
+					searchQuery:     catalog.StripOSTSuffixes(variants[0]),
+					catalogEntry:    matchedPtr,
+				})
+			}
+		}
+	}
+	if len(ostTargets) > 0 {
+		plan = attachMatchedOSTsForTargets(ctx, plan, ostTargets, opts)
+	}
+	if plan.CommonDirName == "" && len(roots) == 1 {
+		plan.CommonDirName = path.Base(cleanSlashRel(roots[0]))
+	}
+	return plan
+}
+
+// ResolveExtraTargetsAndHints derives local/container placement folders and
+// title-matching hints for mixed targets including remote `.tar.enc` archives,
+// plain rclone paths (e.g. `gdrive:Animes/Tenki no Ko`), local folders, Nyaa, and Anitsu.
+func ResolveExtraTargetsAndHints(targets []string) (roots []string, hintsByRoot map[string][]string) {
+	hintsByRoot = make(map[string][]string)
+	seen := make(map[string]struct{})
+	add := func(root string, hints ...string) {
+		clean := cleanSlashRel(root)
+		if clean == "" {
+			return
+		}
+		rk := strings.ToLower(clean)
+		if _, dup := seen[rk]; !dup {
+			seen[rk] = struct{}{}
+			roots = append(roots, clean)
+		}
+		for _, h := range hints {
+			h = strings.TrimSpace(h)
+			if h != "" {
+				hintsByRoot[clean] = append(hintsByRoot[clean], h)
+			}
+		}
+	}
+
+	for _, raw := range targets {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		pt := paths.ParseTarget(trimmed)
+		switch pt.Kind {
+		case paths.TargetDir:
+			continue
+		case paths.TargetRemotePartial:
+			archSlash := strings.ReplaceAll(pt.RemoteArchive, "\\", "/")
+			archName := path.Base(strings.TrimRight(archSlash, "/"))
+			archClean := catalog.ExtractCleanAnimeName(archName)
+			innerFirst := firstCleanSeg(pt.InnerPath)
+			var root string
+			switch {
+			case pt.DestOverride != "":
+				root = paths.CleanDestOverride(pt.DestOverride)
+			case innerFirst != "" && !paths.IsBucketFolderName(innerFirst) && len(strings.Split(strings.Trim(pt.InnerPath, "/"), "/")) > 0 && !strings.Contains(innerFirst, "."):
+				root = paths.SafeName(innerFirst)
+			case archClean != "":
+				root = paths.SafeName(archClean)
+			default:
+				root = paths.SafeName(strings.TrimSuffix(strings.TrimSuffix(archName, ".enc"), ".tar"))
+			}
+			add(root, archClean, archName, pt.InnerPath, innerFirst)
+		case paths.TargetLocal:
+			base := filepath.Base(filepath.Clean(pt.LocalPath))
+			clean := catalog.ExtractCleanAnimeName(base)
+			var root string
+			if info, err := os.Stat(pt.LocalPath); err == nil && info.IsDir() {
+				root = paths.SafeName(base)
+			} else {
+				root = paths.SafeName(nonEmptyExtra(clean, base))
+			}
+			if pt.DestOverride != "" {
+				root = paths.CleanDestOverride(pt.DestOverride)
+			}
+			add(root, base, clean)
+		case paths.TargetNyaa:
+			_, lbl, _ := paths.FormatTargetDisplay(trimmed)
+			clean := catalog.ExtractCleanAnimeName(lbl)
+			root := paths.SafeName(nonEmptyExtra(clean, lbl))
+			if pt.DestOverride != "" {
+				root = paths.CleanDestOverride(pt.DestOverride)
+			}
+			add(root, clean, lbl)
+		default:
+			// Detect plain rclone paths such as "gdrive:Animes/Letra N/No Game No Life"
+			// (colons present, not http/worldsub).
+			if strings.Contains(pt.AnitsuPath, ":") &&
+				!strings.HasPrefix(strings.ToLower(pt.AnitsuPath), "http") &&
+				!paths.IsWorldsubTarget(pt.AnitsuPath) {
+				segs := paths.SplitRemote(pt.AnitsuPath)
+				leaf := ""
+				if len(segs) > 0 {
+					leaf = segs[len(segs)-1]
+				}
+				if idx := strings.LastIndexAny(strings.TrimRight(pt.AnitsuPath, "/\\"), "/:"); idx >= 0 {
+					leaf = strings.TrimSpace(pt.AnitsuPath[idx+1:])
+				}
+				clean := catalog.ExtractCleanAnimeName(leaf)
+				var root string
+				if isMediaOrArchiveName(leaf) {
+					// File path: clean filename/release tags into anime folder name.
+					root = paths.SafeName(nonEmptyExtra(clean, leaf))
+				} else {
+					// Folder path: preserve exact directory name (including year/season suffix like "Overlord (2015)").
+					root = paths.SafeName(nonEmptyExtra(leaf, clean))
+				}
+				extraHints := []string{leaf, clean}
+				if len(segs) >= 2 && !paths.IsBucketFolderName(segs[len(segs)-2]) {
+					lm := catalog.ParseSeasonDate(leaf)
+					if lm.HasSeason || lm.IsFinalSeason || lm.Part > 0 || (lm.HasDate() && clean == "") {
+						parent := segs[len(segs)-2]
+						root = paths.SafeName(nonEmptyExtra(parent, catalog.ExtractCleanAnimeName(parent)))
+						extraHints = append([]string{parent, catalog.ExtractCleanAnimeName(parent)}, extraHints...)
+					}
+				}
+				if pt.DestOverride != "" {
+					root = paths.CleanDestOverride(pt.DestOverride)
+				}
+				add(root, extraHints...)
+				continue
+			}
+			// Anitsu / Worldsub target.
+			_, containerRel, isFile := paths.TargetContainerPath(trimmed)
+			root := containerRel
+			if isFile {
+				root = path.Dir(containerRel)
+				if root == "." {
+					root = ""
+				}
+			}
+			if root == "" {
+				_, leaf, _ := paths.TargetSourceOnly(trimmed)
+				root = paths.SafeName(catalog.ExtractCleanAnimeName(leaf))
+			}
+			add(root, pt.AnitsuPath, path.Base(strings.TrimRight(pt.AnitsuPath, "/")))
+		}
+	}
+	return roots, hintsByRoot
+}
+
+// DownloadExtrasOnly fetches cover artwork and/or matching Anitsu OST files
+// standalone into dlOpts.DestDir for any combination of remote `.tar.enc`,
+// plain rclone folders, Anitsu/World Cloud, Local, or Nyaa targets.
+func DownloadExtrasOnly(
+	ctx context.Context,
+	client *anitsu.Client,
+	targets []string,
+	opts PlanExtrasOptions,
+	dlOpts LocalDownloadOptions,
+) (int, error) {
+	if !opts.IncludeCovers && !opts.IncludeOST {
+		return 0, nil
+	}
+	roots, hintsByRoot := ResolveExtraTargetsAndHints(targets)
+	if len(roots) == 0 {
+		return 0, errors.New("nenhum anime válido informado para baixar extras")
+	}
+	opts.Client = client
+	opts.ItemPaths = append(append([]string(nil), opts.ItemPaths...), collectExtraTargetItemPaths(targets)...)
+	plan := AttachExtrasForRoots(ctx, paths.Plan{}, roots, hintsByRoot, opts)
+	if len(plan.Items) == 0 {
+		if opts.IncludeOST && !opts.IncludeCovers && (client == nil || client.IsPublicOnly()) {
+			return 0, errors.New("nenhuma OST encontrada (faça `anicli login` para buscar OSTs no Anitsu)")
+		}
+		if opts.IncludeOST && (client == nil || client.IsPublicOnly()) {
+			return 0, errors.New("nenhuma capa encontrada no catálogo (login Anitsu necessário para OST)")
+		}
+		return 0, errors.New("nenhuma capa ou OST encontrada para os itens informados")
+	}
+	if err := DownloadLocal(ctx, client, plan, dlOpts); err != nil {
+		return 0, err
+	}
+	return len(plan.Items), nil
+}
+
+func appendVariantUnique(variants []string, s string) []string {
+	s = strings.TrimSpace(s)
+	if len(catalog.Normalize(s)) < 2 {
+		return variants
+	}
+	for _, ex := range variants {
+		if strings.EqualFold(ex, s) {
+			return variants
+		}
+	}
+	return append(variants, s)
+}
+
+func cleanSlashRel(p string) string {
+	parts := strings.Split(strings.Trim(strings.ReplaceAll(p, "\\", "/"), "/"), "/")
+	clean := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" || seg == "." || seg == ".." {
+			continue
+		}
+		if safe := paths.SafeName(seg); safe != "" {
+			clean = append(clean, safe)
+		}
+	}
+	return strings.Join(clean, "/")
+}
+
+func firstCleanSeg(p string) string {
+	s := strings.Trim(strings.ReplaceAll(p, "\\", "/"), "/")
+	if s == "" {
+		return ""
+	}
+	if idx := strings.IndexByte(s, '/'); idx >= 0 {
+		return strings.TrimSpace(s[:idx])
+	}
+	return strings.TrimSpace(s)
+}
+
+func nonEmptyExtra(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return a
+	}
+	return b
 }
 
 func attachMatchedOSTs(
@@ -123,7 +436,7 @@ func attachMatchedOSTsForTargets(
 	targets []animeOSTTarget,
 	opts PlanExtrasOptions,
 ) paths.Plan {
-	if ctx.Err() != nil || len(targets) == 0 {
+	if ctx.Err() != nil || len(targets) == 0 || opts.Client == nil || opts.Client.IsPublicOnly() {
 		return basePlan
 	}
 
@@ -163,10 +476,37 @@ func attachMatchedOSTsForTargets(
 		}
 	}
 
-	var extraOSTItems []paths.PlannedItem
-	addedOSTFolders := make(map[string]struct{}, 4)
+	resolvedPlacements := make([]string, len(targets))
+	baseKeys := make([]string, len(targets))
+	baseKeyCounts := make(map[string]int, len(targets))
+	targetMetas := make([]catalog.SeasonDateMeta, len(targets))
 
-	for _, t := range targets {
+	for i, t := range targets {
+		resolvedPlacements[i] = resolvePlacementRel(t.placementFolder)
+		baseKey := normalizedBaseAnimeKey(t.variants, resolvedPlacements[i])
+		baseKeys[i] = baseKey
+		if baseKey != "" {
+			baseKeyCounts[baseKey]++
+		}
+		tm := catalog.ParseSeasonDateFromSegments(t.placementFolder, resolvedPlacements[i])
+		if t.catalogEntry != nil {
+			catTitleMeta := catalog.ParseSeasonDate(nonEmptyExtra(t.catalogEntry.Title, t.catalogEntry.Name))
+			if t.catalogEntry.Year != nil && *t.catalogEntry.Year > 0 && !tm.HasDate() {
+				// Only inherit catalog entry year onto target root when its season matches (or neither specifies a conflicting season).
+				if !(tm.HasSeason && catTitleMeta.HasSeason && tm.Season != catTitleMeta.Season) {
+					catTitleMeta.Year = int(*t.catalogEntry.Year)
+				}
+			}
+			tm = tm.MergeFrom(catTitleMeta)
+		}
+		targetMetas[i] = tm
+	}
+	assignChronologicalMetaRanks(targetMetas, baseKeys, baseKeyCounts)
+
+	var extraOSTItems []paths.PlannedItem
+	addedOSTTargetFolders := make(map[string]struct{}, 4)
+
+	for ti, t := range targets {
 		if ctx.Err() != nil {
 			break
 		}
@@ -203,7 +543,10 @@ func attachMatchedOSTsForTargets(
 			}
 		}
 
-		// Deduplicate matched OST folders across local index + live search.
+		placementRel := resolvedPlacements[ti]
+		targetFolderKey := strings.ToLower(placementRel)
+
+		// Deduplicate matched OST folders across local index + live search for this target.
 		var uniqueFolders []catalog.Entry
 		seenTargetOST := make(map[string]struct{}, len(candidates))
 		for _, c := range candidates {
@@ -215,7 +558,7 @@ func attachMatchedOSTsForTargets(
 			if _, dup := seenTargetOST[key]; dup {
 				continue
 			}
-			if _, globalDup := addedOSTFolders[key]; globalDup {
+			if _, targetDup := addedOSTTargetFolders[key+"|"+targetFolderKey]; targetDup {
 				continue
 			}
 			seenTargetOST[key] = struct{}{}
@@ -230,18 +573,35 @@ func attachMatchedOSTsForTargets(
 			return paths.NaturalCompare(uniqueFolders[i].Folder(), uniqueFolders[j].Folder()) < 0
 		})
 
-		_, rawAnimeLeaf := splitParentLeaf(t.placementFolder)
-		placementRel := ""
-		if rawAnimeLeaf != "" {
-			placementRel = paths.SafeName(rawAnimeLeaf)
+		slots := discoverSeasonSlots(placementRel, t.placementFolder, basePlan.Items, opts.ItemPaths)
+		if len(slots) > 0 {
+			enrichSeasonSlotsFromCatalog(slots, t.variants, opts.Catalog)
+			assignChronologicalSlotRanks(slots)
 		}
+		targetMeta := targetMetas[ti]
+		siblingMultiSeason := baseKeys[ti] != "" && baseKeyCounts[baseKeys[ti]] >= 2
+		isSeasonScoped := len(slots) >= 2 || siblingMultiSeason ||
+			(len(slots) == 1 && (slots[0].Meta.HasSeason || slots[0].Meta.IsFinalSeason)) ||
+			targetMeta.HasSeason || targetMeta.IsFinalSeason
+
+		inferredOSTYears := inferOSTFolderYearRanks(slots, uniqueFolders)
+
 		if opts.OnStatus != nil {
 			opts.OnStatus(fmt.Sprintf("Buscando %d pasta(s) OST para %s...", len(uniqueFolders), t.searchQuery))
 		}
 
 		for _, ostEntry := range uniqueFolders {
 			ostFolder := strings.Trim(ostEntry.Folder(), "/")
-			addedOSTFolders[strings.ToLower(ostFolder)] = struct{}{}
+			addedOSTTargetFolders[strings.ToLower(ostFolder)+"|"+targetFolderKey] = struct{}{}
+			ostFolderMeta := parseOSTEntryMeta(ostEntry)
+			if ostFolderMeta.HasDate() && !ostFolderMeta.HasSeason {
+				if inf, ok := inferredOSTYears[ostFolderMeta.Year]; ok {
+					ostFolderMeta.InferredSeason = inf
+				}
+			}
+			if isSeasonScoped && shouldSkipOSTFolderEarly(slots, targetMeta, ostFolderMeta) {
+				continue
+			}
 
 			ostFiles, err := opts.Client.ResolveTargets(ctx, []string{ostFolder}, nil)
 			if err != nil || len(ostFiles) == 0 {
@@ -269,16 +629,44 @@ func attachMatchedOSTsForTargets(
 					subSegs = subSegs[1:]
 				}
 
-				buildRel := func(withLeaf bool) string {
-					safeSub := make([]string, 0, len(subSegs)+3)
-					if placementRel != "" {
-						safeSub = append(safeSub, placementRel)
+				effectiveMeta := parseOSTFileMeta(subSegs, ostFolderMeta)
+				if effectiveMeta.HasDate() && !effectiveMeta.HasSeason && effectiveMeta.InferredSeason == 0 {
+					if inf, ok := inferredOSTYears[effectiveMeta.Year]; ok {
+						effectiveMeta.InferredSeason = inf
+					}
+				}
+
+				chosenDir, stripSub0, keepFile := routeOSTFilePlacement(
+					placementRel,
+					slots,
+					targetMeta,
+					isSeasonScoped,
+					effectiveMeta,
+					subSegs,
+				)
+				if !keepFile {
+					continue
+				}
+				rkScoped := strings.ToLower(chosenDir) + "|" + rk
+				if _, dup := existingRemote[rkScoped]; dup {
+					continue
+				}
+
+				primarySub := subSegs
+				if stripSub0 && len(subSegs) > 1 {
+					primarySub = subSegs[1:]
+				}
+
+				buildRel := func(subs []string, withLeaf bool) string {
+					safeSub := make([]string, 0, len(subs)+3)
+					if chosenDir != "" {
+						safeSub = append(safeSub, chosenDir)
 					}
 					safeSub = append(safeSub, "OST")
 					if withLeaf && ostLeaf != "" {
 						safeSub = append(safeSub, ostLeaf)
 					}
-					for _, seg := range subSegs {
+					for _, seg := range subs {
 						if s := paths.SafeName(seg); s != "" {
 							safeSub = append(safeSub, s)
 						}
@@ -286,15 +674,20 @@ func attachMatchedOSTsForTargets(
 					return strings.Join(safeSub, "/")
 				}
 
-				rel := buildRel(false)
+				rel := buildRel(primarySub, false)
 				if _, dup := existingRel[strings.ToLower(rel)]; dup {
-					// Disambiguate colliding track names across multiple matched OST folders.
-					rel = buildRel(true)
-					if _, dupLeaf := existingRel[strings.ToLower(rel)]; dupLeaf {
-						continue
+					if stripSub0 && len(subSegs) > 1 {
+						rel = buildRel(subSegs, false)
+					}
+					if _, dup2 := existingRel[strings.ToLower(rel)]; dup2 {
+						// Disambiguate colliding track names across multiple matched OST folders.
+						rel = buildRel(subSegs, true)
+						if _, dupLeaf := existingRel[strings.ToLower(rel)]; dupLeaf {
+							continue
+						}
 					}
 				}
-				existingRemote[rk] = struct{}{}
+				existingRemote[rkScoped] = struct{}{}
 				existingRel[strings.ToLower(rel)] = struct{}{}
 				extraOSTItems = append(extraOSTItems, paths.PlannedItem{
 					RemotePath: of.RemotePath,
@@ -366,6 +759,7 @@ func collectAnimeOSTTargets(basePlan paths.Plan, files []anitsu.RemoteFile, catE
 			placementFolder: placement,
 			variants:        variants,
 			searchQuery:     catalog.StripOSTSuffixes(variants[0]),
+			catalogEntry:    matchedEntry,
 		})
 	}
 	return out
@@ -412,6 +806,11 @@ func buildTitleVariants(entry *catalog.Entry, fileSegs []string, placement strin
 			}
 		}
 	}
+	for _, v := range append([]string(nil), out...) {
+		if base := catalog.StripSeasonMarkers(catalog.StripOSTSuffixes(v)); len(catalog.Normalize(base)) >= 4 {
+			add(base)
+		}
+	}
 	return out
 }
 
@@ -449,4 +848,558 @@ func splitParentLeaf(cleanPath string) (string, string) {
 		return cleanPath[:idx], cleanPath[idx+1:]
 	}
 	return "", cleanPath
+}
+
+func isUnderAnitsuOrWorldsubBucket(p string) bool {
+	if paths.ExtractAnitsuBucket(p) != "" || paths.IsWorldsubTarget(p) {
+		return true
+	}
+	segs := paths.SplitRemote(p)
+	return len(segs) > 0 && paths.IsBucketFolderName(segs[0])
+}
+
+type ostSeasonSlot struct {
+	RelDir string
+	Meta   catalog.SeasonDateMeta
+}
+
+func resolvePlacementRel(placementFolder string) string {
+	_, placementLeaf := splitParentLeaf(placementFolder)
+	placementRel := cleanSlashRel(placementFolder)
+	if strings.Contains(placementRel, "/") && isUnderAnitsuOrWorldsubBucket(placementFolder) {
+		placementRel = paths.SafeName(placementLeaf)
+	}
+	if placementRel == "" && placementLeaf != "" {
+		placementRel = paths.SafeName(placementLeaf)
+	}
+	return placementRel
+}
+
+func normalizedBaseAnimeKey(variants []string, fallback string) string {
+	var raw string
+	if len(variants) > 0 {
+		raw = variants[0]
+	} else {
+		raw = path.Base(fallback)
+	}
+	clean := catalog.StripOSTSuffixes(catalog.ExtractCleanAnimeName(raw))
+	if clean == "" {
+		clean = catalog.ExtractCleanAnimeName(path.Base(fallback))
+	}
+	return catalog.Normalize(clean)
+}
+
+func assignChronologicalMetaRanks(metas []catalog.SeasonDateMeta, keys []string, counts map[string]int) {
+	byKey := make(map[string][]int)
+	for i, k := range keys {
+		if k == "" || counts[k] < 2 {
+			continue
+		}
+		if metas[i].HasDate() && !metas[i].IsSpecial && !metas[i].IsMultiSeason {
+			byKey[k] = append(byKey[k], i)
+		}
+	}
+	for _, idxs := range byKey {
+		if len(idxs) < 2 {
+			continue
+		}
+		sort.SliceStable(idxs, func(a, b int) bool {
+			return metas[idxs[a]].DateKey() < metas[idxs[b]].DateKey()
+		})
+		// Ensure dates are distinct and any explicit season numbers match ascending order.
+		seenDates := make(map[int]struct{}, len(idxs))
+		ok := true
+		for rank, idx := range idxs {
+			dk := metas[idx].DateKey()
+			if _, dup := seenDates[dk]; dup {
+				ok = false
+				break
+			}
+			seenDates[dk] = struct{}{}
+			if metas[idx].HasSeason && metas[idx].Season != rank+1 {
+				ok = false
+				break
+			}
+		}
+		if !ok {
+			continue
+		}
+		for rank, idx := range idxs {
+			if !metas[idx].HasSeason {
+				metas[idx].InferredSeason = rank + 1
+			}
+		}
+	}
+}
+
+func discoverSeasonSlots(
+	placementRel string,
+	rawPlacement string,
+	planItems []paths.PlannedItem,
+	extraPaths []string,
+) []ostSeasonSlot {
+	if placementRel == "" {
+		return nil
+	}
+	relLower := strings.ToLower(placementRel)
+	rawClean := strings.ToLower(cleanSlashRel(rawPlacement))
+
+	extractTail := func(candPath string, isDir bool) (dirSegs []string, fileSeg string, ok bool) {
+		p := cleanSlashRel(candPath)
+		if p == "" {
+			return nil, "", false
+		}
+		pl := strings.ToLower(p)
+		var tail string
+		switch {
+		case strings.HasPrefix(pl, relLower+"/"):
+			tail = p[len(placementRel)+1:]
+		case rawClean != "" && strings.HasPrefix(pl, rawClean+"/"):
+			tail = p[len(rawClean)+1:]
+		default:
+			return nil, "", false
+		}
+		segs := strings.Split(tail, "/")
+		if len(segs) == 0 {
+			return nil, "", false
+		}
+		if isDir {
+			return segs, "", true
+		}
+		if len(segs) == 1 {
+			return nil, "", false
+		}
+		return segs[:len(segs)-1], segs[len(segs)-1], true
+	}
+
+	slotMap := make(map[string]ostSeasonSlot)
+	consider := func(candPath string, isDir bool) {
+		dirSegs, fileSeg, ok := extractTail(candPath, isDir)
+		if !ok || len(dirSegs) == 0 {
+			return
+		}
+		if isUnderOSTRootPath(strings.Join(dirSegs, "/")) {
+			return
+		}
+		for i, seg := range dirSegs {
+			sm := catalog.ParseSeasonDate(seg)
+			if !sm.HasSeason && !sm.IsFinalSeason && !sm.HasDate() && sm.Part == 0 {
+				continue
+			}
+			slotDir := placementRel + "/" + strings.Join(dirSegs[:i+1], "/")
+			merged := sm
+			for _, sub := range dirSegs[i+1:] {
+				merged = merged.MergeFrom(catalog.ParseSeasonDate(sub))
+			}
+			if fileSeg != "" {
+				fm := catalog.ParseSeasonDate(fileSeg)
+				merged = merged.MergeFrom(catalog.SeasonDateMeta{
+					Year:  fm.Year,
+					Month: fm.Month,
+					Day:   fm.Day,
+					Part:  fm.Part,
+				})
+			}
+			key := strings.ToLower(slotDir)
+			if prev, exists := slotMap[key]; exists {
+				prev.Meta = prev.Meta.MergeFrom(merged)
+				slotMap[key] = prev
+			} else {
+				slotMap[key] = ostSeasonSlot{RelDir: slotDir, Meta: merged}
+			}
+			return
+		}
+	}
+
+	for _, it := range planItems {
+		if it.IsCover || it.RelPath == "" {
+			continue
+		}
+		consider(it.RelPath, it.IsDir)
+	}
+	for _, ep := range extraPaths {
+		trimmed := strings.TrimSpace(strings.ReplaceAll(ep, "\\", "/"))
+		if trimmed == "" {
+			continue
+		}
+		isDir := strings.HasSuffix(trimmed, "/")
+		consider(strings.TrimSuffix(trimmed, "/"), isDir)
+	}
+
+	if len(slotMap) == 0 {
+		return nil
+	}
+	out := make([]ostSeasonSlot, 0, len(slotMap))
+	for _, s := range slotMap {
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return paths.NaturalCompare(out[i].RelDir, out[j].RelDir) < 0
+	})
+	return out
+}
+
+func enrichSeasonSlotsFromCatalog(slots []ostSeasonSlot, variants []string, entries []catalog.Entry) {
+	if len(slots) == 0 || len(entries) == 0 || len(variants) == 0 {
+		return
+	}
+	var baseTargets []string
+	for _, v := range variants {
+		clean := catalog.StripOSTSuffixes(catalog.ExtractCleanAnimeName(v))
+		if nk := catalog.Normalize(clean); len(nk) >= 4 {
+			baseTargets = append(baseTargets, nk)
+		}
+	}
+	if len(baseTargets) == 0 {
+		return
+	}
+
+	type catSeasonInfo struct {
+		meta catalog.SeasonDateMeta
+	}
+	var related []catSeasonInfo
+	earliestBaseYear := 0
+
+	for _, e := range entries {
+		if e.Year == nil || *e.Year <= 0 {
+			continue
+		}
+		title := nonEmptyExtra(e.Title, e.Name)
+		cleanTitle := catalog.StripOSTSuffixes(catalog.ExtractCleanAnimeName(title))
+		tn := catalog.Normalize(cleanTitle)
+		if tn == "" {
+			continue
+		}
+		matchesBase := false
+		for _, bt := range baseTargets {
+			if tn == bt || strings.HasPrefix(tn, bt) || strings.HasPrefix(bt, tn) {
+				matchesBase = true
+				break
+			}
+		}
+		if !matchesBase {
+			continue
+		}
+		em := catalog.ParseSeasonDate(title)
+		em.Year = int(*e.Year)
+		related = append(related, catSeasonInfo{meta: em})
+		if !em.HasSeason && !em.IsSpecial && !em.IsFinalSeason {
+			if earliestBaseYear == 0 || em.Year < earliestBaseYear {
+				earliestBaseYear = em.Year
+			}
+		}
+	}
+	if len(related) == 0 {
+		return
+	}
+
+	for i := range slots {
+		sm := &slots[i].Meta
+		if sm.Year == 0 {
+			for _, rel := range related {
+				if sm.HasSeason && rel.meta.HasSeason && sm.Season == rel.meta.Season {
+					sm.Year = rel.meta.Year
+					break
+				}
+				if sm.IsFinalSeason && rel.meta.IsFinalSeason {
+					sm.Year = rel.meta.Year
+					break
+				}
+			}
+			if sm.Year == 0 && sm.HasSeason && sm.Season == 1 && earliestBaseYear > 0 {
+				sm.Year = earliestBaseYear
+			}
+		}
+		if !sm.HasSeason && sm.Year > 0 {
+			for _, rel := range related {
+				if rel.meta.Year == sm.Year && rel.meta.HasSeason {
+					sm.Season = rel.meta.Season
+					sm.HasSeason = true
+					break
+				}
+			}
+		}
+	}
+}
+
+func assignChronologicalSlotRanks(slots []ostSeasonSlot) {
+	var datedIdx []int
+	for i, s := range slots {
+		if s.Meta.HasDate() && !s.Meta.IsSpecial && !s.Meta.IsMultiSeason {
+			datedIdx = append(datedIdx, i)
+		}
+	}
+	if len(datedIdx) < 2 {
+		return
+	}
+	sort.SliceStable(datedIdx, func(a, b int) bool {
+		return slots[datedIdx[a]].Meta.DateKey() < slots[datedIdx[b]].Meta.DateKey()
+	})
+	seenDates := make(map[int]struct{}, len(datedIdx))
+	for rank, idx := range datedIdx {
+		dk := slots[idx].Meta.DateKey()
+		if _, dup := seenDates[dk]; dup {
+			return
+		}
+		seenDates[dk] = struct{}{}
+		if slots[idx].Meta.HasSeason && slots[idx].Meta.Season != rank+1 {
+			return
+		}
+	}
+	for rank, idx := range datedIdx {
+		if !slots[idx].Meta.HasSeason {
+			slots[idx].Meta.InferredSeason = rank + 1
+		}
+	}
+}
+
+func inferOSTFolderYearRanks(slots []ostSeasonSlot, folders []catalog.Entry) map[int]int {
+	if len(slots) < 2 {
+		return nil
+	}
+	orderedSlots := make([]ostSeasonSlot, 0, len(slots))
+	for _, s := range slots {
+		if !s.Meta.HasSeason || s.Meta.Year > 0 || s.Meta.IsSpecial || s.Meta.IsMultiSeason {
+			return nil
+		}
+		orderedSlots = append(orderedSlots, s)
+	}
+	sort.Slice(orderedSlots, func(i, j int) bool {
+		return orderedSlots[i].Meta.Season < orderedSlots[j].Meta.Season
+	})
+
+	yearSet := make(map[int]struct{})
+	for _, f := range folders {
+		om := parseOSTEntryMeta(f)
+		if om.HasDate() && !om.HasSeason && !om.IsSpecial && !om.IsMultiSeason {
+			yearSet[om.Year] = struct{}{}
+		}
+	}
+	if len(yearSet) != len(orderedSlots) {
+		return nil
+	}
+	years := make([]int, 0, len(yearSet))
+	for y := range yearSet {
+		years = append(years, y)
+	}
+	sort.Ints(years)
+
+	out := make(map[int]int, len(years))
+	for i, y := range years {
+		out[y] = orderedSlots[i].Meta.Season
+	}
+	return out
+}
+
+func parseOSTEntryMeta(ostEntry catalog.Entry) catalog.SeasonDateMeta {
+	meta := catalog.ParseSeasonDate(ostEntry.Name)
+	for _, seg := range paths.SplitRemote(ostEntry.Path) {
+		if isUnderOSTRootPath(seg) || paths.IsBucketFolderName(seg) {
+			if len(seg) == 4 {
+				// Numeric year bucket inside OSTs/ (e.g. OSTs/2020/Anime OST).
+				meta = meta.MergeFrom(catalog.ParseSeasonDate(seg))
+			}
+			continue
+		}
+		meta = meta.MergeFrom(catalog.ParseSeasonDate(seg))
+	}
+	return meta
+}
+
+func parseOSTFileMeta(subSegs []string, ostFolderMeta catalog.SeasonDateMeta) catalog.SeasonDateMeta {
+	if len(subSegs) == 0 {
+		return ostFolderMeta
+	}
+	var dirSegs []string
+	if len(subSegs) > 1 {
+		dirSegs = subSegs[:len(subSegs)-1]
+	}
+	subMeta := catalog.ParseSeasonDateFromSegments(dirSegs...)
+	fileMeta := catalog.ParseSeasonDate(subSegs[len(subSegs)-1])
+	subMeta = subMeta.MergeFrom(fileMeta)
+	return subMeta.MergeFrom(ostFolderMeta)
+}
+
+func shouldSkipOSTFolderEarly(slots []ostSeasonSlot, targetMeta, ostMeta catalog.SeasonDateMeta) bool {
+	if ostMeta.IsMultiSeason {
+		return false
+	}
+	if !ostMeta.HasSeason && !ostMeta.IsFinalSeason && !ostMeta.HasDate() {
+		return false
+	}
+	if len(slots) == 0 {
+		return catalog.ScoreSeasonDateMatch(targetMeta, ostMeta) < 0
+	}
+	allConflicted := true
+	for _, s := range slots {
+		sc := catalog.ScoreSeasonDateMatch(s.Meta, ostMeta)
+		if sc >= 0 {
+			allConflicted = false
+			break
+		}
+	}
+	if allConflicted {
+		return true
+	}
+	return false
+}
+
+func routeOSTFilePlacement(
+	basePlacementRel string,
+	slots []ostSeasonSlot,
+	targetMeta catalog.SeasonDateMeta,
+	isSeasonScoped bool,
+	ostMeta catalog.SeasonDateMeta,
+	subSegs []string,
+) (chosenDir string, stripSub0 bool, keep bool) {
+	if len(slots) == 0 {
+		if isSeasonScoped && catalog.ScoreSeasonDateMatch(targetMeta, ostMeta) < 0 {
+			return "", false, false
+		}
+		return basePlacementRel, false, true
+	}
+
+	bestIdx := -1
+	bestScore := 0
+	tiedBest := false
+	allConflicted := true
+
+	for i, s := range slots {
+		sc := catalog.ScoreSeasonDateMatch(s.Meta, ostMeta)
+		if sc >= 0 {
+			allConflicted = false
+		}
+		if sc > bestScore {
+			bestScore = sc
+			bestIdx = i
+			tiedBest = false
+		} else if sc > 0 && sc == bestScore {
+			tiedBest = true
+		}
+	}
+
+	if bestScore > 0 && !tiedBest && bestIdx >= 0 {
+		chosenSlot := slots[bestIdx]
+		strip := false
+		if len(subSegs) > 1 {
+			m0 := catalog.ParseSeasonDate(subSegs[0])
+			if (m0.HasSeason || m0.HasDate() || m0.IsFinalSeason) && catalog.ScoreSeasonDateMatch(chosenSlot.Meta, m0) > 0 {
+				strip = true
+			}
+		}
+		return chosenSlot.RelDir, strip, true
+	}
+
+	if allConflicted && isSeasonScoped {
+		return "", false, false
+	}
+	return basePlacementRel, false, true
+}
+
+func collectExtraTargetItemPaths(targets []string) []string {
+	var out []string
+	seen := make(map[string]struct{})
+	add := func(p string) {
+		p = strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
+		if p == "" {
+			return
+		}
+		k := strings.ToLower(p)
+		if _, dup := seen[k]; dup {
+			return
+		}
+		seen[k] = struct{}{}
+		out = append(out, p)
+	}
+
+	for _, raw := range targets {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		pt := paths.ParseTarget(trimmed)
+		switch pt.Kind {
+		case paths.TargetLocal:
+			info, err := os.Stat(pt.LocalPath)
+			if err != nil || !info.IsDir() {
+				continue
+			}
+			roots, _ := ResolveExtraTargetsAndHints([]string{raw})
+			if len(roots) == 0 {
+				continue
+			}
+			rootName := roots[0]
+			cleanLocal := filepath.Clean(pt.LocalPath)
+			_ = filepath.WalkDir(cleanLocal, func(p string, d fs.DirEntry, werr error) error {
+				if werr != nil || p == cleanLocal {
+					return nil
+				}
+				rel, rerr := filepath.Rel(cleanLocal, p)
+				if rerr != nil {
+					return nil
+				}
+				slashRel := filepath.ToSlash(rel)
+				depth := strings.Count(slashRel, "/") + 1
+				if d.IsDir() {
+					add(rootName + "/" + slashRel + "/")
+					if depth >= 3 {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+				add(rootName + "/" + slashRel)
+				return nil
+			})
+		case paths.TargetRemotePartial:
+			inner := cleanSlashRel(pt.InnerPath)
+			if inner == "" {
+				continue
+			}
+			roots, _ := ResolveExtraTargetsAndHints([]string{raw})
+			if len(roots) == 0 {
+				continue
+			}
+			rootName := roots[0]
+			if strings.EqualFold(inner, rootName) || strings.HasPrefix(strings.ToLower(inner), strings.ToLower(rootName)+"/") {
+				add(inner + "/")
+			} else {
+				add(rootName + "/" + inner + "/")
+			}
+		default:
+			if strings.Contains(pt.AnitsuPath, ":") &&
+				!strings.HasPrefix(strings.ToLower(pt.AnitsuPath), "http") &&
+				!paths.IsWorldsubTarget(pt.AnitsuPath) {
+				segs := paths.SplitRemote(pt.AnitsuPath)
+				if len(segs) >= 2 {
+					roots, _ := ResolveExtraTargetsAndHints([]string{raw})
+					if len(roots) > 0 && !strings.EqualFold(segs[len(segs)-1], roots[0]) {
+						add(roots[0] + "/" + segs[len(segs)-1] + "/")
+					}
+					add(strings.Join(segs[maxIntLocal(0, len(segs)-2):], "/") + "/")
+				}
+			}
+		}
+	}
+	return out
+}
+
+func maxIntLocal(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func isMediaOrArchiveName(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	if strings.HasSuffix(low, ".tar.enc") {
+		return true
+	}
+	switch strings.ToLower(path.Ext(low)) {
+	case ".mkv", ".mp4", ".avi", ".mov", ".webm", ".m4v", ".ts", ".m2ts",
+		".flac", ".mp3", ".opus", ".aac", ".m4a", ".wav",
+		".enc", ".tar", ".srt", ".ass", ".ssa", ".torrent":
+		return true
+	}
+	return false
 }

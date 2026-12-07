@@ -185,3 +185,74 @@ func TestNormalizeUnicodeAltTitlesAndCloudFolders(t *testing.T) {
 		t.Fatalf("Monster should not false-match Monster Musume OST: %+v", monsterFalse)
 	}
 }
+
+func TestExtractCleanAnimeNameAndMatchByTitle(t *testing.T) {
+	cases := map[string]string{
+		"No_Game_No_Life.tar.enc":                                            "No Game No Life",
+		"[Anitsu] Tenki no Ko [BD 2160p x265 FLAC] [DUAL].tar.enc":           "Tenki no Ko",
+		"[2014] Re-Zero Season 2 [BD 1080p x265 FLAC] [DUAL][D92C8EC5].mkv":  "Re-Zero",
+		"Sousou no Frieren Extras":                                           "Sousou no Frieren",
+	}
+	for in, want := range cases {
+		if got := ExtractCleanAnimeName(in); got != want {
+			t.Fatalf("ExtractCleanAnimeName(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	entries := []Entry{
+		{ID: 1, Name: "No Game No Life", Title: "No Game No Life", Path: "Animes/Letra N", Image: "https://cdn/ngnl.jpg"},
+		{ID: 2, Name: "Re-Zero", Title: "Re:Zero kara Hajimeru Isekai Seikatsu", AltTitles: []string{"Re:Zero"}, Path: "Animes/Letra R"},
+		{ID: 3, Name: "Re-Zero", Title: "Re:Zero kara Hajimeru Isekai Seikatsu", Path: "Animes/Letra R", Image: "https://cdn/rezero.jpg"},
+	}
+
+	if m, ok := MatchByTitle("No_Game_No_Life.tar.enc", entries); !ok || m.ID != 1 {
+		t.Fatalf("MatchByTitle(No_Game_No_Life.tar.enc) = (%+v, %v)", m, ok)
+	}
+	// Tie-breaker prefers entry with cover image (ID 3 over ID 2).
+	if m, ok := MatchByTitle("Re:Zero Season 2", entries); !ok || m.ID != 3 {
+		t.Fatalf("expected Re:Zero Season 2 to match ID 3 (with Image), got (%+v, %v)", m, ok)
+	}
+}
+
+func TestParseSeasonDateAndScoring(t *testing.T) {
+	if m := ParseSeasonDate("Re-Zero_S02.tar.enc"); !m.HasSeason || m.Season != 2 {
+		t.Fatalf("Re-Zero_S02.tar.enc -> %+v, want Season=2", m)
+	}
+	if m := ParseSeasonDate("Attack on Titan 2nd Season (2017)"); !m.HasSeason || m.Season != 2 || m.Year != 2017 {
+		t.Fatalf("2nd Season (2017) -> %+v", m)
+	}
+	if m := ParseSeasonDate("Overlord III Original Soundtrack [2018.10.24]"); !m.HasSeason || m.Season != 3 || m.Year != 2018 || m.Month != 10 || m.Day != 24 {
+		t.Fatalf("Overlord III [2018.10.24] -> %+v", m)
+	}
+	if m := ParseSeasonDate("3ª Temporada (Fall 2024)"); !m.HasSeason || m.Season != 3 || m.Year != 2024 || m.Month != 10 {
+		t.Fatalf("3a Temporada (Fall 2024) -> %+v", m)
+	}
+	if m := ParseSeasonDate("[Re-Zero OST] (16.06.22)"); m.HasSeason || m.Year != 2016 || m.Month != 6 || m.Day != 22 {
+		t.Fatalf("(16.06.22) -> %+v", m)
+	}
+	if m := ParseSeasonDate("Complete OST (Season 1-3)"); !m.IsMultiSeason || m.HasSeason {
+		t.Fatalf("Season 1-3 span must set IsMultiSeason=true and HasSeason=false, got %+v", m)
+	}
+	// Ensure numbers in titles, discs, and resolutions never produce false season/year matches.
+	for _, benign := range []string{
+		"[ANSK] 86 Eighty-Six [BD 1080p x265]",
+		"Mob Psycho 100 [1920x1080 HEVC]",
+		"Disc 2",
+		"CD II",
+		"No. 6 - 01.mkv",
+	} {
+		if m := ParseSeasonDate(benign); m.HasSeason || m.Year != 0 {
+			t.Fatalf("unexpected season/year from %q: %+v", benign, m)
+		}
+	}
+
+	s1 := ParseSeasonDate("Season 1 (2016)")
+	s2 := ParseSeasonDate("Season 2 (2020)")
+	ostS2 := ParseSeasonDate("Re-Zero 2nd Season OST (2020-10-28)")
+	if ScoreSeasonDateMatch(s1, ostS2) >= 0 {
+		t.Fatalf("Season 1 must reject Season 2 OST")
+	}
+	if sc := ScoreSeasonDateMatch(s2, ostS2); sc <= 0 {
+		t.Fatalf("Season 2 must positively match Season 2 OST, got %d", sc)
+	}
+}

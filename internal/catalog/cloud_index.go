@@ -298,6 +298,11 @@ func MatchOSTEntries(ostIndex []Entry, titleVariants []string) []Entry {
 		if nk := Normalize(cleaned); nk != "" {
 			exactTargets[nk] = struct{}{}
 		}
+		if base := StripSeasonMarkers(cleaned); base != "" {
+			if bk := Normalize(base); bk != "" {
+				exactTargets[bk] = struct{}{}
+			}
+		}
 		if orig := Normalize(t); orig != "" {
 			exactTargets[orig] = struct{}{}
 		}
@@ -318,12 +323,16 @@ func MatchOSTEntries(ostIndex []Entry, titleVariants []string) []Entry {
 			continue
 		}
 		candName := StripOSTSuffixes(e.Name)
+		candBase := StripSeasonMarkers(candName)
 		candNorm := Normalize(candName)
-		if candNorm == "" {
+		candBaseNorm := Normalize(candBase)
+		if candNorm == "" && candBaseNorm == "" {
 			continue
 		}
 		hit := false
 		if _, ok := exactTargets[candNorm]; ok {
+			hit = true
+		} else if _, ok := exactTargets[candBaseNorm]; ok && candBaseNorm != "" {
 			hit = true
 		} else if _, ok := exactTargets[Normalize(e.Name)]; ok {
 			hit = true
@@ -381,6 +390,7 @@ func StripOSTSuffixes(raw string) string {
 		"soundtracks",
 		"soundtrack",
 		"ost complete",
+		"complete",
 		"osts",
 		"ost",
 		"trilha sonora",

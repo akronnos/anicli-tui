@@ -343,7 +343,7 @@ func ReencodeLocalPlanItems(ctx context.Context, plan *paths.Plan, opts StreamOp
 	normOpts := opts.Reencode.withDefaults()
 
 	for i, it := range plan.Items {
-		if it.IsCover || !IsVideoFile(it.RelPath) {
+		if it.IsCover || it.IsDir || !IsVideoFile(it.RelPath) {
 			continue
 		}
 		if it.LocalPath != "" {

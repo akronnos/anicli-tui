@@ -12,7 +12,9 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
   - **Nomenclatura e organização no Drive**: por padrão gera o nome do contêiner a partir do **nome do anime/pasta sem espaços** (`_` no lugar de espaços, ex.: `No Game No Life` → `No_Game_No_Life.tar.enc`) dentro da estrutura do Anitsu (`0-9`, `Letra A`–`Letra Z`, ou `--flat`), preservando dentro do arquivo a pasta original do anime/temporadas. Compatível com `openssl enc -d -aes-256-cbc -pbkdf2` e `anicli decrypt`.
 - **Upload local (`anicli upload` / `[7] Local`) e Fontes Mistas com posicionamento (`=> destino`)**:
   - Envia pastas/arquivos locais diretamente para `.tar.enc` (`anicli upload` ou `U`/`7`), ou combina itens **Anitsu**, **Locais**, **Remoto** (`remote:<arq.tar.enc>|<subcaminho>`) e **Nyaa** (`nyaa:<fonte>|<subcaminho>`) no mesmo lote/lista.
-  - Permite definir subpasta de destino por item via `<alvo> => <subcaminho>` na CLI, em listas ou interativamente em **Seleção (`e`) → `m`** (com autocompletar de pastas existentes via `Tab`/`↑↓`), evitando aninhamento duplo.
+- **Personalização completa de layout de contêiner/pastas**:
+  - Permite definir subpasta/nome de destino por item (`<alvo> => <subcaminho>`), criar novas pastas (`n` no editor de Layout / `mkdir:<pasta>` / `--mkdir`), renomear pastas ou arquivos (`r` / `--rename antiga=nova`), desaninhar níveis (`u` / `--unwrap`), agrupar tudo sob uma pasta raiz (`W` / `--wrap`), e gerenciar pastas diretamente no `[7] Local` e `[6] Remoto` (`n` nova pasta, `R` renomear).
+  - Visualizador em árvore interativo (**Seleção (`e`) → `L` / `Tab`** ou **`Ctrl+L`** nos modais de Download e Stream `.tar.enc`) com prévia do nome final e pasta do lote.
 - **Integração Nyaa / BitTorrent (`anicli nyaa` / `N` ou `t` em Buscar)**:
   - Busca, inspeção (`peek`), download local e streaming direto para `.tar.enc` a partir de ID/URL/magnet/`.torrent`, com seleção parcial de arquivos (`-i`/`--select`), `--stage-first` em `temp_dir`, controle de `--seed-ratio` e perfil de rede conservador (prioridade TCP com DHT passivo sob demanda para evitar sobrecarga de NAT/conntrack ao encerrar ou cancelar).
 - **Remoto: Espiar (`peek`), Inspecionar (`i`) e Restaurar (`restore`)**:
@@ -24,7 +26,7 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
   - OAuth2 PKCE + cruzamento multi-camada entre sua lista MAL, títulos alternativos e relações de franquia Jikan (continuações, filmes, OVAs, especiais) e o índice de pastas na nuvem (`cloud_folders.json`); inclui filtros por status (`a`/`p`/`C`/`h`/`x`/`t`), ordenação (`S`), filtro Anitsu/Local (`o`/`O`), exportação (`E`) e edição direta (`m` / `anicli mal update`).
 - **Inspeção e Tamanho (`anicli inspect` / `anicli size`)**:
   - Analisa MKV/MP4 via HTTP Range (`ffprobe` + parser nativo MKV/EBML em Go) exibindo codecs, faixas, bit-depth/HDR e nota `0–100` (`S`–`F`), além de calcular tamanho combinado (Anitsu/Local/Remoto/Nyaa) e estimativa `.tar.enc` (`z`).
-- **Capas (`cover.jpg`) e OST (`--ost`)**: preserva a estrutura de pastas (LCA ou `=> destino`), baixa capas do catálogo e inclui opcionalmente faixas/pastas de OST em `<Anime>/OST/*` (`--ost` / `include_ost`).
+- **Capas (`cover.jpg`) e OST (`--ost`)**: preserva a estrutura de pastas (LCA ou `=> destino`), baixa capas do catálogo e inclui opcionalmente faixas/pastas de OST em `<Anime>/OST/*` — ou `<Anime>/<Temporada>/OST/*` em animes multi-temporada por número de temporada ou data/ano (`--ost` / `include_ost`).
 - **Sync criptografado do aplicativo (`anicli sync` / `Y` em `5Listas`)**:
   - Sincroniza configurações, listas salvas e sessões (Anitsu/MAL) criptografadas em AES-256-CBC via `rclone` (`merge`, `push`, `pull`, `status`, `--conflict`, `sync_remote`).
 - **Downloads otimizados, Listas, Senhas e Benchmarks (`anicli bench`)**:
@@ -98,9 +100,10 @@ GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
 ANICLI_PASSWORD="sua-senha" ./anicli stream "Animes/Letra R/Re-Zero"
 ./anicli stream --container MeuBackup "Animes/Letra R/Re-Zero"
 
-# Upload de pastas/arquivos locais para .tar.enc e combinação mista com destino customizado (=>)
+# Upload de pastas/arquivos locais para .tar.enc e combinação mista com layout personalizado (=>, --mkdir, --rename, --wrap)
 ./anicli upload ./AnimeLocal
 ./anicli stream "Animes/Letra N/[Anitsu] No Game No Life" "remote:gdrive:Animes/Letra N/NGNL_Extras.tar.enc|Extras => [Anitsu] No Game No Life/Extras"
+./anicli stream "Animes/Letra N/No Game No Life" --rename "No Game No Life=NGNL" --mkdir "NGNL/Notas" --wrap "Colecao_NGNL"
 
 # Nyaa: buscar, espiar, baixar ou fazer stream direto para .tar.enc
 ./anicli nyaa search "frieren"
@@ -112,11 +115,13 @@ ANICLI_PASSWORD="sua-senha" ./anicli stream "Animes/Letra R/Re-Zero"
 ./anicli sync status
 ./anicli sync merge --conflict merge
 
-# Listar, espiar (peek) e restaurar total/parcialmente arquivos .tar.enc do remoto
+# Listar, espiar (peek), baixar capas/OST e restaurar arquivos .tar.enc do remoto
 ./anicli remote ls
 ./anicli remote peek Re-Zero.tar.enc
-./anicli remote restore Re-Zero.tar.enc --only "Re-Zero/Season 2" --out ./restaurado
+./anicli remote restore Re-Zero.tar.enc --only "Re-Zero/Season 2" --ost --out ./restaurado
 ./anicli remote restore Re-Zero.tar.enc --out ./restaurado
+./anicli remote extras Re-Zero.tar.enc "gdrive:Animes/Letra N/No Game No Life"
+./anicli remote ost Re-Zero.tar.enc
 
 # Criar e usar listas de download
 ./anicli list create fila "Animes/Letra R/Re-Zero" "Animes/0-9/86 Eighty-Six"
@@ -124,8 +129,9 @@ ANICLI_PASSWORD="sua-senha" ./anicli stream "Animes/Letra R/Re-Zero"
 ./anicli stream --list fila             # 1 contêiner combinado
 ./anicli stream --list fila --per-entry # 1 contêiner por item da lista
 
-# Baixar apenas capas
+# Baixar apenas capas (Anitsu, World Cloud, Nyaa, Local ou Remoto .tar.enc / rclone)
 ./anicli covers --list fila
+./anicli covers "remote:gdrive:Animes/Letra N/No_Game_No_Life.tar.enc" "gdrive:Animes/Letra T/Tenki no Ko"
 
 # Inspecionar/extrair contêiner (.tar.enc) local ou remoto com decrypt
 ./anicli decrypt Re-Zero.tar.enc --list
@@ -150,12 +156,14 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `N` / `t` *(Buscar)* | Buscar torrents no Nyaa (`p`/`Enter` espia arquivos; `+`/`s` no Peek adiciona/envia) |
 | `U` / `7` | Abrir aba `Local` para navegar e selecionar arquivos/pastas locais |
 | `i` / `I` / `z` | Inspecionar vídeo + nota (Anitsu, Remoto, Peek e Seleção) / texto completo (`I`) / tamanho (`z`) |
-| `m` | Editar entrada no MAL ou definir pasta de destino (`=>`) na Seleção (`Tab`/`↑↓` sugere) |
+| `L` / `Tab` *(Seleção)* · `Ctrl+L` *(D/S)* | Editor em árvore de layout (`n` nova pasta, `r` renomear, `m` mover, `u` subir nível, `W` agrupar, `R` restaurar) |
+| `n` / `R` *(Local/Remoto)* | Criar nova pasta / renomear arquivo ou pasta no disco local ou remoto rclone |
+| `m` | Editar entrada no MAL ou mover/renomear destino (`=>`) na Seleção (`Tab`/`↑↓` sugere) |
 | `a`/`p`/`C`/`h`/`x`/`t` *(MAL)* | Filtrar lista MAL (Assistindo, Planejado, Completo, Em pausa, Dropado, Todos) · `S` ordena · `E` exporta |
 | `d` / `D` / `s` / `S` / `v` / `w` | Baixar (abre opções de capa/OST/FFmpeg) / Stream `.tar.enc` (`S` opções) / baixar capas / salvar lista |
 | `Y` / `y` *(Listas/Login)* | Sync criptografado do aplicativo (listas, configurações e sessões via rclone) |
 | `W` *(Login)* / `Enter` | Entrar no World Cloud (público, sem login) / Entrar com Discord OAuth |
-| `p` / `i` / `r` / `g` *(Remoto)* | Espiar `.tar.enc` / inspecionar vídeo / restaurar (total ou parcial) / trocar pasta rclone |
+| `p` / `i` / `r` / `v` / `O` / `g` *(Remoto)* | Espiar `.tar.enc` / inspecionar / restaurar (c/ capas & OST) / baixar capa / baixar capa+OST / trocar pasta |
 | `p` / `x` / `u` / `c` *(Transf.)* | Pausar-retomar / cancelar / priorizar fila / limpar concluídas |
 | `?` / `Esc` / `q` | Ajuda completa / limpar filtro ou fechar modal / sair |
 

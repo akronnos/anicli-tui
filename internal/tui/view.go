@@ -1447,7 +1447,17 @@ func (m *Model) viewModal(w, h int) string {
 		case 6:
 			focusLine = lblStart + 9
 		}
-		perEntryIdx, stageFirstIdx, _ := m.streamExtraFocusIndices()
+		layoutIdx, perEntryIdx, stageFirstIdx, _ := m.streamExtraFocusIndices()
+		tgStr := paths.PartitionAllTargets(m.streamTargets)
+		layoutTag := "Personalizar pastas/nomes (Enter/Ctrl+L)"
+		if tgStr.HasCustomLayout() {
+			tree := paths.BuildLayoutTree(m.streamTargets)
+			layoutTag = fmt.Sprintf("Personalizado (%d ajuste(s) · Enter/Ctrl+L)", tree.CustomCount)
+		}
+		lines = append(lines, lbl(layoutIdx, "Layout: "+layoutTag))
+		if m.streamFocus == layoutIdx {
+			focusLine = len(lines) - 1
+		}
 		if perEntryIdx >= 0 {
 			pe := "[ ] Lote combinado (1 .tar.enc)"
 			if m.streamPerEntry {
@@ -1465,7 +1475,7 @@ func (m *Model) viewModal(w, h int) string {
 				focusLine = len(lines) - 1
 			}
 		}
-		return m.renderScrollableModal(w, h, boxW, "Stream .tar.enc", lines, "[Enter] Iniciar · [Tab] Campo · [Esc]", focusLine)
+		return m.renderScrollableModal(w, h, boxW, "Stream .tar.enc", lines, "[Enter] Iniciar · [Ctrl+L] Layout · [Esc]", focusLine)
 	}
 	return ""
 }

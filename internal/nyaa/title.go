@@ -91,41 +91,7 @@ func ExtractCleanAnimeTitle(torrentName string) string {
 // MatchCatalogEntry finds a confident matching Anitsu catalog entry for a
 // parsed anime title so covers, OSTs, and bucket folders align automatically.
 func MatchCatalogEntry(cleanTitle string, entries []catalog.Entry) (catalog.Entry, bool) {
-	if len(entries) == 0 {
-		return catalog.Entry{}, false
-	}
-	qn := catalog.Normalize(cleanTitle)
-	if len(qn) < 2 {
-		return catalog.Entry{}, false
-	}
-
-	var best catalog.Entry
-	bestScore := 0
-	for _, e := range entries {
-		for _, field := range e.AllTitles() {
-			fn := catalog.Normalize(field)
-			if fn == "" {
-				continue
-			}
-			score := 0
-			switch {
-			case fn == qn:
-				score = 1000
-			case len(qn) >= 5 && len(fn) >= 5 && strings.HasPrefix(qn, fn):
-				score = 800 - minInt(100, len(qn)-len(fn))
-			case len(qn) >= 5 && len(fn) >= 5 && strings.HasPrefix(fn, qn):
-				score = 760 - minInt(100, len(fn)-len(qn))
-			}
-			if score > bestScore {
-				bestScore = score
-				best = e
-			}
-		}
-	}
-	if bestScore >= 700 {
-		return best, true
-	}
-	return catalog.Entry{}, false
+	return catalog.MatchByTitle(cleanTitle, entries)
 }
 
 // ResolveAnimeRoot returns the target anime folder name and optional matched
@@ -188,11 +154,4 @@ func FormatBundleRelPath(animeRoot, torrentFilePath string) string {
 		return strings.Join(safeParts, "/")
 	}
 	return root + "/" + strings.Join(safeParts, "/")
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }

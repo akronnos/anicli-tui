@@ -76,7 +76,7 @@ func planTarLayout(items []paths.PlannedItem, modTime time.Time) (*tar.Header, i
 				Path:       cleanPath,
 				Size:       hdr.Size,
 				ModTime:    modTime,
-				IsDir:      false,
+				IsDir:      it.IsDir,
 				DataOffset: relDataOffset,
 			})
 		}
@@ -104,6 +104,20 @@ func ComputeExactTarSize(items []paths.PlannedItem, modTime time.Time) (int64, e
 }
 
 func makeTarHeader(it paths.PlannedItem, modTime time.Time) *tar.Header {
+	if it.IsDir {
+		name := strings.Trim(strings.ReplaceAll(it.RelPath, "\\", "/"), "/")
+		if name == "" {
+			name = "pasta"
+		}
+		return &tar.Header{
+			Name:     name + "/",
+			Mode:     0o755,
+			Size:     0,
+			ModTime:  modTime,
+			Typeflag: tar.TypeDir,
+			Format:   tar.FormatPAX,
+		}
+	}
 	size := it.Size
 	if it.IsCover {
 		size = int64(len(it.CoverData))
@@ -199,7 +213,7 @@ func StreamToRemote(ctx context.Context, client *anitsu.Client, plan paths.Plan,
 
 	// Ensure every non-cover remote file has exact known size (probe if missing).
 	for i := range plan.Items {
-		if !plan.Items[i].IsCover && plan.Items[i].LocalPath == "" && plan.Items[i].OpenStream == nil && plan.Items[i].Size <= 0 {
+		if !plan.Items[i].IsDir && !plan.Items[i].IsCover && plan.Items[i].LocalPath == "" && plan.Items[i].OpenStream == nil && plan.Items[i].Size <= 0 {
 			pr, err := client.Probe(ctx, plan.Items[i].RemotePath)
 			if err != nil {
 				if opts.Tracker != nil {
@@ -238,7 +252,7 @@ func prepareRemoteReencodeStage(
 	var videoIndices []int
 	var totalRawVideo int64
 	for i, it := range plan.Items {
-		if !it.IsCover && it.LocalPath == "" && it.OpenStream == nil && IsVideoFile(it.RelPath) {
+		if !it.IsDir && !it.IsCover && it.LocalPath == "" && it.OpenStream == nil && IsVideoFile(it.RelPath) {
 			videoIndices = append(videoIndices, i)
 			totalRawVideo += it.Size
 		}
@@ -885,6 +899,14 @@ func StreamPlanToWriter(
 		hdr := makeTarHeader(it, modTime)
 		if err := tw.WriteHeader(hdr); err != nil {
 			return fmt.Errorf("gravar cabeçalho tar %s: %w", it.RelPath, err)
+		}
+
+		if it.IsDir {
+			if tracker != nil {
+				tracker.UpdateFile(it.RelPath, 0, 0, "ok", "")
+				tracker.IncDoneFiles()
+			}
+			continue
 		}
 
 		if it.IsCover {

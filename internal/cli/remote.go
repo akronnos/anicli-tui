@@ -12,7 +12,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/paths"
@@ -23,12 +25,13 @@ func newRemoteCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "remote",
 		Aliases: []string{"backups", "archives"},
-		Short:   "Lista, inspeciona (peek) e restaura total/parcialmente arquivos .tar.enc do remoto rclone",
+		Short:   "Lista, inspeciona (peek), baixa extras e restaura total/parcialmente arquivos .tar.enc do remoto rclone",
 	}
 	cmd.AddCommand(
 		newRemoteLsCmd(),
 		newRemotePeekCmd(),
 		newRemoteRestoreCmd(),
+		newRemoteExtrasCmd(),
 	)
 	return cmd
 }
@@ -272,6 +275,7 @@ func newRemoteRestoreCmd() *cobra.Command {
 		askPassword   bool
 		passwordStdin bool
 		reencFlags    cliReencodeFlags
+		extras        cliExtrasFlags
 	)
 	cmd := &cobra.Command{
 		Use:     "restore <arquivo.tar.enc> [caminhos-ou-globs...]",
@@ -304,19 +308,34 @@ func newRemoteRestoreCmd() *cobra.Command {
 				return err
 			}
 			reenc := reencFlags.resolve(cmd, settings)
+			includeCovers, includeOST := extras.resolve(cmd, settings)
+			var (
+				client     *anitsu.Client
+				catEntries []catalog.Entry
+			)
+			if includeCovers || includeOST {
+				catEntries = loadCombinedCatalogForTargets(ctx, []string{"remote:" + target}, false, nil)
+			}
+			if includeOST {
+				client = tryOptionalAnitsuClient(ctx)
+			}
 
 			pr := NewProgressRenderer(os.Stderr)
 			tracker := transfer.NewTracker(filepath.Base(target), pr.Update)
 
 			res, err := archive.Restore(ctx, target, archive.RestoreOptions{
-				DestDir:     dest,
-				Password:    pass,
-				SelectPaths: selectors,
-				Force:       force,
-				RcloneBin:   settings.RcloneBin,
-				RcloneFlags: settings.RcloneFlags,
-				Reencode:    reenc,
-				Tracker:     tracker,
+				DestDir:       dest,
+				Password:      pass,
+				SelectPaths:   selectors,
+				Force:         force,
+				RcloneBin:     settings.RcloneBin,
+				RcloneFlags:   settings.RcloneFlags,
+				Reencode:      reenc,
+				IncludeCovers: includeCovers,
+				IncludeOST:    includeOST,
+				Client:        client,
+				Catalog:       catEntries,
+				Tracker:       tracker,
 			})
 			snap := tracker.Snapshot()
 			pr.Finish(snap)
@@ -350,5 +369,109 @@ func newRemoteRestoreCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha interativamente")
 	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
 	reencFlags.register(cmd)
+	extras.register(cmd)
+	return cmd
+}
+
+func newRemoteExtrasCmd() *cobra.Command {
+	var (
+		remoteDir string
+		outDir    string
+		refresh   bool
+		extras    cliExtrasFlags
+	)
+	cmd := &cobra.Command{
+		Use:     "extras <alvos-remotos...>",
+		Aliases: []string{"ost", "cover", "covers"},
+		Short:   "Baixa capa (cover.jpg) e/ou OST para animes remotos (.tar.enc ou pastas rclone)",
+		Args:    cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			settings, _ := config.Load()
+
+			baseRemote := nonEmpty(remoteDir, settings.DefaultRemote)
+			dest := strings.TrimSpace(outDir)
+			if dest == "" {
+				dest = settings.DownloadDir
+			}
+
+			includeCovers := true
+			includeOST := true
+			called := strings.ToLower(cmd.CalledAs())
+			if (called == "cover" || called == "covers") && !cmd.Flags().Changed("ost") && !cmd.Flags().Changed("no-ost") {
+				includeOST = false
+			}
+			if called == "ost" && !cmd.Flags().Changed("covers") && !cmd.Flags().Changed("no-covers") {
+				includeCovers = false
+			}
+			if cmd.Flags().Changed("covers") {
+				includeCovers = extras.covers
+			}
+			if extras.noCovers {
+				includeCovers = false
+			}
+			if cmd.Flags().Changed("ost") {
+				includeOST = extras.ost
+			}
+			if extras.noOST {
+				includeOST = false
+			}
+			if !includeCovers && !includeOST {
+				return errors.New("nenhum extra selecionado (capa e OST desativados)")
+			}
+
+			resolvedTargets := make([]string, 0, len(args))
+			for _, raw := range args {
+				pt := paths.ParseTarget(raw)
+				switch pt.Kind {
+				case paths.TargetRemotePartial, paths.TargetLocal, paths.TargetNyaa:
+					resolvedTargets = append(resolvedTargets, raw)
+				case paths.TargetDir:
+					continue
+				default:
+					if paths.IsWorldsubTarget(raw) {
+						resolvedTargets = append(resolvedTargets, raw)
+						continue
+					}
+					resolved := archive.ResolveRemoteArchiveTarget(ctx, baseRemote, raw, settings.RcloneBin)
+					if strings.HasSuffix(strings.ToLower(resolved), ".tar.enc") {
+						resolved = "remote:" + resolved
+					}
+					resolvedTargets = append(resolvedTargets, resolved)
+				}
+			}
+
+			catEntries := loadCombinedCatalogForTargets(ctx, resolvedTargets, refresh, nil)
+			var client *anitsu.Client
+			if includeOST {
+				client = tryOptionalAnitsuClient(ctx)
+			}
+
+			pr := NewProgressRenderer(os.Stderr)
+			tracker := transfer.NewTracker("Extras remotos", pr.Update)
+			saved, err := transfer.DownloadExtrasOnly(ctx, client, resolvedTargets, transfer.PlanExtrasOptions{
+				Client:        client,
+				Catalog:       catEntries,
+				IncludeCovers: includeCovers,
+				IncludeOST:    includeOST,
+			}, transfer.LocalDownloadOptions{
+				DestDir:     dest,
+				Threads:     settings.Threads,
+				Concurrency: 3,
+				Tracker:     tracker,
+			})
+			snap := tracker.Snapshot()
+			pr.Finish(snap)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("%d arquivo(s) de extras salvo(s) em %s.\n", saved, dest)
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&remoteDir, "remote", "r", "", "Diretório remoto rclone base (padrão: default_remote)")
+	cmd.Flags().StringVarP(&outDir, "out", "o", "", "Diretório de destino local (padrão: download_dir configurado)")
+	cmd.Flags().BoolVar(&refresh, "refresh", false, "Atualizar catálogo antes de buscar capas")
+	extras.register(cmd)
 	return cmd
 }

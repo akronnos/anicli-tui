@@ -144,14 +144,52 @@ func requireClientForTargets(ctx context.Context, targets []string) (*anitsu.Cli
 	return client, settings, nil
 }
 
+func tryOptionalAnitsuClient(ctx context.Context) *anitsu.Client {
+	settings, err := config.Load()
+	if err != nil {
+		return nil
+	}
+	sess, err := auth.LoadSession()
+	if err != nil {
+		return nil
+	}
+	if auth.NeedsRefresh(sess, time.Now().Unix()) {
+		if refreshed, rerr := auth.Refresh(ctx, sess); rerr == nil {
+			sess = refreshed
+			_ = auth.SaveSession(sess)
+		}
+	}
+	base := settings.BaseURL
+	if config.IsWorldsubBaseURL(base) {
+		base = ""
+	}
+	client, err := anitsu.NewClientWithSession(base, sess, true)
+	if err != nil {
+		return nil
+	}
+	return client
+}
+
 func loadCombinedCatalogForTargets(ctx context.Context, targets []string, refresh bool, onProgress func(done, total int)) []catalog.Entry {
 	wantAnitsu := len(targets) == 0
 	wantWorldsub := len(targets) == 0
 	for _, t := range targets {
-		if paths.IsWorldsubTarget(t) {
-			wantWorldsub = true
-		} else if strings.TrimSpace(t) != "" {
+		pt := paths.ParseTarget(t)
+		switch pt.Kind {
+		case paths.TargetRemotePartial, paths.TargetLocal, paths.TargetNyaa:
 			wantAnitsu = true
+			wantWorldsub = true
+		case paths.TargetDir:
+			continue
+		default:
+			if paths.IsWorldsubTarget(t) {
+				wantWorldsub = true
+			} else if strings.Contains(pt.AnitsuPath, ":") && !strings.HasPrefix(strings.ToLower(pt.AnitsuPath), "http") {
+				wantAnitsu = true
+				wantWorldsub = true
+			} else if strings.TrimSpace(t) != "" {
+				wantAnitsu = true
+			}
 		}
 	}
 	var anitsuEntries, wsEntries []catalog.Entry
@@ -1016,6 +1054,41 @@ func (f *cliReencodeFlags) resolve(cmd *cobra.Command, settings config.Settings)
 	return out
 }
 
+type cliLayoutFlags struct {
+	mkdirs  []string
+	renames []string
+	unwrap  []string
+	wrapAll string
+}
+
+func (f *cliLayoutFlags) register(cmd *cobra.Command) {
+	cmd.Flags().StringArrayVar(&f.mkdirs, "mkdir", nil, "Criar nova(s) pasta(s) vazia(s) no contêiner/destino (repetível)")
+	cmd.Flags().StringArrayVar(&f.renames, "rename", nil, "Renomear pasta no layout: pasta_antiga=novo_nome (repetível)")
+	cmd.Flags().StringArrayVar(&f.unwrap, "unwrap", nil, "Remover nível de subpasta no layout (repetível)")
+	cmd.Flags().StringVar(&f.wrapAll, "wrap", "", "Agrupar todos os itens sob uma pasta raiz comum")
+}
+
+func (f cliLayoutFlags) apply(targets []string) ([]string, error) {
+	out := append([]string(nil), targets...)
+	for _, dir := range f.mkdirs {
+		out, _ = paths.LayoutCreateFolder(out, dir)
+	}
+	for _, spec := range f.renames {
+		oldDir, newName, err := paths.ParseRenameSpec(spec)
+		if err != nil {
+			return nil, err
+		}
+		out, _ = paths.LayoutRenameFolder(out, oldDir, newName)
+	}
+	for _, uw := range f.unwrap {
+		out, _ = paths.LayoutUnwrapFolder(out, uw)
+	}
+	if strings.TrimSpace(f.wrapAll) != "" {
+		out, _ = paths.LayoutWrapAll(out, f.wrapAll)
+	}
+	return out, nil
+}
+
 // --- Download command ---
 
 func newDownloadCmd() *cobra.Command {
@@ -1030,6 +1103,7 @@ func newDownloadCmd() *cobra.Command {
 		passwordStdin bool
 		extras        cliExtrasFlags
 		reencFlags    cliReencodeFlags
+		layoutFlags   cliLayoutFlags
 	)
 	cmd := &cobra.Command{
 		Use:   "download [caminhos...]",
@@ -1040,8 +1114,12 @@ func newDownloadCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			targets, err = layoutFlags.apply(targets)
+			if err != nil {
+				return err
+			}
 			tg := paths.PartitionAllTargets(targets)
-			anitsuT, localT, remoteT, nyaaT := tg.Anitsu, tg.Locals, tg.Remotes, tg.Nyaas
+			anitsuT, localT, remoteT, nyaaT, emptyDirs := tg.Anitsu, tg.Locals, tg.Remotes, tg.Nyaas, tg.EmptyDirs
 
 			var (
 				client   *anitsu.Client
@@ -1057,10 +1135,8 @@ func newDownloadCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if includeOST := extras.ost && !extras.noOST; includeOST {
-					if c, _, cerr := requireClient(ctx); cerr == nil {
-						client = c
-					}
+				if _, wantOST := extras.resolve(cmd, settings); wantOST {
+					client = tryOptionalAnitsuClient(ctx)
 				}
 			}
 
@@ -1085,7 +1161,7 @@ func newDownloadCmd() *cobra.Command {
 				effSeedRatio = seedRatio
 			}
 
-			if len(localT) > 0 || len(remoteT) > 0 || len(nyaaT) > 0 || tg.HasDestOverrides {
+			if len(localT) > 0 || len(remoteT) > 0 || len(nyaaT) > 0 || len(emptyDirs) > 0 || tg.HasCustomLayout() {
 				var remotePass string
 				if len(remoteT) > 0 {
 					remotePass, err = config.ResolvePassword(settings, config.PasswordOptions{
@@ -1098,8 +1174,8 @@ func newDownloadCmd() *cobra.Command {
 					}
 				}
 				var catEntries []catalog.Entry
-				if (len(anitsuT) > 0 || len(nyaaT) > 0) && (includeCovers || includeOST) {
-					catEntries = loadCombinedCatalogForTargets(ctx, anitsuT, false, nil)
+				if includeCovers || includeOST {
+					catEntries = loadCombinedCatalogForTargets(ctx, targets, false, nil)
 				}
 				renderer := NewProgressRenderer(os.Stderr)
 				tracker := transfer.NewTracker("Download", renderer.Update)
@@ -1192,6 +1268,7 @@ func newDownloadCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&outDir, "out", "o", "", "Diretório de destino local")
 	extras.register(cmd)
 	reencFlags.register(cmd)
+	layoutFlags.register(cmd)
 	cmd.Flags().IntVarP(&threads, "threads", "t", 0, "Conexões HTTP Range por arquivo")
 	cmd.Flags().IntVarP(&concurrency, "concurrency", "c", 0, "Arquivos simultâneos")
 	cmd.Flags().BoolVar(&force, "force", false, "Sobrescrever arquivos já existentes")
@@ -1221,6 +1298,7 @@ func newStreamCmd() *cobra.Command {
 		stageFirst     bool
 		extras         cliExtrasFlags
 		reencFlags     cliReencodeFlags
+		layoutFlags    cliLayoutFlags
 	)
 	cmd := &cobra.Command{
 		Use:   "stream [caminhos...]",
@@ -1228,6 +1306,10 @@ func newStreamCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			targets, err := collectTargets(args, listFile)
+			if err != nil {
+				return err
+			}
+			targets, err = layoutFlags.apply(targets)
 			if err != nil {
 				return err
 			}
@@ -1245,6 +1327,9 @@ func newStreamCmd() *cobra.Command {
 				settings, err = config.Load()
 				if err != nil {
 					return err
+				}
+				if _, wantOST := extras.resolve(cmd, settings); wantOST {
+					client = tryOptionalAnitsuClient(ctx)
 				}
 			}
 
@@ -1310,7 +1395,7 @@ func newStreamCmd() *cobra.Command {
 				}
 
 				var res transfer.StreamResult
-				if len(localPart) > 0 || len(remPart) > 0 || len(nyaaPart) > 0 || tgBatch.HasDestOverrides {
+				if len(localPart) > 0 || len(remPart) > 0 || len(nyaaPart) > 0 || tgBatch.HasCustomLayout() {
 					if client == nil && includeOST && len(nyaaPart) > 0 {
 						if c, _, cerr := requireClient(ctx); cerr == nil {
 							client = c
@@ -1420,6 +1505,7 @@ func newStreamCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&remoteDir, "remote", "r", "", "Destino rclone (ex.: gdrive:Animes)")
 	extras.register(cmd)
 	reencFlags.register(cmd)
+	layoutFlags.register(cmd)
 	cmd.Flags().IntVarP(&threads, "threads", "t", 0, "Conexões HTTP Range paralelas alimentando o buffer RAM")
 	cmd.Flags().IntVar(&chunkMB, "chunk-mb", 0, "Tamanho do bloco HTTP Range em MiB")
 	cmd.Flags().IntVar(&ramMB, "ram-mb", 0, "Limite do buffer em RAM em MiB (zero disco)")
@@ -1448,6 +1534,7 @@ func newUploadCmd() *cobra.Command {
 		flat           bool
 		stageFirst     bool
 		reencFlags     cliReencodeFlags
+		layoutFlags    cliLayoutFlags
 	)
 	cmd := &cobra.Command{
 		Use:   "upload <caminhos-locais...>",
@@ -1494,37 +1581,85 @@ func newUploadCmd() *cobra.Command {
 				if perEntry && len(batches) > 1 {
 					cName = ""
 				}
-				plan, perr := transfer.BuildLocalPlan(batch)
-				if perr != nil {
-					return perr
+				rawTargets := make([]string, 0, len(batch))
+				for _, b := range batch {
+					pt := paths.ParseTarget(b)
+					switch pt.Kind {
+					case paths.TargetLocal, paths.TargetDir:
+						rawTargets = append(rawTargets, pt.Raw)
+					default:
+						formatted := paths.FormatLocalTarget(pt.AnitsuPath)
+						if formatted != "" && pt.DestOverride != "" {
+							formatted += " => " + pt.DestOverride
+						}
+						if formatted != "" {
+							rawTargets = append(rawTargets, formatted)
+						}
+					}
 				}
-				finalContainer := paths.ContainerFilename(cName, plan.DefaultContainerName())
-				if len(batches) > 1 {
-					fmt.Fprintf(os.Stderr, "\n[%d/%d] Enviando: %s (%d arquivo(s))\n", idx+1, len(batches), finalContainer, len(plan.Items))
+				rawTargets, lerr := layoutFlags.apply(rawTargets)
+				if lerr != nil {
+					return lerr
+				}
+				tgBatch := paths.PartitionAllTargets(rawTargets)
+				var res transfer.StreamResult
+				if tgBatch.HasCustomLayout() {
+					tree := paths.BuildLayoutTree(rawTargets)
+					finalContainer := paths.ContainerFilename(cName, tree.ContainerName)
+					fmt.Fprintf(os.Stderr, "Contêiner personalizado: %s | %d item(ns)\n", finalContainer, len(rawTargets))
+					renderer := NewProgressRenderer(os.Stderr)
+					tracker := transfer.NewTracker(finalContainer, renderer.Update)
+					res, err = archive.StreamMixed(ctx, nil, rawTargets, archive.MixedStreamOptions{
+						StreamOptions: transfer.StreamOptions{
+							RemoteDir:      remoteDir,
+							ContainerName:  cName,
+							Flat:           flat,
+							Password:       pass,
+							Threads:        settings.Threads,
+							ChunkSizeMB:    settings.ChunkSizeMB,
+							RAMBufferMB:    settings.RAMBufferMB,
+							DriveChunkSize: driveChunkSize,
+							RcloneBin:      settings.RcloneBin,
+							RcloneFlags:    extraFlags,
+							SkipExisting:   skipExisting,
+							Reencode:       reenc,
+							Tracker:        tracker,
+						},
+					})
+					renderer.Finish(tracker.Snapshot())
 				} else {
-					fmt.Fprintf(os.Stderr, "Contêiner: %s | Pasta interna: %s/ | %d arquivo(s)\n",
-						finalContainer, nonEmpty(plan.CommonDirName, "."), len(plan.Items))
+					plan, perr := transfer.BuildLocalPlan(batch)
+					if perr != nil {
+						return perr
+					}
+					finalContainer := paths.ContainerFilename(cName, plan.DefaultContainerName())
+					if len(batches) > 1 {
+						fmt.Fprintf(os.Stderr, "\n[%d/%d] Enviando: %s (%d arquivo(s))\n", idx+1, len(batches), finalContainer, len(plan.Items))
+					} else {
+						fmt.Fprintf(os.Stderr, "Contêiner: %s | Pasta interna: %s/ | %d arquivo(s)\n",
+							finalContainer, nonEmpty(plan.CommonDirName, "."), len(plan.Items))
+					}
+
+					renderer := NewProgressRenderer(os.Stderr)
+					tracker := transfer.NewTracker(finalContainer, renderer.Update)
+
+					res, err = transfer.UploadLocalToRemote(ctx, batch, transfer.StreamOptions{
+						RemoteDir:      remoteDir,
+						ContainerName:  cName,
+						Flat:           flat,
+						Password:       pass,
+						Threads:        settings.Threads,
+						ChunkSizeMB:    settings.ChunkSizeMB,
+						RAMBufferMB:    settings.RAMBufferMB,
+						DriveChunkSize: driveChunkSize,
+						RcloneBin:      settings.RcloneBin,
+						RcloneFlags:    extraFlags,
+						SkipExisting:   skipExisting,
+						Reencode:       reenc,
+						Tracker:        tracker,
+					})
+					renderer.Finish(tracker.Snapshot())
 				}
-
-				renderer := NewProgressRenderer(os.Stderr)
-				tracker := transfer.NewTracker(finalContainer, renderer.Update)
-
-				res, err := transfer.UploadLocalToRemote(ctx, batch, transfer.StreamOptions{
-					RemoteDir:      remoteDir,
-					ContainerName:  cName,
-					Flat:           flat,
-					Password:       pass,
-					Threads:        settings.Threads,
-					ChunkSizeMB:    settings.ChunkSizeMB,
-					RAMBufferMB:    settings.RAMBufferMB,
-					DriveChunkSize: driveChunkSize,
-					RcloneBin:      settings.RcloneBin,
-					RcloneFlags:    extraFlags,
-					SkipExisting:   skipExisting,
-					Reencode:       reenc,
-					Tracker:        tracker,
-				})
-				renderer.Finish(tracker.Snapshot())
 				if err != nil {
 					return err
 				}
@@ -1550,6 +1685,7 @@ func newUploadCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&containerName, "container", "n", "", "Nome do contêiner (padrão: nome do anime)")
 	cmd.Flags().StringVarP(&remoteDir, "remote", "r", "", "Destino rclone (ex.: gdrive:Animes)")
 	reencFlags.register(cmd)
+	layoutFlags.register(cmd)
 	cmd.Flags().StringVar(&driveChunkSize, "drive-chunk-size", "", "Tamanho de chunk Google Drive do rclone (ex.: 64M)")
 	cmd.Flags().StringArrayVar(&rcloneFlags, "rclone-flag", nil, "Flag extra repassada ao rclone rcat (repetível)")
 	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha interativamente")
@@ -1570,7 +1706,7 @@ func newCoversCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "covers [caminhos...]",
-		Short: "Baixa apenas as capas (cover.jpg) para os animes selecionados ou lista",
+		Short: "Baixa apenas as capas (cover.jpg) para Anitsu, World Cloud, Nyaa, local ou remoto (.tar.enc / rclone)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			settings, _ := config.Load()
