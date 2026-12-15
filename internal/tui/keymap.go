@@ -35,6 +35,7 @@ func (m *Model) contextBinds() []keyBind {
 			kb(" ", "Espaço", "Marcar", "Marcar/desmarcar item"),
 			kb("d", "d", "Baixar", "Baixar (capa/OST/FFmpeg)"),
 			kb("s", "s", "Stream", "Stream criptografado .tar.enc"),
+			kb("P", "P", "Assistir", "Assistir no player (mpv/VLC/app) do episódio em foco em diante"),
 			kb("i", "i", "Info", "Inspecionar vídeo (nota de qualidade)"),
 			kb("backspace", "Bksp", "Voltar", "Voltar à pasta pai"),
 			kb("f", "f", "Filtrar", "Filtrar pasta atual"),
@@ -54,6 +55,7 @@ func (m *Model) contextBinds() []keyBind {
 				kb(" ", "Espaço", "Marcar", "Marcar/desmarcar torrent"),
 				kb("d", "d", "Baixar", "Baixar torrent"),
 				kb("s", "s", "Stream", "Stream do torrent para .tar.enc"),
+				kb("P", "P", "Assistir", "Assistir torrent no player (baixa sob demanda)"),
 				kb("f", "f", "Editar", "Editar busca"),
 				kb("t", "t", "Anitsu", "Voltar à busca Anitsu + Catálogo"),
 				kb("C", "C", "Categ.", "Trocar categoria Nyaa"),
@@ -71,6 +73,7 @@ func (m *Model) contextBinds() []keyBind {
 			kb(" ", "Espaço", "Marcar", "Marcar/desmarcar resultado"),
 			kb("d", "d", "Baixar", "Baixar (capa/OST/FFmpeg)"),
 			kb("s", "s", "Stream", "Stream criptografado .tar.enc"),
+			kb("P", "P", "Assistir", "Assistir no player externo"),
 			kb("f", "f", "Editar", "Editar texto da busca"),
 			kb("t", "t", "Nyaa", "Buscar torrents no Nyaa"),
 			kb("i", "i", "Info", "Inspecionar vídeo"),
@@ -88,6 +91,7 @@ func (m *Model) contextBinds() []keyBind {
 			kb(" ", "Espaço", "Marcar", "Marcar/desmarcar anime"),
 			kb("d", "d", "Baixar", "Baixar (capa/OST/FFmpeg)"),
 			kb("s", "s", "Stream", "Stream criptografado .tar.enc"),
+			kb("P", "P", "Assistir", "Assistir anime no player externo"),
 			kb("/", "/", "Filtrar", "Filtrar catálogo"),
 			kb("]", "]", "Letra+", "Próxima letra"),
 			kb("[", "[", "", "Letra anterior"),
@@ -114,6 +118,7 @@ func (m *Model) contextBinds() []keyBind {
 			kb("d", "d", "Baixar", "Baixar animes marcados"),
 			kb("s", "s", "Stream", "Stream criptografado .tar.enc"),
 			kb("o", "o", "Só ✓", "Mostrar só disponíveis no Anitsu"),
+			kb("P", "P", "", "Assistir no player externo"),
 			kb("S", "S", "Ordem", "Trocar ordenação"),
 			kb("a", "a", "", "Filtro: Assistindo"),
 			kb("p", "p", "", "Filtro: Planejado"),
@@ -135,6 +140,7 @@ func (m *Model) contextBinds() []keyBind {
 			kb("d", "d", "Baixar", "Baixar itens da lista"),
 			kb("s", "s", "Stream", "Stream (1 contêiner combinado)"),
 			kb("S", "S", "Separ.", "Stream (1 contêiner por item)"),
+			kb("P", "P", "", "Assistir itens da lista no player"),
 			kb("n", "n", "Nova", "Nova lista a partir da seleção"),
 			kb("x", "x", "Excluir", "Excluir lista"),
 			kb("i", "i", "", "Importar lista (arquivo/URL)"),
@@ -150,6 +156,7 @@ func (m *Model) contextBinds() []keyBind {
 			kb("enter", "Enter", "Abrir", "Abrir pasta / espiar contêiner"),
 			kb(" ", "Espaço", "Marcar", "Marcar contêiner .tar.enc"),
 			kb("r", "r", "Restaurar", "Restaurar contêiner"),
+			kb("P", "P", "Assistir", "Assistir vídeo, pasta ou contêiner no player (descriptografa sob demanda)"),
 			kb("i", "i", "Info", "Inspecionar vídeo dentro do contêiner"),
 			kb("g", "g", "Remoto", "Trocar pasta/remoto rclone"),
 			kb("backspace", "Bksp", "Subir", "Subir uma pasta"),
@@ -170,6 +177,7 @@ func (m *Model) contextBinds() []keyBind {
 			kb("enter", "Enter", "Abrir", "Abrir pasta"),
 			kb(" ", "Espaço", "Marcar", "Marcar arquivo/pasta local"),
 			kb("s", "s", "Upload", "Upload criptografado .tar.enc"),
+			kb("P", "P", "Assistir", "Assistir no player externo"),
 			kb("backspace", "Bksp", "Subir", "Subir uma pasta"),
 			kb("n", "n", "Pasta", "Nova pasta"),
 			kb("R", "R", "Renom.", "Renomear"),
@@ -184,11 +192,19 @@ func (m *Model) contextBinds() []keyBind {
 			kb("c", "c", "", "Limpar seleção"),
 		}
 	case TabTransfers:
+		if j := m.focusedJob(); j != nil && j.Kind == jobKindPlay && !j.Done {
+			return []keyBind{
+				kb("enter", "Enter", "Abrir", "Abrir reprodução ▶ (episódios e URLs)"),
+				kb("x", "x", "Parar", "Parar reprodução (encerra o servidor)"),
+				kb("c", "c", "Limpar", "Limpar concluídas"),
+			}
+		}
 		return []keyBind{
 			kb("p", "p", "Pausar", "Pausar/retomar transferência"),
 			kb("x", "x", "Cancelar", "Cancelar / remover da fila"),
 			kb("u", "u", "Priorizar", "Subir na fila"),
 			kb("c", "c", "Limpar", "Limpar concluídas"),
+			kb("enter", "Enter", "", "Abrir reprodução ▶ (episódios e URLs)"),
 		}
 	case TabSettings:
 		return []keyBind{

@@ -1,0 +1,666 @@
+package player
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/anacrolix/torrent"
+
+	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/archive"
+	"anicli-tui/internal/nyaa"
+	"anicli-tui/internal/paths"
+	"anicli-tui/internal/transfer"
+)
+
+// maxRangeSkip bounds how far we drain an upstream that ignored a Range
+// request before giving up (serving wrong bytes is never an option).
+const maxRangeSkip = 8 << 20
+
+// ResolveOptions configures how targets become playable items.
+type ResolveOptions struct {
+	Client     *anitsu.Client                   // Anitsu Cloud / World Cloud targets
+	Password   string                           // .tar.enc containers
+	IndexCache map[string]*archive.ArchiveIndex // cached peek indexes by archive target (read-only)
+	// KnownSizes holds sizes the caller already listed (Anitsu/rclone files,
+	// archives), keyed by target; media files found here skip their probe.
+	KnownSizes      map[string]int64
+	RcloneBin       string
+	RcloneFlags     []string
+	NyaaBaseURL     string
+	TempDir         string // parent for the torrent stage dir
+	FallbackTempDir string
+	Tracker         *transfer.Tracker // receives torrent metadata stage messages
+	OnStatus        func(string)
+	// OnIndex reports archive indexes peeked (or re-peeked) while resolving,
+	// so callers can refresh their cache.
+	OnIndex func(archiveTarget string, idx *archive.ArchiveIndex)
+
+	TorrentPeers      []torrent.PeerInfo // direct peers (tests)
+	DisableTorrentNet bool               // no DHT/trackers (tests)
+}
+
+func (o ResolveOptions) status(s string) {
+	if o.OnStatus != nil {
+		o.OnStatus(s)
+	}
+}
+
+type targetKind int
+
+const (
+	kindSkip    targetKind = iota
+	kindNyaa               // nyaa:<src>[|<file>], magnets, Nyaa URLs
+	kindArchive            // encrypted .tar.enc container (whole or remote:<arch>|<entry>)
+	kindLocal              // local file or folder
+	kindRclone             // plain file or folder on an rclone remote
+	kindAnitsu             // Anitsu Cloud / World Cloud path
+)
+
+type classified struct {
+	kind  targetKind
+	src   string // local path, rclone path, archive target or Anitsu path
+	inner string // entry selector inside an archive ("" = everything)
+	label string
+}
+
+// sourcePart drops a " => dest" placement override (irrelevant for playback).
+func sourcePart(raw string) string {
+	s := strings.TrimSpace(raw)
+	for i := len(s) - 4; i >= 0; i-- {
+		if (s[i] == ' ' || s[i] == '\t') && s[i+1] == '=' && s[i+2] == '>' && (s[i+3] == ' ' || s[i+3] == '\t') {
+			return strings.TrimSpace(s[:i])
+		}
+	}
+	return s
+}
+
+func absLocal(p string) string {
+	p = paths.ExpandLocalPath(p)
+	if abs, err := filepath.Abs(p); err == nil {
+		return abs
+	}
+	return p
+}
+
+func classify(raw string) classified {
+	src := sourcePart(raw)
+	if src == "" || strings.HasPrefix(src, "#") {
+		return classified{kind: kindSkip}
+	}
+	_, label, _ := paths.FormatTargetDisplay(src)
+	pt := paths.ParseTarget(src)
+	c := classified{label: label}
+	switch pt.Kind {
+	case paths.TargetDir:
+		c.kind = kindSkip
+	case paths.TargetNyaa:
+		c.kind, c.src = kindNyaa, pt.NyaaSource
+	case paths.TargetRemotePartial:
+		c.kind, c.src, c.inner = kindArchive, pt.RemoteArchive, strings.Trim(pt.InnerPath, "/")
+	case paths.TargetLocal:
+		c.kind, c.src = kindLocal, absLocal(pt.LocalPath)
+	default:
+		switch {
+		case paths.IsWorldsubTarget(src):
+			c.kind, c.src = kindAnitsu, pt.AnitsuPath
+		case isExistingLocal(src):
+			c.kind, c.src = kindLocal, absLocal(src)
+		case archive.IsRcloneRemotePath(src):
+			c.kind, c.src = kindRclone, src
+		default:
+			c.kind, c.src = kindAnitsu, pt.AnitsuPath
+		}
+	}
+	if (c.kind == kindLocal || c.kind == kindRclone) && archive.IsArchiveName(c.src) {
+		c.kind = kindArchive
+	}
+	return c
+}
+
+// Needs is what resolving a set of targets requires.
+type Needs struct {
+	Anitsu   []string // Anitsu/World Cloud paths (need an Anitsu client)
+	Password bool     // some target is (inside) an encrypted .tar.enc container
+	Torrent  bool     // some target is a Nyaa torrent
+}
+
+// NeedsFor reports, without any I/O beyond local stats, what Resolve will
+// need for targets, so callers ask for a login or password only when needed.
+func NeedsFor(targets []string) Needs {
+	var n Needs
+	for _, t := range targets {
+		switch c := classify(t); c.kind {
+		case kindAnitsu:
+			n.Anitsu = append(n.Anitsu, c.src)
+		case kindArchive:
+			n.Password = true
+		case kindNyaa:
+			n.Torrent = true
+		}
+	}
+	return n
+}
+
+// Resolve turns targets (Anitsu/World Cloud paths, local:/plain local paths,
+// rclone paths, remote:<arch>|<entry>, nyaa:<src>|<file>) into a Library of
+// playable items, in target order. Folders expand to their videos (natural
+// order) or, when they hold no video, to their audio tracks.
+//
+// ctx must outlive the returned Library: torrent sessions and rclone serve
+// processes opened here stay alive until Library.Close.
+func Resolve(ctx context.Context, targets []string, opts ResolveOptions) (*Library, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(opts.KnownSizes) > 0 {
+		known := make(map[string]int64, len(opts.KnownSizes)*2)
+		for k, v := range opts.KnownSizes {
+			known[k] = v
+			if c := classify(k); c.src != "" {
+				known[c.src] = v
+			}
+		}
+		opts.KnownSizes = known
+	}
+	lib := &Library{}
+	seen := make(map[string]bool)
+	add := func(items []Item) {
+		for _, it := range items {
+			if seen[it.Origin] {
+				continue
+			}
+			seen[it.Origin] = true
+			lib.Items = append(lib.Items, it)
+		}
+	}
+	var firstErr error
+	fail := func(label string, err error) {
+		if firstErr == nil {
+			firstErr = err
+		}
+		lib.Warnings = append(lib.Warnings, label+": "+err.Error())
+	}
+
+	nyaaDone := false
+	archDone := make(map[string]bool)
+	for _, raw := range targets {
+		if err := ctx.Err(); err != nil {
+			lib.Close()
+			return nil, err
+		}
+		c := classify(raw)
+		var (
+			items []Item
+			err   error
+		)
+		switch c.kind {
+		case kindSkip:
+			continue
+		case kindNyaa:
+			if nyaaDone {
+				continue
+			}
+			nyaaDone = true
+			items, err = resolveNyaa(ctx, lib, targets, opts)
+		case kindArchive:
+			if archDone[c.src] {
+				continue
+			}
+			archDone[c.src] = true
+			items, err = resolveArchive(ctx, lib, c.src, archiveSelectors(targets, c.src), opts)
+		case kindLocal:
+			items, err = resolveLocal(ctx, c.src, opts)
+		case kindRclone:
+			items, err = resolveRclone(ctx, lib, c.src, opts)
+		default:
+			items, err = resolveAnitsu(ctx, c.src, opts)
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				lib.Close()
+				return nil, ctx.Err()
+			}
+			fail(c.label, err)
+			continue
+		}
+		if len(items) == 0 {
+			fail(c.label, errors.New("nenhum vídeo ou áudio encontrado"))
+			continue
+		}
+		add(items)
+	}
+	if len(lib.Items) == 0 {
+		lib.Close()
+		if firstErr != nil {
+			return nil, firstErr
+		}
+		return nil, errors.New("nenhum vídeo ou áudio encontrado nos alvos selecionados")
+	}
+	return lib, nil
+}
+
+func isExistingLocal(raw string) bool {
+	p := paths.ExpandLocalPath(raw)
+	if !filepath.IsAbs(p) && !strings.HasPrefix(p, ".") {
+		return false // bare names are Anitsu paths ("Animes/…")
+	}
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+// archiveSelectors collects every entry selector requested for arch; nil
+// means the whole container.
+func archiveSelectors(targets []string, arch string) []string {
+	var sels []string
+	for _, t := range targets {
+		c := classify(t)
+		if c.kind != kindArchive || c.src != arch {
+			continue
+		}
+		if c.inner == "" {
+			return nil
+		}
+		sels = append(sels, c.inner)
+	}
+	return sels
+}
+
+// ordered returns the indexes picked by pickMedia sorted naturally by name.
+func ordered(names []string) []int {
+	idx := pickMedia(names)
+	sort.SliceStable(idx, func(a, b int) bool {
+		return paths.NaturalCompare(names[idx[a]], names[idx[b]]) < 0
+	})
+	return idx
+}
+
+func resolveAnitsu(ctx context.Context, target string, opts ResolveOptions) ([]Item, error) {
+	if opts.Client == nil {
+		return nil, errors.New("não autenticado no Anitsu (execute `anicli login` ou use o modo World Cloud)")
+	}
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return nil, errors.New("caminho vazio")
+	}
+	var files []anitsu.RemoteFile
+	if size := opts.KnownSizes[target]; size > 0 && IsMedia(target) {
+		files = []anitsu.RemoteFile{{RemotePath: target, Size: size}} // already listed: no probe
+	} else {
+		opts.status("Mapeando " + lastSegment(target) + "...")
+		var err error
+		if files, err = opts.Client.ResolveTargets(ctx, []string{target}, nil); err != nil {
+			return nil, err
+		}
+	}
+	names := make([]string, len(files))
+	for i, f := range files {
+		names[i] = f.RemotePath
+	}
+	idx := ordered(names)
+	picked := make([]string, len(idx))
+	for i, j := range idx {
+		picked[i] = names[j]
+	}
+	titles := relTitles(picked)
+	items := make([]Item, 0, len(idx))
+	for i, j := range idx {
+		rf := files[j]
+		badge := "[Anitsu]"
+		if paths.IsWorldsubTarget(rf.RemotePath) || opts.Client.IsPublicOnly() {
+			badge = "[World]"
+		}
+		items = append(items, Item{
+			Name:   lastSegment(rf.RemotePath),
+			Title:  titles[i],
+			Size:   rf.Size,
+			Badge:  badge,
+			Origin: rf.RemotePath,
+			OpenAt: anitsuOpener(opts.Client, rf.RemotePath),
+		})
+	}
+	return items, nil
+}
+
+// anitsuOpener streams remotePath from byte off with one open-ended Range
+// request (cookie and session refresh stay inside the process).
+func anitsuOpener(c *anitsu.Client, remotePath string) func(context.Context, int64) (io.ReadCloser, error) {
+	return func(ctx context.Context, off int64) (io.ReadCloser, error) {
+		resp, err := c.OpenDownload(ctx, remotePath, off, -1)
+		if err != nil {
+			return nil, err
+		}
+		if off > 0 {
+			if resp.StatusCode == http.StatusPartialContent {
+				if start, ok := anitsu.ParseContentRangeStart(resp.Header.Get("Content-Range")); ok && start != off {
+					_ = resp.Body.Close()
+					return nil, fmt.Errorf("Content-Range inesperado (%d, pedido %d)", start, off)
+				}
+			} else {
+				// The upstream ignored Range: skip forward instead of serving wrong bytes.
+				if off > maxRangeSkip {
+					_ = resp.Body.Close()
+					return nil, fmt.Errorf("servidor ignorou HTTP Range (offset %d)", off)
+				}
+				if _, err := io.CopyN(io.Discard, resp.Body, off); err != nil {
+					_ = resp.Body.Close()
+					return nil, err
+				}
+			}
+		}
+		return resp.Body, nil
+	}
+}
+
+func resolveLocal(ctx context.Context, p string, opts ResolveOptions) ([]Item, error) {
+	st, err := os.Stat(p)
+	if err != nil {
+		return nil, err
+	}
+	if !st.IsDir() {
+		if !IsMedia(p) {
+			return nil, fmt.Errorf("%s não é um arquivo de vídeo ou áudio", filepath.Base(p))
+		}
+		return []Item{localItem(p, st.Size(), filepath.Base(p))}, nil
+	}
+	opts.status("Mapeando " + filepath.Base(p) + "...")
+	var (
+		files []string
+		sizes = make(map[string]int64)
+	)
+	werr := filepath.WalkDir(p, func(cur string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if cur != p && strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !IsMedia(d.Name()) {
+			return nil
+		}
+		info, ierr := d.Info()
+		if ierr != nil || !info.Mode().IsRegular() {
+			return nil
+		}
+		rel, _ := filepath.Rel(p, cur)
+		rel = filepath.ToSlash(rel)
+		files = append(files, rel)
+		sizes[rel] = info.Size()
+		return nil
+	})
+	if werr != nil {
+		return nil, werr
+	}
+	idx := ordered(files)
+	picked := make([]string, len(idx))
+	for i, j := range idx {
+		picked[i] = files[j]
+	}
+	titles := relTitles(picked) // same compact titles as the other sources
+	items := make([]Item, 0, len(idx))
+	for i, rel := range picked {
+		items = append(items, localItem(filepath.Join(p, filepath.FromSlash(rel)), sizes[rel], titles[i]))
+	}
+	return items, nil
+}
+
+func localItem(p string, size int64, title string) Item {
+	return Item{
+		Name:   filepath.Base(p),
+		Title:  title,
+		Size:   size,
+		Badge:  "[Local]",
+		Origin: p,
+		OpenSeeker: func(context.Context) (io.ReadSeekCloser, error) {
+			return os.Open(p)
+		},
+	}
+}
+
+func resolveArchive(ctx context.Context, lib *Library, arch string, selectors []string, opts ResolveOptions) ([]Item, error) {
+	if opts.Password == "" {
+		return nil, errors.New("senha do contêiner .tar.enc necessária (ANICLI_PASSWORD, default_password ou --ask-password)")
+	}
+	archName := lastSegment(arch)
+	opts.status("Abrindo contêiner " + archName + "...")
+	var cached *archive.ArchiveIndex
+	if opts.IndexCache != nil {
+		cached = opts.IndexCache[arch]
+	}
+	pb, err := archive.OpenPlayback(ctx, arch, archive.PlaybackOptions{
+		Password:    opts.Password,
+		Index:       cached,
+		KnownSize:   opts.KnownSizes[arch],
+		RcloneBin:   opts.RcloneBin,
+		RcloneFlags: opts.RcloneFlags,
+	})
+	if err != nil {
+		return nil, err
+	}
+	lib.AddCloser(func() { _ = pb.Close() })
+	if opts.OnIndex != nil && pb.Index != cached {
+		opts.OnIndex(arch, pb.Index)
+	}
+	entries := pb.Entries(selectors...)
+	names := make([]string, len(entries))
+	for i, e := range entries {
+		names[i] = e.Path
+	}
+	idx := ordered(names)
+	picked := make([]string, len(idx))
+	for i, j := range idx {
+		picked[i] = names[j]
+	}
+	titles := relTitles(picked)
+	items := make([]Item, 0, len(idx))
+	for i, j := range idx {
+		e := entries[j]
+		items = append(items, Item{
+			Name:   lastSegment(e.Path),
+			Title:  titles[i],
+			Size:   e.Size,
+			Badge:  "[Rem]",
+			Origin: paths.FormatRemotePartialTarget(arch, e.Path),
+			OpenAt: func(ctx context.Context, off int64) (io.ReadCloser, error) {
+				return pb.OpenEntryAt(ctx, e, off)
+			},
+		})
+	}
+	return items, nil
+}
+
+func resolveRclone(ctx context.Context, lib *Library, target string, opts ResolveOptions) ([]Item, error) {
+	var st archive.RemoteEntry
+	if size := opts.KnownSizes[target]; size > 0 && IsMedia(target) {
+		st = archive.RemoteEntry{Name: lastSegment(target), RemotePath: target, Size: size} // already listed
+	} else {
+		opts.status("Consultando " + lastSegment(target) + "...")
+		var err error
+		if st, err = archive.StatRemotePath(ctx, opts.RcloneBin, opts.RcloneFlags, target); err != nil {
+			return nil, err
+		}
+	}
+	entries := []archive.RemoteEntry{st}
+	if st.IsDir {
+		listed, lerr := archive.ListRemote(ctx, archive.ListOptions{
+			RemoteDir:   target,
+			Recursive:   true,
+			IncludeAll:  true,
+			RcloneBin:   opts.RcloneBin,
+			RcloneFlags: opts.RcloneFlags,
+		})
+		if lerr != nil {
+			return nil, lerr
+		}
+		entries = entries[:0]
+		for _, e := range listed {
+			if !e.IsDir {
+				entries = append(entries, e)
+			}
+		}
+	}
+	names := make([]string, len(entries))
+	for i, e := range entries {
+		names[i] = e.RemotePath
+	}
+	idx := ordered(names)
+	picked := make([]string, len(idx))
+	for i, j := range idx {
+		picked[i] = names[j]
+	}
+	titles := relTitles(picked)
+	items := make([]Item, 0, len(idx))
+	for i, j := range idx {
+		e := entries[j]
+		ls := &lazySource{target: e.RemotePath, size: e.Size, opts: opts}
+		lib.AddCloser(ls.close)
+		items = append(items, Item{
+			Name:   nonEmpty(e.Name, lastSegment(e.RemotePath)),
+			Title:  titles[i],
+			Size:   e.Size,
+			Badge:  "[rclone]",
+			Origin: e.RemotePath,
+			OpenAt: ls.openAt,
+		})
+	}
+	return items, nil
+}
+
+// lazySource opens an rclone stream source on the first request and keeps
+// it (and its loopback `rclone serve http`) for later seeks. A failed open
+// is retried on the next request.
+type lazySource struct {
+	target string
+	size   int64
+	opts   ResolveOptions
+
+	mu     sync.Mutex
+	src    *archive.RemoteSource
+	closed bool
+}
+
+func (l *lazySource) get(ctx context.Context) (*archive.RemoteSource, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return nil, errors.New("sessão encerrada")
+	}
+	if l.src != nil {
+		return l.src, nil
+	}
+	src, err := archive.OpenRemoteStreamSource(ctx, l.target, l.opts.RcloneBin, l.opts.RcloneFlags, l.size)
+	if err != nil {
+		return nil, err
+	}
+	l.src = src
+	return src, nil
+}
+
+func (l *lazySource) openAt(ctx context.Context, off int64) (io.ReadCloser, error) {
+	if off >= l.size {
+		return io.NopCloser(strings.NewReader("")), nil
+	}
+	src, err := l.get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return src.OpenRangeStream(ctx, off, l.size-off)
+}
+
+func (l *lazySource) close() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.closed = true
+	if l.src != nil {
+		_ = l.src.Close()
+		l.src = nil
+	}
+}
+
+func resolveNyaa(ctx context.Context, lib *Library, targets []string, opts ResolveOptions) ([]Item, error) {
+	var parsed []paths.ParsedTarget
+	for _, t := range targets {
+		if pt := paths.ParseTarget(t); pt.Kind == paths.TargetNyaa && pt.NyaaSource != "" {
+			parsed = append(parsed, pt)
+		}
+	}
+	groups := nyaa.GroupTargets(parsed)
+	opts.status(fmt.Sprintf("Conectando ao swarm (%d torrent(s))...", len(groups)))
+	pb, err := nyaa.OpenPlayback(ctx, groups, nyaa.PlaybackOptions{
+		BaseURL:         opts.NyaaBaseURL,
+		TempDir:         opts.TempDir,
+		FallbackTempDir: opts.FallbackTempDir,
+		ExtraPeers:      opts.TorrentPeers,
+		DisableNet:      opts.DisableTorrentNet,
+		Tracker:         opts.Tracker,
+	})
+	if err != nil {
+		return nil, err
+	}
+	lib.AddCloser(pb.Close)
+	lib.AddStatus(pb.Status)
+
+	// Keep torrent order; inside each torrent, natural path order.
+	var items []Item
+	for start := 0; start < len(pb.Files); {
+		end := start + 1
+		for end < len(pb.Files) && pb.Files[end].Source == pb.Files[start].Source {
+			end++
+		}
+		group := pb.Files[start:end]
+		names := make([]string, len(group))
+		for i, f := range group {
+			names[i] = f.Path
+		}
+		idx := ordered(names)
+		picked := make([]string, len(idx))
+		for i, j := range idx {
+			picked[i] = names[j]
+		}
+		titles := relTitles(picked)
+		for i, j := range idx {
+			f := group[j]
+			items = append(items, Item{
+				Name:       lastSegment(f.Path),
+				Title:      titles[i],
+				Size:       f.Size,
+				Badge:      "[Nyaa]",
+				Origin:     paths.FormatNyaaTarget(f.Source, f.DisplayPath),
+				OpenSeeker: f.Open,
+			})
+		}
+		start = end
+	}
+	return items, nil
+}
+
+func lastSegment(p string) string {
+	p = strings.TrimRight(strings.ReplaceAll(p, "\\", "/"), "/")
+	if p == "" {
+		return ""
+	}
+	return path.Base(p)
+}
+
+func nonEmpty(s, fb string) string {
+	if strings.TrimSpace(s) == "" {
+		return fb
+	}
+	return s
+}

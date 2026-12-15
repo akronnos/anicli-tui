@@ -1,0 +1,988 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/atotto/clipboard"
+	"github.com/aymanbagabas/go-osc52/v2"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+
+	"anicli-tui/internal/archive"
+	"anicli-tui/internal/paths"
+	"anicli-tui/internal/player"
+	"anicli-tui/internal/transfer"
+)
+
+// jobKindPlay marks the Transferências entry of a playback session.
+const jobKindPlay = "play"
+
+// playProc is the part of *player.Process the TUI needs (fakes in tests).
+type playProc interface {
+	Done() <-chan struct{}
+	Err() error
+	HandedOff() bool
+	Kill()
+}
+
+// playState is the live playback session (one at a time: P replaces it).
+// Items are served by a tokenized local HTTP server that external players
+// open by URL, with seeking and M3U playlists.
+type playState struct {
+	seq         int
+	job         *TransferJob
+	label       string
+	focus       string
+	loading     bool
+	err         string
+	warnings    []string
+	sess        *player.Session
+	launcher    player.Launcher
+	launcherErr string
+	proc        playProc
+	procSeq     int
+	launchErr   string
+	cur         int
+	returnModal ModalKind
+	launchIdx   int  // item the last launch started from
+	single      bool // the player ignored the playlist: launch items alone
+}
+
+// playRequest describes what P should play.
+type playRequest struct {
+	targets []string
+	focus   string           // origin of the item to start from (episode under the cursor)
+	label   string           // session label ("" = derived from targets)
+	sizes   map[string]int64 // sizes already listed by the tab (skips probes)
+	ret     ModalKind        // modal to return to on Esc
+}
+
+type msgPlayReady struct {
+	seq      int
+	sess     *player.Session
+	warnings []string
+	indexes  map[string]*archive.ArchiveIndex
+	err      error
+}
+
+type msgPlayEnded struct{ seq int }
+
+type msgPlayerExited struct {
+	seq, procSeq int
+	handedOff    bool
+	err          error
+}
+
+// msgPlaylistIgnored: the player fetched the playlist but never asked for an
+// episode (no M3U support).
+type msgPlaylistIgnored struct{ seq, procSeq int }
+
+// How long a playlist launch is watched (overridable in tests).
+var (
+	playlistGrace    = player.PlaylistGrace
+	playlistWatchMax = 3 * time.Minute
+)
+
+// startPlay resolves the request into a playback session and opens the
+// configured player as soon as the server is ready.
+func (m *Model) startPlay(req playRequest) tea.Cmd {
+	var targets []string
+	for _, t := range req.targets {
+		if t = strings.TrimSpace(t); t != "" {
+			targets = append(targets, t)
+		}
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	pass := ""
+	if player.NeedsFor(targets).Password {
+		if pass = m.effectiveRemotePassword(""); pass == "" {
+			m.setToast("Senha do .tar.enc necessária para assistir: 9 Config. › Senha padrão, ANICLI_PASSWORD ou espie o contêiner (6 Rem.)", true)
+			return nil
+		}
+	}
+	m.stopPlay()
+	m.playSeq++
+	label := strings.TrimSpace(req.label)
+	if label == "" {
+		label = m.playLabel(targets)
+	}
+	job, jobCtx := m.addJob(jobKindPlay, "▶ "+label)
+	m.jobsMu.Lock()
+	job.Running = true
+	m.jobsMu.Unlock()
+	job.Tracker.SetStage(transfer.StageScanning, "Preparando reprodução…")
+
+	resolveLauncher := m.playLauncher
+	if resolveLauncher == nil {
+		resolveLauncher = player.ResolveLauncher
+	}
+	launcher, lerr := resolveLauncher(m.settings.PlayerCmd)
+	m.play = playState{
+		seq:         m.playSeq,
+		job:         job,
+		label:       label,
+		focus:       req.focus,
+		loading:     true,
+		launcher:    launcher,
+		returnModal: req.ret,
+	}
+	if lerr != nil {
+		m.play.launcherErr = lerr.Error()
+		m.play.launcher = player.Launcher{Name: "none"}
+	}
+	m.modal = ModalPlay
+	m.modalScroll = 0
+	return m.cmdPlayResolve(m.playSeq, jobCtx, job, targets, pass, req.sizes)
+}
+
+func (m *Model) playLabel(targets []string) string {
+	t := targets[0]
+	label := m.nyaaTitleCache[t]
+	if label == "" {
+		_, label, _ = paths.FormatTargetDisplay(t)
+	}
+	label = nonEmptyStr(label, t)
+	if len(targets) > 1 {
+		label += fmt.Sprintf(" +%d", len(targets)-1)
+	}
+	return label
+}
+
+func (m *Model) cmdPlayResolve(seq int, ctx context.Context, job *TransferJob, targets []string, pass string, sizes map[string]int64) tea.Cmd {
+	resolve := m.playResolve
+	if resolve == nil {
+		resolve = player.Resolve
+	}
+	settings := m.settings
+	ro := transfer.ReencodeOptionsFromSettings(settings)
+	client := m.client
+	cache := make(map[string]*archive.ArchiveIndex, len(m.peekCache))
+	for k, v := range m.peekCache {
+		cache[k] = v
+	}
+	known := make(map[string]int64, len(sizes)+len(m.remoteEntries))
+	for _, re := range m.remoteEntries {
+		if re.Size > 0 {
+			known[re.RemotePath] = re.Size
+		}
+	}
+	for k, v := range sizes {
+		known[k] = v
+	}
+	tracker := job.Tracker
+	wg := &m.playWG
+	wg.Add(1)
+	return func() tea.Msg {
+		var mu sync.Mutex
+		found := make(map[string]*archive.ArchiveIndex)
+		lib, err := resolve(ctx, targets, player.ResolveOptions{
+			Client:          client,
+			Password:        pass,
+			IndexCache:      cache,
+			KnownSizes:      known,
+			RcloneBin:       settings.RcloneBin,
+			RcloneFlags:     settings.RcloneFlags,
+			NyaaBaseURL:     settings.NyaaBaseURL,
+			TempDir:         ro.TempDir,
+			FallbackTempDir: ro.FallbackTempDir,
+			Tracker:         tracker,
+			OnStatus:        func(s string) { tracker.SetStage(transfer.StageScanning, s) },
+			OnIndex: func(t string, idx *archive.ArchiveIndex) {
+				mu.Lock()
+				found[t] = idx
+				mu.Unlock()
+			},
+		})
+		mu.Lock()
+		indexes := found
+		mu.Unlock()
+		if err != nil {
+			wg.Done()
+			return msgPlayReady{seq: seq, err: err, indexes: indexes}
+		}
+		sess, err := player.Serve(ctx, lib, player.ServeOptions{
+			Bind:    settings.PlayerBind,
+			Port:    settings.PlayerPort,
+			OnBytes: tracker.AddBytes,
+		})
+		if err != nil {
+			wg.Done()
+			return msgPlayReady{seq: seq, err: err, indexes: indexes}
+		}
+		go func() {
+			<-sess.Done()
+			wg.Done()
+		}()
+		return msgPlayReady{seq: seq, sess: sess, warnings: lib.Warnings, indexes: indexes}
+	}
+}
+
+func (m *Model) onPlayReady(msg msgPlayReady) tea.Cmd {
+	if len(msg.indexes) > 0 {
+		if m.peekCache == nil {
+			m.peekCache = make(map[string]*archive.ArchiveIndex)
+		}
+		for t, idx := range msg.indexes {
+			if idx != nil {
+				m.peekCache[t] = idx
+			}
+		}
+	}
+	p := &m.play
+	if msg.seq != p.seq || p.job == nil {
+		if msg.sess != nil {
+			msg.sess.Close() // superseded by a newer P or stopped while resolving
+		}
+		return nil
+	}
+	p.loading = false
+	if msg.err != nil {
+		if errors.Is(msg.err, context.Canceled) {
+			m.finishPlayJob(p.job, transfer.StageCancelled, "Cancelada")
+			m.play = playState{}
+			return nil
+		}
+		p.err = msg.err.Error()
+		m.jobsMu.Lock()
+		p.job.Running, p.job.Done = false, true
+		m.jobsMu.Unlock()
+		p.job.Tracker.SetError(msg.err)
+		if m.modal != ModalPlay {
+			m.setToast("Reprodução: "+p.err, true)
+		}
+		return nil
+	}
+	p.sess = msg.sess
+	p.warnings = msg.warnings
+	items := msg.sess.Items()
+	p.cur = 0
+	if p.focus != "" {
+		if i := player.FocusIndex(items, p.focus); i >= 0 {
+			p.cur = i
+		}
+	}
+	p.job.Tracker.SetStage(transfer.StageStreaming, fmt.Sprintf("Servindo %s · %s", nItens(len(items)), playScope(msg.sess)))
+	cmds := []tea.Cmd{waitPlayEnded(p.seq, msg.sess)}
+	if p.launcher.Enabled() {
+		cmds = append(cmds, m.launchPlay(p.cur, true))
+	} else if m.modal != ModalPlay {
+		m.setToast("▶ Servidor pronto: abra em 8 Transferências (Enter) para copiar a URL", false)
+	}
+	return tea.Batch(cmds...)
+}
+
+func waitPlayEnded(seq int, sess *player.Session) tea.Cmd {
+	return func() tea.Msg {
+		<-sess.Done()
+		return msgPlayEnded{seq: seq}
+	}
+}
+
+// playStats is the live server summary; narrow drops the word "conexões"
+// so the bytes served stay visible on 36-column phones.
+func playStats(st player.Stats, speed float64, narrow bool) string {
+	conns := fmt.Sprintf("⇄ %d conexões", st.Active)
+	switch {
+	case narrow:
+		conns = fmt.Sprintf("⇄ %d", st.Active)
+	case st.Active == 1:
+		conns = "⇄ 1 conexão"
+	}
+	out := conns + " · " + transfer.FormatBytes(st.BytesServed) + " servidos"
+	if st.Active > 0 && speed > 0 {
+		out += " · " + transfer.FormatSpeed(speed)
+	}
+	return out
+}
+
+func playScope(sess *player.Session) string {
+	if sess != nil && sess.Shared() {
+		return "rede local"
+	}
+	return "este dispositivo"
+}
+
+// launchPlay opens the player at item idx; with playlist (and a player that
+// understands M3U) the following items queue up after it.
+func (m *Model) launchPlay(idx int, playlist bool) tea.Cmd {
+	p := &m.play
+	if p.sess == nil {
+		return nil
+	}
+	items := p.sess.Items()
+	if idx < 0 || idx >= len(items) {
+		return nil
+	}
+	if !p.launcher.Enabled() {
+		msg := "Nenhum player configurado: y copia a URL (9 Config. › Player externo)"
+		if p.launcherErr != "" {
+			msg = "Player: " + p.launcherErr
+		}
+		m.setToast(msg, true)
+		return nil
+	}
+	if p.proc != nil {
+		p.proc.Kill() // switching episodes: close the player opened before
+		p.proc = nil
+	}
+	u, mime, isPlaylist := p.sess.LaunchFor(p.launcher, idx, playlist && !p.single)
+	mark := p.sess.Mark()
+	launch := m.playLaunch
+	if launch == nil {
+		launch = func(l player.Launcher, u, mime, title string) (playProc, error) {
+			proc, err := l.Launch(u, mime, title, false)
+			if err != nil {
+				return nil, err
+			}
+			return proc, nil
+		}
+	}
+	proc, err := launch(p.launcher, u, mime, items[idx].Title)
+	if err != nil {
+		p.launchErr = err.Error()
+		m.setToast(p.launchErr, true)
+		return nil
+	}
+	p.launchErr = ""
+	p.proc = proc
+	p.procSeq++
+	p.launchIdx = idx
+	m.setToast(fmt.Sprintf("▶ %s: %s", p.launcher.Label(), items[idx].Title), false)
+	seq, procSeq, sess := p.seq, p.procSeq, p.sess
+	waitExit := func() tea.Msg {
+		<-proc.Done()
+		return msgPlayerExited{seq: seq, procSeq: procSeq, handedOff: proc.HandedOff(), err: proc.Err()}
+	}
+	if !isPlaylist {
+		return waitExit
+	}
+	grace, maxWait := playlistGrace, playlistWatchMax
+	return tea.Batch(waitExit, func() tea.Msg {
+		if sess.WatchPlaylist(context.Background(), mark, grace, maxWait) {
+			return msgPlaylistIgnored{seq: seq, procSeq: procSeq}
+		}
+		return nil
+	})
+}
+
+// onPlaylistIgnored opens the episode alone when the player could not read
+// the playlist, and keeps launching single items for this session.
+func (m *Model) onPlaylistIgnored(msg msgPlaylistIgnored) tea.Cmd {
+	p := &m.play
+	if msg.seq != p.seq || msg.procSeq != p.procSeq || p.sess == nil {
+		return nil
+	}
+	p.single = true
+	cmd := m.launchPlay(p.launchIdx, false)
+	if p.launchErr == "" {
+		m.setToast("Este player não abre playlists: abrindo só o episódio (Enter na lista ▶ abre o próximo)", false)
+	}
+	return cmd
+}
+
+func (m *Model) onPlayerExited(msg msgPlayerExited) {
+	p := &m.play
+	if msg.seq != p.seq || msg.procSeq != p.procSeq || p.sess == nil {
+		return
+	}
+	p.proc = nil
+	switch {
+	case msg.err != nil:
+		p.launchErr = fmt.Sprintf("%s: %v", p.launcher.Label(), msg.err)
+		m.setToast("Player saiu com erro ("+msg.err.Error()+"): y copia a URL", true)
+	case !msg.handedOff:
+		m.setToast("Player fechado · Enter toca de novo · x encerra o servidor", false)
+	}
+}
+
+// stopPlay ends the current session: the server stops (players lose the
+// connection), a player we launched is closed and torrent/rclone sources
+// are released in the background (shutdown waits for them).
+func (m *Model) stopPlay() {
+	p := m.play
+	if p.job == nil {
+		return
+	}
+	m.play = playState{}
+	if p.proc != nil {
+		p.proc.Kill()
+	}
+	stage, msg := transfer.StageDone, "Reprodução encerrada"
+	if p.sess != nil {
+		msg = fmt.Sprintf("Encerrada · %s servidos", transfer.FormatBytes(p.sess.Stats().BytesServed))
+	} else if p.loading {
+		stage, msg = transfer.StageCancelled, "Cancelada"
+	}
+	if p.job.Cancel != nil {
+		p.job.Cancel() // Serve watches the job context and closes the session
+	}
+	m.finishPlayJob(p.job, stage, msg)
+}
+
+func (m *Model) finishPlayJob(j *TransferJob, stage transfer.Stage, msg string) {
+	m.jobsMu.Lock()
+	already := j.Done
+	j.Running, j.Done = false, true
+	m.jobsMu.Unlock()
+	if !already {
+		j.Tracker.SetStage(stage, msg)
+	}
+}
+
+func (m *Model) closePlayModal() {
+	ret := m.play.returnModal
+	if ret == ModalPlay {
+		ret = ModalNone
+	}
+	m.modal = ret
+	if m.play.sess != nil {
+		m.setToast("▶ Servindo em segundo plano · 8 Transferências (Enter reabre, x para)", false)
+	}
+}
+
+// focusedJob returns the job under the Transferências cursor.
+func (m *Model) focusedJob() *TransferJob {
+	m.jobsMu.Lock()
+	defer m.jobsMu.Unlock()
+	if m.transfCur >= 0 && m.transfCur < len(m.jobs) {
+		return m.jobs[m.transfCur]
+	}
+	return nil
+}
+
+// isPlaySession reports whether j is the live playback session.
+func (m *Model) isPlaySession(j *TransferJob) bool {
+	return j != nil && j.Kind == jobKindPlay && j == m.play.job
+}
+
+func (m *Model) handlePlayModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	p := &m.play
+	n := 0
+	if p.sess != nil {
+		n = len(p.sess.Items())
+	}
+	switch msg.String() {
+	case "esc", "q":
+		m.closePlayModal()
+	case "x", "delete":
+		if p.job != nil {
+			label, ret := p.label, p.returnModal
+			m.stopPlay()
+			m.modal = ret
+			m.setToast("Reprodução encerrada: "+label, false)
+		} else {
+			m.modal = ModalNone
+		}
+	case "t":
+		m.modal = ModalNone
+		m.tab = TabTransfers
+	case "up", "k":
+		if p.cur > 0 {
+			p.cur--
+		}
+	case "down", "j":
+		if p.cur+1 < n {
+			p.cur++
+		}
+	case "pgup":
+		p.cur = max(0, p.cur-8)
+	case "pgdown":
+		p.cur = min(max(0, n-1), p.cur+8)
+	case "g", "home":
+		p.cur = 0
+	case "G", "end":
+		p.cur = max(0, n-1)
+	case "enter", "P", "l", "right":
+		return m, m.launchPlay(p.cur, true)
+	case "o":
+		return m, m.launchPlay(p.cur, false)
+	case "y":
+		if n > 0 {
+			return m, m.cmdCopy(p.sess.ShareItemURL(p.cur), "URL do episódio")
+		}
+	case "Y":
+		if n > 0 {
+			return m, m.cmdCopy(p.sess.SharePlaylistURL(p.cur), "URL da playlist")
+		}
+	case "I":
+		if n > 0 {
+			it := p.sess.Items()[p.cur]
+			m.openFullDetailsModal("Reprodução — item em foco", []string{
+				"Título:", it.Title,
+				"", "Origem:", it.Badge + " " + it.Origin,
+				"", "Tamanho:", transfer.FormatBytes(it.Size),
+				"", "URL:", p.sess.ShareItemURL(p.cur),
+				"", "Playlist (daqui em diante):", p.sess.SharePlaylistURL(p.cur),
+				"", "Página (navegador, TV):", p.sess.IndexURL(),
+			})
+		}
+	}
+	return m, nil
+}
+
+// cmdCopy puts s on the clipboard through OSC 52 (Termux and most terminal
+// emulators, also over SSH) and, off Termux, the system clipboard tool.
+func (m *Model) cmdCopy(s, what string) tea.Cmd {
+	out := m.clipOut
+	if out == nil {
+		out = os.Stdout
+	}
+	seq := osc52.New(s)
+	if os.Getenv("TMUX") != "" {
+		seq = seq.Tmux()
+	} else if strings.HasPrefix(os.Getenv("TERM"), "screen") {
+		seq = seq.Screen()
+	}
+	_, _ = seq.WriteTo(out)
+	if player.IsTermux() || m.clipOut != nil {
+		// termux-clipboard-set blocks without the Termux:API app; OSC 52 suffices.
+		return func() tea.Msg { return msgToast{text: what + " copiada"} }
+	}
+	return func() tea.Msg {
+		done := make(chan error, 1)
+		go func() { done <- clipboard.WriteAll(s) }()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+		return msgToast{text: what + " copiada"}
+	}
+}
+
+// --- Rendering ---
+
+func (m *Model) viewPlayModal(w, h, boxW, innerW int) string {
+	p := &m.play
+	if p.job == nil {
+		return m.renderScrollableModal(w, h, boxW, "▶ Assistir", []string{styleMuted.Render("Nenhuma reprodução ativa.")}, "[Esc] Fechar", -1)
+	}
+	title := "▶ " + truncW(p.label, max(8, innerW-4))
+	var lines []string
+	wrapInto := func(st func(...string) string, text string, maxLines int) {
+		for i, wl := range strings.Split(wrapWords(text, innerW), "\n") {
+			if maxLines > 0 && i >= maxLines {
+				break
+			}
+			lines = append(lines, st(wl))
+		}
+	}
+	if p.launcherErr != "" {
+		wrapInto(styleRed.Render, glyphErr+" Player: "+p.launcherErr, 3)
+	}
+	switch {
+	case p.loading:
+		snap := p.job.Tracker.Snapshot()
+		lines = append(lines, styleCyan.Render(truncW(m.spin()+" "+nonEmptyStr(snap.Message, "Preparando…"), innerW)))
+		wrapInto(styleDim.Render, "O player abre assim que o servidor local estiver pronto.", 0)
+		return m.renderScrollableModal(w, h, boxW, title, lines, "[x] Cancelar · [Esc] Ocultar", -1)
+	case p.err != "":
+		wrapInto(styleRed.Render, glyphErr+" "+p.err, 8)
+		for _, wmsg := range p.warnings {
+			wrapInto(styleAmber.Render, wmsg, 2)
+		}
+		return m.renderScrollableModal(w, h, boxW, title, lines, "[Esc] Fechar", -1)
+	case p.sess == nil:
+		return m.renderScrollableModal(w, h, boxW, title, []string{styleMuted.Render("Sessão encerrada.")}, "[Esc] Fechar", -1)
+	}
+
+	sess := p.sess
+	items := sess.Items()
+	st := sess.Stats()
+	snap := p.job.Tracker.Snapshot()
+	lines = append(lines, styleCyan.Render(truncW(fmt.Sprintf("%s · %s · %s", p.launcher.Label(), nItens(len(items)), playScope(sess)), innerW)))
+	lines = append(lines, styleMuted.Render(truncW(playStats(st, snap.SpeedBPS, innerW < 40), innerW)))
+	if st.Source != "" {
+		lines = append(lines, styleDim.Render(truncW(st.Source, innerW)))
+	}
+	if p.launchErr != "" {
+		wrapInto(styleRed.Render, glyphErr+" "+p.launchErr, 3)
+	}
+	for _, wmsg := range p.warnings {
+		wrapInto(styleAmber.Render, "⚠ "+wmsg, 2)
+	}
+	lines = append(lines, "")
+
+	focusStart, focusEnd := -1, -1
+	numW := len(fmt.Sprint(len(items)))
+	rowW := max(10, innerW-2)
+	for i, it := range items {
+		markRaw, mark := glyphUnchecked, styleDim.Render(glyphUnchecked)
+		if i == st.LastItem {
+			markRaw, mark = "▶", styleGreen.Render("▶")
+		}
+		sizeStr := transfer.FormatBytes(it.Size)
+		num := fmt.Sprintf("%0*d", numW, i+1)
+		if i == p.cur {
+			focusStart = len(lines)
+			full := fmt.Sprintf("%s %s %s · %s", markRaw, num, it.Title, sizeStr)
+			for _, wl := range strings.Split(wrapHard(full, rowW), "\n") {
+				lines = append(lines, styleAccent.Render("┃ ")+styleRowFocused.Width(rowW).Render(wl))
+			}
+			for ui, ul := range strings.Split(wrapHard(sess.ShareItemURL(i), rowW-2), "\n") {
+				if ui >= 3 {
+					break
+				}
+				lines = append(lines, styleAccent.Render("┃ ")+styleRowFocusedMuted.Width(rowW).Render("  "+ul))
+			}
+			focusEnd = len(lines) - 1
+			continue
+		}
+		nameMax := max(8, innerW-len(sizeStr)-numW-9)
+		text := fmt.Sprintf("%s %s · %s", num, truncW(it.Title, nameMax), sizeStr)
+		lines = append(lines, "  "+mark+" "+styleRowNormal.Render(truncW(text, max(8, innerW-4))))
+	}
+
+	// Keep the whole focused block (wrapped title + URL) in view; the
+	// generic pin only guarantees its first line.
+	if focusStart >= 0 {
+		availBody := max(2, h-2-modalPadV(h)*2)
+		if focusStart < m.modalScroll {
+			m.modalScroll = max(0, focusStart-1)
+		} else if focusEnd >= m.modalScroll+availBody {
+			m.modalScroll = max(0, min(focusStart, focusEnd+1-availBody))
+		}
+	}
+	hint := "Ent:▶ o:Só y/Y:URL x:Parar Esc"
+	if innerW >= 56 {
+		hint = "Enter:▶ daqui · o:Só este · y/Y:URL/playlist · x:Parar · Esc"
+	}
+	return m.renderScrollableModal(w, h, boxW, title, lines, hint, -1)
+}
+
+// playJobCard renders a Transferências card for a playback job (live server
+// stats instead of a progress bar with no total).
+func (m *Model) playJobCard(j *TransferJob, focused bool, w int, compact bool) []string {
+	snap := j.Tracker.Snapshot()
+	live := m.isPlaySession(j) && m.play.sess != nil
+	isErr := snap.Stage == transfer.StageError
+	isDone := snap.Stage == transfer.StageDone || snap.Stage == transfer.StageCancelled
+	badge := "[" + compactStageBadge(snap.Stage) + "]"
+	sc := stageColor(isDone, isErr, false, false)
+	if live {
+		badge, sc = "[▶ Play]", colorGreen
+	}
+	stageSt := lipgloss.NewStyle().Bold(true).Foreground(sc)
+	labelW := max(4, w-3-ansi.StringWidth(badge))
+	var title string
+	if focused {
+		hl := styleRowFocused
+		title = styleAccent.Background(colorHighlight).Render(glyphFocusBar) + hl.Render(" ") +
+			stageSt.Background(colorHighlight).Render(badge) +
+			hl.Render(" "+padRightW(j.Label, labelW))
+	} else {
+		title = "  " + stageSt.Render(badge) + " " + styleRowNormal.Render(truncW(j.Label, labelW))
+	}
+	card := []string{truncW(title, w)}
+
+	switch {
+	case live:
+		sess := m.play.sess
+		st := sess.Stats()
+		card = append(card, styleCyan.Render(truncW("   "+playStats(st, snap.SpeedBPS, w < 48), w)))
+		info := fmt.Sprintf("   %s · %s · %s", nItens(len(sess.Items())), m.play.launcher.Label(), playScope(sess))
+		card = append(card, styleMuted.Render(truncW(info, w)))
+		if compact {
+			return card
+		}
+		if st.LastItem >= 0 && st.LastItem < len(sess.Items()) {
+			card = append(card, styleDim.Render(truncW("   » "+sess.Items()[st.LastItem].Title, w)))
+		}
+		if st.Source != "" {
+			card = append(card, styleDim.Render(truncW("   "+st.Source, w)))
+		}
+		card = append(card, styleDim.Render(truncW("   Enter abre a lista e as URLs · x para", w)))
+	case m.isPlaySession(j) && m.play.loading:
+		card = append(card, styleAmber.Render(truncW("   "+m.spin()+" "+nonEmptyStr(snap.Message, "Preparando…"), w)))
+		if compact {
+			return card
+		}
+	case isErr && snap.Err != nil:
+		for li, el := range strings.Split(wrapWords(glyphErr+" "+snap.Err.Error(), max(12, w-4)), "\n") {
+			if li >= 3 || (compact && li >= 1) {
+				break
+			}
+			card = append(card, styleRed.Render(truncW("   "+el, w)))
+		}
+		if compact {
+			return card
+		}
+	default:
+		card = append(card, styleMuted.Render(truncW("   "+nonEmptyStr(snap.Message, "Encerrada"), w)))
+		if compact {
+			return card
+		}
+		card = append(card, styleDim.Render(truncW("   Tempo "+transfer.FormatElapsed(snap.Elapsed), w)))
+	}
+	return append(card, "")
+}
+
+// miniPlayBar is the one-line footer summary while a session serves.
+func (m *Model) miniPlayBar(w int, j *TransferJob, queued int) string {
+	snap := j.Tracker.Snapshot()
+	head := " ▶ "
+	stats := "preparando"
+	if m.isPlaySession(j) && m.play.sess != nil {
+		st := m.play.sess.Stats()
+		stats = fmt.Sprintf("⇄%d %s", st.Active, transfer.FormatBytes(st.BytesServed))
+		if st.Active > 0 && snap.SpeedBPS > 0 {
+			stats += " " + transfer.FormatSpeed(snap.SpeedBPS)
+		}
+	} else if m.isPlaySession(j) && m.play.loading {
+		head = " ▶" + m.spin() + " "
+	}
+	if queued > 0 {
+		stats += fmt.Sprintf(" +%d", queued)
+	}
+	label := strings.TrimSpace(strings.TrimPrefix(j.Label, "▶"))
+	bg := lipgloss.NewStyle().Background(colorSurface)
+	headR := lipgloss.NewStyle().Foreground(colorGreen).Background(colorSurface).Render(head)
+	statsR := bg.Foreground(colorText).Render(stats + " ")
+	used := ansi.StringWidth(headR) + ansi.StringWidth(statsR)
+	txt := headR + statsR + bg.Foreground(colorMuted).Render(truncW(label, max(4, w-used-1)))
+	if pad := w - ansi.StringWidth(txt); pad > 0 {
+		txt += bg.Render(strings.Repeat(" ", pad))
+	}
+	return truncW(txt, w)
+}
+
+// playInspectorFields fills the inspector panel for a playback job.
+func (m *Model) playInspectorFields(d *inspectorData, j *TransferJob) {
+	snap := j.Tracker.Snapshot()
+	d.title = j.Label
+	d.progress = -1
+	if !m.isPlaySession(j) || m.play.sess == nil {
+		d.kind = strings.ToUpper(compactStageBadge(snap.Stage))
+		d.kindColor = colorDim
+		if snap.Err != nil {
+			d.note, d.noteErr = []string{snap.Err.Error()}, true
+		} else if snap.Message != "" {
+			d.note = []string{snap.Message}
+		}
+		return
+	}
+	sess := m.play.sess
+	st := sess.Stats()
+	d.kind = "▶ REPRODUÇÃO"
+	d.kindColor = colorGreen
+	d.fields = append(d.fields,
+		[2]string{"Itens", fmt.Sprint(len(sess.Items()))},
+		[2]string{"Player", m.play.launcher.Label()},
+		[2]string{"Acesso", playScope(sess)},
+		[2]string{"Conexões", fmt.Sprint(st.Active)},
+		[2]string{"Servido", transfer.FormatBytes(st.BytesServed)},
+		[2]string{"Tempo", transfer.FormatElapsed(st.Uptime)},
+	)
+	if st.Active > 0 && snap.SpeedBPS > 0 {
+		d.fields = append(d.fields, [2]string{"Velocidade", transfer.FormatSpeed(snap.SpeedBPS)})
+	}
+	idx := m.play.cur
+	if st.LastItem >= 0 {
+		idx = st.LastItem
+	}
+	if idx >= 0 && idx < len(sess.Items()) {
+		d.path = sess.ShareItemURL(idx)
+		d.note = append(d.note, "» "+sess.Items()[idx].Title)
+	}
+	if st.Source != "" {
+		d.note = append(d.note, st.Source)
+	}
+}
+
+// --- Tab helpers: what P plays from each list ---
+
+// sameMediaKind keeps a playlist homogeneous: videos with videos, audio
+// (OST) with audio.
+func sameMediaKind(a, b string) bool {
+	return (player.IsVideo(a) && player.IsVideo(b)) || (player.IsAudio(a) && player.IsAudio(b))
+}
+
+// playFromBrowser: a media file plays with its siblings from that episode on;
+// folders and marked items play whole.
+func (m *Model) playFromBrowser() tea.Cmd {
+	if len(m.selected) > 0 {
+		return m.startPlay(playRequest{targets: m.selectedList()})
+	}
+	if len(m.visFiles) == 0 || m.browserCur >= len(m.visFiles) {
+		return nil
+	}
+	f := m.visFiles[m.browserCur]
+	rp := paths.JoinRemote(m.curPath, f.Name)
+	if rp == paths.WorldsubTargetPrefix+"/0:" || rp == paths.WorldsubTargetPrefix {
+		m.setToast("Pressione Enter para abrir o World Cloud", false)
+		return nil
+	}
+	if f.IsDirectory || !player.IsMedia(f.Name) {
+		if !f.IsDirectory {
+			m.setToast("Não é um arquivo de vídeo ou áudio", true)
+			return nil
+		}
+		return m.startPlay(playRequest{targets: []string{rp}, label: f.Name})
+	}
+	var targets []string
+	sizes := make(map[string]int64)
+	for _, s := range m.visFiles {
+		if s.IsDirectory || !sameMediaKind(s.Name, f.Name) {
+			continue
+		}
+		sp := paths.JoinRemote(m.curPath, s.Name)
+		targets = append(targets, sp)
+		sizes[sp] = s.Size
+	}
+	return m.startPlay(playRequest{targets: targets, focus: rp, label: path.Base(strings.TrimRight(m.curPath, "/")), sizes: sizes})
+}
+
+func (m *Model) playFromLocal() tea.Cmd {
+	if len(m.selected) > 0 {
+		return m.startPlay(playRequest{targets: m.selectedList()})
+	}
+	if len(m.localVis) == 0 || m.localCur >= len(m.localVis) {
+		return nil
+	}
+	e := m.localVis[m.localCur]
+	if e.IsDir {
+		return m.startPlay(playRequest{targets: []string{paths.FormatLocalTarget(e.Path)}, label: e.Name})
+	}
+	if !player.IsMedia(e.Name) {
+		m.setToast("Não é um arquivo de vídeo ou áudio", true)
+		return nil
+	}
+	var targets []string
+	for _, s := range m.localVis {
+		if !s.IsDir && sameMediaKind(s.Name, e.Name) {
+			targets = append(targets, paths.FormatLocalTarget(s.Path))
+		}
+	}
+	label := path.Base(strings.ReplaceAll(strings.TrimRight(m.localDir, "/\\"), "\\", "/"))
+	return m.startPlay(playRequest{targets: targets, focus: e.Path, label: nonEmptyStr(label, e.Name)})
+}
+
+func (m *Model) playFromRemote() tea.Cmd {
+	if len(m.selected) > 0 {
+		return m.startPlay(playRequest{targets: m.selectedList()})
+	}
+	if len(m.remoteVis) == 0 || m.remoteCur >= len(m.remoteVis) {
+		return nil
+	}
+	e := m.remoteVis[m.remoteCur]
+	switch {
+	case e.IsArchive:
+		if m.effectiveRemotePassword("") == "" {
+			cmd := m.openRemotePeekModal(e)
+			m.setToast("Informe a senha do .tar.enc para assistir", false)
+			return cmd
+		}
+		return m.startPlay(playRequest{
+			targets: []string{paths.FormatRemotePartialTarget(e.RemotePath, "")},
+			label:   strings.TrimSuffix(e.Name, ".tar.enc"),
+			sizes:   map[string]int64{e.RemotePath: e.Size},
+		})
+	case e.IsDir:
+		return m.startPlay(playRequest{targets: []string{e.RemotePath}, label: e.Name})
+	case player.IsMedia(e.Name):
+		var targets []string
+		sizes := make(map[string]int64)
+		for _, s := range m.remoteVis {
+			if !s.IsDir && !s.IsArchive && sameMediaKind(s.Name, e.Name) {
+				targets = append(targets, s.RemotePath)
+				sizes[s.RemotePath] = s.Size
+			}
+		}
+		_, dirName := archive.SplitRemoteParent(strings.TrimRight(nonEmptyStr(m.remoteDir, m.settings.DefaultRemote), "/"))
+		return m.startPlay(playRequest{targets: targets, focus: e.RemotePath, label: nonEmptyStr(dirName, e.Name), sizes: sizes})
+	}
+	m.setToast("Escolha um vídeo, uma pasta ou um contêiner .tar.enc", true)
+	return nil
+}
+
+// playFromPeek plays entries of the peeked container/torrent: marked rows,
+// a folder, or the focused file with its siblings from it onward.
+func (m *Model) playFromPeek() tea.Cmd {
+	if m.peekIndex == nil {
+		return nil
+	}
+	mk := func(p string) string {
+		if m.peekIsTorrent {
+			t := paths.FormatNyaaTarget(m.nyaaPeekSource, p)
+			m.cacheNyaaTitle(t, m.peekName)
+			return t
+		}
+		return paths.FormatRemotePartialTarget(m.peekTarget, p)
+	}
+	label := strings.TrimSuffix(m.peekName, ".tar.enc")
+	req := playRequest{label: label, ret: ModalRemotePeek}
+	if sel, _ := m.peekSelectedPathsAndBytes(); len(sel) > 0 {
+		for _, p := range sel {
+			req.targets = append(req.targets, mk(p))
+		}
+		return m.startPlay(req)
+	}
+	if len(m.peekRows) == 0 || m.peekCur >= len(m.peekRows) {
+		req.targets = []string{mk(m.peekCurDir)}
+		return m.startPlay(req)
+	}
+	row := m.peekRows[m.peekCur]
+	if row.IsDir {
+		req.targets = []string{mk(row.Path)}
+		req.label = label + " › " + strings.TrimSpace(row.Label)
+		return m.startPlay(req)
+	}
+	if !player.IsMedia(row.Path) {
+		m.setToast("Não é um arquivo de vídeo ou áudio", true)
+		return nil
+	}
+	for _, r := range m.peekRows {
+		if !r.IsDir && sameMediaKind(r.Path, row.Path) {
+			req.targets = append(req.targets, mk(r.Path))
+		}
+	}
+	req.focus = mk(row.Path)
+	return m.startPlay(req)
+}
+
+// --- Settings rows ---
+
+func (m *Model) playerSettingValue() string {
+	spec := strings.TrimSpace(m.settings.PlayerCmd)
+	if spec != "" && !strings.EqualFold(spec, "auto") {
+		return spec
+	}
+	if m.playAutoLabel == "" {
+		resolve := m.playLauncher
+		if resolve == nil {
+			resolve = player.ResolveLauncher
+		}
+		if l, err := resolve(""); err == nil && l.Enabled() {
+			m.playAutoLabel = l.Label()
+		} else {
+			m.playAutoLabel = "nenhum detectado"
+		}
+	}
+	return "auto (" + m.playAutoLabel + ")"
+}
+
+func playerBindLabel(bind string) string {
+	switch strings.TrimSpace(bind) {
+	case "":
+		return "Só este dispositivo"
+	case "lan":
+		return "Rede local (TV/celular)"
+	}
+	return bind
+}
+
+func playerPortLabel(port int) string {
+	if port <= 0 {
+		return "aleatória"
+	}
+	return fmt.Sprint(port)
+}

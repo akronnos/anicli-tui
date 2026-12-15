@@ -484,7 +484,7 @@ func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.openAnyTargetLocation(items[m.selCur], false)
 		}
 		return m, nil
-	case "d", "D", "s", "v", "w":
+	case "d", "D", "s", "v", "w", "P":
 		if len(items) > 0 {
 			originList := m.selOriginList
 			cmd, _ := m.dispatchTargetAction(key, items, false, true)

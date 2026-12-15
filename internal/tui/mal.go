@@ -643,7 +643,7 @@ func (m *Model) handleMALKey(key string) (tea.Model, tea.Cmd) {
 			}
 			return m, m.openSearchWithQuery(it.Item.Node.Title)
 		}
-	case "d", "D", "s", "v", "w":
+	case "d", "D", "s", "v", "w", "P":
 		targets := m.activeMALTargets()
 		if len(targets) > 0 {
 			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)

@@ -82,3 +82,25 @@ func TestSettingsPersistenceAndPasswordPrecedence(t *testing.T) {
 		t.Fatalf("expected stdin password, got (%q, %v)", p, err)
 	}
 }
+
+func TestPlayerSettingsClamp(t *testing.T) {
+	s := DefaultSettings()
+	s.PlayerCmd = "  AUTO "
+	s.PlayerBind = " 0.0.0.0 "
+	s.PlayerPort = 70000
+	c := s.Clamped()
+	if c.PlayerCmd != "" || c.PlayerBind != "lan" || c.PlayerPort != 0 {
+		t.Fatalf("unexpected clamp %q %q %d", c.PlayerCmd, c.PlayerBind, c.PlayerPort)
+	}
+	s.PlayerCmd = " mpv --fs "
+	s.PlayerBind = "localhost"
+	s.PlayerPort = 8899
+	c = s.Clamped()
+	if c.PlayerCmd != "mpv --fs" || c.PlayerBind != "" || c.PlayerPort != 8899 {
+		t.Fatalf("unexpected clamp %q %q %d", c.PlayerCmd, c.PlayerBind, c.PlayerPort)
+	}
+	s.PlayerBind = "192.168.1.20"
+	if c = s.Clamped(); c.PlayerBind != "192.168.1.20" {
+		t.Fatalf("explicit bind address must be kept, got %q", c.PlayerBind)
+	}
+}

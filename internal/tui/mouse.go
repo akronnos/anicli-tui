@@ -128,6 +128,14 @@ func (m *Model) handleModalWheel(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		} else if down && m.paletteCur+1 < len(m.paletteVis) {
 			m.paletteCur++
 		}
+	case ModalPlay:
+		if m.play.sess != nil {
+			if up && m.play.cur > 0 {
+				m.play.cur--
+			} else if down && m.play.cur+1 < len(m.play.sess.Items()) {
+				m.play.cur++
+			}
+		}
 	default:
 		if up && m.modalScroll > 0 {
 			m.modalScroll--

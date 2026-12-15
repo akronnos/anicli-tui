@@ -62,6 +62,7 @@ func NewRootCmd(launchTUI TUILauncher) *cobra.Command {
 		newSearchCmd(),
 		newCatalogCmd(),
 		newInspectCmd(),
+		newPlayCmd(),
 		newSizeCmd(),
 		newMALCmd(),
 		newDownloadCmd(),
@@ -2085,6 +2086,13 @@ func newConfigCmd() *cobra.Command {
 				}
 				fmt.Printf("mal_client_id    = %s\n", malIDMask)
 				fmt.Printf("mal_redirect_uri = %s\n", s.MALRedirectURI)
+				fmt.Printf("player_cmd       = %s\n", nonEmpty(s.PlayerCmd, "auto"))
+				fmt.Printf("player_bind      = %s\n", nonEmpty(s.PlayerBind, "(somente este dispositivo)"))
+				playerPort := "(aleatória)"
+				if s.PlayerPort > 0 {
+					playerPort = strconv.Itoa(s.PlayerPort)
+				}
+				fmt.Printf("player_port      = %s\n", playerPort)
 				return nil
 			},
 		},
@@ -2220,6 +2228,16 @@ func newConfigCmd() *cobra.Command {
 					s.MALClientSecret = val
 				case "mal_redirect_uri":
 					s.MALRedirectURI = val
+				case "player_cmd", "player":
+					s.PlayerCmd = val
+				case "player_bind", "bind":
+					s.PlayerBind = val
+				case "player_port":
+					n, err := strconv.Atoi(strings.TrimSpace(val))
+					if err != nil || n < 0 || n > 65535 {
+						return fmt.Errorf("porta inválida %q (0 = aleatória, 1–65535)", val)
+					}
+					s.PlayerPort = n
 				default:
 					return fmt.Errorf("chave desconhecida %q (use `anicli config show` para ver as chaves)", key)
 				}

@@ -515,6 +515,9 @@ func (m *Model) viewMiniTransferBar(w int) string {
 		}
 	}
 	queued := max(0, len(pending)-1)
+	if active.Kind == jobKindPlay {
+		return m.miniPlayBar(w, active, queued)
+	}
 	snap := active.Tracker.Snapshot()
 	pct, speedLabel := snapshotDisplayProgress(snap)
 	barW := 10
@@ -559,7 +562,7 @@ func (m *Model) spin() string {
 // (progress bars, spinners). Idle sessions tick once per second instead of
 // 5×/s, which matters on phones (Termux) and laptops on battery.
 func (m *Model) isAnimating() bool {
-	return m.hasActiveJob() || m.authLoading || m.dirLoading || m.gSearchLoading ||
+	return m.hasAnimatedJob() || m.authLoading || m.dirLoading || m.gSearchLoading ||
 		m.catLoading || m.wsLoading || m.remoteLoading || m.peekLoading ||
 		m.inspectLoading || m.sizeLoading || m.streamSizeLoading || m.nyaaLoading ||
 		m.malLoading || m.syncLoading
@@ -574,6 +577,23 @@ func (m *Model) scheduleTick() tea.Cmd {
 	}
 	m.tickFast = d < time.Second
 	return tea.Tick(d, func(t time.Time) tea.Msg { return msgTick{t: t, gen: gen} })
+}
+
+// hasAnimatedJob is hasActiveJob minus playback sessions that are just
+// serving: hours of playback must not keep the 150 ms tick (battery).
+func (m *Model) hasAnimatedJob() bool {
+	m.jobsMu.Lock()
+	defer m.jobsMu.Unlock()
+	for _, j := range m.jobs {
+		if j.Done {
+			continue
+		}
+		if j.Kind == jobKindPlay && !(j == m.play.job && m.play.loading) {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 func (m *Model) hasActiveJob() bool {

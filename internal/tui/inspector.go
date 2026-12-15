@@ -245,6 +245,10 @@ func (m *Model) inspectorInfo() inspectorData {
 		if j == nil {
 			return d
 		}
+		if j.Kind == jobKindPlay {
+			m.playInspectorFields(&d, j)
+			return d
+		}
 		snap := j.Tracker.Snapshot()
 		pct, speed := snapshotDisplayProgress(snap)
 		isDone := snap.Stage == transfer.StageDone

@@ -10,6 +10,9 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
 - **Upload stream criptografado para Google Drive via `rclone` (zero disco)**:
   - Pipeline otimizado: downloads HTTP/1.1 multi-conexão (ou arquivos locais / Nyaa / remoto reempacotados) em **buffer circular limitado em RAM** (`64 MiB` padrão) → `tar` sem compressão com **índice PAX embutido (`ANICLI-IDX-V1`)** → **OpenSSL AES-256-CBC/PBKDF2** (`.tar.enc`) → `rclone rcat --size <exato> --drive-chunk-size 64M`.
   - **Nomenclatura e organização no Drive**: por padrão gera o nome do contêiner a partir do **nome do anime/pasta sem espaços** (`_` no lugar de espaços, ex.: `No Game No Life` → `No_Game_No_Life.tar.enc`) dentro da estrutura do Anitsu (`0-9`, `Letra A`–`Letra Z`, ou `--flat`), preservando dentro do arquivo a pasta original do anime/temporadas. Compatível com `openssl enc -d -aes-256-cbc -pbkdf2` e `anicli decrypt`.
+- **Assistir em players externos (`anicli play` / tecla `P`)**:
+  - Servidor HTTP local com token aleatório nas URLs, **busca (HTTP Range)** e **playlist M3U** que entrega vídeos de **todas as fontes** — Anitsu Cloud, World Cloud, arquivos locais, remotos `rclone`, entradas de contêineres `.tar.enc` (descriptografia AES sob demanda com busca instantânea) e torrents do Nyaa (download sob demanda priorizando o trecho que o player pede) — para **mpv, VLC, IINA, Celluloid, MX Player, mpv-android, Just Player** etc.
+  - Detecta o player automaticamente (no Termux abre o app de vídeo do Android via intent, com a playlist dos próximos episódios), aceita comando próprio (`player_cmd`, com `{url}`, `{mime}`, `{title}`) e libera a rede local com `--lan` / `player_bind lan` para assistir na TV/celular. Nada é gravado em disco, exceto o cache temporário de torrents, apagado ao parar.
 - **Upload local (`anicli upload` / `[7] Local`) e Fontes Mistas com posicionamento (`=> destino`)**:
   - Envia pastas/arquivos locais diretamente para `.tar.enc` (`anicli upload` ou `U`/`7`), ou combina itens **Anitsu**, **Locais**, **Remoto** (`remote:<arq.tar.enc>|<subcaminho>`) e **Nyaa** (`nyaa:<fonte>|<subcaminho>`) no mesmo lote/lista.
 - **Personalização completa de layout de contêiner/pastas**:
@@ -78,6 +81,16 @@ GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
 ./anicli inspect "Animes/Letra R/Re-Zero"
 ./anicli inspect "Animes/Letra R/Re-Zero/ep01.mkv" --json
 ./anicli inspect "remote:gdrive:Animes/Letra N/NGNL.tar.enc|Extras/NCOP.mkv"
+
+# Assistir no player externo (mpv/VLC/IINA; no Termux, app de vídeo do Android) com busca e playlist
+./anicli play "Animes/Letra F/Frieren"                          # pasta vira playlist (ordem natural)
+./anicli play --start 5 "Animes/Letra F/Frieren"                # começa no 5º episódio
+./anicli play ~/Downloads/Anitsu/Frieren                        # arquivos locais
+./anicli play "remote:gdrive:Animes/Letra F/Frieren.tar.enc|Frieren/Season 1"  # direto do .tar.enc
+./anicli play gdrive:Videos/Filmes                              # remoto rclone sem criptografia
+./anicli play nyaa:1234567                                      # torrent baixado sob demanda
+./anicli play --lan --url-only -l fila                          # só URLs/playlist para TV/celular na rede
+./anicli config set player_cmd "mpv --fs"                       # auto | none | android | comando com {url}
 
 # Calcular tamanho total de vídeos/pastas/listas na nuvem (sem baixar arquivos)
 ./anicli size "Animes/Letra R/Re-Zero"
@@ -164,11 +177,20 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `Y` / `y` *(Listas/Login)* | Sync criptografado do aplicativo (listas, configurações e sessões via rclone) |
 | `W` *(Login)* / `Enter` | Entrar no World Cloud (público, sem login) / Entrar com Discord OAuth |
 | `p` / `i` / `r` / `v` / `O` / `g` *(Remoto)* | Espiar `.tar.enc` / inspecionar / restaurar (c/ capas & OST) / baixar capa / baixar capa+OST / trocar pasta |
-| `p` / `x` / `u` / `c` *(Transf.)* | Pausar-retomar / cancelar / priorizar fila / limpar concluídas |
+| `P` | **Assistir** no player externo: no episódio em foco toca dele em diante (com os próximos da pasta); também pastas, seleção, listas, Catálogo, MAL, Nyaa, Remoto e Peek (`.tar.enc`/torrent). Na janela ▶: `Enter` toca daqui, `o` só este, `y`/`Y` copia URL/playlist, `I` todas as URLs, `x` para, `Esc` deixa em segundo plano |
+| `p` / `x` / `u` / `c` / `Enter` *(Transf.)* | Pausar-retomar / cancelar (ou parar a reprodução ▶) / priorizar fila / limpar concluídas / reabrir a janela ▶ |
 | `Ctrl+P` / `:` | Paleta de comandos: busca difusa (sem acentos) por qualquer ação da aba atual, global ou troca de aba |
 | `?` / `Esc` / `q` | Ajuda completa (gerada dos atalhos, aba atual primeiro) / limpar filtro ou fechar modal / sair (pede confirmação se houver transferência ativa) |
 
 Ações destrutivas — sair com transferência ativa, sair da conta, excluir lista e cancelar transferência em andamento — abrem um diálogo de confirmação (`S` confirma, `N`/`Esc` volta; o botão seguro vem focado). Em telas a partir de 72 colunas, um painel **Detalhes** à direita mostra o item em foco (tamanho, caminho, progresso, notas) e as ações da aba. Mouse/toque: toque numa aba, linha, pílula do MAL, dica do rodapé ou no contador de seleção; toque duplo abre/ativa.
+
+## Reprodução em players externos
+
+- **Como funciona**: `P` (TUI) ou `anicli play` resolve os alvos, sobe um servidor em `127.0.0.1` (porta aleatória ou `player_port`) com um token aleatório em todas as URLs e abre o player. Pastas e seleções viram uma playlist M3U em ordem natural; sem vídeos, toca o áudio (OST). O player pode avançar, voltar e pular à vontade: cada busca vira um pedido HTTP Range respondido direto da fonte.
+- **Fontes**: Anitsu/World Cloud (Range com cookie/sessão no processo), local (`sendfile`), `rclone` (`serve http` reaproveitado), `.tar.enc` (decifra só os blocos pedidos; exige a senha via `ANICLI_PASSWORD`, `default_password` ou `--ask-password`) e Nyaa (prioriza as peças que o player lê, baixa o resto do episódio em segundo plano e apaga o cache ao parar).
+- **Players**: `player_cmd` vazio/`auto` procura `mpv`, `vlc`, `celluloid`, `haruna`, `smplayer`… (macOS: `mpv`, `iina`, `vlc`; Windows: `mpv`, `vlc`). No Termux usa um intent `VIEW` que entrega a **playlist** ao app escolhido (VLC, mpv-android, mpvEx etc.) anunciada com o tipo do vídeo, para o Android oferecer os mesmos players de um episódio (e não apps de música). Se o app não abrir playlists (busca a playlist e não pede nenhum episódio em 10 s), o aniCLI abre só o episódio e segue assim na sessão; `Enter` na janela ▶ abre outro. `none` só mostra/copia as URLs; um comando próprio recebe `{url}` (playlist quando há vários itens), `{mime}` e `{title}`.
+- **TV/celular na rede**: `--lan` ou `player_bind lan` (alterna com `Enter` em `9 Config.`) abre o servidor na rede local e mostra as URLs com o IP do dispositivo, mais uma página simples (`/<token>/`) para navegadores de TV. Fora desse modo, só o próprio dispositivo acessa.
+- **Termux**: para sessões longas com o app de vídeo em primeiro plano, rode `termux-wake-lock` antes, para o Android não suspender o Termux.
 
 ## Benchmarks
 

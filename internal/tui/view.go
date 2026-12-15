@@ -557,6 +557,10 @@ func (m *Model) viewTransfersPane(w, h int) string {
 	end := min(len(jobsCopy), m.transfOff+visibleJobs)
 	for i := m.transfOff; i < end; i++ {
 		j := jobsCopy[i]
+		if j.Kind == jobKindPlay {
+			lb.add(i, m.playJobCard(j, i == m.transfCur, w, compact)...)
+			continue
+		}
 		snap := j.Tracker.Snapshot()
 		pct, speedLabel := snapshotDisplayProgress(snap)
 		isDone := snap.Stage == transfer.StageDone
@@ -1008,6 +1012,9 @@ func (m *Model) viewModal(w, h int) string {
 
 	case ModalPalette:
 		return m.viewPaletteModal(w, h, boxW, innerW)
+
+	case ModalPlay:
+		return m.viewPlayModal(w, h, boxW, innerW)
 
 	case ModalConfirm:
 		return m.viewConfirmModal(w, h, boxW, innerW)

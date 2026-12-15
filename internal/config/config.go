@@ -63,6 +63,15 @@ type Settings struct {
 	MALClientID         string   `json:"mal_client_id,omitempty"`
 	MALClientSecret     string   `json:"mal_client_secret,omitempty"`
 	MALRedirectURI      string   `json:"mal_redirect_uri,omitempty"`
+	// PlayerCmd selects the external video player for `anicli play` / the
+	// TUI P key: "" or "auto" (detect; Android "open with" on Termux),
+	// "none" (only print/copy URLs), "android" or a command line such as
+	// "mpv --fs" ({url}, {mime} and {title} are substituted).
+	PlayerCmd string `json:"player_cmd,omitempty"`
+	// PlayerBind: "" (this device only) or "lan" (TVs/phones on the network).
+	PlayerBind string `json:"player_bind,omitempty"`
+	// PlayerPort fixes the playback server port (0 = random free port).
+	PlayerPort int `json:"player_port,omitempty"`
 }
 
 func DefaultDownloadDir() string {
@@ -197,6 +206,20 @@ func (s Settings) Clamped() Settings {
 	s.MALRedirectURI = strings.TrimSpace(s.MALRedirectURI)
 	if s.MALRedirectURI == "" {
 		s.MALRedirectURI = DefaultMALRedirect
+	}
+	s.PlayerCmd = strings.TrimSpace(s.PlayerCmd)
+	if strings.EqualFold(s.PlayerCmd, "auto") {
+		s.PlayerCmd = ""
+	}
+	s.PlayerBind = strings.TrimSpace(s.PlayerBind)
+	switch strings.ToLower(s.PlayerBind) {
+	case "local", "localhost", "loopback", "127.0.0.1":
+		s.PlayerBind = ""
+	case "lan", "rede", "0.0.0.0", "all", "*":
+		s.PlayerBind = "lan"
+	}
+	if s.PlayerPort < 0 || s.PlayerPort > 65535 {
+		s.PlayerPort = 0
 	}
 	return s
 }

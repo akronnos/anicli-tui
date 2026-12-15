@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -28,6 +29,7 @@ import (
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
+	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
 )
 
@@ -70,11 +72,12 @@ const (
 	ModalDetails
 	ModalPalette
 	ModalConfirm
+	ModalPlay
 )
 
 type TransferJob struct {
 	ID      int
-	Kind    string // "download", "stream", "upload", "restore", "covers"
+	Kind    string // "download", "stream", "upload", "restore", "covers", "play"
 	Label   string
 	Tracker *transfer.Tracker
 	Cancel  context.CancelFunc
@@ -538,6 +541,16 @@ type Model struct {
 	paletteItems []paletteEntry
 	paletteVis   []paletteEntry
 	confirm      confirmState
+
+	// Playback in external players (P): one live session at a time
+	play          playState
+	playSeq       int
+	playWG        sync.WaitGroup // resolve + serve lifetimes (shutdown waits)
+	playResolve   func(ctx context.Context, targets []string, opts player.ResolveOptions) (*player.Library, error)
+	playLauncher  func(spec string) (player.Launcher, error)
+	playLaunch    func(l player.Launcher, url, mime, title string) (playProc, error)
+	playAutoLabel string    // cached auto-detected player for the settings row
+	clipOut       io.Writer // OSC 52 destination (nil = stdout)
 }
 
 func Run(ctx context.Context) error {
@@ -1160,6 +1173,27 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case msgToast:
 		m.setToast(msg.text, msg.isErr)
+		return m, nil
+
+	case msgPlayReady:
+		return m, m.onPlayReady(msg)
+
+	case msgPlayerExited:
+		m.onPlayerExited(msg)
+		return m, nil
+
+	case msgPlaylistIgnored:
+		return m, m.onPlaylistIgnored(msg)
+
+	case msgPlayEnded:
+		if msg.seq == m.play.seq && m.play.sess != nil {
+			// Session closed from outside (job context cancelled).
+			ret := m.play.returnModal
+			m.stopPlay()
+			if m.modal == ModalPlay {
+				m.modal = ret
+			}
+		}
 		return m, nil
 
 	case msgInitDone:
@@ -1918,12 +1952,22 @@ func (m *Model) quitCmd() tea.Cmd {
 		m.cancelAllJobs()
 		return tea.Quit
 	}
+	var lines []string
+	playing := 0
+	if m.play.job != nil && !m.play.job.Done {
+		playing = 1
+	}
+	if n := active - playing; n > 0 {
+		lines = append(lines, fmt.Sprintf("%d transferência(s) em andamento ou na fila serão canceladas.", n))
+	}
+	if playing > 0 {
+		lines = append(lines, "A reprodução ▶ em andamento será encerrada (o player perde a conexão).")
+	}
 	m.openConfirm(confirmState{
 		title: "Sair do aniCLI?",
-		lines: []string{
-			fmt.Sprintf("%d transferência(s) em andamento ou na fila serão canceladas.", active),
+		lines: append(lines,
 			"Ctrl+C novamente sai imediatamente.",
-		},
+		),
 		yesLabel:  "Sair e cancelar",
 		noLabel:   "Continuar",
 		danger:    true,
@@ -2344,7 +2388,7 @@ func (m *Model) handleSearchKey(key string) (tea.Model, tea.Cmd) {
 		if len(m.gSearchHits) > 0 && m.gSearchCur < len(m.gSearchHits) {
 			return m, m.openPathLocation(m.gSearchHits[m.gSearchCur].Path)
 		}
-	case "d", "D", "s", "v", "w":
+	case "d", "D", "s", "v", "w", "P":
 		targets := m.activeSearchTargets()
 		if len(targets) > 0 {
 			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)
@@ -2475,6 +2519,8 @@ func (m *Model) handleBrowserKey(key string) (tea.Model, tea.Cmd) {
 			return m, m.cmdLoadWorldsubCatalog(true)
 		}
 		return m, m.cmdLoadDir(m.curPath)
+	case "P":
+		return m, m.playFromBrowser()
 	case "d", "D", "s", "v", "w":
 		targets := m.activeBrowserTargets()
 		if len(m.selected) == 0 && len(targets) == 1 && (targets[0] == paths.WorldsubTargetPrefix+"/0:" || targets[0] == paths.WorldsubTargetPrefix) {
@@ -2560,7 +2606,7 @@ func (m *Model) handleCatalogKey(key string) (tea.Model, tea.Cmd) {
 		if len(m.catVis) > 0 && m.catCur < len(m.catVis) {
 			return m, m.openPathLocation(m.catVis[m.catCur].Folder())
 		}
-	case "d", "D", "s", "v", "w":
+	case "d", "D", "s", "v", "w", "P":
 		targets := m.activeCatalogTargets()
 		if len(targets) > 0 {
 			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)
@@ -2630,7 +2676,7 @@ func (m *Model) handleListsKey(key string) (tea.Model, tea.Cmd) {
 		}
 		m.openSaveListModal(targets)
 		m.saveListFromSelection = true
-	case "d", "D", "s", "v":
+	case "d", "D", "s", "v", "P":
 		if len(m.listPreview) > 0 {
 			cmd, _ := m.dispatchTargetAction(key, m.listPreview, true, false)
 			return m, cmd
@@ -2681,10 +2727,29 @@ func (m *Model) handleTransfersKey(key string) (tea.Model, tea.Cmd) {
 		if m.transfCur+1 < nJobs {
 			m.transfCur++
 		}
+	case "enter":
+		m.jobsMu.Lock()
+		var j *TransferJob
+		if m.transfCur < len(m.jobs) {
+			j = m.jobs[m.transfCur]
+		}
+		m.jobsMu.Unlock()
+		if m.isPlaySession(j) {
+			m.play.returnModal = ModalNone
+			m.modalScroll = 0
+			m.modal = ModalPlay
+		}
 	case "p", " ":
 		m.jobsMu.Lock()
 		if m.transfCur < len(m.jobs) {
 			j := m.jobs[m.transfCur]
+			if j.Kind == jobKindPlay {
+				m.jobsMu.Unlock()
+				if !j.Done {
+					m.setToast("Reprodução não pausa aqui: pause no player · x encerra", false)
+				}
+				return m, nil
+			}
 			if !j.Done {
 				if j.Tracker.IsPaused() {
 					j.Tracker.Resume()
@@ -2714,6 +2779,26 @@ func (m *Model) handleTransfersKey(key string) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.jobsMu.Unlock()
+		if running != nil && running.Kind == jobKindPlay {
+			job := running
+			m.openConfirm(confirmState{
+				title:    "Parar reprodução?",
+				lines:    []string{job.Label, "O servidor local será encerrado e o player perde a conexão."},
+				yesLabel: "Parar",
+				noLabel:  "Continuar",
+				danger:   true,
+				onYes: func() tea.Cmd {
+					if m.isPlaySession(job) {
+						m.stopPlay()
+					} else if job.Cancel != nil {
+						job.Cancel()
+					}
+					m.setToast("Reprodução encerrada: "+job.Label, false)
+					return nil
+				},
+			})
+			return m, nil
+		}
 		if running != nil {
 			snap := running.Tracker.Snapshot()
 			pct, _ := snapshotDisplayProgress(snap)
@@ -2804,6 +2889,9 @@ var settingDocs = map[string]string{
 	"nyaa_category":          "Categoria padrão das buscas Nyaa.",
 	"nyaa_filter":            "Filtro padrão (todos, sem remakes, só confiáveis).",
 	"torrent_seed_ratio":     "Ratio de seed após baixar: 0 = parar ao concluir, >0 = até o ratio, -1 = contínuo.",
+	"player_cmd":             "Player da tecla P (assistir): auto detecta mpv/VLC/IINA (no Termux abre o app de vídeo do Android com a playlist dos episódios); none só mostra/copia a URL; ou um comando como \"mpv --fs\" ({url}, {mime}, {title}).",
+	"player_bind":            "Quem acessa o servidor de reprodução: só este dispositivo (padrão) ou a rede local, para assistir na TV/celular pela URL ou playlist.",
+	"player_port":            "Porta fixa do servidor de reprodução (0 = aleatória). Útil para favoritar a playlist na TV ou liberar no firewall.",
 	"logout":                 "Encerra a sessão Anitsu neste dispositivo.",
 }
 
@@ -2815,6 +2903,7 @@ var settingSections = map[string]string{
 	"threads":          "Desempenho",
 	"mal_account":      "MyAnimeList",
 	"nyaa_base_url":    "Nyaa / torrent",
+	"player_cmd":       "Player (assistir)",
 	"logout":           "Conta",
 }
 
@@ -2874,6 +2963,9 @@ func (m *Model) configRows() []cfgRow {
 		{"app_sync", "Sincronizar dados (.tar.enc)", "Listas, config, sessões [Y]", "", ""},
 		{"include_covers", "Baixar capas (cover.jpg)", coversStr, "", ""},
 		{"include_ost", "Baixar OST junto", ostStr, "", ""},
+		{"player_cmd", "Player externo (P)", m.playerSettingValue(), "", ""},
+		{"player_bind", "Acesso ao player", playerBindLabel(m.settings.PlayerBind), "", ""},
+		{"player_port", "Porta do player", playerPortLabel(m.settings.PlayerPort), "", ""},
 		{"ffmpeg_reencode", "Re-encodar vídeo (FFmpeg)", reencStr, "", ""},
 		{"ffmpeg_http_input", "FFmpeg entrada HTTP direto", httpInputStr, "", ""},
 		{"ffmpeg_skip_same_codec", "Pular mesmo codec alvo", skipSameStr, "", ""},
@@ -2940,6 +3032,13 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 			m.saveSettings("Pulo de mesmo codec atualizado")
 		case "ffmpeg_skip_codecs":
 			m.openSkipCodecsModal(ModalNone)
+		case "player_bind":
+			if m.settings.PlayerBind == "" {
+				m.settings.PlayerBind = "lan"
+			} else {
+				m.settings.PlayerBind = ""
+			}
+			m.saveSettings("Acesso ao player: " + playerBindLabel(m.settings.PlayerBind) + " (vale para o próximo P)")
 		case "app_sync":
 			m.openAppSyncModal(false)
 		case "nyaa_category":
@@ -3033,6 +3132,12 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 			case "nyaa_base_url":
 				m.editSettingIn.SetValue(m.settings.NyaaBaseURL)
 				m.editSettingIn.Placeholder = config.DefaultNyaaURL
+			case "player_cmd":
+				m.editSettingIn.SetValue(m.settings.PlayerCmd)
+				m.editSettingIn.Placeholder = "auto · none · android · mpv --fs · vlc {url}"
+			case "player_port":
+				m.editSettingIn.SetValue(strconv.Itoa(m.settings.PlayerPort))
+				m.editSettingIn.Placeholder = "0 = aleatória (1–65535)"
 			case "torrent_seed_ratio":
 				m.editSettingIn.SetValue(strconv.FormatFloat(m.settings.TorrentSeedRatio, 'f', -1, 64))
 				m.editSettingIn.Placeholder = "0 = parar ao concluir, >0 = ratio, -1 = contínuo"
@@ -3054,6 +3159,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleConfirmKey(msg)
 	case ModalPalette:
 		return m.handlePaletteKey(msg)
+	case ModalPlay:
+		return m.handlePlayModalKey(msg)
 	}
 	if key == "esc" {
 		if m.modal == ModalSelection {
@@ -3499,6 +3606,19 @@ func (m *Model) applySettingEdit(key, val string) error {
 			return err
 		}
 		m.settings.TorrentSeedRatio = f
+	case "player_cmd":
+		if _, err := player.ResolveLauncher(val); err != nil {
+			return err
+		}
+		m.settings.PlayerCmd = val
+	case "player_bind":
+		m.settings.PlayerBind = val
+	case "player_port":
+		n, err := strconv.Atoi(strings.TrimSpace(nonEmptyStr(val, "0")))
+		if err != nil || n < 0 || n > 65535 {
+			return fmt.Errorf("porta inválida %q (0 = aleatória, 1–65535)", val)
+		}
+		m.settings.PlayerPort = n
 	}
 	m.settings = m.settings.Clamped()
 	return nil
@@ -3541,6 +3661,8 @@ func (m *Model) dispatchTargetAction(key string, targets []string, fromList, fro
 		m.openSaveListModal(targets)
 		m.saveListFromSelection = fromSelection
 		return nil, true
+	case "P":
+		return m.startPlay(playRequest{targets: targets}), true
 	}
 	return nil, false
 }
@@ -4008,18 +4130,30 @@ func (m *Model) cancelAllJobs() {
 func (m *Model) shutdown(timeout time.Duration) {
 	m.cancelAllJobs()
 	archive.CloseWarmServes()
-	m.jobsMu.Lock()
-	done := m.queueDone
-	m.jobsMu.Unlock()
-	if done == nil {
-		return
-	}
 	if timeout <= 0 {
 		timeout = 2 * time.Second
 	}
+	deadline := time.After(timeout)
+	m.jobsMu.Lock()
+	done := m.queueDone
+	m.jobsMu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-deadline:
+			return
+		}
+	}
+	// Playback sessions close their torrent session/stage dir and rclone
+	// serves once the job contexts are cancelled.
+	played := make(chan struct{})
+	go func() {
+		m.playWG.Wait()
+		close(played)
+	}()
 	select {
-	case <-done:
-	case <-time.After(timeout):
+	case <-played:
+	case <-deadline:
 	}
 }
 

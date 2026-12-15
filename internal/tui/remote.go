@@ -767,6 +767,8 @@ func (m *Model) handleRemoteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "c":
 		m.clearSelection()
 		m.setToast("Seleção limpa", false)
+	case "P":
+		return m, m.playFromRemote()
 	case "d", "D", "s", "w", "z", "v", "O":
 		targets := m.selectedList()
 		if len(targets) == 0 && len(m.remoteVis) > 0 && m.remoteCur < len(m.remoteVis) {
@@ -990,6 +992,8 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 			}
 		}
+	case "P":
+		return m, m.playFromPeek()
 	case "i":
 		if m.peekIsTorrent {
 			m.setToast("Inspeção de vídeo Nyaa requer baixar/transmitir", true)
@@ -1506,16 +1510,16 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 		}
 	}
 
-	hint := "Ent:Abr i:Insp +/s:Sel r:Rst R:Td Esc"
+	hint := "Ent:Abr P:▶ i:Insp +/s:Sel r:Rst R:Td Esc"
 	titlePrefix := "Espiar: "
 	if m.peekIsTorrent {
-		hint = "Ent/d:Bax Esp:Mc +:Sel s:Str /:Fl Esc"
+		hint = "Ent/d:Bax P:▶ Esp:Mc +:Sel s:Str /:Fl Esc"
 		titlePrefix = "Nyaa: "
 		if innerW < 46 {
-			hint = "Ent/d +:Sel s:Str Esc"
+			hint = "Ent/d P:▶ +:Sel s Esc"
 		}
 	} else if innerW < 46 {
-		hint = "Ent i:Ins +/s r:Rst Esc"
+		hint = "Ent P:▶ i +/s r:Rst Esc"
 	}
 	return m.renderScrollableModal(w, h, boxW, titlePrefix+truncW(m.peekName, max(10, innerW-10)), lines, hint, focusLine)
 }
