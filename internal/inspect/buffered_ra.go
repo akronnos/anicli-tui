@@ -97,8 +97,8 @@ func NewBufferedBlockReaderAt(ra io.ReaderAt, totalSize, blockSize int64, maxBlo
 		size:      totalSize,
 		blockSize: blockSize,
 		maxBlocks: maxBlocks,
-		blocks:   make(map[int64][]byte, maxBlocks),
-		inflight: make(map[int64]*blockFetch, 4),
+		blocks:    make(map[int64][]byte, maxBlocks),
+		inflight:  make(map[int64]*blockFetch, 4),
 	}
 }
 
@@ -120,8 +120,8 @@ func NewBufferedBlockFuncReaderAt(
 		size:      totalSize,
 		blockSize: blockSize,
 		maxBlocks: maxBlocks,
-		blocks:   make(map[int64][]byte, maxBlocks),
-		inflight: make(map[int64]*blockFetch, 4),
+		blocks:    make(map[int64][]byte, maxBlocks),
+		inflight:  make(map[int64]*blockFetch, 4),
 	}
 }
 

@@ -20,16 +20,16 @@ type FolderSizeEntry struct {
 }
 
 type SizeSummary struct {
-	Targets        []string          `json:"targets"`
-	TotalFiles     int               `json:"total_files"`
-	VideoFiles     int               `json:"video_files"`
-	TotalBytes     int64             `json:"total_bytes"`
-	VideoBytes     int64             `json:"video_bytes"`
-	AvgVideoBytes  int64             `json:"avg_video_bytes"`
-	MinVideoBytes  int64             `json:"min_video_bytes"`
-	MaxVideoBytes  int64             `json:"max_video_bytes"`
-	EstimatedTar   int64             `json:"estimated_tar_enc_bytes"`
-	Subfolders     []FolderSizeEntry `json:"subfolders,omitempty"`
+	Targets       []string          `json:"targets"`
+	TotalFiles    int               `json:"total_files"`
+	VideoFiles    int               `json:"video_files"`
+	TotalBytes    int64             `json:"total_bytes"`
+	VideoBytes    int64             `json:"video_bytes"`
+	AvgVideoBytes int64             `json:"avg_video_bytes"`
+	MinVideoBytes int64             `json:"min_video_bytes"`
+	MaxVideoBytes int64             `json:"max_video_bytes"`
+	EstimatedTar  int64             `json:"estimated_tar_enc_bytes"`
+	Subfolders    []FolderSizeEntry `json:"subfolders,omitempty"`
 }
 
 // ComputeSize resolves targets in parallel on Anitsu Cloud (metadata only, zero

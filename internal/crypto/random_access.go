@@ -513,7 +513,17 @@ func (b *bufferedReadSeeker) Read(p []byte) (int, error) {
 		if want <= 0 {
 			return 0, io.EOF
 		}
-		n, err := b.ra.ReadAt(b.buf[:want], b.pos)
+		// Pass the context down when the source supports it, so cancelling a
+		// peek aborts the in-flight remote range read instead of waiting it out.
+		var (
+			n   int
+			err error
+		)
+		if cra, ok := b.ra.(ContextReaderAt); ok && b.ctx != nil {
+			n, err = cra.ReadAtContext(b.ctx, b.buf[:want], b.pos)
+		} else {
+			n, err = b.ra.ReadAt(b.buf[:want], b.pos)
+		}
 		if n > 0 {
 			b.bufStart = b.pos
 			b.bufEnd = b.pos + int64(n)

@@ -47,22 +47,22 @@ type Settings struct {
 	FFmpegPreset        string   `json:"ffmpeg_preset,omitempty"`
 	FFmpegThreads       int      `json:"ffmpeg_threads"`
 	FFmpegAudio         string   `json:"ffmpeg_audio,omitempty"`
-	FFmpegExtraArgs string   `json:"ffmpeg_extra_args,omitempty"`
-	Threads         int      `json:"threads"`
-	Concurrency     int      `json:"concurrency"`
-	ChunkSizeMB     int      `json:"chunk_size_mb"`
-	RAMBufferMB     int      `json:"ram_buffer_mb"`
-	DriveChunkSize  string   `json:"drive_chunk_size"`
-	RcloneFlags     []string `json:"rclone_flags,omitempty"`
-	RcloneBin       string   `json:"rclone_bin"`
-	BaseURL          string   `json:"base_url"`
-	NyaaBaseURL      string   `json:"nyaa_base_url,omitempty"`
-	NyaaCategory     string   `json:"nyaa_category,omitempty"`
-	NyaaFilter       string   `json:"nyaa_filter,omitempty"`
-	TorrentSeedRatio float64  `json:"torrent_seed_ratio,omitempty"`
-	MALClientID      string   `json:"mal_client_id,omitempty"`
-	MALClientSecret string   `json:"mal_client_secret,omitempty"`
-	MALRedirectURI  string   `json:"mal_redirect_uri,omitempty"`
+	FFmpegExtraArgs     string   `json:"ffmpeg_extra_args,omitempty"`
+	Threads             int      `json:"threads"`
+	Concurrency         int      `json:"concurrency"`
+	ChunkSizeMB         int      `json:"chunk_size_mb"`
+	RAMBufferMB         int      `json:"ram_buffer_mb"`
+	DriveChunkSize      string   `json:"drive_chunk_size"`
+	RcloneFlags         []string `json:"rclone_flags,omitempty"`
+	RcloneBin           string   `json:"rclone_bin"`
+	BaseURL             string   `json:"base_url"`
+	NyaaBaseURL         string   `json:"nyaa_base_url,omitempty"`
+	NyaaCategory        string   `json:"nyaa_category,omitempty"`
+	NyaaFilter          string   `json:"nyaa_filter,omitempty"`
+	TorrentSeedRatio    float64  `json:"torrent_seed_ratio,omitempty"`
+	MALClientID         string   `json:"mal_client_id,omitempty"`
+	MALClientSecret     string   `json:"mal_client_secret,omitempty"`
+	MALRedirectURI      string   `json:"mal_redirect_uri,omitempty"`
 }
 
 func DefaultDownloadDir() string {
@@ -75,31 +75,31 @@ func DefaultDownloadDir() string {
 
 func DefaultSettings() Settings {
 	return Settings{
-		DownloadDir:    DefaultDownloadDir(),
-		DefaultRemote:  "",
-		IncludeCovers:  true,
-		IncludeOST:     false,
+		DownloadDir:         DefaultDownloadDir(),
+		DefaultRemote:       "",
+		IncludeCovers:       true,
+		IncludeOST:          false,
 		FFmpegBin:           "ffmpeg",
 		FFmpegReencode:      false,
 		FFmpegHTTPInput:     true,
 		FFmpegSkipSameCodec: true,
 		FFmpegCodec:         "libx265",
-		FFmpegCRF:      24,
-		FFmpegPreset:   "medium",
-		FFmpegThreads:  0,
-		FFmpegAudio:    "copy",
-		Threads:        6,
-		Concurrency:    3,
-		ChunkSizeMB:    8,
-		RAMBufferMB:    64,
-		DriveChunkSize: "64M",
-		RcloneFlags:    nil,
-		RcloneBin:      "rclone",
-		BaseURL:        DefaultBaseURL,
-		NyaaBaseURL:    DefaultNyaaURL,
-		NyaaCategory:   "1_0",
-		NyaaFilter:     "0",
-		MALRedirectURI: DefaultMALRedirect,
+		FFmpegCRF:           24,
+		FFmpegPreset:        "medium",
+		FFmpegThreads:       0,
+		FFmpegAudio:         "copy",
+		Threads:             6,
+		Concurrency:         3,
+		ChunkSizeMB:         8,
+		RAMBufferMB:         64,
+		DriveChunkSize:      "64M",
+		RcloneFlags:         nil,
+		RcloneBin:           "rclone",
+		BaseURL:             DefaultBaseURL,
+		NyaaBaseURL:         DefaultNyaaURL,
+		NyaaCategory:        "1_0",
+		NyaaFilter:          "0",
+		MALRedirectURI:      DefaultMALRedirect,
 	}
 }
 

@@ -128,20 +128,20 @@ func TestSafeNameReservedAndInvalidChars(t *testing.T) {
 
 func TestAnimeInitials(t *testing.T) {
 	cases := map[string]string{
-		"Sousou no Frieren":                 "SNF",
-		"Mob Psycho 100":                    "MP100",
-		"86 Eighty-Six":                     "86ES",
-		"86-EightySix":                      "86E",
-		"Re-Zero":                           "RZ",
+		"Sousou no Frieren":                     "SNF",
+		"Mob Psycho 100":                        "MP100",
+		"86 Eighty-Six":                         "86ES",
+		"86-EightySix":                          "86E",
+		"Re-Zero":                               "RZ",
 		"Re:Zero kara Hajimeru Isekai Seikatsu": "RZKHIS",
-		"Overlord":                          "O",
-		"JoJo's Bizarre Adventure":          "JBA",
-		"Frieren: Beyond Journey’s End":     "FBJE",
-		"Steins;Gate 0":                     "SG0",
-		"Sword Art Online 2nd Season":       "SAO2S",
-		"Übel Blatt":                        "UB",
-		".hack//Sign":                       "HS",
-		"---":                               "",
+		"Overlord":                              "O",
+		"JoJo's Bizarre Adventure":              "JBA",
+		"Frieren: Beyond Journey’s End":         "FBJE",
+		"Steins;Gate 0":                         "SG0",
+		"Sword Art Online 2nd Season":           "SAO2S",
+		"Übel Blatt":                            "UB",
+		".hack//Sign":                           "HS",
+		"---":                                   "",
 	}
 	for in, want := range cases {
 		if got := AnimeInitials(in); got != want {
@@ -152,14 +152,14 @@ func TestAnimeInitials(t *testing.T) {
 
 func TestAnitsuBucketHelpers(t *testing.T) {
 	cases := map[string]string{
-		"Re-Zero.tar.enc":        "Letra R",
+		"Re-Zero.tar.enc":         "Letra R",
 		"Serial Experiments Lain": "Letra S",
-		"Übel Blatt.tar.enc":     "Letra U",
-		"86 Eighty-Six.tar.enc":  "0-9",
-		"07-Ghost":               "0-9",
-		"#Compass 2.0":           "0-9",
-		`"Eiji"`:                 "0-9",
-		".hack//SIGN":            "0-9",
+		"Übel Blatt.tar.enc":      "Letra U",
+		"86 Eighty-Six.tar.enc":   "0-9",
+		"07-Ghost":                "0-9",
+		"#Compass 2.0":            "0-9",
+		`"Eiji"`:                  "0-9",
+		".hack//SIGN":             "0-9",
 	}
 	for in, want := range cases {
 		if got := AnitsuBucketForName(in); got != want {

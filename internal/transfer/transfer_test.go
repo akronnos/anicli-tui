@@ -613,10 +613,10 @@ func TestBuildPlanWithExtrasAttachesOSTAlongAnime(t *testing.T) {
 		},
 	}
 	downloads := map[string][]byte{
-		"Animes/Letra R/Re-Zero/Season 1/ep01.mkv":                            epData,
-		"Animes/Letra R/Re-Zero/Season 2/ep02.mkv":                            epData,
-		"OSTs/Letra R/Re-Zero Original Soundtrack [FLAC]/Disc 1/01.flac":     track1,
-		"OSTs/Re-Zero Vocal Album/02.flac":                                    track2,
+		"Animes/Letra R/Re-Zero/Season 1/ep01.mkv":                       epData,
+		"Animes/Letra R/Re-Zero/Season 2/ep02.mkv":                       epData,
+		"OSTs/Letra R/Re-Zero Original Soundtrack [FLAC]/Disc 1/01.flac": track1,
+		"OSTs/Re-Zero Vocal Album/02.flac":                               track2,
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -824,10 +824,10 @@ func TestLocalUploadWithReencodeAndEmbeddedIndexAndDownloadReencode(t *testing.T
 		AudioCodec: "copy",
 	}
 	res, err := transfer.UploadLocalToRemote(context.Background(), []string{animeDir}, transfer.StreamOptions{
-		RemoteDir:  remoteDir,
-		Password:   pass,
-		RcloneBin:  rcloneBin,
-		Reencode:   reencOpts,
+		RemoteDir: remoteDir,
+		Password:  pass,
+		RcloneBin: rcloneBin,
+		Reencode:  reencOpts,
 	})
 	if err != nil {
 		t.Fatalf("UploadLocalToRemote failed: %v", err)
@@ -1755,19 +1755,19 @@ func TestMultiSeasonOSTPlacementBySeasonAndDate(t *testing.T) {
 	y2020 := int64(2020)
 
 	tracks := map[string][]byte{
-		"OSTs/Re-Zero Season 1 OST/01.flac":               []byte("rz-s1"),
-		"OSTs/Re-Zero 2nd Season OST/02.flac":             []byte("rz-s2"),
-		"OSTs/Re-Zero Complete/Season 1/Disc 1/03.flac":   []byte("rz-s1-split"),
-		"OSTs/Re-Zero Complete/Season 2/04.flac":          []byte("rz-s2-split"),
-		"OSTs/Re-Zero Vocal Album/05.flac":                []byte("rz-general"),
-		"OSTs/Kaguya-sama (2019) OST/19.flac":             []byte("kg-2019"),
-		"OSTs/Kaguya-sama (2020) OST/20.flac":             []byte("kg-2020"),
-		"OSTs/Spy Fam OST (2022-06-22)/c1.flac":           []byte("spy-c1"),
-		"OSTs/Spy Fam OST (2022-12-21)/c2.flac":           []byte("spy-c2"),
-		"OSTs/Vinland Season 1 OST/v1.flac":               []byte("vin-s1"),
-		"OSTs/Vinland Season 2 OST/v2.flac":               []byte("vin-s2"),
-		"OSTs/Overlord (2015) OST/ov1.flac":               []byte("ov-s1"),
-		"OSTs/Overlord II (2018) OST/ov2.flac":            []byte("ov-s2"),
+		"OSTs/Re-Zero Season 1 OST/01.flac":             []byte("rz-s1"),
+		"OSTs/Re-Zero 2nd Season OST/02.flac":           []byte("rz-s2"),
+		"OSTs/Re-Zero Complete/Season 1/Disc 1/03.flac": []byte("rz-s1-split"),
+		"OSTs/Re-Zero Complete/Season 2/04.flac":        []byte("rz-s2-split"),
+		"OSTs/Re-Zero Vocal Album/05.flac":              []byte("rz-general"),
+		"OSTs/Kaguya-sama (2019) OST/19.flac":           []byte("kg-2019"),
+		"OSTs/Kaguya-sama (2020) OST/20.flac":           []byte("kg-2020"),
+		"OSTs/Spy Fam OST (2022-06-22)/c1.flac":         []byte("spy-c1"),
+		"OSTs/Spy Fam OST (2022-12-21)/c2.flac":         []byte("spy-c2"),
+		"OSTs/Vinland Season 1 OST/v1.flac":             []byte("vin-s1"),
+		"OSTs/Vinland Season 2 OST/v2.flac":             []byte("vin-s2"),
+		"OSTs/Overlord (2015) OST/ov1.flac":             []byte("ov-s1"),
+		"OSTs/Overlord II (2018) OST/ov2.flac":          []byte("ov-s2"),
 	}
 	dirs := map[string][]anitsu.FileInfo{
 		"": {
@@ -1787,21 +1787,21 @@ func TestMultiSeasonOSTPlacementBySeasonAndDate(t *testing.T) {
 			{Name: "Overlord (2015) OST", IsDirectory: true},
 			{Name: "Overlord II (2018) OST", IsDirectory: true},
 		},
-		"OSTs/Re-Zero Season 1 OST":         {{Name: "01.flac", Size: int64(len(tracks["OSTs/Re-Zero Season 1 OST/01.flac"]))}},
-		"OSTs/Re-Zero 2nd Season OST":       {{Name: "02.flac", Size: int64(len(tracks["OSTs/Re-Zero 2nd Season OST/02.flac"]))}},
-		"OSTs/Re-Zero Complete":             {{Name: "Season 1", IsDirectory: true}, {Name: "Season 2", IsDirectory: true}},
-		"OSTs/Re-Zero Complete/Season 1":    {{Name: "Disc 1", IsDirectory: true}},
+		"OSTs/Re-Zero Season 1 OST":             {{Name: "01.flac", Size: int64(len(tracks["OSTs/Re-Zero Season 1 OST/01.flac"]))}},
+		"OSTs/Re-Zero 2nd Season OST":           {{Name: "02.flac", Size: int64(len(tracks["OSTs/Re-Zero 2nd Season OST/02.flac"]))}},
+		"OSTs/Re-Zero Complete":                 {{Name: "Season 1", IsDirectory: true}, {Name: "Season 2", IsDirectory: true}},
+		"OSTs/Re-Zero Complete/Season 1":        {{Name: "Disc 1", IsDirectory: true}},
 		"OSTs/Re-Zero Complete/Season 1/Disc 1": {{Name: "03.flac", Size: int64(len(tracks["OSTs/Re-Zero Complete/Season 1/Disc 1/03.flac"]))}},
-		"OSTs/Re-Zero Complete/Season 2":    {{Name: "04.flac", Size: int64(len(tracks["OSTs/Re-Zero Complete/Season 2/04.flac"]))}},
-		"OSTs/Re-Zero Vocal Album":          {{Name: "05.flac", Size: int64(len(tracks["OSTs/Re-Zero Vocal Album/05.flac"]))}},
-		"OSTs/Kaguya-sama (2019) OST":       {{Name: "19.flac", Size: int64(len(tracks["OSTs/Kaguya-sama (2019) OST/19.flac"]))}},
-		"OSTs/Kaguya-sama (2020) OST":       {{Name: "20.flac", Size: int64(len(tracks["OSTs/Kaguya-sama (2020) OST/20.flac"]))}},
-		"OSTs/Spy Fam OST (2022-06-22)":     {{Name: "c1.flac", Size: int64(len(tracks["OSTs/Spy Fam OST (2022-06-22)/c1.flac"]))}},
-		"OSTs/Spy Fam OST (2022-12-21)":     {{Name: "c2.flac", Size: int64(len(tracks["OSTs/Spy Fam OST (2022-12-21)/c2.flac"]))}},
-		"OSTs/Vinland Season 1 OST":         {{Name: "v1.flac", Size: int64(len(tracks["OSTs/Vinland Season 1 OST/v1.flac"]))}},
-		"OSTs/Vinland Season 2 OST":         {{Name: "v2.flac", Size: int64(len(tracks["OSTs/Vinland Season 2 OST/v2.flac"]))}},
-		"OSTs/Overlord (2015) OST":          {{Name: "ov1.flac", Size: int64(len(tracks["OSTs/Overlord (2015) OST/ov1.flac"]))}},
-		"OSTs/Overlord II (2018) OST":       {{Name: "ov2.flac", Size: int64(len(tracks["OSTs/Overlord II (2018) OST/ov2.flac"]))}},
+		"OSTs/Re-Zero Complete/Season 2":        {{Name: "04.flac", Size: int64(len(tracks["OSTs/Re-Zero Complete/Season 2/04.flac"]))}},
+		"OSTs/Re-Zero Vocal Album":              {{Name: "05.flac", Size: int64(len(tracks["OSTs/Re-Zero Vocal Album/05.flac"]))}},
+		"OSTs/Kaguya-sama (2019) OST":           {{Name: "19.flac", Size: int64(len(tracks["OSTs/Kaguya-sama (2019) OST/19.flac"]))}},
+		"OSTs/Kaguya-sama (2020) OST":           {{Name: "20.flac", Size: int64(len(tracks["OSTs/Kaguya-sama (2020) OST/20.flac"]))}},
+		"OSTs/Spy Fam OST (2022-06-22)":         {{Name: "c1.flac", Size: int64(len(tracks["OSTs/Spy Fam OST (2022-06-22)/c1.flac"]))}},
+		"OSTs/Spy Fam OST (2022-12-21)":         {{Name: "c2.flac", Size: int64(len(tracks["OSTs/Spy Fam OST (2022-12-21)/c2.flac"]))}},
+		"OSTs/Vinland Season 1 OST":             {{Name: "v1.flac", Size: int64(len(tracks["OSTs/Vinland Season 1 OST/v1.flac"]))}},
+		"OSTs/Vinland Season 2 OST":             {{Name: "v2.flac", Size: int64(len(tracks["OSTs/Vinland Season 2 OST/v2.flac"]))}},
+		"OSTs/Overlord (2015) OST":              {{Name: "ov1.flac", Size: int64(len(tracks["OSTs/Overlord (2015) OST/ov1.flac"]))}},
+		"OSTs/Overlord II (2018) OST":           {{Name: "ov2.flac", Size: int64(len(tracks["OSTs/Overlord II (2018) OST/ov2.flac"]))}},
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1944,14 +1944,163 @@ func TestMultiSeasonOSTPlacementBySeasonAndDate(t *testing.T) {
 		t.Fatalf("expected >= 6 OST files across local multi-season + sibling Overlord targets, got %d", saved)
 	}
 	for rel, want := range map[string]string{
-		"Re-Zero/Season 1/OST/01.flac": "rz-s1",
-		"Re-Zero/Season 2/OST/02.flac": "rz-s2",
-		"Overlord (2015)/OST/ov1.flac": "ov-s1",
+		"Re-Zero/Season 1/OST/01.flac":    "rz-s1",
+		"Re-Zero/Season 2/OST/02.flac":    "rz-s2",
+		"Overlord (2015)/OST/ov1.flac":    "ov-s1",
 		"Overlord II (2018)/OST/ov2.flac": "ov-s2",
 	} {
 		got, gerr := os.ReadFile(filepath.Join(outLocal, filepath.FromSlash(rel)))
 		if gerr != nil || string(got) != want {
 			t.Fatalf("multi-season DownloadExtrasOnly %s: err=%v got=%q want=%q", rel, gerr, got, want)
+		}
+	}
+}
+
+// Regression: when the loopback-HTTP re-encode attempt failed, the raw source
+// was downloaded to <final>.src and probed locally. If that local probe said
+// "skip" (already the target codec), a duplicated network branch ran again:
+// with a now-working remote probe it downloaded the whole video a second time
+// straight to the destination and returned, leaving the multi-GB .src behind.
+func TestDownloadSkipAfterLocalProbeKeepsRawSourceWithoutRedownload(t *testing.T) {
+	realFFmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	realFFprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe not available")
+	}
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skip("/bin/sh not available for ffmpeg/ffprobe wrappers")
+	}
+
+	// HEVC inside MP4: the native EBML fallback cannot read it, so the remote
+	// decision depends on ffprobe over HTTP, which the wrappers below break.
+	srcVideo := filepath.Join(t.TempDir(), "ep01.mp4")
+	makeSyntheticTestVideo(t, srcVideo, "libx265")
+	videoBytes, err := os.ReadFile(srcVideo)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// ffmpeg refuses HTTP inputs (the loopback re-encode fails); ffprobe fails
+	// its first two HTTP probes, then works (a transient network problem).
+	binDir := t.TempDir()
+	state := filepath.Join(binDir, "http-probes")
+	ffmpegWrapper := "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in http://*) echo 'simulated HTTP input failure' >&2; exit 1;; esac; done\nexec " + strconv.Quote(realFFmpeg) + " \"$@\"\n"
+	ffprobeWrapper := "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in http://*)\n" +
+		"  n=$(cat " + strconv.Quote(state) + " 2>/dev/null || echo 0); n=$((n+1)); echo \"$n\" > " + strconv.Quote(state) + "\n" +
+		"  if [ \"$n\" -le 2 ]; then echo 'simulated probe failure' >&2; exit 1; fi;;\n" +
+		"esac; done\nexec " + strconv.Quote(realFFprobe) + " \"$@\"\n"
+	for name, body := range map[string]string{"ffmpeg": ffmpegWrapper, "ffprobe": ffprobeWrapper} {
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	const remote = "Animes/Letra S/Show/ep01.mp4"
+	srv := mockAnitsuServer(map[string][]byte{remote: videoBytes}, true)
+	defer srv.Close()
+	client, _ := anitsu.NewClientWithCookie(srv.URL, "sb-auth-auth-token.0=test")
+
+	out := t.TempDir()
+	err = transfer.DownloadLocal(context.Background(), client, paths.BuildPlan([]paths.PlannedItem{
+		{RemotePath: remote, Size: int64(len(videoBytes))},
+	}), transfer.LocalDownloadOptions{
+		DestDir: out,
+		Threads: 2,
+		Reencode: transfer.ReencodeOptions{
+			Enabled:    true,
+			Bin:        filepath.Join(binDir, "ffmpeg"),
+			HTTPInput:  true,
+			VideoCodec: "libx265",
+			Preset:     "ultrafast",
+			AudioCodec: "copy",
+		},
+	})
+	if err != nil {
+		t.Fatalf("DownloadLocal: %v", err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(out, "Show", "ep01.mp4"))
+	if err != nil || !bytes.Equal(got, videoBytes) {
+		t.Fatalf("expected the original HEVC video kept as Show/ep01.mp4 (err=%v)", err)
+	}
+	_ = filepath.WalkDir(out, func(p string, d os.DirEntry, werr error) error {
+		if werr == nil && !d.IsDir() && (strings.HasSuffix(p, ".src") || strings.HasSuffix(p, ".part")) {
+			t.Errorf("leftover temporary file after skip: %s", p)
+		}
+		return nil
+	})
+}
+
+type countingResponseWriter struct {
+	http.ResponseWriter
+	n *atomic.Int64
+}
+
+func (c countingResponseWriter) Write(p []byte) (int, error) {
+	n, err := c.ResponseWriter.Write(p)
+	c.n.Add(int64(n))
+	return n, err
+}
+
+// A crash mid-way through a parallel download leaves a pre-sized .part plus
+// its .part.state. The next run must resume from the recorded segment offsets,
+// fetch only the missing bytes, and produce a byte-identical file.
+func TestParallelDownloadResumesFromPartState(t *testing.T) {
+	const total = 512 * 1024
+	data := make([]byte, total)
+	for i := range data {
+		data[i] = byte((i*31 + 7) % 251)
+	}
+	const remote = "Animes/Letra S/Show/ep01.mkv"
+	inner := mockAnitsuServer(map[string][]byte{remote: data}, true)
+	defer inner.Close()
+	var served atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inner.Config.Handler.ServeHTTP(countingResponseWriter{w, &served}, r)
+	}))
+	defer srv.Close()
+	client, _ := anitsu.NewClientWithCookie(srv.URL, "sb-auth-auth-token.0=test")
+
+	out := t.TempDir()
+	dest := filepath.Join(out, "Show", "ep01.mkv")
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Segment 0 finished, segment 1 got 100 KiB in before the "crash"; the
+	// rest of the pre-sized file is still zero holes.
+	const seg1Done = 100 * 1024
+	part := make([]byte, total)
+	copy(part[:total/2], data[:total/2])
+	copy(part[total/2:total/2+seg1Done], data[total/2:total/2+seg1Done])
+	if err := os.WriteFile(dest+".part", part, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state := fmt.Sprintf(`{"total":%d,"segments":[{"start":0,"end":%d,"done":%d},{"start":%d,"end":%d,"done":%d}]}`,
+		total, total/2-1, total/2, total/2, total-1, seg1Done)
+	if err := os.WriteFile(dest+".part.state", []byte(state), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := transfer.DownloadLocal(context.Background(), client, paths.BuildPlan([]paths.PlannedItem{
+		{RemotePath: remote, Size: total},
+	}), transfer.LocalDownloadOptions{DestDir: out, Threads: 2, MinPartSize: 64 * 1024})
+	if err != nil {
+		t.Fatalf("DownloadLocal resume: %v", err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("resumed file differs from source (err=%v)", err)
+	}
+	if want := int64(total/2 - seg1Done); served.Load() != want {
+		t.Fatalf("resume fetched %d bytes, want exactly the %d missing ones", served.Load(), want)
+	}
+	for _, leftover := range []string{dest + ".part", dest + ".part.state"} {
+		if _, err := os.Stat(leftover); !os.IsNotExist(err) {
+			t.Fatalf("expected %s removed after completion (stat err=%v)", filepath.Base(leftover), err)
 		}
 	}
 }

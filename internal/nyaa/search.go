@@ -473,9 +473,9 @@ func ParseSource(raw, baseURL string) (SourceSpec, error) {
 }
 
 type MetaOptions struct {
-	BaseURL        string
-	HTTPClient     *http.Client
-	MagnetTimeout  time.Duration // fallback timeout for bare magnet metadata exchange
+	BaseURL       string
+	HTTPClient    *http.Client
+	MagnetTimeout time.Duration // fallback timeout for bare magnet metadata exchange
 }
 
 // FetchTorrentMeta loads file list, sizes, and infohash for any Nyaa source.

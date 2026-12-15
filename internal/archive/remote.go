@@ -1803,6 +1803,9 @@ func (s *RemoteSource) openRcloneCatStream(ctx context.Context, off, length int6
 				onStderr(line)
 			}
 		}
+		// Keep draining if the scanner gave up (over-long line) so rclone can
+		// never block on a full stderr pipe and hang Close.
+		_, _ = io.Copy(io.Discard, stderrPipe)
 	}()
 	return cs, nil
 }
@@ -1863,8 +1866,10 @@ func (c *cmdReadCloser) Close() error {
 		c.closed.Store(true)
 		_, _ = io.CopyN(io.Discard, c.stdout, 32)
 		_ = c.stdout.Close()
-		err := c.cmd.Wait()
+		// Drain stderr before Wait, which closes the pipe and can drop the
+		// final (error) lines.
 		c.stderrWG.Wait()
+		err := c.cmd.Wait()
 		if err != nil {
 			c.stderrMu.Lock()
 			summary := strings.Join(c.stderrLines, " | ")

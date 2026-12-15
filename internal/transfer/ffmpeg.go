@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -474,15 +475,18 @@ func ReencodeFile(
 				stderrLines = append(stderrLines, ln)
 			}
 		}
+		// Keep draining if the scanner gave up (over-long line) so ffmpeg can
+		// never block on a full stderr pipe.
+		_, _ = io.Copy(io.Discard, stderrPipe)
 	}()
 
 	var (
-		outSecs     int64
-		outTimeStr  string
-		speedStr    string
-		totalSize   int64
-		lastPrioAt  time.Time
-		prioChecks  int
+		outSecs    int64
+		outTimeStr string
+		speedStr   string
+		totalSize  int64
+		lastPrioAt time.Time
+		prioChecks int
 	)
 	actBase := paths.SafeName(path.Base(strings.ReplaceAll(label, "\\", "/")))
 	if actBase == "" {
@@ -555,8 +559,13 @@ func ReencodeFile(
 		}
 	}
 
-	waitErr := cmd.Wait()
+	// Finish both pipes before Wait (which closes them): ffmpeg must never block
+	// on a full stdout pipe if the progress scanner stopped early, and the
+	// final stderr lines carry the error ("No space left on device" detection
+	// depends on them).
+	_, _ = io.Copy(io.Discard, stdout)
 	stderrWG.Wait()
+	waitErr := cmd.Wait()
 	if tracker != nil {
 		tracker.ClearActivity("")
 	}

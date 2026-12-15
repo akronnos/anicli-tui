@@ -45,9 +45,9 @@ func TestMergeSearchDeduplicatesAndOrdersExactBeforeApprox(t *testing.T) {
 		{ID: 3, Name: "Re-Zero", Path: "Animes/Letra R", Title: "Re:Zero", Year: &yr},
 	}
 	server := []ServerHit{
-		{Name: "Re-Zero", Path: "Animes/Letra R/Re-Zero", Kind: "anime"},   // dup of local
-		{Name: "Re:Zero Mangá", Path: "Mangas/Re-Zero", Kind: "manga"},     // exact non-anime server hit
-		{Name: "Radiant", Path: "Animes/Letra R/Radiant", Kind: "anime"},   // approx server hit
+		{Name: "Re-Zero", Path: "Animes/Letra R/Re-Zero", Kind: "anime"}, // dup of local
+		{Name: "Re:Zero Mangá", Path: "Mangas/Re-Zero", Kind: "manga"},   // exact non-anime server hit
+		{Name: "Radiant", Path: "Animes/Letra R/Radiant", Kind: "anime"}, // approx server hit
 	}
 	hits := MergeSearch("re:zero", local, server)
 	if len(hits) != 3 {
@@ -188,10 +188,10 @@ func TestNormalizeUnicodeAltTitlesAndCloudFolders(t *testing.T) {
 
 func TestExtractCleanAnimeNameAndMatchByTitle(t *testing.T) {
 	cases := map[string]string{
-		"No_Game_No_Life.tar.enc":                                            "No Game No Life",
-		"[Anitsu] Tenki no Ko [BD 2160p x265 FLAC] [DUAL].tar.enc":           "Tenki no Ko",
-		"[2014] Re-Zero Season 2 [BD 1080p x265 FLAC] [DUAL][D92C8EC5].mkv":  "Re-Zero",
-		"Sousou no Frieren Extras":                                           "Sousou no Frieren",
+		"No_Game_No_Life.tar.enc":                                           "No Game No Life",
+		"[Anitsu] Tenki no Ko [BD 2160p x265 FLAC] [DUAL].tar.enc":          "Tenki no Ko",
+		"[2014] Re-Zero Season 2 [BD 1080p x265 FLAC] [DUAL][D92C8EC5].mkv": "Re-Zero",
+		"Sousou no Frieren Extras":                                          "Sousou no Frieren",
 	}
 	for in, want := range cases {
 		if got := ExtractCleanAnimeName(in); got != want {

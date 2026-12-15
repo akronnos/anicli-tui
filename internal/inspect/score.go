@@ -17,9 +17,9 @@ type ScoreBreakdown struct {
 }
 
 type QualityScore struct {
-	Total     int            // 0..100
-	Grade     string         // S, A, B, C, D
-	Summary   string         // concise PT-BR verdict
+	Total     int    // 0..100
+	Grade     string // S, A, B, C, D
+	Summary   string // concise PT-BR verdict
 	Breakdown ScoreBreakdown
 	Tags      []string // e.g. ["1080p", "HEVC 10-bit", "FLAC", "ASS+Fontes", "PT-BR", "Dual Áudio"]
 }

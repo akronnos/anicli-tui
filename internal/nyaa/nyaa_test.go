@@ -26,12 +26,12 @@ import (
 
 func TestExtractCleanAnimeTitleAndCatalogMatch(t *testing.T) {
 	cases := map[string]string{
-		"[SubsPlease] Sousou no Frieren - 05 (1080p) [A1B2C3D4].mkv":                                 "Sousou no Frieren",
-		"[Judas] Re Zero kara Hajimeru Isekai Seikatsu (Season 1-3) [1080p][HEVC x265 10bit].mkv":    "Re Zero kara Hajimeru Isekai Seikatsu",
-		"[EMBER] Dandadan S01E01-E12 [1080p HEVC Dual Audio]":                                        "Dandadan",
-		"(Hi10) Cowboy Bebop (BD 1080p)":                                                             "Cowboy Bebop",
-		"86 Eighty-Six [BDRip 1080p]":                                                                "86 Eighty-Six",
-		"[akronnos] Re Zero kara Hajimeru Isekai Seikatsu 3rd Season (BDRip 1080p HEVC FLAC DUAL)":   "Re Zero kara Hajimeru Isekai Seikatsu 3rd Season",
+		"[SubsPlease] Sousou no Frieren - 05 (1080p) [A1B2C3D4].mkv":                               "Sousou no Frieren",
+		"[Judas] Re Zero kara Hajimeru Isekai Seikatsu (Season 1-3) [1080p][HEVC x265 10bit].mkv":  "Re Zero kara Hajimeru Isekai Seikatsu",
+		"[EMBER] Dandadan S01E01-E12 [1080p HEVC Dual Audio]":                                      "Dandadan",
+		"(Hi10) Cowboy Bebop (BD 1080p)":                                                           "Cowboy Bebop",
+		"86 Eighty-Six [BDRip 1080p]":                                                              "86 Eighty-Six",
+		"[akronnos] Re Zero kara Hajimeru Isekai Seikatsu 3rd Season (BDRip 1080p HEVC FLAC DUAL)": "Re Zero kara Hajimeru Isekai Seikatsu 3rd Season",
 	}
 	for in, want := range cases {
 		if got := nyaa.ExtractCleanAnimeTitle(in); got != want {
@@ -284,9 +284,9 @@ func TestLoopbackTorrentPartialDownloadAndDirectStreamToEncryptedArchive(t *test
 	rcloneOut := t.TempDir()
 	const pass = "nyaa-stream-pass"
 	res, err := transfer.StreamToRemote(context.Background(), nil, prepStr.Plan, transfer.StreamOptions{
-		RemoteDir:  ":local:" + rcloneOut,
-		Password:   pass,
-		RcloneBin:  rcloneBin,
+		RemoteDir:   ":local:" + rcloneOut,
+		Password:    pass,
+		RcloneBin:   rcloneBin,
 		ChunkSizeMB: 1,
 		RAMBufferMB: 8,
 	})

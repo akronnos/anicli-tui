@@ -34,8 +34,8 @@ type cachedRelationEntry struct {
 }
 
 type relationsCacheFile struct {
-	Version int                             `json:"version"`
-	Entries map[int64]cachedRelationEntry   `json:"entries"`
+	Version int                           `json:"version"`
+	Entries map[int64]cachedRelationEntry `json:"entries"`
 }
 
 // GetAnimeRelations fetches direct franchise relations (`related_anime`) for a

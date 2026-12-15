@@ -2,6 +2,7 @@ package archive
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -24,12 +25,12 @@ import (
 // ArchiveIndex holds the full tar table-of-contents discovered by peeking an
 // encrypted .tar.enc archive without downloading its file payloads.
 type ArchiveIndex struct {
-	Target     string                `json:"target"`
-	Name       string                `json:"name"`
-	CipherSize int64                 `json:"cipher_size"`
-	PlainSize  int64                 `json:"plain_size"`
-	Entries    []crypto.TarEntryMeta `json:"entries"`
-	KeyMat     crypto.KeyMaterial    `json:"-"`
+	Target        string                `json:"target"`
+	Name          string                `json:"name"`
+	CipherSize    int64                 `json:"cipher_size"`
+	PlainSize     int64                 `json:"plain_size"`
+	Entries       []crypto.TarEntryMeta `json:"entries"`
+	KeyMat        crypto.KeyMaterial    `json:"-"`
 	TotalFiles    int                   `json:"total_files"`
 	TotalBytes    int64                 `json:"total_bytes"`
 	Duration      time.Duration         `json:"duration"`
@@ -330,6 +331,20 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 	if err != nil {
 		return fail(err)
 	}
+	if opts.Index != nil && len(opts.Index.KeyMat.Key) > 0 && !indexMatchesSource(ctx, src, opts.Index) {
+		// The container changed since it was peeked (re-uploaded under the same
+		// name): drop the cached index and the size taken from it, then let the
+		// restore read the live header and table of contents.
+		_ = src.Close()
+		if ctx.Err() != nil {
+			return fail(ctx.Err())
+		}
+		tracker.SetActivity("Contêiner mudou desde a última leitura; relendo índice…")
+		opts.Index = nil
+		if src, err = openRemoteSource(ctx, target, opts.RcloneBin, opts.RcloneFlags, 0, openModeStream); err != nil {
+			return fail(err)
+		}
+	}
 	defer src.Close()
 
 	innerOpts := opts
@@ -367,6 +382,27 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 		}
 	}
 	return res, nil
+}
+
+// indexMatchesSource reports whether a previously peeked index still
+// describes the live container behind src. Every upload writes a fresh random
+// 8-byte salt into the OpenSSL header, so comparing it with the salt the index
+// was derived from catches a re-upload under the same name even when the size
+// is identical. Containers carry no MAC: decrypting with a stale key or offset
+// table silently yields garbage, so any doubt (including a failed read) counts
+// as stale. The header usually comes from the source's head cache for free.
+func indexMatchesSource(ctx context.Context, src *RemoteSource, idx *ArchiveIndex) bool {
+	if idx == nil || src == nil || len(idx.KeyMat.Salt) != crypto.SaltSize {
+		return false
+	}
+	if idx.CipherSize > 0 && src.Size() > 0 && idx.CipherSize != src.Size() {
+		return false
+	}
+	var hdr [crypto.HeaderSize]byte
+	if n, err := src.ReadAtContext(ctx, hdr[:], 0); n != len(hdr) || (err != nil && !errors.Is(err, io.EOF)) {
+		return false
+	}
+	return crypto.VerifyMagic(hdr[:]) && bytes.Equal(hdr[len(crypto.OpenSSLHeaderMagic):], idx.KeyMat.Salt)
 }
 
 func restoreFull(
@@ -706,7 +742,7 @@ func restorePartial(
 
 		if runLen == 0 {
 			for _, e := range run {
-				if err := writeEmptyEntry(absDest, e); err != nil {
+				if err := writeEmptyEntry(absDest, mapOutRel(e.Path), e); err != nil {
 					return fail(err)
 				}
 				restoredFiles++
@@ -1150,8 +1186,8 @@ func coalesceRuns(entries []crypto.TarEntryMeta, maxGap int64) [][]crypto.TarEnt
 	return runs
 }
 
-func writeEmptyEntry(absDest string, e crypto.TarEntryMeta) error {
-	dest, err := crypto.SafeJoinExtract(absDest, e.Path)
+func writeEmptyEntry(absDest, outRel string, e crypto.TarEntryMeta) error {
+	dest, err := crypto.SafeJoinExtract(absDest, outRel)
 	if err != nil {
 		return err
 	}
@@ -1358,9 +1394,22 @@ func InspectRemoteEntry(
 	if err != nil {
 		return inspect.VideoInfo{}, opts.Index, err
 	}
+	idx := opts.Index
+	if idx != nil && len(idx.KeyMat.Salt) == crypto.SaltSize && !indexMatchesSource(ctx, src, idx) {
+		// Stale cached index (container re-uploaded): its offsets and size no
+		// longer apply. Reopen with a fresh stat and re-peek; the caller caches
+		// the returned index, so the stale entry heals itself.
+		_ = src.Close()
+		if ctx.Err() != nil {
+			return inspect.VideoInfo{}, nil, ctx.Err()
+		}
+		idx = nil
+		if src, err = openRemoteSourceForMode(ctx, archiveTarget, opts.RcloneBin, opts.RcloneFlags, 0, openModeInspect, false); err != nil {
+			return inspect.VideoInfo{}, nil, err
+		}
+	}
 	defer src.Close()
 
-	idx := opts.Index
 	if idx == nil {
 		peeked, perr := peekFromSource(ctx, src, opts.Password, time.Now(), nil)
 		if perr != nil {

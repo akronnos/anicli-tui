@@ -389,13 +389,13 @@ func (p *PreparedTorrentPlan) FinishAndCleanup(ctx context.Context, tracker *tra
 }
 
 type loadedTorrentSelection struct {
-	group          GroupedTarget
-	meta           TorrentMeta
-	torrent        *torrent.Torrent
-	selectedFiles  []*torrent.File
+	group           GroupedTarget
+	meta            TorrentMeta
+	torrent         *torrent.Torrent
+	selectedFiles   []*torrent.File
 	selectedEntries []FileEntry
-	animeRoot      string
-	matchedCat     *catalog.Entry
+	animeRoot       string
+	matchedCat      *catalog.Entry
 }
 
 type resolvedGroupInput struct {

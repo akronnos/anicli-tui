@@ -773,6 +773,9 @@ func streamSourceToRemote(ctx context.Context, client *anitsu.Client, plan paths
 			stderrMu.Unlock()
 			tracker.SetActivity("rclone: " + line)
 		}
+		// Keep draining if the scanner gave up (over-long line) so rclone can
+		// never block on a full stderr pipe.
+		_, _ = io.Copy(io.Discard, stderrPipe)
 	}()
 
 	streamCtx, streamCancel := context.WithCancel(ctx)
@@ -800,12 +803,14 @@ func streamSourceToRemote(ctx context.Context, client *anitsu.Client, plan paths
 		}
 	}()
 
+	// Drain stderr before Wait: Wait closes the pipe as soon as rclone exits,
+	// which can cut off its last lines (usually the actual error message).
+	stderrWG.Wait()
 	cmdErr := cmd.Wait()
 	// If rclone exited early (error or completion), cancel download workers right away.
 	streamCancel()
 	_ = pr.Close()
 	wg.Wait()
-	stderrWG.Wait()
 
 	stderrMu.Lock()
 	stderrSummary := strings.Join(stderrLines, " | ")

@@ -26,16 +26,16 @@ import (
 // MixedDownloadOptions configures consolidated downloading across any combination
 // of Anitsu remote items, remote .tar.enc partial entries, and local files.
 type MixedDownloadOptions struct {
-	DestDir        string
-	RemotePassword string
-	IndexCache     map[string]*ArchiveIndex
-	IncludeCovers  bool
-	IncludeOST     bool
-	Force          bool
-	Threads        int
-	Concurrency    int
-	RcloneBin      string
-	RcloneFlags    []string
+	DestDir          string
+	RemotePassword   string
+	IndexCache       map[string]*ArchiveIndex
+	IncludeCovers    bool
+	IncludeOST       bool
+	Force            bool
+	Threads          int
+	Concurrency      int
+	RcloneBin        string
+	RcloneFlags      []string
 	Reencode         transfer.ReencodeOptions
 	Catalog          []catalog.Entry
 	NyaaBaseURL      string
@@ -195,6 +195,30 @@ func buildZeroDiskRemoteStreamItems(
 		}
 	}
 
+	peekArchive := func(target string, knownSize int64) (*ArchiveIndex, error) {
+		_, archName := SplitRemoteParent(target)
+		if tracker != nil {
+			tracker.SetStage(transfer.StageScanning, fmt.Sprintf("Lendo índice de %s…", nonEmptyArchiveSel(archName)))
+		}
+		peekSrc, err := openRemoteSource(ctx, target, opts.RcloneBin, opts.RcloneFlags, knownSize, openModePeek)
+		if err != nil {
+			return nil, err
+		}
+		peeked, perr := peekFromSource(ctx, peekSrc, password, time.Now(), func(count int, _ crypto.TarEntryMeta) {
+			if tracker != nil {
+				tracker.SetActivity(fmt.Sprintf("Lendo índice: %d arquivo(s)…", count))
+			}
+		})
+		_ = peekSrc.Close()
+		if tracker != nil {
+			tracker.SetActivity("")
+		}
+		return peeked, perr
+	}
+
+	// verified marks archives whose index was peeked or checked in this call;
+	// indexes from the caller's cache may predate a re-upload of the container.
+	verified := make(map[string]bool, len(groups))
 	var items []paths.PlannedItem
 	for _, grp := range groups {
 		idx := idxMap[grp.Archive]
@@ -206,29 +230,14 @@ func buildZeroDiskRemoteStreamItems(
 			if idx != nil && idx.CipherSize > 0 {
 				knownSize = idx.CipherSize
 			}
-			_, archName := SplitRemoteParent(grp.Archive)
-			if tracker != nil {
-				tracker.SetStage(transfer.StageScanning, fmt.Sprintf("Lendo índice de %s…", nonEmptyArchiveSel(archName)))
-			}
-			peekSrc, err := openRemoteSource(ctx, grp.Archive, opts.RcloneBin, opts.RcloneFlags, knownSize, openModePeek)
+			peeked, err := peekArchive(grp.Archive, knownSize)
 			if err != nil {
 				return nil, cleanup, err
 			}
-			peeked, perr := peekFromSource(ctx, peekSrc, password, time.Now(), func(count int, _ crypto.TarEntryMeta) {
-				if tracker != nil {
-					tracker.SetActivity(fmt.Sprintf("Lendo índice: %d arquivo(s)…", count))
-				}
-			})
-			_ = peekSrc.Close()
-			if tracker != nil {
-				tracker.SetActivity("")
-			}
-			if perr != nil {
-				return nil, cleanup, perr
-			}
 			idx = peeked
-			idxMap[grp.Archive] = idx
+			verified[grp.Archive] = true
 		}
+		idxMap[grp.Archive] = idx
 
 		streamSrc := sources[grp.Archive]
 		if streamSrc == nil {
@@ -236,6 +245,24 @@ func buildZeroDiskRemoteStreamItems(
 			if err != nil {
 				return nil, cleanup, err
 			}
+			if !verified[grp.Archive] && !indexMatchesSource(ctx, s, idx) {
+				// Stale cached key/offsets would stream garbage into the new
+				// container: re-read the live archive with a fresh size.
+				_ = s.Close()
+				if ctx.Err() != nil {
+					return nil, cleanup, ctx.Err()
+				}
+				peeked, perr := peekArchive(grp.Archive, 0)
+				if perr != nil {
+					return nil, cleanup, perr
+				}
+				idx = peeked
+				idxMap[grp.Archive] = idx
+				if s, err = openRemoteSource(ctx, grp.Archive, opts.RcloneBin, opts.RcloneFlags, idx.CipherSize, openModeStream); err != nil {
+					return nil, cleanup, err
+				}
+			}
+			verified[grp.Archive] = true
 			sources[grp.Archive] = s
 			streamSrc = s
 		}

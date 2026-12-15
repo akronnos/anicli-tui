@@ -128,7 +128,7 @@ func TestRandomAccessDecryptorAndSubrangeStream(t *testing.T) {
 func TestPeekEncryptedTarReadsOnlyHeadersAndExtractsSingleEntry(t *testing.T) {
 	const pass = "peek-tar-secret"
 	ep1 := bytes.Repeat([]byte("A1B2C3D4"), 256*1024) // 2 MiB
-	ep2 := make([]byte, 1500*1024+13)                  // ~1.5 MiB
+	ep2 := make([]byte, 1500*1024+13)                 // ~1.5 MiB
 	for i := range ep2 {
 		ep2[i] = byte((i*29 + 5) % 251)
 	}
@@ -334,5 +334,82 @@ func TestEmbeddedPAXGlobalIndexProvidesO1PeekAndExactOffsets(t *testing.T) {
 		if !bytes.Equal(got, payloads[idx]) {
 			t.Fatalf("entry %d (%s) payload mismatch via PAX index offset %d", idx, m.Path, m.DataOffset)
 		}
+	}
+}
+
+// stallingReaderAt serves bytes until armed; afterwards every read hangs like
+// a stuck network range request until its context is cancelled (or, for a
+// read issued without a usable context, until a safety timeout).
+type stallingReaderAt struct {
+	data  []byte
+	armed atomic.Bool
+}
+
+func (s *stallingReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	return s.ReadAtContext(context.Background(), p, off)
+}
+
+func (s *stallingReaderAt) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	if s.armed.Load() {
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(3 * time.Second):
+			return 0, errors.New("stalled read was never cancelled")
+		}
+	}
+	if off >= int64(len(s.data)) {
+		return 0, io.EOF
+	}
+	n := copy(p, s.data[off:])
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+// Cancelling a peek must abort the in-flight remote read, not wait it out:
+// the tar walker's buffered reader used to drop the context on the way down.
+func TestPeekCancellationAbortsInFlightRead(t *testing.T) {
+	const pass = "cancel-peek"
+	var encBuf bytes.Buffer
+	ew, err := NewEncryptWriter(&encBuf, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := tar.NewWriter(ew)
+	payload := bytes.Repeat([]byte("x"), 64*1024)
+	for _, name := range []string{"Show/ep01.mkv", "Show/ep02.mkv"} {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(payload)), Typeflag: tar.TypeReg, Format: tar.FormatPAX}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ew.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	src := &stallingReaderAt{data: encBuf.Bytes()}
+	dec, err := NewRandomAccessDecryptor(src, int64(encBuf.Len()), pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.armed.Store(true) // the connection stalls once the tar walk starts
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	start := time.Now()
+	_, err = PeekEncryptedTarWithDecryptor(ctx, dec, nil)
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled from a cancelled peek, got %v", err)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("cancelled peek took %v: the stalled read ignored the context", elapsed)
 	}
 }

@@ -683,8 +683,8 @@ func TestRestoreWithFFmpegHTTPReencodeAndSkip(t *testing.T) {
 	const pass = "restore-reenc-pass!"
 	archFile := filepath.Join(tmp, "remote", "Show.tar.enc")
 	buildTestArchiveFile(t, archFile, pass, map[string][]byte{
-		"Show/cover.jpg":   []byte("JPEG"),
-		"Show/ep01.mp4":    rawMP4,
+		"Show/cover.jpg": []byte("JPEG"),
+		"Show/ep01.mp4":  rawMP4,
 	}, []string{"Show/cover.jpg", "Show/ep01.mp4"})
 
 	rcloneTarget := ":local:" + archFile
@@ -828,9 +828,9 @@ func TestMixedDownloadAndStreamDestOverridePlacesRemoteAndLocalInsideTargetSubfo
 	srcRemoteDir := t.TempDir()
 	extrasArch := filepath.Join(srcRemoteDir, "NGNL_Extras.tar.enc")
 	buildTestArchiveFile(t, extrasArch, pass, map[string][]byte{
-		"Extras/NCOP.mkv":          ncopData,
-		"Extras/Menus/Menu01.mkv":  menuData,
-		"Unwanted/Trailer.mkv":     []byte("SKIP-ME"),
+		"Extras/NCOP.mkv":         ncopData,
+		"Extras/Menus/Menu01.mkv": menuData,
+		"Unwanted/Trailer.mkv":    []byte("SKIP-ME"),
 	}, []string{"Extras/NCOP.mkv", "Extras/Menus/Menu01.mkv", "Unwanted/Trailer.mkv"})
 
 	localSrcDir := t.TempDir()
@@ -860,11 +860,11 @@ func TestMixedDownloadAndStreamDestOverridePlacesRemoteAndLocalInsideTargetSubfo
 	}
 
 	wantMap := map[string][]byte{
-		filepath.Join("No Game No Life", "[2014] No Game No Life", "[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]", "NGNL - 01.mkv"):                          epData,
-		filepath.Join("No Game No Life", "[2017] No Game No Life - Zero", "[Anitsu] No Game No Life Zero [BD 1080p x265 Opus] [DUAL][D92C8EC5].mkv"):                  movieData,
-		filepath.Join("No Game No Life", "[2014] No Game No Life", "[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]", "Extras", "NCOP.mkv"):                      ncopData,
-		filepath.Join("No Game No Life", "[2014] No Game No Life", "[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]", "Extras", "Menus", "Menu01.mkv"):             menuData,
-		filepath.Join("No Game No Life", "[2014] No Game No Life", "[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]", "Extras", "Booklet.txt"):                   localNote,
+		filepath.Join("No Game No Life", "[2014] No Game No Life", "[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]", "NGNL - 01.mkv"):                 epData,
+		filepath.Join("No Game No Life", "[2017] No Game No Life - Zero", "[Anitsu] No Game No Life Zero [BD 1080p x265 Opus] [DUAL][D92C8EC5].mkv"):        movieData,
+		filepath.Join("No Game No Life", "[2014] No Game No Life", "[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]", "Extras", "NCOP.mkv"):            ncopData,
+		filepath.Join("No Game No Life", "[2014] No Game No Life", "[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]", "Extras", "Menus", "Menu01.mkv"): menuData,
+		filepath.Join("No Game No Life", "[2014] No Game No Life", "[Anitsu] No Game No Life [BD 1080p x265 FLAC] [DUAL]", "Extras", "Booklet.txt"):         localNote,
 	}
 	for rel, want := range wantMap {
 		got, rerr := os.ReadFile(filepath.Join(dlOut, rel))
@@ -1099,8 +1099,8 @@ func TestRemoteSourceParallelServeFlagsAndRangeRecovery(t *testing.T) {
 	payload := bytes.Repeat([]byte("RCLONE-SERVE-HTTP-PARALLEL-CHUNK-"), payloadLen/33+1)[:payloadLen]
 
 	var (
-		mu         sync.Mutex
-		rangeReqs  int
+		mu             sync.Mutex
+		rangeReqs      int
 		failFirstChunk bool = true
 		truncSecond    bool = true
 	)
@@ -1329,9 +1329,9 @@ func TestRemoteRestoreDownloadMixedAndStreamMixedWithCoversAndOST(t *testing.T) 
 	epData := bytes.Repeat([]byte("ngnl-ep01-stream-"), 1024)
 
 	dirs := map[string][]anitsu.FileInfo{
-		"":                             {{Name: "OSTs", IsDirectory: true}},
-		"OSTs":                         {{Name: "Letra N", IsDirectory: true}},
-		"OSTs/Letra N":                 {{Name: "No Game No Life OST", IsDirectory: true}},
+		"":                                 {{Name: "OSTs", IsDirectory: true}},
+		"OSTs":                             {{Name: "Letra N", IsDirectory: true}},
+		"OSTs/Letra N":                     {{Name: "No Game No Life OST", IsDirectory: true}},
 		"OSTs/Letra N/No Game No Life OST": {{Name: "01.flac", Size: int64(len(ngnlTrack))}},
 	}
 	downloads := map[string][]byte{
@@ -1489,8 +1489,8 @@ func TestMultiSeasonRemoteArchiveRestoreAndStreamWithPerSeasonOST(t *testing.T) 
 	ep2 := bytes.Repeat([]byte("rz-ep2-"), 512)
 
 	dirs := map[string][]anitsu.FileInfo{
-		"":                         {{Name: "OSTs", IsDirectory: true}},
-		"OSTs":                     {{Name: "Re-Zero Season 1 OST", IsDirectory: true}, {Name: "Re-Zero Season 2 OST", IsDirectory: true}},
+		"":                          {{Name: "OSTs", IsDirectory: true}},
+		"OSTs":                      {{Name: "Re-Zero Season 1 OST", IsDirectory: true}, {Name: "Re-Zero Season 2 OST", IsDirectory: true}},
 		"OSTs/Re-Zero Season 1 OST": {{Name: "s1.flac", Size: int64(len(s1Track))}},
 		"OSTs/Re-Zero Season 2 OST": {{Name: "s2.flac", Size: int64(len(s2Track))}},
 	}
@@ -1557,7 +1557,7 @@ func TestMultiSeasonRemoteArchiveRestoreAndStreamWithPerSeasonOST(t *testing.T) 
 		t.Fatalf("Restore multi-season failed: %v", err)
 	}
 	for rel, want := range map[string][]byte{
-		"Re-Zero/cover.jpg":           coverBytes,
+		"Re-Zero/cover.jpg":            coverBytes,
 		"Re-Zero/Season 1/OST/s1.flac": s1Track,
 		"Re-Zero/Season 2/OST/s2.flac": s2Track,
 	} {
@@ -1606,5 +1606,234 @@ func TestMultiSeasonRemoteArchiveRestoreAndStreamWithPerSeasonOST(t *testing.T) 
 		if gerr != nil || !bytes.Equal(got, want) {
 			t.Fatalf("StreamMixed multi-season %s mismatch: err=%v got=%q", rel, gerr, got)
 		}
+	}
+}
+
+// Regression: a pre-peeked index (the TUI keeps one per container path in an
+// in-memory cache, and mixed restores take their size from it) must not be
+// trusted after the container is re-uploaded under the same name. Containers
+// carry no MAC, so a stale key or offset table used to "decrypt" the new file
+// into garbage and report success.
+func TestRestoreRejectsStaleCachedIndexAfterReupload(t *testing.T) {
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	ctx := context.Background()
+	archPath := filepath.Join(t.TempDir(), "Show.tar.enc")
+	order := []string{"Show/ep01.mkv", "Show/ep02.mkv"}
+
+	v1 := map[string][]byte{
+		"Show/ep01.mkv": makePattern(300*1024+5, 1),
+		"Show/ep02.mkv": makePattern(200*1024+9, 2),
+	}
+	buildTestArchiveFile(t, archPath, "old-pass", v1, order)
+	stale, err := archive.Peek(ctx, archPath, archive.PeekOptions{Password: "old-pass"})
+	if err != nil {
+		t.Fatalf("Peek v1: %v", err)
+	}
+
+	// Re-upload under the same name: identical layout and sizes (so even the
+	// ciphertext size matches), new content and a new password.
+	v2 := map[string][]byte{
+		"Show/ep01.mkv": makePattern(300*1024+5, 7),
+		"Show/ep02.mkv": makePattern(200*1024+9, 8),
+	}
+	buildTestArchiveFile(t, archPath, "new-pass", v2, order)
+	if info, err := os.Stat(archPath); err != nil || info.Size() != stale.CipherSize {
+		t.Fatalf("test setup: re-upload should keep the ciphertext size (%d), got %v / %v", stale.CipherSize, info, err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		sel  []string
+	}{
+		{"partial", []string{"Show/ep02.mkv"}},
+		{"full", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dest := t.TempDir()
+			_, err := archive.Restore(ctx, archPath, archive.RestoreOptions{
+				DestDir:     dest,
+				Password:    "new-pass",
+				SelectPaths: tc.sel,
+				Index:       stale,
+				KnownSize:   stale.CipherSize, // what mixed restores pass
+			})
+			if err != nil {
+				t.Fatalf("Restore with stale index: %v", err)
+			}
+			got, _ := os.ReadFile(filepath.Join(dest, "Show", "ep02.mkv"))
+			if !bytes.Equal(got, v2["Show/ep02.mkv"]) {
+				t.Fatalf("restored ep02 does not match the re-uploaded container: the stale cached key/offsets were used")
+			}
+		})
+	}
+}
+
+// Regression: a restore whose selection is only empty files (a run with no
+// bytes to fetch) ignored the custom layout mapping and wrote to the original
+// path, while every non-empty file honoured it.
+func TestPartialRestoreOfOnlyEmptyFilesHonoursLayoutMapping(t *testing.T) {
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	archPath := filepath.Join(t.TempDir(), "Show.tar.enc")
+	order := []string{"Show/ep01.mkv", "Show/notes.nfo"}
+	buildTestArchiveFile(t, archPath, "pass", map[string][]byte{
+		"Show/ep01.mkv":  makePattern(64*1024, 3),
+		"Show/notes.nfo": {},
+	}, order)
+
+	dest := t.TempDir()
+	res, err := archive.Restore(context.Background(), archPath, archive.RestoreOptions{
+		DestDir:     dest,
+		Password:    "pass",
+		SelectPaths: []string{"Show/notes.nfo"},
+		MapRelPath: func(rel string) string {
+			return "Renomeado/" + strings.TrimPrefix(rel, "Show/")
+		},
+	})
+	if err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	if res.Files != 1 {
+		t.Fatalf("expected 1 restored file, got %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "Renomeado", "notes.nfo")); err != nil {
+		t.Fatalf("empty file should follow the layout mapping: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "Show", "notes.nfo")); !os.IsNotExist(err) {
+		t.Fatalf("empty file must not be written to its unmapped path (stat err=%v)", err)
+	}
+}
+
+// Regression: the zero-disk repack (StreamMixed from a remote .tar.enc) took
+// the key and offsets straight from the caller's index cache, so a container
+// re-uploaded under the same name was "decrypted" with the stale key and the
+// garbage was packed into the new backup.
+func TestStreamMixedZeroDiskRejectsStaleCachedIndex(t *testing.T) {
+	rcloneBin, err := exec.LookPath("rclone")
+	if err != nil {
+		t.Skip("rclone not installed")
+	}
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	ctx := context.Background()
+	tmp := t.TempDir()
+	const pass = "zero-disk-stale-pass"
+	srcArch := filepath.Join(tmp, "SRC", "Show.tar.enc")
+	order := []string{"Show/ep01.mkv", "Show/ep02.mkv"}
+	buildTestArchiveFile(t, srcArch, pass, map[string][]byte{
+		"Show/ep01.mkv": makePattern(300*1024+5, 1),
+		"Show/ep02.mkv": makePattern(200*1024+9, 2),
+	}, order)
+
+	target := paths.FormatRemotePartialTarget(":local:"+srcArch, "Show")
+	archKey := paths.ParseTarget(target).RemoteArchive
+	stale, err := archive.Peek(ctx, archKey, archive.PeekOptions{Password: pass})
+	if err != nil {
+		t.Fatalf("Peek: %v", err)
+	}
+
+	// Re-upload under the same name: same sizes, new bytes, fresh salt.
+	v2 := map[string][]byte{
+		"Show/ep01.mkv": makePattern(300*1024+5, 7),
+		"Show/ep02.mkv": makePattern(200*1024+9, 8),
+	}
+	buildTestArchiveFile(t, srcArch, pass, v2, order)
+
+	outRemoteDir := filepath.Join(tmp, "out-remote")
+	if err := os.MkdirAll(outRemoteDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	res, err := archive.StreamMixed(ctx, nil, []string{target}, archive.MixedStreamOptions{
+		StreamOptions: transfer.StreamOptions{
+			RemoteDir:   ":local:" + outRemoteDir,
+			Flat:        true,
+			Password:    pass,
+			RcloneBin:   rcloneBin,
+			Threads:     2,
+			ChunkSizeMB: 1,
+			RAMBufferMB: 8,
+		},
+		SourcePassword: pass,
+		IndexCache:     map[string]*archive.ArchiveIndex{archKey: stale},
+	})
+	if err != nil {
+		t.Fatalf("StreamMixed with a stale cached index: %v", err)
+	}
+
+	verifyOut := t.TempDir()
+	if _, err := archive.Restore(ctx, res.RemoteTarget, archive.RestoreOptions{
+		DestDir:   verifyOut,
+		Password:  pass,
+		RcloneBin: rcloneBin,
+		Threads:   2,
+	}); err != nil {
+		t.Fatalf("Restore repacked output: %v", err)
+	}
+	for _, rel := range order {
+		got, err := os.ReadFile(filepath.Join(verifyOut, filepath.FromSlash(rel)))
+		if err != nil || !bytes.Equal(got, v2[rel]) {
+			t.Fatalf("%s in the repacked backup does not match the re-uploaded source (err=%v): the stale key/offsets were used", rel, err)
+		}
+	}
+}
+
+// Regression: inspecting with an index cached before a re-upload used its
+// stale size and offsets. The fresh index must also be returned so the
+// caller's cache heals itself.
+func TestInspectRemoteEntryRejectsStaleCachedIndex(t *testing.T) {
+	rcloneBin, err := exec.LookPath("rclone")
+	if err != nil {
+		t.Skip("rclone not installed")
+	}
+	ffmpegBin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	ffprobeBin, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe not installed")
+	}
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	tmp := t.TempDir()
+	makeVideo := func(name, size string) []byte {
+		out := filepath.Join(tmp, name)
+		cmd := exec.Command(ffmpegBin, "-y", "-hide_banner", "-loglevel", "error",
+			"-f", "lavfi", "-i", "color=c=black:s="+size+":d=0.4",
+			"-c:v", "libx264", "-preset", "ultrafast", out)
+		if b, cerr := cmd.CombinedOutput(); cerr != nil {
+			t.Skipf("ffmpeg sample generation failed: %v (%s)", cerr, b)
+		}
+		data, rerr := os.ReadFile(out)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		return data
+	}
+
+	const pass = "inspect-stale-pass"
+	archPath := filepath.Join(tmp, "Show.tar.enc")
+	order := []string{"Extras/readme.txt", "Extras/NCOP.mkv"}
+	buildTestArchiveFile(t, archPath, pass, map[string][]byte{
+		"Extras/readme.txt": []byte("notes"),
+		"Extras/NCOP.mkv":   makeVideo("v1.mkv", "640x360"),
+	}, order)
+	opts := archive.RemoteInspectOptions{Password: pass, FFprobeBin: ffprobeBin, RcloneBin: rcloneBin}
+	info, stale, err := archive.InspectRemoteEntry(context.Background(), ":local:"+archPath, "Extras", opts)
+	if err != nil || len(info.Video) == 0 || info.Video[0].Height != 360 {
+		t.Fatalf("first inspect: info=%+v err=%v", info, err)
+	}
+
+	buildTestArchiveFile(t, archPath, pass, map[string][]byte{
+		"Extras/readme.txt": []byte("notes, re-uploaded"),
+		"Extras/NCOP.mkv":   makeVideo("v2.mkv", "320x180"),
+	}, order)
+	opts.Index = stale
+	info, fresh, err := archive.InspectRemoteEntry(context.Background(), ":local:"+archPath, "Extras", opts)
+	if err != nil {
+		t.Fatalf("inspect with a stale cached index: %v", err)
+	}
+	if len(info.Video) == 0 || info.Video[0].Height != 180 {
+		t.Fatalf("expected the re-uploaded 180p video, got %+v", info)
+	}
+	if fresh == nil || fresh == stale || bytes.Equal(fresh.KeyMat.Salt, stale.KeyMat.Salt) {
+		t.Fatalf("expected a refreshed index for the caller's cache, got the stale one back")
 	}
 }

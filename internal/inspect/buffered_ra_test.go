@@ -25,7 +25,7 @@ func TestBufferedBlockReaderAtDeduplicationPrefetchAndLRU(t *testing.T) {
 
 	data := make([]byte, totalSize)
 	for i := range data {
-		data[i] = byte((i*31) ^ (i >> 9) ^ 0x5A)
+		data[i] = byte((i * 31) ^ (i >> 9) ^ 0x5A)
 	}
 
 	started := make(chan struct{})

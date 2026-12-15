@@ -94,6 +94,9 @@ type Client struct {
 	session auth.Session
 	cookie  string
 	persist bool
+	// refresh exchanges the session's refresh token; nil means auth.Refresh.
+	// Tests swap in a fake so no real auth server is contacted.
+	refresh func(context.Context, auth.Session) (auth.Session, error)
 }
 
 // NewTunedTransport returns a tuned HTTP/2-enabled transport suitable for small
@@ -245,13 +248,18 @@ func (c *Client) getCookie(ctx context.Context) (string, error) {
 	return c.refreshCookie(ctx)
 }
 
+// refreshSessionWithRetry must be called with c.mu held for writing.
 func (c *Client) refreshSessionWithRetry(ctx context.Context) (auth.Session, error) {
+	refreshFn := c.refresh
+	if refreshFn == nil {
+		refreshFn = auth.Refresh
+	}
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		refreshed, err := auth.Refresh(ctx, c.session)
+		refreshed, err := refreshFn(ctx, c.session)
 		if err == nil {
 			return refreshed, nil
 		}
@@ -289,11 +297,26 @@ func (c *Client) refreshCookie(ctx context.Context) (string, error) {
 	return cookie, nil
 }
 
-func (c *Client) forceRefresh(ctx context.Context) (string, error) {
+// hasSession reports whether the client holds a refreshable session.
+func (c *Client) hasSession() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.session != nil
+}
+
+// forceRefresh refreshes the session after the server rejected rejectedCookie.
+// When a session expires mid-transfer every parallel worker gets a 401 at
+// once; the first to take the lock refreshes, and the rest find the cookie
+// already replaced and reuse it instead of rotating the refresh token again
+// (each extra refresh is a round trip made while all requests wait).
+func (c *Client) forceRefresh(ctx context.Context, rejectedCookie string) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.session == nil {
 		return "", ErrUnauthorized
+	}
+	if c.cookie != "" && c.cookie != rejectedCookie {
+		return c.cookie, nil
 	}
 	refreshed, err := c.refreshSessionWithRetry(ctx)
 	if err != nil {
@@ -342,11 +365,11 @@ func (c *Client) doAPI(ctx context.Context, endpoint string, q url.Values, accep
 			sleepBackoff(ctx, attempt, 0)
 			continue
 		}
-		if resp.StatusCode == http.StatusUnauthorized && c.session != nil && !refreshedOnce {
+		if resp.StatusCode == http.StatusUnauthorized && !refreshedOnce && c.hasSession() {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
 			refreshedOnce = true
-			if newCookie, rerr := c.forceRefresh(ctx); rerr == nil {
+			if newCookie, rerr := c.forceRefresh(ctx, cookie); rerr == nil {
 				cookie = newCookie
 				continue
 			}
@@ -441,11 +464,11 @@ func (c *Client) Probe(ctx context.Context, remotePath string) (ProbeResult, err
 			sleepBackoff(ctx, attempt, 0)
 			continue
 		}
-		if resp.StatusCode == http.StatusUnauthorized && c.session != nil && !refreshedOnce {
+		if resp.StatusCode == http.StatusUnauthorized && !refreshedOnce && c.hasSession() {
 			_, _ = io.CopyN(io.Discard, resp.Body, 64)
 			_ = resp.Body.Close()
 			refreshedOnce = true
-			if newCookie, rerr := c.forceRefresh(ctx); rerr == nil {
+			if newCookie, rerr := c.forceRefresh(ctx, cookie); rerr == nil {
 				cookie = newCookie
 				continue
 			}
@@ -524,11 +547,11 @@ func (c *Client) OpenDownload(ctx context.Context, remotePath string, start, end
 			sleepBackoff(ctx, attempt, 0)
 			continue
 		}
-		if resp.StatusCode == http.StatusUnauthorized && c.session != nil && !refreshedOnce {
+		if resp.StatusCode == http.StatusUnauthorized && !refreshedOnce && c.hasSession() {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
 			refreshedOnce = true
-			if newCookie, rerr := c.forceRefresh(ctx); rerr == nil {
+			if newCookie, rerr := c.forceRefresh(ctx, cookie); rerr == nil {
 				cookie = newCookie
 				continue
 			}

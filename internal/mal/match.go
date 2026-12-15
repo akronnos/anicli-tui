@@ -22,7 +22,7 @@ var (
 
 	// Leading/trailing sequel, season, part, movie, OVA, special, and arc markers
 	// stripped iteratively to find an anime's franchise root folder on Anitsu Cloud.
-	reLeadingPrefixes = regexp.MustCompile(`(?i)^\s*(?:shin\s+gekijouban|gekijouban|the\s+movie|movie|eiga|ova|oad|ona|specials?|spin-?off)\b\s*[-:–—,/!?\~]*\s*`)
+	reLeadingPrefixes  = regexp.MustCompile(`(?i)^\s*(?:shin\s+gekijouban|gekijouban|the\s+movie|movie|eiga|ova|oad|ona|specials?|spin-?off)\b\s*[-:–—,/!?\~]*\s*`)
 	reTrailingSuffixes = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)\s*[-:–—,/!?\~]*\s*\b(?:the\s+final\s+(?:season|chapters?|part)|final\s+(?:season|chapters?|part))\s*(?:part\s*[0-9ivx]+)?\s*$`),
 		regexp.MustCompile(`(?i)\s*[-:–—,/!?\~]*\s*\b(?:[1-9](?:st|nd|rd|th)|1[0-9]th|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth)\s+(?:season|cour|part|chapter|chapters)\s*$`),

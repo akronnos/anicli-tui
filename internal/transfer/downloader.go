@@ -20,8 +20,8 @@ import (
 
 type LocalDownloadOptions struct {
 	DestDir     string
-	Threads     int  // parallel HTTP Range connections per file
-	Concurrency int  // simultaneous files
+	Threads     int // parallel HTTP Range connections per file
+	Concurrency int // simultaneous files
 	MinPartSize int64
 	Force       bool
 	Reencode    ReencodeOptions
@@ -325,67 +325,11 @@ func downloadSingleItem(
 
 	dec := DecideLocalReencode(ctx, encodeInput, opts.Reencode)
 	if dec.SkipAll {
-		// If raw isn't already on disk and loopback HTTP input is enabled, skip writing
-	// a multi-GB .src file to disk by inspecting & transcoding directly over localhost HTTP.
-	if encodeInput == rawPath && opts.Reencode.HTTPInput && hasSrc != nil && hasSrcPart != nil {
-		if httpURL, closeHTTP, herr := StartRemoteHTTPInput(ctx, client, item.RemotePath, total); herr == nil {
-			dec := ReencodeDecision{EffectiveOpts: opts.Reencode.withDefaults()}
-			if opts.Reencode.HasSkipRules() {
-				info, ierr := inspect.InspectRemoteFile(ctx, client, item.RemotePath, total)
-				dec = DecideReencodeFromInfo(info, ierr, opts.Reencode)
-				if dec.DetectedCodec == "" {
-					if uinfo, uerr := inspect.InspectURLWithFFprobe(ctx, httpURL, siblingFFprobe(opts.Reencode.Bin), item.RelPath, total); uerr == nil {
-						dec = DecideReencodeFromInfo(uinfo, nil, opts.Reencode)
-					}
-				}
-			}
-			if dec.SkipAll {
-				closeHTTP()
-				tracker.UpdateFile(item.RelPath, 0, total, "baixando", "")
-				if err := fetchRemoteFileToPath(ctx, client, item.RemotePath, item.RelPath, dest, total, partialOK, opts, tracker); err != nil {
-					return err
-				}
-				codecTag := FormatSkippedCodecsSummary([]string{dec.DetectedCodec}, opts.Reencode)
-				tracker.SetActivity(fmt.Sprintf("ffmpeg: pulado (%s em %s)", paths.SafeName(filepath.Base(dest)), codecTag))
-				tracker.UpdateFile(item.RelPath, total, total, "ok", "")
-				return nil
-			}
-
-			select {
-			case encodeSem <- struct{}{}:
-			case <-ctx.Done():
-				closeHTTP()
-				return ctx.Err()
-			}
-			if !tracker.WaitIfPaused(ctx.Done()) {
-				<-encodeSem
-				closeHTTP()
-				return context.Canceled
-			}
-
-			tracker.UpdateFile(item.RelPath, 0, total, "re-enc", "")
-			tmpOut := finalDest + ".reenc.mkv"
-			rerr := ReencodeFile(ctx, httpURL, tmpOut, dec.EffectiveOpts, tracker, finalRel)
-			<-encodeSem
-			closeHTTP()
-			if rerr == nil {
-				if err := os.Rename(tmpOut, finalDest); err != nil {
-					_ = os.Remove(tmpOut)
-					return fmt.Errorf("mover vídeo re-encodado %s: %w", finalRel, err)
-				}
-				tracker.AddBytes(total)
-				tracker.UpdateFile(item.RelPath, total, total, "ok", "")
-				return nil
-			}
-			_ = os.Remove(tmpOut)
-			if ctx.Err() != nil || isFFmpegNoSpaceError(rerr, rerr.Error()) {
-				return rerr
-			}
-			tracker.SetActivity("ffmpeg: entrada HTTP falhou, baixando arquivo temporário...")
-		}
-	}
-
-	if encodeInput == rawPath {
+		// The source is already on disk here (downloaded to rawPath above, or the
+		// exact original at dest), so skipping only means keeping it in place.
+		// Going back to the network (as this branch once did) downloaded the
+		// whole video a second time and left the multi-GB .src file behind.
+		if encodeInput == rawPath {
 			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 				return err
 			}
@@ -797,6 +741,21 @@ func downloadParallelWriteAt(
 			s = e + 1
 		}
 		state = partState{Total: total, Segments: segs}
+	}
+
+	if !resumed {
+		// Record the segment plan before pre-allocating. A full-size .part with
+		// no .part.state (a crash between the two steps, or a state write that
+		// failed silently) would later be taken by the sequential path as a
+		// finished download, since its only check is "size == total": the file
+		// would be accepted with zero-filled holes.
+		raw, err := json.Marshal(state)
+		if err == nil {
+			err = os.WriteFile(statePath, raw, 0o600)
+		}
+		if err != nil {
+			return fmt.Errorf("gravar estado de retomada %s: %w", statePath, err)
+		}
 	}
 
 	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0o644)

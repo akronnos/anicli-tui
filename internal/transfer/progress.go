@@ -67,25 +67,25 @@ const (
 // Tracker aggregates thread-safe progress, sliding-window throughput, live
 // activity notices, and pause/resume.
 type Tracker struct {
-	mu           sync.Mutex
-	label        string
-	stage        Stage
-	prePause     Stage
-	message      string
-	activity     string
-	err          error
-	startedAt    time.Time
-	transferAt   time.Time
-	transcodeAt  time.Time
-	finishedAt   time.Time
-	pausedAt     time.Time
-	pausedTotal  time.Duration
-	lastProgAt   time.Time
-	totalBytes   atomic.Int64
-	doneBytes    atomic.Int64
-	totalFiles   atomic.Int64
-	doneFiles    atomic.Int64
-	activeWrk    atomic.Int64
+	mu            sync.Mutex
+	label         string
+	stage         Stage
+	prePause      Stage
+	message       string
+	activity      string
+	err           error
+	startedAt     time.Time
+	transferAt    time.Time
+	transcodeAt   time.Time
+	finishedAt    time.Time
+	pausedAt      time.Time
+	pausedTotal   time.Duration
+	lastProgAt    time.Time
+	totalBytes    atomic.Int64
+	doneBytes     atomic.Int64
+	totalFiles    atomic.Int64
+	doneFiles     atomic.Int64
+	activeWrk     atomic.Int64
 	currentFile   string
 	currentStatus string
 	currentDone   int64
@@ -96,7 +96,7 @@ type Tracker struct {
 	encRemainSec  float64
 	encEpTotalSec float64
 	files         []FileProgress
-	fileIdx      map[string]int
+	fileIdx       map[string]int
 
 	// Sliding-window speed estimator (resilient to bursty Google Drive chunk PUTs)
 	samples []speedSample
