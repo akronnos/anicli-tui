@@ -13,7 +13,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/archive"
@@ -53,6 +53,7 @@ func newRemoteInputs() (pathIn, peekPassIn, peekFilterIn, restDestIn, restPassIn
 	pathIn = textinput.New()
 	pathIn.Placeholder = "gdrive:Animes/Backups"
 	pathIn.CharLimit = 256
+	pathIn.Prompt = "" // labelled by the pane
 
 	peekPassIn = textinput.New()
 	peekPassIn.Placeholder = "Digite a senha do .tar.enc"
@@ -106,7 +107,7 @@ func (m *Model) loadRemoteDir(dir string) tea.Cmd {
 func (m *Model) loadRemoteDirFocus(dir, focusName string) tea.Cmd {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
-		m.remoteErr = "Nenhum remoto configurado (pressione 'g' ou configure em 8Cfg)"
+		m.remoteErr = "Nenhum remoto configurado (pressione 'g' ou configure em 9 Config.)"
 		return nil
 	}
 	m.remoteSeq++
@@ -555,13 +556,14 @@ func (m *Model) startRestoreJob(target, name string, knownSize int64, destDir, p
 	}
 	label := prefix + nonEmptyStr(name, lastSeg(target))
 	settings := m.settings
+	curClient := m.client
 	selCopy := append([]string(nil), selectPaths...)
 	catEntries := append([]catalog.Entry(nil), m.allCatalogEntries()...)
 
 	m.enqueueJob("restore", label, func(jobCtx context.Context, job *TransferJob) {
 		var ostClient *anitsu.Client
 		if includeOST {
-			ostClient = m.ostClientOrCurrent(jobCtx)
+			ostClient = resolveOSTClient(jobCtx, curClient, settings.BaseURL)
 		}
 		_, err := archive.Restore(jobCtx, target, archive.RestoreOptions{
 			DestDir:       destDir,
@@ -736,7 +738,7 @@ func (m *Model) handleRemoteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.remotePathIn.SetValue("")
 			m.remotePathIn.Focus()
 		} else {
-			m.setToast("Configure default_remote em 8Cfg ou pressione 'g'", true)
+			m.setToast("Configure o remoto padrão em 9 Config. ou pressione 'g'", true)
 		}
 		return m, nil
 	case "R":
@@ -805,7 +807,7 @@ func (m *Model) handleRemoteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.loadRemoteDirFocus(dir, focusName)
 		}
-		m.setToast("Configure default_remote em 8Cfg ou pressione 'g'", true)
+		m.setToast("Configure o remoto padrão em 9 Config. ou pressione 'g'", true)
 	case "backspace", "left", "h":
 		if parent, ok := archive.ParentRemoteDir(m.remoteDir, ""); ok {
 			_, exited := archive.SplitRemoteParent(strings.TrimRight(m.remoteDir, "/"))
@@ -1002,7 +1004,7 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			row := m.peekRows[m.peekCur]
 			kind := "Arquivo"
 			if row.IsDir {
-				kind = fmt.Sprintf("Pasta (%d itens)", row.FileCount)
+				kind = fmt.Sprintf("Pasta (%s)", nItens(row.FileCount))
 			}
 			m.openFullDetailsModal("Item em foco (Peek)", []string{
 				"Alvo:", m.peekName,
@@ -1245,17 +1247,8 @@ func (m *Model) handleRemoteRestoreModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 
 // --- Views ---
 
-func (m *Model) viewRemote(w, h int) string {
-	if !m.isNarrow() {
-		leftW := (w * 64) / 100
-		rightW := w - leftW - 1
-		return lipgloss.JoinHorizontal(lipgloss.Top, m.viewRemoteList(leftW, h), " ", m.viewSidebar(rightW, h))
-	}
-	return m.viewRemoteList(w, h)
-}
-
 func (m *Model) viewRemoteList(w, h int) string {
-	var topLines []string
+	topLines := []string{""}
 
 	curDir := nonEmptyStr(m.remoteDir, m.settings.DefaultRemote)
 	var archCount int
@@ -1266,31 +1259,28 @@ func (m *Model) viewRemoteList(w, h int) string {
 			totalBytes += e.Size
 		}
 	}
-	headLabel := "◈ " + nonEmptyStr(curDir, "(remoto não configurado)")
-	metaTag := ""
+	detail := ""
 	if archCount > 0 {
-		metaTag = fmt.Sprintf(" (%d·%s)", archCount, transfer.FormatBytes(totalBytes))
+		detail = fmt.Sprintf("%d .tar.enc · %s", archCount, transfer.FormatBytes(totalBytes))
 	} else if len(m.remoteVis) > 0 {
-		metaTag = fmt.Sprintf(" (%d)", len(m.remoteVis))
+		detail = nItens(len(m.remoteVis))
 	}
-	topLines = append(topLines, truncW(" "+styleCyan.Render(truncLeft(headLabel, max(12, w-len(metaTag)-2)))+styleMuted.Render(metaTag), w))
+	title := truncLeft(glyphArchive+" "+nonEmptyStr(curDir, "(remoto não configurado)"), max(10, w-ansi.StringWidth(detail)-6))
 
-	if m.remoteActionMode == "mkdir" {
-		m.remotePathIn.Width = max(12, w-14)
-		topLines = append(topLines, " "+styleAccent.Render("Nova pasta: ")+m.remotePathIn.View())
-	} else if m.remoteActionMode == "rename" {
-		m.remotePathIn.Width = max(12, w-12)
-		topLines = append(topLines, " "+styleAccent.Render("Renomear: ")+m.remotePathIn.View())
-	} else if m.remotePathEdit {
-		m.remotePathIn.Width = max(12, w-10)
-		topLines = append(topLines, " "+styleAccent.Render("Remoto: ")+m.remotePathIn.View())
-	} else if m.filterActive && m.tab == TabRemote {
-		m.filterInput.Width = max(12, w-10)
-		topLines = append(topLines, " "+styleAccent.Render("Filtro: ")+m.filterInput.View())
-	} else if q := strings.TrimSpace(m.remoteFilter); q != "" {
-		topLines = append(topLines, " "+styleAmber.Render(truncW("Filtro: "+q+" (Esc limpa)", w-2)))
-	} else if h >= 10 {
-		topLines = append(topLines, " "+styleDim.Render(truncW("Ent:Esp r:Rest v:Capa O:OST n:Pasta", w-2)))
+	switch {
+	case m.remoteActionMode == "mkdir":
+		m.remotePathIn.Width = max(8, w-14)
+		topLines = append(topLines, " "+styleAccent.Render("Nova pasta ")+m.remotePathIn.View())
+	case m.remoteActionMode == "rename":
+		m.remotePathIn.Width = max(8, w-12)
+		topLines = append(topLines, " "+styleAccent.Render("Renomear ")+m.remotePathIn.View())
+	case m.remotePathEdit:
+		m.remotePathIn.Width = max(8, w-10)
+		topLines = append(topLines, " "+styleAccent.Render("Remoto ")+m.remotePathIn.View())
+	default:
+		if fl, ok := m.filterLine(w, m.filterActive && m.tab == TabRemote, m.remoteFilter); ok {
+			topLines = append(topLines, fl)
+		}
 	}
 
 	previewBlock, previewH := m.focusedPreviewBlock(w, h, len(topLines), func() (string, string, string) {
@@ -1322,40 +1312,37 @@ func (m *Model) viewRemoteList(w, h int) string {
 	if maxOff := max(0, len(m.remoteVis)-visibleRows); m.remoteOff > maxOff {
 		m.remoteOff = maxOff
 	}
-	if arrows := scrollBadge(m.remoteOff, visibleRows, len(m.remoteVis)); arrows != "" && len(topLines) > 1 {
-		topLines[1] = truncW(topLines[1]+" "+styleMuted.Render(arrows), w)
-	}
+	topLines[0] = m.paneHeader(w, title, detail, m.remoteLoading, scrollBadge(m.remoteOff, visibleRows, len(m.remoteVis)))
 
-	var listLines []string
+	var lb listBuf
 	switch {
-	case m.remoteLoading:
-		listLines = append(listLines, "", " "+styleCyan.Render(truncW("Listando arquivos no remoto rclone…", w-2)))
+	case m.remoteLoading && len(m.remoteVis) == 0:
+		lb.text("", " "+styleCyan.Render(m.spin())+styleMuted.Render(truncW(" Listando arquivos no remoto rclone…", w-4)))
 	case m.remoteErr != "":
-		listLines = append(listLines, "")
-		for _, ln := range strings.Split(wrapHard("Erro: "+m.remoteErr, max(12, w-2)), "\n") {
-			listLines = append(listLines, " "+styleRed.Render(ln))
+		lb.text("")
+		for _, ln := range strings.Split(wrapWords(glyphErr+" "+m.remoteErr, max(12, w-2)), "\n") {
+			lb.text(" " + styleRed.Render(ln))
 		}
-		listLines = append(listLines, "", " "+styleDim.Render(truncW("g:Informar caminho  u:Tentar novamente  8Cfg:Configurar", w-2)))
+		lb.text("", " "+styleDim.Render(truncW("g informar caminho · u tentar de novo · 9 configurar", w-2)))
 	case curDir == "":
-		listLines = append(listLines, "")
-		listLines = append(listLines, " "+styleAmber.Render(truncW("Nenhum remoto rclone configurado.", w-2)))
-		listLines = append(listLines, " "+styleMuted.Render(truncW("Pressione 'g' para abrir um remoto (ex.: gdrive:Animes)", w-2)))
-		listLines = append(listLines, " "+styleDim.Render(truncW("ou defina 'Remoto padrão' na aba 8Cfg.", w-2)))
+		lb.text("",
+			" "+styleAmber.Render(truncW("Nenhum remoto rclone configurado.", w-2)),
+			" "+styleMuted.Render(truncW("Pressione g para abrir um remoto (ex.: gdrive:Animes)", w-2)),
+			" "+styleDim.Render(truncW("ou defina 'Remoto nuvem padrão' na aba 9 Config.", w-2)))
 	case len(m.remoteVis) == 0:
-		listLines = append(listLines, "", " "+styleMuted.Render(truncW("Nenhum contêiner .tar.enc nesta pasta.", w-2)))
-		listLines = append(listLines, " "+styleDim.Render(truncW("u:Atualizar  g:Outro caminho  Bksp:Subir", w-2)))
+		lb.text("", " "+styleMuted.Render(truncW("Nenhum contêiner .tar.enc nesta pasta.", w-2)),
+			" "+styleDim.Render(truncW("u atualizar · g outro caminho · Bksp subir", w-2)))
 	default:
 		end := min(len(m.remoteVis), m.remoteOff+visibleRows)
 		for i := m.remoteOff; i < end; i++ {
 			e := m.remoteVis[i]
 			focused := i == m.remoteCur
-			icon := "·"
+			icon := fileIcon(e.Name, e.IsDir)
 			meta := transfer.FormatBytes(e.Size)
 			if e.IsDir {
-				icon = "▸"
-				meta = "PASTA"
+				meta = ""
 			} else if e.IsArchive {
-				icon = "✦"
+				icon = glyphArchive
 				if !e.ModTime.IsZero() && !m.isNarrow() {
 					meta = transfer.FormatBytes(e.Size) + " · " + e.ModTime.Local().Format("02/01")
 				} else {
@@ -1363,11 +1350,11 @@ func (m *Model) viewRemoteList(w, h int) string {
 				}
 			}
 			checked := e.IsArchive && m.selected[paths.FormatRemotePartialTarget(e.RemotePath, "")]
-			listLines = append(listLines, renderListItem(w, m.isNarrow(), focused, checked, icon, e.Name, meta)...)
+			lb.add(i, renderListItem(w, m.isNarrow(), focused, checked, icon, e.Name, meta)...)
 		}
 	}
-
-	return composePane(w, h, topLines, listLines, previewBlock)
+	m.recordList(len(topLines), w, availH, &lb)
+	return composePane(w, h, topLines, lb.lines, previewBlock)
 }
 
 func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {

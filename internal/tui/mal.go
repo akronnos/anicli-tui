@@ -9,7 +9,6 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
 	"anicli-tui/internal/auth"
@@ -501,7 +500,7 @@ func (m *Model) openMALEditFromCurrentTab() {
 			}
 			m.openMALEditFor(malID, h.Name, eps, ex)
 		}
-		case TabBrowser:
+	case TabBrowser:
 		if len(m.visFiles) > 0 && m.browserCur < len(m.visFiles) {
 			rp := paths.JoinRemote(m.curPath, m.visFiles[m.browserCur].Name)
 			matched := catalog.MatchCovers(m.allCatalogEntries(), []string{rp})
@@ -834,32 +833,23 @@ func (m *Model) handleMALEditModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // --- Views for TabMAL and MAL Modals ---
 
-func (m *Model) viewMAL(w, h int) string {
-	if !m.isNarrow() {
-		leftW := (w * 64) / 100
-		rightW := w - leftW - 1
-		return lipgloss.JoinHorizontal(lipgloss.Top, m.viewMALList(leftW, h), " ", m.viewSidebar(rightW, h))
-	}
-	return m.viewMALList(w, h)
-}
-
 func (m *Model) viewMALList(w, h int) string {
-	var topLines []string
+	topLines := []string{""}
 	if !m.malConnected {
-		topLines = append(topLines, " "+styleCyan.Render("MyAnimeList (desconectado)"))
-		var body []string
-		body = append(body, "")
+		topLines[0] = m.paneHeader(w, "MyAnimeList", "desconectado", m.malLoading, "")
+		var lb listBuf
+		lb.text("")
 		if m.malLoading {
-			body = append(body, " "+styleMuted.Render("Verificando sessão MyAnimeList..."))
+			lb.text(" " + styleCyan.Render(m.spin()) + styleMuted.Render(" Verificando sessão MyAnimeList…"))
 		} else {
-			for _, ln := range strings.Split(wrapHard("Conecte sua conta MAL para sincronizar sua lista com o Anitsu, ver badges e atualizar episódios/notas.", max(16, w-2)), "\n") {
-				body = append(body, " "+styleRowNormal.Render(ln))
+			for _, ln := range strings.Split(wrapWords("Conecte sua conta MAL para cruzar sua lista com o acervo, ver badges e atualizar episódios/notas.", max(16, w-2)), "\n") {
+				lb.text(" " + styleRowNormal.Render(ln))
 			}
-			body = append(body, "")
-			body = append(body, " "+styleGreen.Render("[Enter] Conectar conta MyAnimeList"))
-			body = append(body, " "+styleDim.Render(truncW("Client ID grátis: myanimelist.net/apiconfig", w-2)))
+			lb.text("", " "+styleGreen.Render("Enter · Conectar conta MyAnimeList"),
+				" "+styleDim.Render(truncW("Client ID grátis: myanimelist.net/apiconfig", w-2)))
 		}
-		return composePane(w, h, topLines, body, "")
+		m.recordList(len(topLines), w, h-1, &lb)
+		return composePane(w, h, topLines, lb.lines, "")
 	}
 
 	availTotal := 0
@@ -868,28 +858,23 @@ func (m *Model) viewMALList(w, h int) string {
 			availTotal++
 		}
 	}
-	stLabel := mal.StatusLabelPT(m.malStatusFilter)
-	head := fmt.Sprintf(" MAL @%s [%s]", nonEmptyStr(m.malUser, "user"), stLabel)
+	title := "MAL @" + nonEmptyStr(m.malUser, "user")
+	detail := fmt.Sprintf("%s · %d · %d %s", mal.StatusLabelPT(m.malStatusFilter), len(m.malVis), availTotal, glyphOK)
 	if m.malAvailOnly {
-		head += " ✓"
+		detail += " · só " + glyphOK
 	}
 	if m.malSortMode != malSortDefault && w >= 42 {
-		head += " · " + malSortLabel(m.malSortMode)
+		detail += " · " + malSortLabel(m.malSortMode)
 	}
-	if m.malLoading {
-		head = " Sincronizando MAL..."
-	} else if m.malRelationsResolving && w >= 48 {
-		head += " · ligando seq..."
+	if m.malRelationsResolving && w >= 56 {
+		detail += " · ligando sequências…"
 	}
-	countStr := fmt.Sprintf(" (%d·%d✓)", len(m.malVis), availTotal)
-	topLines = append(topLines, truncW(styleCyan.Render(head)+styleMuted.Render(countStr), w))
 
-	if m.filterActive && m.tab == TabMAL {
-		m.filterInput.Width = max(12, w-10)
-		topLines = append(topLines, " "+styleAccent.Render("Filtro: ")+m.filterInput.View())
-	} else if q := strings.TrimSpace(m.malFilter); q != "" {
-		topLines = append(topLines, " "+styleAmber.Render(truncW("Filtro: "+q+" (Esc limpa)", w-2)))
+	if fl, ok := m.filterLine(w, m.filterActive && m.tab == TabMAL, m.malFilter); ok {
+		topLines = append(topLines, fl)
 	} else {
+		m.frame.pillsRow = len(topLines)
+		m.frame.pills = m.computeMALStatusPills(w)
 		topLines = append(topLines, m.renderMALStatusPills(w))
 	}
 
@@ -920,16 +905,14 @@ func (m *Model) viewMALList(w, h int) string {
 	if m.malCur >= m.malOff+visibleRows {
 		m.malOff = m.malCur - visibleRows + 1
 	}
-	if arrows := scrollBadge(m.malOff, visibleRows, len(m.malVis)); arrows != "" {
-		topLines[0] = truncW(topLines[0]+" "+styleMuted.Render(arrows), w)
-	}
+	topLines[0] = m.paneHeader(w, title, detail, m.malLoading, scrollBadge(m.malOff, visibleRows, len(m.malVis)))
 
-	var listLines []string
+	var lb listBuf
 	if len(m.malVis) == 0 {
 		if m.malLoading {
-			listLines = append(listLines, " "+styleMuted.Render("Carregando lista do MyAnimeList..."))
+			lb.text(" " + styleCyan.Render(m.spin()) + styleMuted.Render(" Carregando lista do MyAnimeList…"))
 		} else {
-			listLines = append(listLines, " "+styleMuted.Render("(nenhum anime neste filtro)"))
+			lb.text(" " + styleMuted.Render("Nenhum anime neste filtro."))
 		}
 	} else {
 		end := min(len(m.malVis), m.malOff+visibleRows)
@@ -937,16 +920,15 @@ func (m *Model) viewMALList(w, h int) string {
 			it := m.malVis[i]
 			focused := i == m.malCur
 			checked := it.AvailableInAnitsu() && m.selected[it.AnitsuFolder()]
-			icon := "·"
+			icon := glyphFile
 			if it.AvailableInAnitsu() {
-				icon = "✓"
+				icon = glyphOK
 			}
-			meta := formatMALItemMeta(it)
-			listLines = append(listLines, renderListItem(w, m.isNarrow(), focused, checked, icon, it.Item.Node.Title, meta)...)
+			lb.add(i, renderListItem(w, m.isNarrow(), focused, checked, icon, it.Item.Node.Title, formatMALItemMeta(it))...)
 		}
 	}
-
-	return composePane(w, h, topLines, listLines, previewBlock)
+	m.recordList(len(topLines), w, availH, &lb)
+	return composePane(w, h, topLines, lb.lines, previewBlock)
 }
 
 func malPillShortName(status string, w int) string {

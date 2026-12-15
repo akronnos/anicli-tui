@@ -1,0 +1,190 @@
+package tui
+
+import (
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+const doubleTapWindow = 450 * time.Millisecond
+
+// handleMouse maps clicks/taps and wheel events onto the zones recorded by the
+// last render (see frameInfo).
+func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if !m.loggedIn {
+		return m, nil
+	}
+	isPress := msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress
+	if isPress {
+		// Re-render to refresh hit zones for the exact current state (the
+		// render is cheap and Bubble Tea redraws right after anyway).
+		_ = m.View()
+	}
+	f := m.frame
+
+	// Tapping the global mini progress bar from anywhere (even with a modal
+	// open) jumps straight to Transferências.
+	if isPress && f.miniY >= 0 && msg.Y == f.miniY {
+		m.modal = ModalNone
+		m.gSearchFocused = false
+		m.gSearchInput.Blur()
+		m.filterActive = false
+		m.filterInput.Blur()
+		m.tab = TabTransfers
+		return m, nil
+	}
+
+	if m.modal != ModalNone {
+		return m.handleModalWheel(msg)
+	}
+
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		return m.handleKey(tea.KeyMsg{Type: tea.KeyUp})
+	case tea.MouseButtonWheelDown:
+		return m.handleKey(tea.KeyMsg{Type: tea.KeyDown})
+	}
+	if !isPress {
+		return m, nil
+	}
+
+	switch {
+	case msg.Y == 0:
+		if f.selBadge[1] > 0 && msg.X >= f.selBadge[0] && msg.X < f.selBadge[1] {
+			m.openSelectionModal()
+		}
+		return m, nil
+	case msg.Y == f.tabsY:
+		for _, sl := range f.tabSlots {
+			if msg.X >= sl.start && msg.X < sl.end {
+				return m, m.activateTab(sl.tab)
+			}
+		}
+		return m, nil
+	case msg.Y == f.footerY:
+		for _, z := range f.footerHits {
+			if msg.X >= z.x0 && msg.X < z.x1 {
+				if z.key == "ctrl+p" {
+					m.openPalette()
+					return m, nil
+				}
+				return m.handleKey(keyMsgFromString(z.key))
+			}
+		}
+		return m, nil
+	}
+
+	rel := msg.Y - f.bodyY
+	if rel < 0 || rel >= f.bodyH {
+		return m, nil
+	}
+	if m.tab == TabSearch && rel == f.inputRow {
+		m.gSearchFocused = true
+		m.gSearchInput.Focus()
+		return m, nil
+	}
+	if m.tab == TabMAL && rel == f.pillsRow {
+		for _, sl := range f.pills {
+			if msg.X >= sl.start && msg.X < sl.end {
+				m.setMALStatusFilter(sl.status)
+				return m, nil
+			}
+		}
+		return m, nil
+	}
+	if f.listTop >= 0 && f.listTab == m.tab && msg.X < f.listW {
+		li := rel - f.listTop
+		if li >= 0 && li < len(f.listIdx) {
+			if idx := f.listIdx[li]; idx >= 0 {
+				return m.clickListItem(idx)
+			}
+		}
+	}
+	return m, nil
+}
+
+func (m *Model) handleModalWheel(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	up := msg.Button == tea.MouseButtonWheelUp
+	down := msg.Button == tea.MouseButtonWheelDown
+	if !up && !down {
+		return m, nil
+	}
+	switch m.modal {
+	case ModalSelection:
+		if up && m.selCur > 0 {
+			m.selCur--
+		} else if down && m.selCur+1 < len(m.selected) {
+			m.selCur++
+		}
+	case ModalRemotePeek:
+		if up && m.peekCur > 0 {
+			m.peekCur--
+		} else if down && m.peekCur+1 < len(m.peekRows) {
+			m.peekCur++
+		}
+	case ModalPalette:
+		if up && m.paletteCur > 0 {
+			m.paletteCur--
+		} else if down && m.paletteCur+1 < len(m.paletteVis) {
+			m.paletteCur++
+		}
+	default:
+		if up && m.modalScroll > 0 {
+			m.modalScroll--
+		} else if down {
+			m.modalScroll++
+		}
+	}
+	return m, nil
+}
+
+// clickListItem focuses item idx of the current tab; a second tap on the same
+// item within doubleTapWindow activates it (same as Enter).
+func (m *Model) clickListItem(idx int) (tea.Model, tea.Cmd) {
+	now := time.Now()
+	double := idx == m.lastClickRow && now.Sub(m.lastClickAt) < doubleTapWindow
+	if double {
+		m.lastClickRow = -1
+	} else {
+		m.lastClickRow = idx
+		m.lastClickAt = now
+	}
+
+	switch m.tab {
+	case TabBrowser:
+		m.browserCur = idx
+	case TabSearch:
+		m.gSearchFocused = false
+		m.gSearchInput.Blur()
+		if m.searchSource == 1 {
+			m.nyaaCur = idx
+		} else {
+			m.gSearchCur = idx
+		}
+	case TabCatalog:
+		m.catCur = idx
+	case TabMAL:
+		m.malCur = idx
+	case TabLists:
+		if idx != m.listCur || !double {
+			m.listCur = idx
+			if idx < len(m.savedLists) {
+				return m, m.cmdLoadListItems(m.savedLists[idx].Path)
+			}
+			return m, nil
+		}
+	case TabRemote:
+		m.remoteCur = idx
+	case TabLocal:
+		m.localCur = idx
+	case TabTransfers:
+		m.transfCur = idx
+		return m, nil
+	case TabSettings:
+		m.cfgCur = idx
+	}
+	if double {
+		return m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+	}
+	return m, nil
+}

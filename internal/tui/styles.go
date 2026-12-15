@@ -1,27 +1,36 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
+	"golang.org/x/text/unicode/norm"
 )
 
+// Palette — a calm dark theme with a single violet accent. Hex colors are
+// degraded automatically by lipgloss/termenv on 256/16-color terminals and
+// disabled entirely when NO_COLOR is set.
 var (
-	colorBg        = lipgloss.Color("#0B0D14")
-	colorSurface   = lipgloss.Color("#151926")
-	colorSurface2  = lipgloss.Color("#1C2234")
-	colorAccent    = lipgloss.Color("#7C6AF6")
-	colorCyan      = lipgloss.Color("#38BDF8")
-	colorGreen     = lipgloss.Color("#22C55E")
-	colorAmber     = lipgloss.Color("#F59E0B")
-	colorRed       = lipgloss.Color("#EF4444")
-	colorText      = lipgloss.Color("#E2E8F0")
-	colorMuted     = lipgloss.Color("#94A3B8")
-	colorDim       = lipgloss.Color("#475569")
-	colorBorder    = lipgloss.Color("#334155")
-	colorHighlight = lipgloss.Color("#222B45")
+	colorBg        = lipgloss.Color("#0E1018")
+	colorSurface   = lipgloss.Color("#161A26")
+	colorSurface2  = lipgloss.Color("#202538")
+	colorAccent    = lipgloss.Color("#8B7CF8")
+	colorAccentDim = lipgloss.Color("#4C4390")
+	colorCyan      = lipgloss.Color("#5CC8F0")
+	colorGreen     = lipgloss.Color("#34D399")
+	colorAmber     = lipgloss.Color("#FBBF24")
+	colorRed       = lipgloss.Color("#F87171")
+	colorPink      = lipgloss.Color("#F472B6")
+	colorText      = lipgloss.Color("#E5E9F0")
+	colorMuted     = lipgloss.Color("#9AA4B8")
+	colorDim       = lipgloss.Color("#5B6478")
+	colorBackdrop  = lipgloss.Color("#3A4152")
+	colorBorder    = lipgloss.Color("#2E3548")
+	colorHighlight = lipgloss.Color("#262C42")
 
 	styleHeader = lipgloss.NewStyle().
 			Bold(true).
@@ -30,8 +39,8 @@ var (
 
 	styleBrand = lipgloss.NewStyle().
 			Bold(true).
-			Foreground(colorAccent).
-			Background(colorSurface)
+			Foreground(lipgloss.Color("#FFFFFF")).
+			Background(colorAccent)
 
 	styleBadgeSel = lipgloss.NewStyle().
 			Bold(true).
@@ -46,6 +55,17 @@ var (
 	styleTabInactive = lipgloss.NewStyle().
 				Foreground(colorMuted).
 				Background(colorSurface2)
+
+	styleSection = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(colorAccent)
+
+	styleKey = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(colorCyan)
+
+	styleBackdrop = lipgloss.NewStyle().
+			Foreground(colorBackdrop)
 
 	styleRowFocused = lipgloss.NewStyle().
 			Bold(true).
@@ -83,17 +103,6 @@ var (
 	styleRed = lipgloss.NewStyle().
 			Bold(true).
 			Foreground(colorRed)
-
-	styleBox = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(colorBorder).
-			Padding(0, 1)
-
-	styleModal = lipgloss.NewStyle().
-			Border(lipgloss.DoubleBorder()).
-			BorderForeground(colorAccent).
-			Background(colorBg).
-			Padding(1, 2)
 
 	styleFooter = lipgloss.NewStyle().
 			Foreground(colorMuted).
@@ -358,6 +367,15 @@ func formatChipLines(tags []string, maxWidth int) []string {
 }
 
 func renderProgressBar(pct float64, width int) string {
+	return renderProgressBarColor(pct, width, colorAccent)
+}
+
+// partialBlocks are 1/8-cell steps so slow transfers still visibly move.
+var partialBlocks = []string{"", "▏", "▎", "▍", "▌", "▋", "▊", "▉"}
+
+// renderProgressBarColor draws a sub-cell precise bar (eighth blocks) in the
+// given fill color over a dim track.
+func renderProgressBarColor(pct float64, width int, fill lipgloss.TerminalColor) string {
 	if width < 4 {
 		width = 4
 	}
@@ -367,11 +385,260 @@ func renderProgressBar(pct float64, width int) string {
 	if pct > 100 {
 		pct = 100
 	}
-	filled := int((pct / 100.0) * float64(width))
-	if filled > width {
-		filled = width
+	eighths := int((pct / 100.0) * float64(width*8))
+	full := min(width, eighths/8)
+	rem := eighths % 8
+	head := ""
+	if full < width && rem > 0 {
+		head = partialBlocks[rem]
 	}
-	bar := styleAccent.Render(strings.Repeat("█", filled)) +
-		styleDim.Render(strings.Repeat("░", width-filled))
-	return bar
+	trackW := width - full - ansi.StringWidth(head)
+	st := lipgloss.NewStyle().Foreground(fill)
+	return st.Render(strings.Repeat("█", full)+head) + styleDim.Render(strings.Repeat("░", max(0, trackW)))
+}
+
+// stageColor maps a transfer stage to its semantic color.
+func stageColor(done, failed, paused, idle bool) lipgloss.TerminalColor {
+	switch {
+	case failed:
+		return colorRed
+	case done:
+		return colorGreen
+	case paused:
+		return colorAmber
+	case idle:
+		return colorDim
+	}
+	return colorAccent
+}
+
+// ---------------------------------------------------------------------------
+// Glyphs & file-type icons (plain Unicode, no emoji/Nerd Font required so the
+// UI renders identically on Termux, Windows Terminal and Linux consoles).
+// ---------------------------------------------------------------------------
+
+const (
+	glyphFocusBar  = "▌"
+	glyphChecked   = "●"
+	glyphUnchecked = "○"
+	glyphDir       = "▸"
+	glyphVideo     = "▷"
+	glyphAudio     = "♪"
+	glyphImage     = "▣"
+	glyphArchive   = "◈"
+	glyphText      = "≡"
+	glyphFile      = "·"
+	glyphCloud     = "◎"
+	glyphOK        = "✓"
+	glyphErr       = "✗"
+	glyphInfo      = "›"
+)
+
+var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+// fileIcon picks a type glyph from a file name.
+func fileIcon(name string, isDir bool) string {
+	if isDir {
+		return glyphDir
+	}
+	lower := strings.ToLower(name)
+	switch {
+	case strings.HasSuffix(lower, ".tar.enc"), strings.HasSuffix(lower, ".enc"):
+		return glyphArchive
+	}
+	dot := strings.LastIndexByte(lower, '.')
+	if dot < 0 {
+		return glyphFile
+	}
+	switch lower[dot+1:] {
+	case "mkv", "mp4", "avi", "m4v", "webm", "mov", "ts", "m2ts", "wmv", "flv", "ogm":
+		return glyphVideo
+	case "flac", "mp3", "m4a", "aac", "opus", "ogg", "wav", "ape", "alac", "wv", "tta", "cue":
+		return glyphAudio
+	case "jpg", "jpeg", "png", "webp", "gif", "bmp", "avif":
+		return glyphImage
+	case "zip", "rar", "7z", "tar", "gz", "xz", "zst", "torrent":
+		return glyphArchive
+	case "ass", "ssa", "srt", "vtt", "sup", "idx", "sub", "txt", "nfo", "md", "log":
+		return glyphText
+	}
+	return glyphFile
+}
+
+// iconStyle colors a glyph by its semantic type.
+func iconStyle(icon string) lipgloss.Style {
+	switch icon {
+	case glyphDir:
+		return styleCyan
+	case glyphVideo:
+		return lipgloss.NewStyle().Foreground(colorAccent)
+	case glyphAudio:
+		return lipgloss.NewStyle().Foreground(colorPink)
+	case glyphImage:
+		return lipgloss.NewStyle().Foreground(colorAmber)
+	case glyphArchive, glyphCloud, glyphOK:
+		return lipgloss.NewStyle().Foreground(colorGreen)
+	}
+	return styleMuted
+}
+
+// ---------------------------------------------------------------------------
+// Box drawing: rounded panels with titles/hints embedded in the border so no
+// extra rows are spent on chrome (precious on 36x14 phone screens).
+// ---------------------------------------------------------------------------
+
+// drawBox renders bodyLines inside a rounded border exactly w cells wide.
+// title (left) and badge (right) are embedded in the top border; hint is
+// embedded in the bottom border. Body lines are truncated/padded to fit.
+func drawBox(w int, title, badge, hint string, bodyLines []string, border lipgloss.TerminalColor, padX int) []string {
+	if w < 8 {
+		w = 8
+	}
+	innerW := max(1, w-2-padX*2)
+	bs := lipgloss.NewStyle().Foreground(border)
+	pad := strings.Repeat(" ", padX)
+
+	out := make([]string, 0, len(bodyLines)+2)
+	out = append(out, borderLine(w, "╭", "╮", title, badge, bs, styleSection))
+	for _, ln := range bodyLines {
+		out = append(out, bs.Render("│")+pad+padRightW(ln, innerW)+pad+bs.Render("│"))
+	}
+	out = append(out, borderLine(w, "╰", "╯", hint, "", bs, styleMuted))
+	return out
+}
+
+// borderLine builds "╭─ title ──── badge ─╮" exactly w cells wide.
+func borderLine(w int, left, right, title, badge string, bs, ts lipgloss.Style) string {
+	inner := w - 2
+	if inner < 0 {
+		inner = 0
+	}
+	var b strings.Builder
+	b.WriteString(bs.Render(left))
+	used := 0
+	if title != "" && inner >= 6 {
+		maxT := inner - 4
+		if badge != "" {
+			maxT -= ansi.StringWidth(badge) + 3
+		}
+		if maxT >= 3 {
+			t := truncW(title, maxT)
+			b.WriteString(bs.Render("─ "))
+			b.WriteString(ts.Render(t))
+			b.WriteString(" ")
+			used += 3 + ansi.StringWidth(t)
+		}
+	}
+	badgeW := 0
+	if badge != "" {
+		badgeW = ansi.StringWidth(badge) + 3
+	}
+	fill := inner - used - badgeW
+	if fill < 1 {
+		badgeW = 0
+		fill = inner - used
+	}
+	if fill > 0 {
+		b.WriteString(bs.Render(strings.Repeat("─", fill)))
+	}
+	if badgeW > 0 {
+		b.WriteString(" ")
+		b.WriteString(styleMuted.Render(badge))
+		b.WriteString(bs.Render(" ─"))
+	}
+	b.WriteString(bs.Render(right))
+	return b.String()
+}
+
+// cutPlain returns the plain-text (no ANSI) cell range [from, to) of s,
+// padding with spaces where a wide rune straddles a boundary.
+func cutPlain(s string, from, to int) string {
+	if to <= from {
+		return ""
+	}
+	var b strings.Builder
+	col := 0
+	for _, r := range s {
+		rw := runewidth.RuneWidth(r)
+		if rw == 0 {
+			continue
+		}
+		end := col + rw
+		switch {
+		case end <= from:
+		case col >= to:
+		case col < from || end > to:
+			// wide rune straddles the cut: replace visible cells with spaces
+			for c := max(col, from); c < min(end, to); c++ {
+				b.WriteByte(' ')
+			}
+		default:
+			b.WriteRune(r)
+		}
+		col = end
+		if col >= to {
+			break
+		}
+	}
+	if col < to {
+		b.WriteString(strings.Repeat(" ", to-max(col, from)))
+	}
+	return b.String()
+}
+
+// overlayCenter floats fg (a rendered modal) over a dimmed copy of bg, both
+// sized to w×h, so dialogs read as layered on top of the current tab.
+func overlayCenter(bg, fg string, w, h int) string {
+	bgLines := strings.Split(bg, "\n")
+	fgLines := strings.Split(fg, "\n")
+	fgW := 0
+	for _, l := range fgLines {
+		fgW = max(fgW, ansi.StringWidth(l))
+	}
+	fgW = min(fgW, w)
+	if len(fgLines) > h {
+		fgLines = fgLines[:h]
+	}
+	x0 := max(0, (w-fgW)/2)
+	y0 := max(0, (h-len(fgLines))/2)
+
+	out := make([]string, h)
+	for y := 0; y < h; y++ {
+		plain := ""
+		if y < len(bgLines) {
+			plain = ansi.Strip(bgLines[y])
+		}
+		if y >= y0 && y < y0+len(fgLines) {
+			left := cutPlain(plain, 0, x0)
+			right := cutPlain(plain, x0+fgW, w)
+			mid := padRightW(fgLines[y-y0], fgW)
+			out[y] = styleBackdrop.Render(left) + mid + styleBackdrop.Render(right)
+			continue
+		}
+		out[y] = styleBackdrop.Render(cutPlain(plain, 0, w))
+	}
+	return strings.Join(out, "\n")
+}
+
+// foldText lowercases and strips diacritics ("Catálogo" -> "catalogo") for
+// accent-insensitive matching in the command palette.
+func foldText(s string) string {
+	s = strings.ToLower(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range norm.NFD.String(s) {
+		if unicode.Is(unicode.Mn, r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// nItens formats an item count with the right PT-BR plural ("1 item", "3 itens").
+func nItens(n int) string {
+	if n == 1 {
+		return "1 item"
+	}
+	return fmt.Sprintf("%d itens", n)
 }

@@ -1,0 +1,296 @@
+package tui
+
+import (
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+// keyBind describes one action reachable from the keyboard. The same table
+// drives the context-aware footer, the help screen, the inspector "Ações"
+// list and the command palette, so documentation can never drift from the
+// handlers again.
+type keyBind struct {
+	key   string // dispatch key in tea.KeyMsg.String() form ("enter", " ", "ctrl+p", "d")
+	disp  string // how the key is shown ("Enter", "Espaço", "Ctrl+P")
+	short string // footer label (≤ 8 cells); empty = not shown in footer
+	desc  string // full description (help, palette, inspector)
+}
+
+type keySection struct {
+	title string
+	binds []keyBind
+}
+
+func kb(key, disp, short, desc string) keyBind {
+	return keyBind{key: key, disp: disp, short: short, desc: desc}
+}
+
+var tabNames = [tabCount]string{"Acervo", "Buscar", "Catálogo", "MAL", "Listas", "Remoto", "Local", "Transferências", "Configurações"}
+
+// contextBinds returns the actions of the current tab, most important first.
+func (m *Model) contextBinds() []keyBind {
+	switch m.tab {
+	case TabBrowser:
+		return []keyBind{
+			kb("enter", "Enter", "Abrir", "Abrir pasta / marcar arquivo"),
+			kb(" ", "Espaço", "Marcar", "Marcar/desmarcar item"),
+			kb("d", "d", "Baixar", "Baixar (capa/OST/FFmpeg)"),
+			kb("s", "s", "Stream", "Stream criptografado .tar.enc"),
+			kb("i", "i", "Info", "Inspecionar vídeo (nota de qualidade)"),
+			kb("backspace", "Bksp", "Voltar", "Voltar à pasta pai"),
+			kb("f", "f", "Filtrar", "Filtrar pasta atual"),
+			kb("z", "z", "Tamanho", "Calcular tamanho total"),
+			kb("a", "a", "", "Marcar todos da pasta"),
+			kb("c", "c", "", "Limpar seleção"),
+			kb("v", "v", "", "Baixar apenas capas"),
+			kb("w", "w", "", "Salvar marcados como lista"),
+			kb("o", "o", "", "Mostrar/ciclar local dos marcados"),
+			kb("m", "m", "", "Editar entrada no MyAnimeList"),
+			kb("r", "r", "", "Recarregar pasta"),
+		}
+	case TabSearch:
+		if m.searchSource == 1 {
+			return []keyBind{
+				kb("enter", "Enter", "Arquivos", "Espiar arquivos do torrent"),
+				kb(" ", "Espaço", "Marcar", "Marcar/desmarcar torrent"),
+				kb("d", "d", "Baixar", "Baixar torrent"),
+				kb("s", "s", "Stream", "Stream do torrent para .tar.enc"),
+				kb("f", "f", "Editar", "Editar busca"),
+				kb("t", "t", "Anitsu", "Voltar à busca Anitsu + Catálogo"),
+				kb("C", "C", "Categ.", "Trocar categoria Nyaa"),
+				kb("T", "T", "Filtro", "Trocar filtro Nyaa (confiáveis…)"),
+				kb("K", "K", "Ordem", "Trocar ordenação Nyaa"),
+				kb("]", "]", "", "Próxima página"),
+				kb("[", "[", "", "Página anterior"),
+				kb("z", "z", "", "Calcular tamanho"),
+				kb("w", "w", "", "Salvar marcados como lista"),
+				kb("r", "r", "", "Refazer busca"),
+			}
+		}
+		return []keyBind{
+			kb("enter", "Enter", "Abrir", "Abrir resultado no Acervo"),
+			kb(" ", "Espaço", "Marcar", "Marcar/desmarcar resultado"),
+			kb("d", "d", "Baixar", "Baixar (capa/OST/FFmpeg)"),
+			kb("s", "s", "Stream", "Stream criptografado .tar.enc"),
+			kb("f", "f", "Editar", "Editar texto da busca"),
+			kb("t", "t", "Nyaa", "Buscar torrents no Nyaa"),
+			kb("i", "i", "Info", "Inspecionar vídeo"),
+			kb("o", "o", "", "Abrir local exato no Acervo"),
+			kb("z", "z", "", "Calcular tamanho"),
+			kb("v", "v", "", "Baixar apenas capas"),
+			kb("w", "w", "", "Salvar marcados como lista"),
+			kb("m", "m", "", "Editar entrada no MyAnimeList"),
+			kb("r", "r", "", "Refazer busca na nuvem"),
+			kb("c", "c", "", "Limpar seleção"),
+		}
+	case TabCatalog:
+		return []keyBind{
+			kb("enter", "Enter", "Abrir", "Abrir anime no Acervo"),
+			kb(" ", "Espaço", "Marcar", "Marcar/desmarcar anime"),
+			kb("d", "d", "Baixar", "Baixar (capa/OST/FFmpeg)"),
+			kb("s", "s", "Stream", "Stream criptografado .tar.enc"),
+			kb("/", "/", "Filtrar", "Filtrar catálogo"),
+			kb("]", "]", "Letra+", "Próxima letra"),
+			kb("[", "[", "", "Letra anterior"),
+			kb("i", "i", "", "Inspecionar vídeo"),
+			kb("o", "o", "", "Abrir local exato no Acervo"),
+			kb("z", "z", "", "Calcular tamanho"),
+			kb("v", "v", "", "Baixar apenas capas"),
+			kb("w", "w", "", "Salvar marcados como lista"),
+			kb("m", "m", "", "Editar entrada no MyAnimeList"),
+			kb("r", "r", "", "Atualizar catálogo"),
+			kb("c", "c", "", "Limpar seleção"),
+		}
+	case TabMAL:
+		if !m.malConnected {
+			return []keyBind{
+				kb("enter", "Enter", "Conectar", "Conectar conta MyAnimeList"),
+				kb("L", "L", "", "Abrir login MyAnimeList"),
+			}
+		}
+		return []keyBind{
+			kb("enter", "Enter", "Abrir", "Abrir pasta no Acervo (ou editar)"),
+			kb("m", "m", "Editar", "Editar status/nota/episódios no MAL"),
+			kb(" ", "Espaço", "Marcar", "Marcar anime disponível (✓)"),
+			kb("d", "d", "Baixar", "Baixar animes marcados"),
+			kb("s", "s", "Stream", "Stream criptografado .tar.enc"),
+			kb("o", "o", "Só ✓", "Mostrar só disponíveis no Anitsu"),
+			kb("S", "S", "Ordem", "Trocar ordenação"),
+			kb("a", "a", "", "Filtro: Assistindo"),
+			kb("p", "p", "", "Filtro: Planejado"),
+			kb("C", "C", "", "Filtro: Completo"),
+			kb("h", "h", "", "Filtro: Em pausa"),
+			kb("x", "x", "", "Filtro: Dropado"),
+			kb("t", "t", "", "Filtro: Todos"),
+			kb("f", "f", "", "Filtrar por texto"),
+			kb("O", "O", "", "Abrir local / buscar título"),
+			kb("E", "E", "", "Exportar lista MAL"),
+			kb("r", "r", "", "Sincronizar MAL e índices"),
+			kb("z", "z", "", "Calcular tamanho"),
+			kb("i", "i", "", "Inspecionar vídeo"),
+			kb("c", "c", "", "Limpar seleção"),
+		}
+	case TabLists:
+		return []keyBind{
+			kb("enter", "Enter", "Carregar", "Carregar lista na seleção"),
+			kb("d", "d", "Baixar", "Baixar itens da lista"),
+			kb("s", "s", "Stream", "Stream (1 contêiner combinado)"),
+			kb("S", "S", "Separ.", "Stream (1 contêiner por item)"),
+			kb("n", "n", "Nova", "Nova lista a partir da seleção"),
+			kb("x", "x", "Excluir", "Excluir lista"),
+			kb("i", "i", "", "Importar lista (arquivo/URL)"),
+			kb("E", "E", "", "Exportar lista"),
+			kb("y", "y", "", "Sync criptografado do app"),
+			kb("v", "v", "", "Baixar apenas capas"),
+			kb("z", "z", "", "Calcular tamanho"),
+			kb("o", "o", "", "Abrir 1º item no Acervo"),
+			kb("r", "r", "", "Recarregar listas"),
+		}
+	case TabRemote:
+		return []keyBind{
+			kb("enter", "Enter", "Abrir", "Abrir pasta / espiar contêiner"),
+			kb(" ", "Espaço", "Marcar", "Marcar contêiner .tar.enc"),
+			kb("r", "r", "Restaurar", "Restaurar contêiner"),
+			kb("i", "i", "Info", "Inspecionar vídeo dentro do contêiner"),
+			kb("g", "g", "Remoto", "Trocar pasta/remoto rclone"),
+			kb("backspace", "Bksp", "Subir", "Subir uma pasta"),
+			kb("p", "p", "", "Espiar contêiner (peek)"),
+			kb("d", "d", "", "Baixar contêiner (descriptografar)"),
+			kb("s", "s", "", "Re-stream para outro contêiner"),
+			kb("v", "v", "", "Baixar capa"),
+			kb("O", "O", "", "Baixar capa + OST"),
+			kb("n", "n", "", "Nova pasta remota"),
+			kb("R", "R", "", "Renomear arquivo/pasta"),
+			kb("f", "f", "", "Filtrar"),
+			kb("u", "u", "", "Atualizar listagem"),
+			kb("z", "z", "", "Calcular tamanho"),
+			kb("c", "c", "", "Limpar seleção"),
+		}
+	case TabLocal:
+		return []keyBind{
+			kb("enter", "Enter", "Abrir", "Abrir pasta"),
+			kb(" ", "Espaço", "Marcar", "Marcar arquivo/pasta local"),
+			kb("s", "s", "Upload", "Upload criptografado .tar.enc"),
+			kb("backspace", "Bksp", "Subir", "Subir uma pasta"),
+			kb("n", "n", "Pasta", "Nova pasta"),
+			kb("R", "R", "Renom.", "Renomear"),
+			kb("+", "+", "", "Adicionar caminho manualmente"),
+			kb("~", "~", "", "Ir para a pasta inicial"),
+			kb("a", "a", "", "Marcar todos"),
+			kb("f", "f", "", "Filtrar"),
+			kb("i", "i", "", "Inspecionar vídeo"),
+			kb("z", "z", "", "Calcular tamanho"),
+			kb("w", "w", "", "Salvar marcados como lista"),
+			kb("r", "r", "", "Recarregar"),
+			kb("c", "c", "", "Limpar seleção"),
+		}
+	case TabTransfers:
+		return []keyBind{
+			kb("p", "p", "Pausar", "Pausar/retomar transferência"),
+			kb("x", "x", "Cancelar", "Cancelar / remover da fila"),
+			kb("u", "u", "Priorizar", "Subir na fila"),
+			kb("c", "c", "Limpar", "Limpar concluídas"),
+		}
+	case TabSettings:
+		return []keyBind{
+			kb("enter", "Enter", "Editar", "Editar/alternar opção"),
+		}
+	}
+	return nil
+}
+
+// globalBinds are available on every tab (outside of text inputs/modals).
+func globalBinds() []keyBind {
+	return []keyBind{
+		kb("ctrl+p", "Ctrl+P", "Cmds", "Paleta de comandos"),
+		kb("/", "/", "Buscar", "Busca global (catálogo + nuvem)"),
+		kb("e", "e", "Seleção", "Gerenciar seleção (destinos, layout)"),
+		kb("?", "?", "Ajuda", "Ajuda completa"),
+		kb("N", "N", "", "Buscar torrents no Nyaa"),
+		kb("I", "I", "", "Ver texto completo do item em foco"),
+		kb("Y", "Y", "", "Sync criptografado do app"),
+		kb("U", "U", "", "Abrir arquivos locais"),
+		kb("tab", "Tab", "", "Próxima aba"),
+		kb("shift+tab", "Shift+Tab", "", "Aba anterior"),
+		kb("q", "q", "Sair", "Sair do aniCLI"),
+	}
+}
+
+func tabJumpBinds() []keyBind {
+	out := make([]keyBind, 0, tabCount)
+	for i := 0; i < tabCount; i++ {
+		d := string(rune('1' + i))
+		out = append(out, kb(d, d, "", "Ir para "+tabNames[i]))
+	}
+	return out
+}
+
+func navigationBinds() []keyBind {
+	return []keyBind{
+		kb("", "↑↓ / j k", "", "Mover cursor"),
+		kb("", "PgUp PgDn", "", "Rolar página"),
+		kb("", "g / G", "", "Início / fim da lista"),
+		kb("", "Enter / →", "", "Abrir / confirmar"),
+		kb("", "Bksp / ←", "", "Voltar (restaura o cursor)"),
+		kb("", "Esc", "", "Limpar filtro / fechar janela"),
+	}
+}
+
+func mouseBinds() []keyBind {
+	return []keyBind{
+		kb("", "Toque aba", "", "Trocar de aba"),
+		kb("", "Toque linha", "", "Focar · toque duplo abre"),
+		kb("", "Toque rodapé", "", "Executar o atalho tocado"),
+		kb("", "Barra ⇅", "", "Abrir Transferências"),
+		kb("", "Selo ● sel", "", "Abrir gerenciador de seleção"),
+		kb("", "Roda/gesto", "", "Rolar listas e janelas"),
+	}
+}
+
+// helpSections orders the help screen: current tab first, then globals.
+func (m *Model) helpSections() []keySection {
+	return []keySection{
+		{title: "Esta aba — " + tabNames[m.tab], binds: m.contextBinds()},
+		{title: "Global", binds: globalBinds()},
+		{title: "Abas", binds: tabJumpBinds()},
+		{title: "Navegação", binds: navigationBinds()},
+		{title: "Mouse / Toque", binds: mouseBinds()},
+	}
+}
+
+// keyMsgFromString converts a keyBind.key back into a KeyMsg so the palette,
+// footer taps and inspector can reuse the exact same handlers as the keyboard.
+func keyMsgFromString(k string) tea.KeyMsg {
+	switch k {
+	case "enter":
+		return tea.KeyMsg{Type: tea.KeyEnter}
+	case "esc":
+		return tea.KeyMsg{Type: tea.KeyEsc}
+	case "backspace":
+		return tea.KeyMsg{Type: tea.KeyBackspace}
+	case "tab":
+		return tea.KeyMsg{Type: tea.KeyTab}
+	case "shift+tab":
+		return tea.KeyMsg{Type: tea.KeyShiftTab}
+	case "up":
+		return tea.KeyMsg{Type: tea.KeyUp}
+	case "down":
+		return tea.KeyMsg{Type: tea.KeyDown}
+	case "left":
+		return tea.KeyMsg{Type: tea.KeyLeft}
+	case "right":
+		return tea.KeyMsg{Type: tea.KeyRight}
+	case "pgup":
+		return tea.KeyMsg{Type: tea.KeyPgUp}
+	case "pgdown":
+		return tea.KeyMsg{Type: tea.KeyPgDown}
+	case "ctrl+f":
+		return tea.KeyMsg{Type: tea.KeyCtrlF}
+	case "ctrl+p":
+		return tea.KeyMsg{Type: tea.KeyCtrlP}
+	case "ctrl+s":
+		return tea.KeyMsg{Type: tea.KeyCtrlS}
+	case "ctrl+l":
+		return tea.KeyMsg{Type: tea.KeyCtrlL}
+	}
+	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
+}

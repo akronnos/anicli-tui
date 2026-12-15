@@ -317,7 +317,7 @@ func (m *Model) handleImportListModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.modal = ModalNone
-		m.setToast(fmt.Sprintf("Lista importada: %s (%d itens)", filepath.Base(savedPath), count), false)
+		m.setToast(fmt.Sprintf("Lista importada: %s (%s)", filepath.Base(savedPath), nItens(count)), false)
 		return m, m.cmdLoadLists()
 	}
 	switch m.importFocus {
@@ -387,7 +387,7 @@ func (m *Model) handleExportListModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.modal = ModalNone
-		m.setToast(fmt.Sprintf("Lista %q exportada (%d itens): %s", m.exportListName, count, written), false)
+		m.setToast(fmt.Sprintf("Lista %q exportada (%s): %s", m.exportListName, nItens(count), written), false)
 		return m, nil
 	}
 	var cmd tea.Cmd

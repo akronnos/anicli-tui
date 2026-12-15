@@ -4,9 +4,9 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
 
 ## Recursos
 
-- **TUI interativa responsiva (9:20 + desktop)**: 9 abas (`[1] Acervo`, `[2] Buscar`, `[3] Catálogo`, `[4] MAL`, `[5] Listas`, `[6] Remoto`, `[7] Local`, `[8] Transf.`, `[9] Config.`) com suporte a telas a partir de 36 colunas (inclusive teclado virtual em `36×14`), navegação `hjkl`/setas, modal de texto completo (`I`) para nomes longos em telas estreitas e mouse/toque.
+- **TUI interativa responsiva (9:20 + desktop)**: 9 abas (`1 Acervo`, `2 Buscar`, `3 Catálogo`, `4 MAL`, `5 Listas`, `6 Remoto`, `7 Local`, `8 Transf.`, `9 Config.`; rótulos encurtam conforme a largura) com suporte a telas a partir de 36 colunas (inclusive teclado virtual em `36×14`), navegação `hjkl`/setas, modal de texto completo (`I`) para nomes longos em telas estreitas e mouse/toque.
   - **Memória de navegação e atalhos de localização**: voltar (`Bksp`/`←`/`h`) no Acervo, Remoto ou Local reposiciona o cursor na pasta recém-saída; `o`/`O` abre diretamente a pasta/local exato em Buscar, Catálogo, MAL, Listas, Acervo e no Gerenciador de Seleção (`e`).
-- **Autenticação Anitsu + suporte público ao World Cloud (`cloud.worldsub.workers.dev`)**: Discord OAuth2 PKCE com fallback manual para Anitsu, mais integração completa com o catálogo **World Fansub / World Cloud** (sem necessidade de login; atalho `W` na tela inicial, pasta virtual `World Cloud (worldsub)` em `1Ace`, busca unificada `[WORLD]` em `2Bus`/`3Cat`/MAL, download Range, inspeção e stream `.tar.enc` direto para Drive via URLs `cloud.worldsub.workers.dev/0:/...` ou `worldsub:/0:/...`).
+- **Autenticação Anitsu + suporte público ao World Cloud (`cloud.worldsub.workers.dev`)**: Discord OAuth2 PKCE com fallback manual para Anitsu, mais integração completa com o catálogo **World Fansub / World Cloud** (sem necessidade de login; atalho `W` na tela inicial, pasta virtual `World Cloud (worldsub)` no `Acervo`, busca unificada `[WORLD]` em `Buscar`/`Catálogo`/MAL, download Range, inspeção e stream `.tar.enc` direto para Drive via URLs `cloud.worldsub.workers.dev/0:/...` ou `worldsub:/0:/...`).
 - **Upload stream criptografado para Google Drive via `rclone` (zero disco)**:
   - Pipeline otimizado: downloads HTTP/1.1 multi-conexão (ou arquivos locais / Nyaa / remoto reempacotados) em **buffer circular limitado em RAM** (`64 MiB` padrão) → `tar` sem compressão com **índice PAX embutido (`ANICLI-IDX-V1`)** → **OpenSSL AES-256-CBC/PBKDF2** (`.tar.enc`) → `rclone rcat --size <exato> --drive-chunk-size 64M`.
   - **Nomenclatura e organização no Drive**: por padrão gera o nome do contêiner a partir do **nome do anime/pasta sem espaços** (`_` no lugar de espaços, ex.: `No Game No Life` → `No_Game_No_Life.tar.enc`) dentro da estrutura do Anitsu (`0-9`, `Letra A`–`Letra Z`, ou `--flat`), preservando dentro do arquivo a pasta original do anime/temporadas. Compatível com `openssl enc -d -aes-256-cbc -pbkdf2` e `anicli decrypt`.
@@ -165,7 +165,10 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `W` *(Login)* / `Enter` | Entrar no World Cloud (público, sem login) / Entrar com Discord OAuth |
 | `p` / `i` / `r` / `v` / `O` / `g` *(Remoto)* | Espiar `.tar.enc` / inspecionar / restaurar (c/ capas & OST) / baixar capa / baixar capa+OST / trocar pasta |
 | `p` / `x` / `u` / `c` *(Transf.)* | Pausar-retomar / cancelar / priorizar fila / limpar concluídas |
-| `?` / `Esc` / `q` | Ajuda completa / limpar filtro ou fechar modal / sair |
+| `Ctrl+P` / `:` | Paleta de comandos: busca difusa (sem acentos) por qualquer ação da aba atual, global ou troca de aba |
+| `?` / `Esc` / `q` | Ajuda completa (gerada dos atalhos, aba atual primeiro) / limpar filtro ou fechar modal / sair (pede confirmação se houver transferência ativa) |
+
+Ações destrutivas — sair com transferência ativa, sair da conta, excluir lista e cancelar transferência em andamento — abrem um diálogo de confirmação (`S` confirma, `N`/`Esc` volta; o botão seguro vem focado). Em telas a partir de 72 colunas, um painel **Detalhes** à direita mostra o item em foco (tamanho, caminho, progresso, notas) e as ações da aba. Mouse/toque: toque numa aba, linha, pílula do MAL, dica do rodapé ou no contador de seleção; toque duplo abre/ativa.
 
 ## Benchmarks
 

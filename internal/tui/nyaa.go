@@ -352,8 +352,7 @@ func (m *Model) handleNyaaListKey(key string) (tea.Model, tea.Cmd) {
 		}
 	case "c":
 		m.clearSelection()
-		m.statusMsg = "Seleção limpa"
-		m.statusIsErr = false
+		m.setToast("Seleção limpa", false)
 	case "enter", "p", "i", "l", "right":
 		if len(m.nyaaItems) > 0 && m.nyaaCur < len(m.nyaaItems) {
 			it := m.nyaaItems[m.nyaaCur]
@@ -378,12 +377,13 @@ func (m *Model) handleNyaaListKey(key string) (tea.Model, tea.Cmd) {
 
 func (m *Model) viewNyaaSearchList(w, h int) string {
 	var topLines []string
-	m.gSearchInput.Width = max(12, w-15)
-	prefix := styleMuted.Render(" Nyaa:   ")
+	m.gSearchInput.Width = max(8, w-14)
+	promptSt := styleMuted
 	if m.gSearchFocused {
-		prefix = styleAccent.Render(" Nyaa:   ")
+		promptSt = styleAccent
 	}
-	topLines = append(topLines, prefix+m.gSearchInput.View())
+	topLines = append(topLines, " "+promptSt.Render("› Nyaa: ")+m.gSearchInput.View())
+	m.frame.inputRow = 0
 
 	catLbl := nyaa.CategoryOptions[m.nyaaCatIdx%len(nyaa.CategoryOptions)].Label
 	fltLbl := nyaa.FilterOptions[m.nyaaFilterIdx%len(nyaa.FilterOptions)].Label
@@ -392,17 +392,14 @@ func (m *Model) viewNyaaSearchList(w, h int) string {
 	metaLine := fmt.Sprintf("%s · %s · %s · p%d", catLbl, fltLbl, srtLbl, max(1, m.nyaaPage))
 	switch {
 	case m.nyaaLoading:
-		topLines = append(topLines, " "+styleCyan.Render(truncW("Buscando no Nyaa… "+metaLine, w-2)))
+		topLines = append(topLines, " "+styleCyan.Render(m.spin())+styleMuted.Render(truncW(" Buscando no Nyaa… "+metaLine, w-4)))
 	case m.nyaaErr != "":
-		topLines = append(topLines, " "+styleRed.Render(truncW("Erro: "+m.nyaaErr, w-2)))
+		topLines = append(topLines, " "+styleRed.Render(truncW(glyphErr+" "+m.nyaaErr, w-2)))
 	default:
 		if len(m.nyaaItems) > 0 {
 			metaLine = fmt.Sprintf("%d res · p%d · %s · %s", len(m.nyaaItems), max(1, m.nyaaPage), catLbl, srtLbl)
 		}
 		topLines = append(topLines, " "+styleMuted.Render(truncW(metaLine, w-2)))
-	}
-	if h >= 10 {
-		topLines = append(topLines, " "+styleDim.Render(truncW("t:Anitsu C:Cat T:Flt K:Ord p:Arq [/]:Pág", w-2)))
 	}
 
 	previewBlock, previewH := m.focusedPreviewBlock(w, h, len(topLines), func() (string, string, string) {
@@ -433,24 +430,24 @@ func (m *Model) viewNyaaSearchList(w, h int) string {
 	if m.nyaaCur >= m.nyaaOff+visibleRows {
 		m.nyaaOff = m.nyaaCur - visibleRows + 1
 	}
-	if arrows := scrollBadge(m.nyaaOff, visibleRows, len(m.nyaaItems)); arrows != "" && len(topLines) > 1 {
-		topLines[1] = truncW(topLines[1]+" "+styleMuted.Render(arrows), w)
+	if arrows := scrollBadge(m.nyaaOff, visibleRows, len(m.nyaaItems)); arrows != "" {
+		topLines[1] = truncW(topLines[1]+" "+styleDim.Render(arrows), w)
 	}
 
-	var listLines []string
-	if len(m.nyaaItems) == 0 && !m.nyaaLoading && m.nyaaErr == "" {
-		listLines = append(listLines, "")
-		listLines = append(listLines, " "+styleMuted.Render(truncW("Digite anime/release e Enter (ou cole magnet:/URL).", w-2)))
-		listLines = append(listLines, " "+styleDim.Render(truncW("Ctrl+S / t: voltar à busca Anitsu+Catálogo", w-2)))
-	} else if m.nyaaLoading && len(m.nyaaItems) == 0 {
-		listLines = append(listLines, " "+styleMuted.Render("Consultando torrents no Nyaa..."))
-	} else {
+	var lb listBuf
+	switch {
+	case len(m.nyaaItems) == 0 && !m.nyaaLoading && m.nyaaErr == "":
+		lb.text("",
+			" "+styleMuted.Render(truncW("Digite anime/release e Enter (ou cole magnet:/URL).", w-2)),
+			" "+styleDim.Render(truncW("Ctrl+S / t: voltar à busca Anitsu + Catálogo", w-2)))
+	case m.nyaaLoading && len(m.nyaaItems) == 0:
+		lb.text(" " + styleCyan.Render(m.spin()) + styleMuted.Render(" Consultando torrents no Nyaa…"))
+	default:
 		end := min(len(m.nyaaItems), m.nyaaOff+visibleRows)
 		for i := m.nyaaOff; i < end; i++ {
 			it := m.nyaaItems[i]
 			focused := !m.gSearchFocused && i == m.nyaaCur
-			target := torrentItemTarget(it)
-			checked := m.selected[target]
+			checked := m.selected[torrentItemTarget(it)]
 			icon := fmt.Sprintf("[S:%d]", it.Seeders)
 			if it.Trusted {
 				icon = fmt.Sprintf("★[S:%d]", it.Seeders)
@@ -458,9 +455,9 @@ func (m *Model) viewNyaaSearchList(w, h int) string {
 				icon = fmt.Sprintf("![S:%d]", it.Seeders)
 			}
 			meta := fmt.Sprintf("%s · L:%d", it.SizeText, it.Leechers)
-			listLines = append(listLines, renderListItem(w, m.isNarrow(), focused, checked, icon, it.Title, meta)...)
+			lb.add(i, renderListItem(w, m.isNarrow(), focused, checked, icon, it.Title, meta)...)
 		}
 	}
-
-	return composePane(w, h, topLines, listLines, previewBlock)
+	m.recordList(len(topLines), w, availH, &lb)
+	return composePane(w, h, topLines, lb.lines, previewBlock)
 }

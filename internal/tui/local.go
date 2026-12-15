@@ -9,7 +9,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/paths"
@@ -27,6 +27,7 @@ func newLocalAddInput() textinput.Model {
 	in := textinput.New()
 	in.Placeholder = "Ex.: ~/Videos/Re-Zero ou /caminho/ep.mkv"
 	in.CharLimit = 512
+	in.Prompt = "" // labelled by the pane
 	return in
 }
 
@@ -406,43 +407,28 @@ func (m *Model) handleLocalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) viewLocal(w, h int) string {
-	if !m.isNarrow() {
-		leftW := (w * 64) / 100
-		rightW := w - leftW - 1
-		return lipgloss.JoinHorizontal(lipgloss.Top, m.viewLocalList(leftW, h), " ", m.viewSidebar(rightW, h))
-	}
-	return m.viewLocalList(w, h)
-}
-
 func (m *Model) viewLocalList(w, h int) string {
 	m.ensureLocalLoaded()
 
-	var topLines []string
+	topLines := []string{""}
 	curLabel := nonEmptyStr(m.localDir, "/")
-	hdr := " ▸ " + truncLeft(curLabel, max(10, w-12)) + fmt.Sprintf(" (%d)", len(m.localVis))
-	topLines = append(topLines, styleCyan.Render(truncW(hdr, w)))
+	detail := nItens(len(m.localVis))
+	title := truncLeft(curLabel, max(10, w-ansi.StringWidth(detail)-6))
 
-	if m.localActionMode == "mkdir" {
-		m.localAddIn.Width = max(12, w-14)
-		topLines = append(topLines, " "+styleAccent.Render("Nova pasta: ")+m.localAddIn.View())
-	} else if m.localActionMode == "rename" {
-		m.localAddIn.Width = max(12, w-12)
-		topLines = append(topLines, " "+styleAccent.Render("Renomear: ")+m.localAddIn.View())
-	} else if m.localAddMode {
-		m.localAddIn.Width = max(12, w-10)
-		topLines = append(topLines, " "+styleAccent.Render("+: ")+m.localAddIn.View())
-	} else if m.filterActive && m.tab == TabLocal {
-		m.filterInput.Width = max(12, w-12)
-		topLines = append(topLines, " "+styleAccent.Render("Filtro: ")+m.filterInput.View())
-	} else if m.localFilter != "" {
-		topLines = append(topLines, " "+styleAmber.Render(truncW("Filtro: "+m.localFilter+" (Esc limpa)", w-2)))
-	} else if h >= 10 {
-		hint := "Esp:Mc Ent:Abr n:NovaPasta R:Renom +:Cam s:Str w:Lst"
-		if w < 56 {
-			hint = "Esp:Mc n:Pasta R:Ren +:Cam s:Str"
+	switch {
+	case m.localActionMode == "mkdir":
+		m.localAddIn.Width = max(8, w-14)
+		topLines = append(topLines, " "+styleAccent.Render("Nova pasta ")+m.localAddIn.View())
+	case m.localActionMode == "rename":
+		m.localAddIn.Width = max(8, w-12)
+		topLines = append(topLines, " "+styleAccent.Render("Renomear ")+m.localAddIn.View())
+	case m.localAddMode:
+		m.localAddIn.Width = max(8, w-12)
+		topLines = append(topLines, " "+styleAccent.Render("Caminho ")+m.localAddIn.View())
+	default:
+		if fl, ok := m.filterLine(w, m.filterActive && m.tab == TabLocal, m.localFilter); ok {
+			topLines = append(topLines, fl)
 		}
-		topLines = append(topLines, " "+styleDim.Render(truncW(hint, w-2)))
 	}
 
 	previewBlock, previewH := m.focusedPreviewBlock(w, h, len(topLines), func() (string, string, string) {
@@ -473,32 +459,28 @@ func (m *Model) viewLocalList(w, h int) string {
 	if maxOff := max(0, len(m.localVis)-visibleRows); m.localOff > maxOff {
 		m.localOff = maxOff
 	}
-	if arrows := scrollBadge(m.localOff, visibleRows, len(m.localVis)); arrows != "" && len(topLines) > 1 {
-		topLines[1] = truncW(topLines[1]+" "+styleMuted.Render(arrows), w)
-	}
+	topLines[0] = m.paneHeader(w, title, detail, false, scrollBadge(m.localOff, visibleRows, len(m.localVis)))
 
-	var listLines []string
+	var lb listBuf
 	switch {
 	case m.localErr != "":
-		listLines = append(listLines, "", " "+styleRed.Render(truncW("Erro: "+m.localErr, max(12, w-2))))
-		listLines = append(listLines, "", " "+styleDim.Render(truncW("Bksp:Subir  ~:Início  r:Recarregar", max(12, w-2))))
+		lb.text("", " "+styleRed.Render(truncW(glyphErr+" "+m.localErr, max(12, w-2))),
+			"", " "+styleDim.Render(truncW("Bksp subir · ~ início · r recarregar", max(12, w-2))))
 	case len(m.localVis) == 0:
-		listLines = append(listLines, "", " "+styleMuted.Render("Diretório vazio."))
+		lb.text("", " "+styleMuted.Render("Diretório vazio."))
 	default:
 		end := min(len(m.localVis), m.localOff+visibleRows)
 		for i := m.localOff; i < end; i++ {
 			e := m.localVis[i]
 			checked := m.selected[paths.FormatLocalTarget(e.Path)]
 			focused := i == m.localCur
-			icon := "·"
 			meta := transfer.FormatBytes(e.Size)
 			if e.IsDir {
-				icon = "▸"
-				meta = "PASTA"
+				meta = ""
 			}
-			listLines = append(listLines, renderListItem(w, m.isNarrow(), focused, checked, icon, e.Name, meta)...)
+			lb.add(i, renderListItem(w, m.isNarrow(), focused, checked, fileIcon(e.Name, e.IsDir), e.Name, meta)...)
 		}
 	}
-
-	return composePane(w, h, topLines, listLines, previewBlock)
+	m.recordList(len(topLines), w, availH, &lb)
+	return composePane(w, h, topLines, lb.lines, previewBlock)
 }

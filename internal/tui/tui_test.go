@@ -124,16 +124,27 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 			if !strings.Contains(stripped, "akron") {
 				t.Errorf("%dx%d tab=%d missing username in header:\n%s", dim[0], dim[1], tab, stripped)
 			}
-			expectedTabs := []string{"1Ac", "2Bs", "3Ct", "4ML", "5Ls", "6Rm", "7Lc", "8Tr", "9Cf"}
-			if dim[0] >= 128 {
-				expectedTabs = []string{"[1] Acervo", "[2] Buscar", "[3] Catálogo", "[4] MAL", "[5] Listas", "[6] Remoto", "[7] Local", "[8] Transf.", "[9] Config."}
-			} else if dim[0] >= 46 {
-				expectedTabs = []string{"1Arq", "2Bus", "3Cat", "4MAL", "5Lst", "6Rem", "7Loc", "8Trf", "9Cfg"}
+			// Every tab must be reachable on one row; the label tier adapts to
+			// the width (full names from ~99 cols, active tab always full when
+			// it fits).
+			slots := m.computeTabSlots(dim[0])
+			if len(slots) != tabCount {
+				t.Fatalf("%dx%d expected %d tab slots, got %d", dim[0], dim[1], tabCount, len(slots))
 			}
-			for _, lbl := range expectedTabs {
-				if !strings.Contains(stripped, lbl) {
-					t.Errorf("%dx%d tab=%d missing tab label %q:\n%s", dim[0], dim[1], tab, lbl, stripped)
+			tabRow := strings.Split(stripped, "\n")[1]
+			for _, sl := range slots {
+				if !strings.Contains(tabRow, sl.label) {
+					t.Errorf("%dx%d tab=%d missing tab label %q in tab row %q", dim[0], dim[1], tab, sl.label, tabRow)
 				}
+				if sl.end > dim[0] {
+					t.Errorf("%dx%d tab %q overflows width (end=%d)", dim[0], dim[1], sl.label, sl.end)
+				}
+			}
+			if dim[0] >= 99 && !strings.Contains(tabRow, "3 Catálogo") {
+				t.Errorf("%dx%d expected full tab names on wide terminals, got %q", dim[0], dim[1], tabRow)
+			}
+			if active := slots[tab].label; dim[0] >= 52 && !strings.Contains(active, " ") {
+				t.Errorf("%dx%d expected active tab %d to show its full name, got %q", dim[0], dim[1], tab, active)
 			}
 			if tab == TabCatalog && !strings.Contains(stripped, "[ASS") {
 				t.Errorf("%dx%d TabCatalog missing inline MAL badge:\n%s", dim[0], dim[1], stripped)
@@ -684,7 +695,7 @@ func TestBackNavigationRestoresExitedDirAndOpenLocation(t *testing.T) {
 	rendered := ansi.Strip(m.View())
 	miniRow := -1
 	for idx, line := range strings.Split(rendered, "\n") {
-		if strings.Contains(line, "⚡") {
+		if strings.Contains(line, "⇅") && strings.Contains(line, "%") {
 			miniRow = idx
 			break
 		}
@@ -1426,7 +1437,13 @@ func TestMALSpecificListsNavigationAndRestoreReencodeModal(t *testing.T) {
 	if watchPill == nil {
 		t.Fatalf("expected Assistindo pill to fit on 36-col screen, got %+v", pills)
 	}
-	m.Update(tea.MouseMsg{X: watchPill.start, Y: 4, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	// Locate the pill row from the rendered frame instead of hard-coding it.
+	_ = m.View()
+	pillY := m.frame.bodyY + m.frame.pillsRow
+	if m.frame.pillsRow < 0 || !strings.Contains(strings.Split(ansi.Strip(m.View()), "\n")[pillY], "A:1") {
+		t.Fatalf("expected MAL pill row recorded in frame zones, got row %d", m.frame.pillsRow)
+	}
+	m.Update(tea.MouseMsg{X: watchPill.start, Y: pillY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	if m.malStatusFilter != mal.StatusWatching {
 		t.Fatalf("expected clicking pill at x=%d to select watching, got %q", watchPill.start, m.malStatusFilter)
 	}
@@ -1462,13 +1479,13 @@ func TestFullTitlesAndFilenamesVisibleAcrossNyaaPeekSelectionAndDetails(t *testi
 	m.gSearchFocused = false
 	m.nyaaItems = []nyaa.TorrentItem{
 		{
-			Title:     longTitle,
-			ViewURL:   "https://nyaa.si/view/1999999",
-			Magnet:    "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
-			SizeText:  "9.8 GiB",
-			Seeders:   88,
-			Leechers:  4,
-			Trusted:   true,
+			Title:    longTitle,
+			ViewURL:  "https://nyaa.si/view/1999999",
+			Magnet:   "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+			SizeText: "9.8 GiB",
+			Seeders:  88,
+			Leechers: 4,
+			Trusted:  true,
 		},
 	}
 
@@ -1565,9 +1582,24 @@ func TestQuitAndShutdownCancelJobsAndWaitForQueueCleanup(t *testing.T) {
 		t.Fatalf("timed out waiting for queued job to start")
 	}
 
+	// With a transfer running, 'q' must ask first instead of killing it.
 	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
-	if cmd == nil {
-		t.Fatalf("expected 'q' to return tea.Quit command")
+	if cmdQuits(cmd) {
+		t.Fatalf("expected 'q' with an active transfer to ask for confirmation, not quit")
+	}
+	if m.modal != ModalConfirm {
+		t.Fatalf("expected quit confirmation modal, got modal=%d", m.modal)
+	}
+	// 'n' keeps the app (and the transfer) alive.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	if cmdQuits(cmd) || m.modal != ModalNone {
+		t.Fatalf("expected 'n' to dismiss the quit prompt, got modal=%d", m.modal)
+	}
+	// 'q' then 'S' (Sim) quits.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'S'}})
+	if !cmdQuits(cmd) {
+		t.Fatalf("expected confirming the quit prompt to return tea.Quit")
 	}
 
 	m.shutdown(2 * time.Second)
@@ -1794,8 +1826,8 @@ func TestWorldsubPublicModeBrowseSearchAndModals(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 36, Height: 20})
 
 	loginOut := ansi.Strip(m.View())
-	if !strings.Contains(loginOut, "[W] World Cloud") {
-		t.Fatalf("expected [W] World Cloud shortcut on login screen:\n%s", loginOut)
+	if !strings.Contains(loginOut, "World Cloud") || !strings.Contains(loginOut, "W") {
+		t.Fatalf("expected World Cloud (W) option on login screen:\n%s", loginOut)
 	}
 
 	// Press 'W' to enter World Cloud without Anitsu authentication.
@@ -2168,4 +2200,250 @@ func TestRemoteTabCoverOSTKeybindingsAndRestoreModal(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("expected No Game No Life cover.jpg and OST/01.flac downloaded via 'O' in [6] Remoto")
+}
+
+// cmdQuits runs cmd (expanding batches, skipping slow ticks) and reports
+// whether it yields tea.QuitMsg.
+func cmdQuits(cmd tea.Cmd) bool {
+	if cmd == nil {
+		return false
+	}
+	done := make(chan tea.Msg, 1)
+	go func() { done <- cmd() }()
+	var msg tea.Msg
+	select {
+	case msg = <-done:
+	case <-time.After(300 * time.Millisecond):
+		return false // a tick; not a quit
+	}
+	switch v := msg.(type) {
+	case tea.QuitMsg:
+		return true
+	case tea.BatchMsg:
+		for _, c := range v {
+			if cmdQuits(c) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestCommandPaletteFiltersAndExecutes(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+
+	m := NewModel(context.Background())
+	m.authLoading = false
+	m.loggedIn = true
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.tab = TabBrowser
+
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+	if m.modal != ModalPalette {
+		t.Fatalf("expected Ctrl+P to open the command palette, got modal=%d", m.modal)
+	}
+	// Accent-insensitive fuzzy match: "configuracoes" -> "Ir para Configurações".
+	for _, r := range "configuracoes" {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	if len(m.paletteVis) == 0 || m.paletteVis[0].bind.key != "9" {
+		t.Fatalf("expected first palette hit to jump to Configurações, got %+v", m.paletteVis)
+	}
+	out := ansi.Strip(m.View())
+	if !strings.Contains(out, "Comandos") || !strings.Contains(out, "Configurações") {
+		t.Fatalf("expected palette modal rendered:\n%s", out)
+	}
+	for _, line := range strings.Split(m.View(), "\n") {
+		if w := ansi.StringWidth(line); w > 100 {
+			t.Fatalf("palette overflowed width: %d", w)
+		}
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modal != ModalNone || m.tab != TabSettings {
+		t.Fatalf("expected Enter to execute the jump, got modal=%d tab=%d", m.modal, m.tab)
+	}
+
+	// ':' also opens it; Esc closes without side effects.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{':'}})
+	if m.modal != ModalPalette {
+		t.Fatalf("expected ':' to open the palette")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.modal != ModalNone || m.tab != TabSettings {
+		t.Fatalf("expected Esc to close the palette only")
+	}
+}
+
+func TestDestructiveActionsAskForConfirmation(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+
+	m := NewModel(context.Background())
+	m.authLoading = false
+	m.loggedIn = true
+	m.userName = "akron"
+	m.Update(tea.WindowSizeMsg{Width: 48, Height: 20})
+
+	// Deleting a saved list asks first; 'n' keeps it.
+	path, err := lists.Save("fila", []string{"Animes/Letra R/Re-Zero"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.savedLists = []lists.SavedList{{Name: "fila", Path: path, Count: 1}}
+	m.tab = TabLists
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	if m.modal != ModalConfirm {
+		t.Fatalf("expected list delete confirmation, got modal=%d", m.modal)
+	}
+	if !m.confirm.danger || m.confirm.focusYes {
+		t.Fatalf("expected the safe button focused by default on danger prompts")
+	}
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "Excluir lista?") {
+		t.Fatalf("expected confirmation dialog rendered:\n%s", v)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Enter on focused "Voltar"
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("expected list to survive declined delete: %v", err)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("expected list deleted after confirming, stat err=%v", err)
+	}
+
+	// Logout from Settings asks first.
+	m.tab = TabSettings
+	for i, r := range m.configRows() {
+		if r.key == "logout" {
+			m.cfgCur = i
+		}
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modal != ModalConfirm || !m.loggedIn {
+		t.Fatalf("expected logout confirmation while still logged in, modal=%d loggedIn=%v", m.modal, m.loggedIn)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if !m.loggedIn || m.modal != ModalNone {
+		t.Fatalf("expected Esc to cancel logout")
+	}
+}
+
+func TestStatusMessagesExpireAndLayoutStaysWithinTerminal(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+
+	m := NewModel(context.Background())
+	m.authLoading = false
+	m.loggedIn = true
+	m.userName = "akron"
+	m.tab = TabBrowser
+	long := strings.Repeat("Nome Muito Longo De Episodio ", 8) + "[1080p].mkv"
+	m.applyListing(&anitsu.DirectoryListing{
+		Path:  "Animes/Letra R/" + strings.Repeat("Pasta Profunda/", 6),
+		Files: []anitsu.FileInfo{{Name: long, Size: 1 << 30}},
+	})
+	m.selected[strings.Repeat("x/", 40)+"alvo"] = true
+
+	// Regression: the wide sidebar used to grow past the body height with
+	// long names, pushing the header off-screen.
+	for _, dim := range [][2]int{{120, 34}, {80, 20}, {36, 14}, {100, 12}} {
+		m.Update(tea.WindowSizeMsg{Width: dim[0], Height: dim[1]})
+		for _, tab := range []Tab{TabBrowser, TabTransfers, TabSettings, TabLists} {
+			m.tab = tab
+			out := m.View()
+			lines := strings.Split(out, "\n")
+			if len(lines) != dim[1] {
+				t.Errorf("%dx%d tab=%d rendered %d lines, want exactly %d", dim[0], dim[1], tab, len(lines), dim[1])
+			}
+			if !strings.Contains(ansi.Strip(lines[0]), "aniCLI") {
+				t.Errorf("%dx%d tab=%d header scrolled off: first line %q", dim[0], dim[1], tab, ansi.Strip(lines[0]))
+			}
+			for i, l := range lines {
+				if w := ansi.StringWidth(l); w > dim[0] {
+					t.Errorf("%dx%d tab=%d line %d width %d > %d", dim[0], dim[1], tab, i, w, dim[0])
+				}
+			}
+		}
+	}
+
+	// Success toasts used to stick forever when set directly; all now expire.
+	m.tab = TabBrowser
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}}) // "Seleção limpa"
+	if m.statusMsg == "" || m.statusUntil.IsZero() {
+		t.Fatalf("expected a toast with an expiry, got %q until=%v", m.statusMsg, m.statusUntil)
+	}
+	m.statusUntil = time.Now().Add(-time.Second)
+	m.Update(msgTick{gen: m.tickGen})
+	if m.statusMsg != "" {
+		t.Fatalf("expected toast to expire on tick, still %q", m.statusMsg)
+	}
+	m.setToast("falhou", true)
+	if m.statusUntil.IsZero() {
+		t.Fatalf("expected error toasts to expire too")
+	}
+}
+
+func TestMouseClicksUseRenderedZones(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+
+	m := NewModel(context.Background())
+	m.authLoading = false
+	m.loggedIn = true
+	m.tab = TabBrowser
+	m.applyListing(&anitsu.DirectoryListing{
+		Path: "Animes",
+		Files: []anitsu.FileInfo{
+			{Name: "A", IsDirectory: true}, {Name: "B", IsDirectory: true}, {Name: "C", IsDirectory: true},
+		},
+	})
+	for _, dim := range [][2]int{{120, 30}, {40, 24}} {
+		m.Update(tea.WindowSizeMsg{Width: dim[0], Height: dim[1]})
+		for _, filter := range []string{"", "B"} {
+			m.browserFilter = filter
+			m.filterBrowser()
+			m.browserCur = 0
+			lines := strings.Split(ansi.Strip(m.View()), "\n")
+			want := "B"
+			y := -1
+			for i, l := range lines {
+				if strings.Contains(l, "▸ "+want) && !strings.Contains(l, "Filtro") {
+					y = i
+					break
+				}
+			}
+			if y < 0 {
+				t.Fatalf("%dx%d filter=%q: row %q not rendered", dim[0], dim[1], filter, want)
+			}
+			m.lastClickRow = -1
+			m.Update(tea.MouseMsg{X: 6, Y: y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+			if got := m.visFiles[m.browserCur].Name; got != want {
+				t.Errorf("%dx%d filter=%q: clicking row y=%d focused %q, want %q", dim[0], dim[1], filter, y, got, want)
+			}
+		}
+	}
+	m.browserFilter = ""
+	m.filterBrowser()
+
+	// Clicks inside the details panel must not hit list rows.
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	m.browserCur = 0
+	_ = m.View()
+	y := m.frame.bodyY + m.frame.listTop + 2
+	m.Update(tea.MouseMsg{X: 110, Y: y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if m.browserCur != 0 {
+		t.Fatalf("expected click on details panel to be ignored, cursor moved to %d", m.browserCur)
+	}
+
+	// Tapping a footer hint runs its key (here '?' opens help).
+	_ = m.View()
+	for _, z := range m.frame.footerHits {
+		if z.key == "?" {
+			m.Update(tea.MouseMsg{X: z.x0, Y: m.frame.footerY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+		}
+	}
+	if m.modal != ModalHelp {
+		t.Fatalf("expected tapping the '? Ajuda' footer hint to open help, modal=%d", m.modal)
+	}
 }
