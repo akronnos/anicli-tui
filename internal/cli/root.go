@@ -2058,6 +2058,8 @@ func newConfigCmd() *cobra.Command {
 				fmt.Printf("include_covers    = %v\n", s.IncludeCovers)
 				fmt.Printf("show_covers       = %v\n", s.ShowCovers)
 				fmt.Printf("cover_half_blocks = %v\n", s.CoverHalfBlocks)
+				coverGraphics, _ := config.NormalizeCoverGraphics(s.CoverGraphics)
+				fmt.Printf("cover_graphics    = %s\n", coverGraphics)
 				fmt.Printf("include_ost       = %v\n", s.IncludeOST)
 				fmt.Printf("ffmpeg_reencode        = %v\n", s.FFmpegReencode)
 				fmt.Printf("ffmpeg_http_input      = %v\n", s.FFmpegHTTPInput)
@@ -2140,6 +2142,15 @@ func newConfigCmd() *cobra.Command {
 						return fmt.Errorf("valor booleano inválido: %w", err)
 					}
 					s.CoverHalfBlocks = b
+				case "cover_graphics":
+					mode, ok := config.NormalizeCoverGraphics(val)
+					if !ok {
+						return fmt.Errorf("cover_graphics: use %s", strings.Join(config.CoverGraphicsModes, ", "))
+					}
+					if mode == "auto" {
+						mode = ""
+					}
+					s.CoverGraphics = mode
 				case "include_ost", "ost":
 					b, err := strconv.ParseBool(val)
 					if err != nil {

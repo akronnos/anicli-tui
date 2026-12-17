@@ -19,6 +19,7 @@ import (
 	"github.com/muesli/termenv"
 
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/config"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/termimg"
@@ -40,6 +41,8 @@ const (
 	coverRetryAfter  = 2 * time.Minute       // failed covers are retried when refocused
 	coverMaxFileSize = 32 << 20              // local image files
 	coverRenderCap   = 6                     // rendered sizes kept per cover
+	coverKeepData    = 8 << 20               // image files kept for real-image covers (posters: ~50–200 KB)
+	coverPhotoSide   = 2048                  // decoded size bound when encoding a real-image cover
 	posterW, posterH = 225, 318              // MAL poster shape, for placeholders
 
 	// Narrow-screen card: smaller covers are unrecognizable mosaics (a
@@ -69,14 +72,16 @@ var errNoCover = errors.New("nenhuma capa encontrada para este item")
 
 // coverRef identifies the artwork of the focused item and how to fetch it.
 type coverRef struct {
-	key    string        // cache identity ("" = the item has no cover source)
-	title  string        // caption
-	entry  catalog.Entry // catalog entry with Image (Anitsu / World Cloud)
-	url    string        // artwork URL without catalog entry (MAL main_picture)
-	file   string        // local image file
-	dirs   []string      // local folders probed for cover.jpg, folder.jpg…
-	hints  []string      // names matched against the catalog
-	likely bool          // a cover almost surely exists: reserve its space while loading
+	key      string        // cache identity ("" = the item has no cover source)
+	title    string        // caption
+	entry    catalog.Entry // catalog entry with Image (Anitsu / World Cloud)
+	url      string        // artwork URL without catalog entry (MAL main_picture)
+	urlLarge string        // bigger rendition of url, when known
+	file     string        // local image file
+	dirs     []string      // local folders probed for cover.jpg, folder.jpg…
+	hints    []string      // names matched against the catalog
+	likely   bool          // a cover almost surely exists: reserve its space while loading
+	large    bool          // fetch the large rendition (covers drawn as real images)
 }
 
 type coverRenderKey struct {
@@ -88,6 +93,7 @@ type coverRenderKey struct {
 
 type coverItem struct {
 	img     *image.RGBA
+	data    []byte // the image file, for covers drawn as real images
 	err     error
 	title   string // catalog title found through hints (shown as "Anime")
 	at      time.Time
@@ -116,11 +122,20 @@ type coverState struct {
 	fill        termimg.Fill // cell strips the terminal font's block glyphs leave uncovered
 	queryAspect func() (float64, bool)
 	queryFill   func() termimg.Fill
-	items       map[string]*coverItem
-	lru         []string // least recently used first
-	loading     map[string]bool
-	want        coverRef // artwork of the focused item (load target)
-	backdrop    bool     // drawing the dimmed layer under a modal: covers become blank space
+	queryCell   func() (w, h int, ok bool)
+
+	// Real images (Sixel / iTerm2 / Kitty): nil gfx = text covers only.
+	gfx          *gfxStore
+	out          *gfxWriter       // the program output drawing them
+	detected     termimg.Protocol // what the terminal answered at startup
+	queried      bool             // the terminal was asked (cover_graphics was not off)
+	cellW, cellH int              // cell size in pixels (0 = unknown)
+
+	items    map[string]*coverItem
+	lru      []string // least recently used first
+	loading  map[string]bool
+	want     coverRef // artwork of the focused item (load target)
+	backdrop bool     // drawing the dimmed layer under a modal: covers become blank space
 
 	idxCat, idxWS coverIndexFP
 	byFolder      map[string]catalog.Entry // lower(folder) → entry with Image
@@ -154,14 +169,24 @@ func (c *coverState) put(key string, it *coverItem) {
 	}
 }
 
-// refreshAspect re-reads the cell shape — and where the font's block
-// glyphs fall in it — after the terminal resized (font zoom changes both).
+// refreshAspect re-reads the cell shape — its pixel size, and where the
+// font's block glyphs fall in it — after the terminal resized (font zoom
+// changes all of them).
 func (c *coverState) refreshAspect() {
+	measured := false
 	if c.queryAspect != nil {
-		c.aspect, _ = c.queryAspect()
+		c.aspect, measured = c.queryAspect()
 	}
 	if c.queryFill != nil {
 		c.fill = c.queryFill()
+	}
+	if c.queryCell != nil {
+		var ok bool
+		if c.cellW, c.cellH, ok = c.queryCell(); !ok {
+			c.cellW, c.cellH = 0, 0
+		} else if a := float64(c.cellW) / float64(c.cellH); !measured && a >= 0.25 && a <= 1 {
+			c.aspect = a
+		}
 	}
 }
 
@@ -170,9 +195,14 @@ type msgCoverDebounce struct{ key string }
 type msgCoverLoaded struct {
 	key   string
 	img   *image.RGBA
+	data  []byte
 	title string
 	err   error
+	large bool // fetched for real-image covers
 }
+
+// msgGfxReady: a cover finished encoding for the graphics protocol.
+type msgGfxReady struct{}
 
 // detectCoverMode maps the terminal color profile (COLORTERM, TERM, NO_COLOR)
 // to a cover mode: 16-color covers are unrecognizable, so they stay off.
@@ -197,6 +227,76 @@ func (m *Model) coverSymbols() termimg.Symbols {
 		return termimg.HalfBlocks
 	}
 	return termimg.Blocks
+}
+
+// coverProtocol is the graphics protocol covers are drawn with (9 Config. ›
+// Capas como foto): the one detected at startup unless the setting forces
+// one or turns them off. ProtoNone draws block text.
+func (m *Model) coverProtocol() termimg.Protocol {
+	if m.cover.gfx == nil {
+		return termimg.ProtoNone
+	}
+	switch v := strings.ToLower(strings.TrimSpace(m.settings.CoverGraphics)); v {
+	case "", "auto":
+		return m.cover.detected
+	case "off":
+		return termimg.ProtoNone
+	default:
+		p, _ := termimg.ParseProtocol(v)
+		return p
+	}
+}
+
+// coverGraphicsLabel describes the Capas como foto setting and its effect.
+func (m *Model) coverGraphicsLabel() string {
+	mode, _ := config.NormalizeCoverGraphics(m.settings.CoverGraphics)
+	switch mode {
+	case "off":
+		return "Desligado (blocos)"
+	case "auto":
+		switch {
+		case m.cover.detected != termimg.ProtoNone:
+			return "Automático (" + m.cover.detected.String() + ")"
+		case m.cover.queried:
+			return "Automático (terminal sem suporte)"
+		}
+		return "Automático (reabra o app para detectar)"
+	}
+	p, _ := termimg.ParseProtocol(mode)
+	return p.String() + " (forçado)"
+}
+
+// cycleCoverGraphics steps Capas como foto to its next value and drops the
+// cached covers, so they reload in the size the new mode wants.
+func (m *Model) cycleCoverGraphics() {
+	cur, _ := config.NormalizeCoverGraphics(m.settings.CoverGraphics)
+	modes := config.CoverGraphicsModes
+	next := modes[0]
+	for i, v := range modes {
+		if v == cur {
+			next = modes[(i+1)%len(modes)]
+		}
+	}
+	if next == "auto" {
+		next = "" // the default, left out of the config file
+	}
+	m.settings.CoverGraphics = next
+	m.cover.items = make(map[string]*coverItem)
+	m.cover.lru = nil
+	m.cover.want = coverRef{}
+}
+
+// coverCellPixels is the cell size graphics are encoded for. Sixel paints
+// exact pixels, so it needs the real size; iTerm2 and Kitty scale to the
+// cells and only need a plausible resolution.
+func (m *Model) coverCellPixels(p termimg.Protocol) (w, h int, ok bool) {
+	if m.cover.cellW > 0 && m.cover.cellH > 0 {
+		return m.cover.cellW, m.cover.cellH, true
+	}
+	if p == termimg.ProtoSixel {
+		return 0, 0, false
+	}
+	return 12, 24, true
 }
 
 // coverWanted reports whether a cover is visible right now: the details
@@ -332,7 +432,8 @@ func (m *Model) focusedCoverRef() coverRef {
 			return entryCoverRef(*it.AnitsuEntry)
 		}
 		if u := strings.TrimSpace(it.Item.Node.MainPicture.URL()); u != "" {
-			return coverRef{key: "url:" + u, title: it.Item.Node.Title, url: u, likely: true}
+			return coverRef{key: "url:" + u, title: it.Item.Node.Title, url: u,
+				urlLarge: strings.TrimSpace(it.Item.Node.MainPicture.LargeURL()), likely: true}
 		}
 		if e, ok := m.coverEntryForMAL(it.Item.Node.ID); ok {
 			return entryCoverRef(e)
@@ -443,33 +544,60 @@ func (m *Model) onCoverDebounce(msg msgCoverDebounce) tea.Cmd {
 	}
 	ctx := m.ctx
 	sources := [][]catalog.Entry{m.catAll, m.wsAll}
+	ref.large = m.coverProtocol() != termimg.ProtoNone
 	return func() tea.Msg {
 		data, title, err := fetch(ctx, ref, sources)
 		if err != nil {
-			return msgCoverLoaded{key: ref.key, err: err}
+			return msgCoverLoaded{key: ref.key, err: err, large: ref.large}
 		}
 		img, err := termimg.Prepare(data, coverMaxSide, coverBg)
-		return msgCoverLoaded{key: ref.key, img: img, title: title, err: err}
+		if err != nil || !ref.large || len(data) > coverKeepData {
+			data = nil // drawn as text only
+		}
+		return msgCoverLoaded{key: ref.key, img: img, data: data, title: title, err: err, large: ref.large}
 	}
 }
 
 func (m *Model) onCoverLoaded(msg msgCoverLoaded) {
 	delete(m.cover.loading, msg.key)
-	m.cover.put(msg.key, &coverItem{img: msg.img, err: msg.err, title: msg.title, at: time.Now()})
+	if msg.large != (m.coverProtocol() != termimg.ProtoNone) {
+		// Fetched before Capas como foto changed: load it again for the new mode.
+		if m.cover.want.key == msg.key {
+			m.cover.want = coverRef{}
+		}
+		return
+	}
+	m.cover.put(msg.key, &coverItem{img: msg.img, data: msg.data, err: msg.err, title: msg.title, at: time.Now()})
 }
 
 // fetchCoverData gets the image bytes for ref: a local file, the catalog's
 // cached cover, a MAL picture, a cover file in local folders, or the catalog
 // entry its names match. title is the matched catalog title (hint matches).
+// With ref.large, CDN artwork comes in its bigger rendition when there is one.
 func fetchCoverData(ctx context.Context, ref coverRef, sources [][]catalog.Entry) (data []byte, title string, err error) {
+	fetchEntry := catalog.FetchCoverBytes
+	if ref.large {
+		fetchEntry = catalog.FetchCoverBytesLarge
+	}
 	switch {
 	case ref.file != "":
 		data, err = readLocalImage(ref.file)
 		return data, "", err
 	case strings.TrimSpace(ref.entry.Image) != "":
-		data, _, err = catalog.FetchCoverBytes(ctx, ref.entry)
+		data, _, err = fetchEntry(ctx, ref.entry)
 		return data, "", err
 	case ref.url != "":
+		if ref.large {
+			big := ref.urlLarge
+			if big == "" || big == ref.url {
+				big, _ = catalog.LargeImageURL(ref.url)
+			}
+			if big != "" && big != ref.url {
+				if data, err := catalog.FetchImageURL(ctx, big); err == nil {
+					return data, "", nil
+				}
+			}
+		}
 		data, err = catalog.FetchImageURL(ctx, ref.url)
 		return data, "", err
 	}
@@ -484,7 +612,7 @@ func fetchCoverData(ctx context.Context, ref coverRef, sources [][]catalog.Entry
 	for _, h := range ref.hints {
 		for _, entries := range sources {
 			if e, ok := catalog.MatchByHints([]string{h}, entries); ok && strings.TrimSpace(e.Image) != "" {
-				data, _, err = catalog.FetchCoverBytes(ctx, e)
+				data, _, err = fetchEntry(ctx, e)
 				return data, nonEmptyStr(e.Title, e.Name), err
 			}
 		}
@@ -562,6 +690,9 @@ func (m *Model) coverBlock(ref coverRef, maxCols, maxRows int) (lines []string, 
 		if m.cover.backdrop {
 			return coverBlank(cols, rows), cols, rows, true
 		}
+		if lines := m.coverPhoto(ref.key, it, cols, rows); lines != nil {
+			return lines, cols, rows, true
+		}
 		rk := coverRenderKey{cols: cols, rows: rows, mode: m.cover.mode, sym: m.coverSymbols(), fill: m.cover.fill}
 		lines = it.renders[rk]
 		if lines == nil {
@@ -580,6 +711,39 @@ func (m *Model) coverBlock(ref coverRef, maxCols, maxRows int) (lines []string, 
 		return coverPlaceholder(cols, rows), cols, rows, true
 	}
 	return nil, 0, 0, false
+}
+
+// coverPhoto returns the cells of a cover drawn as a real image: blank rows
+// carrying the markers gfxWriter draws the image at. nil while the image is
+// still being encoded (or cannot be): the caller draws it in blocks.
+func (m *Model) coverPhoto(key string, it *coverItem, cols, rows int) []string {
+	proto := m.coverProtocol()
+	if proto == termimg.ProtoNone || len(it.data) == 0 {
+		return nil
+	}
+	cw, ch, ok := m.coverCellPixels(proto)
+	if !ok {
+		return nil
+	}
+	data := it.data
+	// it.at tells reloads apart (a local cover.jpg replaced meanwhile).
+	gkey := fmt.Sprintf("%s|%d|%dx%d|%dx%d|%v", key, it.at.UnixNano(), cols, rows, cw, ch, proto)
+	id, ok := m.cover.gfx.ready(gkey, func(id uint32) (*termimg.Graphic, error) {
+		img, err := termimg.Prepare(data, min(coverPhotoSide, 2*max(cols*cw, rows*ch)), coverBg)
+		if err != nil {
+			return nil, err
+		}
+		return termimg.EncodeGraphic(img, cols, rows, cw, ch, proto, id)
+	})
+	if !ok {
+		return nil
+	}
+	blank := strings.Repeat(" ", cols)
+	lines := make([]string, rows)
+	for r := range lines {
+		lines[r] = gfxMarker(id, r) + blank
+	}
+	return lines
 }
 
 // coverBlank keeps a cover's place in the dimmed layer under a modal: the

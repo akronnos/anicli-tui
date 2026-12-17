@@ -148,6 +148,14 @@ func (p Picture) URL() string {
 	return p.Large
 }
 
+// LargeURL prefers the large size, for covers drawn as real images.
+func (p Picture) LargeURL() string {
+	if p.Large != "" {
+		return p.Large
+	}
+	return p.Medium
+}
+
 type AnimeNode struct {
 	ID                int64       `json:"id"`
 	Title             string      `json:"title"`

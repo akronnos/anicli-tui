@@ -552,7 +552,8 @@ type Model struct {
 	playLauncher  func(spec string) (player.Launcher, error)
 	playLaunch    func(l player.Launcher, url, mime, title string) (playProc, error)
 	playAutoLabel string    // cached auto-detected player for the settings row
-	clipOut       io.Writer // OSC 52 destination (nil = stdout)
+	clipOut       io.Writer // OSC 52 destination (nil = termOut)
+	termOut       io.Writer // the program's terminal output (nil = stdout)
 
 	// Cover art of the focused anime (details panel, narrow card, V viewer)
 	cover      coverState
@@ -576,7 +577,26 @@ func Run(ctx context.Context) error {
 		_, cellH, _ := termimg.CellPixels(os.Stdout.Fd())
 		return font.Fill(cellH)
 	}
+	// Real-image covers: ask the terminal which graphics protocol it speaks
+	// (milliseconds; before Bubble Tea owns the input) and draw through a
+	// writer that places images where the covers' cells are.
+	var caps termimg.Caps
+	if mode, _ := config.NormalizeCoverGraphics(m.settings.CoverGraphics); mode != "off" && termimg.ShouldQuery(os.Getenv) {
+		var err error
+		caps, err = termimg.QueryTerminal(os.Stdin, os.Stdout, termimg.GraphicsQueries(termimg.QueryKitty(os.Getenv)), time.Second)
+		m.cover.queried = err == nil
+	}
+	m.cover.detected = termimg.ChooseProtocol(caps, os.Getenv)
+	m.cover.queryCell = func() (int, int, bool) {
+		if w, h, ok := termimg.CellPixels(os.Stdout.Fd()); ok {
+			return int(w), int(h), true
+		}
+		return caps.CellW, caps.CellH, caps.CellW > 0 && caps.CellH > 0
+	}
 	m.cover.refreshAspect()
+	m.cover.gfx = newGfxStore(ctx)
+	m.cover.out = newTerminalGfxWriter(os.Stdout, m.cover.gfx)
+	m.termOut = m.cover.out
 	defer func() {
 		m.shutdown(3 * time.Second)
 		archive.CloseWarmServes()
@@ -592,7 +612,9 @@ func Run(ctx context.Context) error {
 		tea.WithAltScreen(),
 		tea.WithMouseCellMotion(),
 		tea.WithContext(ctx),
+		tea.WithOutput(m.cover.out),
 	)
+	m.cover.gfx.setNotify(func() { go p.Send(msgGfxReady{}) })
 	_, err := p.Run()
 	return err
 }
@@ -1187,6 +1209,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		m.cover.refreshAspect() // font zoom changes the cell shape
+		if m.cover.out != nil {
+			m.cover.out.setSize(msg.Width, msg.Height)
+		}
+		return m, nil
+
+	case msgGfxReady: // a real-image cover is ready: the next frame shows it
 		return m, nil
 
 	case msgCoverDebounce:
@@ -2906,6 +2934,7 @@ var settingDocs = map[string]string{
 	"include_covers":         "Inclui cover.jpg na pasta do anime em downloads e streams.",
 	"show_covers":            "Mostra a capa do anime em foco no painel Detalhes, na prévia de telas estreitas e ampliada (V). Precisa de terminal com 256 cores ou true color.",
 	"cover_half_blocks":      "Nítido desenha as capas com todos os blocos (quadrantes ▘▚ e oitavos ▂▅▎▊): contornos com precisão de 1/8 de célula. No Termux, a altura dos blocos na fonte é medida e compensada. Use Compatível (meios-blocos ▀) se a fonte do terminal não tiver esses blocos.",
+	"cover_graphics":         "Mostra as capas como imagem de verdade quando o terminal desenha gráficos: Kitty (kitty, Ghostty), iTerm2 (iTerm2, WezTerm, Termux com suporte a imagens — versões após a 0.118.3) ou Sixel (foot, Konsole, Windows Terminal, xterm). Automático pergunta ao terminal ao abrir o app; sem suporte, as capas seguem em blocos. Forçar um protocolo que o terminal não entende pode sujar a tela.",
 	"include_ost":            "Inclui a trilha sonora em <Anime>/OST (ou por temporada) em downloads e streams.",
 	"ffmpeg_reencode":        "Re-encoda vídeos com FFmpeg durante download/stream (reduz tamanho, custa CPU).",
 	"ffmpeg_http_input":      "FFmpeg lê direto via HTTP Range em vez de baixar o arquivo antes. Mais rápido, sem uso de disco.",
@@ -3017,6 +3046,7 @@ func (m *Model) configRows() []cfgRow {
 		{"include_covers", "Baixar capas (cover.jpg)", coversStr, "", ""},
 		{"show_covers", "Exibir capas na tela", showCoversStr, "", ""},
 		{"cover_half_blocks", "Desenho das capas", coverStyleStr, "", ""},
+		{"cover_graphics", "Capas como foto", m.coverGraphicsLabel(), "", ""},
 		{"include_ost", "Baixar OST junto", ostStr, "", ""},
 		{"player_cmd", "Player externo (P)", m.playerSettingValue(), "", ""},
 		{"player_bind", "Acesso ao player", playerBindLabel(m.settings.PlayerBind), "", ""},
@@ -3079,6 +3109,9 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 		case "cover_half_blocks":
 			m.settings.CoverHalfBlocks = !m.settings.CoverHalfBlocks
 			m.saveSettings("Desenho das capas atualizado")
+		case "cover_graphics":
+			m.cycleCoverGraphics()
+			m.saveSettings("Capas como foto: " + m.coverGraphicsLabel())
 		case "include_ost":
 			m.settings.IncludeOST = !m.settings.IncludeOST
 			m.saveSettings("Preferência de OST atualizada")

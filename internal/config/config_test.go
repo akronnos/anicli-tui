@@ -104,3 +104,27 @@ func TestPlayerSettingsClamp(t *testing.T) {
 		t.Fatalf("explicit bind address must be kept, got %q", c.PlayerBind)
 	}
 }
+
+func TestCoverGraphicsValues(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "auto", " AUTO ": "auto", "off": "off", "Sixel": "sixel",
+		"iterm": "iterm2", "iterm2": "iterm2", "kitty": "kitty",
+	} {
+		if got, ok := NormalizeCoverGraphics(in); !ok || got != want {
+			t.Errorf("NormalizeCoverGraphics(%q) = %q, %v; want %q", in, got, ok, want)
+		}
+	}
+	for _, bad := range []string{"sixels", "on", "true", "blocks"} {
+		if _, ok := NormalizeCoverGraphics(bad); ok {
+			t.Errorf("NormalizeCoverGraphics(%q) must be rejected", bad)
+		}
+	}
+	// Saved settings keep forced modes and drop auto and unknown values.
+	for in, want := range map[string]string{"auto": "", "bogus": "", " Kitty ": "kitty", "off": "off", "iterm": "iterm2"} {
+		s := DefaultSettings()
+		s.CoverGraphics = in
+		if got := s.Clamped().CoverGraphics; got != want {
+			t.Errorf("Clamped cover_graphics %q = %q, want %q", in, got, want)
+		}
+	}
+}

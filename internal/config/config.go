@@ -36,6 +36,7 @@ type Settings struct {
 	IncludeCovers       bool     `json:"include_covers"`
 	ShowCovers          bool     `json:"show_covers"`                 // TUI cover art (details panel, preview, V); absent = on
 	CoverHalfBlocks     bool     `json:"cover_half_blocks,omitempty"` // draw covers with half blocks only (fonts without the other block elements)
+	CoverGraphics       string   `json:"cover_graphics,omitempty"`    // real-image covers: "" (auto-detect), off, sixel, iterm2, kitty
 	IncludeOST          bool     `json:"include_ost"`
 	TempDir             string   `json:"temp_dir,omitempty"`
 	TempRemote          string   `json:"temp_remote,omitempty"`
@@ -122,6 +123,11 @@ func (s Settings) Clamped() Settings {
 	}
 	s.TempDir = strings.TrimSpace(s.TempDir)
 	s.TempRemote = strings.TrimSpace(s.TempRemote)
+	if mode, ok := NormalizeCoverGraphics(s.CoverGraphics); !ok || mode == "auto" {
+		s.CoverGraphics = "" // auto-detect (and unknown values)
+	} else {
+		s.CoverGraphics = mode
+	}
 	s.FFmpegSkipCodecs = ParseSkipCodecs(s.FFmpegSkipCodecs...)
 	s.DefaultRemote = strings.TrimSpace(s.DefaultRemote)
 	s.SyncRemote = strings.TrimSpace(s.SyncRemote)
@@ -366,6 +372,26 @@ func WriteFileSecure(path string, data []byte) error {
 		return fmt.Errorf("mover arquivo para %s: %w", path, err)
 	}
 	return nil
+}
+
+// CoverGraphicsModes are the values of cover_graphics, in the TUI's cycle
+// order: detect the terminal's protocol, never use one, or force one.
+var CoverGraphicsModes = []string{"auto", "off", "sixel", "iterm2", "kitty"}
+
+// NormalizeCoverGraphics validates a cover_graphics value ("" = auto).
+func NormalizeCoverGraphics(v string) (string, bool) {
+	switch v = strings.ToLower(strings.TrimSpace(v)); v {
+	case "":
+		v = "auto"
+	case "iterm":
+		v = "iterm2"
+	}
+	for _, m := range CoverGraphicsModes {
+		if v == m {
+			return v, true
+		}
+	}
+	return "", false
 }
 
 func Load() (Settings, error) {

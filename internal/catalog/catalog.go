@@ -447,6 +447,47 @@ func FetchCoverBytes(ctx context.Context, entry Entry) ([]byte, string, error) {
 	return data, filename, nil
 }
 
+// LargeImageURL returns the bigger rendition of artwork on a known CDN, for
+// covers drawn as real images: MyAnimeList ".../38319.jpg" → ".../38319l.jpg"
+// (424×600 instead of 225×318) and AniList "/cover/medium/" →
+// "/cover/large/" (~460×650). ok is false for other URLs.
+func LargeImageURL(imageURL string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(imageURL))
+	if err != nil {
+		return "", false
+	}
+	switch {
+	case u.Host == "cdn.myanimelist.net" && strings.HasPrefix(u.Path, "/images/"):
+		ext := path.Ext(u.Path)
+		base := strings.TrimSuffix(u.Path, ext)
+		if ext == "" || base == "" || base[len(base)-1] < '0' || base[len(base)-1] > '9' {
+			return "", false // already a sized variant (…l.jpg, …t.jpg)
+		}
+		u.Path = base + "l" + ext
+		return u.String(), true
+	case strings.HasSuffix(u.Host, "anilist.co") && strings.Contains(u.Path, "/cover/medium/"):
+		u.Path = strings.Replace(u.Path, "/cover/medium/", "/cover/large/", 1)
+		return u.String(), true
+	}
+	return "", false
+}
+
+// FetchCoverBytesLarge is FetchCoverBytes preferring the LargeImageURL
+// rendition (cached apart), falling back to the catalog image.
+func FetchCoverBytesLarge(ctx context.Context, entry Entry) ([]byte, string, error) {
+	if large, ok := LargeImageURL(entry.Image); ok {
+		filename := CoverFilename(entry.Image)
+		cacheFile := filepath.Join(config.CoversCacheDir(), fmt.Sprintf("%d-l%s", entry.ID, path.Ext(filename)))
+		if data, err := fetchImageCached(ctx, large, cacheFile); err == nil {
+			return data, filename, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+	}
+	return FetchCoverBytes(ctx, entry)
+}
+
 // FetchImageURL downloads artwork that has no catalog entry (e.g. a
 // MyAnimeList main_picture) through the same on-disk cover cache, keyed by
 // a hash of the URL so it never collides with catalog IDs.
@@ -459,18 +500,20 @@ func FetchImageURL(ctx context.Context, imageURL string) ([]byte, error) {
 	return fetchImageCached(ctx, imageURL, filepath.Join(config.CoversCacheDir(), name))
 }
 
+// imageClient downloads artwork (shared, so covers reuse connections).
+var imageClient = &http.Client{Timeout: 20 * time.Second}
+
 func fetchImageCached(ctx context.Context, imageURL, cacheFile string) ([]byte, error) {
 	if data, err := os.ReadFile(cacheFile); err == nil && len(data) > 0 {
 		return data, nil
 	}
 
-	hc := &http.Client{Timeout: 20 * time.Second}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, imageURL, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "AniCLI/1.0")
-	resp, err := hc.Do(req)
+	resp, err := imageClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("baixar capa: %w", err)
 	}

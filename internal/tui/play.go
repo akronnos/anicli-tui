@@ -535,6 +535,9 @@ func (m *Model) handlePlayModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) cmdCopy(s, what string) tea.Cmd {
 	out := m.clipOut
 	if out == nil {
+		out = m.termOut // the same writer as the frames: no interleaving
+	}
+	if out == nil {
 		out = os.Stdout
 	}
 	seq := osc52.New(s)
