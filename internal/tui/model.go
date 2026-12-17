@@ -30,6 +30,7 @@ import (
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
+	"anicli-tui/internal/termimg"
 	"anicli-tui/internal/transfer"
 )
 
@@ -73,6 +74,7 @@ const (
 	ModalPalette
 	ModalConfirm
 	ModalPlay
+	ModalCover
 )
 
 type TransferJob struct {
@@ -551,11 +553,30 @@ type Model struct {
 	playLaunch    func(l player.Launcher, url, mime, title string) (playProc, error)
 	playAutoLabel string    // cached auto-detected player for the settings row
 	clipOut       io.Writer // OSC 52 destination (nil = stdout)
+
+	// Cover art of the focused anime (details panel, narrow card, V viewer)
+	cover      coverState
+	coverFetch func(ctx context.Context, ref coverRef, sources [][]catalog.Entry) ([]byte, string, error)
 }
 
 func Run(ctx context.Context) error {
 	archive.EnableWarmServePool(true)
 	m := NewModel(ctx)
+	// Covers need the real terminal: color depth and cell pixel shape.
+	m.cover.mode = detectCoverMode()
+	m.cover.queryAspect = func() (float64, bool) { return termimg.CellAspect(os.Stdout.Fd()) }
+	m.cover.queryFill = func() termimg.Fill {
+		// Termux draws block glyphs straight from ~/.termux/font.ttf, which
+		// can be shorter than the row: measure it (again on every resize, so
+		// a font changed through Termux:Styling is picked up).
+		font, ok := termimg.TermuxBlockFont()
+		if !ok {
+			return termimg.Fill{}
+		}
+		_, cellH, _ := termimg.CellPixels(os.Stdout.Fd())
+		return font.Fill(cellH)
+	}
+	m.cover.refreshAspect()
 	defer func() {
 		m.shutdown(3 * time.Second)
 		archive.CloseWarmServes()
@@ -678,6 +699,8 @@ func NewModel(ctx context.Context) *Model {
 		lastClickRow:      -1,
 		paletteIn:         newPaletteInput(),
 		frame:             newFrameInfo(),
+		cover:             newCoverState(),
+		coverFetch:        fetchCoverData,
 	}
 }
 
@@ -1147,6 +1170,11 @@ func (m *Model) cmdExchangeCode(code, verifier string) tea.Cmd {
 // fast one immediately instead of waiting up to a second.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	model, cmd := m.update(msg)
+	// Whatever changed focus (keys, taps, new listings, tab switches),
+	// fetch the newly focused anime's cover.
+	if c := m.syncCover(); c != nil {
+		cmd = tea.Batch(cmd, c)
+	}
 	if _, isTick := msg.(msgTick); !isTick && !m.tickFast && m.isAnimating() {
 		cmd = tea.Batch(cmd, m.scheduleTick())
 	}
@@ -1158,6 +1186,14 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.cover.refreshAspect() // font zoom changes the cell shape
+		return m, nil
+
+	case msgCoverDebounce:
+		return m, m.onCoverDebounce(msg)
+
+	case msgCoverLoaded:
+		m.onCoverLoaded(msg)
 		return m, nil
 
 	case msgTick:
@@ -2196,6 +2232,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "I":
 		m.openTabFullDetails()
 		return m, nil
+	case "V":
+		m.openCoverModal()
+		return m, nil
 	case "N":
 		return m, m.openNyaaSearch()
 	case "U":
@@ -2865,6 +2904,8 @@ var settingDocs = map[string]string{
 	"app_sync":               "Abre o sync criptografado (merge/push/pull) de listas, configurações e sessões.",
 	"default_password":       "Senha AES-256 usada nos .tar.enc quando nenhuma é informada. ANICLI_PASSWORD tem prioridade. Salva com permissão 0600.",
 	"include_covers":         "Inclui cover.jpg na pasta do anime em downloads e streams.",
+	"show_covers":            "Mostra a capa do anime em foco no painel Detalhes, na prévia de telas estreitas e ampliada (V). Precisa de terminal com 256 cores ou true color.",
+	"cover_half_blocks":      "Nítido desenha as capas com todos os blocos (quadrantes ▘▚ e oitavos ▂▅▎▊): contornos com precisão de 1/8 de célula. No Termux, a altura dos blocos na fonte é medida e compensada. Use Compatível (meios-blocos ▀) se a fonte do terminal não tiver esses blocos.",
 	"include_ost":            "Inclui a trilha sonora em <Anime>/OST (ou por temporada) em downloads e streams.",
 	"ffmpeg_reencode":        "Re-encoda vídeos com FFmpeg durante download/stream (reduz tamanho, custa CPU).",
 	"ffmpeg_http_input":      "FFmpeg lê direto via HTTP Range em vez de baixar o arquivo antes. Mais rápido, sem uso de disco.",
@@ -2916,6 +2957,18 @@ func (m *Model) configRows() []cfgRow {
 	if m.settings.IncludeCovers {
 		coversStr = "Sim"
 	}
+	showCoversStr := "Não"
+	switch {
+	case !m.settings.ShowCovers:
+	case m.cover.mode == termimg.ModeOff:
+		showCoversStr = "Sim (terminal sem cores)"
+	default:
+		showCoversStr = "Sim"
+	}
+	coverStyleStr := "Nítido (blocos)"
+	if m.settings.CoverHalfBlocks {
+		coverStyleStr = "Compatível (meio-bloco)"
+	}
 	ostStr := "Não"
 	if m.settings.IncludeOST {
 		ostStr = "Sim"
@@ -2962,6 +3015,8 @@ func (m *Model) configRows() []cfgRow {
 		{"sync_remote", "Remoto de sync app", syncRemoteStr, "", ""},
 		{"app_sync", "Sincronizar dados (.tar.enc)", "Listas, config, sessões [Y]", "", ""},
 		{"include_covers", "Baixar capas (cover.jpg)", coversStr, "", ""},
+		{"show_covers", "Exibir capas na tela", showCoversStr, "", ""},
+		{"cover_half_blocks", "Desenho das capas", coverStyleStr, "", ""},
 		{"include_ost", "Baixar OST junto", ostStr, "", ""},
 		{"player_cmd", "Player externo (P)", m.playerSettingValue(), "", ""},
 		{"player_bind", "Acesso ao player", playerBindLabel(m.settings.PlayerBind), "", ""},
@@ -3018,6 +3073,12 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 		case "include_covers":
 			m.settings.IncludeCovers = !m.settings.IncludeCovers
 			m.saveSettings("Preferência de capas atualizada")
+		case "show_covers":
+			m.settings.ShowCovers = !m.settings.ShowCovers
+			m.saveSettings("Exibição de capas atualizada")
+		case "cover_half_blocks":
+			m.settings.CoverHalfBlocks = !m.settings.CoverHalfBlocks
+			m.saveSettings("Desenho das capas atualizado")
 		case "include_ost":
 			m.settings.IncludeOST = !m.settings.IncludeOST
 			m.saveSettings("Preferência de OST atualizada")
@@ -3161,6 +3222,12 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handlePaletteKey(msg)
 	case ModalPlay:
 		return m.handlePlayModalKey(msg)
+	case ModalCover:
+		if key == "esc" {
+			m.modal = ModalNone
+			return m, nil
+		}
+		return m.handleCoverModalKey(key)
 	}
 	if key == "esc" {
 		if m.modal == ModalSelection {

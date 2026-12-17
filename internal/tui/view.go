@@ -1016,6 +1016,9 @@ func (m *Model) viewModal(w, h int) string {
 	case ModalPlay:
 		return m.viewPlayModal(w, h, boxW, innerW)
 
+	case ModalCover:
+		return m.viewCoverModal(w, h)
+
 	case ModalConfirm:
 		return m.viewConfirmModal(w, h, boxW, innerW)
 
@@ -1474,6 +1477,9 @@ func (m *Model) focusedPreviewBlock(w, h, topCount int, fetch func() (name, meta
 	name, meta, fullPath := fetch()
 	if strings.TrimSpace(name) == "" {
 		return "", 0
+	}
+	if block, bh, ok := m.coverPreviewCard(w, h, topCount, name, meta, fullPath); ok {
+		return block, bh
 	}
 	maxTotalLines := max(4, min(9, h-topCount-3))
 	if maxTotalLines < 4 {

@@ -2056,6 +2056,8 @@ func newConfigCmd() *cobra.Command {
 				fmt.Printf("sync_remote      = %s\n", nonEmpty(syncDisplay, "(não definido)"))
 				fmt.Printf("default_password = %s\n", passMask)
 				fmt.Printf("include_covers    = %v\n", s.IncludeCovers)
+				fmt.Printf("show_covers       = %v\n", s.ShowCovers)
+				fmt.Printf("cover_half_blocks = %v\n", s.CoverHalfBlocks)
 				fmt.Printf("include_ost       = %v\n", s.IncludeOST)
 				fmt.Printf("ffmpeg_reencode        = %v\n", s.FFmpegReencode)
 				fmt.Printf("ffmpeg_http_input      = %v\n", s.FFmpegHTTPInput)
@@ -2126,6 +2128,18 @@ func newConfigCmd() *cobra.Command {
 						return fmt.Errorf("valor booleano inválido: %w", err)
 					}
 					s.IncludeCovers = b
+				case "show_covers":
+					b, err := strconv.ParseBool(val)
+					if err != nil {
+						return fmt.Errorf("valor booleano inválido: %w", err)
+					}
+					s.ShowCovers = b
+				case "cover_half_blocks":
+					b, err := strconv.ParseBool(val)
+					if err != nil {
+						return fmt.Errorf("valor booleano inválido: %w", err)
+					}
+					s.CoverHalfBlocks = b
 				case "include_ost", "ost":
 					b, err := strconv.ParseBool(val)
 					if err != nil {

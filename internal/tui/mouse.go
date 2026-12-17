@@ -74,6 +74,11 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if c := f.coverHit; c[2] > 0 && msg.X >= c[0] && msg.X < c[2] && msg.Y >= c[1] && msg.Y < c[3] {
+		m.openCoverModal() // tap the poster to see it full size
+		return m, nil
+	}
+
 	rel := msg.Y - f.bodyY
 	if rel < 0 || rel >= f.bodyH {
 		return m, nil
@@ -135,6 +140,12 @@ func (m *Model) handleModalWheel(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			} else if down && m.play.cur+1 < len(m.play.sess.Items()) {
 				m.play.cur++
 			}
+		}
+	case ModalCover:
+		if up {
+			m.stepFocus(-1)
+		} else {
+			m.stepFocus(1)
 		}
 	default:
 		if up && m.modalScroll > 0 {

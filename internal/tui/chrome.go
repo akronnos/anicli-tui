@@ -46,6 +46,9 @@ type frameInfo struct {
 	inputRow int // body-relative row of the Buscar input (-1 none)
 	pillsRow int // body-relative row of the MAL status pills (-1 none)
 	pills    []malStatusPillSlot
+
+	inspX    int    // screen column where the details panel starts
+	coverHit [4]int // drawn cover x0, y0, x1, y1 (screen; x1 == 0: none): tap opens V
 }
 
 func newFrameInfo() frameInfo {
@@ -115,7 +118,9 @@ func (m *Model) View() string {
 
 	header := m.viewHeader(w)
 	tabs := m.viewTabs(w)
+	m.cover.backdrop = m.modal != ModalNone // covers under a modal: blank space
 	body := m.viewTabBody(w, bodyH)
+	m.cover.backdrop = false
 	if m.modal != ModalNone {
 		body = overlayCenter(body, m.viewModal(w, bodyH), w, bodyH)
 	}
@@ -172,6 +177,7 @@ func (m *Model) withInspector(w, h int, list func(w, h int) string) string {
 		return list(w, h)
 	}
 	leftW := w - sideW - 1
+	m.frame.inspX = leftW + 1
 	return lipgloss.JoinHorizontal(lipgloss.Top, fitBlock(list(leftW, h), leftW, h), " ", fitBlock(m.viewInspector(sideW, h), sideW, h))
 }
 
@@ -565,7 +571,8 @@ func (m *Model) isAnimating() bool {
 	return m.hasAnimatedJob() || m.authLoading || m.dirLoading || m.gSearchLoading ||
 		m.catLoading || m.wsLoading || m.remoteLoading || m.peekLoading ||
 		m.inspectLoading || m.sizeLoading || m.streamSizeLoading || m.nyaaLoading ||
-		m.malLoading || m.syncLoading
+		m.malLoading || m.syncLoading ||
+		(m.modal == ModalCover && len(m.cover.loading) > 0) // viewer spinner
 }
 
 func (m *Model) scheduleTick() tea.Cmd {
@@ -627,6 +634,14 @@ func (m *Model) viewInspector(w, h int) string {
 	innerW := max(8, w-4)
 	bodyH := max(1, h-2)
 	d := m.inspectorInfo()
+	coverRef := m.focusedCoverRef()
+	if m.coversEnabled() {
+		// Archives, torrents and local folders get their cover by name: show
+		// which anime it matched.
+		if it, _ := m.coverLookup(coverRef); it != nil && it.title != "" && !strings.EqualFold(it.title, d.title) {
+			d.fields = append(d.fields, [2]string{"Anime", it.title})
+		}
+	}
 
 	var top []string
 	if d.title != "" {
@@ -698,6 +713,10 @@ func (m *Model) viewInspector(w, h int) string {
 					top = append(top, st.Render(l))
 				}
 			}
+		}
+		// The poster heads the panel, sized to the room the details leave.
+		if cover := m.inspectorCover(coverRef, innerW, bodyH, len(top)); cover != nil {
+			top = append(cover, top...)
 		}
 	} else {
 		top = append(top, styleMuted.Render("Nada em foco."))

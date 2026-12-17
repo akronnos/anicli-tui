@@ -133,9 +133,25 @@ type ListStatus struct {
 	UpdatedAt          string `json:"updated_at"`
 }
 
+// Picture is MAL's poster artwork. main_picture is a default field of every
+// anime node, so list requests return it without asking.
+type Picture struct {
+	Medium string `json:"medium,omitempty"`
+	Large  string `json:"large,omitempty"`
+}
+
+// URL prefers the medium size: plenty for terminal covers and ~4× smaller.
+func (p Picture) URL() string {
+	if p.Medium != "" {
+		return p.Medium
+	}
+	return p.Large
+}
+
 type AnimeNode struct {
 	ID                int64       `json:"id"`
 	Title             string      `json:"title"`
+	MainPicture       Picture     `json:"main_picture,omitzero"`
 	NumEpisodes       int         `json:"num_episodes"`
 	Mean              float64     `json:"mean"`
 	MediaType         string      `json:"media_type"`

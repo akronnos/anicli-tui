@@ -2,6 +2,8 @@ package catalog
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -438,34 +440,72 @@ func FetchCoverBytes(ctx context.Context, entry Entry) ([]byte, string, error) {
 	}
 	filename := CoverFilename(entry.Image)
 	cacheFile := filepath.Join(config.CoversCacheDir(), fmt.Sprintf("%d%s", entry.ID, path.Ext(filename)))
+	data, err := fetchImageCached(ctx, entry.Image, cacheFile)
+	if err != nil {
+		return nil, "", err
+	}
+	return data, filename, nil
+}
+
+// FetchImageURL downloads artwork that has no catalog entry (e.g. a
+// MyAnimeList main_picture) through the same on-disk cover cache, keyed by
+// a hash of the URL so it never collides with catalog IDs.
+func FetchImageURL(ctx context.Context, imageURL string) ([]byte, error) {
+	if strings.TrimSpace(imageURL) == "" {
+		return nil, errors.New("URL de capa vazia")
+	}
+	sum := sha256.Sum256([]byte(imageURL))
+	name := "url-" + hex.EncodeToString(sum[:10]) + path.Ext(CoverFilename(imageURL))
+	return fetchImageCached(ctx, imageURL, filepath.Join(config.CoversCacheDir(), name))
+}
+
+func fetchImageCached(ctx context.Context, imageURL, cacheFile string) ([]byte, error) {
 	if data, err := os.ReadFile(cacheFile); err == nil && len(data) > 0 {
-		return data, filename, nil
+		return data, nil
 	}
 
 	hc := &http.Client{Timeout: 20 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, entry.Image, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, imageURL, nil)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	req.Header.Set("User-Agent", "AniCLI/1.0")
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, "", fmt.Errorf("baixar capa: %w", err)
+		return nil, fmt.Errorf("baixar capa: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", fmt.Errorf("capa HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("capa HTTP %d", resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 20*1024*1024))
 	if err != nil {
-		return nil, "", fmt.Errorf("ler capa: %w", err)
+		return nil, fmt.Errorf("ler capa: %w", err)
 	}
 	if len(data) == 0 {
-		return nil, "", errors.New("capa vazia")
+		return nil, errors.New("capa vazia")
 	}
-	_ = os.MkdirAll(filepath.Dir(cacheFile), 0o700)
-	_ = os.WriteFile(cacheFile, data, 0o600)
-	return data, filename, nil
+	writeCacheAtomic(cacheFile, data)
+	return data, nil
+}
+
+// writeCacheAtomic stores data via a temp file + rename, so concurrent
+// readers (the TUI cover panel while a download embeds the same cover) never
+// see a half-written file. Cache failures are non-fatal.
+func writeCacheAtomic(cacheFile string, data []byte) {
+	dir := filepath.Dir(cacheFile)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(cacheFile)+".*.tmp")
+	if err != nil {
+		return
+	}
+	_, werr := tmp.Write(data)
+	cerr := tmp.Close()
+	if werr != nil || cerr != nil || os.Rename(tmp.Name(), cacheFile) != nil {
+		_ = os.Remove(tmp.Name())
+	}
 }
 
 func normalizedWords(q string) []string {

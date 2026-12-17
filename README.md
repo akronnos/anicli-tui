@@ -30,6 +30,10 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
 - **Inspeção e Tamanho (`anicli inspect` / `anicli size`)**:
   - Analisa MKV/MP4 via HTTP Range (`ffprobe` + parser nativo MKV/EBML em Go) exibindo codecs, faixas, bit-depth/HDR e nota `0–100` (`S`–`F`), além de calcular tamanho combinado (Anitsu/Local/Remoto/Nyaa) e estimativa `.tar.enc` (`z`).
 - **Capas (`cover.jpg`) e OST (`--ost`)**: preserva a estrutura de pastas (LCA ou `=> destino`), baixa capas do catálogo e inclui opcionalmente faixas/pastas de OST em `<Anime>/OST/*` — ou `<Anime>/<Temporada>/OST/*` em animes multi-temporada por número de temporada ou data/ano (`--ost` / `include_ost`).
+- **Capas na tela (TUI)**: mostra a capa do anime em foco no painel **Detalhes**, num cartão ao lado do título em telas estreitas (9:20; de 7 a 12 linhas, conforme a altura — some com menos de 22 linhas) e ampliada com `V` (`↑↓` ou a roda do mouse navegam como numa galeria; tocar na capa também abre). Cada célula é amostrada em 8×8 e desenhada com o bloco que melhor a representa — quadrantes (`▘▚▌`) ou oitavos (`▂▅▎▊`) — nas duas cores mais fiéis, em true color ou 256 cores: contornos com precisão de 1/8 de célula, o que conta muito em fontes de células altas. Funciona no Termux, tmux e SSH (sem Sixel/Kitty). Se a fonte do terminal desenhar esses blocos com falhas, use `9 Config.` › *Desenho das capas* › Compatível (`cover_half_blocks`, só meio-blocos `▀`).
+  - **Origem da capa**: imagem do catálogo (Acervo, Buscar, Catálogo), `main_picture` do MAL, `cover`/`folder`/`poster`/`capa` `.jpg`/`.png` na pasta local (até dois níveis acima do episódio) ou, para `.tar.enc`/pastas do Remoto, torrents do Nyaa e pastas locais sem capa, o nome casado com o catálogo (o painel mostra qual anime foi reconhecido).
+  - **Fonte do Termux**: o Termux desenha os blocos com a própria fonte (`~/.termux/font.ttf`), e fontes de entrelinha grande (ex.: MesloLGL) os desenham mais baixos que a linha: cada célula fica com uma faixa em cima e outra embaixo que só mostram a cor de fundo — capas listradas e borradas. O aniCLI mede a fonte (métricas e o contorno de `█`) e a altura real da célula, e escolhe blocos e cores sabendo dessas faixas. A fonte padrão do Termux não tem o problema; fontes cujos blocos ocupam a linha inteira continuam dando o melhor resultado.
+  - Carrega em segundo plano só quando o cursor para (~90 ms), reaproveita o cache em disco do `cover.jpg` e guarda 32 capas em memória. Desligue em `9 Config.` › *Exibir capas na tela* (`show_covers`).
 - **Sync criptografado do aplicativo (`anicli sync` / `Y` em `5Listas`)**:
   - Sincroniza configurações, listas salvas e sessões (Anitsu/MAL) criptografadas em AES-256-CBC via `rclone` (`merge`, `push`, `pull`, `status`, `--conflict`, `sync_remote`).
 - **Downloads otimizados, Listas, Senhas e Benchmarks (`anicli bench`)**:
@@ -169,6 +173,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `N` / `t` *(Buscar)* | Buscar torrents no Nyaa (`p`/`Enter` espia arquivos; `+`/`s` no Peek adiciona/envia) |
 | `U` / `7` | Abrir aba `Local` para navegar e selecionar arquivos/pastas locais |
 | `i` / `I` / `z` | Inspecionar vídeo + nota (Anitsu, Remoto, Peek e Seleção) / texto completo (`I`) / tamanho (`z`) |
+| `V` | Ver a capa do anime em foco ampliada (`↑↓`/roda do mouse: anterior/próximo; `Esc` ou `V` fecha) |
 | `L` / `Tab` *(Seleção)* · `Ctrl+L` *(D/S)* | Editor em árvore de layout (`n` nova pasta, `r` renomear, `m` mover, `u` subir nível, `W` agrupar, `R` restaurar) |
 | `n` / `R` *(Local/Remoto)* | Criar nova pasta / renomear arquivo ou pasta no disco local ou remoto rclone |
 | `m` | Editar entrada no MAL ou mover/renomear destino (`=>`) na Seleção (`Tab`/`↑↓` sugere) |
@@ -182,7 +187,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `Ctrl+P` / `:` | Paleta de comandos: busca difusa (sem acentos) por qualquer ação da aba atual, global ou troca de aba |
 | `?` / `Esc` / `q` | Ajuda completa (gerada dos atalhos, aba atual primeiro) / limpar filtro ou fechar modal / sair (pede confirmação se houver transferência ativa) |
 
-Ações destrutivas — sair com transferência ativa, sair da conta, excluir lista e cancelar transferência em andamento — abrem um diálogo de confirmação (`S` confirma, `N`/`Esc` volta; o botão seguro vem focado). Em telas a partir de 72 colunas, um painel **Detalhes** à direita mostra o item em foco (tamanho, caminho, progresso, notas) e as ações da aba. Mouse/toque: toque numa aba, linha, pílula do MAL, dica do rodapé ou no contador de seleção; toque duplo abre/ativa.
+Ações destrutivas — sair com transferência ativa, sair da conta, excluir lista e cancelar transferência em andamento — abrem um diálogo de confirmação (`S` confirma, `N`/`Esc` volta; o botão seguro vem focado). Em telas a partir de 72 colunas, um painel **Detalhes** à direita mostra o item em foco (capa, tamanho, caminho, progresso, notas) e as ações da aba. Mouse/toque: toque numa aba, linha, pílula do MAL, dica do rodapé, no contador de seleção ou na capa (abre ampliada); toque duplo abre/ativa.
 
 ## Reprodução em players externos
 
@@ -206,6 +211,9 @@ Ações destrutivas — sair com transferência ativa, sair da conta, excluir li
 
 # Microbenchmarks Go detalhados
 go test -run='^$' -bench=. -benchmem ./benchmarks/...
+
+# Capas na TUI: decodificar + reduzir um pôster e desenhá-lo em meio-blocos/blocos
+go test -run='^$' -bench=. -benchmem ./internal/termimg/
 ```
 
 ## Testes

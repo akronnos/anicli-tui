@@ -34,6 +34,8 @@ type Settings struct {
 	SyncRemote          string   `json:"sync_remote,omitempty"`
 	DefaultPassword     string   `json:"default_password,omitempty"`
 	IncludeCovers       bool     `json:"include_covers"`
+	ShowCovers          bool     `json:"show_covers"`                 // TUI cover art (details panel, preview, V); absent = on
+	CoverHalfBlocks     bool     `json:"cover_half_blocks,omitempty"` // draw covers with half blocks only (fonts without the other block elements)
 	IncludeOST          bool     `json:"include_ost"`
 	TempDir             string   `json:"temp_dir,omitempty"`
 	TempRemote          string   `json:"temp_remote,omitempty"`
@@ -87,6 +89,7 @@ func DefaultSettings() Settings {
 		DownloadDir:         DefaultDownloadDir(),
 		DefaultRemote:       "",
 		IncludeCovers:       true,
+		ShowCovers:          true,
 		IncludeOST:          false,
 		FFmpegBin:           "ffmpeg",
 		FFmpegReencode:      false,

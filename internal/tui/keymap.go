@@ -223,6 +223,7 @@ func globalBinds() []keyBind {
 		kb("?", "?", "Ajuda", "Ajuda completa"),
 		kb("N", "N", "", "Buscar torrents no Nyaa"),
 		kb("I", "I", "", "Ver texto completo do item em foco"),
+		kb("V", "V", "", "Ver capa do anime em foco ampliada (↑↓ navega)"),
 		kb("Y", "Y", "", "Sync criptografado do app"),
 		kb("U", "U", "", "Abrir arquivos locais"),
 		kb("tab", "Tab", "", "Próxima aba"),
