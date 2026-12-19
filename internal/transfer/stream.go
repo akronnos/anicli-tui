@@ -162,12 +162,19 @@ func remoteBaseLastSegment(remoteDir string) string {
 // already points inside an Anitsu bucket folder.
 func ResolveRemoteTarget(opts StreamOptions, plan paths.Plan) (container, remoteTarget string) {
 	container = paths.ContainerFilename(opts.ContainerName, plan.DefaultContainerName())
-	baseDir := strings.TrimSpace(opts.RemoteDir)
-	if baseDir == "" {
+	dir := remoteContainerDir(opts, plan, container)
+	if dir == "" {
 		return container, container
 	}
-	if opts.Flat || paths.IsAnitsuBucketFolder(remoteBaseLastSegment(baseDir)) {
-		return container, JoinRclonePath(baseDir, container)
+	return container, JoinRclonePath(dir, container)
+}
+
+// remoteContainerDir is the folder ResolveRemoteTarget puts container in:
+// opts.RemoteDir itself, or its Anitsu bucket subfolder ("0-9", "Letra X").
+func remoteContainerDir(opts StreamOptions, plan paths.Plan, container string) string {
+	baseDir := strings.TrimSpace(opts.RemoteDir)
+	if baseDir == "" || opts.Flat || paths.IsAnitsuBucketFolder(remoteBaseLastSegment(baseDir)) {
+		return baseDir
 	}
 	bucket := paths.AnitsuBucketForName(container)
 	if strings.TrimSpace(opts.ContainerName) == "" {
@@ -177,10 +184,55 @@ func ResolveRemoteTarget(opts StreamOptions, plan paths.Plan) (container, remote
 			bucket = paths.AnitsuBucketForName(plan.CommonDirName)
 		}
 	}
-	if bucket != "" {
-		baseDir = JoinRclonePath(baseDir, bucket)
+	if bucket == "" {
+		return baseDir
 	}
-	return container, JoinRclonePath(baseDir, container)
+	return JoinRclonePath(baseDir, bucket)
+}
+
+// existingContainer is a place where a plan's container may already be.
+type existingContainer struct {
+	Target string // rclone path of the container
+	Name   string // container filename
+}
+
+// skipExistingCandidates lists where a container for plan may already exist,
+// in lookup order: the current target first, then where earlier versions
+// uploaded it, so `--skip-existing` keeps recognizing those backups:
+//   - main: flat in RemoteDir, spaces kept ("No Game No Life.tar.enc");
+//   - early v2: bucket folder, spaces kept ("Letra N/No Game No Life.tar.enc").
+func skipExistingCandidates(opts StreamOptions, plan paths.Plan, container, remoteTarget string) []existingContainer {
+	out := []existingContainer{{Target: remoteTarget, Name: container}}
+	baseDir := strings.TrimSpace(opts.RemoteDir)
+	if baseDir == "" {
+		return out
+	}
+	legacy := paths.ContainerFilename(opts.ContainerName, plan.LegacyContainerName())
+	add := func(dir, name string) {
+		target := JoinRclonePath(dir, name)
+		for _, c := range out {
+			if c.Target == target {
+				return
+			}
+		}
+		out = append(out, existingContainer{Target: target, Name: name})
+	}
+	add(baseDir, legacy)
+	add(remoteContainerDir(opts, plan, container), legacy)
+	return out
+}
+
+// findExistingContainer returns the first candidate already on the remote.
+func findExistingContainer(ctx context.Context, rcloneBin string, candidates []existingContainer) (existingContainer, bool) {
+	for _, c := range candidates {
+		if ctx.Err() != nil {
+			break
+		}
+		if exists, _ := RemoteFileExists(ctx, rcloneBin, c.Target); exists {
+			return c, true
+		}
+	}
+	return existingContainer{}, false
 }
 
 // RemoteFileExists checks whether remoteTarget already exists via `rclone lsf`.
@@ -290,11 +342,11 @@ func prepareRemoteReencodeStage(
 	}
 
 	if opts.SkipExisting {
-		if exists, _ := RemoteFileExists(ctx, rcloneBin, remoteTarget); exists {
-			tracker.SetStage(StageDone, fmt.Sprintf("Contêiner já existe no remoto: %s (pulado)", container))
+		if found, ok := findExistingContainer(ctx, rcloneBin, skipExistingCandidates(opts, *plan, container, remoteTarget)); ok {
+			tracker.SetStage(StageDone, fmt.Sprintf("Contêiner já existe no remoto: %s (pulado)", found.Name))
 			return nil, true, StreamResult{
-				RemoteTarget:  remoteTarget,
-				ContainerName: container,
+				RemoteTarget:  found.Target,
+				ContainerName: found.Name,
 				FilesCount:    len(plan.Items),
 				Skipped:       true,
 				Duration:      time.Since(started),
@@ -691,11 +743,11 @@ func streamSourceToRemote(ctx context.Context, client *anitsu.Client, plan paths
 	}
 
 	if opts.SkipExisting {
-		if exists, _ := RemoteFileExists(ctx, rcloneBin, remoteTarget); exists {
-			tracker.SetStage(StageDone, fmt.Sprintf("Contêiner já existe no remoto: %s (pulado)", container))
+		if found, ok := findExistingContainer(ctx, rcloneBin, skipExistingCandidates(opts, plan, container, remoteTarget)); ok {
+			tracker.SetStage(StageDone, fmt.Sprintf("Contêiner já existe no remoto: %s (pulado)", found.Name))
 			return StreamResult{
-				RemoteTarget:  remoteTarget,
-				ContainerName: container,
+				RemoteTarget:  found.Target,
+				ContainerName: found.Name,
 				FilesCount:    len(plan.Items),
 				Skipped:       true,
 				Duration:      time.Since(started),

@@ -1581,6 +1581,122 @@ func TestFuncOrderedRangeReaderStragglerRecoveryAndFatalError(t *testing.T) {
 	}
 }
 
+// The straggler guard must re-arm for each retry of the head-of-line chunk.
+// A retry registers while the ring is already full, so no completed chunk
+// wakes the reader afterwards: unless registering an attempt wakes it, the
+// second stalled attempt is never aborted and Read blocks forever.
+func TestFuncOrderedRangeReaderRearmsStragglerGuardForRetry(t *testing.T) {
+	restoreStraggler := transfer.SetRangeStragglerTimeout(40 * time.Millisecond)
+	defer restoreStraggler()
+
+	const chunkSz = 256 * 1024
+	const totalSz = 4*chunkSz + 777 // 5 chunks: 3 workers fill the 4-slot ring behind chunk 0
+	want := bytes.Repeat([]byte("REARM-STRAGGLER-0123456789abcdef"), totalSz/32+1)[:totalSz]
+
+	var chunk0Attempts atomic.Int32
+	rr := transfer.NewFuncOrderedRangeReader(context.Background(), totalSz, 3, chunkSz, 4*chunkSz, nil, func(reqCtx context.Context, start, end int64, dst []byte) error {
+		if start == 0 && chunk0Attempts.Add(1) <= 2 {
+			// The first two attempts stall until the straggler guard aborts them.
+			<-reqCtx.Done()
+			return reqCtx.Err()
+		}
+		copy(dst, want[start:end+1])
+		return nil
+	})
+
+	type result struct {
+		data []byte
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		data, err := io.ReadAll(rr)
+		done <- result{data, err}
+	}()
+	select {
+	case res := <-done:
+		_ = rr.Close()
+		if res.err != nil {
+			t.Fatalf("read failed: %v", res.err)
+		}
+		if !bytes.Equal(res.data, want) {
+			t.Fatalf("data mismatch: len=%d want=%d", len(res.data), len(want))
+		}
+	case <-time.After(10 * time.Second):
+		_ = rr.Close()
+		<-done
+		t.Fatalf("Read blocked: the straggler guard was not re-armed for the retry of chunk 0 (attempts=%d)", chunk0Attempts.Load())
+	}
+	if got := chunk0Attempts.Load(); got != 3 {
+		t.Fatalf("expected 3 fetches of chunk 0 (2 straggler aborts, then success), got %d", got)
+	}
+}
+
+// `--skip-existing` must recognize containers uploaded by earlier versions:
+// main put "No Game No Life.tar.enc" flat in the remote dir, early v2 put it
+// in the bucket folder with its spaces kept. None may be uploaded again.
+func TestSkipExistingFindsContainersFromEarlierVersions(t *testing.T) {
+	rcloneBin, err := exec.LookPath("rclone")
+	if err != nil {
+		t.Skip("rclone not installed")
+	}
+	// A skipped stream never downloads; if the check misses, downloads fail fast.
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	client, err := anitsu.NewClientWithCookie(srv.URL, "sb-auth-auth-token.0=test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	layouts := []struct {
+		name string
+		rel  string // existing container, relative to the remote dir
+	}{
+		{"main flat layout", "No Game No Life.tar.enc"},
+		{"early v2 bucket layout", "Letra N/No Game No Life.tar.enc"},
+		{"current layout", "Letra N/No_Game_No_Life.tar.enc"},
+	}
+	for _, l := range layouts {
+		t.Run(l.name, func(t *testing.T) {
+			remoteRoot := t.TempDir()
+			existing := filepath.Join(remoteRoot, filepath.FromSlash(l.rel))
+			if err := os.MkdirAll(filepath.Dir(existing), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(existing, []byte("Salted__ existing backup"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			wantTarget := ":local:" + remoteRoot + "/" + l.rel
+			opts := transfer.StreamOptions{
+				RemoteDir:    ":local:" + remoteRoot,
+				Password:     "skip-pass",
+				RcloneBin:    rcloneBin,
+				SkipExisting: true,
+			}
+
+			plan := paths.BuildPlan([]paths.PlannedItem{
+				{RemotePath: "Animes/Letra N/No Game No Life/ep01.mkv", RelPath: "No Game No Life/ep01.mkv", Size: 1024},
+			})
+			res, err := transfer.StreamToRemote(context.Background(), client, plan, opts)
+			if err != nil || !res.Skipped || res.RemoteTarget != wantTarget {
+				t.Fatalf("StreamToRemote: skipped=%v target=%q err=%v, want skip of %q", res.Skipped, res.RemoteTarget, err, wantTarget)
+			}
+
+			srcDir := filepath.Join(t.TempDir(), "No Game No Life")
+			if err := os.MkdirAll(srcDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(srcDir, "ep01.mkv"), []byte("video"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			res, err = transfer.UploadLocalToRemote(context.Background(), []string{srcDir}, opts)
+			if err != nil || !res.Skipped || res.RemoteTarget != wantTarget {
+				t.Fatalf("UploadLocalToRemote: skipped=%v target=%q err=%v, want skip of %q", res.Skipped, res.RemoteTarget, err, wantTarget)
+			}
+		})
+	}
+}
+
 func TestSeekableStreamReaderSeekDrainAndReposition(t *testing.T) {
 	payload := make([]byte, 512*1024)
 	for i := range payload {

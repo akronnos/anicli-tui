@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -379,4 +380,88 @@ func TestConflictKeepBothCreatesCopyWithoutLosingEntries(t *testing.T) {
 	if err != nil || len(saved) != 2 {
 		t.Fatalf("expected 2 saved lists (original + conflict copy), got %+v (%v)", saved, err)
 	}
+}
+
+// A merge against a target whose bundle went missing (deleted or moved on the
+// remote) must not read it as "every item was deleted remotely": that wiped
+// every unchanged local list and both saved sessions, then uploaded an empty
+// bundle. The local data has to stay and be pushed back up.
+func TestMergeWithMissingRemoteBundleKeepsAndRepushesLocalData(t *testing.T) {
+	remoteDir := t.TempDir()
+	useDeviceDirs(t, t.TempDir())
+	const pass = "missing-bundle-pass"
+
+	s := config.DefaultSettings()
+	s.SyncRemote = remoteDir
+	if err := config.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lists.Save("watchlist", []string{"Animes/Letra F/Frieren"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := auth.SaveSession(auth.Session{"access_token": "anitsu-tok", "expires_at": int64(4102444800)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mal.SaveToken(mal.Token{AccessToken: "mal-tok", ExpiresAt: 4102444800, Username: "akron"}); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := appsync.DefaultOptions()
+	opts.Password = pass
+	first, err := appsync.Run(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("first merge: %v", err)
+	}
+	if !first.Pushed {
+		t.Fatalf("first merge did not create the remote bundle: %+v", first)
+	}
+	if err := os.Remove(first.RemoteTarget); err != nil {
+		t.Fatalf("remove remote bundle: %v", err)
+	}
+
+	rep, err := appsync.Run(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("merge after the remote bundle vanished: %v", err)
+	}
+	for _, it := range rep.Items {
+		if it.Action == appsync.ActionDeleteLocal || it.Action == appsync.ActionDeleteRemote {
+			t.Errorf("plan has %s for %s although only the remote bundle went missing", it.Action, it.Key)
+		}
+	}
+
+	if _, err := os.Stat(filepath.Join(config.ListsDir(), "watchlist.txt")); err != nil {
+		t.Errorf("local list deleted: %v", err)
+	}
+	if _, err := os.Stat(config.SessionPath()); err != nil {
+		t.Errorf("Anitsu session deleted: %v", err)
+	}
+	if _, err := os.Stat(config.MALSessionPath()); err != nil {
+		t.Errorf("MAL session deleted: %v", err)
+	}
+
+	raw, err := os.ReadFile(rep.RemoteTarget)
+	if err != nil {
+		t.Fatalf("remote bundle not re-created: %v", err)
+	}
+	b, err := appsync.DecodeBundle(raw, pass)
+	if err != nil {
+		t.Fatalf("decode re-created bundle: %v", err)
+	}
+	if _, ok := b.Lists["lists/watchlist.txt"]; !ok {
+		t.Errorf("re-created bundle lacks the local list: %v", sortedKeys(b.Lists))
+	}
+	for _, k := range []string{"sessions/session.json", "sessions/mal_session.json"} {
+		if _, ok := b.Sessions[k]; !ok {
+			t.Errorf("re-created bundle lacks %s: %v", k, sortedKeys(b.Sessions))
+		}
+	}
+}
+
+func sortedKeys(m map[string][]byte) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

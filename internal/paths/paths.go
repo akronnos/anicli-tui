@@ -97,6 +97,22 @@ func (p Plan) DefaultContainerName() string {
 	return "anitsu-archive.tar.enc"
 }
 
+// LegacyContainerName returns the default container filename of versions
+// before the underscore naming: the same title with its spaces kept (e.g.
+// "No Game No Life" -> "No Game No Life.tar.enc"). Existence checks such as
+// `--skip-existing` use it to recognize containers those versions uploaded.
+func (p Plan) LegacyContainerName() string {
+	baseTitle := strings.TrimSpace(p.CommonDirName)
+	if baseTitle == "" && len(p.Items) == 1 {
+		base := path.Base(p.Items[0].RelPath)
+		baseTitle = strings.TrimSpace(strings.TrimSuffix(base, path.Ext(base)))
+	}
+	if baseTitle == "" {
+		return "anitsu-archive.tar.enc"
+	}
+	return ContainerFilename("", baseTitle)
+}
+
 // ContainerFilename builds a safe ".tar.enc" container name. If custom is set,
 // it is used; otherwise fallback is used.
 func ContainerFilename(custom, fallback string) string {

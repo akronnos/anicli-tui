@@ -520,6 +520,15 @@ func computeExecutionPlan(
 		localNewer = settingsMod.After(remote.Meta.UpdatedAt)
 	}
 
+	// The baseline describes the last bundle both sides agreed on. Once that
+	// bundle is gone (deleted or moved on the remote) it says nothing about
+	// what was deleted: using it would turn every unchanged local list and
+	// session into "deleted remotely" and wipe them. Treat a missing bundle as
+	// a new remote instead, so local data is kept and pushed back up.
+	if remote == nil {
+		hasBaseline = false
+	}
+
 	baseHashes := base.ItemHashes
 	if !hasBaseline {
 		baseHashes = nil

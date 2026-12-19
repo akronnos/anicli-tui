@@ -1113,19 +1113,21 @@ func (s *RemoteSource) tryStartLoopbackServe(ctx context.Context, mode openMode,
 	if !statusOK && warmEnt != nil && ctx.Err() == nil {
 		warmPool.invalidate(warmEnt)
 		warmPool.release(warmEnt)
-		warmEnt, ok := warmPool.acquire(ctx, parent, s.rcloneBin, s.rcloneFlags, mode, true)
-		if ok && warmEnt != nil {
-			fileURL = warmEnt.baseURL + "/" + url.PathEscape(fileName)
-			cli = warmEnt.httpCli
+		// Our reference is gone: the failure path below must not release it
+		// again, or it drops another job's reference and kills its daemon.
+		warmEnt = nil
+		if retryEnt, ok := warmPool.acquire(ctx, parent, s.rcloneBin, s.rcloneFlags, mode, true); ok && retryEnt != nil {
+			fileURL = retryEnt.baseURL + "/" + url.PathEscape(fileName)
+			cli = retryEnt.httpCli
 			retryCtx, rcancel := context.WithTimeout(ctx, 15*time.Second)
 			body, statusOK = probeRangeSlice(retryCtx, cli, fileURL, 0, probeEnd)
 			rcancel()
 			if !statusOK {
-				warmPool.invalidate(warmEnt)
-				warmPool.release(warmEnt)
+				warmPool.invalidate(retryEnt)
+				warmPool.release(retryEnt)
 				return
 			}
-			s.warmEntry = warmEnt
+			s.warmEntry = retryEnt
 			s.serveURL = fileURL
 			s.httpCli = cli
 			s.headCache = body

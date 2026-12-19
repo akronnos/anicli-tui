@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -346,5 +347,73 @@ exec %q -test.run=^TestWarmServeRcloneHelperProcess$ -- "$@"
 		if stillAlive {
 			t.Fatalf("expected CloseWarmServes to terminate pooled rclone serve process %d", pid)
 		}
+	}
+}
+
+// A failed probe on a shared warm daemon must drop the caller's reference
+// exactly once. When the retry could not start a fresh daemon, the entry used
+// to be released a second time, taking another job's reference with it and
+// killing the `rclone serve` that job was still reading from.
+func TestFailedProbeRetryReleasesSharedWarmServeOnce(t *testing.T) {
+	CloseWarmServes()
+	EnableWarmServePool(true)
+	defer EnableWarmServePool(false)
+
+	// The shared daemon answers the probe with 404 (file not yet in its dir-cache).
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+
+	// A real process stands in for that daemon, so killing it is observable.
+	daemon := exec.Command("sleep", "60")
+	if err := daemon.Start(); err != nil {
+		t.Skipf("cannot start stand-in daemon: %v", err)
+	}
+	waitDone := make(chan struct{})
+	go func() {
+		_ = daemon.Wait()
+		close(waitDone)
+	}()
+	defer func() {
+		_ = daemon.Process.Kill()
+		<-waitDone
+	}()
+
+	// Starting a fresh daemon for the retry fails: the binary does not exist.
+	bin := filepath.Join(t.TempDir(), "rclone-missing")
+	target := "gdrive:Animes/Letra O/Overlord/Overlord.tar.enc"
+	parent, _ := SplitRemoteParent(target)
+	ready := make(chan struct{})
+	close(ready)
+	key := servePoolKey(parent, bin, nil, openModePeek)
+	shared := &warmServeEntry{
+		pool:     warmPool,
+		key:      key,
+		cmd:      daemon,
+		waitDone: waitDone,
+		baseURL:  srv.URL,
+		httpCli:  srv.Client(),
+		ready:    ready,
+		refCount: 1, // held by another job
+	}
+	warmPool.mu.Lock()
+	warmPool.entries[key] = shared
+	warmPool.mu.Unlock()
+
+	src := &RemoteSource{target: target, size: 4096, rcloneBin: bin, mode: openModePeek}
+	src.tryStartLoopbackServe(context.Background(), openModePeek, true)
+
+	if src.serveURL != "" || src.warmEntry != nil {
+		t.Fatalf("expected no serve session after the failed probe, got url=%q entry=%v", src.serveURL, src.warmEntry != nil)
+	}
+	warmPool.mu.Lock()
+	refs := shared.refCount
+	warmPool.mu.Unlock()
+	if refs != 1 {
+		t.Errorf("shared entry refCount = %d after the failed probe, want 1 (the other job's reference)", refs)
+	}
+	select {
+	case <-waitDone:
+		t.Fatal("the shared rclone serve daemon was killed while another job still held it")
+	default:
 	}
 }

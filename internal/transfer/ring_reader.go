@@ -345,6 +345,10 @@ func (r *OrderedRangeReader) fetchChunkWithRetry(chunkIdx, start, end int64, exp
 		gen := r.nextGen
 		r.inFlightCancel[chunkIdx] = attemptCancel
 		r.inFlightGen[chunkIdx] = gen
+		// Wake Read so it re-arms the straggler guard for this attempt: a retry
+		// (or a late first registration) can land once the ring is already
+		// full, when no completed chunk will broadcast again.
+		r.cond.Broadcast()
 		r.mu.Unlock()
 
 		rerr := r.fetcher(attemptCtx, start, end, buf[:expected])
