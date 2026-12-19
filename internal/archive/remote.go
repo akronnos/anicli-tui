@@ -64,23 +64,7 @@ func resolveRcloneBin(bin string) (string, error) {
 }
 
 func filterReadFlags(flags []string) []string {
-	var out []string
-	skipNext := false
-	for _, f := range flags {
-		if skipNext {
-			skipNext = false
-			continue
-		}
-		if f == "--size" {
-			skipNext = true
-			continue
-		}
-		if strings.HasPrefix(f, "--size=") {
-			continue
-		}
-		out = append(out, f)
-	}
-	return out
+	return transfer.ReadRcloneFlags(flags)
 }
 
 // IsArchiveName reports whether a filename ends with ".tar.enc".
@@ -137,8 +121,9 @@ func ResolveRemoteTarget(remoteDir, nameOrPath string) string {
 // ResolveRemoteArchiveTarget resolves nameOrPath against remoteDir. When given a
 // bare archive filename (without path separators), it checks remoteDir first for
 // legacy flat layouts and otherwise resolves to the Anitsu bucket subfolder
-// ("0-9" or "Letra A".."Letra Z") when present.
-func ResolveRemoteArchiveTarget(ctx context.Context, remoteDir, nameOrPath, rcloneBin string) string {
+// ("0-9" or "Letra A".."Letra Z") when present. rcloneFlags are the user's
+// extra flags, which can decide which remote a name refers to (--config).
+func ResolveRemoteArchiveTarget(ctx context.Context, remoteDir, nameOrPath, rcloneBin string, rcloneFlags []string) string {
 	direct := ResolveRemoteTarget(remoteDir, nameOrPath)
 	raw := strings.TrimSpace(nameOrPath)
 	if raw == "" || strings.TrimSpace(remoteDir) == "" {
@@ -155,10 +140,10 @@ func ResolveRemoteArchiveTarget(ctx context.Context, remoteDir, nameOrPath, rclo
 	if bucketed == direct {
 		return direct
 	}
-	if exists, _ := transfer.RemoteFileExists(ctx, rcloneBin, direct); exists {
+	if exists, _ := transfer.RemoteFileExists(ctx, rcloneBin, rcloneFlags, direct); exists {
 		return direct
 	}
-	if exists, _ := transfer.RemoteFileExists(ctx, rcloneBin, bucketed); exists {
+	if exists, _ := transfer.RemoteFileExists(ctx, rcloneBin, rcloneFlags, bucketed); exists {
 		return bucketed
 	}
 	return direct

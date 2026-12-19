@@ -336,9 +336,36 @@ func TestRemoteRcloneListPeekAndPartialFullRestore(t *testing.T) {
 	if err := os.WriteFile(bucketFile, []byte("placeholder"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	resolved := archive.ResolveRemoteArchiveTarget(context.Background(), rcloneRemoteDir, "86 Eighty-Six.tar.enc", rcloneBin)
+	resolved := archive.ResolveRemoteArchiveTarget(context.Background(), rcloneRemoteDir, "86 Eighty-Six.tar.enc", rcloneBin, nil)
 	if resolved != rcloneRemoteDir+"/0-9/86 Eighty-Six.tar.enc" {
 		t.Fatalf("ResolveRemoteArchiveTarget = %q, want .../0-9/86 Eighty-Six.tar.enc", resolved)
+	}
+}
+
+// A bare archive name is looked up in its bucket folder with the user's extra
+// rclone flags, which can decide which remote the name refers to (--config).
+func TestResolveRemoteArchiveTargetPassesExtraRcloneFlags(t *testing.T) {
+	rcloneBin, err := exec.LookPath("rclone")
+	if err != nil {
+		t.Skip("rclone not installed")
+	}
+	t.Setenv("RCLONE_CONFIG", filepath.Join(t.TempDir(), "absent.conf"))
+	conf := filepath.Join(t.TempDir(), "rclone.conf")
+	if err := os.WriteFile(conf, []byte("[aniclitest]\ntype = local\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	bucketFile := filepath.Join(root, "Letra O", "Overlord.tar.enc")
+	if err := os.MkdirAll(filepath.Dir(bucketFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bucketFile, []byte("placeholder"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	remoteDir := "aniclitest:" + root
+	got := archive.ResolveRemoteArchiveTarget(context.Background(), remoteDir, "Overlord.tar.enc", rcloneBin, []string{"--config", conf})
+	if want := remoteDir + "/Letra O/Overlord.tar.enc"; got != want {
+		t.Fatalf("ResolveRemoteArchiveTarget = %q, want %q", got, want)
 	}
 }
 

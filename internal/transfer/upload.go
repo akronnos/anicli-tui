@@ -297,7 +297,7 @@ func UploadLocalToRemote(ctx context.Context, targets []string, opts StreamOptio
 	}
 
 	if opts.SkipExisting {
-		if found, ok := findExistingContainer(ctx, rcloneBin, skipExistingCandidates(opts, plan, container, remoteTarget)); ok {
+		if found, ok := findExistingContainer(ctx, rcloneBin, opts.RcloneFlags, skipExistingCandidates(opts, plan, container, remoteTarget)); ok {
 			tracker.SetStage(StageDone, fmt.Sprintf("Contêiner já existe no remoto: %s (pulado)", found.Name))
 			return StreamResult{
 				RemoteTarget:  found.Target,

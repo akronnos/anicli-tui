@@ -223,24 +223,51 @@ func skipExistingCandidates(opts StreamOptions, plan paths.Plan, container, remo
 }
 
 // findExistingContainer returns the first candidate already on the remote.
-func findExistingContainer(ctx context.Context, rcloneBin string, candidates []existingContainer) (existingContainer, bool) {
+func findExistingContainer(ctx context.Context, rcloneBin string, rcloneFlags []string, candidates []existingContainer) (existingContainer, bool) {
 	for _, c := range candidates {
 		if ctx.Err() != nil {
 			break
 		}
-		if exists, _ := RemoteFileExists(ctx, rcloneBin, c.Target); exists {
+		if exists, _ := RemoteFileExists(ctx, rcloneBin, rcloneFlags, c.Target); exists {
 			return c, true
 		}
 	}
 	return existingContainer{}, false
 }
 
+// ReadRcloneFlags returns the user's extra rclone flags for a command that
+// does not upload (lsf, lsjson, cat, serve), without --size, which only
+// `rclone rcat` accepts.
+func ReadRcloneFlags(flags []string) []string {
+	var out []string
+	skipNext := false
+	for _, f := range flags {
+		if skipNext {
+			skipNext = false
+			continue
+		}
+		if f == "--size" {
+			skipNext = true
+			continue
+		}
+		if strings.HasPrefix(f, "--size=") {
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
 // RemoteFileExists checks whether remoteTarget already exists via `rclone lsf`.
-func RemoteFileExists(ctx context.Context, rcloneBin, remoteTarget string) (bool, error) {
+// It needs the user's extra rclone flags: one such as --config decides which
+// remote a name refers to.
+func RemoteFileExists(ctx context.Context, rcloneBin string, rcloneFlags []string, remoteTarget string) (bool, error) {
 	if rcloneBin == "" {
 		rcloneBin = "rclone"
 	}
-	cmd := exec.CommandContext(ctx, rcloneBin, "lsf", remoteTarget)
+	args := append([]string{"lsf"}, ReadRcloneFlags(rcloneFlags)...)
+	args = append(args, remoteTarget)
+	cmd := exec.CommandContext(ctx, rcloneBin, args...)
 	out, err := cmd.Output()
 	if err != nil {
 		// Non-zero exit on non-existent object is expected in rclone lsf.
@@ -342,7 +369,7 @@ func prepareRemoteReencodeStage(
 	}
 
 	if opts.SkipExisting {
-		if found, ok := findExistingContainer(ctx, rcloneBin, skipExistingCandidates(opts, *plan, container, remoteTarget)); ok {
+		if found, ok := findExistingContainer(ctx, rcloneBin, opts.RcloneFlags, skipExistingCandidates(opts, *plan, container, remoteTarget)); ok {
 			tracker.SetStage(StageDone, fmt.Sprintf("Contêiner já existe no remoto: %s (pulado)", found.Name))
 			return nil, true, StreamResult{
 				RemoteTarget:  found.Target,
@@ -743,7 +770,7 @@ func streamSourceToRemote(ctx context.Context, client *anitsu.Client, plan paths
 	}
 
 	if opts.SkipExisting {
-		if found, ok := findExistingContainer(ctx, rcloneBin, skipExistingCandidates(opts, plan, container, remoteTarget)); ok {
+		if found, ok := findExistingContainer(ctx, rcloneBin, opts.RcloneFlags, skipExistingCandidates(opts, plan, container, remoteTarget)); ok {
 			tracker.SetStage(StageDone, fmt.Sprintf("Contêiner já existe no remoto: %s (pulado)", found.Name))
 			return StreamResult{
 				RemoteTarget:  found.Target,

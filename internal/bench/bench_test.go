@@ -2,7 +2,9 @@ package bench_test
 
 import (
 	"context"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -94,5 +96,42 @@ func TestRunLiveAgainstMockServerAndLocalRclone(t *testing.T) {
 		if rep.RecommendedChunk == "" {
 			t.Fatal("expected non-empty RecommendedChunk")
 		}
+	}
+}
+
+// The upload benchmark must delete its test files with the extra rclone flags
+// it uploaded them with. Without them, a remote reached through a flag such as
+// --config kept every .anicli-bench-* file.
+func TestRunLiveCleansUpWithExtraRcloneFlags(t *testing.T) {
+	rcloneBin, err := exec.LookPath("rclone")
+	if err != nil {
+		t.Skip("rclone not installed")
+	}
+	// The remote exists only in a config file named by a flag; keep the
+	// user's own rclone config out of reach.
+	t.Setenv("RCLONE_CONFIG", filepath.Join(t.TempDir(), "absent.conf"))
+	conf := filepath.Join(t.TempDir(), "rclone.conf")
+	if err := os.WriteFile(conf, []byte("[aniclitest]\ntype = local\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	rep, err := bench.RunLive(context.Background(), bench.LiveOptions{
+		RemoteDir:   "aniclitest:" + dir,
+		RcloneBin:   rcloneBin,
+		RcloneFlags: []string{"--config", conf},
+		UploadMB:    8,
+	})
+	if err != nil {
+		t.Fatalf("RunLive: %v", err)
+	}
+	if len(rep.RcloneDriveResults) == 0 {
+		t.Fatal("the upload benchmark did not run")
+	}
+	left, err := filepath.Glob(filepath.Join(dir, ".anicli-bench-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) > 0 {
+		t.Fatalf("the benchmark left %d test file(s) on the remote: %v", len(left), left)
 	}
 }

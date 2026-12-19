@@ -425,16 +425,18 @@ func RunLive(ctx context.Context, opts LiveOptions) (LiveReport, error) {
 			tarSize := int64(512) + ((testBytes+511)/512)*512 + 1024
 			cipherSize := crypto.EncryptedSize(tarSize)
 
+			var extraFlags []string
+			for _, f := range opts.RcloneFlags {
+				if !strings.HasPrefix(f, "--drive-chunk-size") {
+					extraFlags = append(extraFlags, f)
+				}
+			}
 			args := []string{
 				"rcat",
 				"--size", strconv.FormatInt(cipherSize, 10),
 				"--drive-chunk-size", chunk,
 			}
-			for _, f := range opts.RcloneFlags {
-				if !strings.HasPrefix(f, "--drive-chunk-size") {
-					args = append(args, f)
-				}
-			}
+			args = append(args, extraFlags...)
 			args = append(args, target)
 
 			cmd := exec.CommandContext(ctx, rcloneBin, args...)
@@ -497,7 +499,10 @@ func RunLive(ctx context.Context, opts LiveOptions) (LiveReport, error) {
 			// Stop timer BEFORE remote cleanup so deletefile latency never corrupts upload throughput!
 			dur := time.Since(start)
 
-			_ = exec.CommandContext(context.Background(), rcloneBin, "deletefile", target).Run()
+			// Delete with the flags the upload used: one such as --config
+			// decides which remote the target names.
+			delArgs := append([]string{"deletefile"}, extraFlags...)
+			_ = exec.CommandContext(context.Background(), rcloneBin, append(delArgs, target)...).Run()
 
 			if werr != nil {
 				return rep, werr

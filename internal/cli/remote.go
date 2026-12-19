@@ -141,7 +141,7 @@ func newRemotePeekCmd() *cobra.Command {
 			settings, _ := config.Load()
 
 			baseRemote := nonEmpty(remoteDir, settings.DefaultRemote)
-			target := archive.ResolveRemoteArchiveTarget(ctx, baseRemote, args[0], settings.RcloneBin)
+			target := archive.ResolveRemoteArchiveTarget(ctx, baseRemote, args[0], settings.RcloneBin, settings.RcloneFlags)
 
 			pass, err := config.ResolvePassword(settings, config.PasswordOptions{
 				AskInteractive: askPassword,
@@ -287,7 +287,7 @@ func newRemoteRestoreCmd() *cobra.Command {
 			settings, _ := config.Load()
 
 			baseRemote := nonEmpty(remoteDir, settings.DefaultRemote)
-			target := archive.ResolveRemoteArchiveTarget(ctx, baseRemote, args[0], settings.RcloneBin)
+			target := archive.ResolveRemoteArchiveTarget(ctx, baseRemote, args[0], settings.RcloneBin, settings.RcloneFlags)
 
 			selectors := append([]string(nil), only...)
 			if len(args) > 1 {
@@ -433,7 +433,7 @@ func newRemoteExtrasCmd() *cobra.Command {
 						resolvedTargets = append(resolvedTargets, raw)
 						continue
 					}
-					resolved := archive.ResolveRemoteArchiveTarget(ctx, baseRemote, raw, settings.RcloneBin)
+					resolved := archive.ResolveRemoteArchiveTarget(ctx, baseRemote, raw, settings.RcloneBin, settings.RcloneFlags)
 					if strings.HasSuffix(strings.ToLower(resolved), ".tar.enc") {
 						resolved = "remote:" + resolved
 					}

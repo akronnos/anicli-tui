@@ -1698,6 +1698,69 @@ func TestSkipExistingFindsContainersFromEarlierVersions(t *testing.T) {
 	}
 }
 
+// --skip-existing must look for the container with the user's extra rclone
+// flags. A flag such as --config decides which remote a name refers to;
+// without it the check missed the container and uploaded it again.
+func TestSkipExistingPassesExtraRcloneFlags(t *testing.T) {
+	rcloneBin, err := exec.LookPath("rclone")
+	if err != nil {
+		t.Skip("rclone not installed")
+	}
+	// The remote exists only in a config file named by a flag; keep the
+	// user's own rclone config out of reach.
+	t.Setenv("RCLONE_CONFIG", filepath.Join(t.TempDir(), "absent.conf"))
+	conf := filepath.Join(t.TempDir(), "rclone.conf")
+	if err := os.WriteFile(conf, []byte("[aniclitest]\ntype = local\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	remoteRoot := t.TempDir()
+	existing := filepath.Join(remoteRoot, "Letra N", "No_Game_No_Life.tar.enc")
+	if err := os.MkdirAll(filepath.Dir(existing), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(existing, []byte("Salted__ existing backup"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A skipped stream never downloads; if the check misses, downloads fail fast.
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	client, err := anitsu.NewClientWithCookie(srv.URL, "sb-auth-auth-token.0=test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantTarget := "aniclitest:" + remoteRoot + "/Letra N/No_Game_No_Life.tar.enc"
+	opts := transfer.StreamOptions{
+		RemoteDir:    "aniclitest:" + remoteRoot,
+		Password:     "skip-pass",
+		RcloneBin:    rcloneBin,
+		RcloneFlags:  []string{"--config", conf},
+		SkipExisting: true,
+	}
+	plan := paths.BuildPlan([]paths.PlannedItem{
+		{RemotePath: "Animes/Letra N/No Game No Life/ep01.mkv", RelPath: "No Game No Life/ep01.mkv", Size: 1024},
+	})
+	res, err := transfer.StreamToRemote(context.Background(), client, plan, opts)
+	if err != nil || !res.Skipped || res.RemoteTarget != wantTarget {
+		t.Fatalf("StreamToRemote: skipped=%v target=%q err=%v, want skip of %q", res.Skipped, res.RemoteTarget, err, wantTarget)
+	}
+
+	srcDir := filepath.Join(t.TempDir(), "No Game No Life")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "ep01.mkv"), []byte("video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err = transfer.UploadLocalToRemote(context.Background(), []string{srcDir}, opts)
+	if err != nil || !res.Skipped || res.RemoteTarget != wantTarget {
+		t.Fatalf("UploadLocalToRemote: skipped=%v target=%q err=%v, want skip of %q", res.Skipped, res.RemoteTarget, err, wantTarget)
+	}
+	if got, err := os.ReadFile(existing); err != nil || string(got) != "Salted__ existing backup" {
+		t.Fatalf("existing container was overwritten (err=%v)", err)
+	}
+}
+
 func TestSeekableStreamReaderSeekDrainAndReposition(t *testing.T) {
 	payload := make([]byte, 512*1024)
 	for i := range payload {
