@@ -12,6 +12,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 
 	"anicli-tui/internal/paths"
 )
@@ -45,6 +46,7 @@ type gdiListResponse struct {
 }
 
 type gdiFile struct {
+	ID            string          `json:"id"` // encrypted by the index; what /0:id2path takes
 	Name          string          `json:"name"`
 	MimeType      string          `json:"mimeType"`
 	Size          json.RawMessage `json:"size"`
@@ -283,7 +285,8 @@ func (c *Client) searchWorldsub(ctx context.Context, query string) (*SearchRespo
 	if err != nil {
 		return nil, err
 	}
-	searchURL := strings.TrimRight(c.worldsubEndpoint(""), "/") + "/0:search"
+	endpoint := strings.TrimRight(c.worldsubEndpoint(""), "/")
+	searchURL := endpoint + "/0:search"
 	resp, err := c.doWorldsubRaw(ctx, c.apiHTTP, 4, func() (*http.Request, error) {
 		req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, searchURL, bytes.NewReader(payload))
 		if rerr != nil {
@@ -311,6 +314,7 @@ func (c *Client) searchWorldsub(ctx context.Context, query string) (*SearchRespo
 		return nil, fmt.Errorf("decodificar busca World Cloud: %w", err)
 	}
 	results := make([]SearchResult, 0, len(gl.Data.Files))
+	ids := make([]string, 0, len(gl.Data.Files))
 	for _, f := range gl.Data.Files {
 		if f.Name == "" {
 			continue
@@ -321,14 +325,105 @@ func (c *Client) searchWorldsub(ctx context.Context, query string) (*SearchRespo
 		}
 		results = append(results, SearchResult{
 			Name: f.Name,
+			// Right only for items at the drive root; replaced below with
+			// where the index says the item is.
 			Path: paths.JoinRemote(paths.WorldsubTargetPrefix+"/0:", f.Name),
 			Kind: kind,
 		})
+		ids = append(ids, f.ID)
 	}
+	c.resolveWorldsubSearchPaths(ctx, endpoint, results, ids)
 	return &SearchResponse{
 		Query:   query,
 		Results: results,
 	}, nil
+}
+
+// worldsubID2PathWorkers bounds the concurrent /0:id2path lookups of a search.
+const worldsubID2PathWorkers = 8
+
+// resolveWorldsubSearchPaths sets each hit's path to where the item really is.
+// The index's search returns names and ids only, so, like its own web app,
+// ask /0:id2path for each hit. A hit the index cannot place keeps its
+// drive-root guess.
+func (c *Client) resolveWorldsubSearchPaths(ctx context.Context, endpoint string, results []SearchResult, ids []string) {
+	sem := make(chan struct{}, worldsubID2PathWorkers)
+	var wg sync.WaitGroup
+	for i := range results {
+		if strings.TrimSpace(ids[i]) == "" {
+			continue
+		}
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			if target, err := c.worldsubID2Path(ctx, endpoint, ids[i]); err == nil {
+				results[i].Path = target
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
+// worldsubID2Path asks the index where the item with the given (encrypted) id
+// is, and returns that as a "worldsub:/<drive>/<path>" target.
+func (c *Client) worldsubID2Path(ctx context.Context, endpoint, id string) (string, error) {
+	payload, err := json.Marshal(struct {
+		ID string `json:"id"`
+	}{ID: id})
+	if err != nil {
+		return "", err
+	}
+	resp, err := c.doWorldsubRaw(ctx, c.apiHTTP, 2, func() (*http.Request, error) {
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/0:id2path", bytes.NewReader(payload))
+		if rerr != nil {
+			return nil, rerr
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		return req, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&out); err != nil {
+		return "", fmt.Errorf("decodificar id2path do World Cloud: %w", err)
+	}
+	return worldsubTargetFromIndexPath(out.Path)
+}
+
+// worldsubTargetFromIndexPath converts a path as the index writes it, with
+// each name URI-encoded and folders ending in "/" (e.g. "/0:/Letra%20N/Show/"),
+// into a target such as "worldsub:/0:/Letra N/Show".
+func worldsubTargetFromIndexPath(indexPath string) (string, error) {
+	drive, rest, _ := strings.Cut(strings.TrimLeft(strings.TrimSpace(indexPath), "/"), "/")
+	if len(drive) != 2 || drive[0] < '0' || drive[0] > '9' || drive[1] != ':' {
+		return "", fmt.Errorf("caminho inválido do World Cloud: %q", indexPath)
+	}
+	var names []string
+	for _, seg := range strings.Split(rest, "/") {
+		if seg == "" {
+			continue
+		}
+		name, err := url.PathUnescape(seg)
+		if err != nil || name == "" {
+			return "", fmt.Errorf("caminho inválido do World Cloud: %q", indexPath)
+		}
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return "", fmt.Errorf("caminho do World Cloud sem item: %q", indexPath)
+	}
+	return paths.WorldsubTargetPrefix + "/" + drive + "/" + strings.Join(names, "/"), nil
 }
 
 func (c *Client) probeWorldsub(ctx context.Context, target string) (ProbeResult, error) {

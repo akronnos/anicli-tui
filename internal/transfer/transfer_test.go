@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -2218,5 +2219,102 @@ func TestParallelDownloadResumesFromPartState(t *testing.T) {
 		if _, err := os.Stat(leftover); !os.IsNotExist(err) {
 			t.Fatalf("expected %s removed after completion (stat err=%v)", filepath.Base(leftover), err)
 		}
+	}
+}
+
+// The ffmpeg/ffprobe HTTP input must serve the bytes at the offset asked for.
+// An upstream that ignores Range sends the file from byte 0, so skip forward
+// to the offset; a ranged reply from another offset must fail instead of being
+// served as the bytes asked for.
+func TestRemoteHTTPInputServesTheRequestedOffset(t *testing.T) {
+	payload := make([]byte, 1<<20)
+	for i := range payload {
+		payload[i] = byte(i % 251)
+	}
+	var wrongStart atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/download" {
+			http.NotFound(w, r)
+			return
+		}
+		if wrongStart.Load() {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(payload)-1, len(payload)))
+			w.WriteHeader(http.StatusPartialContent)
+		} else {
+			w.WriteHeader(http.StatusOK) // ignores Range
+		}
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+	client, err := anitsu.NewClientWithCookie(srv.URL, "sb-auth-auth-token.0=test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mediaURL, closeFn, err := transfer.StartRemoteHTTPInput(context.Background(), client, "Animes/Letra S/Show/ep01.mkv", int64(len(payload)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeFn()
+
+	// Far enough that the input opens a new upstream request at the offset.
+	const off = 600_000
+	fetch := func() []byte {
+		req, err := http.NewRequest(http.MethodGet, mediaURL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", off))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body) // a failed upstream cuts the reply short
+		return body
+	}
+
+	if got := fetch(); !bytes.Equal(got, payload[off:]) {
+		t.Errorf("upstream ignoring Range: got %d bytes that are not payload[%d:] (%d bytes)", len(got), off, len(payload)-off)
+	}
+	wrongStart.Store(true)
+	if got := fetch(); !bytes.HasPrefix(payload[off:], got) {
+		t.Errorf("upstream answering from another offset: served %d bytes that are not payload[%d:]", len(got), off)
+	}
+}
+
+// Closing an HTTP input must end its goroutines instead of leaving one waiting
+// on the caller's context: restore and upload open an input per video under
+// one long-lived context.
+func TestHTTPInputCloseEndsItsGoroutines(t *testing.T) {
+	inputGoroutines := func() int {
+		buf := make([]byte, 4<<20)
+		n := runtime.Stack(buf, true)
+		count := 0
+		for _, g := range strings.Split(string(buf[:n]), "\n\n") {
+			if strings.Contains(g, "transfer.StartHTTPReadSeekerServer") {
+				count++
+			}
+		}
+		return count
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	payload := []byte("video")
+	open := func(context.Context) (io.ReadSeeker, error) { return bytes.NewReader(payload), nil }
+
+	const inputs = 20
+	for i := 0; i < inputs; i++ {
+		_, closeFn, err := transfer.StartHTTPReadSeekerServer(ctx, "ep.mkv", int64(len(payload)), open)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closeFn()
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for inputGoroutines() > 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if left := inputGoroutines(); left > 0 {
+		t.Fatalf("%d goroutines of %d closed HTTP inputs still running while their context lives on", left, inputs)
 	}
 }

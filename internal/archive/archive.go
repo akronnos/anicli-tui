@@ -614,6 +614,18 @@ func restorePartial(
 					tracker.IncDoneFiles()
 					continue
 				}
+				// A video the codec rules kept was restored byte for byte under
+				// its own name. Probe that copy: if the rules still keep it,
+				// it is done, and a rerun must not download it again.
+				if info, serr := os.Stat(dest); serr == nil && !info.IsDir() && info.Size() == e.Size &&
+					transfer.DecideLocalReencode(ctx, dest, opts.Reencode).SkipAll {
+					skippedCount++
+					restoredBytes += e.Size
+					tracker.AddBytes(e.Size)
+					tracker.UpdateFile(outRel, e.Size, e.Size, "pulado", "")
+					tracker.IncDoneFiles()
+					continue
+				}
 			} else if info, serr := os.Stat(dest); serr == nil && !info.IsDir() && info.Size() == e.Size {
 				skippedCount++
 				restoredBytes += e.Size

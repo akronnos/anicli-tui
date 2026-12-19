@@ -571,6 +571,40 @@ func (c *Client) OpenDownload(ctx context.Context, remotePath string, start, end
 	return nil, lastErr
 }
 
+// maxIgnoredRangeSkip bounds how far OpenDownloadFrom reads forward when the
+// server ignores the Range header and sends the file from byte 0.
+const maxIgnoredRangeSkip = 8 << 20
+
+// OpenDownloadFrom streams remotePath from byte off to its end. A ranged reply
+// must start at off. When the server ignores the Range header and sends the
+// whole file, up to 8 MiB are skipped to reach off; past that it fails rather
+// than return bytes from the wrong position.
+func (c *Client) OpenDownloadFrom(ctx context.Context, remotePath string, off int64) (io.ReadCloser, error) {
+	resp, err := c.OpenDownload(ctx, remotePath, off, -1)
+	if err != nil {
+		return nil, err
+	}
+	if off <= 0 {
+		return resp.Body, nil
+	}
+	if resp.StatusCode == http.StatusPartialContent {
+		if start, ok := ParseContentRangeStart(resp.Header.Get("Content-Range")); ok && start != off {
+			_ = resp.Body.Close()
+			return nil, fmt.Errorf("Content-Range inesperado (%d, pedido %d)", start, off)
+		}
+		return resp.Body, nil
+	}
+	if off > maxIgnoredRangeSkip {
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("servidor ignorou HTTP Range (offset %d)", off)
+	}
+	if _, err := io.CopyN(io.Discard, resp.Body, off); err != nil {
+		_ = resp.Body.Close()
+		return nil, err
+	}
+	return resp.Body, nil
+}
+
 // ScanFolder recursively walks a remote Anitsu directory using bounded parallel
 // workers (6 concurrent API calls) for fast discovery of large anime trees.
 func (c *Client) ScanFolder(ctx context.Context, root string, onSeen func(count int)) ([]RemoteFile, error) {

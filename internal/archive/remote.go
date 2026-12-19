@@ -1615,11 +1615,16 @@ func (s *RemoteSource) openSingleResumedRangeStream(ctx context.Context, off, le
 		}
 	} else {
 		openFn = func(reqCtx context.Context, curOff, rem int64) (io.ReadCloser, context.CancelFunc, error) {
-			rc, err := s.openRcloneCatStream(reqCtx, curOff, rem, opts.OnStderr)
+			// Give each `rclone cat` its own context so the idle watchdog can
+			// kill a stalled one: closing its pipe alone waits for rclone to
+			// write or exit.
+			catCtx, catCancel := context.WithCancel(reqCtx)
+			rc, err := s.openRcloneCatStream(catCtx, curOff, rem, opts.OnStderr)
 			if err != nil {
+				catCancel()
 				return nil, nil, err
 			}
-			return rc, nil, nil
+			return rc, catCancel, nil
 		}
 	}
 

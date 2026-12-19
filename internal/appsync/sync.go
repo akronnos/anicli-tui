@@ -677,9 +677,9 @@ func computeExecutionPlan(
 		up.Settings = nil
 		up.SettingsRaw = nil
 	}
-	// Preserve unchanged local lists/sessions in upload bundle if remote didn't change? Already in finalLists/finalSessions.
-	// Wait: when ModePush ignores nothing, all final items are populated. What if user ran ModePull?
-	// In ModePull, remoteChanged stays false so upload is never triggered unless ModePull wouldn't upload anyway!
+	// The bundle holds every final item, changed or not. A pull only updates
+	// local data: leave uploadBundle nil so nothing is pushed, even when the
+	// remote bundle is missing.
 	if opts.Mode == ModePull {
 		execPlan.remoteChanged = false
 	} else {

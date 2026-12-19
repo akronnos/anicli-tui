@@ -205,3 +205,72 @@ func TestWorldsubPublicClientListPaginatedScanProbeAndRangeDownload(t *testing.T
 		t.Fatalf("World Cloud client leaked Cookie header")
 	}
 }
+
+// Search hits can sit anywhere in the drive, so their paths must come from the
+// index's /0:id2path, as its own web app does, not from the drive root plus the
+// item's name.
+func TestWorldsubSearchResolvesNestedHitPaths(t *testing.T) {
+	// Answers as the Google Drive Index worker (2.3.7) does: "/<drive>:" plus the
+	// encodeURIComponent'd names joined by "/", folders ending in "/".
+	indexPaths := map[string]string{
+		"enc-folder": "/0:/Letra%20N/No%20Game%20No%20Life/",
+		"enc-ep":     "/0:/Letra%20N/No%20Game%20No%20Life/%5BAnitsu%5D%20NGNL%20-%2001%20(BD).mkv",
+		"enc-top":    "/0:/No%20Game%20No%20Life%20Zero/",
+		"enc-broken": "/undefined:undefined",
+	}
+	var id2pathCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/0:search":
+			_, _ = io.WriteString(w, `{"nextPageToken":null,"curPageIndex":0,"data":{"files":[
+				{"id":"enc-folder","name":"No Game No Life","mimeType":"application/vnd.google-apps.folder"},
+				{"id":"enc-top","name":"No Game No Life Zero","mimeType":"application/vnd.google-apps.folder"},
+				{"id":"enc-gone","name":"No Game No Life OST","mimeType":"application/vnd.google-apps.folder"},
+				{"id":"enc-broken","name":"NGNL Extras","mimeType":"application/vnd.google-apps.folder"},
+				{"id":"enc-ep","name":"[Anitsu] NGNL - 01 (BD).mkv","mimeType":"video/x-matroska","size":"36"}]}}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/0:id2path":
+			id2pathCalls.Add(1)
+			var req struct {
+				ID string `json:"id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			p, ok := indexPaths[req.ID]
+			if !ok {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = io.WriteString(w, `{"message":"Request Failed or Path Not Found","error":"not found"}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"path": "`+p+`"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewPublicClient("")
+	c.SetWorldsubBase(srv.URL)
+	res, err := c.Search(context.Background(), "No Game No Life")
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	want := []SearchResult{
+		{Name: "No Game No Life", Path: "worldsub:/0:/Letra N/No Game No Life", Kind: "pasta"},
+		{Name: "No Game No Life Zero", Path: "worldsub:/0:/No Game No Life Zero", Kind: "pasta"},
+		// The index could not place these two: they keep the drive-root guess.
+		{Name: "No Game No Life OST", Path: "worldsub:/0:/No Game No Life OST", Kind: "pasta"},
+		{Name: "NGNL Extras", Path: "worldsub:/0:/NGNL Extras", Kind: "pasta"},
+		{Name: "[Anitsu] NGNL - 01 (BD).mkv", Path: "worldsub:/0:/Letra N/No Game No Life/[Anitsu] NGNL - 01 (BD).mkv", Kind: "arquivo"},
+	}
+	if len(res.Results) != len(want) {
+		t.Fatalf("got %d results, want %d: %+v", len(res.Results), len(want), res.Results)
+	}
+	for i := range want {
+		if res.Results[i] != want[i] {
+			t.Errorf("result %d = %+v, want %+v", i, res.Results[i], want[i])
+		}
+	}
+	if id2pathCalls.Load() < int32(len(want)) {
+		t.Errorf("id2path called %d times, want one lookup per hit (%d)", id2pathCalls.Load(), len(want))
+	}
+}

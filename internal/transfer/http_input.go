@@ -91,17 +91,24 @@ func StartHTTPReadSeekerServer(
 	}
 
 	var closeOnce sync.Once
+	closed := make(chan struct{})
 	cleanup := func() {
 		closeOnce.Do(func() {
+			close(closed)
 			sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			_ = srv.Shutdown(sctx)
 			_ = ln.Close()
 		})
 	}
+	// Shut down with ctx, but stop waiting once closed: callers open one input
+	// per video under a context that outlives them all.
 	go func() {
-		<-ctx.Done()
-		cleanup()
+		select {
+		case <-ctx.Done():
+			cleanup()
+		case <-closed:
+		}
 	}()
 	go func() {
 		_ = srv.Serve(ln)
@@ -169,11 +176,7 @@ func StartRemoteHTTPInput(ctx context.Context, client *anitsu.Client, remotePath
 		totalSize = pr.Total
 	}
 	return StartStreamHTTPInput(ctx, remotePath, totalSize, func(reqCtx context.Context, off int64) (io.ReadCloser, error) {
-		resp, err := client.OpenDownload(reqCtx, remotePath, off, -1)
-		if err != nil {
-			return nil, err
-		}
-		return resp.Body, nil
+		return client.OpenDownloadFrom(reqCtx, remotePath, off)
 	})
 }
 

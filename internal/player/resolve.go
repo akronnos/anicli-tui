@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -22,10 +21,6 @@ import (
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
-
-// maxRangeSkip bounds how far we drain an upstream that ignored a Range
-// request before giving up (serving wrong bytes is never an option).
-const maxRangeSkip = 8 << 20
 
 // ResolveOptions configures how targets become playable items.
 type ResolveOptions struct {
@@ -336,29 +331,7 @@ func resolveAnitsu(ctx context.Context, target string, opts ResolveOptions) ([]I
 // request (cookie and session refresh stay inside the process).
 func anitsuOpener(c *anitsu.Client, remotePath string) func(context.Context, int64) (io.ReadCloser, error) {
 	return func(ctx context.Context, off int64) (io.ReadCloser, error) {
-		resp, err := c.OpenDownload(ctx, remotePath, off, -1)
-		if err != nil {
-			return nil, err
-		}
-		if off > 0 {
-			if resp.StatusCode == http.StatusPartialContent {
-				if start, ok := anitsu.ParseContentRangeStart(resp.Header.Get("Content-Range")); ok && start != off {
-					_ = resp.Body.Close()
-					return nil, fmt.Errorf("Content-Range inesperado (%d, pedido %d)", start, off)
-				}
-			} else {
-				// The upstream ignored Range: skip forward instead of serving wrong bytes.
-				if off > maxRangeSkip {
-					_ = resp.Body.Close()
-					return nil, fmt.Errorf("servidor ignorou HTTP Range (offset %d)", off)
-				}
-				if _, err := io.CopyN(io.Discard, resp.Body, off); err != nil {
-					_ = resp.Body.Close()
-					return nil, err
-				}
-			}
-		}
-		return resp.Body, nil
+		return c.OpenDownloadFrom(ctx, remotePath, off)
 	}
 }
 

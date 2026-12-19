@@ -11,7 +11,7 @@
 - option to specify container name for stream mode
 - if omitted, use the anime directory name, still including it inside the container
 - remote backup directory mirrors Anitsu's structure (`0-9`, `Letra A`..`Letra Z`)
-- option to download/stream OST into `<Anime>/OST/*` alongside episodes
+- option to download/stream OST into `<Anime>/OST/*` alongside episodes (`<Anime>/<Season>/OST/*` for multi-season anime, matched by season number or year)
 - ENV var for non-interactive password
 - Setting default password
 - Default remote cloud path
@@ -26,5 +26,5 @@
 - Download/upload optimization for maximum speed
 
 ## Downloaded files structure
-- files are bundled inside their anime directory (preserving nested release/season subfolders, optional `cover.jpg`, and `OST/*` directly under it)
+- files are bundled inside their anime directory (preserving nested release/season subfolders, optional `cover.jpg`, and `OST/*` directly under it, or under each season folder for multi-season anime)
 

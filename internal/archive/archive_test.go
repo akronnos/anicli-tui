@@ -747,6 +747,110 @@ func TestRestoreWithFFmpegHTTPReencodeAndSkip(t *testing.T) {
 	}
 }
 
+// Rerunning a restore with re-encoding must skip the videos the codec rules
+// kept as they were. Those are restored byte for byte under their own name,
+// and the check for a finished re-encode (a file whose size differs from the
+// original) never matched them, so every rerun downloaded them again.
+func TestRestoreRerunSkipsVideosTheCodecRulesKept(t *testing.T) {
+	ffmpegBin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe not available")
+	}
+	rcloneBin, err := exec.LookPath("rclone")
+	if err != nil {
+		t.Skip("rclone not available")
+	}
+
+	// Both H.264, which the rules below keep: an .mp4 (a re-encode would be
+	// written as ep01.mkv) and an .mkv (a re-encode would take its name).
+	tmp := t.TempDir()
+	files := map[string][]byte{}
+	for _, name := range []string{"ep01.mp4", "ep02.mkv"} {
+		p := filepath.Join(tmp, name)
+		out, cerr := exec.Command(ffmpegBin, "-y", "-hide_banner", "-loglevel", "error",
+			"-f", "lavfi", "-i", "color=c=teal:s=160x120:d=1",
+			"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", p).CombinedOutput()
+		if cerr != nil {
+			t.Skipf("unable to create H.264 input %s: %v (%s)", name, cerr, out)
+		}
+		data, rerr := os.ReadFile(p)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		files["Show/"+name] = data
+	}
+	const pass = "rerun-skip-pass!"
+	archFile := filepath.Join(tmp, "remote", "Show.tar.enc")
+	buildTestArchiveFile(t, archFile, pass, files, []string{"Show/ep01.mp4", "Show/ep02.mkv"})
+
+	for _, httpInput := range []bool{true, false} {
+		t.Run(fmt.Sprintf("http_input=%v", httpInput), func(t *testing.T) {
+			out := filepath.Join(tmp, fmt.Sprintf("out-%v", httpInput))
+			opts := archive.RestoreOptions{
+				DestDir:   out,
+				Password:  pass,
+				RcloneBin: rcloneBin,
+				Reencode: transfer.ReencodeOptions{
+					Enabled:    true,
+					HTTPInput:  httpInput,
+					SkipCodecs: []string{"h264"},
+					VideoCodec: "libx265",
+					Preset:     "ultrafast",
+				},
+			}
+			first, err := archive.Restore(context.Background(), ":local:"+archFile, opts)
+			if err != nil {
+				t.Fatalf("first restore: %v", err)
+			}
+			if first.Files != 2 || first.Skipped != 0 {
+				t.Fatalf("first restore: files=%d skipped=%d, want both videos restored", first.Files, first.Skipped)
+			}
+			for rel, want := range files {
+				got, rerr := os.ReadFile(filepath.Join(out, filepath.FromSlash(rel)))
+				if rerr != nil || !bytes.Equal(got, want) {
+					t.Fatalf("%s not restored verbatim (err=%v)", rel, rerr)
+				}
+			}
+
+			second, err := archive.Restore(context.Background(), ":local:"+archFile, opts)
+			if err != nil {
+				t.Fatalf("rerun: %v", err)
+			}
+			if second.Files != 0 || second.Skipped != 2 {
+				t.Fatalf("rerun: files=%d skipped=%d, want both videos skipped instead of downloaded again", second.Files, second.Skipped)
+			}
+		})
+	}
+
+	// A byte-for-byte copy the rules would re-encode (here left by a restore
+	// without re-encoding; only HEVC is kept) still gets re-encoded.
+	t.Run("copy the rules re-encode", func(t *testing.T) {
+		out := filepath.Join(tmp, "out-plain")
+		if _, err := archive.Restore(context.Background(), ":local:"+archFile, archive.RestoreOptions{
+			DestDir: out, Password: pass, RcloneBin: rcloneBin, SelectPaths: []string{"Show/ep01.mp4"},
+		}); err != nil {
+			t.Fatalf("plain restore: %v", err)
+		}
+		res, err := archive.Restore(context.Background(), ":local:"+archFile, archive.RestoreOptions{
+			DestDir: out, Password: pass, RcloneBin: rcloneBin, SelectPaths: []string{"Show/ep01.mp4"},
+			Reencode: transfer.ReencodeOptions{Enabled: true, VideoCodec: "libx265", CRF: 30, Preset: "ultrafast"},
+		})
+		if err != nil {
+			t.Fatalf("re-encode restore: %v", err)
+		}
+		if res.Files != 1 || res.Skipped != 0 {
+			t.Fatalf("re-encode restore: files=%d skipped=%d, want the H.264 copy re-encoded", res.Files, res.Skipped)
+		}
+		vinfo, err := inspect.InspectLocal(context.Background(), filepath.Join(out, "Show", "ep01.mkv"))
+		if err != nil || len(vinfo.Video) == 0 || vinfo.Video[0].Codec != "HEVC" {
+			t.Fatalf("expected HEVC Show/ep01.mkv, got info=%+v err=%v", vinfo, err)
+		}
+	})
+}
+
 func TestMixedDownloadAndStreamDestOverridePlacesRemoteAndLocalInsideTargetSubfolder(t *testing.T) {
 	rcloneBin, err := exec.LookPath("rclone")
 	if err != nil {
