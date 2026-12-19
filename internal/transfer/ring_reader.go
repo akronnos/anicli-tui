@@ -68,10 +68,15 @@ type OrderedRangeReader struct {
 	fetcher   RangeFetchFunc
 	totalSize int64
 	chunkSize int64
-	threads   int
-	maxSlots  int
-	numChunks int64
-	tracker   *Tracker
+	// chunkStarts, when set, lists each chunk's first byte (ascending, from 0);
+	// chunks then end where the next one starts instead of every chunkSize
+	// bytes. It lets one reader span several files without a chunk crossing
+	// from one file into the next.
+	chunkStarts []int64
+	threads     int
+	maxSlots    int
+	numChunks   int64
+	tracker     *Tracker
 
 	mu              sync.Mutex
 	cond            *sync.Cond
@@ -106,34 +111,80 @@ func NewOrderedRangeReader(
 	tracker *Tracker,
 ) *OrderedRangeReader {
 	fetcher := func(reqCtx context.Context, start, end int64, dst []byte) error {
-		fetchCtx, fetchCancel := context.WithCancel(reqCtx)
-		defer fetchCancel()
+		return fetchRemoteRange(reqCtx, client, remotePath, totalSize, start, end, dst)
+	}
+	return NewFuncOrderedRangeReader(parent, totalSize, threads, chunkSize, ramBudgetBytes, tracker, fetcher)
+}
 
-		resp, err := client.OpenDownload(fetchCtx, remotePath, start, end)
-		if err != nil {
-			return err
-		}
-		if resp.StatusCode == http.StatusOK {
-			_ = resp.Body.Close()
-			return anitsu.ErrRangeIgnored
-		}
-		if resp.StatusCode != http.StatusPartialContent {
-			_ = resp.Body.Close()
-			return fmt.Errorf("HTTP %d para range %d-%d", resp.StatusCode, start, end)
-		}
+// fetchRemoteRange reads bytes [start, end] of an Anitsu Cloud file of
+// fileSize bytes into dst. A 200 reply (the server sent the whole file) is
+// accepted only when the request covered the whole file anyway, as servers may
+// answer that way; otherwise it reports anitsu.ErrRangeIgnored.
+func fetchRemoteRange(ctx context.Context, client *anitsu.Client, remotePath string, fileSize, start, end int64, dst []byte) error {
+	fetchCtx, fetchCancel := context.WithCancel(ctx)
+	defer fetchCancel()
+
+	resp, err := client.OpenDownload(fetchCtx, remotePath, start, end)
+	if err != nil {
+		return err
+	}
+	switch resp.StatusCode {
+	case http.StatusPartialContent:
 		if crStart, ok := anitsu.ParseContentRangeStart(resp.Header.Get("Content-Range")); !ok || crStart != start {
 			_ = resp.Body.Close()
 			return fmt.Errorf("Content-Range inesperado (%s)", resp.Header.Get("Content-Range"))
 		}
-
-		_, rerr := ReadFullWithIdleTimeout(fetchCtx, resp.Body, fetchCancel, dst, GetReadIdleTimeout())
-		_ = resp.Body.Close()
-		if errors.Is(rerr, ErrReadIdleTimeout) {
-			client.CloseIdleDownloads()
+	case http.StatusOK:
+		wholeFile := start == 0 && end == fileSize-1 && (resp.ContentLength < 0 || resp.ContentLength == fileSize)
+		if !wholeFile {
+			_ = resp.Body.Close()
+			return anitsu.ErrRangeIgnored
 		}
-		return rerr
+	default:
+		_ = resp.Body.Close()
+		return fmt.Errorf("HTTP %d para range %d-%d", resp.StatusCode, start, end)
 	}
-	return NewFuncOrderedRangeReader(parent, totalSize, threads, chunkSize, ramBudgetBytes, tracker, fetcher)
+
+	_, rerr := ReadFullWithIdleTimeout(fetchCtx, resp.Body, fetchCancel, dst, GetReadIdleTimeout())
+	_ = resp.Body.Close()
+	if errors.Is(rerr, ErrReadIdleTimeout) {
+		client.CloseIdleDownloads()
+	}
+	return rerr
+}
+
+// newChunkTableRangeReader is NewFuncOrderedRangeReader with explicit chunk
+// boundaries: chunkStarts lists each chunk's first byte (ascending, from 0)
+// and every chunk ends where the next starts, the last at totalSize-1.
+// chunkSize is the largest chunk; it sizes the slots and pooled buffers.
+func newChunkTableRangeReader(
+	parent context.Context,
+	totalSize int64,
+	chunkStarts []int64,
+	threads int,
+	chunkSize int64,
+	ramBudgetBytes int64,
+	tracker *Tracker,
+	fetcher RangeFetchFunc,
+) *OrderedRangeReader {
+	return newOrderedRangeReader(parent, totalSize, chunkSize, chunkStarts, int64(len(chunkStarts)), threads, ramBudgetBytes, tracker, fetcher)
+}
+
+// chunkRange returns the inclusive byte range of chunk idx.
+func (r *OrderedRangeReader) chunkRange(idx int64) (start, end int64) {
+	if r.chunkStarts != nil {
+		start = r.chunkStarts[idx]
+		if idx+1 < int64(len(r.chunkStarts)) {
+			return start, r.chunkStarts[idx+1] - 1
+		}
+		return start, r.totalSize - 1
+	}
+	start = idx * r.chunkSize
+	end = start + r.chunkSize - 1
+	if end >= r.totalSize {
+		end = r.totalSize - 1
+	}
+	return start, end
 }
 
 // NewFuncOrderedRangeReader creates a bounded-RAM parallel Range reader backed
@@ -147,26 +198,37 @@ func NewFuncOrderedRangeReader(
 	tracker *Tracker,
 	fetcher RangeFetchFunc,
 ) *OrderedRangeReader {
-	if threads < 1 {
-		threads = 1
-	}
 	if chunkSize < 256*1024 {
 		chunkSize = 256 * 1024
 	}
 	if totalSize > 0 && chunkSize > totalSize {
 		chunkSize = totalSize
 	}
-	maxSlots := int(ramBudgetBytes / chunkSize)
-	if maxSlots < threads {
-		maxSlots = threads
-	}
-	if maxSlots < 2 {
-		maxSlots = 2
-	}
 	numChunks := int64(0)
 	if totalSize > 0 {
 		numChunks = (totalSize + chunkSize - 1) / chunkSize
 	}
+	return newOrderedRangeReader(parent, totalSize, chunkSize, nil, numChunks, threads, ramBudgetBytes, tracker, fetcher)
+}
+
+func newOrderedRangeReader(
+	parent context.Context,
+	totalSize int64,
+	chunkSize int64,
+	chunkStarts []int64,
+	numChunks int64,
+	threads int,
+	ramBudgetBytes int64,
+	tracker *Tracker,
+	fetcher RangeFetchFunc,
+) *OrderedRangeReader {
+	if threads < 1 {
+		threads = 1
+	}
+	if chunkSize < 1 {
+		chunkSize = 1
+	}
+	maxSlots := max(int(ramBudgetBytes/chunkSize), threads, 2)
 	if int64(maxSlots) > numChunks && numChunks > 0 {
 		maxSlots = int(numChunks)
 	}
@@ -181,6 +243,7 @@ func NewFuncOrderedRangeReader(
 		fetcher:         fetcher,
 		totalSize:       totalSize,
 		chunkSize:       chunkSize,
+		chunkStarts:     chunkStarts,
 		threads:         threads,
 		maxSlots:        maxSlots,
 		numChunks:       numChunks,
@@ -194,6 +257,16 @@ func NewFuncOrderedRangeReader(
 	}
 	r.cond = sync.NewCond(&r.mu)
 	return r
+}
+
+// Start launches the fetch workers now instead of on the first Read, so the
+// ring fills while the caller is still busy with something else.
+func (r *OrderedRangeReader) Start() {
+	r.mu.Lock()
+	if !r.started {
+		r.start()
+	}
+	r.mu.Unlock()
 }
 
 func (r *OrderedRangeReader) start() {
@@ -274,11 +347,7 @@ func (r *OrderedRangeReader) worker() {
 		r.nextFetch++
 		r.mu.Unlock()
 
-		start := chunkIdx * r.chunkSize
-		end := start + r.chunkSize - 1
-		if end >= r.totalSize {
-			end = r.totalSize - 1
-		}
+		start, end := r.chunkRange(chunkIdx)
 		expected := int(end - start + 1)
 
 		buf, err := r.fetchChunkWithRetry(chunkIdx, start, end, expected)

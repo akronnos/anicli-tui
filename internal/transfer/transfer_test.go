@@ -2238,8 +2238,21 @@ func TestParallelDownloadResumesFromPartState(t *testing.T) {
 	const remote = "Animes/Letra S/Show/ep01.mkv"
 	inner := mockAnitsuServer(map[string][]byte{remote: data}, true)
 	defer inner.Close()
-	var served atomic.Int64
+	var (
+		served    atomic.Int64
+		minStart  atomic.Int64
+		rangeReqs atomic.Int64
+	)
+	minStart.Store(total)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if spec, ok := strings.CutPrefix(r.Header.Get("Range"), "bytes="); ok {
+			lo, _, _ := strings.Cut(spec, "-")
+			if start, err := strconv.ParseInt(lo, 10, 64); err == nil {
+				rangeReqs.Add(1)
+				for cur := minStart.Load(); start < cur && !minStart.CompareAndSwap(cur, start); cur = minStart.Load() {
+				}
+			}
+		}
 		inner.Config.Handler.ServeHTTP(countingResponseWriter{w, &served}, r)
 	}))
 	defer srv.Close()
@@ -2275,8 +2288,16 @@ func TestParallelDownloadResumesFromPartState(t *testing.T) {
 	if err != nil || !bytes.Equal(got, data) {
 		t.Fatalf("resumed file differs from source (err=%v)", err)
 	}
-	if want := int64(total/2 - seg1Done); served.Load() != want {
-		t.Fatalf("resume fetched %d bytes, want exactly the %d missing ones", served.Load(), want)
+	// Only the missing bytes may be asked for. The second connection may split
+	// them with the first (work stealing), and over loopback the first one's
+	// reply past the split is already sent by then, so the byte count can
+	// exceed the missing bytes, but no request may reach into finished ones.
+	missingFrom := int64(total/2 + seg1Done)
+	if rangeReqs.Load() == 0 || minStart.Load() < missingFrom {
+		t.Fatalf("resume requested from offset %d (%d range requests), want only offsets >= %d", minStart.Load(), rangeReqs.Load(), missingFrom)
+	}
+	if want := int64(total/2 - seg1Done); served.Load() < want || served.Load() > 2*want {
+		t.Fatalf("resume fetched %d bytes, want the %d missing ones (at most twice that with a split)", served.Load(), want)
 	}
 	for _, leftover := range []string{dest + ".part", dest + ".part.state"} {
 		if _, err := os.Stat(leftover); !os.IsNotExist(err) {

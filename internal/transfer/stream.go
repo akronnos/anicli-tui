@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -969,6 +971,22 @@ func StreamPlanToWriter(
 	}
 	copyBuf := make([]byte, 256*1024)
 
+	// One reader prefetches every remote file in plan order, so connections
+	// stay busy across file boundaries and files smaller than a chunk are
+	// fetched in parallel instead of one request at a time. It is dropped
+	// for the per-file path if the server turns out to ignore Range.
+	var shared *OrderedRangeReader
+	if threads > 1 && client != nil {
+		if shared = newPlanRangeReader(ctx, client, plan.Items, threads, chunkSize, ramBudget, tracker); shared != nil {
+			shared.Start()
+			defer func() {
+				if shared != nil { // nil once dropped for the per-file path
+					_ = shared.Close()
+				}
+			}()
+		}
+	}
+
 	for _, it := range plan.Items {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -1037,11 +1055,35 @@ func StreamPlanToWriter(
 				return fmt.Errorf("transmitir %s: %w", it.RelPath, serr)
 			}
 		default:
-			if err := streamRemoteFileToTar(ctx, client, it, tw, copyBuf, threads, chunkSize, ramBudget, tracker); err != nil {
-				if tracker != nil {
-					tracker.UpdateFile(it.RelPath, -1, it.Size, "erro", err.Error())
+			var (
+				written int64
+				err     error
+			)
+			if shared != nil {
+				written, err = copySharedToTar(ctx, shared, it, tw, copyBuf, tracker)
+				if errors.Is(err, anitsu.ErrRangeIgnored) {
+					// Some file in the plan came back whole instead of ranged.
+					// Finish this one from where it stopped and send the rest
+					// file by file, which falls back to plain sequential GETs.
+					_ = shared.Close()
+					shared = nil
+					err = streamRemoteFileToTarFrom(ctx, client, it, written, tw, copyBuf, threads, chunkSize, ramBudget, tracker)
 				}
-				return fmt.Errorf("transmitir %s: %w", it.RelPath, err)
+			} else {
+				err = streamRemoteFileToTar(ctx, client, it, tw, copyBuf, threads, chunkSize, ramBudget, tracker)
+			}
+			if err != nil {
+				failed := it.RelPath
+				var se *spanFetchError
+				if errors.As(err, &se) {
+					// The prefetcher failed on a later file while this one
+					// was being sent: name the file that actually failed.
+					failed = se.RelPath
+				}
+				if tracker != nil {
+					tracker.UpdateFile(failed, -1, 0, "erro", err.Error())
+				}
+				return fmt.Errorf("transmitir %s: %w", failed, err)
 			}
 		}
 		if tracker != nil {
@@ -1171,10 +1213,166 @@ func streamRemoteFileToTar(
 			return copyErr
 		}
 	}
+	return streamRemoteSequentialToTar(ctx, client, it, 0, tw, copyBuf, tracker)
+}
 
-	// Sequential fallback (supports resume with idle-read watchdog if connection drops mid-file!)
+// streamRemoteFileToTarFrom sends it from byte startAt on: the whole file
+// through streamRemoteFileToTar, or the rest of a file another reader stopped
+// in the middle of over one resumed sequential request.
+func streamRemoteFileToTarFrom(
+	ctx context.Context,
+	client *anitsu.Client,
+	it paths.PlannedItem,
+	startAt int64,
+	tw *tar.Writer,
+	copyBuf []byte,
+	threads int,
+	chunkSize int64,
+	ramBudget int64,
+	tracker *Tracker,
+) error {
+	if startAt <= 0 {
+		return streamRemoteFileToTar(ctx, client, it, tw, copyBuf, threads, chunkSize, ramBudget, tracker)
+	}
+	return streamRemoteSequentialToTar(ctx, client, it, startAt, tw, copyBuf, tracker)
+}
+
+// isRemoteSpan reports whether StreamPlanToWriter downloads it from the
+// Anitsu/World Cloud API (as opposed to a local file, stream, cover or dir).
+func isRemoteSpan(it paths.PlannedItem) bool {
+	return !it.IsDir && !it.IsCover && it.LocalPath == "" && it.OpenStream == nil && it.Size > 0
+}
+
+// spanFetchError tags a shared-reader failure with the file it happened in,
+// which can be a later file than the one being written when it surfaces.
+type spanFetchError struct {
+	RelPath string
+	Err     error
+}
+
+func (e *spanFetchError) Error() string { return e.Err.Error() }
+func (e *spanFetchError) Unwrap() error { return e.Err }
+
+// newPlanRangeReader returns one OrderedRangeReader over every remote file of
+// items, back to back in plan order, or nil when there are none. Chunks never
+// cross from one file into the next, so a file smaller than a chunk is
+// fetched in one request alongside its neighbours.
+func newPlanRangeReader(
+	ctx context.Context,
+	client *anitsu.Client,
+	items []paths.PlannedItem,
+	threads int,
+	chunkSize int64,
+	ramBudget int64,
+	tracker *Tracker,
+) *OrderedRangeReader {
+	fetch := func(ctx context.Context, it paths.PlannedItem, start, end int64, dst []byte) error {
+		return fetchRemoteRange(ctx, client, it.RemotePath, it.Size, start, end, dst)
+	}
+	return newPlanRangeReaderFunc(ctx, items, threads, chunkSize, ramBudget, tracker, fetch)
+}
+
+// newPlanRangeReaderFunc is newPlanRangeReader with the per-file range fetch
+// supplied by the caller (start and end are offsets inside it).
+func newPlanRangeReaderFunc(
+	ctx context.Context,
+	items []paths.PlannedItem,
+	threads int,
+	chunkSize int64,
+	ramBudget int64,
+	tracker *Tracker,
+	fetch func(ctx context.Context, it paths.PlannedItem, start, end int64, dst []byte) error,
+) *OrderedRangeReader {
+	type span struct {
+		item paths.PlannedItem
+		base int64
+	}
 	var (
-		written         int64
+		spans  []span
+		starts []int64
+		total  int64
+	)
+	for _, it := range items {
+		if !isRemoteSpan(it) {
+			continue
+		}
+		spans = append(spans, span{item: it, base: total})
+		for off := int64(0); off < it.Size; off += chunkSize {
+			starts = append(starts, total+off)
+		}
+		total += it.Size
+	}
+	if len(spans) == 0 {
+		return nil
+	}
+	fetcher := func(reqCtx context.Context, start, end int64, dst []byte) error {
+		i := sort.Search(len(spans), func(i int) bool { return spans[i].base+spans[i].item.Size > start })
+		sp := spans[i]
+		err := fetch(reqCtx, sp.item, start-sp.base, end-sp.base, dst)
+		if err == nil {
+			return nil
+		}
+		// The reader unwraps FatalRangeError before reporting it, so the file
+		// tag must go inside it to survive.
+		var fatal FatalRangeError
+		if errors.As(err, &fatal) {
+			return FatalRangeError{Err: &spanFetchError{RelPath: sp.item.RelPath, Err: fatal.Err}}
+		}
+		return &spanFetchError{RelPath: sp.item.RelPath, Err: err}
+	}
+	return newChunkTableRangeReader(ctx, total, starts, threads, chunkSize, ramBudget, tracker, fetcher)
+}
+
+// copySharedToTar copies the next it.Size bytes of the shared plan reader
+// (exactly the bytes of it) into tw and reports how many it wrote.
+func copySharedToTar(
+	ctx context.Context,
+	rr *OrderedRangeReader,
+	it paths.PlannedItem,
+	tw *tar.Writer,
+	copyBuf []byte,
+	tracker *Tracker,
+) (int64, error) {
+	var written int64
+	for written < it.Size {
+		if ctx.Err() != nil {
+			return written, ctx.Err()
+		}
+		want := min(int64(len(copyBuf)), it.Size-written)
+		n, err := rr.Read(copyBuf[:want])
+		if n > 0 {
+			if _, werr := tw.Write(copyBuf[:n]); werr != nil {
+				return written, werr
+			}
+			written += int64(n)
+			if tracker != nil {
+				tracker.SetCurrentFile(it.RelPath, written, it.Size)
+			}
+		}
+		if err != nil && written < it.Size {
+			if errors.Is(err, io.EOF) {
+				return written, fmt.Errorf("tamanho incorreto transmitido: %d != %d", written, it.Size)
+			}
+			return written, err
+		}
+	}
+	return written, nil
+}
+
+// streamRemoteSequentialToTar sends it from byte startAt to its end over a
+// single GET with idle watchdog, reconnecting with Range from where it
+// stopped if the connection drops mid-file.
+func streamRemoteSequentialToTar(
+	ctx context.Context,
+	client *anitsu.Client,
+	it paths.PlannedItem,
+	startAt int64,
+	tw *tar.Writer,
+	copyBuf []byte,
+	tracker *Tracker,
+) error {
+	var (
+		written         = startAt
 		consecutiveErrs int
 		retryMsg        string
 	)
@@ -1204,10 +1402,18 @@ func streamRemoteFileToTar(
 			SleepTransferBackoff(ctx, consecutiveErrs-1)
 			continue
 		}
-		if written > 0 && resp.StatusCode != 206 {
+		if written > 0 && resp.StatusCode != http.StatusPartialContent {
 			_ = resp.Body.Close()
 			reqCancel()
 			return errors.New("conexão interrompida durante stream sequencial e servidor não suportou Range para retomar")
+		}
+		if written > 0 {
+			// Bytes from any other offset would land in the tar unnoticed.
+			if crStart, ok := anitsu.ParseContentRangeStart(resp.Header.Get("Content-Range")); !ok || crStart != written {
+				_ = resp.Body.Close()
+				reqCancel()
+				return fmt.Errorf("Content-Range inesperado ao retomar stream (%s, esperado início %d)", resp.Header.Get("Content-Range"), written)
+			}
 		}
 		var readErr error
 		for {

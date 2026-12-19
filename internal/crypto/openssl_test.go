@@ -66,9 +66,14 @@ func TestOpenSSLEncryptDecryptRoundtripAndExactSize(t *testing.T) {
 		}
 	}
 
-	// Wrong password must fail padding check
+	// Wrong password must fail padding check. The salt is fixed: with a
+	// random one, the garbage the wrong key decrypts to ends in valid PKCS#7
+	// padding about once in 256 runs, and this test failed at random.
 	var encBuf bytes.Buffer
-	ew, _ := NewEncryptWriter(&encBuf, pass)
+	ew, err := NewEncryptWriterWithSalt(&encBuf, pass, []byte("anicli01"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, _ = ew.Write([]byte("conteudo confidencial de teste para anicli"))
 	_ = ew.Close()
 	dr, err := NewDecryptReader(bytes.NewReader(encBuf.Bytes()), "senha-errada")

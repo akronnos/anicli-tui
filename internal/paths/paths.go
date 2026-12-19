@@ -5,8 +5,10 @@ import (
 	"io"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // PlannedItem maps an Anitsu remote path (or local upload path / cover virtual
@@ -492,16 +494,10 @@ func isAllASCII4Digits(s string) bool {
 
 // SortPlanned sorts planned items naturally by directory and filename (covers first).
 func SortPlanned(items []PlannedItem) {
-	// Insertion sort preserves deterministic order cleanly for typical batch sizes.
-	for i := 1; i < len(items); i++ {
-		cur := items[i]
-		j := i - 1
-		for j >= 0 && comparePlanned(cur, items[j]) < 0 {
-			items[j+1] = items[j]
-			j--
-		}
-		items[j+1] = cur
-	}
+	// Stable, so items that compare equal keep their order. (This was an
+	// insertion sort, which gives the same order but is quadratic: about 15 s
+	// for a 12,000-file list on a desktop CPU.)
+	slices.SortStableFunc(items, comparePlanned)
 }
 
 func comparePlanned(a, b PlannedItem) int {
@@ -586,37 +582,36 @@ func SafeName(name string) string {
 }
 
 // NaturalCompare compares strings in human order (e.g. "ep2" < "ep10"), case-insensitive.
+// Digit runs compare by value in any script ("第９話" < "第１０話"), then
+// shorter first ("1" < "01"); against anything else a digit sorts where '0'
+// does. That keeps the order consistent (transitive), which sorting needs.
 func NaturalCompare(a, b string) int {
-	ra, rb := []rune(a), []rune(b)
 	ia, ib := 0, 0
-	for ia < len(ra) && ib < len(rb) {
-		ca, cb := ra[ia], rb[ib]
-		if unicode.IsDigit(ca) && unicode.IsDigit(cb) {
-			var na, nb uint64
-			sa, sb := ia, ib
-			for ia < len(ra) && unicode.IsDigit(ra[ia]) {
-				na = na*10 + uint64(ra[ia]-'0')
-				ia++
-			}
-			for ib < len(rb) && unicode.IsDigit(rb[ib]) {
-				nb = nb*10 + uint64(rb[ib]-'0')
-				ib++
-			}
-			if na != nb {
-				if na < nb {
-					return -1
-				}
-				return 1
+	for ia < len(a) && ib < len(b) {
+		ca, wa := utf8.DecodeRuneInString(a[ia:])
+		cb, wb := utf8.DecodeRuneInString(b[ib:])
+		da, db := unicode.IsDigit(ca), unicode.IsDigit(cb)
+		if da && db {
+			ea, la := digitRunEnd(a, ia)
+			eb, lb := digitRunEnd(b, ib)
+			if c := compareDigitRuns(a[ia:ea], b[ib:eb]); c != 0 {
+				return c
 			}
 			// Tie-break on leading zeros length
-			la, lb := ia-sa, ib-sb
 			if la != lb {
 				if la < lb {
 					return -1
 				}
 				return 1
 			}
+			ia, ib = ea, eb
 			continue
+		}
+		if da {
+			ca = '0'
+		}
+		if db {
+			cb = '0'
 		}
 		la, lb := unicode.ToLower(ca), unicode.ToLower(cb)
 		if la != lb {
@@ -625,15 +620,79 @@ func NaturalCompare(a, b string) int {
 			}
 			return 1
 		}
-		ia++
-		ib++
+		ia += wa
+		ib += wb
 	}
 	switch {
-	case ia == len(ra) && ib == len(rb):
+	case ia >= len(a) && ib >= len(b):
 		return 0
-	case ia == len(ra):
+	case ia >= len(a):
 		return -1
 	default:
 		return 1
 	}
+}
+
+// digitRunEnd returns the byte offset just past the digits starting at byte i
+// of s, and how many digits (runes) there are.
+func digitRunEnd(s string, i int) (end, runes int) {
+	for i < len(s) {
+		r, w := utf8.DecodeRuneInString(s[i:])
+		if !unicode.IsDigit(r) {
+			break
+		}
+		i += w
+		runes++
+	}
+	return i, runes
+}
+
+// compareDigitRuns compares two runs of digits by numeric value, digit by
+// digit, so runs of any length compare without overflow.
+func compareDigitRuns(a, b string) int {
+	a, b = trimZeroDigits(a), trimZeroDigits(b)
+	if na, nb := utf8.RuneCountInString(a), utf8.RuneCountInString(b); na != nb {
+		if na < nb {
+			return -1
+		}
+		return 1
+	}
+	for len(a) > 0 {
+		ra, wa := utf8.DecodeRuneInString(a)
+		rb, wb := utf8.DecodeRuneInString(b)
+		if va, vb := digitValue(ra), digitValue(rb); va != vb {
+			if va < vb {
+				return -1
+			}
+			return 1
+		}
+		a, b = a[wa:], b[wb:]
+	}
+	return 0
+}
+
+func trimZeroDigits(s string) string {
+	for len(s) > 0 {
+		r, w := utf8.DecodeRuneInString(s)
+		if digitValue(r) != 0 {
+			break
+		}
+		s = s[w:]
+	}
+	return s
+}
+
+// digitValue returns the value (0-9) of a decimal digit in any script.
+// Unicode encodes every script's digits 0 to 9 in one contiguous run (some
+// runs hold several sets back to back), so the value is the distance from
+// the start of the run, modulo 10.
+func digitValue(r rune) int {
+	if r >= '0' && r <= '9' {
+		return int(r - '0')
+	}
+	start := r
+	for unicode.IsDigit(start - 1) {
+		start--
+	}
+	return int(r-start) % 10
 }

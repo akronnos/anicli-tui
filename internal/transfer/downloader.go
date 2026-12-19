@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -32,6 +33,11 @@ type partSegment struct {
 	Start int64 `json:"start"`
 	End   int64 `json:"end"`
 	Done  int64 `json:"done"`
+
+	// In memory only. claimed is Done plus the write in progress: a split
+	// never hands out bytes below it. owned marks a segment a worker is on.
+	claimed int64
+	owned   bool
 }
 
 type partState struct {
@@ -775,7 +781,8 @@ func downloadParallelWriteAt(
 		firstErr error
 		errMu    sync.Mutex
 	)
-	for _, seg := range state.Segments {
+	for i, seg := range state.Segments {
+		state.Segments[i].claimed = seg.Done
 		if seg.Done > 0 {
 			fileDone.Add(seg.Done)
 			tracker.AddBytes(seg.Done)
@@ -813,124 +820,155 @@ func downloadParallelWriteAt(
 		}
 	}()
 
-	var wg sync.WaitGroup
-	for idx := range state.Segments {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			tracker.AddActiveWorkers(1)
-			defer tracker.AddActiveWorkers(-1)
+	setErr := func(err error) {
+		errMu.Lock()
+		if firstErr == nil {
+			firstErr = err
+			cancel()
+		}
+		errMu.Unlock()
+	}
 
+	// claimSegment hands a worker the next piece of the file: a segment
+	// nobody is downloading yet (one left by an earlier run, or a fresh
+	// plan's), or else the second half of the segment with the most bytes
+	// left. Splitting is what keeps every connection busy until the end: with
+	// fixed segments, the file finishes only when the slowest connection does
+	// while the others sit idle. A split never hands out bytes below the
+	// owner's claimed mark, so the owner and the new segment never write the
+	// same bytes.
+	claimSegment := func() (int, bool) {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		if dlCtx.Err() != nil {
+			return 0, false
+		}
+		for i := range state.Segments {
+			seg := &state.Segments[i]
+			if !seg.owned && seg.Done < seg.End-seg.Start+1 {
+				seg.owned = true
+				seg.claimed = seg.Done
+				return i, true
+			}
+		}
+		best, bestLeft := -1, int64(0)
+		for i := range state.Segments {
+			seg := &state.Segments[i]
+			if left := seg.End - (seg.Start + seg.claimed) + 1; seg.owned && left > bestLeft {
+				best, bestLeft = i, left
+			}
+		}
+		if best < 0 || bestLeft < 2*minPartSize {
+			return 0, false
+		}
+		victim := &state.Segments[best]
+		mid := victim.Start + victim.claimed + bestLeft/2
+		state.Segments = append(state.Segments, partSegment{Start: mid, End: victim.End, owned: true})
+		state.Segments[best].End = mid - 1
+		return len(state.Segments) - 1, true
+	}
+
+	// runSegment downloads segment i until it is complete, retrying dropped or
+	// stalled connections. The segment can shrink meanwhile (another worker
+	// took its tail), so its end is always read back under the lock.
+	runSegment := func(i int, buf []byte) error {
+		var (
+			lastErr  error
+			retryMsg string
+			stalls   int
+		)
+		const (
+			maxStalls   = 8
+			maxAttempts = 32
+		)
+		for attempt := 0; attempt < maxAttempts && stalls < maxStalls; attempt++ {
+			if dlCtx.Err() != nil {
+				return nil
+			}
+			if !tracker.WaitIfPaused(dlCtx.Done()) {
+				return nil
+			}
+			if attempt > 0 {
+				SleepTransferBackoff(dlCtx, stalls)
+				if dlCtx.Err() != nil {
+					return nil
+				}
+				if !tracker.WaitIfPaused(dlCtx.Done()) {
+					return nil
+				}
+			}
 			stateMu.Lock()
 			seg := state.Segments[i]
 			stateMu.Unlock()
-
-			segLen := seg.End - seg.Start + 1
-			if seg.Done >= segLen {
-				return
+			if seg.Done >= seg.End-seg.Start+1 {
+				return nil
 			}
 
-			buf := make([]byte, 256*1024)
-			var (
-				lastErr  error
-				retryMsg string
-				stalls   int
-			)
-			const (
-				maxStalls   = 8
-				maxAttempts = 32
-			)
-			for attempt := 0; attempt < maxAttempts && stalls < maxStalls; attempt++ {
+			from := seg.Start + seg.Done
+			reqCtx, reqCancel := context.WithCancel(dlCtx)
+			resp, err := client.OpenDownload(reqCtx, remotePath, from, seg.End)
+			if err != nil {
+				reqCancel()
 				if dlCtx.Err() != nil {
-					return
+					return nil
+				}
+				lastErr = err
+				stalls++
+				retryMsg = fmt.Sprintf("↻ Reconectando parte %d (%d/%d)…", i+1, stalls, maxStalls)
+				tracker.SetActivity(retryMsg)
+				continue
+			}
+			if resp.StatusCode == http.StatusOK {
+				_ = resp.Body.Close()
+				reqCancel()
+				return anitsu.ErrRangeIgnored
+			}
+			if resp.StatusCode != http.StatusPartialContent {
+				_ = resp.Body.Close()
+				reqCancel()
+				lastErr = fmt.Errorf("HTTP %d para range %d-%d", resp.StatusCode, from, seg.End)
+				stalls++
+				continue
+			}
+			if crStart, ok := anitsu.ParseContentRangeStart(resp.Header.Get("Content-Range")); !ok || crStart != from {
+				_ = resp.Body.Close()
+				reqCancel()
+				lastErr = fmt.Errorf("Content-Range inesperado (%s, esperado início %d)", resp.Header.Get("Content-Range"), from)
+				stalls++
+				continue
+			}
+
+			got := seg.Done
+			complete := false
+			var readErr error
+			for {
+				if dlCtx.Err() != nil {
+					readErr = dlCtx.Err()
+					break
 				}
 				if !tracker.WaitIfPaused(dlCtx.Done()) {
-					return
+					readErr = context.Canceled
+					break
 				}
-				if attempt > 0 {
-					SleepTransferBackoff(dlCtx, stalls)
-					if dlCtx.Err() != nil {
-						return
+				n, rerr := ReadOnceWithIdleTimeout(reqCtx, resp.Body, reqCancel, buf, GetReadIdleTimeout())
+				if n > 0 {
+					stalls = 0
+					if retryMsg != "" {
+						tracker.ClearActivity(retryMsg)
+						retryMsg = ""
 					}
-					if !tracker.WaitIfPaused(dlCtx.Done()) {
-						return
+					stateMu.Lock()
+					segLen := state.Segments[i].End - seg.Start + 1
+					if int64(n) > segLen-got {
+						n = int(segLen - got)
 					}
-				}
-				stateMu.Lock()
-				curDone := state.Segments[i].Done
-				stateMu.Unlock()
-				if curDone >= segLen {
-					return
-				}
-
-				from := seg.Start + curDone
-				reqCtx, reqCancel := context.WithCancel(dlCtx)
-				resp, err := client.OpenDownload(reqCtx, remotePath, from, seg.End)
-				if err != nil {
-					reqCancel()
-					if dlCtx.Err() != nil {
-						return
-					}
-					lastErr = err
-					stalls++
-					retryMsg = fmt.Sprintf("↻ Reconectando parte %d (%d/%d)…", i+1, stalls, maxStalls)
-					tracker.SetActivity(retryMsg)
-					continue
-				}
-				if resp.StatusCode == http.StatusOK {
-					_ = resp.Body.Close()
-					reqCancel()
-					errMu.Lock()
-					if firstErr == nil {
-						firstErr = anitsu.ErrRangeIgnored
-						cancel()
-					}
-					errMu.Unlock()
-					return
-				}
-				if resp.StatusCode != http.StatusPartialContent {
-					_ = resp.Body.Close()
-					reqCancel()
-					lastErr = fmt.Errorf("HTTP %d para range %d-%d", resp.StatusCode, from, seg.End)
-					stalls++
-					continue
-				}
-				if crStart, ok := anitsu.ParseContentRangeStart(resp.Header.Get("Content-Range")); !ok || crStart != from {
-					_ = resp.Body.Close()
-					reqCancel()
-					lastErr = fmt.Errorf("Content-Range inesperado (%s, esperado início %d)", resp.Header.Get("Content-Range"), from)
-					stalls++
-					continue
-				}
-
-				writeOff := from
-				got := curDone
-				var readErr error
-				for {
-					if dlCtx.Err() != nil {
-						readErr = dlCtx.Err()
-						break
-					}
-					if !tracker.WaitIfPaused(dlCtx.Done()) {
-						readErr = context.Canceled
-						break
-					}
-					n, rerr := ReadOnceWithIdleTimeout(reqCtx, resp.Body, reqCancel, buf, GetReadIdleTimeout())
+					state.Segments[i].claimed = got + int64(n)
+					stateMu.Unlock()
 					if n > 0 {
-						stalls = 0
-						if retryMsg != "" {
-							tracker.ClearActivity(retryMsg)
-							retryMsg = ""
-						}
-						remain := segLen - got
-						if int64(n) > remain {
-							n = int(remain)
-						}
-						if _, werr := f.WriteAt(buf[:n], writeOff); werr != nil {
+						if _, werr := f.WriteAt(buf[:n], seg.Start+got); werr != nil {
 							readErr = werr
 							break
 						}
-						writeOff += int64(n)
 						got += int64(n)
 						stateMu.Lock()
 						state.Segments[i].Done = got
@@ -939,49 +977,83 @@ func downloadParallelWriteAt(
 						tracker.AddBytes(int64(n))
 						tracker.SetCurrentFile(relPath, curTotal, total)
 					}
-					if errors.Is(rerr, io.EOF) {
+					if got >= segLen && seg.Start+segLen-1 < seg.End {
+						// Done early: another worker took this segment's tail,
+						// so drop the rest of the response. A segment done at
+						// its requested end reads on to EOF instead, which
+						// keeps the connection reusable.
+						complete = true
 						break
 					}
-					if rerr != nil {
-						readErr = rerr
-						break
-					}
 				}
-				_ = resp.Body.Close()
-				reqCancel()
-
-				if readErr == nil && got == segLen {
-					return
+				if errors.Is(rerr, io.EOF) {
+					break
 				}
-				if dlCtx.Err() != nil {
-					return
+				if rerr != nil {
+					readErr = rerr
+					break
 				}
-				if errors.Is(readErr, context.Canceled) {
-					return
-				}
-				if errors.Is(readErr, ErrReadIdleTimeout) {
-					client.CloseIdleDownloads()
-				}
-				if got == curDone {
-					stalls++
-				}
-				lastErr = readErr
-				if lastErr == nil {
-					lastErr = fmt.Errorf("parte %d truncada (%d/%d bytes)", i, got, segLen)
-				}
-				retryMsg = fmt.Sprintf("↻ Retomando parte %d (%d/%d)…", i+1, stalls, maxStalls)
-				tracker.SetActivity(retryMsg)
 			}
+			_ = resp.Body.Close()
+			reqCancel()
 
-			if lastErr != nil {
-				errMu.Lock()
-				if firstErr == nil {
-					firstErr = lastErr
-					cancel()
-				}
-				errMu.Unlock()
+			if complete {
+				return nil
 			}
-		}(idx)
+			if dlCtx.Err() != nil {
+				return nil
+			}
+			if errors.Is(readErr, context.Canceled) {
+				return nil
+			}
+			if errors.Is(readErr, ErrReadIdleTimeout) {
+				client.CloseIdleDownloads()
+			}
+			if got == seg.Done {
+				stalls++
+			}
+			lastErr = readErr
+			if lastErr == nil {
+				stateMu.Lock()
+				segLen := state.Segments[i].End - seg.Start + 1
+				stateMu.Unlock()
+				if got >= segLen {
+					return nil
+				}
+				lastErr = fmt.Errorf("parte %d truncada (%d/%d bytes)", i, got, segLen)
+			}
+			retryMsg = fmt.Sprintf("↻ Retomando parte %d (%d/%d)…", i+1, stalls, maxStalls)
+			tracker.SetActivity(retryMsg)
+		}
+		if lastErr == nil {
+			lastErr = fmt.Errorf("parte %d não concluída", i)
+		}
+		return lastErr
+	}
+
+	var wg sync.WaitGroup
+	for range threads {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tracker.AddActiveWorkers(1)
+			defer tracker.AddActiveWorkers(-1)
+			buf := make([]byte, 256*1024)
+			for {
+				i, ok := claimSegment()
+				if !ok {
+					return
+				}
+				err := runSegment(i, buf)
+				stateMu.Lock()
+				state.Segments[i].owned = false
+				stateMu.Unlock()
+				if err != nil {
+					setErr(err)
+					return
+				}
+			}
+		}()
 	}
 
 	wg.Wait()
@@ -1010,6 +1082,9 @@ func downloadParallelWriteAt(
 	return os.Rename(partPath, dest)
 }
 
+// loadPartState reads a resume state and accepts it only when its segments
+// tile [0, expectedTotal) exactly, with each Done within its segment: a
+// damaged or foreign state could otherwise skip bytes or write past them.
 func loadPartState(path string, expectedTotal int64) (partState, bool) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -1020,6 +1095,18 @@ func loadPartState(path string, expectedTotal int64) (partState, bool) {
 		return partState{}, false
 	}
 	if st.Total != expectedTotal || len(st.Segments) == 0 {
+		return partState{}, false
+	}
+	sorted := append([]partSegment(nil), st.Segments...)
+	sort.Slice(sorted, func(a, b int) bool { return sorted[a].Start < sorted[b].Start })
+	next := int64(0)
+	for _, seg := range sorted {
+		if seg.Start != next || seg.End < seg.Start || seg.Done < 0 || seg.Done > seg.End-seg.Start+1 {
+			return partState{}, false
+		}
+		next = seg.End + 1
+	}
+	if next != expectedTotal {
 		return partState{}, false
 	}
 	return st, true
