@@ -364,7 +364,7 @@ func (m *Model) footerBinds() []keyBind {
 	if m.textInputFocused() {
 		out := []keyBind{kb("enter", "Enter", "Confirmar", ""), kb("esc", "Esc", "Cancelar", "")}
 		if m.tab == TabSearch && m.gSearchFocused {
-			out = append(out, kb("down", "↓", "Resultados", ""), kb("ctrl+s", "Ctrl+S", "Anitsu/Nyaa", ""))
+			out = append(out, kb("down", "↓", "Resultados", ""), kb("ctrl+s", "Ctrl+S", "Fonte", ""))
 		}
 		return out
 	}
@@ -570,7 +570,7 @@ func (m *Model) spin() string {
 func (m *Model) isAnimating() bool {
 	return m.hasAnimatedJob() || m.authLoading || m.dirLoading || m.gSearchLoading ||
 		m.catLoading || m.wsLoading || m.remoteLoading || m.peekLoading ||
-		m.inspectLoading || m.sizeLoading || m.streamSizeLoading || m.nyaaLoading ||
+		m.inspectLoading || m.sizeLoading || m.streamSizeLoading || m.nyaaLoading || m.tosho.loading ||
 		m.malLoading || m.syncLoading ||
 		(m.modal == ModalCover && len(m.cover.loading) > 0) // viewer spinner
 }
@@ -733,6 +733,9 @@ func (m *Model) viewInspector(w, h int) string {
 				break
 			}
 			badge, lbl, _ := paths.FormatTargetDisplay(s)
+			if cached := m.nyaaTitleCache[s]; cached != "" && isTorrentBadge(badge) {
+				lbl = cached
+			}
 			sel = append(sel, styleGreen.Render(glyphChecked)+" "+styleMuted.Render(truncW(badge+" "+lbl, innerW-2)))
 		}
 	}

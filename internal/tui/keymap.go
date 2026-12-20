@@ -49,7 +49,26 @@ func (m *Model) contextBinds() []keyBind {
 			kb("r", "r", "", "Recarregar pasta"),
 		}
 	case TabSearch:
-		if m.searchSource == 1 {
+		if m.searchSource == searchTosho {
+			return []keyBind{
+				kb("enter", "Enter", "Arquivos", "Espiar arquivos da release"),
+				kb(" ", "Espaço", "Marcar", "Marcar/desmarcar release"),
+				kb("d", "d", "Baixar", "Baixar release (torrent)"),
+				kb("s", "s", "Stream", "Stream da release para .tar.enc"),
+				kb("P", "P", "Assistir", "Assistir release no player (baixa sob demanda)"),
+				kb("f", "f", "Editar", "Editar busca (aid:<n> filtra por anime AniDB)"),
+				kb("t", "t", "Anitsu", "Voltar à busca Anitsu + Catálogo"),
+				kb("K", "K", "Ordem", "Trocar ordenação AnimeTosho"),
+				kb("a", "a", "Anime", "Todas as releases deste anime (AniDB)"),
+				kb("ctrl+s", "Ctrl+S", "", "Trocar fonte da busca (Anitsu, Nyaa, AnimeTosho)"),
+				kb("]", "]", "", "Próxima página"),
+				kb("[", "[", "", "Página anterior"),
+				kb("z", "z", "", "Calcular tamanho"),
+				kb("w", "w", "", "Salvar marcados como lista"),
+				kb("r", "r", "", "Refazer busca (sem cache)"),
+			}
+		}
+		if m.searchSource == searchNyaa {
 			return []keyBind{
 				kb("enter", "Enter", "Arquivos", "Espiar arquivos do torrent"),
 				kb(" ", "Espaço", "Marcar", "Marcar/desmarcar torrent"),
@@ -61,6 +80,7 @@ func (m *Model) contextBinds() []keyBind {
 				kb("C", "C", "Categ.", "Trocar categoria Nyaa"),
 				kb("T", "T", "Filtro", "Trocar filtro Nyaa (confiáveis…)"),
 				kb("K", "K", "Ordem", "Trocar ordenação Nyaa"),
+				kb("ctrl+s", "Ctrl+S", "", "Trocar fonte da busca (Anitsu, Nyaa, AnimeTosho)"),
 				kb("]", "]", "", "Próxima página"),
 				kb("[", "[", "", "Página anterior"),
 				kb("z", "z", "", "Calcular tamanho"),
@@ -75,8 +95,9 @@ func (m *Model) contextBinds() []keyBind {
 			kb("s", "s", "Stream", "Stream criptografado .tar.enc"),
 			kb("P", "P", "Assistir", "Assistir no player externo"),
 			kb("f", "f", "Editar", "Editar texto da busca"),
-			kb("t", "t", "Nyaa", "Buscar torrents no Nyaa"),
+			m.torrentSourceBind(),
 			kb("i", "i", "Info", "Inspecionar vídeo"),
+			kb("ctrl+s", "Ctrl+S", "", "Trocar fonte da busca (Anitsu, Nyaa, AnimeTosho)"),
 			kb("o", "o", "", "Abrir local exato no Acervo"),
 			kb("z", "z", "", "Calcular tamanho"),
 			kb("v", "v", "", "Baixar apenas capas"),
@@ -214,6 +235,15 @@ func (m *Model) contextBinds() []keyBind {
 	return nil
 }
 
+// torrentSourceBind is the Anitsu search's 't' entry: it opens the torrent
+// site used last.
+func (m *Model) torrentSourceBind() keyBind {
+	if m.torrentSourceForT() == searchTosho {
+		return kb("t", "t", "Tosho", "Buscar releases no AnimeTosho")
+	}
+	return kb("t", "t", "Nyaa", "Buscar torrents no Nyaa")
+}
+
 // globalBinds are available on every tab (outside of text inputs/modals).
 func globalBinds() []keyBind {
 	return []keyBind{
@@ -222,6 +252,7 @@ func globalBinds() []keyBind {
 		kb("e", "e", "Seleção", "Gerenciar seleção (destinos, layout)"),
 		kb("?", "?", "Ajuda", "Ajuda completa"),
 		kb("N", "N", "", "Buscar torrents no Nyaa"),
+		kb("A", "A", "", "Buscar releases no AnimeTosho"),
 		kb("I", "I", "", "Ver texto completo do item em foco"),
 		kb("V", "V", "", "Ver capa do anime em foco ampliada (↑↓ navega)"),
 		kb("Y", "Y", "", "Sync criptografado do app"),

@@ -14,12 +14,17 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
   - Servidor HTTP local com token aleatório nas URLs, **busca (HTTP Range)** e **playlist M3U** que entrega vídeos de **todas as fontes** — Anitsu Cloud, World Cloud, arquivos locais, remotos `rclone`, entradas de contêineres `.tar.enc` (descriptografia AES sob demanda com busca instantânea) e torrents do Nyaa (download sob demanda priorizando o trecho que o player pede) — para **mpv, VLC, IINA, Celluloid, MX Player, mpv-android, Just Player** etc.
   - Detecta o player automaticamente (no Termux abre o app de vídeo do Android via intent, com a playlist dos próximos episódios), aceita comando próprio (`player_cmd`, com `{url}`, `{mime}`, `{title}`) e libera a rede local com `--lan` / `player_bind lan` para assistir na TV/celular. Nada é gravado em disco, exceto o cache temporário de torrents, apagado ao parar.
 - **Upload local (`anicli upload` / `[7] Local`) e Fontes Mistas com posicionamento (`=> destino`)**:
-  - Envia pastas/arquivos locais diretamente para `.tar.enc` (`anicli upload` ou `U`/`7`), ou combina itens **Anitsu**, **Locais**, **Remoto** (`remote:<arq.tar.enc>|<subcaminho>`) e **Nyaa** (`nyaa:<fonte>|<subcaminho>`) no mesmo lote/lista.
+  - Envia pastas/arquivos locais diretamente para `.tar.enc` (`anicli upload` ou `U`/`7`), ou combina itens **Anitsu**, **Locais**, **Remoto** (`remote:<arq.tar.enc>|<subcaminho>`) **Nyaa** (`nyaa:<fonte>|<subcaminho>`) e **AnimeTosho** (`tosho:<id>|<subcaminho>`) no mesmo lote/lista.
 - **Personalização completa de layout de contêiner/pastas**:
   - Permite definir subpasta/nome de destino por item (`<alvo> => <subcaminho>`), criar novas pastas (`n` no editor de Layout / `mkdir:<pasta>` / `--mkdir`), renomear pastas ou arquivos (`r` / `--rename antiga=nova`), desaninhar níveis (`u` / `--unwrap`), agrupar tudo sob uma pasta raiz (`W` / `--wrap`), e gerenciar pastas diretamente no `[7] Local` e `[6] Remoto` (`n` nova pasta, `R` renomear).
   - Visualizador em árvore interativo (**Seleção (`e`) → `L` / `Tab`** ou **`Ctrl+L`** nos modais de Download e Stream `.tar.enc`) com prévia do nome final e pasta do lote.
 - **Integração Nyaa / BitTorrent (`anicli nyaa` / `N` ou `t` em Buscar)**:
   - Busca, inspeção (`peek`), download local e streaming direto para `.tar.enc` a partir de ID/URL/magnet/`.torrent`, com seleção parcial de arquivos (`-i`/`--select`), `--stage-first` em `temp_dir`, controle de `--seed-ratio` e perfil de rede conservador (prioridade TCP com DHT passivo sob demanda para evitar sobrecarga de NAT/conntrack ao encerrar ou cancelar).
+- **Integração AnimeTosho (`anicli tosho` / `A` ou `Ctrl+S` em Buscar)**:
+  - Busca no [animetosho.net](https://animetosho.net) — espelho de Nyaa, TokyoTosho, AniDex, nekoBT e AniTracker — pelo feed JSON oficial (`feed.animetosho.net`), sem raspar HTML; `aid:<n>` lista as releases de um anime AniDB, ★ marca as escolhas do SeaDex e `K` ordena (recentes, seeders, tamanho, antigas).
+  - Releases viram alvos `tosho:<id>` (links `/view/<id>`, `/download/<id>/torrent` e os antigos `animetosho.org/view/<slug>.n<id>` também servem) e usam o mesmo motor BitTorrent do Nyaa: peek, seleção parcial, download, stream `.tar.enc`, player, tamanho, capas e listas. O `.torrent` vem do armazenamento do AnimeTosho (ou do site de origem quando ele não guarda cópia), com magnet como reserva.
+  - Os links de download direto (fileditch, gofile etc.) não são usados: exigem páginas anti-robô ou tokens.
+  - O feed responde em ~5–30 s a buscas novas (o Cloudflare guarda cada resposta 30 s); buscas repetidas na mesma sessão vêm do cache em memória por 10 min (`r` refaz sem cache).
 - **Remoto: Espiar (`peek`), Inspecionar (`i`) e Restaurar (`restore`)**:
   - Acesso aleatório AES-256-CBC em `.tar.enc` no remoto (`rclone serve http` via HTTP Range com fallback `rclone cat`): leitura instantânea ($O(1)$) via índice PAX embutido ou busca esparsa de cabeçalhos `tar`, cache local de índices em disco (sem gravar senhas), adição de entradas remotas à seleção (`+`/`s` no Peek) e extração seletiva por pasta/arquivo/glob (`--only`).
   - **Inspeção de Vídeo Remoto (`i` em `6Rem`/Peek/Seleção e `anicli inspect`)**: analisa metadados de vídeo/áudio/legendas e nota de qualidade sem baixar o contêiner inteiro tanto em `remote:<arq.tar.enc>|<entrada>` quanto em arquivos não criptografados no remoto (`gdrive:...`).
@@ -95,6 +100,7 @@ GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
 ./anicli play "remote:gdrive:Animes/Letra F/Frieren.tar.enc|Frieren/Season 1"  # direto do .tar.enc
 ./anicli play gdrive:Videos/Filmes                              # remoto rclone sem criptografia
 ./anicli play nyaa:1234567                                      # torrent baixado sob demanda
+./anicli play "tosho:686871|Season 1/ep01.mkv"                  # release do AnimeTosho
 ./anicli play --lan --url-only -l fila                          # só URLs/playlist para TV/celular na rede
 ./anicli config set player_cmd "mpv --fs"                       # auto | none | android | comando com {url}
 
@@ -129,6 +135,14 @@ ANICLI_PASSWORD="sua-senha" ./anicli stream "Animes/Letra R/Re-Zero"
 ./anicli nyaa peek 1234567
 ./anicli nyaa download -i "Extras/" 1234567
 ./anicli nyaa stream --stage-first 1234567
+
+# AnimeTosho: buscar (aid:<n> = anime AniDB), espiar, baixar ou fazer stream
+./anicli tosho search "frieren" --sort seeders
+./anicli tosho search "aid:17617" --sort size-d --json
+./anicli tosho peek 686871                                     # ou o link https://animetosho.net/view/686871
+./anicli tosho download -i "Extras/" 686871
+./anicli tosho stream tosho:686871 tosho:683481
+./anicli download "tosho:686871|Season 1"                       # alvos tosho: funcionam em download/stream/play/size/listas
 
 # Sincronizar listas, configurações e sessões (criptografado via rclone)
 ./anicli sync status
@@ -173,6 +187,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `o` / `O` | Abrir local exato da pasta/arquivo no Acervo (ou filtrar/localizar na aba `MAL`) |
 | `/` ou `Ctrl+F` / `f` | Busca global (catálogo + nuvem) / filtrar lista ou pasta atual (`f`) |
 | `N` / `t` *(Buscar)* | Buscar torrents no Nyaa (`p`/`Enter` espia arquivos; `+`/`s` no Peek adiciona/envia) |
+| `A` / `Ctrl+S` *(Buscar)* | Buscar no AnimeTosho (`Ctrl+S` alterna Anitsu → Nyaa → AnimeTosho; `t` volta ao Anitsu e reabre o último site de torrents); na lista: `K` ordena, `a` lista todas as releases do anime (AniDB), `]`/`[` paginam, `r` refaz sem cache |
 | `U` / `7` | Abrir aba `Local` para navegar e selecionar arquivos/pastas locais |
 | `i` / `I` / `z` | Inspecionar vídeo + nota (Anitsu, Remoto, Peek e Seleção) / texto completo (`I`) / tamanho (`z`) |
 | `V` | Ver a capa do anime em foco ampliada (`↑↓`/roda do mouse: anterior/próximo; `Esc` ou `V` fecha) |

@@ -69,7 +69,39 @@ func (m *Model) inspectorInfo() inspectorData {
 		}
 
 	case TabSearch:
-		if m.searchSource == 1 {
+		if m.searchSource == searchTosho {
+			it, ok := m.focusedToshoItem()
+			if !ok {
+				return d
+			}
+			d.title = it.Title
+			d.kind, d.kindColor = "TORRENT · ANIMETOSHO", colorPink
+			if it.SeaDex {
+				d.kind, d.kindColor = "TORRENT ★ SEADEX", colorGreen
+			}
+			d.fields = append(d.fields,
+				[2]string{"Tamanho", transfer.FormatBytes(it.SizeBytes)},
+				[2]string{"Seeds", fmt.Sprintf("%d · leech %d", it.Seeders, it.Leechers)})
+			if it.NumFiles > 0 {
+				d.fields = append(d.fields, [2]string{"Arquivos", fmt.Sprintf("%d", it.NumFiles)})
+			}
+			if it.Origin != "" {
+				d.fields = append(d.fields, [2]string{"Origem", it.Origin})
+			}
+			if !it.Date.IsZero() {
+				d.fields = append(d.fields, [2]string{"Data", it.Date.Local().Format("2006-01-02 15:04")})
+			}
+			if it.AniDBID > 0 {
+				d.fields = append(d.fields, [2]string{"AniDB", fmt.Sprintf("%d (a: todas as releases)", it.AniDBID)})
+			}
+			d.fields = append(d.fields, [2]string{"Destino", nyaa.ExtractCleanAnimeTitle(it.Title) + "/"})
+			if m.selected[toshoItemTarget(it)] {
+				d.fields = append(d.fields, [2]string{"Seleção", glyphChecked + " marcado"})
+			}
+			d.path = it.ViewURL
+			return d
+		}
+		if m.searchSource == searchNyaa {
 			if len(m.nyaaItems) == 0 || m.nyaaCur >= len(m.nyaaItems) {
 				return d
 			}

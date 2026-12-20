@@ -22,6 +22,7 @@ import (
 
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/paths"
+	"anicli-tui/internal/tosho"
 )
 
 const defaultHTTPTimeout = 25 * time.Second
@@ -131,6 +132,7 @@ const (
 	SourceTorrentURL
 	SourceTorrentFile
 	SourceMagnet
+	SourceTosho // AnimeTosho release ("tosho:<id>", animetosho.net links)
 )
 
 type SourceSpec struct {
@@ -141,6 +143,7 @@ type SourceSpec struct {
 	LocalFile  string
 	Magnet     string
 	InfoHash   string
+	ToshoID    int64 // SourceTosho: release ID (0 = legacy link in ViewURL, resolved on fetch)
 }
 
 var (
@@ -410,6 +413,18 @@ func ParseSource(raw, baseURL string) (SourceSpec, error) {
 	if s == "" {
 		return SourceSpec{}, errors.New("alvo Nyaa vazio")
 	}
+	if ts, ok := paths.ParseToshoSource(s); ok {
+		spec := SourceSpec{Kind: SourceTosho, ToshoID: ts.ID, ViewURL: ts.Link}
+		if ts.ID > 0 {
+			spec.ID = strconv.FormatInt(ts.ID, 10)
+			spec.ViewURL = tosho.ViewURL(ts.ID)
+			spec.TorrentURL = tosho.TorrentURL(ts.ID)
+		}
+		return spec, nil
+	}
+	if paths.HasToshoPrefix(s) {
+		return SourceSpec{}, fmt.Errorf("origem AnimeTosho não reconhecida: %q (use tosho:<id> ou o link da release)", raw)
+	}
 	base := normalizeBaseURL(baseURL)
 	low := strings.ToLower(s)
 
@@ -517,8 +532,40 @@ func FetchTorrentMeta(ctx context.Context, rawSource string, opts MetaOptions) (
 
 	case SourceMagnet:
 		return fetchMagnetMetaViaSwarm(ctx, spec.Magnet, "", rawSource, opts.MagnetTimeout)
+
+	case SourceTosho:
+		return fetchToshoMeta(ctx, spec, rawSource, opts)
 	}
 	return TorrentMeta{}, errors.New("origem torrent não suportada")
+}
+
+// fetchToshoMeta reads an AnimeTosho release's .torrent (stored by
+// AnimeTosho, or the origin site's copy it redirects to). When neither can
+// be read, it joins the swarm through the release's magnet instead.
+func fetchToshoMeta(ctx context.Context, spec SourceSpec, rawSource string, opts MetaOptions) (TorrentMeta, error) {
+	id := spec.ToshoID
+	if id <= 0 {
+		rid, err := tosho.ResolveID(ctx, opts.HTTPClient, spec.ViewURL)
+		if err != nil {
+			return TorrentMeta{}, err
+		}
+		id = rid
+	}
+	raw, torrentURL, ferr := tosho.FetchTorrent(ctx, opts.HTTPClient, id)
+	if ferr == nil {
+		m, merr := metaFromTorrentBytes(raw, rawSource, torrentURL)
+		if merr == nil {
+			return m, nil
+		}
+		ferr = merr
+	}
+	if err := ctx.Err(); err != nil {
+		return TorrentMeta{}, err
+	}
+	if mag, title, merr := tosho.Magnet(ctx, opts.HTTPClient, id); merr == nil && mag != "" {
+		return fetchMagnetMetaViaSwarm(ctx, mag, title, rawSource, opts.MagnetTimeout)
+	}
+	return TorrentMeta{}, fmt.Errorf("baixar .torrent do AnimeTosho (%s): %w", torrentURL, ferr)
 }
 
 func metaFromTorrentBytes(raw []byte, rawSource, torrentURL string) (TorrentMeta, error) {

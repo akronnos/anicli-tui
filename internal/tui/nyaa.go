@@ -52,7 +52,8 @@ func (m *Model) openNyaaSearch() tea.Cmd {
 		m.prevTab = m.tab
 	}
 	m.tab = TabSearch
-	m.searchSource = 1
+	m.searchSource = searchNyaa
+	m.lastTorrentSource = searchNyaa
 	m.filterActive = false
 	m.filterInput.Blur()
 	m.initNyaaDefaultsFromSettings()
@@ -66,11 +67,25 @@ func (m *Model) openNyaaSearch() tea.Cmd {
 }
 
 func (m *Model) setSearchSource(src int) tea.Cmd {
-	if src < 0 || src > 1 {
+	if src < 0 || src >= searchSourceCount {
 		return nil
 	}
 	m.searchSource = src
-	if src == 1 {
+	if isTorrentSearchSource(src) {
+		m.lastTorrentSource = src
+	}
+	if src == searchTosho {
+		m.gSearchInput.Placeholder = toshoPlaceholder
+		if m.tosho.page < 1 {
+			m.tosho.page = 1
+		}
+		if q := strings.TrimSpace(m.gSearchInput.Value()); q != "" && !looksLikeDirectToshoInput(q) && len(m.tosho.items) == 0 && !m.tosho.loading {
+			m.tosho.page = 1
+			return m.cmdToshoSearch(q, false)
+		}
+		return nil
+	}
+	if src == searchNyaa {
 		m.initNyaaDefaultsFromSettings()
 		m.gSearchInput.Placeholder = "Buscar no Nyaa ou colar magnet:/URL..."
 		if m.nyaaTitleCache == nil {
@@ -97,7 +112,17 @@ func looksLikeDirectNyaaInput(raw string) bool {
 		strings.HasPrefix(low, "https://nyaa.") ||
 		strings.HasPrefix(low, "http://nyaa.") ||
 		strings.HasPrefix(low, "https://sukebei.") ||
-		strings.HasPrefix(low, "nyaa:")
+		strings.HasPrefix(low, "nyaa:") ||
+		paths.HasToshoPrefix(s) || paths.IsToshoTorrent(s) // AnimeTosho links open anywhere
+}
+
+// torrentSourceForT is where 't' leads from the Anitsu search: the torrent
+// site used last (Nyaa until AnimeTosho is opened).
+func (m *Model) torrentSourceForT() int {
+	if m.lastTorrentSource == searchTosho {
+		return searchTosho
+	}
+	return searchNyaa
 }
 
 func torrentItemTarget(it nyaa.TorrentItem) string {
@@ -278,7 +303,7 @@ func (m *Model) handleNyaaPeekDone(msg msgNyaaPeekDone) {
 func (m *Model) handleNyaaListKey(key string) (tea.Model, tea.Cmd) {
 	switch key {
 	case "t":
-		return m, m.setSearchSource(0)
+		return m, m.setSearchSource(searchAnitsu)
 	case "f", "/":
 		m.gSearchFocused = true
 		m.gSearchInput.Focus()
@@ -439,7 +464,7 @@ func (m *Model) viewNyaaSearchList(w, h int) string {
 	case len(m.nyaaItems) == 0 && !m.nyaaLoading && m.nyaaErr == "":
 		lb.text("",
 			" "+styleMuted.Render(truncW("Digite anime/release e Enter (ou cole magnet:/URL).", w-2)),
-			" "+styleDim.Render(truncW("Ctrl+S / t: voltar à busca Anitsu + Catálogo", w-2)))
+			" "+styleDim.Render(truncW("t: voltar à busca Anitsu · Ctrl+S: AnimeTosho", w-2)))
 	case m.nyaaLoading && len(m.nyaaItems) == 0:
 		lb.text(" " + styleCyan.Render(m.spin()) + styleMuted.Render(" Consultando torrents no Nyaa…"))
 	default:

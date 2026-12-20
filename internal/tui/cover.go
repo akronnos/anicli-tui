@@ -397,7 +397,15 @@ func (m *Model) focusedCoverRef() coverRef {
 		}
 
 	case TabSearch:
-		if m.searchSource == 1 {
+		if m.searchSource == searchTosho {
+			if it, ok := m.focusedToshoItem(); ok {
+				if t := strings.TrimSpace(nyaa.ExtractCleanAnimeTitle(it.Title)); t != "" {
+					return hintCoverRef(t, t)
+				}
+			}
+			break
+		}
+		if m.searchSource == searchNyaa {
 			if m.nyaaCur >= 0 && m.nyaaCur < len(m.nyaaItems) {
 				if t := strings.TrimSpace(nyaa.ExtractCleanAnimeTitle(m.nyaaItems[m.nyaaCur].Title)); t != "" {
 					return hintCoverRef(t, t)
@@ -921,8 +929,11 @@ func (m *Model) focusedPosition() (cur, total int) {
 	case TabBrowser:
 		return m.browserCur, len(m.visFiles)
 	case TabSearch:
-		if m.searchSource == 1 {
+		switch m.searchSource {
+		case searchNyaa:
 			return m.nyaaCur, len(m.nyaaItems)
+		case searchTosho:
+			return m.tosho.cur, len(m.tosho.items)
 		}
 		return m.gSearchCur, len(m.gSearchHits)
 	case TabCatalog:
@@ -949,9 +960,12 @@ func (m *Model) stepFocus(delta int) {
 	case TabBrowser:
 		m.browserCur = next
 	case TabSearch:
-		if m.searchSource == 1 {
+		switch m.searchSource {
+		case searchNyaa:
 			m.nyaaCur = next
-		} else {
+		case searchTosho:
+			m.tosho.cur = next
+		default:
 			m.gSearchCur = next
 		}
 	case TabCatalog:

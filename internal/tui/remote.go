@@ -1025,7 +1025,7 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.playFromPeek()
 	case "i":
 		if m.peekIsTorrent {
-			m.setToast("Inspeção de vídeo Nyaa requer baixar/transmitir", true)
+			m.setToast("Inspeção de vídeo de torrent requer baixar/transmitir", true)
 			return m, nil
 		}
 		if m.peekIndex != nil && len(m.peekRows) > 0 && m.peekCur < len(m.peekRows) {
@@ -1124,7 +1124,7 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.peekSelected = make(map[string]bool)
 			if m.peekIsTorrent {
-				m.setToast(fmt.Sprintf("+%d item(ns) Nyaa na seleção (total: %d)", len(sel), len(m.selected)), false)
+				m.setToast(fmt.Sprintf("+%d item(ns) %s na seleção (total: %d)", len(sel), torrentSiteName(m.nyaaPeekSource), len(m.selected)), false)
 			} else {
 				m.setToast(fmt.Sprintf("+%d item(ns) remotos na seleção (total: %d)", len(sel), len(m.selected)), false)
 			}
@@ -1420,7 +1420,7 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 				styleMuted.Render(truncW(m.peekName, innerW)),
 				styleDim.Render(truncW("Baixando .torrent ou metadados DHT/magnet.", innerW)),
 			)
-			return m.renderScrollableModal(w, h, boxW, "Nyaa — Arquivos", lines, "[Esc] Cancelar", -1)
+			return m.renderScrollableModal(w, h, boxW, torrentSiteName(m.nyaaPeekSource)+" — Arquivos", lines, "[Esc] Cancelar", -1)
 		}
 		progLine := "Conectando ao remoto (acesso aleatório AES-CBC)…" + elapsedStr
 		if m.peekDiscovered != nil {
@@ -1441,7 +1441,7 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 			lines = append(lines, styleRed.Render(ln))
 		}
 		if m.peekIsTorrent {
-			return m.renderScrollableModal(w, h, boxW, "Nyaa — Arquivos", lines, "[u] Tentar de novo · [Esc] Fechar", -1)
+			return m.renderScrollableModal(w, h, boxW, torrentSiteName(m.nyaaPeekSource)+" — Arquivos", lines, "[u] Tentar de novo · [Esc] Fechar", -1)
 		}
 		lines = append(lines, "", styleDim.Render("Pressione 'p' para informar outra senha."))
 		return m.renderScrollableModal(w, h, boxW, "Espiar Contêiner", lines, "[p] Outra senha · [Esc] Fechar", -1)
@@ -1543,7 +1543,7 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 	titlePrefix := "Espiar: "
 	if m.peekIsTorrent {
 		hint = "Ent/d:Bax P:▶ Esp:Mc +:Sel s:Str /:Fl Esc"
-		titlePrefix = "Nyaa: "
+		titlePrefix = torrentSiteName(m.nyaaPeekSource) + ": "
 		if innerW < 46 {
 			hint = "Ent/d P:▶ +:Sel s Esc"
 		}

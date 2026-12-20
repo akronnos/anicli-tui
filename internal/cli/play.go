@@ -37,7 +37,8 @@ func newPlayCmd() *cobra.Command {
 		Long: "Serve vídeos de todas as fontes por um servidor HTTP local com suporte a busca\n" +
 			"(Range) e playlist M3U, e abre o player configurado. Funciona com Anitsu Cloud,\n" +
 			"World Cloud, arquivos locais, remotos rclone, entradas de contêineres .tar.enc\n" +
-			"(descriptografadas sob demanda) e torrents do Nyaa (baixados sob demanda).\n\n" +
+			"(descriptografadas sob demanda) e torrents do Nyaa e do AnimeTosho (baixados\n" +
+			"sob demanda).\n\n" +
 			"Pastas viram playlists (em ordem natural); sem vídeos, toca o áudio (ex.: OST).\n" +
 			"Nada é gravado em disco, exceto o cache temporário de torrents, apagado ao sair.\n" +
 			"Player: player_cmd (auto|none|android|comando com {url}); no Termux o padrão\n" +
@@ -48,6 +49,7 @@ func newPlayCmd() *cobra.Command {
 			"  anicli play ~/Downloads/Anitsu/Show\n" +
 			"  anicli play \"remote:gdrive:Backup/Letra F/Frieren.tar.enc|Frieren/Season 1\"\n" +
 			"  anicli play nyaa:1234567 --player \"mpv --fs\"\n" +
+			"  anicli play \"tosho:686871|Season 1/ep01.mkv\"\n" +
 			"  anicli play -l minha-lista --lan --url-only",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()

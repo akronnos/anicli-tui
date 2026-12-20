@@ -175,9 +175,12 @@ func (m *Model) clickListItem(idx int) (tea.Model, tea.Cmd) {
 	case TabSearch:
 		m.gSearchFocused = false
 		m.gSearchInput.Blur()
-		if m.searchSource == 1 {
+		switch m.searchSource {
+		case searchNyaa:
 			m.nyaaCur = idx
-		} else {
+		case searchTosho:
+			m.tosho.cur = idx
+		default:
 			m.gSearchCur = idx
 		}
 	case TabCatalog:

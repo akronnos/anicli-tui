@@ -18,7 +18,7 @@ type LayoutNode struct {
 	IsCustom     bool
 	FolderPath   string // slash-separated relative path inside container/output root
 	Name         string
-	Badge        string // [Anitsu], [World], [Rem], [Local], [Nyaa], [Pasta]
+	Badge        string // [Anitsu], [World], [Rem], [Local], [Nyaa], [Tosho], [Pasta]
 	RawTarget    string // populated on leaf targets and empty mkdir: folders
 	Detail       string
 	DestOverride string

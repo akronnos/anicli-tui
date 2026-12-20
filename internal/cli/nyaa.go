@@ -177,7 +177,28 @@ func normalizeNyaaCLIArgs(rawArgs, selectPaths []string) []string {
 	return out
 }
 
-func newNyaaDownloadCmd() *cobra.Command {
+// torrentSiteCLI describes a torrent site's download/stream subcommands.
+// Nyaa and AnimeTosho releases are both torrents, so they share flags and
+// the BitTorrent pipeline; only the argument spelling differs.
+type torrentSiteCLI struct {
+	site       string // "Nyaa", "AnimeTosho"
+	argsUse    string // e.g. "<id|url|magnet|.torrent>"
+	mirrorFlag bool   // offer --url (Nyaa mirror)
+	normalize  func(args, selectPaths []string) []string
+}
+
+var nyaaSiteCLI = torrentSiteCLI{
+	site:       "Nyaa",
+	argsUse:    "<id|url|magnet|.torrent>",
+	mirrorFlag: true,
+	normalize:  normalizeNyaaCLIArgs,
+}
+
+func newNyaaDownloadCmd() *cobra.Command { return newTorrentDownloadCmd(nyaaSiteCLI) }
+
+func newNyaaStreamCmd() *cobra.Command { return newTorrentStreamCmd(nyaaSiteCLI) }
+
+func newTorrentDownloadCmd(spec torrentSiteCLI) *cobra.Command {
 	var (
 		outDir      string
 		baseURL     string
@@ -188,9 +209,9 @@ func newNyaaDownloadCmd() *cobra.Command {
 		reencFlags  cliReencodeFlags
 	)
 	cmd := &cobra.Command{
-		Use:     "download <id|url|magnet|.torrent>...",
+		Use:     "download " + spec.argsUse + "...",
 		Aliases: []string{"dl"},
-		Short:   "Baixa torrents do Nyaa organizando em Downloads/<Anime>/<Release>/",
+		Short:   "Baixa torrents do " + spec.site + " organizando em Downloads/<Anime>/<Release>/",
 		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -221,9 +242,9 @@ func newNyaaDownloadCmd() *cobra.Command {
 				catEntries, _ = catalog.LoadOrFetch(ctx, false, nil)
 			}
 
-			targets := normalizeNyaaCLIArgs(args, selectPaths)
+			targets := spec.normalize(args, selectPaths)
 			renderer := NewProgressRenderer(os.Stderr)
-			tracker := transfer.NewTracker("Nyaa Download", renderer.Update)
+			tracker := transfer.NewTracker(spec.site+" Download", renderer.Update)
 			err = archive.DownloadMixed(ctx, client, targets, archive.MixedDownloadOptions{
 				DestDir:          outDir,
 				IncludeCovers:    includeCovers,
@@ -244,7 +265,8 @@ func newNyaaDownloadCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Printf("Nyaa download concluído (%s em %s) em %s\n",
+			fmt.Printf("%s download concluído (%s em %s) em %s\n",
+				spec.site,
 				transfer.FormatBytes(snap.DoneBytes),
 				transfer.FormatElapsed(snap.Elapsed),
 				outDir,
@@ -253,7 +275,9 @@ func newNyaaDownloadCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVarP(&outDir, "out", "o", "", "Diretório de destino local")
-	cmd.Flags().StringVar(&baseURL, "url", "", "Espelho/URL base do Nyaa")
+	if spec.mirrorFlag {
+		cmd.Flags().StringVar(&baseURL, "url", "", "Espelho/URL base do Nyaa")
+	}
 	cmd.Flags().StringArrayVarP(&selectPaths, "select", "i", nil, "Subpasta ou arquivo específico dentro do torrent (repetível)")
 	cmd.Flags().Float64Var(&seedRatio, "seed-ratio", 0, "Seed ratio após concluir (0 = parar; -1 = contínuo)")
 	cmd.Flags().BoolVar(&force, "force", false, "Sobrescrever arquivos já existentes")
@@ -262,7 +286,7 @@ func newNyaaDownloadCmd() *cobra.Command {
 	return cmd
 }
 
-func newNyaaStreamCmd() *cobra.Command {
+func newTorrentStreamCmd(spec torrentSiteCLI) *cobra.Command {
 	var (
 		containerName  string
 		remoteDir      string
@@ -279,9 +303,9 @@ func newNyaaStreamCmd() *cobra.Command {
 		reencFlags     cliReencodeFlags
 	)
 	cmd := &cobra.Command{
-		Use:     "stream <id|url|magnet|.torrent>...",
+		Use:     "stream " + spec.argsUse + "...",
 		Aliases: []string{"str"},
-		Short:   "Transmite torrents do Nyaa em .tar.enc direto para Google Drive via rclone",
+		Short:   "Transmite torrents do " + spec.site + " em .tar.enc direto para Google Drive via rclone",
 		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -326,9 +350,9 @@ func newNyaaStreamCmd() *cobra.Command {
 				catEntries, _ = catalog.LoadOrFetch(ctx, false, nil)
 			}
 
-			targets := normalizeNyaaCLIArgs(args, selectPaths)
+			targets := spec.normalize(args, selectPaths)
 			renderer := NewProgressRenderer(os.Stderr)
-			tracker := transfer.NewTracker(nonEmpty(containerName, "Nyaa Stream"), renderer.Update)
+			tracker := transfer.NewTracker(nonEmpty(containerName, spec.site+" Stream"), renderer.Update)
 
 			res, err := archive.StreamMixed(ctx, client, targets, archive.MixedStreamOptions{
 				StreamOptions: transfer.StreamOptions{
@@ -366,7 +390,9 @@ func newNyaaStreamCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&containerName, "container", "n", "", "Nome do contêiner / pasta anime (opcional)")
 	cmd.Flags().StringVarP(&remoteDir, "remote", "r", "", "Destino rclone (ex.: gdrive:Animes)")
-	cmd.Flags().StringVar(&baseURL, "url", "", "Espelho/URL base do Nyaa")
+	if spec.mirrorFlag {
+		cmd.Flags().StringVar(&baseURL, "url", "", "Espelho/URL base do Nyaa")
+	}
 	cmd.Flags().StringArrayVarP(&selectPaths, "select", "i", nil, "Subpasta ou arquivo específico dentro do torrent (repetível)")
 	cmd.Flags().BoolVar(&stageFirst, "stage-first", false, "Baixar peças completas em temp_dir antes do upload rclone")
 	cmd.Flags().StringVar(&driveChunkSize, "drive-chunk-size", "", "Tamanho de chunk Google Drive do rclone")

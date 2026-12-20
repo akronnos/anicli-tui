@@ -113,10 +113,14 @@ func FormatRemotePartialTarget(archiveTarget, innerPath string) string {
 
 // FormatNyaaTarget encodes a Nyaa torrent source (ID, URL, magnet link, infohash,
 // or .torrent path) and optional inner entry path for unified selection and lists.
+// AnimeTosho releases are encoded as "tosho:<id>" targets instead.
 func FormatNyaaTarget(source, innerPath string) string {
 	src := strings.TrimSpace(source)
 	if src == "" {
 		return ""
+	}
+	if t := FormatToshoTarget(src, innerPath); t != "" {
+		return t
 	}
 	inner := strings.Trim(strings.ReplaceAll(innerPath, "\\", "/"), "/")
 	encoded := nyaaTargetPrefix + escapePipeSpec(src)
@@ -147,6 +151,10 @@ func looksLikeBareMagnetOrNyaaURL(trimmed string) bool {
 			if strings.Contains(host, "nyaa") {
 				return true
 			}
+		}
+		// .torrent files stored by AnimeTosho (storage.animetosho.net).
+		if IsToshoTorrent(trimmed) {
+			return true
 		}
 	}
 	return false
@@ -341,8 +349,29 @@ func normalizeSourceTargetLine(raw string) string {
 		}
 		return FormatNyaaTarget(unescapePipeSpec(strings.TrimSpace(rest)), "")
 	}
+	if rest, ok := hasToshoPrefix(strings.TrimSpace(leftTrim)); ok {
+		src, inner := rest, ""
+		if idx := strings.IndexByte(rest, '|'); idx >= 0 {
+			src = rest[:idx]
+			inner = strings.Trim(strings.ReplaceAll(strings.TrimSpace(rest[idx+1:]), "\\", "/"), "/")
+		}
+		src = unescapePipeSpec(strings.TrimSpace(src))
+		if t := FormatToshoTarget(ToshoTargetPrefix+src, inner); t != "" {
+			return t
+		}
+		// Keep an unrecognized "tosho:" spec as a torrent target so the
+		// transfer reports it instead of treating it as an Anitsu path.
+		out := ToshoTargetPrefix + escapePipeSpec(src)
+		if inner != "" {
+			out += "|" + inner
+		}
+		return out
+	}
 	if strings.HasPrefix(lower, dirTargetPrefix) {
 		return FormatDirTarget(leftTrim[len(dirTargetPrefix):])
+	}
+	if IsToshoSource(trimmed) {
+		return FormatToshoTarget(trimmed, "")
 	}
 	if looksLikeBareMagnetOrNyaaURL(trimmed) {
 		return FormatNyaaTarget(trimmed, "")
@@ -397,6 +426,23 @@ func ParseTarget(raw string) ParsedTarget {
 			Raw:          norm,
 			Kind:         TargetNyaa,
 			NyaaSource:   unescapePipeSpec(src),
+			InnerPath:    inner,
+			DestOverride: destOverride,
+		}
+	}
+	if strings.HasPrefix(srcNorm, ToshoTargetPrefix) {
+		rest := srcNorm[len(ToshoTargetPrefix):]
+		src := rest
+		inner := ""
+		if idx := strings.IndexByte(rest, '|'); idx >= 0 {
+			src = rest[:idx]
+			inner = rest[idx+1:]
+		}
+		// The torrent engine (TargetNyaa) resolves "tosho:" sources itself.
+		return ParsedTarget{
+			Raw:          norm,
+			Kind:         TargetNyaa,
+			NyaaSource:   ToshoTargetPrefix + unescapePipeSpec(src),
 			InnerPath:    inner,
 			DestOverride: destOverride,
 		}
@@ -461,6 +507,9 @@ func PartitionTargets(raws []string) (anitsu []string, locals []string, remotes 
 }
 
 func formatNyaaSourceLabel(src string) string {
+	if ts, ok := ParseToshoSource(src); ok {
+		return ts.Label()
+	}
 	low := strings.ToLower(src)
 	if strings.HasPrefix(low, "magnet:?") {
 		if u, err := url.Parse(src); err == nil {
@@ -505,11 +554,15 @@ func FormatTargetDisplay(raw string) (badge, label, detail string) {
 		}
 	case TargetNyaa:
 		srcLabel := formatNyaaSourceLabel(pt.NyaaSource)
+		badge = TorrentSourceBadge(pt.NyaaSource)
 		if pt.InnerPath != "" {
 			innerBase := path.Base(pt.InnerPath)
-			badge, label, detail = "[Nyaa]", innerBase, srcLabel+" › "+pt.InnerPath
+			label, detail = innerBase, srcLabel+" › "+pt.InnerPath
 		} else {
-			badge, label, detail = "[Nyaa]", srcLabel, pt.NyaaSource
+			label, detail = srcLabel, pt.NyaaSource
+			if ts, ok := ParseToshoSource(pt.NyaaSource); ok && ts.ID > 0 {
+				detail = ToshoViewURL(ts.ID)
+			}
 		}
 	case TargetDir:
 		base := path.Base(pt.DirPath)

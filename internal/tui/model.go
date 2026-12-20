@@ -225,31 +225,33 @@ type Model struct {
 	catFilter     string
 
 	// Global Search (Buscar tab: local catalog + Anitsu /api/search)
-	gSearchFocused   bool
-	gSearchInput     textinput.Model
-	searchSource     int // 0=Anitsu+Catálogo, 1=Nyaa
-	nyaaSeq          int
-	nyaaLoading      bool
-	nyaaErr          string
-	nyaaItems        []nyaa.TorrentItem
-	nyaaCur          int
-	nyaaOff          int
-	nyaaPage         int
-	nyaaHasNext      bool
-	nyaaCatIdx       int
-	nyaaFilterIdx    int
-	nyaaSortIdx      int
-	nyaaTitleCache   map[string]string
-	streamHasNyaa    bool
-	streamStageFirst bool
-	gSearchSeq       int
-	gSearchQuery     string
-	gSearchLoading   bool
-	gSearchErr       string
-	gSearchServer    []anitsu.SearchResult
-	gSearchHits      []catalog.UnifiedHit
-	gSearchCur       int
-	gSearchOff       int
+	gSearchFocused    bool
+	gSearchInput      textinput.Model
+	searchSource      int // searchAnitsu, searchNyaa or searchTosho
+	nyaaSeq           int
+	nyaaLoading       bool
+	nyaaErr           string
+	nyaaItems         []nyaa.TorrentItem
+	nyaaCur           int
+	nyaaOff           int
+	nyaaPage          int
+	nyaaHasNext       bool
+	nyaaCatIdx        int
+	nyaaFilterIdx     int
+	nyaaSortIdx       int
+	nyaaTitleCache    map[string]string // torrent target -> release title (Nyaa and AnimeTosho)
+	tosho             toshoState
+	lastTorrentSource int // torrent source 't' opens from the Anitsu search
+	streamHasNyaa     bool
+	streamStageFirst  bool
+	gSearchSeq        int
+	gSearchQuery      string
+	gSearchLoading    bool
+	gSearchErr        string
+	gSearchServer     []anitsu.SearchResult
+	gSearchHits       []catalog.UnifiedHit
+	gSearchCur        int
+	gSearchOff        int
 
 	// Acervo (Browser)
 	curPath             string
@@ -643,7 +645,7 @@ func NewModel(ctx context.Context) *Model {
 	gSearchIn := textinput.New()
 	gSearchIn.Placeholder = "Digite o nome do anime, mangá ou pasta..."
 	gSearchIn.CharLimit = 160
-	gSearchIn.Prompt = "" // labelled by the pane ("› Buscar" / "› Nyaa:")
+	gSearchIn.Prompt = "" // labelled by the pane ("› Buscar" / "› Nyaa:" / "› Tosho:")
 
 	scIn := textinput.New()
 	scIn.Placeholder = "(automático: nome_do_anime)"
@@ -1621,6 +1623,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.handleNyaaPeekDone(msg)
 		return m, nil
 
+	case msgToshoSearchDone:
+		m.handleToshoSearchDone(msg)
+		return m, nil
+
 	case msgInspectDone:
 		if msg.seq != m.inspectSeq {
 			return m, nil
@@ -1993,10 +1999,13 @@ func (m *Model) openGlobalSearch() tea.Cmd {
 	m.tab = TabSearch
 	m.filterActive = false
 	m.filterInput.Blur()
-	if m.searchSource == 0 {
-		m.gSearchInput.Placeholder = "Ex.: re:zero, 86, frieren..."
-	} else {
+	switch m.searchSource {
+	case searchNyaa:
 		m.gSearchInput.Placeholder = "Buscar no Nyaa ou colar magnet:/URL..."
+	case searchTosho:
+		m.gSearchInput.Placeholder = toshoPlaceholder
+	default:
+		m.gSearchInput.Placeholder = "Ex.: re:zero, 86, frieren..."
 	}
 	m.gSearchFocused = true
 	m.gSearchInput.Focus()
@@ -2140,7 +2149,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.tab == TabSearch && m.gSearchFocused {
 		switch key {
 		case "ctrl+s":
-			return m, m.setSearchSource(1 - m.searchSource)
+			return m, m.setSearchSource((m.searchSource + 1) % searchSourceCount)
 		case "esc":
 			m.gSearchFocused = false
 			m.gSearchInput.Blur()
@@ -2154,12 +2163,19 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.gSearchFocused = false
 			m.gSearchInput.Blur()
 			q := strings.TrimSpace(m.gSearchInput.Value())
-			if m.searchSource == 1 {
+			if m.searchSource == searchNyaa {
 				if looksLikeDirectNyaaInput(q) {
 					return m, m.startNyaaPeek(q, q, 0)
 				}
 				m.nyaaPage = 1
 				return m, m.cmdNyaaSearch(q)
+			}
+			if m.searchSource == searchTosho {
+				if looksLikeDirectToshoInput(q) {
+					return m, m.startNyaaPeek(q, q, 0)
+				}
+				m.tosho.page = 1
+				return m, m.cmdToshoSearch(q, false)
 			}
 			m.gSearchQuery = q
 			m.gSearchCur = 0
@@ -2176,7 +2192,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			prev := m.gSearchInput.Value()
 			var cmd tea.Cmd
 			m.gSearchInput, cmd = m.gSearchInput.Update(msg)
-			if m.searchSource == 1 {
+			if isTorrentSearchSource(m.searchSource) {
 				return m, cmd
 			}
 			q := strings.TrimSpace(m.gSearchInput.Value())
@@ -2282,6 +2298,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "N":
 		return m, m.openNyaaSearch()
+	case "A":
+		return m, m.openToshoSearch()
 	case "U":
 		if m.tab == TabLocal {
 			return m.handleLocalKey(msg)
@@ -2400,12 +2418,18 @@ func (m *Model) activateTab(t Tab) tea.Cmd {
 }
 
 func (m *Model) handleSearchKey(key string) (tea.Model, tea.Cmd) {
-	if m.searchSource == 1 {
+	if key == "ctrl+s" {
+		return m, m.setSearchSource((m.searchSource + 1) % searchSourceCount)
+	}
+	switch m.searchSource {
+	case searchNyaa:
 		return m.handleNyaaListKey(key)
+	case searchTosho:
+		return m.handleToshoListKey(key)
 	}
 	switch key {
 	case "t":
-		return m, m.setSearchSource(1)
+		return m, m.setSearchSource(m.torrentSourceForT())
 	case "f":
 		m.gSearchFocused = true
 		m.gSearchInput.Focus()

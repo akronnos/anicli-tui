@@ -55,7 +55,7 @@ type targetKind int
 
 const (
 	kindSkip    targetKind = iota
-	kindNyaa               // nyaa:<src>[|<file>], magnets, Nyaa URLs
+	kindNyaa               // nyaa:<src>[|<file>], tosho:<id>[|<file>], magnets, Nyaa/AnimeTosho URLs
 	kindArchive            // encrypted .tar.enc container (whole or remote:<arch>|<entry>)
 	kindLocal              // local file or folder
 	kindRclone             // plain file or folder on an rclone remote
@@ -613,7 +613,7 @@ func resolveNyaa(ctx context.Context, lib *Library, targets []string, opts Resol
 				Name:       lastSegment(f.Path),
 				Title:      titles[i],
 				Size:       f.Size,
-				Badge:      "[Nyaa]",
+				Badge:      paths.TorrentSourceBadge(f.Source),
 				Origin:     paths.FormatNyaaTarget(f.Source, f.DisplayPath),
 				OpenSeeker: f.Open,
 			})

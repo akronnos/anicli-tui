@@ -72,6 +72,7 @@ func NewRootCmd(launchTUI TUILauncher) *cobra.Command {
 		newRemoteCmd(),
 		newSyncCmd(),
 		newNyaaCmd(),
+		newToshoCmd(),
 		newCoversCmd(),
 		newListCmd(),
 		newDecryptCmd(),
@@ -874,7 +875,7 @@ func newSizeCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "size [caminhos...]",
-		Short: "Calcula o tamanho total de vídeos/pastas/listas (Anitsu, Remoto, Local e Nyaa)",
+		Short: "Calcula o tamanho total de vídeos/pastas/listas (Anitsu, Remoto, Local, Nyaa e AnimeTosho)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			targets, err := collectTargets(args, listFile)
@@ -1279,7 +1280,7 @@ func newDownloadCmd() *cobra.Command {
 	cmd.Flags().IntVarP(&threads, "threads", "t", 0, "Conexões HTTP Range por arquivo")
 	cmd.Flags().IntVarP(&concurrency, "concurrency", "c", 0, "Arquivos simultâneos")
 	cmd.Flags().BoolVar(&force, "force", false, "Sobrescrever arquivos já existentes")
-	cmd.Flags().Float64Var(&seedRatio, "seed-ratio", 0, "Seed ratio para torrents Nyaa (0 = parar; -1 = contínuo)")
+	cmd.Flags().Float64Var(&seedRatio, "seed-ratio", 0, "Seed ratio para torrents (Nyaa/AnimeTosho; 0 = parar; -1 = contínuo)")
 	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar senha interativamente p/ itens remotos")
 	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler senha via stdin p/ itens remotos")
 	return cmd
@@ -1522,7 +1523,7 @@ func newStreamCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
 	cmd.Flags().BoolVar(&skipExisting, "skip-existing", false, "Pular se o contêiner já existir no remoto")
 	cmd.Flags().BoolVar(&flat, "flat", false, "Enviar direto na pasta remota sem criar subpasta Anitsu (0-9 / Letra X)")
-	cmd.Flags().BoolVar(&stageFirst, "stage-first", false, "Para Nyaa: baixar peças completas em temp_dir antes de enviar")
+	cmd.Flags().BoolVar(&stageFirst, "stage-first", false, "Para torrents (Nyaa/AnimeTosho): baixar peças completas em temp_dir antes de enviar")
 	return cmd
 }
 
@@ -1699,7 +1700,7 @@ func newUploadCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
 	cmd.Flags().BoolVar(&skipExisting, "skip-existing", false, "Pular se o contêiner já existir no remoto")
 	cmd.Flags().BoolVar(&flat, "flat", false, "Enviar direto na pasta remota sem criar subpasta Anitsu (0-9 / Letra X)")
-	cmd.Flags().BoolVar(&stageFirst, "stage-first", false, "Para Nyaa: baixar peças completas em temp_dir antes de enviar")
+	cmd.Flags().BoolVar(&stageFirst, "stage-first", false, "Para torrents (Nyaa/AnimeTosho): baixar peças completas em temp_dir antes de enviar")
 	return cmd
 }
 
@@ -1713,7 +1714,7 @@ func newCoversCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "covers [caminhos...]",
-		Short: "Baixa apenas as capas (cover.jpg) para Anitsu, World Cloud, Nyaa, local ou remoto (.tar.enc / rclone)",
+		Short: "Baixa apenas as capas (cover.jpg) para Anitsu, World Cloud, Nyaa/AnimeTosho, local ou remoto (.tar.enc / rclone)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			settings, _ := config.Load()

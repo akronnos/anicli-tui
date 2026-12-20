@@ -164,8 +164,11 @@ func (m *Model) viewBrowserList(w, h int) string {
 }
 
 func (m *Model) viewSearchList(w, h int) string {
-	if m.searchSource == 1 {
+	switch m.searchSource {
+	case searchNyaa:
 		return m.viewNyaaSearchList(w, h)
+	case searchTosho:
+		return m.viewToshoSearchList(w, h)
 	}
 	var topLines []string
 	m.gSearchInput.Width = max(8, w-14)
@@ -180,7 +183,7 @@ func (m *Model) viewSearchList(w, h int) string {
 	status := ""
 	switch {
 	case q == "":
-		status = styleDim.Render("Anitsu + Catálogo + World Cloud · t/Ctrl+S: Nyaa")
+		status = styleDim.Render("Anitsu + Catálogo + World Cloud · t/Ctrl+S: Nyaa, AnimeTosho")
 	case m.gSearchLoading:
 		status = styleCyan.Render(m.spin()) + styleMuted.Render(fmt.Sprintf(" %d locais · consultando nuvem…", len(m.gSearchHits)))
 	case m.gSearchErr != "":
@@ -786,7 +789,15 @@ func (m *Model) focusedItemDetails() (title, meta, fullPath string) {
 			return f.Name, t, rp
 		}
 	case TabSearch:
-		if m.searchSource == 1 {
+		if m.searchSource == searchTosho {
+			if it, ok := m.focusedToshoItem(); ok {
+				meta := "ANIMETOSHO · " + toshoItemTag(it)
+				if it.Origin != "" {
+					meta += " · " + it.Origin
+				}
+				return it.Title, meta, nyaa.ExtractCleanAnimeTitle(it.Title) + "/ · " + it.ViewURL
+			}
+		} else if m.searchSource == searchNyaa {
 			if len(m.nyaaItems) > 0 && m.nyaaCur < len(m.nyaaItems) {
 				it := m.nyaaItems[m.nyaaCur]
 				meta := fmt.Sprintf("NYAA · %s · S:%d L:%d", it.SizeText, it.Seeders, it.Leechers)
@@ -1169,7 +1180,7 @@ func (m *Model) viewModal(w, h int) string {
 			}
 		}
 		if stageFirstIdx >= 0 {
-			sf := chk(m.streamStageFirst) + " Baixar Nyaa em temp_dir antes"
+			sf := chk(m.streamStageFirst) + " Baixar " + torrentSitesLabel(m.streamTargets) + " em temp_dir antes"
 			lines = append(lines, lbl(stageFirstIdx, sf))
 			if m.streamFocus == stageFirstIdx {
 				focusLine = len(lines) - 1

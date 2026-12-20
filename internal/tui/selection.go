@@ -508,7 +508,7 @@ func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if len(items) > 0 && m.selCur < len(items) {
 			p := items[m.selCur]
 			badge, name, detail := paths.FormatTargetDisplay(p)
-			if cached := m.nyaaTitleCache[p]; cached != "" && badge == "[Nyaa]" {
+			if cached := m.nyaaTitleCache[p]; cached != "" && isTorrentBadge(badge) {
 				name = cached
 			}
 			m.openFullDetailsModal("Item selecionado", []string{
@@ -638,7 +638,18 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 				parts = append(parts, fmt.Sprintf("%d Local", len(locals)))
 			}
 			if len(nyaas) > 0 {
-				parts = append(parts, fmt.Sprintf("%d Nyaa", len(nyaas)))
+				toshoN := 0
+				for _, pt := range nyaas {
+					if paths.IsToshoTorrent(pt.NyaaSource) {
+						toshoN++
+					}
+				}
+				if n := len(nyaas) - toshoN; n > 0 {
+					parts = append(parts, fmt.Sprintf("%d Nyaa", n))
+				}
+				if toshoN > 0 {
+					parts = append(parts, fmt.Sprintf("%d Tosho", toshoN))
+				}
 			}
 			if len(emptyDirs) > 0 {
 				parts = append(parts, fmt.Sprintf("%d Pasta", len(emptyDirs)))
@@ -669,7 +680,7 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 			focused := !m.selAddMode && i == m.selCur
 			pt := paths.ParseTarget(p)
 			badge, name, detail := paths.FormatTargetDisplay(p)
-			if cached := m.nyaaTitleCache[p]; cached != "" && badge == "[Nyaa]" {
+			if cached := m.nyaaTitleCache[p]; cached != "" && isTorrentBadge(badge) {
 				name = cached
 			}
 			// Avoid ugly "[Anitsu] [Anitsu] ..." repetition when release folder starts with "[Anitsu] ".
@@ -734,3 +745,6 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 	}
 	return m.renderScrollableModal(w, h, boxW, title, lines, footer, focusLine)
 }
+
+// isTorrentBadge reports whether a selection badge marks a torrent target.
+func isTorrentBadge(badge string) bool { return badge == "[Nyaa]" || badge == "[Tosho]" }
