@@ -121,6 +121,10 @@ type ServeOptions struct {
 	ShareIP string
 	// OnBytes receives served byte counts (live speed in progress UIs).
 	OnBytes func(n int64)
+	// CacheBytes bounds the RAM kept of recently served remote media, so a
+	// player reading again what it just had (mpv on every track switch, see
+	// DefaultCacheBytes) gets it at once: 0 = DefaultCacheBytes, < 0 = off.
+	CacheBytes int64
 }
 
 // Stats is a snapshot of the server activity.
@@ -149,6 +153,7 @@ type Session struct {
 	port      string // the port actually listened on
 	onBytes   func(int64)
 	started   time.Time
+	cache     *playCache // recently served bytes of remote items (nil = off)
 
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -228,6 +233,7 @@ func Serve(ctx context.Context, lib *Library, opts ServeOptions) (*Session, erro
 		port:      actualPort,
 		onBytes:   opts.OnBytes,
 		started:   time.Now(),
+		cache:     newPlayCache(cacheBudget(opts.CacheBytes)),
 		ctx:       sctx,
 		cancel:    cancel,
 		closed:    make(chan struct{}),
@@ -249,6 +255,13 @@ func Serve(ctx context.Context, lib *Library, opts ServeOptions) (*Session, erro
 		}
 	}()
 	return s, nil
+}
+
+func cacheBudget(n int64) int64 {
+	if n == 0 {
+		return DefaultCacheBytes
+	}
+	return n
 }
 
 // parseBind maps the bind setting to a listen host. wildcard means "all
@@ -473,6 +486,9 @@ func (s *Session) Close() {
 		s.cancel()
 		_ = s.srv.Close()
 		s.lib.Close()
+		if s.cache != nil {
+			s.cache.clear()
+		}
 		close(s.closed)
 	})
 }
@@ -539,7 +555,7 @@ func (s *Session) serveItem(w http.ResponseWriter, r *http.Request, i int) {
 
 	s.active.Add(1)
 	defer s.active.Add(-1)
-	rs, err := s.openItem(r.Context(), it)
+	rs, err := s.openItem(r.Context(), i)
 	if err != nil {
 		if r.Context().Err() == nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
@@ -550,7 +566,8 @@ func (s *Session) serveItem(w http.ResponseWriter, r *http.Request, i int) {
 	http.ServeContent(&countingWriter{ResponseWriter: w, add: s.addBytes}, r, it.Name, time.Time{}, rs)
 }
 
-func (s *Session) openItem(ctx context.Context, it Item) (io.ReadSeekCloser, error) {
+func (s *Session) openItem(ctx context.Context, i int) (io.ReadSeekCloser, error) {
+	it := s.items[i]
 	if it.OpenSeeker != nil {
 		rs, err := it.OpenSeeker(ctx)
 		if err != nil {
@@ -564,7 +581,17 @@ func (s *Session) openItem(ctx context.Context, it Item) (io.ReadSeekCloser, err
 	if it.OpenAt == nil {
 		return nil, errors.New("fonte sem leitor")
 	}
-	return transfer.NewSeekableStreamReader(ctx, it.Size, 256<<10, resumingOpener(it.OpenAt, it.Size)), nil
+	open := resumingOpener(it.OpenAt, it.Size)
+	if s.cache == nil {
+		return transfer.NewSeekableStreamReader(ctx, it.Size, 256<<10, open), nil
+	}
+	open = s.cache.teeOpener(i, open)
+	return &cachedReadSeeker{
+		cache: s.cache,
+		item:  i,
+		size:  it.Size,
+		newUp: func() io.ReadSeekCloser { return transfer.NewSeekableStreamReader(ctx, it.Size, 256<<10, open) },
+	}, nil
 }
 
 // maxResumeFails bounds consecutive reopen attempts that deliver no bytes.

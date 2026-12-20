@@ -78,7 +78,7 @@ func get(t *testing.T, method, u, rng string) (*http.Response, []byte) {
 }
 
 func TestServerRangeHeadPlaylistIndexStatsAndClose(t *testing.T) {
-	ep1 := pattern(200_000, 1)
+	ep1 := pattern(800_000, 1)
 	ep2 := pattern(50_000, 2)
 	var opens atomic.Int32
 	var served atomic.Int64
@@ -121,13 +121,19 @@ func TestServerRangeHeadPlaylistIndexStatsAndClose(t *testing.T) {
 	if ct := resp.Header.Get("Content-Type"); ct != "video/x-matroska" {
 		t.Fatalf("Content-Type = %q", ct)
 	}
-	// A seek far ahead opens the source again exactly at the requested offset.
-	resp, body = get(t, http.MethodGet, u1, "bytes=150000-")
-	if resp.StatusCode != http.StatusPartialContent || !bytes.Equal(body, ep1[150000:]) {
+	// A seek far ahead (past what the first read fetched) opens the source
+	// again exactly at the requested offset.
+	resp, body = get(t, http.MethodGet, u1, "bytes=650000-")
+	if resp.StatusCode != http.StatusPartialContent || !bytes.Equal(body, ep1[650000:]) {
 		t.Fatalf("open-ended range GET = %d len=%d", resp.StatusCode, len(body))
 	}
 	if n := opens.Load(); n != 2 {
 		t.Fatalf("expected 2 upstream opens, got %d", n)
+	}
+	// Reading again what was served comes from the session cache.
+	resp, body = get(t, http.MethodGet, u1, "bytes=700000-700999")
+	if resp.StatusCode != http.StatusPartialContent || !bytes.Equal(body, ep1[700000:701000]) || opens.Load() != 2 {
+		t.Fatalf("cached range GET = %d len=%d opens=%d", resp.StatusCode, len(body), opens.Load())
 	}
 	// HEAD answers size probes without touching the source.
 	resp, _ = get(t, http.MethodHead, u1, "")
@@ -178,12 +184,12 @@ func TestServerRangeHeadPlaylistIndexStatsAndClose(t *testing.T) {
 		t.Fatalf("LaunchURL without playlist support = %q %q, want the item", u, mime)
 	}
 
-	want := int64(1000 + len(ep1) - 150000 + len(ep2))
+	want := int64(1000 + len(ep1) - 650000 + 1000 + len(ep2))
 	st := waitServed(t, sess, want)
 	if served.Load() != want {
 		t.Fatalf("OnBytes callback got %d, want %d", served.Load(), want)
 	}
-	if st.LastItem != 1 || st.Requests != 4 || st.Active != 0 || st.Source != "swarm: 3 seeders" {
+	if st.LastItem != 1 || st.Requests != 5 || st.Active != 0 || st.Source != "swarm: 3 seeders" {
 		t.Fatalf("unexpected stats %+v", st)
 	}
 
