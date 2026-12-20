@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/childproc"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/paths"
@@ -270,7 +271,7 @@ func RemoteFileExists(ctx context.Context, rcloneBin string, rcloneFlags []strin
 	args := append([]string{"lsf"}, ReadRcloneFlags(rcloneFlags)...)
 	args = append(args, remoteTarget)
 	cmd := exec.CommandContext(ctx, rcloneBin, args...)
-	out, err := cmd.Output()
+	out, err := childproc.Output(cmd)
 	if err != nil {
 		// Non-zero exit on non-existent object is expected in rclone lsf.
 		return false, nil
@@ -813,7 +814,7 @@ func streamSourceToRemote(ctx context.Context, client *anitsu.Client, plan paths
 	pr, pw := io.Pipe()
 	cmd.Stdin = pr
 
-	if err := cmd.Start(); err != nil {
+	if err := childproc.Start(cmd); err != nil {
 		_ = pr.Close()
 		_ = pw.Close()
 		return fail(fmt.Errorf("iniciar rclone rcat: %w", err))

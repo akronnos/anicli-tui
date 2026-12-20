@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"anicli-tui/internal/childproc"
 )
 
 // RcloneScratchSession manages an ephemeral remote staging directory (under
@@ -113,7 +115,7 @@ func (s *RcloneScratchSession) StageEncodedFile(
 	if err != nil {
 		return 0, nil, err
 	}
-	if err := cmd.Start(); err != nil {
+	if err := childproc.Start(cmd); err != nil {
 		return 0, nil, fmt.Errorf("iniciar rclone temp_remote rcat: %w", err)
 	}
 	stderrSummary := collectRcloneStderr(stderrPipe, s.tracker)
@@ -146,7 +148,7 @@ func (s *RcloneScratchSession) Cleanup() {
 		args := []string{"purge"}
 		args = append(args, s.rcloneFlags...)
 		args = append(args, s.scratchDir)
-		_ = exec.CommandContext(ctx, s.rcloneBin, args...).Run()
+		_ = childproc.Run(exec.CommandContext(ctx, s.rcloneBin, args...))
 	})
 }
 
@@ -225,7 +227,7 @@ func openRcloneCatReader(
 	if err != nil {
 		return nil, err
 	}
-	if err := cmd.Start(); err != nil {
+	if err := childproc.Start(cmd); err != nil {
 		return nil, fmt.Errorf("iniciar rclone temp_remote cat: %w", err)
 	}
 	rc := &rcloneCatReadCloser{

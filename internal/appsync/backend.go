@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"anicli-tui/internal/childproc"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/transfer"
 )
@@ -185,7 +186,7 @@ func (b *RcloneBackend) Stat(ctx context.Context, target string) (RemoteStat, er
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := childproc.Run(cmd); err != nil {
 		if ctx.Err() != nil {
 			return RemoteStat{}, ctx.Err()
 		}
@@ -244,7 +245,7 @@ func (b *RcloneBackend) Download(ctx context.Context, target string) ([]byte, er
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := childproc.Run(cmd); err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -286,7 +287,7 @@ func (b *RcloneBackend) Upload(ctx context.Context, target string, ciphertext []
 	cmd.Stdin = bytes.NewReader(ciphertext)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := childproc.Run(cmd); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

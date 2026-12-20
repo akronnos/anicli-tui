@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/childproc"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
@@ -446,7 +447,7 @@ func RunLive(ctx context.Context, opts LiveOptions) (LiveReport, error) {
 			cmd.Stdin = pr
 
 			start := time.Now()
-			if err := cmd.Start(); err != nil {
+			if err := childproc.Start(cmd); err != nil {
 				_ = pr.Close()
 				_ = pw.Close()
 				return rep, fmt.Errorf("iniciar rclone: %w", err)
@@ -502,7 +503,7 @@ func RunLive(ctx context.Context, opts LiveOptions) (LiveReport, error) {
 			// Delete with the flags the upload used: one such as --config
 			// decides which remote the target names.
 			delArgs := append([]string{"deletefile"}, extraFlags...)
-			_ = exec.CommandContext(context.Background(), rcloneBin, append(delArgs, target)...).Run()
+			_ = childproc.Run(exec.CommandContext(context.Background(), rcloneBin, append(delArgs, target)...))
 
 			if werr != nil {
 				return rep, werr

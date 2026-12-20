@@ -18,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"anicli-tui/internal/childproc"
 )
 
 // Folder listings through one long-lived `rclone rcd` daemon.
@@ -256,7 +258,7 @@ func (l *rcLister) startLocked(ctx context.Context, bin string, flags []string) 
 	cmd.Env = append(os.Environ(), "RCLONE_RC_USER="+user, "RCLONE_RC_PASS="+pass)
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
-	if err := cmd.Start(); err != nil {
+	if err := childproc.Start(cmd); err != nil {
 		_ = os.RemoveAll(dir)
 		return err
 	}

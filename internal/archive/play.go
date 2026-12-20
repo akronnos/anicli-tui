@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 
+	"anicli-tui/internal/childproc"
 	"anicli-tui/internal/crypto"
 )
 
@@ -151,7 +152,7 @@ func StatRemotePath(ctx context.Context, rcloneBin string, rcloneFlags []string,
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := childproc.Run(cmd); err != nil {
 		if ctx.Err() != nil {
 			return RemoteEntry{}, ctx.Err()
 		}

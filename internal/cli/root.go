@@ -24,6 +24,7 @@ import (
 	"anicli-tui/internal/auth"
 	"anicli-tui/internal/bench"
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/childproc"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/inspect"
@@ -84,7 +85,12 @@ func Execute(launchTUI TUILauncher) int {
 	archive.EnableWarmServePool(true)
 	defer archive.CloseWarmServes()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// Each of these signals ends the run through its context, so its
+	// helpers are stopped on the way out. SIGHUP (the terminal closed) and
+	// SIGPIPE (stdout or stderr is a closed pipe, as in `anicli … | head`)
+	// otherwise kill the process outright; with SIGPIPE caught, writes to
+	// the closed pipe fail instead.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGPIPE)
 	defer stop()
 
 	cmd := NewRootCmd(launchTUI)
@@ -381,7 +387,7 @@ func newStatusCmd() *cobra.Command {
 			fmt.Printf("Desempenho:   %d threads | %d simultâneos | RAM %d MiB | drive-chunk %s\n",
 				settings.Threads, settings.Concurrency, settings.RAMBufferMB, settings.DriveChunkSize)
 
-			if out, err := exec.Command(settings.RcloneBin, "version").Output(); err == nil {
+			if out, err := childproc.Output(exec.Command(settings.RcloneBin, "version")); err == nil {
 				firstLine := strings.SplitN(strings.TrimSpace(string(out)), "\n", 2)[0]
 				fmt.Printf("rclone:       %s\n", firstLine)
 			} else {

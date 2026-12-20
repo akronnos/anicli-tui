@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"anicli-tui/internal/childproc"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
@@ -282,7 +283,7 @@ func listViaLsjson(ctx context.Context, rcloneBin string, flags []string, remote
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := childproc.Run(cmd); err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -370,7 +371,7 @@ func runRcloneSimple(ctx context.Context, rcloneBin string, rcloneFlags []string
 	cmd := exec.CommandContext(ctx, bin, fullArgs...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := childproc.Run(cmd); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -432,7 +433,7 @@ func StatRemote(ctx context.Context, rcloneBin string, rcloneFlags []string, tar
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := childproc.Run(cmd); err != nil {
 		if ctx.Err() != nil {
 			return RemoteEntry{}, ctx.Err()
 		}
@@ -812,7 +813,7 @@ func spawnRcloneServe(ctx context.Context, parent, bin string, flags []string, m
 		return nil, nil, "", nil, err
 	}
 	cmd.Stdout = io.Discard
-	if err := cmd.Start(); err != nil {
+	if err := childproc.Start(cmd); err != nil {
 		return nil, nil, "", nil, err
 	}
 
@@ -1620,7 +1621,7 @@ func (s *RemoteSource) readAtRcloneCat(parentCtx context.Context, p []byte, off 
 		cmd := exec.CommandContext(ctx, s.rcloneBin, args...)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
-		out, err := cmd.Output()
+		out, err := childproc.Output(cmd)
 		cancel()
 		if err != nil {
 			if parentCtx.Err() != nil {
@@ -1961,7 +1962,7 @@ func (s *RemoteSource) openRcloneCatStream(ctx context.Context, off, length int6
 	if err != nil {
 		return nil, err
 	}
-	if err := cmd.Start(); err != nil {
+	if err := childproc.Start(cmd); err != nil {
 		return nil, fmt.Errorf("iniciar rclone cat: %w", err)
 	}
 

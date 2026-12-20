@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/childproc"
 	"anicli-tui/internal/paths"
 )
 
@@ -447,7 +448,7 @@ func runFFprobe(ctx context.Context, ffprobeBin, input, targetLabel string, know
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := childproc.Run(cmd); err != nil {
 		return VideoInfo{}, fmt.Errorf("ffprobe: %w (%s)", err, strings.TrimSpace(stderr.String()))
 	}
 

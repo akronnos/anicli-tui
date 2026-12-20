@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"anicli-tui/internal/childproc"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/paths"
@@ -443,7 +444,7 @@ func ReencodeFile(
 	if err != nil {
 		return fmt.Errorf("abrir stderr ffmpeg: %w", err)
 	}
-	if err := cmd.Start(); err != nil {
+	if err := childproc.Start(cmd); err != nil {
 		return fmt.Errorf("iniciar ffmpeg: %w", err)
 	}
 	if cmd.Process != nil {
