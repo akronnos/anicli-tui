@@ -42,7 +42,19 @@ type ReencodeOptions struct {
 	Threads              int      // 0 = auto (leave CPU/RAM headroom for UI smoothness)
 	AudioCodec           string   // default "copy"
 	ExtraArgs            []string // optional custom flags appended before destination path
+
+	// durationSec is how long the input plays, when the probe behind a
+	// ReencodeDecision measured it; ReencodeFile probes for it otherwise.
+	durationSec float64
 }
+
+// httpInputReconnectDelayMax caps, in seconds, how long ffmpeg waits between
+// attempts to resume an HTTP input whose reply broke off. ffmpeg waits 0, 1,
+// 3 and 7 s, then gives up once the next wait would pass the cap: about 11 s
+// for each read that fails, and the demuxer tries a few reads before it
+// stops. That rides out a reset or a short hiccup. Past it the callers fall
+// back to downloading the file, which has its own retries. Tests lower it.
+var httpInputReconnectDelayMax = 7
 
 // ReencodeOptionsFromSettings constructs normalized ReencodeOptions from saved Settings.
 func ReencodeOptionsFromSettings(s config.Settings) ReencodeOptions {
@@ -320,6 +332,12 @@ func DecideReencodeFromInfo(info inspect.VideoInfo, probeErr error, opts Reencod
 		return ReencodeDecision{SkipAll: true}
 	}
 	norm := opts.withDefaults()
+	// Hand the probed duration to ReencodeFile, which then needs no probe of
+	// its own.
+	norm.durationSec = 0
+	if probeErr == nil {
+		norm.durationSec = info.DurationSec
+	}
 	if opts.ForceSameCodec {
 		return ReencodeDecision{EffectiveOpts: norm}
 	}
@@ -459,13 +477,15 @@ func ReencodeFile(
 		lowerProcessPriority(cmd.Process.Pid)
 	}
 
-	var durationSec float64
-	if tracker != nil {
-		if probeInfo, perr := inspect.InspectLocalWithFFprobe(ctx, srcPath, siblingFFprobe(opts.Bin)); perr == nil && probeInfo.DurationSec > 0 {
-			durationSec = probeInfo.DurationSec
-		}
+	// The duration gives the progress its percentage and tells a finished
+	// encode from one whose input broke off. The decision's probe usually
+	// measured it already.
+	durationSec := opts.durationSec
+	if durationSec <= 0 {
+		durationSec = probeInputDuration(ctx, srcPath, opts.Bin)
 	}
 
+	var inputErr string // the line where ffmpeg reports reading the input failed
 	var stderrWG sync.WaitGroup
 	stderrWG.Add(1)
 	go func() {
@@ -476,6 +496,9 @@ func ReencodeFile(
 			ln := strings.TrimSpace(sc.Text())
 			if ln == "" {
 				continue
+			}
+			if inputErr == "" && inputReadFailed(ln, srcPath) {
+				inputErr = ln
 			}
 			if len(stderrLines) == maxErrLines {
 				copy(stderrLines, stderrLines[1:])
@@ -490,6 +513,7 @@ func ReencodeFile(
 	}()
 
 	var (
+		outUS      int64
 		outSecs    int64
 		outTimeStr string
 		speedStr   string
@@ -510,13 +534,12 @@ func ReencodeFile(
 		}
 		switch k {
 		case "out_time_us", "out_time_ms":
+			// Both are microseconds: ffmpeg has always written out_time_ms
+			// in microseconds despite its name.
 			if us, perr := strconv.ParseInt(strings.TrimSpace(v), 10, 64); perr == nil && us >= 0 {
-				secs := us / 1_000_000
-				if k == "out_time_ms" && us > 10_000_000 {
-					secs = us / 1_000_000
-				}
-				outSecs = secs
-				outTimeStr = formatMediaClock(secs)
+				outUS = us
+				outSecs = us / 1_000_000
+				outTimeStr = formatMediaClock(outSecs)
 			}
 		case "speed":
 			if sv := strings.TrimSpace(v); sv != "" && sv != "N/A" {
@@ -575,6 +598,11 @@ func ReencodeFile(
 	_, _ = io.Copy(io.Discard, stdout)
 	stderrWG.Wait()
 	waitErr := cmd.Wait()
+	if waitErr == nil && ctx.Err() != nil {
+		// Stopped mid-encode: ffmpeg can exit 0 just before the kill, having
+		// read only part of an input whose server shut down with ctx.
+		waitErr = ctx.Err()
+	}
 	if tracker != nil {
 		tracker.ClearActivity("")
 	}
@@ -596,12 +624,73 @@ func ReencodeFile(
 		}
 		return fmt.Errorf("ffmpeg (%s): %w", actBase, waitErr)
 	}
+	// When reading the input fails partway, ffmpeg stops reading, finishes the
+	// output with what it has and still exits 0: a half episode that would
+	// otherwise be kept (and skipped on reruns) as done.
+	if inputErr != "" && encodeEndedEarly(outUS, durationSec) {
+		_ = os.Remove(dstPath)
+		at := formatMediaClock(outSecs)
+		if durationSec > 0 {
+			at += " de " + formatMediaClock(int64(durationSec))
+		}
+		return fmt.Errorf("ffmpeg (%s): a leitura da entrada falhou em %s; vídeo incompleto descartado (%s)", actBase, at, inputErr)
+	}
 	info, statErr := os.Stat(dstPath)
 	if statErr != nil || info.Size() == 0 {
 		_ = os.Remove(dstPath)
 		return fmt.Errorf("ffmpeg não gerou saída válida para %s", actBase)
 	}
 	return nil
+}
+
+// isHTTPInput reports whether src is a URL (a loopback HTTP input) rather
+// than a local file.
+func isHTTPInput(src string) bool {
+	return strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://")
+}
+
+// probeInputDuration returns how long src plays, in seconds, or 0 when that
+// is unknown. src is a local file or an HTTP input URL, which the local
+// inspection cannot take: it starts with os.Stat.
+func probeInputDuration(ctx context.Context, src, ffmpegBin string) float64 {
+	pctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	ffprobe := siblingFFprobe(ffmpegBin)
+	var (
+		info inspect.VideoInfo
+		err  error
+	)
+	if isHTTPInput(src) {
+		info, err = inspect.InspectURLWithFFprobe(pctx, src, ffprobe, src, 0)
+	} else {
+		info, err = inspect.InspectLocalWithFFprobe(pctx, src, ffprobe)
+	}
+	if err != nil {
+		return 0
+	}
+	return info.DurationSec
+}
+
+// inputReadFailed reports whether an ffmpeg stderr line says reading input
+// failed partway. ffmpeg 6.1 and later log "Error during demuxing: …";
+// older versions log "<input>: <error>".
+func inputReadFailed(line, input string) bool {
+	return strings.Contains(line, "Error during demuxing") || strings.HasPrefix(line, input+": ")
+}
+
+// encodeEndedEarly reports whether an output that reached outUS microseconds
+// stops short of an input playing durationSec seconds. The output's last
+// timestamp trails the container's duration by a frame or so even when
+// nothing is missing, and a read error at the very end of a damaged file
+// should not fail the whole encode: so the last 2% still counts as finished,
+// but never less than 1 s or more than 5 s. With no known duration, any read
+// error counts as ending early.
+func encodeEndedEarly(outUS int64, durationSec float64) bool {
+	if durationSec <= 0 {
+		return true
+	}
+	slack := math.Min(5, math.Max(1, durationSec*0.02))
+	return float64(outUS)/1e6 < durationSec-slack
 }
 
 func isFFmpegNoSpaceError(waitErr error, stderrMsg string) bool {
@@ -620,6 +709,14 @@ func buildFFmpegArgs(srcPath, dstPath string, opts ReencodeOptions) []string {
 		"-loglevel", "error",
 		"-progress", "pipe:1",
 		"-nostats",
+	}
+	if isHTTPInput(srcPath) {
+		// The loopback input serves byte ranges, so when a reply breaks off
+		// ffmpeg can ask again from where it stopped. Without this it ends
+		// the input there.
+		args = append(args, "-reconnect", "1", "-reconnect_delay_max", strconv.Itoa(httpInputReconnectDelayMax))
+	}
+	args = append(args,
 		"-i", srcPath,
 		// Keep all real video, audio, subtitle, and font attachment streams safely
 		// (0:V? skips attached_pic image thumbnails that break video encoders).
@@ -628,7 +725,7 @@ func buildFFmpegArgs(srcPath, dstPath string, opts ReencodeOptions) []string {
 		"-map", "0:s?",
 		"-map", "0:t?",
 		"-c:v", opts.VideoCodec,
-	}
+	)
 
 	hasExtraFlag := func(flag string) bool {
 		for _, a := range opts.ExtraArgs {

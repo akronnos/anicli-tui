@@ -176,8 +176,34 @@ func StartRemoteHTTPInput(ctx context.Context, client *anitsu.Client, remotePath
 		totalSize = pr.Total
 	}
 	return StartStreamHTTPInput(ctx, remotePath, totalSize, func(reqCtx context.Context, off int64) (io.ReadCloser, error) {
-		return client.OpenDownloadFrom(reqCtx, remotePath, off)
+		bodyCtx, cancelBody := context.WithCancel(reqCtx)
+		rc, err := client.OpenDownloadFrom(bodyCtx, remotePath, off)
+		if err != nil {
+			cancelBody()
+			return nil, err
+		}
+		return &idleTimeoutBody{ctx: reqCtx, body: rc, cancel: cancelBody}, nil
 	})
+}
+
+// idleTimeoutBody fails a Read that gets no bytes for GetReadIdleTimeout with
+// ErrReadIdleTimeout, as every other remote download path does. Without it a
+// server that stops sending keeps ffmpeg waiting forever: ffmpeg's HTTP input
+// has no read timeout. With it the loopback reply breaks off and ffmpeg asks
+// again from that offset.
+type idleTimeoutBody struct {
+	ctx    context.Context // the loopback request's: cancelled when ffmpeg goes away
+	body   io.ReadCloser
+	cancel context.CancelFunc // cancels the upstream request alone
+}
+
+func (b *idleTimeoutBody) Read(p []byte) (int, error) {
+	return ReadOnceWithIdleTimeout(b.ctx, b.body, b.cancel, p, GetReadIdleTimeout())
+}
+
+func (b *idleTimeoutBody) Close() error {
+	b.cancel()
+	return b.body.Close()
 }
 
 // NewSeekableStreamReader wraps a sequential offset-openable stream with

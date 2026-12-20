@@ -1487,8 +1487,13 @@ func TestHTTPInputAndRcloneTempRemoteStagingFFmpeg(t *testing.T) {
 	}
 
 	// 2. DownloadLocal with HTTPInput=true must produce HEVC .mkv without creating any .src file!
+	// StreamToRemote rewrote plan's items in place (the re-encoded .mkv name
+	// and size), so plan the original file again.
+	dlPlan := paths.BuildPlan([]paths.PlannedItem{
+		{RemotePath: "Animes/Letra H/HttpDemo/ep01.mp4", RelPath: "HttpDemo/ep01.mp4", Size: int64(len(rawMP4))},
+	})
 	dlDest := filepath.Join(tmp, "dl-http")
-	if err := transfer.DownloadLocal(context.Background(), cli, plan, transfer.LocalDownloadOptions{
+	if err := transfer.DownloadLocal(context.Background(), cli, dlPlan, transfer.LocalDownloadOptions{
 		DestDir: dlDest,
 		Reencode: transfer.ReencodeOptions{
 			Enabled:    true,
