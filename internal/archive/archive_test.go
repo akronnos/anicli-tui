@@ -128,6 +128,8 @@ func TestSplitRemoteParentAndFilterEntries(t *testing.T) {
 	}{
 		{"2026/12/02 21:00:00 NOTICE: Google drive root 'Animes': Serving on [http://127.0.0.1:43210/]", "http://127.0.0.1:43210", true},
 		{"2026/12/02 21:00:00 NOTICE: Local file system: Serving on http://127.0.0.1:38811/", "http://127.0.0.1:38811", true},
+		// A remote reached over loopback names its own URL first.
+		{"2026/12/19 15:42:31 NOTICE: http://127.0.0.1:36443/Backups/Letra%20A/: HTTP Server started on [http://127.0.0.1:42465/]", "http://127.0.0.1:42465", true},
 		{"no url on this line", "", false},
 	}
 	for _, sc := range serveCases {

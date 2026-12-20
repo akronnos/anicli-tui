@@ -140,10 +140,24 @@ func ResolveRemoteArchiveTarget(ctx context.Context, remoteDir, nameOrPath, rclo
 	if bucketed == direct {
 		return direct
 	}
-	if exists, _ := transfer.RemoteFileExists(ctx, rcloneBin, rcloneFlags, direct); exists {
+	// Both checks run at once: each is an rclone process, and a bare name is
+	// usually in its bucket, so asking in turn mostly paid for a miss first.
+	checkCtx, cancel := context.WithCancel(ctx)
+	defer cancel() // stops the bucketed check once the direct one decides
+	directCh := make(chan bool, 1)
+	bucketedCh := make(chan bool, 1)
+	go func() {
+		exists, _ := transfer.RemoteFileExists(checkCtx, rcloneBin, rcloneFlags, direct)
+		directCh <- exists
+	}()
+	go func() {
+		exists, _ := transfer.RemoteFileExists(checkCtx, rcloneBin, rcloneFlags, bucketed)
+		bucketedCh <- exists
+	}()
+	if <-directCh {
 		return direct
 	}
-	if exists, _ := transfer.RemoteFileExists(ctx, rcloneBin, rcloneFlags, bucketed); exists {
+	if <-bucketedCh {
 		return bucketed
 	}
 	return direct
@@ -255,23 +269,13 @@ func isInternalSyncEntry(rel string) bool {
 	return false
 }
 
-// ListRemote lists archives (and subdirectories when non-recursive) in
-// opts.RemoteDir via `rclone lsjson`.
-func ListRemote(ctx context.Context, opts ListOptions) ([]RemoteEntry, error) {
-	remoteDir := strings.TrimSpace(opts.RemoteDir)
-	if remoteDir == "" {
-		return nil, errors.New("caminho remoto rclone não configurado (use --remote ou `anicli config set default_remote gdrive:pasta`)")
-	}
-	rcloneBin, err := resolveRcloneBin(opts.RcloneBin)
-	if err != nil {
-		return nil, err
-	}
-
+// listViaLsjson lists remoteDir with an `rclone lsjson` process.
+func listViaLsjson(ctx context.Context, rcloneBin string, flags []string, remoteDir string, recursive bool) ([]rcloneLSJSONItem, error) {
 	args := []string{"lsjson"}
-	if opts.Recursive {
+	if recursive {
 		args = append(args, "--recursive")
 	}
-	args = append(args, filterReadFlags(opts.RcloneFlags)...)
+	args = append(args, flags...)
 	args = append(args, remoteDir)
 
 	cmd := exec.CommandContext(ctx, rcloneBin, args...)
@@ -292,6 +296,29 @@ func ListRemote(ctx context.Context, opts ListOptions) ([]RemoteEntry, error) {
 	var rawItems []rcloneLSJSONItem
 	if err := json.Unmarshal(stdout.Bytes(), &rawItems); err != nil {
 		return nil, fmt.Errorf("decodificar saída do rclone lsjson: %w", err)
+	}
+	return rawItems, nil
+}
+
+// ListRemote lists archives (and subdirectories when non-recursive) in
+// opts.RemoteDir, through the listing daemon when enabled
+// (EnableRemoteListDaemon), otherwise with `rclone lsjson`.
+func ListRemote(ctx context.Context, opts ListOptions) ([]RemoteEntry, error) {
+	remoteDir := strings.TrimSpace(opts.RemoteDir)
+	if remoteDir == "" {
+		return nil, errors.New("caminho remoto rclone não configurado (use --remote ou `anicli config set default_remote gdrive:pasta`)")
+	}
+	rcloneBin, err := resolveRcloneBin(opts.RcloneBin)
+	if err != nil {
+		return nil, err
+	}
+
+	flags := filterReadFlags(opts.RcloneFlags)
+	rawItems, ok := listViaDaemon(ctx, rcloneBin, flags, remoteDir, opts.Recursive)
+	if !ok {
+		if rawItems, err = listViaLsjson(ctx, rcloneBin, flags, remoteDir, opts.Recursive); err != nil {
+			return nil, err
+		}
 	}
 
 	entries := make([]RemoteEntry, 0, len(rawItems))
@@ -512,14 +539,29 @@ func EnableWarmServePool(enabled bool) {
 	}
 }
 
-// CloseWarmServes shuts down all idle/active pooled `rclone serve http` daemons.
+// CloseWarmServes shuts down all idle/active pooled `rclone serve http` daemons,
+// and the folder-listing daemon (EnableRemoteListDaemon).
 func CloseWarmServes() {
 	warmPool.closeAll()
+	rcList.close()
 }
 
-// PrewarmServeDir silently starts a pooled `rclone serve http` session for remoteDir
-// in the background so subsequent Peek/Inspect calls skip ~2s rclone startup.
+// PrewarmServeDir starts, in the background, the pooled `rclone serve http`
+// daemon that Peek uses for files in remoteDir, and has it list the
+// directory: the first Peek then skips both the daemon's startup and the
+// listing its first request would wait for.
 func PrewarmServeDir(ctx context.Context, remoteDir, rcloneBin string, rcloneFlags []string) {
+	prewarmServe(ctx, remoteDir, rcloneBin, rcloneFlags, openModePeek)
+}
+
+// PrewarmInspectServeDir does the same for the daemon that media inspection
+// uses. Call it when an inspect is likely, such as when an archive in
+// remoteDir is opened for peeking: each daemon is a process of its own.
+func PrewarmInspectServeDir(ctx context.Context, remoteDir, rcloneBin string, rcloneFlags []string) {
+	prewarmServe(ctx, remoteDir, rcloneBin, rcloneFlags, openModeInspect)
+}
+
+func prewarmServe(ctx context.Context, remoteDir, rcloneBin string, rcloneFlags []string, mode openMode) {
 	if !warmPoolEnabled.Load() {
 		return
 	}
@@ -541,34 +583,73 @@ func PrewarmServeDir(ctx context.Context, remoteDir, rcloneBin string, rcloneFla
 	go func() {
 		wctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
-		entry, ok := warmPool.acquire(wctx, dir, bin, flags, openModePeek, true)
-		if ok && entry != nil {
-			warmPool.release(entry)
+		entry, ok := warmPool.acquire(wctx, dir, bin, flags, mode, true)
+		if !ok || entry == nil {
+			return
 		}
+		defer warmPool.release(entry)
+		entry.warmDirCache(wctx)
 	}()
 }
+
+// warmDirCache has the daemon list its directory once, filling the VFS
+// directory cache that its first file request would otherwise wait for.
+func (e *warmServeEntry) warmDirCache(ctx context.Context) {
+	if e.httpCli == nil || !e.dirWarmed.CompareAndSwap(false, true) {
+		return
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.baseURL+"/", nil)
+	if err != nil {
+		return
+	}
+	resp, err := e.httpCli.Do(req)
+	if err != nil {
+		e.dirWarmed.Store(false)
+		return
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+}
+
+// serveProbeBytes is how much of a file a new source reads through its
+// `rclone serve` daemon by default, to check the daemon serves the file: the
+// OpenSSL header (magic and salt), which an archive reader needs first.
+const serveProbeBytes int64 = 16
 
 // OpenRemoteSource opens a local or rclone-backed archive for random-access
 // peeking and metadata inspection. Caller MUST call Close().
 func OpenRemoteSource(ctx context.Context, target, rcloneBin string, rcloneFlags []string, knownSize int64) (*RemoteSource, error) {
-	return openRemoteSourceWithProbe(ctx, target, rcloneBin, rcloneFlags, knownSize, openModePeek, true)
+	return openRemoteSourceWithProbe(ctx, target, rcloneBin, rcloneFlags, knownSize, openModePeek, serveProbeBytes)
 }
 
 // OpenRemoteStreamSource opens a local or rclone-backed archive tuned for high-throughput
 // parallel HTTP Range streaming without chunk-size doubling stalls. Caller MUST call Close().
 func OpenRemoteStreamSource(ctx context.Context, target, rcloneBin string, rcloneFlags []string, knownSize int64) (*RemoteSource, error) {
-	return openRemoteSourceWithProbe(ctx, target, rcloneBin, rcloneFlags, knownSize, openModeStream, true)
+	return openRemoteSourceWithProbe(ctx, target, rcloneBin, rcloneFlags, knownSize, openModeStream, serveProbeBytes)
 }
 
 func openRemoteSource(ctx context.Context, target, rcloneBin string, rcloneFlags []string, knownSize int64, mode openMode) (*RemoteSource, error) {
-	return openRemoteSourceWithProbe(ctx, target, rcloneBin, rcloneFlags, knownSize, mode, true)
+	return openRemoteSourceWithProbe(ctx, target, rcloneBin, rcloneFlags, knownSize, mode, serveProbeBytes)
 }
 
-func openRemoteSourceForMode(ctx context.Context, target, rcloneBin string, rcloneFlags []string, knownSize int64, mode openMode, probeHead bool) (*RemoteSource, error) {
-	return openRemoteSourceWithProbe(ctx, target, rcloneBin, rcloneFlags, knownSize, mode, probeHead)
+func openRemoteSourceForMode(ctx context.Context, target, rcloneBin string, rcloneFlags []string, knownSize int64, mode openMode, probeBytes int64) (*RemoteSource, error) {
+	return openRemoteSourceWithProbe(ctx, target, rcloneBin, rcloneFlags, knownSize, mode, probeBytes)
 }
 
-func openRemoteSourceWithProbe(ctx context.Context, target, rcloneBin string, rcloneFlags []string, knownSize int64, mode openMode, probeHead bool) (*RemoteSource, error) {
+// openRemoteSourceWithProbe opens target for random access, reading a remote
+// file through a loopback `rclone serve http` daemon when one starts.
+//
+// With probeBytes > 0 the source reads the file's first probeBytes bytes
+// through the daemon before returning (they stay in the head cache), so a
+// daemon that does not serve the file, such as a pooled one whose directory
+// cache predates it, is replaced before callers depend on it.
+//
+// When knownSize is not positive, the size comes from a suffix read of the
+// file's last bytes (the Content-Range of the answer carries the total; the
+// bytes stay in the tail cache, where Peek wants them). Only when that fails
+// does a `rclone lsjson --stat` process run, which on Drive also resolves the
+// path from scratch.
+func openRemoteSourceWithProbe(ctx context.Context, target, rcloneBin string, rcloneFlags []string, knownSize int64, mode openMode, probeBytes int64) (*RemoteSource, error) {
 	target = strings.TrimSpace(target)
 	if target == "" {
 		return nil, errors.New("arquivo alvo vazio")
@@ -594,29 +675,32 @@ func openRemoteSourceWithProbe(ctx context.Context, target, rcloneBin string, rc
 	}
 	flags := filterReadFlags(rcloneFlags)
 
-	size := knownSize
 	_, name := SplitRemoteParent(target)
-	if size <= 0 {
-		st, err := StatRemote(ctx, bin, flags, target)
-		if err != nil {
-			return nil, err
-		}
-		size = st.Size
-		if st.Name != "" {
-			name = st.Name
-		}
-	}
-
 	src := &RemoteSource{
 		target:      target,
 		name:        name,
-		size:        size,
+		size:        max(knownSize, 0),
 		rcloneBin:   bin,
 		rcloneFlags: flags,
 		mode:        mode,
 	}
 	// Best-effort fast loopback serve http; silently falls back to resumable `rclone cat` on failure.
-	src.tryStartLoopbackServe(ctx, mode, probeHead)
+	src.tryStartLoopbackServe(ctx, mode, probeBytes)
+	if src.size <= 0 {
+		if err := ctx.Err(); err != nil {
+			_ = src.Close()
+			return nil, err
+		}
+		st, err := StatRemote(ctx, bin, flags, target)
+		if err != nil {
+			_ = src.Close()
+			return nil, err
+		}
+		src.size = st.Size
+		if st.Name != "" {
+			src.name = st.Name
+		}
+	}
 	return src, nil
 }
 
@@ -628,8 +712,11 @@ func (s *RemoteSource) FastServe() bool { return s.serveURL != "" }
 // ParseServeBaseURL extracts a valid "http://127.0.0.1:<port>" base URL from a
 // line emitted by `rclone serve http` (handling both `Serving on http://.../`
 // and modern rclone's slice format `Serving on [http://127.0.0.1:43210/]`).
+// The server's own address ends the line: the line starts with the served
+// remote's description, which holds another loopback URL when that remote
+// is itself reached through one (a local WebDAV or HTTP remote).
 func ParseServeBaseURL(line string) (string, bool) {
-	idx := strings.Index(line, "http://127.0.0.1:")
+	idx := strings.LastIndex(line, "http://127.0.0.1:")
 	if idx < 0 {
 		return "", false
 	}
@@ -794,6 +881,7 @@ type warmServeEntry struct {
 	ready     chan struct{}
 	err       error
 	dead      atomic.Bool
+	dirWarmed atomic.Bool
 	evicted   bool
 	refCount  int
 	idleTimer *time.Timer
@@ -803,43 +891,12 @@ func servePoolKey(parent, bin string, flags []string, mode openMode) string {
 	return fmt.Sprintf("%s\x00%s\x00%d\x00%s", parent, bin, int(mode), strings.Join(flags, "\x01"))
 }
 
-// findReady returns an existing warm daemon for parent+mode when present
-// (allowing Inspect to share Peek's already-warmed Drive folder cache).
-func (p *servePool) findReady(parent, bin string, flags []string, mode openMode) *warmServeEntry {
-	key := servePoolKey(parent, bin, flags, mode)
-	p.mu.Lock()
-	e, ok := p.entries[key]
-	if !ok || e.evicted || e.dead.Load() {
-		p.mu.Unlock()
-		return nil
-	}
-	select {
-	case <-e.ready:
-		if e.err != nil || e.dead.Load() {
-			p.mu.Unlock()
-			return nil
-		}
-		if e.idleTimer != nil {
-			e.idleTimer.Stop()
-			e.idleTimer = nil
-		}
-		e.refCount++
-		p.mu.Unlock()
-		return e
-	default:
-		p.mu.Unlock()
-		return nil
-	}
-}
-
+// acquire returns the pooled daemon serving parent in mode, starting one when
+// none runs and allowStart is set. Each mode has its own daemon, tuned by
+// buildServeHTTPArgs: Inspect must not borrow a Peek daemon, whose 64 KiB
+// chunks turn every 1 MiB probe block into 17 sequential requests (an
+// inspect took 11 s instead of under 3 on a simulated 150 ms link).
 func (p *servePool) acquire(ctx context.Context, parent, bin string, flags []string, mode openMode, allowStart bool) (*warmServeEntry, bool) {
-	if mode == openModeInspect {
-		// Reuse Peek's warm daemon if already running for the exact parent directory.
-		if existing := p.findReady(parent, bin, flags, openModePeek); existing != nil {
-			return existing, true
-		}
-	}
-
 	key := servePoolKey(parent, bin, flags, mode)
 	for {
 		p.mu.Lock()
@@ -1045,7 +1102,7 @@ func (e *warmServeEntry) killSync() {
 	}
 }
 
-func (s *RemoteSource) tryStartLoopbackServe(ctx context.Context, mode openMode, probeHead bool) {
+func (s *RemoteSource) tryStartLoopbackServe(ctx context.Context, mode openMode, probeBytes int64) {
 	parent, fileName := SplitRemoteParent(s.target)
 	if parent == "" || fileName == "" {
 		return
@@ -1077,21 +1134,32 @@ func (s *RemoteSource) tryStartLoopbackServe(ctx context.Context, mode openMode,
 	}
 
 	fileURL := baseURL + "/" + url.PathEscape(fileName)
-	if !probeHead {
+	if s.size > 0 && probeBytes <= 0 {
 		s.warmEntry = warmEnt
 		s.serveURL = fileURL
 		s.httpCli = cli
 		return
 	}
 
-	// Verify Range serving works and cache the 16-byte OpenSSL header in one shot.
-	probeEnd := int64(15)
-	if s.size > 0 && s.size-1 < probeEnd {
-		probeEnd = s.size - 1
+	// Verify Range serving works, keeping what the probe read: the file's
+	// head, or with the size unknown its tail and size.
+	probe := func(cli *http.Client, fileURL string) bool {
+		probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if s.size <= 0 {
+			body, start, total, ok := probeRangeSuffix(probeCtx, cli, fileURL, peekPrefetchTailBytes)
+			if ok {
+				s.size, s.tailOff, s.tailCache = total, start, body
+			}
+			return ok
+		}
+		body, ok := probeRangeSlice(probeCtx, cli, fileURL, 0, min(probeBytes, s.size)-1)
+		if ok {
+			s.headCache = body
+		}
+		return ok
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	body, statusOK := probeRangeSlice(probeCtx, cli, fileURL, 0, probeEnd)
-	cancel()
+	statusOK := probe(cli, fileURL)
 
 	// If a warm pooled daemon returned 404 (e.g. newly uploaded file not yet in
 	// dir-cache) or died, evict it and retry once with a fresh serve daemon.
@@ -1104,10 +1172,7 @@ func (s *RemoteSource) tryStartLoopbackServe(ctx context.Context, mode openMode,
 		if retryEnt, ok := warmPool.acquire(ctx, parent, s.rcloneBin, s.rcloneFlags, mode, true); ok && retryEnt != nil {
 			fileURL = retryEnt.baseURL + "/" + url.PathEscape(fileName)
 			cli = retryEnt.httpCli
-			retryCtx, rcancel := context.WithTimeout(ctx, 15*time.Second)
-			body, statusOK = probeRangeSlice(retryCtx, cli, fileURL, 0, probeEnd)
-			rcancel()
-			if !statusOK {
+			if !probe(cli, fileURL) {
 				warmPool.invalidate(retryEnt)
 				warmPool.release(retryEnt)
 				return
@@ -1115,7 +1180,6 @@ func (s *RemoteSource) tryStartLoopbackServe(ctx context.Context, mode openMode,
 			s.warmEntry = retryEnt
 			s.serveURL = fileURL
 			s.httpCli = cli
-			s.headCache = body
 			return
 		}
 	}
@@ -1140,7 +1204,72 @@ func (s *RemoteSource) tryStartLoopbackServe(ctx context.Context, mode openMode,
 	s.warmEntry = warmEnt
 	s.serveURL = fileURL
 	s.httpCli = cli
-	s.headCache = body
+}
+
+// probeRangeSuffix reads the last n bytes of fileURL with a suffix range
+// ("bytes=-n") and returns them with their offset and the file's size, which
+// the answer's Content-Range carries.
+func probeRangeSuffix(ctx context.Context, cli *http.Client, fileURL string, n int64) (body []byte, start, total int64, ok bool) {
+	if cli == nil || fileURL == "" || n <= 0 {
+		return nil, 0, 0, false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
+	if err != nil {
+		return nil, 0, 0, false
+	}
+	req.Header.Set("Range", fmt.Sprintf("bytes=-%d", n))
+	resp, err := cli.Do(req)
+	if err != nil {
+		return nil, 0, 0, false
+	}
+	body, rerr := io.ReadAll(io.LimitReader(resp.Body, n+1))
+	_, _ = io.CopyN(io.Discard, resp.Body, 1)
+	_ = resp.Body.Close()
+	if rerr != nil || len(body) == 0 || int64(len(body)) > n {
+		return nil, 0, 0, false
+	}
+	switch resp.StatusCode {
+	case http.StatusPartialContent:
+		first, last, size, ok := parseContentRange(resp.Header.Get("Content-Range"))
+		if !ok || last != size-1 || last-first+1 != int64(len(body)) {
+			return nil, 0, 0, false
+		}
+		return body, first, size, true
+	case http.StatusOK:
+		// The whole file, shorter than n.
+		return body, 0, int64(len(body)), true
+	}
+	return nil, 0, 0, false
+}
+
+// parseContentRange parses "bytes first-last/size" with a known size.
+func parseContentRange(v string) (first, last, size int64, ok bool) {
+	spec, found := strings.CutPrefix(strings.TrimSpace(v), "bytes ")
+	if !found {
+		return 0, 0, 0, false
+	}
+	span, total, found := strings.Cut(spec, "/")
+	if !found {
+		return 0, 0, 0, false
+	}
+	a, b, found := strings.Cut(span, "-")
+	if !found {
+		return 0, 0, 0, false
+	}
+	var err error
+	if first, err = strconv.ParseInt(a, 10, 64); err != nil {
+		return 0, 0, 0, false
+	}
+	if last, err = strconv.ParseInt(b, 10, 64); err != nil {
+		return 0, 0, 0, false
+	}
+	if size, err = strconv.ParseInt(total, 10, 64); err != nil {
+		return 0, 0, 0, false
+	}
+	if first < 0 || last < first || size <= last {
+		return 0, 0, 0, false
+	}
+	return first, last, size, true
 }
 
 func probeRangeSlice(ctx context.Context, cli *http.Client, fileURL string, start, end int64) ([]byte, bool) {
@@ -1258,6 +1387,71 @@ func (s *RemoteSource) PrefetchPeekWindow(ctx context.Context) {
 		s.tailCache = tailBuf
 	}
 	s.cacheMu.Unlock()
+}
+
+// Parallel fetch of a long head, for an embedded index larger than the
+// prefetched head window: pieces of the Peek daemon's chunk size, a few at a
+// time, up to a bound on what the head cache may hold.
+const (
+	headFetchPieceBytes = peekPrefetchHeadBytes
+	headFetchParallel   = 8
+	headCacheMaxBytes   = 16 << 20
+)
+
+// FetchHead extends the head cache to the file's first n bytes. A Peek
+// daemon reads in 64 KiB chunks, one round trip each, so a long sequential
+// read through it costs a round trip per 64 KiB; fetched as parallel
+// chunk-sized pieces, the same bytes take a round trip or two. Best effort:
+// what it cannot fetch is read later the ordinary way.
+func (s *RemoteSource) FetchHead(ctx context.Context, n int64) {
+	if s.localFile != nil || s.serveURL == "" || s.httpCli == nil {
+		return
+	}
+	n = min(n, s.size, headCacheMaxBytes)
+	s.cacheMu.RLock()
+	have := int64(len(s.headCache))
+	s.cacheMu.RUnlock()
+	if n <= have {
+		return
+	}
+
+	pieces := make([][]byte, (n-have+headFetchPieceBytes-1)/headFetchPieceBytes)
+	sem := make(chan struct{}, headFetchParallel)
+	var wg sync.WaitGroup
+	for i := range pieces {
+		start := have + int64(i)*headFetchPieceBytes
+		end := min(start+headFetchPieceBytes, n) - 1
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defer cancel()
+			if body, ok := probeRangeSlice(pctx, s.httpCli, s.serveURL, start, end); ok {
+				pieces[i] = body
+			}
+		}()
+	}
+	wg.Wait()
+
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	if int64(len(s.headCache)) != have {
+		return
+	}
+	merged := s.headCache
+	for _, p := range pieces {
+		if p == nil {
+			break
+		}
+		merged = append(merged, p...)
+	}
+	s.headCache = merged
 }
 
 func (s *RemoteSource) ReadAt(p []byte, off int64) (int, error) {

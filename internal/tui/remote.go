@@ -28,6 +28,7 @@ import (
 
 type msgRemoteListDone struct {
 	seq     int
+	gen     int64 // remoteListCache.gen when the listing started
 	dir     string
 	entries []archive.RemoteEntry
 	err     error
@@ -105,6 +106,14 @@ func (m *Model) loadRemoteDir(dir string) tea.Cmd {
 }
 
 func (m *Model) loadRemoteDirFocus(dir, focusName string) tea.Cmd {
+	return m.openRemoteDir(dir, focusName, false)
+}
+
+// openRemoteDir shows dir in the remote browser, focusing focusName when
+// given. A listing the browser already has for dir shows at once (see
+// remote_cache.go); the folder is listed again unless that listing is
+// fresh and relist is false.
+func (m *Model) openRemoteDir(dir, focusName string, relist bool) tea.Cmd {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
 		m.remoteErr = "Nenhum remoto configurado (pressione 'g' ou configure em 9 Config.)"
@@ -119,17 +128,31 @@ func (m *Model) loadRemoteDirFocus(dir, focusName string) tea.Cmd {
 	m.remoteCur = 0
 	m.remoteOff = 0
 	m.remotePendingFocus = strings.TrimSpace(focusName)
+	m.remoteAwait = ""
 
-	ctx := m.ctx
-	bin := m.settings.RcloneBin
-	flags := append([]string(nil), m.settings.RcloneFlags...)
+	key := remoteDirKey(dir)
+	lists := &m.remoteLists
+	lists.syncJobs(m.jobsFinished.Load())
+	if l, ok := lists.get(key); ok {
+		m.showRemoteEntries(dir, l.entries, false)
+		if !relist && lists.fresh(key, time.Now()) {
+			m.remoteLoading = false
+			m.remoteLoaded = true
+			m.remotePendingFocus = ""
+			return nil
+		}
+	}
+	if gen, ok := lists.inFlight[key]; ok && gen == lists.gen && !relist {
+		// Being listed ahead already, since the last change: that answer
+		// serves the browser too.
+		m.remoteAwait = key
+		return nil
+	}
+	gen := lists.gen
+	list := m.remoteLister(lists.takeForget())
 	return func() tea.Msg {
-		entries, err := archive.ListRemote(ctx, archive.ListOptions{
-			RemoteDir:   dir,
-			RcloneBin:   bin,
-			RcloneFlags: flags,
-		})
-		return msgRemoteListDone{seq: seq, dir: dir, entries: entries, err: err}
+		entries, err := list(dir)
+		return msgRemoteListDone{seq: seq, gen: gen, dir: dir, entries: entries, err: err}
 	}
 }
 
@@ -176,6 +199,10 @@ func (m *Model) openRemotePeekModal(entry archive.RemoteEntry) tea.Cmd {
 	m.peekErr = ""
 	m.modalScroll = 0
 	m.modal = ModalRemotePeek
+	// Inspecting an entry is a likely next step: start its daemon now.
+	if parent, _ := archive.SplitRemoteParent(entry.RemotePath); parent != "" {
+		archive.PrewarmInspectServeDir(m.ctx, parent, m.settings.RcloneBin, m.settings.RcloneFlags)
+	}
 
 	// Instant reopen from in-memory session cache if already peeked!
 	if m.peekCache != nil {
@@ -645,6 +672,7 @@ func (m *Model) handleRemoteFsOpMsg(msg msgRemoteFsOpDone) tea.Cmd {
 	if msg.toast != "" {
 		m.setToast(msg.toast, false)
 	}
+	m.remoteLists.forget()
 	return m.loadRemoteDirFocus(msg.dir, msg.focusName)
 }
 
@@ -807,7 +835,8 @@ func (m *Model) handleRemoteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if len(m.remoteVis) > 0 && m.remoteCur < len(m.remoteVis) {
 				focusName = m.remoteVis[m.remoteCur].Name
 			}
-			return m, m.loadRemoteDirFocus(dir, focusName)
+			m.remoteLists.forget()
+			return m, m.openRemoteDir(dir, focusName, true)
 		}
 		m.setToast("Configure o remoto padrão em 9 Config. ou pressione 'g'", true)
 	case "backspace", "left", "h":
@@ -1637,53 +1666,83 @@ func (m *Model) viewRemoteRestoreModal(w, h, boxW, innerW int) string {
 
 // handleRemoteListMsg and handleRemotePeekMsg process async messages cleanly.
 func (m *Model) handleRemoteListMsg(msg msgRemoteListDone) {
+	if msg.err == nil {
+		m.remoteLists.put(msg.dir, msg.entries, time.Now(), msg.gen)
+	}
 	if msg.seq != m.remoteSeq {
 		return
 	}
 	m.remoteLoading = false
 	m.remoteLoaded = true
+	m.remoteAwait = ""
 	if msg.err != nil {
 		m.remoteErr = msg.err.Error()
 		m.remoteEntries = nil
 		m.remoteVis = nil
+		m.remoteShown = ""
+		m.remotePendingFocus = ""
 		return
 	}
+	m.showRemoteEntries(msg.dir, msg.entries, true)
+}
+
+// showRemoteEntries puts dir's entries in the browser. A pending focus moves
+// the cursor to its entry; otherwise, when the browser already shows dir (a
+// cached listing that a fresh one replaces), the cursor stays on its entry.
+// final marks the folder's latest listing, after which no focus stays
+// pending.
+func (m *Model) showRemoteEntries(dir string, entries []archive.RemoteEntry, final bool) {
+	key := remoteDirKey(dir)
+	keepName := ""
+	if m.remoteShown == key && m.remoteCur >= 0 && m.remoteCur < len(m.remoteVis) {
+		keepName = m.remoteVis[m.remoteCur].Name
+	}
 	m.remoteErr = ""
-	m.remoteDir = msg.dir
-	m.remoteEntries = msg.entries
+	m.remoteDir = dir
+	m.remoteShown = key
+	m.remoteEntries = entries
 	m.filterRemoteEntries()
 	hasInspectable := false
-	for _, e := range msg.entries {
+	for _, e := range entries {
 		if !e.IsDir {
 			hasInspectable = true
 			break
 		}
 	}
 	if hasInspectable {
-		archive.PrewarmServeDir(m.ctx, msg.dir, m.settings.RcloneBin, m.settings.RcloneFlags)
+		archive.PrewarmServeDir(m.ctx, dir, m.settings.RcloneBin, m.settings.RcloneFlags)
 	}
 	if target := strings.TrimSpace(m.remotePendingFocus); target != "" {
-		m.remotePendingFocus = ""
-		idx := -1
-		for i, e := range m.remoteVis {
-			if e.Name == target {
-				idx = i
-				break
-			}
-		}
-		if idx < 0 {
-			for i, e := range m.remoteVis {
-				if strings.EqualFold(e.Name, target) {
-					idx = i
-					break
-				}
-			}
+		idx := m.remoteVisIndex(target)
+		if idx >= 0 || final {
+			m.remotePendingFocus = ""
 		}
 		if idx >= 0 {
 			m.remoteCur = idx
 			m.remoteOff = max(0, idx-2)
 		}
+		return
 	}
+	if keepName != "" {
+		if idx := m.remoteVisIndex(keepName); idx >= 0 {
+			m.remoteCur = idx
+		}
+	}
+}
+
+// remoteVisIndex finds a shown entry by name, preferring an exact match.
+func (m *Model) remoteVisIndex(name string) int {
+	for i, e := range m.remoteVis {
+		if e.Name == name {
+			return i
+		}
+	}
+	for i, e := range m.remoteVis {
+		if strings.EqualFold(e.Name, name) {
+			return i
+		}
+	}
+	return -1
 }
 
 func (m *Model) handleRemotePeekMsg(msg msgRemotePeekDone) {

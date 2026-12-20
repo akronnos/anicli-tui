@@ -291,6 +291,7 @@ type Model struct {
 
 	// Transferências
 	jobsMu       sync.Mutex
+	jobsFinished atomic.Int64 // transfer jobs finished so far
 	jobs         []*TransferJob
 	jobQueue     []*queuedTransferJob
 	queueRunning bool
@@ -461,6 +462,10 @@ type Model struct {
 	remoteCur          int
 	remoteOff          int
 	remotePendingFocus string
+	remoteShown        string // remoteDirKey of the folder whose entries are shown
+	remoteAwait        string // folder being listed ahead whose answer the browser waits for
+	remoteLists        remoteListCache
+	remoteListFn       func(ctx context.Context, dir string, forget bool) ([]archive.RemoteEntry, error) // nil: archive.ListRemote (tests swap it)
 	remotePathEdit     bool
 	remoteActionMode   string // "", "mkdir", "rename"
 	remoteActionCtx    string
@@ -562,6 +567,7 @@ type Model struct {
 
 func Run(ctx context.Context) error {
 	archive.EnableWarmServePool(true)
+	archive.EnableRemoteListDaemon(true) // stopped with the pool, by CloseWarmServes
 	m := NewModel(ctx)
 	// Covers need the real terminal: color depth and cell pixel shape.
 	m.cover.mode = detectCoverMode()
@@ -1197,6 +1203,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if c := m.syncCover(); c != nil {
 		cmd = tea.Batch(cmd, c)
 	}
+	// Likewise, list ahead a remote folder the cursor rests on.
+	if c := m.syncRemotePrefetch(); c != nil {
+		cmd = tea.Batch(cmd, c)
+	}
 	if _, isTick := msg.(msgTick); !isTick && !m.tickFast && m.isAnimating() {
 		cmd = tea.Batch(cmd, m.scheduleTick())
 	}
@@ -1375,6 +1385,13 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case msgRemoteListDone:
 		m.handleRemoteListMsg(msg)
+		return m, nil
+
+	case msgRemotePrefetchDwell:
+		return m, m.onRemotePrefetchDwell(msg)
+
+	case msgRemotePrefetchDone:
+		m.onRemotePrefetchDone(msg)
 		return m, nil
 
 	case msgRemoteFsOpDone:
@@ -3938,6 +3955,7 @@ func (m *Model) runJobQueue(done chan struct{}) {
 		item.job.Running = false
 		item.job.Done = true
 		m.jobsMu.Unlock()
+		m.jobsFinished.Add(1)
 	}
 }
 

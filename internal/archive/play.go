@@ -63,7 +63,7 @@ func OpenPlayback(ctx context.Context, archiveTarget string, opts PlaybackOption
 		idx = peeked
 	}
 	open := func(size int64) (*RemoteSource, error) {
-		return openRemoteSourceForMode(ctx, archiveTarget, opts.RcloneBin, opts.RcloneFlags, size, openModeStream, true)
+		return openRemoteSourceForMode(ctx, archiveTarget, opts.RcloneBin, opts.RcloneFlags, size, openModeStream, serveProbeBytes)
 	}
 	src, err := open(idx.CipherSize)
 	if err != nil {

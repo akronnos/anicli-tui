@@ -284,6 +284,29 @@ func InspectRemoteFile(ctx context.Context, client *anitsu.Client, videoPath str
 	return info, nil
 }
 
+// Block cache settings for media probes (ffprobe over a remote file): 1 MiB
+// blocks, read-ahead of up to 8 of them, and room for twice that.
+const (
+	ProbeBlockSize   = 1 << 20
+	ProbeReadAhead   = 8
+	ProbeCacheBlocks = 2 * ProbeReadAhead
+	// probeHeadBytes and probeTailBytes are fetched as soon as a probe starts:
+	// the head holds a container's header, and the tail holds Matroska's Cues
+	// and Tags (mkvmerge writes them last; ffprobe seeks there for them) or
+	// the index of an MP4 that was not made "faststart".
+	probeHeadBytes = 2 << 20
+	probeTailBytes = 1 << 20
+)
+
+// PrefetchProbeWindows starts fetching the head and the tail of a file of
+// size bytes in parallel, before the probe asks for either.
+func PrefetchProbeWindows(ctx context.Context, bra *BufferedBlockReaderAt, size int64) {
+	bra.PrefetchRange(ctx, 0, probeHeadBytes)
+	if size > probeHeadBytes {
+		bra.PrefetchRange(ctx, size-probeTailBytes, probeTailBytes)
+	}
+}
+
 func startRangeProxy(ctx context.Context, client *anitsu.Client, remotePath string, totalSize int64) (string, func(), error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -296,7 +319,7 @@ func startRangeProxy(ctx context.Context, client *anitsu.Client, remotePath stri
 
 	var bra *BufferedBlockReaderAt
 	if totalSize > 0 {
-		bra = NewBufferedBlockFuncReaderAt(totalSize, 1<<20, 8, func(reqCtx context.Context, p []byte, off int64) (int, error) {
+		bra = NewBufferedBlockFuncReaderAt(totalSize, ProbeBlockSize, ProbeCacheBlocks, func(reqCtx context.Context, p []byte, off int64) (int, error) {
 			end := off + int64(len(p)) - 1
 			if end >= totalSize {
 				end = totalSize - 1
@@ -307,11 +330,8 @@ func startRangeProxy(ctx context.Context, client *anitsu.Client, remotePath stri
 			}
 			defer resp.Body.Close()
 			return io.ReadFull(resp.Body, p)
-		})
-		bra.PrefetchAsync(ctx, 0)
-		if totalSize > 1<<20 {
-			bra.PrefetchAsync(ctx, 1)
-		}
+		}).Bind(ctx, ProbeReadAhead)
+		PrefetchProbeWindows(ctx, bra, totalSize)
 	}
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

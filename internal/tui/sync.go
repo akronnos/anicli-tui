@@ -265,6 +265,7 @@ func (m *Model) handleAppSyncDone(msg msgAppSyncDone) tea.Cmd {
 	if msg.dryRun || msg.report == nil {
 		return nil
 	}
+	m.remoteLists.forget() // the sync may have changed remote folders
 
 	var cmds []tea.Cmd
 	if updatedSettings, err := config.Load(); err == nil {

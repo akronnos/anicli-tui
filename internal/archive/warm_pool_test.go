@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/inspect"
 )
 
 func TestWarmServeRcloneHelperProcess(t *testing.T) {
@@ -169,7 +170,11 @@ func buildEmbeddedIndexEncryptedMKVArchive(t *testing.T, outEncPath, mkvEntryPat
 	return cipherBytes
 }
 
-func TestWarmServePoolReusesDaemonAcrossPeekAndInspect(t *testing.T) {
+// Peek and Inspect each get a pooled daemon tuned for their reads (64 KiB
+// and 1 MiB chunks): Inspect borrowing Peek's daemon made every 1 MiB probe
+// block cost 17 sequential chunk requests. Each daemon is reused by later
+// calls of its kind.
+func TestWarmServePoolKeepsOneDaemonPerModeAcrossPeekAndInspect(t *testing.T) {
 	ffmpegBin, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("ffmpeg não instalado")
@@ -268,16 +273,23 @@ exec %q -test.run=^TestWarmServeRcloneHelperProcess$ -- "$@"
 		t.Fatal(err)
 	}
 
-	// InspectRemoteEntry reuses BOTH the warm serve daemon AND idx.KeyMat (no tail read).
-	info, gotIdx, err := InspectRemoteEntry(ctx, target, entryPath, RemoteInspectOptions{
-		Password:   password,
-		Index:      idx,
-		KnownSize:  cipherSize,
-		FFprobeBin: ffprobeBin,
-		RcloneBin:  wrapperPath,
-	})
-	if err != nil {
-		t.Fatalf("InspectRemoteEntry failed: %v", err)
+	// InspectRemoteEntry reuses idx.KeyMat (no tail read); its daemon, once
+	// started, serves the next inspect too.
+	var (
+		info   inspect.VideoInfo
+		gotIdx *ArchiveIndex
+	)
+	for i := 0; i < 2; i++ {
+		info, gotIdx, err = InspectRemoteEntry(ctx, target, entryPath, RemoteInspectOptions{
+			Password:   password,
+			Index:      idx,
+			KnownSize:  cipherSize,
+			FFprobeBin: ffprobeBin,
+			RcloneBin:  wrapperPath,
+		})
+		if err != nil {
+			t.Fatalf("InspectRemoteEntry #%d failed: %v", i+1, err)
+		}
 	}
 	if gotIdx == nil || len(gotIdx.Entries) != 1 {
 		t.Fatalf("expected non-nil index returned")
@@ -292,17 +304,22 @@ exec %q -test.run=^TestWarmServeRcloneHelperProcess$ -- "$@"
 		t.Fatalf("expected embedded font count >= 1, got %d", info.FontCount)
 	}
 
-	// Verify rclone serve was spawned only ONCE across Peek + InspectRemoteEntry.
+	// One daemon for Peek, one for both inspects.
 	spawnData, err := os.ReadFile(spawnLog)
 	if err != nil {
 		t.Fatal(err)
 	}
 	spawns := strings.Split(strings.TrimSpace(string(spawnData)), "\n")
-	if len(spawns) != 1 {
-		t.Fatalf("expected warm ServePool to spawn rclone serve exactly once, got %d:\n%s", len(spawns), string(spawnData))
+	if len(spawns) != 2 {
+		t.Fatalf("expected one rclone serve for Peek and one for Inspect, got %d:\n%s", len(spawns), string(spawnData))
 	}
-	if !strings.Contains(spawns[0], "--no-modtime") || !strings.Contains(spawns[0], "--no-checksum") || !strings.Contains(spawns[0], "--poll-interval 0") {
-		t.Fatalf("expected rclone serve metadata-bypass flags, got %q", spawns[0])
+	if !strings.Contains(spawns[0], "--vfs-read-chunk-size 64K") || !strings.Contains(spawns[1], "--vfs-read-chunk-size 1M") {
+		t.Fatalf("expected a 64K-chunk Peek daemon, then a 1M-chunk Inspect daemon, got:\n%s", string(spawnData))
+	}
+	for _, spawn := range spawns {
+		if !strings.Contains(spawn, "--no-modtime") || !strings.Contains(spawn, "--no-checksum") || !strings.Contains(spawn, "--poll-interval 0") {
+			t.Fatalf("expected rclone serve metadata-bypass flags, got %q", spawn)
+		}
 	}
 
 	// Verify InspectRemoteEntry did NOT re-read the archive tail (cipherSize-32..cipherSize-1).
@@ -400,7 +417,7 @@ func TestFailedProbeRetryReleasesSharedWarmServeOnce(t *testing.T) {
 	warmPool.mu.Unlock()
 
 	src := &RemoteSource{target: target, size: 4096, rcloneBin: bin, mode: openModePeek}
-	src.tryStartLoopbackServe(context.Background(), openModePeek, true)
+	src.tryStartLoopbackServe(context.Background(), openModePeek, serveProbeBytes)
 
 	if src.serveURL != "" || src.warmEntry != nil {
 		t.Fatalf("expected no serve session after the failed probe, got url=%q entry=%v", src.serveURL, src.warmEntry != nil)

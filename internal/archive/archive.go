@@ -1,6 +1,7 @@
 package archive
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
 	"context"
@@ -11,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -54,7 +56,7 @@ func Peek(ctx context.Context, target string, opts PeekOptions) (*ArchiveIndex, 
 		return nil, crypto.ErrEmptyPassword
 	}
 	started := time.Now()
-	src, err := openRemoteSourceForMode(ctx, target, opts.RcloneBin, opts.RcloneFlags, opts.KnownSize, openModePeek, false)
+	src, err := openRemoteSourceForMode(ctx, target, opts.RcloneBin, opts.RcloneFlags, opts.KnownSize, openModePeek, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -86,9 +88,11 @@ func peekFromSource(
 	var (
 		entries       []crypto.TarEntryMeta
 		embeddedIndex bool
+		fromCache     bool
 	)
 	if cached, ok := loadPeekDiskCache(src.Target(), src.Size(), plainSize, km.Salt); ok {
 		entries = cached
+		fromCache = true
 		if onEntry != nil {
 			count := 0
 			for _, m := range entries {
@@ -99,6 +103,7 @@ func peekFromSource(
 			}
 		}
 	} else {
+		fetchEmbeddedIndex(ctx, src, dec)
 		count := 0
 		var perr error
 		entries, embeddedIndex, perr = crypto.PeekEncryptedTarWithDecryptorMeta(ctx, dec, func(m crypto.TarEntryMeta) {
@@ -138,8 +143,37 @@ func peekFromSource(
 		FastServe:     src.FastServe(),
 		EmbeddedIndex: embeddedIndex,
 	}
-	savePeekDiskCache(idx)
+	if !fromCache {
+		savePeekDiskCache(idx)
+	}
 	return idx, nil
+}
+
+// fetchEmbeddedIndex fetches, in one parallel round, the ciphertext holding
+// the archive's leading PAX global header (the embedded index) when it runs
+// past the prefetched head window. Read the ordinary way, through 8 KiB
+// windows over a Peek daemon, every 64 KiB of it cost two round trips.
+func fetchEmbeddedIndex(ctx context.Context, src *RemoteSource, dec *crypto.RandomAccessDecryptor) {
+	var hdr [512]byte
+	if n, err := dec.ReadAt(hdr[:], 0); n != len(hdr) || (err != nil && !errors.Is(err, io.EOF)) {
+		return
+	}
+	if hdr[156] != tar.TypeXGlobalHeader {
+		return
+	}
+	size, err := strconv.ParseInt(strings.Trim(string(hdr[124:136]), " \x00"), 8, 64)
+	if err != nil || size <= 0 {
+		return
+	}
+	// The tar reader reads through 8 KiB windows, the last of which runs
+	// past the index.
+	const readerWindow = 8 << 10
+	plainEnd := min(int64(len(hdr))+size+readerWindow, dec.PlainSize())
+	cr, err := crypto.CipherRangeForPlain(0, plainEnd)
+	if err != nil {
+		return
+	}
+	src.FetchHead(ctx, cr.Offset+cr.Length)
 }
 
 // FilterEntries returns all regular-file entries matching any selector.
@@ -1250,24 +1284,33 @@ type RemoteInspectOptions struct {
 	RcloneFlags []string
 }
 
-func inspectReaderAtMedia(ctx context.Context, ra io.ReaderAt, targetPath string, totalSize int64, ffprobeBin string) (inspect.VideoInfo, error) {
+// Probe block sizes for media read through an `rclone serve` daemon in
+// inspect mode, whose chunk reads start at 1 MiB (buildServeHTTPArgs). A
+// block of a .tar.enc entry costs up to 2 AES blocks more ciphertext than
+// plaintext (the IV before it and the partial blocks at its ends), so a full
+// 1 MiB block spilled 32 bytes into a second, sequential 2 MiB chunk request
+// for every block; 32 bytes less keeps each read within one chunk.
+const (
+	plainProbeBlockSize     = inspect.ProbeBlockSize
+	encryptedProbeBlockSize = inspect.ProbeBlockSize - 2*crypto.AESBlockSize
+)
+
+func inspectReaderAtMedia(ctx context.Context, ra io.ReaderAt, targetPath string, totalSize, blockSize int64, ffprobeBin string) (inspect.VideoInfo, error) {
 	if totalSize <= 0 {
 		return inspect.VideoInfo{}, fmt.Errorf("arquivo %q vazio ou tamanho desconhecido", targetPath)
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 
-	// Wrap raw remote/decrypted reader in a 1 MiB LRU block cache and immediately
-	// prefetch the opening 2 MiB in parallel so ffprobe never triggers dozens of
-	// synchronous 32 KiB Google Drive round-trips.
+	// Wrap raw remote/decrypted reader in a 1 MiB LRU block cache with
+	// read-ahead, and fetch the head and tail in parallel right away, so
+	// ffprobe never waits on dozens of serial Google Drive round-trips.
 	bra, ok := ra.(*inspect.BufferedBlockReaderAt)
 	if !ok {
-		bra = inspect.NewBufferedBlockReaderAt(ra, totalSize, 1<<20, 8)
+		bra = inspect.NewBufferedBlockReaderAt(ra, totalSize, blockSize, inspect.ProbeCacheBlocks)
 	}
-	bra.PrefetchAsync(probeCtx, 0)
-	if totalSize > 1<<20 {
-		bra.PrefetchAsync(probeCtx, 1)
-	}
+	bra.Bind(probeCtx, inspect.ProbeReadAhead)
+	inspect.PrefetchProbeWindows(probeCtx, bra, totalSize)
 
 	var probeErr error
 	httpURL, closeHTTP, herr := transfer.StartReaderAtHTTPInput(probeCtx, targetPath, bra, totalSize)
@@ -1389,6 +1432,11 @@ func openArchiveEntryReader(
 // InspectRemoteEntry inspects an encrypted entry (or first video inside a
 // folder/archive) inside a .tar.enc container using random-access range
 // decryption without downloading the full archive or video payload.
+//
+// The media probe reads through an Inspect daemon, whose 1 MiB chunks suit
+// its 1 MiB blocks. Without a usable index the archive is listed by Peek,
+// through its own daemon (usually prewarmed by the remote browser) and disk
+// cache, while the Inspect daemon starts.
 func InspectRemoteEntry(
 	ctx context.Context,
 	archiveTarget string,
@@ -1402,33 +1450,33 @@ func InspectRemoteEntry(
 	if knownSize <= 0 && opts.Index != nil {
 		knownSize = opts.Index.CipherSize
 	}
-	src, err := openRemoteSourceForMode(ctx, archiveTarget, opts.RcloneBin, opts.RcloneFlags, knownSize, openModeInspect, false)
-	if err != nil {
-		return inspect.VideoInfo{}, opts.Index, err
-	}
 	idx := opts.Index
-	if idx != nil && len(idx.KeyMat.Salt) == crypto.SaltSize && !indexMatchesSource(ctx, src, idx) {
-		// Stale cached index (container re-uploaded): its offsets and size no
-		// longer apply. Reopen with a fresh stat and re-peek; the caller caches
-		// the returned index, so the stale entry heals itself.
-		_ = src.Close()
-		if ctx.Err() != nil {
-			return inspect.VideoInfo{}, nil, ctx.Err()
+	var src *RemoteSource
+	if idx != nil {
+		var err error
+		// The probe reads the OpenSSL header, which indexMatchesSource checks.
+		src, err = openRemoteSourceForMode(ctx, archiveTarget, opts.RcloneBin, opts.RcloneFlags, knownSize, openModeInspect, serveProbeBytes)
+		if err != nil {
+			return inspect.VideoInfo{}, opts.Index, err
 		}
-		idx = nil
-		if src, err = openRemoteSourceForMode(ctx, archiveTarget, opts.RcloneBin, opts.RcloneFlags, 0, openModeInspect, false); err != nil {
-			return inspect.VideoInfo{}, nil, err
+		if len(idx.KeyMat.Salt) == crypto.SaltSize && !indexMatchesSource(ctx, src, idx) {
+			// Stale cached index (container re-uploaded): its offsets and size no
+			// longer apply. Re-peek with a fresh size; the caller caches the
+			// returned index, so the stale entry heals itself.
+			_ = src.Close()
+			if err := ctx.Err(); err != nil {
+				return inspect.VideoInfo{}, nil, err
+			}
+			idx, knownSize = nil, 0
+		}
+	}
+	if idx == nil {
+		var err error
+		if src, idx, err = peekWhileOpeningInspect(ctx, archiveTarget, opts, knownSize); err != nil {
+			return inspect.VideoInfo{}, idx, err
 		}
 	}
 	defer src.Close()
-
-	if idx == nil {
-		peeked, perr := peekFromSource(ctx, src, opts.Password, time.Now(), nil)
-		if perr != nil {
-			return inspect.VideoInfo{}, nil, perr
-		}
-		idx = peeked
-	}
 
 	targetEntry, folderSum, err := pickInspectArchiveEntry(idx.Entries, selector)
 	if err != nil {
@@ -1447,7 +1495,7 @@ func InspectRemoteEntry(
 		return inspect.VideoInfo{}, idx, err
 	}
 	ra := inspect.NewSectionContextReaderAt(raDec, targetEntry.DataOffset, targetEntry.Size)
-	info, err := inspectReaderAtMedia(ctx, ra, targetEntry.Path, targetEntry.Size, opts.FFprobeBin)
+	info, err := inspectReaderAtMedia(ctx, ra, targetEntry.Path, targetEntry.Size, encryptedProbeBlockSize, opts.FFprobeBin)
 	if err != nil {
 		return inspect.VideoInfo{}, idx, err
 	}
@@ -1459,13 +1507,48 @@ func InspectRemoteEntry(
 	return info, idx, nil
 }
 
+// peekWhileOpeningInspect lists archiveTarget through Peek while an Inspect
+// source for it opens, and returns both.
+func peekWhileOpeningInspect(ctx context.Context, archiveTarget string, opts RemoteInspectOptions, knownSize int64) (*RemoteSource, *ArchiveIndex, error) {
+	type opened struct {
+		src *RemoteSource
+		err error
+	}
+	openCtx, cancelOpen := context.WithCancel(ctx)
+	defer cancelOpen()
+	openedCh := make(chan opened, 1)
+	go func() {
+		src, err := openRemoteSourceForMode(openCtx, archiveTarget, opts.RcloneBin, opts.RcloneFlags, knownSize, openModeInspect, serveProbeBytes)
+		openedCh <- opened{src, err}
+	}()
+
+	idx, err := Peek(ctx, archiveTarget, PeekOptions{
+		Password:    opts.Password,
+		RcloneBin:   opts.RcloneBin,
+		RcloneFlags: opts.RcloneFlags,
+		KnownSize:   knownSize,
+	})
+	if err != nil {
+		cancelOpen()
+		if o := <-openedCh; o.src != nil {
+			_ = o.src.Close()
+		}
+		return nil, nil, err
+	}
+	o := <-openedCh
+	if o.err != nil {
+		return nil, idx, o.err
+	}
+	return o.src, idx, nil
+}
+
 // InspectRemotePlainFile inspects a standalone non-encrypted remote file on
 // an rclone remote using random-access HTTP Range reads via FFprobe/native fallback.
 func InspectRemotePlainFile(ctx context.Context, remoteTarget string, opts RemoteInspectOptions) (inspect.VideoInfo, error) {
-	src, err := openRemoteSourceForMode(ctx, remoteTarget, opts.RcloneBin, opts.RcloneFlags, opts.KnownSize, openModeInspect, false)
+	src, err := openRemoteSourceForMode(ctx, remoteTarget, opts.RcloneBin, opts.RcloneFlags, opts.KnownSize, openModeInspect, 0)
 	if err != nil {
 		return inspect.VideoInfo{}, err
 	}
 	defer src.Close()
-	return inspectReaderAtMedia(ctx, src, remoteTarget, src.Size(), opts.FFprobeBin)
+	return inspectReaderAtMedia(ctx, src, remoteTarget, src.Size(), plainProbeBlockSize, opts.FFprobeBin)
 }
