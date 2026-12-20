@@ -89,6 +89,7 @@ type Client struct {
 	publicGDI    bool
 	apiHTTP      *http.Client
 	dlHTTP       *http.Client
+	playHTTP     *http.Client // media players (OpenPlaybackFrom); nil: dlHTTP
 
 	mu      sync.RWMutex
 	session auth.Session
@@ -146,6 +147,25 @@ func NewDownloadTransport() *http.Transport {
 	}
 }
 
+// NewPlaybackTransport is for a media player streaming one file, and
+// speaks HTTP/2 when the server offers it. A player drops its request on
+// every seek and every subtitle or audio track switch. Over HTTP/1.1 that
+// closes the connection (the body was not read to its end), so the next
+// request pays the TCP and TLS handshakes and TCP slow start again: 2-4 s
+// to resume at a 210 ms round trip. Over HTTP/2 it only resets the stream,
+// and the next request rides the warm connection: about 0.4 s. Pings check
+// an idle connection, so a dead one (network change, sleep) is dropped
+// instead of holding every request multiplexed on it. Bulk downloads keep
+// NewDownloadTransport.
+func NewPlaybackTransport() *http.Transport {
+	t := NewTunedTransport(true)
+	t.HTTP2 = &http.HTTP2Config{
+		SendPingTimeout: 10 * time.Second,
+		PingTimeout:     5 * time.Second,
+	}
+	return t
+}
+
 // NewClientWithCookie creates a Client with a fixed cookie (handy for tests).
 func NewClientWithCookie(base, cookie string) (*Client, error) {
 	if cookie == "" || strings.ContainsAny(cookie, "\r\n") {
@@ -155,10 +175,11 @@ func NewClientWithCookie(base, cookie string) (*Client, error) {
 		base = DefaultBase
 	}
 	return &Client{
-		base:    strings.TrimRight(base, "/"),
-		apiHTTP: &http.Client{Transport: NewTunedTransport(false), Timeout: 30 * time.Second},
-		dlHTTP:  &http.Client{Transport: NewDownloadTransport()},
-		cookie:  cookie,
+		base:     strings.TrimRight(base, "/"),
+		apiHTTP:  &http.Client{Transport: NewTunedTransport(false), Timeout: 30 * time.Second},
+		dlHTTP:   &http.Client{Transport: NewDownloadTransport()},
+		playHTTP: &http.Client{Transport: NewPlaybackTransport()},
+		cookie:   cookie,
 	}, nil
 }
 
@@ -173,12 +194,13 @@ func NewClientWithSession(base string, session auth.Session, persist bool) (*Cli
 		return nil, err
 	}
 	return &Client{
-		base:    strings.TrimRight(base, "/"),
-		apiHTTP: &http.Client{Transport: NewTunedTransport(false), Timeout: 30 * time.Second},
-		dlHTTP:  &http.Client{Transport: NewDownloadTransport()},
-		session: session,
-		cookie:  cookie,
-		persist: persist,
+		base:     strings.TrimRight(base, "/"),
+		apiHTTP:  &http.Client{Transport: NewTunedTransport(false), Timeout: 30 * time.Second},
+		dlHTTP:   &http.Client{Transport: NewDownloadTransport()},
+		playHTTP: &http.Client{Transport: NewPlaybackTransport()},
+		session:  session,
+		cookie:   cookie,
+		persist:  persist,
 	}, nil
 }
 
@@ -200,6 +222,7 @@ func NewPublicClient(base string) *Client {
 		publicGDI:    publicGDI,
 		apiHTTP:      &http.Client{Transport: NewTunedTransport(false), Timeout: 30 * time.Second},
 		dlHTTP:       &http.Client{Transport: NewDownloadTransport()},
+		playHTTP:     &http.Client{Transport: NewPlaybackTransport()},
 	}
 }
 
@@ -507,8 +530,12 @@ func (c *Client) Probe(ctx context.Context, remotePath string) (ProbeResult, err
 // requests `bytes=start-end`; if start > 0 && end < 0, requests `bytes=start-`;
 // otherwise performs a plain full GET.
 func (c *Client) OpenDownload(ctx context.Context, remotePath string, start, end int64) (*http.Response, error) {
+	return c.openDownload(ctx, c.dlHTTP, remotePath, start, end)
+}
+
+func (c *Client) openDownload(ctx context.Context, hc *http.Client, remotePath string, start, end int64) (*http.Response, error) {
 	if target, ok := c.worldsubTarget(remotePath); ok {
-		return c.openDownloadWorldsub(ctx, target, start, end)
+		return c.openDownloadWorldsub(ctx, hc, target, start, end)
 	}
 	cookie, err := c.getCookie(ctx)
 	if err != nil {
@@ -538,7 +565,7 @@ func (c *Client) OpenDownload(ctx context.Context, remotePath string, start, end
 			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", start))
 		}
 
-		resp, err := c.dlHTTP.Do(req)
+		resp, err := hc.Do(req)
 		if err != nil {
 			lastErr = err
 			if ctx.Err() != nil {
@@ -580,7 +607,22 @@ const maxIgnoredRangeSkip = 8 << 20
 // whole file, up to 8 MiB are skipped to reach off; past that it fails rather
 // than return bytes from the wrong position.
 func (c *Client) OpenDownloadFrom(ctx context.Context, remotePath string, off int64) (io.ReadCloser, error) {
-	resp, err := c.OpenDownload(ctx, remotePath, off, -1)
+	return c.openFrom(ctx, c.dlHTTP, remotePath, off)
+}
+
+// OpenPlaybackFrom is OpenDownloadFrom for a media player: its requests go
+// over HTTP/2 when the server offers it (see NewPlaybackTransport), so a
+// seek or track switch resumes in about a round trip.
+func (c *Client) OpenPlaybackFrom(ctx context.Context, remotePath string, off int64) (io.ReadCloser, error) {
+	hc := c.playHTTP
+	if hc == nil {
+		hc = c.dlHTTP
+	}
+	return c.openFrom(ctx, hc, remotePath, off)
+}
+
+func (c *Client) openFrom(ctx context.Context, hc *http.Client, remotePath string, off int64) (io.ReadCloser, error) {
+	resp, err := c.openDownload(ctx, hc, remotePath, off, -1)
 	if err != nil {
 		return nil, err
 	}

@@ -467,7 +467,7 @@ func (c *Client) probeWorldsub(ctx context.Context, target string) (ProbeResult,
 	return ProbeResult{}, errors.New("não foi possível determinar o tamanho do arquivo no World Cloud")
 }
 
-func (c *Client) openDownloadWorldsub(ctx context.Context, target string, start, end int64) (*http.Response, error) {
+func (c *Client) openDownloadWorldsub(ctx context.Context, hc *http.Client, target string, start, end int64) (*http.Response, error) {
 	norm := paths.NormalizeWorldsubTarget(target)
 	_, rel, _ := paths.SplitWorldsubPath(norm)
 	if rel == "" {
@@ -475,7 +475,7 @@ func (c *Client) openDownloadWorldsub(ctx context.Context, target string, start,
 	}
 
 	fileURL := buildWorldsubURL(c.worldsubEndpoint(target), norm, false)
-	resp, err := c.doWorldsubRaw(ctx, c.dlHTTP, 8, func() (*http.Request, error) {
+	resp, err := c.doWorldsubRaw(ctx, hc, 8, func() (*http.Request, error) {
 		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
 		if rerr != nil {
 			return nil, rerr

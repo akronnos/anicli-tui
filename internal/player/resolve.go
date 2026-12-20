@@ -328,10 +328,11 @@ func resolveAnitsu(ctx context.Context, target string, opts ResolveOptions) ([]I
 }
 
 // anitsuOpener streams remotePath from byte off with one open-ended Range
-// request (cookie and session refresh stay inside the process).
+// request (cookie and session refresh stay inside the process), over the
+// player's HTTP/2 connection so seeks and track switches resume fast.
 func anitsuOpener(c *anitsu.Client, remotePath string) func(context.Context, int64) (io.ReadCloser, error) {
 	return func(ctx context.Context, off int64) (io.ReadCloser, error) {
-		return c.OpenDownloadFrom(ctx, remotePath, off)
+		return c.OpenPlaybackFrom(ctx, remotePath, off)
 	}
 }
 
