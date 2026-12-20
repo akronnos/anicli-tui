@@ -558,9 +558,10 @@ type Model struct {
 	playResolve   func(ctx context.Context, targets []string, opts player.ResolveOptions) (*player.Library, error)
 	playLauncher  func(spec string) (player.Launcher, error)
 	playLaunch    func(l player.Launcher, url, mime, title string) (playProc, error)
-	playAutoLabel string    // cached auto-detected player for the settings row
-	clipOut       io.Writer // OSC 52 destination (nil = termOut)
-	termOut       io.Writer // the program's terminal output (nil = stdout)
+	playLANAddrs  func() []player.ShareAddr // this device's addresses (nil = player.LANAddrs)
+	playAutoLabel string                    // cached auto-detected player for the settings row
+	clipOut       io.Writer                 // OSC 52 destination (nil = termOut)
+	termOut       io.Writer                 // the program's terminal output (nil = stdout)
 
 	// Cover art of the focused anime (details panel, narrow card, V viewer)
 	cover      coverState
@@ -3002,6 +3003,7 @@ var settingDocs = map[string]string{
 	"torrent_seed_ratio":     "Ratio de seed após baixar: 0 = parar ao concluir, >0 = até o ratio, -1 = contínuo.",
 	"player_cmd":             "Player da tecla P (assistir): auto detecta mpv/VLC/IINA (no Termux abre o app de vídeo do Android com a playlist dos episódios); none só mostra/copia a URL; ou um comando como \"mpv --fs\" ({url}, {mime}, {title}).",
 	"player_bind":            "Quem acessa o servidor de reprodução: só este dispositivo (padrão) ou a rede local, para assistir na TV/celular pela URL ou playlist.",
+	"player_share_ip":        "IP deste dispositivo posto nas URLs que y/Y copiam no modo rede local. Troque quando a TV/celular chega por outra rede que a da rota padrão (Tailscale, Wi-Fi com VPN ligada, ponte do WSL ou Docker). Enter alterna entre os IPs; i faz o mesmo na janela ▶. auto = IP da rota padrão.",
 	"player_port":            "Porta fixa do servidor de reprodução (0 = aleatória). Útil para favoritar a playlist na TV ou liberar no firewall.",
 	"logout":                 "Encerra a sessão Anitsu neste dispositivo.",
 }
@@ -3091,6 +3093,7 @@ func (m *Model) configRows() []cfgRow {
 		{"include_ost", "Baixar OST junto", ostStr, "", ""},
 		{"player_cmd", "Player externo (P)", m.playerSettingValue(), "", ""},
 		{"player_bind", "Acesso ao player", playerBindLabel(m.settings.PlayerBind), "", ""},
+		{"player_share_ip", "IP do link (rede local)", shareIPSettingLabel(m.settings.PlayerShareIP, m.settings.PlayerShareIface), "", ""},
 		{"player_port", "Porta do player", playerPortLabel(m.settings.PlayerPort), "", ""},
 		{"ffmpeg_reencode", "Re-encodar vídeo (FFmpeg)", reencStr, "", ""},
 		{"ffmpeg_http_input", "FFmpeg entrada HTTP direto", httpInputStr, "", ""},
@@ -3174,6 +3177,8 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 				m.settings.PlayerBind = ""
 			}
 			m.saveSettings("Acesso ao player: " + playerBindLabel(m.settings.PlayerBind) + " (vale para o próximo P)")
+		case "player_share_ip":
+			m.cycleShareIPSetting()
 		case "app_sync":
 			m.openAppSyncModal(false)
 		case "nyaa_category":

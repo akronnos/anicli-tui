@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/config"
 	"anicli-tui/internal/player"
 )
 
@@ -402,4 +403,152 @@ func TestPlayAndroidGetsPlaylistAndFallsBackToEpisodeWithoutM3U(t *testing.T) {
 	}
 	m.cancelAllJobs()
 	m.shutdown(2 * time.Second)
+}
+
+func TestPlayLANPicksTheSharedIPCopiedByY(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+
+	m := NewModel(context.Background())
+	m.authLoading = false
+	m.loggedIn = true
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 35})
+	m.settings.PlayerBind = "lan"
+	addrs := []player.ShareAddr{
+		{IP: "192.0.2.10", Iface: "eth0"},         // default route (a WSL/Docker bridge, say)
+		{IP: "198.51.100.7", Iface: "tailscale0"}, // where the phone is
+	}
+	m.playLANAddrs = func() []player.ShareAddr { return addrs }
+	m.playResolve = func(ctx context.Context, targets []string, opts player.ResolveOptions) (*player.Library, error) {
+		lib := &player.Library{}
+		for _, n := range []string{"a.mkv", "b.mkv"} {
+			lib.Items = append(lib.Items, player.Item{Name: n, Title: n, Size: 1, Origin: n,
+				OpenAt: func(context.Context, int64) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("x")), nil }})
+		}
+		return lib, nil
+	}
+	m.playLauncher = func(string) (player.Launcher, error) { return player.Launcher{Name: "none"}, nil }
+	var clip bytes.Buffer
+	m.clipOut = &clip
+	copied := func() string {
+		t.Helper()
+		clip.Reset()
+		if toast, _ := next[msgToast](runCmd(pressKey(m, 'y')), 2*time.Second); !strings.Contains(toast.text, "copiada") {
+			t.Fatalf("expected copy toast, got %#v", toast)
+		}
+		return clip.String()
+	}
+	osc := func(u string) string { return "]52;c;" + base64.StdEncoding.EncodeToString([]byte(u)) }
+	play := func() {
+		t.Helper()
+		if m.modal == ModalPlay {
+			pressKey(m, 'q') // P inside the ▶ window launches; a new session starts from a tab
+		}
+		m.tab = TabLists
+		m.listPreview = []string{"Animes/Letra S/Show"}
+		m.Update(readyFrom(t, pressKey(m, 'P')))
+		if m.play.sess == nil || m.modal != ModalPlay {
+			t.Fatalf("expected a live session in the ▶ window")
+		}
+	}
+
+	play()
+	sess := m.play.sess
+	if sess.ShareIP() != "192.0.2.10" {
+		t.Fatalf("without a choice the default-route address is shared, got %s", sess.ShareIP())
+	}
+	if view := ansi.Strip(m.View()); !strings.Contains(view, "IP do link: 192.0.2.10 (eth0) · i troca") || !strings.Contains(view, "i:IP") {
+		t.Fatalf("the ▶ window must name the shared IP and the key to switch it:\n%s", view)
+	}
+
+	pressKey(m, 'i')
+	if sess.ShareIP() != "198.51.100.7" || !strings.Contains(sess.ShareItemURL(0), "//198.51.100.7:") {
+		t.Fatalf("i must switch the shared URLs to the next address, got %s", sess.ShareItemURL(0))
+	}
+	if !strings.Contains(m.statusMsg, "198.51.100.7 (tailscale0)") {
+		t.Fatalf("expected a toast naming the new IP, got %q", m.statusMsg)
+	}
+	if got := copied(); !strings.Contains(got, osc(sess.ShareItemURL(0))) || !strings.Contains(sess.ShareItemURL(0), "198.51.100.7") {
+		t.Fatalf("y must copy the URL with the picked IP: %q", got)
+	}
+	clip.Reset()
+	pressKey(m, 'Y')
+	if !strings.Contains(clip.String(), osc(sess.SharePlaylistURL(0))) || !strings.Contains(sess.SharePlaylistURL(0), "198.51.100.7") {
+		t.Fatalf("Y must copy the playlist with the picked IP")
+	}
+	if saved, err := config.Load(); err != nil || saved.PlayerShareIP != "198.51.100.7" || saved.PlayerShareIface != "tailscale0" {
+		t.Fatalf("the picked IP must be remembered: %+v %v", saved, err)
+	}
+	for _, dim := range [][2]int{{36, 14}, {48, 16}, {120, 35}} {
+		m.Update(tea.WindowSizeMsg{Width: dim[0], Height: dim[1]})
+		view := m.View()
+		assertFits(t, view, dim[0], dim[1], "play modal with IP line")
+		if !strings.Contains(ansi.Strip(view), "198.51.100.7") {
+			t.Fatalf("the shared IP must stay visible at %dx%d:\n%s", dim[0], dim[1], ansi.Strip(view))
+		}
+	}
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 35})
+
+	// The next session starts on the remembered address.
+	play()
+	sess = m.play.sess
+	if sess.ShareIP() != "198.51.100.7" {
+		t.Fatalf("a new session must reuse the picked IP, got %s", sess.ShareIP())
+	}
+	// DHCP moved the address: the interface keeps the choice.
+	addrs[1].IP = "198.51.100.9"
+	play()
+	sess = m.play.sess
+	if sess.ShareIP() != "198.51.100.9" {
+		t.Fatalf("the remembered interface must win when its address changed, got %s", sess.ShareIP())
+	}
+
+	// Wrapping back to the default-route address saves auto.
+	pressKey(m, 'i')
+	if sess.ShareIP() != "192.0.2.10" {
+		t.Fatalf("i must wrap to the first address, got %s", sess.ShareIP())
+	}
+	if saved, _ := config.Load(); saved.PlayerShareIP != "" || saved.PlayerShareIface != "" {
+		t.Fatalf("picking the default-route address must save auto: %+v", saved)
+	}
+
+	// 9 Config. cycles the same choice, and the live session follows.
+	pressKey(m, 'q')
+	m.tab = TabSettings
+	m.cfgCur = -1
+	for i, r := range m.configRows() {
+		if r.key == "player_share_ip" {
+			m.cfgCur = i
+			if !strings.Contains(r.value, "auto") {
+				t.Fatalf("settings row must show auto, got %q", r.value)
+			}
+		}
+	}
+	if m.cfgCur < 0 {
+		t.Fatalf("missing player_share_ip settings row")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.settings.PlayerShareIP != "198.51.100.9" || sess.ShareIP() != "198.51.100.9" {
+		t.Fatalf("Enter on the row must pick the next IP for settings and the live session: %q %s", m.settings.PlayerShareIP, sess.ShareIP())
+	}
+	if r := m.configRows()[m.cfgCur]; r.value != "198.51.100.9 (tailscale0)" {
+		t.Fatalf("settings row value = %q", r.value)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.settings.PlayerShareIP != "" || sess.ShareIP() != "192.0.2.10" {
+		t.Fatalf("Enter past the last IP must go back to auto: %q %s", m.settings.PlayerShareIP, sess.ShareIP())
+	}
+
+	// Local-only sessions have no IP to pick.
+	m.stopPlay()
+	m.settings.PlayerBind = ""
+	play()
+	pressKey(m, 'i')
+	if !m.statusIsErr || !strings.Contains(m.statusMsg, "rede local") || strings.Contains(m.play.sess.ShareItemURL(0), "192.0.2.10") {
+		t.Fatalf("i on a local-only session must explain the lan mode, got %q", m.statusMsg)
+	}
+	if strings.Contains(ansi.Strip(m.View()), "IP do link") {
+		t.Fatalf("local-only sessions must not show the IP line")
+	}
+	m.stopPlay()
 }

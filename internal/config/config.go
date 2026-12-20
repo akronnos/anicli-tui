@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,6 +76,12 @@ type Settings struct {
 	PlayerBind string `json:"player_bind,omitempty"`
 	// PlayerPort fixes the playback server port (0 = random free port).
 	PlayerPort int `json:"player_port,omitempty"`
+	// PlayerShareIP is the address put in the URLs for other devices when
+	// PlayerBind is "lan" ("" = the default-route address); PlayerShareIface
+	// is the interface it was on, used when that interface's address changed
+	// (DHCP). Both describe this device's network, so they are never synced.
+	PlayerShareIP    string `json:"player_share_ip,omitempty"`
+	PlayerShareIface string `json:"player_share_iface,omitempty"`
 }
 
 func DefaultDownloadDir() string {
@@ -229,6 +236,19 @@ func (s Settings) Clamped() Settings {
 	}
 	if s.PlayerPort < 0 || s.PlayerPort > 65535 {
 		s.PlayerPort = 0
+	}
+	s.PlayerShareIP = strings.Trim(strings.TrimSpace(s.PlayerShareIP), "[]")
+	s.PlayerShareIface = strings.TrimSpace(s.PlayerShareIface)
+	switch ip := net.ParseIP(s.PlayerShareIP); {
+	case strings.EqualFold(s.PlayerShareIP, "auto"):
+		s.PlayerShareIP, s.PlayerShareIface = "", ""
+	case ip != nil:
+		s.PlayerShareIP = ip.String()
+	case s.PlayerShareIP != "": // an interface name typed into the IP field
+		if s.PlayerShareIface == "" {
+			s.PlayerShareIface = s.PlayerShareIP
+		}
+		s.PlayerShareIP = ""
 	}
 	return s
 }

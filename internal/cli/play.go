@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ func newPlayCmd() *cobra.Command {
 		urlOnly       bool
 		bind          string
 		lan           bool
+		shareIP       string
 		port          int
 		start         int
 		askPassword   bool
@@ -43,14 +45,16 @@ func newPlayCmd() *cobra.Command {
 			"Nada é gravado em disco, exceto o cache temporário de torrents, apagado ao sair.\n" +
 			"Player: player_cmd (auto|none|android|comando com {url}); no Termux o padrão\n" +
 			"abre o app de vídeo do Android com a playlist (se o app não abrir playlists,\n" +
-			"abre só o episódio). Use --lan para assistir na TV/celular da rede.",
+			"abre só o episódio). Use --lan para assistir na TV/celular da rede; --ip escolhe\n" +
+			"o IP posto nas URLs (ex.: o do Tailscale, quando a rota padrão é outra rede).",
 		Example: "  anicli play \"Animes/Letra F/Frieren\"\n" +
 			"  anicli play --start 5 worldsub:/0:/Animes/Show\n" +
 			"  anicli play ~/Downloads/Anitsu/Show\n" +
 			"  anicli play \"remote:gdrive:Backup/Letra F/Frieren.tar.enc|Frieren/Season 1\"\n" +
 			"  anicli play nyaa:1234567 --player \"mpv --fs\"\n" +
 			"  anicli play \"tosho:686871|Season 1/ep01.mkv\"\n" +
-			"  anicli play -l minha-lista --lan --url-only",
+			"  anicli play -l minha-lista --lan --url-only\n" +
+			"  anicli play \"Animes/Letra F/Frieren\" --ip tailscale0",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			targets, err := collectTargets(args, listFile)
@@ -80,6 +84,22 @@ func newPlayCmd() *cobra.Command {
 			}
 			if cmd.Flags().Changed("port") {
 				settings.PlayerPort = port
+			}
+			var lanAddrs []player.ShareAddr
+			shareAddr := ""
+			if cmd.Flags().Changed("ip") {
+				if settings.PlayerBind == "" {
+					settings.PlayerBind = "lan"
+				}
+				lanAddrs = player.LANAddrs()
+				if shareAddr, err = resolveShareIP(shareIP, lanAddrs); err != nil {
+					return err
+				}
+			} else if settings.PlayerBind != "" {
+				lanAddrs = player.LANAddrs()
+				if a, ok := player.PickShareAddr(lanAddrs, settings.PlayerShareIP, settings.PlayerShareIface); ok {
+					shareAddr = a.IP
+				}
 			}
 
 			needs := player.NeedsFor(targets)
@@ -129,14 +149,15 @@ func newPlayCmd() *cobra.Command {
 			}
 
 			sess, err := player.Serve(ctx, lib, player.ServeOptions{
-				Bind: settings.PlayerBind,
-				Port: settings.PlayerPort,
+				Bind:    settings.PlayerBind,
+				Port:    settings.PlayerPort,
+				ShareIP: shareAddr,
 			})
 			if err != nil {
 				return err
 			}
 			defer sess.Close()
-			printPlaySession(os.Stdout, sess, start-1)
+			printPlaySession(os.Stdout, sess, start-1, lanAddrs)
 
 			var (
 				proc     *player.Process
@@ -234,6 +255,7 @@ func newPlayCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&urlOnly, "url-only", false, "Não abrir player: só servir e mostrar as URLs")
 	cmd.Flags().StringVar(&bind, "bind", "", "Endereço do servidor: vazio (só este dispositivo), lan ou um IP")
 	cmd.Flags().BoolVar(&lan, "lan", false, "Permitir acesso pela rede local (TV, celular, tablet); atalho de --bind lan")
+	cmd.Flags().StringVar(&shareIP, "ip", "", "IP ou interface (ex.: tailscale0) posto nas URLs para outros dispositivos; implica --lan")
 	cmd.Flags().IntVar(&port, "port", 0, "Porta fixa do servidor (0 = aleatória)")
 	cmd.Flags().IntVar(&start, "start", 1, "Começar pelo item N da playlist (1 = primeiro)")
 	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha do .tar.enc interativamente")
@@ -241,7 +263,32 @@ func newPlayCmd() *cobra.Command {
 	return cmd
 }
 
-func printPlaySession(w io.Writer, sess *player.Session, start int) {
+// resolveShareIP turns --ip into the address of the shared URLs: an IP is
+// used as given (it may be a port forward to this device, as in WSL's NAT
+// mode), an interface name becomes its current address.
+func resolveShareIP(v string, addrs []player.ShareAddr) (string, error) {
+	v = strings.Trim(strings.TrimSpace(v), "[]")
+	if ip := net.ParseIP(v); ip != nil && !ip.IsUnspecified() {
+		return ip.String(), nil
+	}
+	if i := player.ShareAddrIndex(addrs, "", v); i >= 0 {
+		return addrs[i].IP, nil
+	}
+	return "", fmt.Errorf("--ip %q: não é um IP nem uma interface ativa (%s)", v, shareAddrList(addrs))
+}
+
+func shareAddrList(addrs []player.ShareAddr) string {
+	if len(addrs) == 0 {
+		return "nenhum endereço de rede encontrado"
+	}
+	names := make([]string, len(addrs))
+	for i, a := range addrs {
+		names[i] = a.String()
+	}
+	return strings.Join(names, ", ")
+}
+
+func printPlaySession(w io.Writer, sess *player.Session, start int, addrs []player.ShareAddr) {
 	items := sess.Items()
 	scope := "somente este dispositivo"
 	if sess.Shared() {
@@ -260,6 +307,19 @@ func printPlaySession(w io.Writer, sess *player.Session, start int) {
 	}
 	if sess.Shared() {
 		fmt.Fprintf(w, "Página:   %s\n", sess.IndexURL())
+	}
+	if sess.ShareIPSelectable() && len(addrs) > 1 {
+		cur := player.ShareAddrIndex(addrs, sess.ShareIP(), "")
+		label := sess.ShareIP()
+		var others []player.ShareAddr
+		for i, a := range addrs {
+			if i == cur {
+				label = a.String()
+			} else {
+				others = append(others, a)
+			}
+		}
+		fmt.Fprintf(w, "IP:       %s · outros: %s (--ip troca; player_share_ip fixa)\n", label, shareAddrList(others))
 	}
 }
 

@@ -52,8 +52,9 @@ type playState struct {
 	launchErr   string
 	cur         int
 	returnModal ModalKind
-	launchIdx   int  // item the last launch started from
-	single      bool // the player ignored the playlist: launch items alone
+	launchIdx   int                // item the last launch started from
+	single      bool               // the player ignored the playlist: launch items alone
+	shareAddrs  []player.ShareAddr // this device's addresses i cycles the shared URLs through (lan bind)
 }
 
 // playRequest describes what P should play.
@@ -66,11 +67,12 @@ type playRequest struct {
 }
 
 type msgPlayReady struct {
-	seq      int
-	sess     *player.Session
-	warnings []string
-	indexes  map[string]*archive.ArchiveIndex
-	err      error
+	seq        int
+	sess       *player.Session
+	warnings   []string
+	indexes    map[string]*archive.ArchiveIndex
+	shareAddrs []player.ShareAddr
+	err        error
 }
 
 type msgPlayEnded struct{ seq int }
@@ -180,6 +182,7 @@ func (m *Model) cmdPlayResolve(seq int, ctx context.Context, job *TransferJob, t
 		known[k] = v
 	}
 	tracker := job.Tracker
+	lanAddrs := m.lanAddrsFunc()
 	wg := &m.playWG
 	wg.Add(1)
 	return func() tea.Msg {
@@ -210,9 +213,18 @@ func (m *Model) cmdPlayResolve(seq int, ctx context.Context, job *TransferJob, t
 			wg.Done()
 			return msgPlayReady{seq: seq, err: err, indexes: indexes}
 		}
+		var addrs []player.ShareAddr
+		shareIP := ""
+		if settings.PlayerBind != "" {
+			addrs = lanAddrs()
+			if a, ok := player.PickShareAddr(addrs, settings.PlayerShareIP, settings.PlayerShareIface); ok {
+				shareIP = a.IP
+			}
+		}
 		sess, err := player.Serve(ctx, lib, player.ServeOptions{
 			Bind:    settings.PlayerBind,
 			Port:    settings.PlayerPort,
+			ShareIP: shareIP,
 			OnBytes: tracker.AddBytes,
 		})
 		if err != nil {
@@ -223,7 +235,7 @@ func (m *Model) cmdPlayResolve(seq int, ctx context.Context, job *TransferJob, t
 			<-sess.Done()
 			wg.Done()
 		}()
-		return msgPlayReady{seq: seq, sess: sess, warnings: lib.Warnings, indexes: indexes}
+		return msgPlayReady{seq: seq, sess: sess, warnings: lib.Warnings, indexes: indexes, shareAddrs: addrs}
 	}
 }
 
@@ -264,6 +276,9 @@ func (m *Model) onPlayReady(msg msgPlayReady) tea.Cmd {
 	}
 	p.sess = msg.sess
 	p.warnings = msg.warnings
+	if msg.sess.ShareIPSelectable() {
+		p.shareAddrs = msg.shareAddrs
+	}
 	items := msg.sess.Items()
 	p.cur = 0
 	if p.focus != "" {
@@ -514,20 +529,110 @@ func (m *Model) handlePlayModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if n > 0 {
 			return m, m.cmdCopy(p.sess.SharePlaylistURL(p.cur), "URL da playlist")
 		}
+	case "i":
+		if p.sess != nil {
+			m.cycleShareIP()
+		}
 	case "I":
 		if n > 0 {
 			it := p.sess.Items()[p.cur]
-			m.openFullDetailsModal("Reprodução — item em foco", []string{
+			details := []string{
 				"Título:", it.Title,
 				"", "Origem:", it.Badge + " " + it.Origin,
 				"", "Tamanho:", transfer.FormatBytes(it.Size),
 				"", "URL:", p.sess.ShareItemURL(p.cur),
 				"", "Playlist (daqui em diante):", p.sess.SharePlaylistURL(p.cur),
 				"", "Página (navegador, TV):", p.sess.IndexURL(),
-			})
+			}
+			if p.sess.ShareIPSelectable() && len(p.shareAddrs) > 0 {
+				details = append(details, "", "IPs deste dispositivo (i troca o das URLs):")
+				cur := player.ShareAddrIndex(p.shareAddrs, p.sess.ShareIP(), "")
+				for i, a := range p.shareAddrs {
+					mark := "○ "
+					if i == cur {
+						mark = "● "
+					}
+					details = append(details, mark+a.String())
+				}
+			}
+			m.openFullDetailsModal("Reprodução — item em foco", details)
 		}
 	}
 	return m, nil
+}
+
+func (m *Model) lanAddrsFunc() func() []player.ShareAddr {
+	if m.playLANAddrs != nil {
+		return m.playLANAddrs
+	}
+	return player.LANAddrs
+}
+
+// cycleShareIP points the URLs for other devices (y/Y, I, the ▶ list) at the
+// next address of this device, for a TV or phone that reaches it over
+// another network than the default route (Tailscale, Wi-Fi beside a VPN,
+// WSL or Docker bridges), and remembers the choice for the next sessions.
+func (m *Model) cycleShareIP() {
+	p := &m.play
+	if !p.sess.ShareIPSelectable() {
+		m.setToast("Escolher o IP só no modo rede local: 9 Config. › Acesso ao player", true)
+		return
+	}
+	addrs := m.lanAddrsFunc()() // refreshed: a VPN may have come up meanwhile
+	if len(addrs) == 0 {
+		m.setToast("Nenhum endereço de rede encontrado neste dispositivo", true)
+		return
+	}
+	p.shareAddrs = addrs
+	cur := player.ShareAddrIndex(addrs, p.sess.ShareIP(), "")
+	if len(addrs) == 1 && cur == 0 {
+		m.setToast("Único IP deste dispositivo: "+addrs[0].String(), false)
+		return
+	}
+	m.useShareAddr(addrs, (cur+1)%len(addrs))
+}
+
+// useShareAddr makes addrs[i] the address of the shared URLs: in the live
+// session now and in the next ones (the first, default-route address is
+// saved as auto).
+func (m *Model) useShareAddr(addrs []player.ShareAddr, i int) {
+	a := addrs[i]
+	if p := &m.play; p.sess != nil && p.sess.SetShareIP(a.IP) {
+		p.shareAddrs = addrs
+	}
+	msg := "IP do link: " + a.String()
+	if i == 0 {
+		m.settings.PlayerShareIP, m.settings.PlayerShareIface = "", ""
+		msg += " · padrão"
+	} else {
+		m.settings.PlayerShareIP, m.settings.PlayerShareIface = a.IP, a.Iface
+	}
+	if m.settings.PlayerBind == "" {
+		msg += " (vale no modo rede local)"
+	} else if m.play.sess != nil {
+		msg += " · y copia"
+	}
+	m.saveSettings(msg)
+}
+
+// shareIPLine is the ▶ window line naming the address in the shared URLs;
+// the interface name goes first when space runs out.
+func shareIPLine(addrs []player.ShareAddr, ip string, w int) string {
+	label := ip
+	if i := player.ShareAddrIndex(addrs, ip, ""); i >= 0 {
+		label = addrs[i].String()
+	}
+	suffix := ""
+	if len(addrs) > 1 {
+		suffix = " · i troca"
+	}
+	if line := "IP do link: " + label + suffix; ansi.StringWidth(line) <= w {
+		return line
+	}
+	if line := "IP " + label + suffix; ansi.StringWidth(line) <= w {
+		return line
+	}
+	return truncW("IP "+ip+suffix, w)
 }
 
 // cmdCopy puts s on the clipboard through OSC 52 (Termux and most terminal
@@ -604,6 +709,9 @@ func (m *Model) viewPlayModal(w, h, boxW, innerW int) string {
 	snap := p.job.Tracker.Snapshot()
 	lines = append(lines, styleCyan.Render(truncW(fmt.Sprintf("%s · %s · %s", p.launcher.Label(), nItens(len(items)), playScope(sess)), innerW)))
 	lines = append(lines, styleMuted.Render(truncW(playStats(st, snap.SpeedBPS, innerW < 40), innerW)))
+	if sess.ShareIPSelectable() {
+		lines = append(lines, styleMuted.Render(shareIPLine(p.shareAddrs, sess.ShareIP(), innerW)))
+	}
 	if st.Source != "" {
 		lines = append(lines, styleDim.Render(truncW(st.Source, innerW)))
 	}
@@ -656,7 +764,10 @@ func (m *Model) viewPlayModal(w, h, boxW, innerW int) string {
 		}
 	}
 	hint := "Ent:▶ o:Só y/Y:URL x:Parar Esc"
-	if innerW >= 56 {
+	switch {
+	case innerW >= 64 && len(p.shareAddrs) > 1:
+		hint = "Enter:▶ daqui · o:Só este · y/Y:URL/playlist · i:IP · x:Parar · Esc"
+	case innerW >= 56:
 		hint = "Enter:▶ daqui · o:Só este · y/Y:URL/playlist · x:Parar · Esc"
 	}
 	return m.renderScrollableModal(w, h, boxW, title, lines, hint, -1)
@@ -981,6 +1092,29 @@ func playerBindLabel(bind string) string {
 		return "Rede local (TV/celular)"
 	}
 	return bind
+}
+
+// shareIPSettingLabel is the settings value of the shared URLs' address.
+func shareIPSettingLabel(ip, iface string) string {
+	if ip == "" && iface == "" {
+		return "auto (rota padrão)"
+	}
+	return player.ShareAddr{IP: ip, Iface: iface}.String()
+}
+
+// cycleShareIPSetting moves the saved address to the next one of this
+// device (after the last, back to auto); a live lan session follows.
+func (m *Model) cycleShareIPSetting() {
+	addrs := m.lanAddrsFunc()()
+	if len(addrs) == 0 {
+		m.setToast("Nenhum endereço de rede encontrado neste dispositivo", true)
+		return
+	}
+	cur := 0
+	if m.settings.PlayerShareIP != "" || m.settings.PlayerShareIface != "" {
+		cur = player.ShareAddrIndex(addrs, m.settings.PlayerShareIP, m.settings.PlayerShareIface) // -1: gone, next is auto
+	}
+	m.useShareAddr(addrs, (cur+1)%len(addrs))
 }
 
 func playerPortLabel(port int) string {

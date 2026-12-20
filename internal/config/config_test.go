@@ -103,6 +103,18 @@ func TestPlayerSettingsClamp(t *testing.T) {
 	if c = s.Clamped(); c.PlayerBind != "192.168.1.20" {
 		t.Fatalf("explicit bind address must be kept, got %q", c.PlayerBind)
 	}
+
+	for _, tc := range []struct{ ip, iface, wantIP, wantIface string }{
+		{" 100.82.164.25 ", " tailscale0 ", "100.82.164.25", "tailscale0"},
+		{"[fd7a::0001]", "", "fd7a::1", ""},
+		{"Auto", "eth0", "", ""},
+		{"wlan0", "", "", "wlan0"}, // an interface typed into the IP field
+	} {
+		s.PlayerShareIP, s.PlayerShareIface = tc.ip, tc.iface
+		if c = s.Clamped(); c.PlayerShareIP != tc.wantIP || c.PlayerShareIface != tc.wantIface {
+			t.Errorf("share ip %q/%q clamped to %q/%q, want %q/%q", tc.ip, tc.iface, c.PlayerShareIP, c.PlayerShareIface, tc.wantIP, tc.wantIface)
+		}
+	}
 }
 
 func TestCoverGraphicsValues(t *testing.T) {

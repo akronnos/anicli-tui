@@ -31,6 +31,7 @@ import (
 	"anicli-tui/internal/lists"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/paths"
+	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
 )
 
@@ -2104,6 +2105,7 @@ func newConfigCmd() *cobra.Command {
 					playerPort = strconv.Itoa(s.PlayerPort)
 				}
 				fmt.Printf("player_port      = %s\n", playerPort)
+				fmt.Printf("player_share_ip  = %s\n", nonEmpty(player.ShareAddr{IP: s.PlayerShareIP, Iface: s.PlayerShareIface}.String(), "auto (rota padrão)"))
 				return nil
 			},
 		},
@@ -2270,6 +2272,21 @@ func newConfigCmd() *cobra.Command {
 						return fmt.Errorf("porta inválida %q (0 = aleatória, 1–65535)", val)
 					}
 					s.PlayerPort = n
+				case "player_share_ip", "share_ip", "ip":
+					v := strings.TrimSpace(val)
+					if v == "" || strings.EqualFold(v, "auto") {
+						s.PlayerShareIP, s.PlayerShareIface = "", ""
+						break
+					}
+					addrs := player.LANAddrs()
+					ip, err := resolveShareIP(v, addrs)
+					if err != nil {
+						return fmt.Errorf("player_share_ip: use auto, um IP ou uma interface ativa (%s)", shareAddrList(addrs))
+					}
+					s.PlayerShareIP, s.PlayerShareIface = ip, ""
+					if i := player.ShareAddrIndex(addrs, ip, ""); i >= 0 {
+						s.PlayerShareIface = addrs[i].Iface // keeps the choice when DHCP changes the address
+					}
 				default:
 					return fmt.Errorf("chave desconhecida %q (use `anicli config show` para ver as chaves)", key)
 				}

@@ -115,6 +115,10 @@ type ServeOptions struct {
 	Bind string
 	// Port to listen on; 0 picks a free one.
 	Port int
+	// ShareIP is the address put in the URLs for other devices when Bind
+	// listens on every interface ("" = the default-route address, see
+	// LANAddrs). Ignored for other binds.
+	ShareIP string
 	// OnBytes receives served byte counts (live speed in progress UIs).
 	OnBytes func(n int64)
 }
@@ -138,9 +142,11 @@ type Session struct {
 	token     string
 	ln        net.Listener
 	srv       *http.Server
-	localHost string // host:port for players on this device
-	shareHost string // host:port reachable from other devices (== localHost when local-only)
+	localHost string                 // host:port for players on this device
+	shareHost atomic.Pointer[string] // host:port reachable from other devices (== localHost when local-only)
 	shared    bool
+	wildcard  bool   // listens on every interface: SetShareIP can switch shareHost
+	port      string // the port actually listened on
 	onBytes   func(int64)
 	started   time.Time
 
@@ -187,7 +193,9 @@ func Serve(ctx context.Context, lib *Library, opts ServeOptions) (*Session, erro
 	if wildcard {
 		localIP, shareIP = "127.0.0.1", "127.0.0.1"
 		shared = true
-		if ip := lanIPv4(); ip != "" {
+		if ip := shareIPLiteral(opts.ShareIP); ip != "" {
+			shareIP = ip
+		} else if ip := lanIPv4(); ip != "" {
 			shareIP = ip
 		}
 	}
@@ -215,14 +223,17 @@ func Serve(ctx context.Context, lib *Library, opts ServeOptions) (*Session, erro
 		token:     hex.EncodeToString(tok[:]),
 		ln:        ln,
 		localHost: net.JoinHostPort(localIP, actualPort),
-		shareHost: net.JoinHostPort(shareIP, actualPort),
 		shared:    shared,
+		wildcard:  wildcard,
+		port:      actualPort,
 		onBytes:   opts.OnBytes,
 		started:   time.Now(),
 		ctx:       sctx,
 		cancel:    cancel,
 		closed:    make(chan struct{}),
 	}
+	shareHost := net.JoinHostPort(shareIP, actualPort)
+	s.shareHost.Store(&shareHost)
 	s.srv = &http.Server{
 		Handler:           s,
 		ReadHeaderTimeout: 15 * time.Second,
@@ -260,28 +271,14 @@ func parseBind(bind string) (host string, wildcard, explicit bool) {
 	return b, false, true
 }
 
-// lanIPv4 returns this device's address on the default-route network. The
-// UDP "connect" only asks the kernel for a route; no packet is sent.
-func lanIPv4() string {
-	if c, err := net.Dial("udp4", "192.0.2.1:9"); err == nil { // RFC 5737 TEST-NET-1
-		ua, _ := c.LocalAddr().(*net.UDPAddr)
-		_ = c.Close()
-		if ua != nil && ua.IP != nil && !ua.IP.IsLoopback() && !ua.IP.IsUnspecified() {
-			return ua.IP.String()
-		}
-	}
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
+// shareIPLiteral normalizes ip for share URLs ("" when it is not a usable
+// address).
+func shareIPLiteral(ip string) string {
+	parsed := net.ParseIP(strings.Trim(strings.TrimSpace(ip), "[]"))
+	if parsed == nil || parsed.IsUnspecified() {
 		return ""
 	}
-	for _, a := range addrs {
-		if ipn, ok := a.(*net.IPNet); ok {
-			if ip4 := ipn.IP.To4(); ip4 != nil && !ip4.IsLoopback() && ip4.IsPrivate() {
-				return ip4.String()
-			}
-		}
-	}
-	return ""
+	return parsed.String()
 }
 
 func safeItemName(name string, i int) string {
@@ -300,6 +297,35 @@ func (s *Session) Shared() bool { return s.shared }
 
 // Done is closed once the session has fully shut down.
 func (s *Session) Done() <-chan struct{} { return s.closed }
+
+func (s *Session) share() string { return *s.shareHost.Load() }
+
+// ShareIP is the address in the URLs for other devices.
+func (s *Session) ShareIP() string {
+	host, _, err := net.SplitHostPort(s.share())
+	if err != nil {
+		return ""
+	}
+	return host
+}
+
+// ShareIPSelectable reports whether SetShareIP can switch the address: the
+// server listens on every interface ("lan" bind).
+func (s *Session) ShareIPSelectable() bool { return s.wildcard }
+
+// SetShareIP points the URLs for other devices (ShareItemURL,
+// SharePlaylistURL, IndexURL) at ip, normally one of LANAddrs: the network
+// the TV or phone is on (Wi-Fi, Tailscale) when the default route leads
+// elsewhere (VPN, WSL or Docker bridge). It reports whether ip was applied.
+func (s *Session) SetShareIP(ip string) bool {
+	ip = shareIPLiteral(ip)
+	if !s.wildcard || ip == "" {
+		return false
+	}
+	host := net.JoinHostPort(ip, s.port)
+	s.shareHost.Store(&host)
+	return true
+}
 
 func (s *Session) base(host string) string { return "http://" + host + "/" + s.token }
 
@@ -322,7 +348,7 @@ func (s *Session) ShareItemURL(i int) string {
 	if !s.validIndex(i) {
 		return ""
 	}
-	return s.base(s.shareHost) + s.itemPath(i)
+	return s.base(s.share()) + s.itemPath(i)
 }
 
 func playlistQuery(start int) string {
@@ -339,11 +365,11 @@ func (s *Session) PlaylistURL(start int) string {
 
 // SharePlaylistURL is the M3U playlist from item start onward, for other devices.
 func (s *Session) SharePlaylistURL(start int) string {
-	return s.base(s.shareHost) + "/playlist.m3u" + playlistQuery(start)
+	return s.base(s.share()) + "/playlist.m3u" + playlistQuery(start)
 }
 
 // IndexURL is a small HTML page listing every item (handy on TV/phone browsers).
-func (s *Session) IndexURL() string { return s.base(s.shareHost) + "/" }
+func (s *Session) IndexURL() string { return s.base(s.share()) + "/" }
 
 // playlistMIME is the type of the served M3U playlists.
 const playlistMIME = "audio/x-mpegurl"

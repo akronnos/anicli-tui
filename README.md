@@ -103,6 +103,8 @@ GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
 ./anicli play nyaa:1234567                                      # torrent baixado sob demanda
 ./anicli play "tosho:686871|Season 1/ep01.mkv"                  # release do AnimeTosho
 ./anicli play --lan --url-only -l fila                          # só URLs/playlist para TV/celular na rede
+./anicli play --ip tailscale0 "Animes/Letra F/Frieren"          # URLs com o IP do Tailscale (IP ou interface; implica --lan)
+./anicli config set player_share_ip tailscale0                  # fixa o IP das URLs na rede (auto = rota padrão)
 ./anicli config set player_cmd "mpv --fs"                       # auto | none | android | comando com {url}
 
 # Calcular tamanho total de vídeos/pastas/listas na nuvem (sem baixar arquivos)
@@ -213,6 +215,7 @@ Ações destrutivas — sair com transferência ativa, sair da conta, excluir li
 - **Fontes**: Anitsu/World Cloud (Range com cookie/sessão no processo), local (`sendfile`), `rclone` (`serve http` reaproveitado), `.tar.enc` (decifra só os blocos pedidos; exige a senha via `ANICLI_PASSWORD`, `default_password` ou `--ask-password`) e Nyaa (prioriza as peças que o player lê, baixa o resto do episódio em segundo plano enquanto ele toca e apaga o cache ao parar).
 - **Players**: `player_cmd` vazio/`auto` procura `mpv`, `vlc`, `celluloid`, `haruna`, `smplayer`… (macOS: `mpv`, `iina`, `vlc`; Windows: `mpv`, `vlc`). No Termux usa um intent `VIEW` que entrega a **playlist** ao app escolhido (VLC, mpv-android, mpvEx etc.) anunciada com o tipo do vídeo, para o Android oferecer os mesmos players de um episódio (e não apps de música). Se o app não abrir playlists (busca a playlist e não pede nenhum episódio em 10 s), o aniCLI abre só o episódio e segue assim na sessão; `Enter` na janela ▶ abre outro. `none` só mostra/copia as URLs; um comando próprio recebe `{url}` (playlist quando há vários itens), `{mime}` e `{title}`.
 - **TV/celular na rede**: `--lan` ou `player_bind lan` (alterna com `Enter` em `9 Config.`) abre o servidor na rede local e mostra as URLs com o IP do dispositivo, mais uma página simples (`/<token>/`) para navegadores de TV. Fora desse modo, só o próprio dispositivo acessa.
+- **Qual IP vai no link**: por padrão, o da rota padrão. Quando a TV/celular chega por outra rede (Tailscale, Wi-Fi com VPN ligada, ponte do WSL ou Docker), `i` na janela ▶ alterna entre os IPs deste dispositivo e `y`/`Y` passam a copiar a URL/playlist com o escolhido; `I` lista todos. A escolha fica salva (`player_share_ip`, também em `9 Config.` › IP do link) e vale para as próximas sessões; se o IP mudar (DHCP), segue a mesma interface. No CLI: `--ip <IP|interface>`. Não é sincronizada entre dispositivos.
 - **Termux**: para sessões longas com o app de vídeo em primeiro plano, rode `termux-wake-lock` antes, para o Android não suspender o Termux.
 
 ## Benchmarks
