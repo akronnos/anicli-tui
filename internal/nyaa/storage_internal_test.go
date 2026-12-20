@@ -1,0 +1,160 @@
+package nyaa
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/anacrolix/torrent/bencode"
+	"github.com/anacrolix/torrent/metainfo"
+)
+
+// writeTestTorrent saves a .torrent for a one-file release and returns its
+// path. No peer has the data, so reads of it block until something ends them.
+func writeTestTorrent(t *testing.T, size int) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "[Grp] Show (1080p)")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ep01.mkv"), bytes.Repeat([]byte("x"), size), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var info metainfo.Info
+	info.PieceLength = 16 * 1024
+	if err := info.BuildFromFilePath(dir); err != nil {
+		t.Fatal(err)
+	}
+	infoBytes, err := bencode.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mi := metainfo.MetaInfo{InfoBytes: infoBytes}
+	var buf bytes.Buffer
+	if err := mi.Write(&buf); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "release.torrent")
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// blockedReadEndsWith starts a Read on r, checks it blocks, fails sess's
+// storage and expects the Read to return that failure.
+func blockedReadEndsWith(t *testing.T, what string, r io.Reader, sess *Session) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.Read(make([]byte, 4096))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("%s: Read returned before any data or failure: %v", what, err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	diskFull := errors.New("no space left on device")
+	sess.failStorage(diskFull)
+	select {
+	case err := <-done:
+		if !errors.Is(err, diskFull) {
+			t.Fatalf("%s: Read error = %v, want the storage failure", what, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s: Read still blocked after the storage failure", what)
+	}
+}
+
+// Readers waiting for pieces that the stage can no longer store end with the
+// storage error: the stream to the remote fails instead of stalling, and so
+// does the player's request.
+func TestStorageFailureEndsBlockedReads(t *testing.T) {
+	t.Setenv("ANICLI_TMP_DIR", t.TempDir())
+	torrentFile := writeTestTorrent(t, 40000)
+	groups := []GroupedTarget{{Source: torrentFile}}
+
+	prep, err := PrepareStream(context.Background(), groups, BuildOptions{DisableNet: true})
+	if err != nil {
+		t.Fatalf("PrepareStream: %v", err)
+	}
+	defer func() { _ = prep.FinishAndCleanup(context.Background(), nil) }()
+	if len(prep.Plan.Items) != 1 || prep.Plan.Items[0].OpenStream == nil {
+		t.Fatalf("stream plan = %+v", prep.Plan.Items)
+	}
+	rc, err := prep.Plan.Items[0].OpenStream(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	blockedReadEndsWith(t, "stream", rc, prep.Session)
+	_ = rc.Close()
+
+	pb, err := OpenPlayback(context.Background(), groups, PlaybackOptions{DisableNet: true, TempDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("OpenPlayback: %v", err)
+	}
+	defer pb.Close()
+	r, err := pb.Files[0].Open(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	blockedReadEndsWith(t, "playback", r, pb.sess)
+	_ = r.Close()
+	if st := pb.Status(); !strings.Contains(st, "no space left on device") {
+		t.Errorf("playback status %q does not show the storage failure", st)
+	}
+
+	// A reader opened after the failure fails at once.
+	late, err := pb.Files[0].Open(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer late.Close()
+	lateErr := make(chan error, 1)
+	go func() {
+		_, err := late.Read(make([]byte, 16))
+		lateErr <- err
+	}()
+	select {
+	case err := <-lateErr:
+		if err == nil || !strings.Contains(err.Error(), "no space left on device") {
+			t.Fatalf("late reader error = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("reader opened after the failure blocked")
+	}
+}
+
+// Downloads and streams keep every selected file in the stage until the
+// session closes, so they stop before fetching anything when its disk is too
+// small.
+func TestPrepareFailsWhenStageDiskTooSmall(t *testing.T) {
+	old := stageAvailableSpace
+	stageAvailableSpace = func(string) (uint64, bool) { return 1000, true }
+	t.Cleanup(func() { stageAvailableSpace = old })
+	t.Setenv("ANICLI_TMP_DIR", t.TempDir())
+	groups := []GroupedTarget{{Source: writeTestTorrent(t, 40000)}}
+
+	stage := filepath.Join(t.TempDir(), "stage")
+	_, err := PrepareDownload(context.Background(), groups, "", BuildOptions{TempDir: stage, DisableNet: true})
+	if err == nil || !strings.Contains(err.Error(), "espaço insuficiente") {
+		t.Fatalf("PrepareDownload error = %v, want insufficient space", err)
+	}
+	if _, serr := os.Stat(stage); !os.IsNotExist(serr) {
+		t.Fatalf("stage dir left behind (stat err %v)", serr)
+	}
+
+	for _, stageFirst := range []bool{false, true} {
+		_, err := PrepareStream(context.Background(), groups, BuildOptions{DisableNet: true, StageFirst: stageFirst})
+		if err == nil || !strings.Contains(err.Error(), "espaço insuficiente") {
+			t.Fatalf("PrepareStream(stageFirst=%v) error = %v, want insufficient space", stageFirst, err)
+		}
+	}
+}

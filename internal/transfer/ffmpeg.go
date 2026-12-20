@@ -78,6 +78,14 @@ func CreateReencodeTempDir(opts ReencodeOptions, prefix string) (dir string, ava
 	return createReencodeTempDirWithRanker(opts, prefix, fsSpaceInfo)
 }
 
+// AvailableSpace reports the bytes an unprivileged process can still write on
+// the filesystem holding path (or its nearest existing parent). ok is false
+// when that is unknown, including on platforms other than Linux.
+func AvailableSpace(path string) (avail uint64, ok bool) {
+	avail, _, ok = fsSpaceInfo(path)
+	return avail, ok
+}
+
 type tempDirCandidate struct {
 	path    string
 	avail   uint64

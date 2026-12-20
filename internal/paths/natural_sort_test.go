@@ -68,7 +68,7 @@ func insertionSortPlanned(items []PlannedItem) {
 	for i := 1; i < len(items); i++ {
 		cur := items[i]
 		j := i - 1
-		for j >= 0 && comparePlanned(cur, items[j]) < 0 {
+		for j >= 0 && ComparePlanned(cur, items[j]) < 0 {
 			items[j+1] = items[j]
 			j--
 		}

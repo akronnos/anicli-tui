@@ -503,6 +503,20 @@ func MergeMixedPlansWithNyaa(
 	}
 }
 
+// skipTorrentFilesAt returns the BuildOptions.SkipFile of a torrent download
+// into destDir: a file is skipped when its copy is already where
+// MergeMixedPlansWithNyaa will place it (singleAnime as there). force
+// downloads everything again.
+func skipTorrentFilesAt(destDir, singleAnime string, force bool, reencode transfer.ReencodeOptions) func(paths.PlannedItem) bool {
+	if force {
+		return nil
+	}
+	return func(it paths.PlannedItem) bool {
+		rel := rebaseNyaaToAnimeRoot([]paths.PlannedItem{it}, singleAnime)[0].RelPath
+		return transfer.LocalCopyExists(paths.LocalPath(destDir, rel), it.Size, reencode)
+	}
+}
+
 func rebaseNyaaToAnimeRoot(items []paths.PlannedItem, singleAnimeRoot string) []paths.PlannedItem {
 	if len(items) == 0 || singleAnimeRoot == "" {
 		return items
@@ -1045,6 +1059,7 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 			Reencode:      opts.Reencode,
 			SeedRatio:     opts.TorrentSeedRatio,
 			Tracker:       tracker,
+			SkipFile:      skipTorrentFilesAt(destDir, singleAnime, opts.Force, opts.Reencode),
 		})
 		if err != nil {
 			tracker.SetError(err)
@@ -1052,7 +1067,8 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 		}
 		defer func() {
 			if !seedHandled && nyaaPrep.Session != nil {
-				nyaaPrep.Session.Close(true)
+				// Keeps what was downloaded for the next run.
+				nyaaPrep.Session.Abort()
 			}
 		}()
 		nyaaPlan = nyaaPrep.Plan
@@ -1083,6 +1099,14 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 	}
 	appendEmptyDirsToPlan(&combined, emptyDirs)
 	if len(combined.Items) == 0 {
+		if nyaaPrep != nil && len(nyaaPrep.Skipped) > 0 {
+			seedHandled = true
+			if err := nyaaPrep.FinishAndCleanup(ctx, tracker); err != nil {
+				return err
+			}
+			tracker.SetStage(transfer.StageDone, fmt.Sprintf("Nada a baixar: %d arquivo(s) torrent já estão em %s", len(nyaaPrep.Skipped), destDir))
+			return nil
+		}
 		err := errors.New("nenhum arquivo encontrado nos alvos selecionados")
 		tracker.SetError(err)
 		return err
@@ -1299,7 +1323,7 @@ func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string
 		seedHandled := false
 		defer func() {
 			if !seedHandled && nyaaPrep.Session != nil {
-				nyaaPrep.Session.Close(true)
+				nyaaPrep.Session.Abort()
 			}
 		}()
 		nyaaPlan = nyaaPrep.Plan

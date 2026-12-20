@@ -43,30 +43,85 @@ type PlaybackFile struct {
 	Size        int64
 	Title       string // torrent title
 	f           *torrent.File
-	started     atomic.Bool
+	sess        *Session
+	pb          *Playback
+	started     atomic.Bool // fetching the whole file in the background
+	readers     int         // open readers, guarded by pb.mu
 }
 
 // Open returns a new, independent seekable reader (one per HTTP request).
 // Reads return as soon as the requested chunks arrive, so player seeks cost
 // one chunk round-trip instead of a whole verified piece.
 func (pf *PlaybackFile) Open(ctx context.Context) (io.ReadSeekCloser, error) {
-	if pf == nil || pf.f == nil {
+	if pf == nil || pf.f == nil || pf.sess == nil {
 		return nil, errors.New("arquivo do torrent indisponível")
 	}
-	if pf.started.CompareAndSwap(false, true) {
-		// Keep every peer busy fetching the rest of the file at normal
-		// priority (max swarm throughput, smooth later seeks) while each
-		// reader's window keeps what the player needs right now first.
-		pf.f.SetPriority(torrent.PiecePriorityNormal)
-	}
-	r := pf.f.NewReader()
-	r.SetContext(ctx)
+	pf.acquire()
+	// A reader blocked on a piece the stage can no longer store (disk full)
+	// ends with that error instead of stalling the player forever.
+	r := pf.sess.newSessionReader(ctx, pf.f)
 	r.SetResponsive()
 	r.SetReadaheadFunc(playbackReadahead)
+	r.onClose = pf.releaseReader
 	return r, nil
 }
 
-// Started reports whether a player already requested this file.
+// acquire makes pf the file being played. Every peer then fetches the rest of
+// it at normal priority (max swarm throughput, smooth later seeks) while each
+// reader's window keeps what the player needs right now first. Files the
+// player left, with no reader open, stop being fetched: what they cached
+// stays, and coming back to them resumes.
+func (pf *PlaybackFile) acquire() {
+	pb := pf.pb
+	if pb == nil {
+		pf.startFetch()
+		return
+	}
+	pb.mu.Lock()
+	defer pb.mu.Unlock()
+	pf.readers++
+	if pb.current != pf {
+		pb.current = pf
+		for _, other := range pb.Files {
+			if other != pf && other.readers == 0 {
+				other.stopFetch()
+			}
+		}
+	}
+	pf.startFetch()
+}
+
+// releaseReader runs when a reader of pf closes. A file the player has left
+// stops being fetched once its last reader closes (a player prefetching the
+// next episode keeps reading the previous one for a while).
+func (pf *PlaybackFile) releaseReader() {
+	pb := pf.pb
+	if pb == nil {
+		return
+	}
+	pb.mu.Lock()
+	defer pb.mu.Unlock()
+	pf.readers--
+	if pf.readers <= 0 && pb.current != pf {
+		pf.readers = 0
+		pf.stopFetch()
+	}
+}
+
+func (pf *PlaybackFile) startFetch() {
+	if pf.started.CompareAndSwap(false, true) {
+		pf.f.SetPriority(torrent.PiecePriorityNormal)
+	}
+}
+
+func (pf *PlaybackFile) stopFetch() {
+	if pf.started.CompareAndSwap(true, false) {
+		pf.f.SetPriority(torrent.PiecePriorityNone)
+	}
+}
+
+// Started reports whether the file is being fetched for a player: it was
+// requested, and the player has not moved on to another file.
 func (pf *PlaybackFile) Started() bool { return pf != nil && pf.started.Load() }
 
 // BytesCompleted reports how much of the file is already in the local cache.
@@ -96,6 +151,9 @@ type Playback struct {
 	sess      *Session
 	torrents  []*torrent.Torrent
 	closeOnce sync.Once
+
+	mu      sync.Mutex
+	current *PlaybackFile // the file a player opened last
 }
 
 // OpenPlayback fetches metadata for groups, starts an ephemeral BitTorrent
@@ -111,7 +169,7 @@ func OpenPlayback(ctx context.Context, groups []GroupedTarget, opts PlaybackOpti
 	if err != nil {
 		return nil, err
 	}
-	sess, selections, err := startSessionAndOpenGroups(ctx, stageDir, groups, BuildOptions{
+	sess, selections, err := startSessionAndOpenGroups(ctx, stageDir, false, groups, BuildOptions{
 		BaseURL:    opts.BaseURL,
 		HTTPClient: opts.HTTPClient,
 		ExtraPeers: opts.ExtraPeers,
@@ -137,6 +195,8 @@ func OpenPlayback(ctx context.Context, groups []GroupedTarget, opts PlaybackOpti
 				Size:        f.Length(),
 				Title:       sel.meta.Title,
 				f:           f,
+				sess:        sess,
+				pb:          pb,
 			})
 		}
 	}
@@ -168,6 +228,9 @@ func (p *Playback) Status() string {
 	}
 	if total > 0 {
 		s += fmt.Sprintf(" · cache %s/%s", transfer.FormatBytes(done), transfer.FormatBytes(total))
+	}
+	if err := p.sess.StorageErr(); err != nil {
+		s += " · " + err.Error()
 	}
 	return s
 }

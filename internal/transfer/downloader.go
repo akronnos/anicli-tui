@@ -471,6 +471,20 @@ func pathsAreSameFile(a, b string) bool {
 	return ea == nil && eb == nil && os.SameFile(sa, sb)
 }
 
+// LocalCopyExists reports whether dest already holds a copy of a size-byte
+// file, by the rules DownloadLocal skips local items with (unless forced): a
+// file of the same size, or, with re-encoding on, the re-encoded .mkv of a
+// video.
+func LocalCopyExists(dest string, size int64, reencode ReencodeOptions) bool {
+	if size > 0 && sameSizeFile(dest, size) {
+		return true
+	}
+	if reencode.Enabled && IsVideoFile(dest) {
+		return sameNonZeroDifferentSize(ReencodeOutputLocalPath(dest), size)
+	}
+	return false
+}
+
 func sameSizeFile(p string, want int64) bool {
 	info, err := os.Stat(p)
 	return err == nil && info.Size() == want

@@ -497,10 +497,11 @@ func SortPlanned(items []PlannedItem) {
 	// Stable, so items that compare equal keep their order. (This was an
 	// insertion sort, which gives the same order but is quadratic: about 15 s
 	// for a 12,000-file list on a desktop CPU.)
-	slices.SortStableFunc(items, comparePlanned)
+	slices.SortStableFunc(items, ComparePlanned)
 }
 
-func comparePlanned(a, b PlannedItem) int {
+// ComparePlanned is the order SortPlanned puts items in.
+func ComparePlanned(a, b PlannedItem) int {
 	da, fa := path.Split(a.RelPath)
 	db, fb := path.Split(b.RelPath)
 	if da != db {
