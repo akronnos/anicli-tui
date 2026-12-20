@@ -9,12 +9,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -87,12 +85,7 @@ func Execute(launchTUI TUILauncher) int {
 	archive.EnableWarmServePool(true)
 	defer archive.CloseWarmServes()
 
-	// Each of these signals ends the run through its context, so its
-	// helpers are stopped on the way out. SIGHUP (the terminal closed) and
-	// SIGPIPE (stdout or stderr is a closed pipe, as in `anicli … | head`)
-	// otherwise kill the process outright; with SIGPIPE caught, writes to
-	// the closed pipe fail instead.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGPIPE)
+	ctx, stop := runContext()
 	defer stop()
 
 	cmd := NewRootCmd(launchTUI)
