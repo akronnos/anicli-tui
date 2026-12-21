@@ -10,6 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -132,7 +135,7 @@ func TestReencodeFileRejectsAnHTTPInputThatBreaksOff(t *testing.T) {
 
 	err := ReencodeFile(context.Background(), url, dst, fastReencodeOpts(), NewTracker("test", nil), "ep01.mkv")
 	if err == nil {
-		got := probeInputDuration(context.Background(), dst, "")
+		got := probeInput(context.Background(), dst, "").durationSec
 		t.Fatalf("ReencodeFile accepted an input that broke off halfway: output plays %.1f s of 30 s", got)
 	}
 	if !strings.Contains(err.Error(), "leitura da entrada falhou") {
@@ -153,7 +156,7 @@ func TestReencodeFileResumesAnHTTPInputThatBreaksOffOnce(t *testing.T) {
 	// With the duration known nothing probes the input first, so the one
 	// break lands in ffmpeg's own read (one request from byte 0).
 	opts := fastReencodeOpts()
-	opts.durationSec = 30
+	opts.input = inputFacts{known: true, durationSec: 30}
 
 	if err := ReencodeFile(context.Background(), url, dst, opts, nil, "ep01.mkv"); err != nil {
 		t.Fatalf("ReencodeFile after one broken reply: %v", err)
@@ -161,7 +164,7 @@ func TestReencodeFileResumesAnHTTPInputThatBreaksOffOnce(t *testing.T) {
 	if left.Load() > 0 {
 		t.Fatal("the input never broke off: the test checked nothing")
 	}
-	if got := probeInputDuration(context.Background(), dst, ""); got < 29 {
+	if got := probeInput(context.Background(), dst, "").durationSec; got < 29 {
 		t.Fatalf("output plays %.1f s, want the whole 30 s", got)
 	}
 }
@@ -239,18 +242,25 @@ func TestRemoteHTTPInputEndsAStalledReply(t *testing.T) {
 func TestReencodeDurationOfHTTPInputs(t *testing.T) {
 	src := makeReencodeInput(t)
 	url, _ := serveBreakingInput(t, src, 0)
-	if got := probeInputDuration(context.Background(), url, ""); got < 29 || got > 31 {
-		t.Errorf("probeInputDuration(HTTP input) = %.2f s, want about 30", got)
+	if got := probeInput(context.Background(), url, "").durationSec; got < 29 || got > 31 {
+		t.Errorf("probeInput(HTTP input) found %.2f s, want about 30", got)
 	}
 
 	opts := fastReencodeOpts()
-	dec := DecideReencodeFromInfo(inspect.VideoInfo{DurationSec: 1440}, nil, opts)
-	if dec.EffectiveOpts.durationSec != 1440 {
-		t.Errorf("decision carries duration %.0f s, want 1440", dec.EffectiveOpts.durationSec)
+	// MPEG-4 video: not the target codec, so the decision does not skip it.
+	probed := inspect.VideoInfo{DurationSec: 1440, Video: []inspect.VideoStream{{Codec: "MPEG-4"}}}
+	dec := DecideReencodeFromInfo(probed, nil, opts)
+	if in := dec.EffectiveOpts.input; !in.known || in.durationSec != 1440 {
+		t.Errorf("decision carries %+v, want a known duration of 1440 s", in)
 	}
-	dec = DecideReencodeFromInfo(inspect.VideoInfo{DurationSec: 1440}, errors.New("probe failed"), opts)
-	if dec.EffectiveOpts.durationSec != 0 {
-		t.Errorf("decision from a failed probe carries duration %.0f s, want 0", dec.EffectiveOpts.durationSec)
+	dec = DecideReencodeFromInfo(probed, errors.New("probe failed"), opts)
+	if in := dec.EffectiveOpts.input; in.known || in.durationSec != 0 {
+		t.Errorf("decision from a failed probe carries %+v, want nothing known", in)
+	}
+	// Callers that skip probing pass an empty info and no error.
+	dec = DecideReencodeFromInfo(inspect.VideoInfo{}, nil, opts)
+	if dec.EffectiveOpts.input.known {
+		t.Errorf("decision without a probe claims to know the input: %+v", dec.EffectiveOpts.input)
 	}
 }
 
@@ -381,5 +391,361 @@ func TestTrackerTranscodeProgressDoesNotGetOverwrittenByPrefetch(t *testing.T) {
 	// Immediate ETA right at 1% of episode 1 instead of "--:--": ~1980 + 2000 = 3980s.
 	if snap.ETA < 3900*time.Second || snap.ETA > 4050*time.Second {
 		t.Fatalf("expected immediate transcode ETA ~3980s at 1%%, got %v", snap.ETA)
+	}
+}
+
+// makeShortVideo writes a small H.264 test video (secs seconds, w x h)
+// in a container chosen by ext and returns its path.
+func makeShortVideo(t *testing.T, secs float64, size, ext string) string {
+	t.Helper()
+	ffmpegBin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	src := filepath.Join(t.TempDir(), "src"+ext)
+	cmd := exec.Command(ffmpegBin, "-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "testsrc2=size="+size+":rate=24",
+		"-t", strconv.FormatFloat(secs, 'f', -1, 64), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", src)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Skipf("unable to create test video: %v (%s)", err, out)
+	}
+	return src
+}
+
+// makeMP4WithTextSubtitles writes a 4 s MP4 with two mov_text subtitle
+// streams, "Hello" and "World".
+func makeMP4WithTextSubtitles(t *testing.T) string {
+	t.Helper()
+	ffmpegBin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe not available")
+	}
+	dir := t.TempDir()
+	var subs []string
+	for _, text := range []string{"Hello", "World"} {
+		p := filepath.Join(dir, text+".srt")
+		if err := os.WriteFile(p, []byte("1\n00:00:00,500 --> 00:00:03,000\n"+text+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		subs = append(subs, p)
+	}
+	src := filepath.Join(dir, "subs.mp4")
+	cmd := exec.Command(ffmpegBin, "-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24", "-i", subs[0], "-i", subs[1],
+		"-map", "0:v", "-map", "1:s", "-map", "2:s", "-t", "4",
+		"-c:v", "libx264", "-preset", "ultrafast", "-c:s", "mov_text", src)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Skipf("unable to create MP4 with mov_text subtitles: %v (%s)", err, out)
+	}
+	return src
+}
+
+// An MP4's text subtitles (mov_text) cannot go into Matroska as they are:
+// ffmpeg failed the whole re-encode. They come out as SubRip, whether
+// ReencodeFile probes the input itself, reads it over HTTP, or is handed
+// what the decision's probe found.
+func TestReencodeFileConvertsMP4TextSubtitles(t *testing.T) {
+	src := makeMP4WithTextSubtitles(t)
+	url, _ := serveBreakingInput(t, src, 0)
+	// A skip rule makes the decision probe; the source's H.264 is not skipped.
+	skipping := fastReencodeOpts()
+	skipping.DisableSkipSameCodec = true
+	skipping.SkipCodecs = []string{"AV1"}
+	decided := DecideLocalReencode(context.Background(), src, skipping)
+	if decided.SkipAll || !decided.EffectiveOpts.input.known {
+		t.Fatal("the decision did not probe the input")
+	}
+	for _, c := range []struct {
+		name string
+		in   string
+		opts ReencodeOptions
+	}{
+		{"local file", src, fastReencodeOpts()},
+		{"HTTP input", url, fastReencodeOpts()},
+		{"decided", src, decided.EffectiveOpts},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dst := filepath.Join(t.TempDir(), "out.mkv")
+			if err := ReencodeFile(context.Background(), c.in, dst, c.opts, nil, "subs.mkv"); err != nil {
+				t.Fatalf("ReencodeFile: %v", err)
+			}
+			info, err := inspect.InspectLocal(context.Background(), dst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(info.Subtitles) != 2 || info.Subtitles[0].Codec != "SRT" || info.Subtitles[1].Codec != "SRT" {
+				t.Fatalf("output subtitles %+v, want two SubRip streams", info.Subtitles)
+			}
+			out, err := exec.Command("ffmpeg", "-v", "error", "-i", dst, "-map", "0:s:1", "-f", "srt", "-").Output()
+			if err != nil || !strings.Contains(string(out), "World") {
+				t.Fatalf("second subtitle stream lost its text: %q (%v)", out, err)
+			}
+		})
+	}
+}
+
+// Only the subtitle streams Matroska cannot hold are converted; the rest
+// are copied, and the indexes count subtitle streams alone.
+func TestBuildFFmpegArgsConvertsOnlyMovText(t *testing.T) {
+	opts := fastReencodeOpts().withDefaults()
+	opts.input = inputFacts{known: true, subCodecs: []string{"ASS/SSA", "MOV_TEXT", "PGS", "SRT"}}
+	args := strings.Join(buildFFmpegArgs("in.mp4", "out.mkv", opts), " ")
+	if !strings.Contains(args, "-c:s copy -c:s:1 subrip -c:t copy") {
+		t.Fatalf("args %q should copy subtitles and convert only the second stream", args)
+	}
+}
+
+// libsvtav1 numbers its presets: the default "medium" made ffmpeg fail with
+// `Unable to parse "preset" option value "medium"`.
+func TestReencodeFileWithSVTAV1AndANamedPreset(t *testing.T) {
+	if err := exec.Command("ffmpeg", "-hide_banner", "-h", "encoder=libsvtav1").Run(); err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	if out, _ := exec.Command("ffmpeg", "-hide_banner", "-h", "encoder=libsvtav1").Output(); strings.Contains(string(out), "not recognized") {
+		t.Skip("ffmpeg has no libsvtav1")
+	}
+	src := makeShortVideo(t, 1, "320x180", ".mkv")
+	dst := filepath.Join(t.TempDir(), "out.mkv")
+	opts := ReencodeOptions{Enabled: true, VideoCodec: "libsvtav1", Preset: "medium", CRF: 35}
+	if err := ReencodeFile(context.Background(), src, dst, opts, nil, "ep01.mkv"); err != nil {
+		t.Fatalf("ReencodeFile with libsvtav1 and preset medium: %v", err)
+	}
+	info, err := inspect.InspectLocal(context.Background(), dst)
+	if err != nil || len(info.Video) == 0 || info.Video[0].Codec != "AV1" {
+		t.Fatalf("want an AV1 output, got %+v (%v)", info, err)
+	}
+}
+
+var encoderOptionLine = func(name string) *regexp.Regexp {
+	return regexp.MustCompile(`(?m)^\s+` + regexp.QuoteMeta(name) + `\s`)
+}
+
+// Every preset name, and the CRF, must reach each encoder as a value its
+// own options take: ffmpeg refuses to start on one they do not ("Unable to
+// parse option value"), and ignores (with a warning) an option the encoder
+// does not have. Hardware encoders cannot run here, but ffmpeg checks the
+// values before it opens the device.
+func TestEncoderArgsParseForEveryPresetName(t *testing.T) {
+	ffmpegBin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	src := makeShortVideo(t, 0.25, "128x72", ".mkv")
+	generic := []string{"-b:v", "-global_quality"} // AVCodecContext's, not the encoder's
+	for _, enc := range []string{
+		"libx264", "libx265", "libsvtav1",
+		"h264_nvenc", "hevc_nvenc", "av1_nvenc",
+		"h264_qsv", "hevc_qsv", "av1_qsv",
+		"h264_amf", "hevc_amf", "av1_amf",
+		"h264_vaapi", "hevc_vaapi", "av1_vaapi",
+	} {
+		t.Run(enc, func(t *testing.T) {
+			t.Parallel()
+			help, _ := exec.Command(ffmpegBin, "-hide_banner", "-h", "encoder="+enc).Output()
+			if len(help) == 0 || strings.Contains(string(help), "not recognized") {
+				t.Skipf("ffmpeg has no %s", enc)
+			}
+			tried := map[string]bool{}
+			for _, preset := range x264Presets {
+				own := append(presetArgs(enc, preset), qualityArgs(enc, 24)...)
+				for _, a := range own {
+					if strings.HasPrefix(a, "-") && !slices.Contains(generic, a) && !encoderOptionLine(a).Match(help) {
+						t.Errorf("%s has no option %s (preset %s)", enc, a, preset)
+					}
+				}
+				key := strings.Join(own, " ")
+				if tried[key] {
+					continue
+				}
+				tried[key] = true
+				opts := ReencodeOptions{VideoCodec: enc, Preset: preset, CRF: 24}.withDefaults()
+				dst := filepath.Join(t.TempDir(), "out.mkv")
+				out, err := exec.Command(ffmpegBin, buildFFmpegArgs(src, dst, opts)...).CombinedOutput()
+				for _, bad := range []string{"Unable to parse", "Error setting option", "Unrecognized option", "Invalid value"} {
+					if strings.Contains(string(out), bad) {
+						t.Errorf("%s refused %q (preset %s): %s", enc, key, preset, out)
+					}
+				}
+				if strings.HasPrefix(enc, "lib") && err != nil {
+					t.Errorf("%s with %q (preset %s) failed: %v (%s)", enc, key, preset, err, out)
+				}
+			}
+		})
+	}
+}
+
+// Hardware encoders ignore -crf: each gets its own constant-quality control.
+func TestQualityArgsPerEncoder(t *testing.T) {
+	for _, c := range []struct {
+		enc  string
+		want string
+	}{
+		{"libx265", "-crf 24"},
+		{"libx264", "-crf 24"},
+		{"libsvtav1", "-crf 24"},
+		{"hevc_nvenc", "-rc vbr -cq 24 -b:v 0"},
+		{"av1_nvenc", "-rc vbr -cq 24 -b:v 0"},
+		{"hevc_qsv", "-global_quality 24"},
+		{"hevc_vaapi", "-qp 24"},
+		{"av1_vaapi", ""},
+		{"h264_amf", "-rc cqp -qp_i 24 -qp_p 24 -qp_b 24"},
+		{"hevc_amf", "-rc cqp -qp_i 24 -qp_p 24"},
+		{"av1_amf", ""},
+		{"hevc_videotoolbox", ""},
+	} {
+		if got := strings.Join(qualityArgs(c.enc, 24), " "); got != c.want {
+			t.Errorf("qualityArgs(%s) = %q, want %q", c.enc, got, c.want)
+		}
+	}
+	// The user's own quality flag wins.
+	opts := ReencodeOptions{VideoCodec: "hevc_nvenc", CRF: 24, ExtraArgs: []string{"-cq", "30"}}.withDefaults()
+	if args := strings.Join(buildFFmpegArgs("in.mkv", "out.mkv", opts), " "); strings.Contains(args, "-cq 24") {
+		t.Errorf("extra -cq 30 should replace ours: %q", args)
+	}
+}
+
+// presetArgs maps x264's names onto each encoder's own presets.
+func TestPresetArgsPerEncoder(t *testing.T) {
+	for _, c := range []struct {
+		enc, preset, want string
+	}{
+		{"libx265", "slow", "-preset slow"},
+		{"libsvtav1", "medium", "-preset 8"},
+		{"libsvtav1", "ultrafast", "-preset 13"},
+		{"libsvtav1", "placebo", "-preset 4"},
+		{"libsvtav1", "6", "-preset 6"},
+		{"hevc_nvenc", "medium", "-preset p4"},
+		{"hevc_nvenc", "slow", "-preset p5"},
+		{"hevc_nvenc", "ultrafast", "-preset p1"},
+		{"hevc_nvenc", "placebo", "-preset p7"},
+		{"hevc_nvenc", "p6", "-preset p6"},
+		{"hevc_qsv", "ultrafast", "-preset veryfast"},
+		{"hevc_qsv", "slower", "-preset slower"},
+		{"hevc_qsv", "placebo", "-preset veryslow"},
+		{"hevc_amf", "veryfast", "-quality speed"},
+		{"hevc_amf", "medium", "-quality balanced"},
+		{"hevc_amf", "slow", "-quality quality"},
+		{"hevc_vaapi", "medium", ""},
+		{"libaom-av1", "medium", ""},
+		{"libvvenc", "medium", "-preset medium"},
+	} {
+		if got := strings.Join(presetArgs(c.enc, c.preset), " "); got != c.want {
+			t.Errorf("presetArgs(%s, %s) = %q, want %q", c.enc, c.preset, got, c.want)
+		}
+	}
+}
+
+// -threads does not cap x265 (ffmpeg makes it x265's frame threads, which
+// only adds memory); its worker pool is capped instead.
+func TestX265ThreadsCapItsPool(t *testing.T) {
+	opts := ReencodeOptions{VideoCodec: "libx265", Threads: 3, CRF: 24}.withDefaults()
+	args := buildFFmpegArgs("in.mkv", "out.mkv", opts)
+	if slices.Contains(args, "-threads") {
+		t.Errorf("libx265 gets -threads: %q", args)
+	}
+	i := slices.Index(args, "-x265-params")
+	if i < 0 || !strings.HasPrefix(args[i+1], "pools=3:frame-threads=2") {
+		t.Fatalf("libx265 should get pools=3:frame-threads=2, got %q", args)
+	}
+
+	opts.ExtraArgs = []string{"-x265-params", "pools=8"}
+	if args := buildFFmpegArgs("in.mkv", "out.mkv", opts); slices.Index(args, "-x265-params") != slices.Index(args, "pools=8")-1 {
+		t.Errorf("extra -x265-params should replace ours: %q", args)
+	}
+
+	opts = ReencodeOptions{VideoCodec: "libx264", Threads: 3}.withDefaults()
+	if args := strings.Join(buildFFmpegArgs("in.mkv", "out.mkv", opts), " "); !strings.Contains(args, "-threads 3") {
+		t.Errorf("libx264 should get -threads 3: %q", args)
+	}
+
+	// On a low-RAM machine the lookahead shrinks, but never below the
+	// preset's B-frame runs (x265 refused veryslow and placebo with 8).
+	for preset, want := range map[string]int{"ultrafast": 0, "medium": 8, "slow": 16, "placebo": 16, "": 16} {
+		if got := x265LowRAMLookahead(preset); got != want {
+			t.Errorf("x265LowRAMLookahead(%q) = %d, want %d", preset, got, want)
+		}
+	}
+
+	for n, want := range map[int]int{1: 1, 2: 1, 3: 1, 4: 2, 7: 2, 8: 3, 16: 4, 32: 5} {
+		if got := x265FrameThreads(n); got != want {
+			t.Errorf("x265FrameThreads(%d) = %d, want %d", n, got, want)
+		}
+	}
+}
+
+// The cause of an ffmpeg failure is logged first; what follows is mostly
+// its consequences, and SVT-AV1 prints a banner whatever the log level.
+func TestFFmpegErrorSummaryKeepsTheCause(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		lines []string
+		want  string
+	}{
+		{"bad option", []string{
+			`[libsvtav1 @ 0x61c080227dc0] [Eval @ 0x7ffd3bf51770] Undefined constant or missing '(' in 'medium'`,
+			`[libsvtav1 @ 0x61c080227dc0] Unable to parse "preset" option value "medium"`,
+			`[libsvtav1 @ 0x61c080227dc0] Error setting option preset to value medium.`,
+			`[vost#0:0/libsvtav1 @ 0x61c0802c7300] Error applying encoder options: Invalid argument`,
+			`Error opening output file /home/u/.cache/anicli/tmp/reenc-1/Some Anime - 01.mkv.`,
+			`Error opening output files: Invalid argument`,
+		}, `[libsvtav1] [Eval] Undefined constant or missing '(' in 'medium' | [libsvtav1] Unable to parse "preset" option value "medium" | … | [vost#0:0/libsvtav1] Error applying encoder options: Invalid argument`},
+		{"mov_text", []string{
+			`[matroska @ 0x5df2dc435b80] Subtitle codec mov_text (94213) is not supported.`,
+			`[out#0/matroska @ 0x5df2dc3a0980] Could not write header (incorrect codec parameters ?): Function not implemented`,
+			`[vf#0:0 @ 0x5df2dc33d7c0] Error sending frames to consumers: Function not implemented`,
+			`[vf#0:0 @ 0x5df2dc33d7c0] Task finished with error: Function not implemented`,
+			`[vf#0:0 @ 0x5df2dc33d7c0] Terminating thread with error: Function not implemented`,
+			`[out#0/matroska @ 0x5df2dc3a0980] Nothing was written into output file, because at least one of its streams received no packets.`,
+		}, `[matroska] Subtitle codec mov_text (94213) is not supported. | [out#0/matroska] Could not write header (incorrect codec parameters ?): Function not implemented`},
+		{"SVT banner", []string{
+			"Svt[info]: -------------------------------------------",
+			"Svt[info]: SVT [version]:	SVT-AV1 Encoder Lib v4.3.0",
+			"Svt[warn]: Preset M12 is mapped to M11.",
+			"Svt[error]: Instance 1: Source Width must be at least 4",
+			"SvtMalloc[info]: you have no memory leak",
+		}, "Svt[error]: Instance 1: Source Width must be at least 4"},
+		{"late cause", append(slices.Repeat([]string{"[h264 @ 0x1] error while decoding MB 4 2, bytestream -5"}, 50),
+			"[h264 @ 0x1] concealing 100 DC, 100 AC, 100 MV errors in P frame",
+			"[out#0/matroska @ 0x2] Error muxing a packet: Input/output error",
+			"Conversion failed!"),
+			"[h264] error while decoding MB 4 2, bytestream -5 | [h264] concealing 100 DC, 100 AC, 100 MV errors in P frame | [out#0/matroska] Error muxing a packet: Input/output error"},
+		{"only consequences", []string{"Conversion failed!"}, "Conversion failed!"},
+	} {
+		var e ffmpegStderr
+		for _, l := range c.lines {
+			e.add(l)
+		}
+		if got := e.summary(); got != c.want {
+			t.Errorf("%s:\n got %s\nwant %s", c.name, got, c.want)
+		}
+	}
+
+	var e ffmpegStderr
+	e.add("[out#0/matroska @ 0x2] Error writing trailer: No space left on device")
+	e.add("SvtMalloc[info]: you have no memory leak")
+	if !e.noSpace {
+		t.Error("a full disk went unnoticed")
+	}
+}
+
+// Episode paths are long, and the error ffmpeg logs about them came last:
+// keeping the tail of the log cut off the line that said what was wrong.
+func TestReencodeFileErrorNamesTheCause(t *testing.T) {
+	src := makeShortVideo(t, 0.5, "160x90", ".mkv")
+	dir := filepath.Join(t.TempDir(), "[SubsPlease] Sousou no Frieren - Beyond Journey's End (Season 2)", "Season 2")
+	dst := filepath.Join(dir, "[SubsPlease] Sousou no Frieren - Beyond Journey's End - 29 (1080p) [ABCDEF12].mkv.reenc.tmp")
+	opts := ReencodeOptions{Enabled: true, VideoCodec: "libx264", Preset: "medium", CRF: 30, ExtraArgs: []string{"-tune", "nosuchtune"}}
+	err := ReencodeFile(context.Background(), src, dst, opts, nil, "ep.mkv")
+	if err == nil {
+		t.Fatal("ReencodeFile accepted an unknown x264 tune")
+	}
+	if !strings.Contains(err.Error(), "nosuchtune") {
+		t.Fatalf("error does not say what was wrong: %v", err)
+	}
+	if strings.Contains(err.Error(), " @ 0x") {
+		t.Errorf("error keeps ffmpeg's memory addresses: %v", err)
 	}
 }

@@ -11,7 +11,9 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,9 +45,30 @@ type ReencodeOptions struct {
 	AudioCodec           string   // default "copy"
 	ExtraArgs            []string // optional custom flags appended before destination path
 
-	// durationSec is how long the input plays, when the probe behind a
-	// ReencodeDecision measured it; ReencodeFile probes for it otherwise.
-	durationSec float64
+	// input is what the probe behind a ReencodeDecision found out about the
+	// input; ReencodeFile probes for it otherwise.
+	input inputFacts
+}
+
+// inputFacts is what probing a re-encode's input with ffprobe found out.
+type inputFacts struct {
+	known       bool     // a probe of the input filled these in
+	durationSec float64  // how long it plays; 0 when unknown
+	subCodecs   []string // each subtitle stream's codec as inspect names it, in stream order
+}
+
+// inputFactsFromProbe keeps what ReencodeFile needs from a probe's result.
+// A probe finds at least one stream, so an empty info (callers pass one when
+// they skipped probing) counts as unknown.
+func inputFactsFromProbe(info inspect.VideoInfo, err error) inputFacts {
+	if err != nil || len(info.Video)+len(info.Audio)+len(info.Subtitles) == 0 {
+		return inputFacts{}
+	}
+	f := inputFacts{known: true, durationSec: info.DurationSec}
+	for _, sub := range info.Subtitles {
+		f.subCodecs = append(f.subCodecs, sub.Codec)
+	}
+	return f
 }
 
 // httpInputReconnectDelayMax caps, in seconds, how long ffmpeg waits between
@@ -332,12 +355,9 @@ func DecideReencodeFromInfo(info inspect.VideoInfo, probeErr error, opts Reencod
 		return ReencodeDecision{SkipAll: true}
 	}
 	norm := opts.withDefaults()
-	// Hand the probed duration to ReencodeFile, which then needs no probe of
+	// Hand what the probe found to ReencodeFile, which then needs no probe of
 	// its own.
-	norm.durationSec = 0
-	if probeErr == nil {
-		norm.durationSec = info.DurationSec
-	}
+	norm.input = inputFactsFromProbe(info, probeErr)
 	if opts.ForceSameCodec {
 		return ReencodeDecision{EffectiveOpts: norm}
 	}
@@ -457,6 +477,15 @@ func ReencodeFile(
 		return err
 	}
 
+	// The input's duration gives the progress its percentage and tells a
+	// finished encode from one whose input broke off; its subtitle codecs say
+	// which subtitles Matroska needs converted. The decision's probe usually
+	// found both already.
+	if !opts.input.known {
+		opts.input = probeInput(ctx, srcPath, opts.Bin)
+	}
+	durationSec := opts.input.durationSec
+
 	args := buildFFmpegArgs(srcPath, dstPath, opts)
 	cmd := exec.CommandContext(ctx, ffmpegBin, args...)
 
@@ -464,8 +493,7 @@ func ReencodeFile(
 	if err != nil {
 		return fmt.Errorf("abrir saída de progresso ffmpeg: %w", err)
 	}
-	const maxErrLines = 6
-	stderrLines := make([]string, 0, maxErrLines)
+	var stderrLog ffmpegStderr
 	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
 		return fmt.Errorf("abrir stderr ffmpeg: %w", err)
@@ -475,14 +503,6 @@ func ReencodeFile(
 	}
 	if cmd.Process != nil {
 		lowerProcessPriority(cmd.Process.Pid)
-	}
-
-	// The duration gives the progress its percentage and tells a finished
-	// encode from one whose input broke off. The decision's probe usually
-	// measured it already.
-	durationSec := opts.durationSec
-	if durationSec <= 0 {
-		durationSec = probeInputDuration(ctx, srcPath, opts.Bin)
 	}
 
 	var inputErr string // the line where ffmpeg reports reading the input failed
@@ -498,14 +518,9 @@ func ReencodeFile(
 				continue
 			}
 			if inputErr == "" && inputReadFailed(ln, srcPath) {
-				inputErr = ln
+				inputErr = cleanFFmpegLine(ln)
 			}
-			if len(stderrLines) == maxErrLines {
-				copy(stderrLines, stderrLines[1:])
-				stderrLines[maxErrLines-1] = ln
-			} else {
-				stderrLines = append(stderrLines, ln)
-			}
+			stderrLog.add(ln)
 		}
 		// Keep draining if the scanner gave up (over-long line) so ffmpeg can
 		// never block on a full stderr pipe.
@@ -608,11 +623,8 @@ func ReencodeFile(
 	}
 	if waitErr != nil {
 		_ = os.Remove(dstPath)
-		msg := strings.TrimSpace(strings.Join(stderrLines, " | "))
-		if len(msg) > 400 {
-			msg = "..." + msg[len(msg)-397:]
-		}
-		if isFFmpegNoSpaceError(waitErr, msg) {
+		msg := stderrLog.summary()
+		if stderrLog.noSpace || isFFmpegNoSpaceError(waitErr, msg) {
 			outDir := filepath.Dir(dstPath)
 			if avail, _, ok := fsSpaceInfo(outDir); ok {
 				return fmt.Errorf("ffmpeg (%s): sem espaço em disco em %s (%s livres): %w (%s)", actBase, outDir, FormatBytes(int64(avail)), waitErr, msg)
@@ -649,10 +661,10 @@ func isHTTPInput(src string) bool {
 	return strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://")
 }
 
-// probeInputDuration returns how long src plays, in seconds, or 0 when that
-// is unknown. src is a local file or an HTTP input URL, which the local
-// inspection cannot take: it starts with os.Stat.
-func probeInputDuration(ctx context.Context, src, ffmpegBin string) float64 {
+// probeInput probes src, a local file or an HTTP input URL (which the local
+// inspection cannot take: it starts with os.Stat), for what ReencodeFile
+// needs to know. When the probe fails, nothing is known.
+func probeInput(ctx context.Context, src, ffmpegBin string) inputFacts {
 	pctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	ffprobe := siblingFFprobe(ffmpegBin)
@@ -665,10 +677,7 @@ func probeInputDuration(ctx context.Context, src, ffmpegBin string) float64 {
 	} else {
 		info, err = inspect.InspectLocalWithFFprobe(pctx, src, ffprobe)
 	}
-	if err != nil {
-		return 0
-	}
-	return info.DurationSec
+	return inputFactsFromProbe(info, err)
 }
 
 // inputReadFailed reports whether an ffmpeg stderr line says reading input
@@ -691,6 +700,97 @@ func encodeEndedEarly(outUS int64, durationSec float64) bool {
 	}
 	slack := math.Min(5, math.Max(1, durationSec*0.02))
 	return float64(outUS)/1e6 < durationSec-slack
+}
+
+// ffmpegStderr keeps what an error message needs from ffmpeg's stderr. The
+// cause of a failure is logged first, and what follows is mostly its
+// consequences ("Task finished with error", "Conversion failed!"); SVT-AV1
+// also prints a banner of its own there whatever the log level. So it keeps
+// the first lines that say something, and the last one in case the failure
+// came late, after other errors (a damaged input logs one per bad frame).
+type ffmpegStderr struct {
+	head    []string // the first meaningful lines, cleaned and distinct
+	last    string   // the last meaningful line
+	more    bool     // meaningful lines came between head and last
+	other   string   // the last line of all, for when none is meaningful
+	noSpace bool     // some line said the disk is full
+}
+
+const (
+	ffmpegErrHeadLines = 2
+	ffmpegErrLineRunes = 160
+)
+
+func (e *ffmpegStderr) add(line string) {
+	if strings.Contains(strings.ToLower(line), "no space left on device") {
+		e.noSpace = true
+	}
+	line = cleanFFmpegLine(line)
+	if ffmpegErrConsequence(line) {
+		e.other = line
+		return
+	}
+	if len(e.head) < ffmpegErrHeadLines {
+		if !slices.Contains(e.head, line) {
+			e.head = append(e.head, line)
+		}
+		return
+	}
+	if e.last != "" && e.last != line {
+		e.more = true
+	}
+	e.last = line
+}
+
+// summary joins the kept lines, the cause first.
+func (e *ffmpegStderr) summary() string {
+	parts := append([]string(nil), e.head...)
+	if e.last != "" && !slices.Contains(parts, e.last) {
+		if e.more {
+			parts = append(parts, "…")
+		}
+		parts = append(parts, e.last)
+	}
+	if len(parts) == 0 && e.other != "" {
+		parts = append(parts, e.other)
+	}
+	for i, p := range parts {
+		if r := []rune(p); len(r) > ffmpegErrLineRunes {
+			parts[i] = string(r[:ffmpegErrLineRunes-1]) + "…"
+		}
+	}
+	return strings.Join(parts, " | ")
+}
+
+// ffmpegLogAddress matches the address in a log line's "[libx265 @ 0x5d…]".
+var ffmpegLogAddress = regexp.MustCompile(` @ 0x[0-9a-fA-F]+`)
+
+// cleanFFmpegLine drops the memory addresses ffmpeg puts in its log prefixes,
+// keeping the component's name.
+func cleanFFmpegLine(line string) string {
+	return strings.TrimSpace(ffmpegLogAddress.ReplaceAllString(line, ""))
+}
+
+// ffmpegErrConsequence reports whether a stderr line only follows from an
+// earlier failure, or is an encoder's banner, rather than saying what failed.
+func ffmpegErrConsequence(line string) bool {
+	if strings.HasPrefix(line, "Svt[info]") || strings.HasPrefix(line, "Svt[warn]") || strings.HasPrefix(line, "SvtMalloc[") {
+		return true
+	}
+	for _, s := range []string{
+		"Task finished with error",
+		"Terminating thread with",
+		"Error sending frames to consumers",
+		"Could not open encoder before EOF",
+		"Nothing was written into output file",
+		"Error opening output file", // "… file <dst>." and "… files: <error>" after the line with the cause
+		"Conversion failed!",
+	} {
+		if strings.Contains(line, s) {
+			return true
+		}
+	}
+	return false
 }
 
 func isFFmpegNoSpaceError(waitErr error, stderrMsg string) bool {
@@ -727,38 +827,52 @@ func buildFFmpegArgs(srcPath, dstPath string, opts ReencodeOptions) []string {
 		"-c:v", opts.VideoCodec,
 	)
 
-	hasExtraFlag := func(flag string) bool {
+	hasExtraFlag := func(flags ...string) bool {
 		for _, a := range opts.ExtraArgs {
-			if a == flag {
+			if slices.Contains(flags, a) {
 				return true
 			}
 		}
 		return false
 	}
 
-	isCopy := strings.EqualFold(opts.VideoCodec, "copy")
-	if !isCopy {
-		effThreads := effectiveFFmpegThreads(opts, runtime.NumCPU(), systemTotalRAMBytes())
-		if effThreads > 0 && !hasExtraFlag("-threads") {
+	vc := strings.ToLower(strings.TrimSpace(opts.VideoCodec))
+	if vc != "copy" {
+		ram := systemTotalRAMBytes()
+		effThreads := effectiveFFmpegThreads(opts, runtime.NumCPU(), ram)
+		if isX265(vc) {
+			// -threads does not cap x265: ffmpeg hands it to x265 as the
+			// number of frames encoded at once, which only adds memory, while
+			// x265's worker pool still takes every core. pools caps the pool.
+			if effThreads > 0 && !hasExtraFlag("-x265-params") {
+				params := fmt.Sprintf("pools=%d:frame-threads=%d", effThreads, x265FrameThreads(effThreads+1))
+				if la := x265LowRAMLookahead(opts.Preset); la > 0 && ram > 0 && ram <= 4<<30 {
+					params += ":rc-lookahead=" + strconv.Itoa(la)
+				}
+				args = append(args, "-x265-params", params)
+			}
+		} else if effThreads > 0 && !hasExtraFlag("-threads") {
 			args = append(args, "-threads", strconv.Itoa(effThreads))
 		}
-		if opts.CRF >= 0 && !hasExtraFlag("-crf") && !hasExtraFlag("-cq") && !hasExtraFlag("-qp") && !hasExtraFlag("-b:v") {
-			args = append(args, "-crf", strconv.Itoa(opts.CRF))
+		if opts.CRF >= 0 && !hasExtraFlag("-crf", "-cq", "-qp", "-b:v", "-global_quality", "-qp_i", "-qp_p", "-rc", "-rc_mode", "-q:v", "-qscale:v") {
+			args = append(args, qualityArgs(vc, opts.CRF)...)
 		}
-		if opts.Preset != "" && !hasExtraFlag("-preset") && supportsPresetFlag(opts.VideoCodec) {
-			args = append(args, "-preset", opts.Preset)
-		}
-		// On low-RAM (<=4 GiB) systems running software libx265, bound worker pool and
-		// lookahead frames to avoid swapping and desktop stutter.
-		ram := systemTotalRAMBytes()
-		vcLower := strings.ToLower(strings.TrimSpace(opts.VideoCodec))
-		if effThreads > 0 && ram > 0 && ram <= 4<<30 && (vcLower == "libx265" || vcLower == "x265") && !hasExtraFlag("-x265-params") {
-			args = append(args, "-x265-params", fmt.Sprintf("pools=%d:rc-lookahead=8", effThreads))
+		if opts.Preset != "" && !hasExtraFlag("-preset", "-quality") {
+			args = append(args, presetArgs(vc, opts.Preset)...)
 		}
 	}
 	args = append(args,
 		"-c:a", opts.AudioCodec,
 		"-c:s", "copy",
+	)
+	// Matroska cannot hold every subtitle codec that other containers can:
+	// convert those, stream by stream, and copy the rest.
+	for i, c := range opts.input.subCodecs {
+		if to := matroskaSubtitleCodec(c); to != "" {
+			args = append(args, "-c:s:"+strconv.Itoa(i), to)
+		}
+	}
+	args = append(args,
 		"-c:t", "copy",
 		"-max_muxing_queue_size", "1024",
 		"-f", "matroska",
@@ -766,6 +880,167 @@ func buildFFmpegArgs(srcPath, dstPath string, opts ReencodeOptions) []string {
 	args = append(args, opts.ExtraArgs...)
 	args = append(args, dstPath)
 	return args
+}
+
+// matroskaSubtitleCodec returns the codec a subtitle stream in codec (as
+// inspect names it) must be converted to for Matroska, or "" when Matroska
+// takes it as it is. MP4's text subtitles (mov_text) make ffmpeg fail with
+// "Subtitle codec mov_text is not supported"; they become SubRip, which keeps
+// their text and timing.
+func matroskaSubtitleCodec(codec string) string {
+	if strings.EqualFold(strings.TrimSpace(codec), "mov_text") {
+		return "subrip"
+	}
+	return ""
+}
+
+func isX265(vc string) bool { return vc == "libx265" || vc == "x265" }
+
+// x265LowRAMLookahead returns the rc-lookahead to give x265 at preset on a
+// machine with little RAM, or 0 to keep the preset's own. A shorter lookahead
+// holds fewer frames, but x265 refuses one shorter than the preset's B-frame
+// runs: 4 up to medium, 8 at slow and slower, 15 at veryslow and placebo
+// (x265 4.4), and never more than 16. ultrafast and superfast look 5 and 10
+// frames ahead already.
+func x265LowRAMLookahead(preset string) int {
+	switch strings.ToLower(strings.TrimSpace(preset)) {
+	case "ultrafast", "superfast":
+		return 0
+	case "veryfast", "faster", "fast", "medium":
+		return 8
+	default:
+		return 16
+	}
+}
+
+// x265FrameThreads returns how many frames x265 encodes at once when left to
+// choose for a pool of n threads. Asked for a pool one short of the
+// machine's cores (the automatic thread count), it would pick for that, a
+// step below what it picks for the machine: 1 frame instead of 2 at 3 of 4
+// cores, which encoded 1080p 15% slower (measured, x265 4.4). So callers ask
+// for n+1, which keeps x265's own choice for the machine.
+func x265FrameThreads(n int) int {
+	switch {
+	case n >= 32:
+		return 5
+	case n >= 16:
+		return 4
+	case n >= 8:
+		return 3
+	case n >= 4:
+		return 2
+	default:
+		return 1
+	}
+}
+
+// encoderFamily names the families of video encoders whose options differ.
+func encoderFamily(vc string) string {
+	switch {
+	case strings.HasPrefix(vc, "libx264"), isX265(vc):
+		return "x26x"
+	case vc == "libsvtav1":
+		return "svtav1"
+	case strings.Contains(vc, "nvenc"):
+		return "nvenc"
+	case strings.HasSuffix(vc, "_qsv"):
+		return "qsv"
+	case strings.HasSuffix(vc, "_amf"):
+		return "amf"
+	case strings.HasSuffix(vc, "_vaapi"):
+		return "vaapi"
+	case strings.HasSuffix(vc, "_videotoolbox"), strings.HasSuffix(vc, "_mf"),
+		strings.HasSuffix(vc, "_v4l2m2m"), strings.HasPrefix(vc, "libaom"),
+		strings.HasPrefix(vc, "libvpx"):
+		return "nopreset"
+	default:
+		return ""
+	}
+}
+
+// qualityArgs asks encoder vc for constant quality crf, given on x264's CRF
+// scale (0-51). Hardware encoders ignore -crf (ffmpeg only warns), so each
+// gets its own constant-quality control on the same 0-51 scale. AV1 hardware
+// encoders on VA-API and AMF count QP up to 255 and VideoToolbox has a 1-100
+// quality of its own: those get none and keep their default rate control.
+func qualityArgs(vc string, crf int) []string {
+	q := strconv.Itoa(crf)
+	q1 := strconv.Itoa(max(1, crf)) // 0 means "automatic" to these
+	switch encoderFamily(vc) {
+	case "nvenc":
+		// Without -b:v 0, NVENC's VBR aims at its default 2 Mb/s and cq
+		// is only a floor.
+		return []string{"-rc", "vbr", "-cq", q1, "-b:v", "0"}
+	case "qsv":
+		return []string{"-global_quality", q1} // ICQ
+	case "vaapi":
+		if strings.HasPrefix(vc, "av1") {
+			return nil
+		}
+		return []string{"-qp", q} // CQP
+	case "amf":
+		if strings.HasPrefix(vc, "av1") {
+			return nil
+		}
+		args := []string{"-rc", "cqp", "-qp_i", q, "-qp_p", q}
+		if strings.HasPrefix(vc, "h264") {
+			args = append(args, "-qp_b", q)
+		}
+		return args
+	}
+	if strings.HasSuffix(vc, "_videotoolbox") || strings.HasSuffix(vc, "_mf") || strings.HasSuffix(vc, "_v4l2m2m") {
+		return nil
+	}
+	return []string{"-crf", q}
+}
+
+// x264Presets are x264's and x265's preset names, fastest first.
+var x264Presets = []string{"ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow", "placebo"}
+
+// presetArgs translates preset, named on x264's scale, into the preset
+// option of encoder vc. medium asks each encoder for its own default trade
+// of speed for compression, and each name away from it moves one of the
+// encoder's steps, as far as it has them. A preset that is not one of those
+// names goes to the encoder as given, so an encoder's own ("p5" for NVENC,
+// "6" for SVT-AV1) still works.
+func presetArgs(vc, preset string) []string {
+	preset = strings.TrimSpace(preset)
+	idx := slices.Index(x264Presets, strings.ToLower(preset))
+	step := idx - slices.Index(x264Presets, "medium") // < 0: faster
+	switch encoderFamily(vc) {
+	case "svtav1":
+		// SVT-AV1 numbers its presets -2 (slowest) to 13; its default is 8.
+		if idx >= 0 {
+			return []string{"-preset", strconv.Itoa(min(13, 8-step))}
+		}
+	case "nvenc":
+		// p1 (fastest) to p7; p4 is the default. NVENC's own slow, medium
+		// and fast are older presets, so the x264 names map to pN.
+		if idx >= 0 {
+			return []string{"-preset", "p" + strconv.Itoa(min(7, max(1, 4+step)))}
+		}
+	case "qsv":
+		// veryfast to veryslow, as x264 names them; medium is the default.
+		if idx >= 0 {
+			return []string{"-preset", x264Presets[min(8, max(2, idx))]}
+		}
+	case "amf":
+		// speed, balanced (the default) or quality; -quality is the name
+		// every ffmpeg version knows.
+		switch {
+		case idx < 0:
+		case step <= -2:
+			preset = "speed"
+		case step <= 0:
+			preset = "balanced"
+		default:
+			preset = "quality"
+		}
+		return []string{"-quality", preset}
+	case "vaapi", "nopreset":
+		return nil
+	}
+	return []string{"-preset", preset}
 }
 
 func effectiveFFmpegThreads(opts ReencodeOptions, cpus int, totalRAMBytes uint64) int {
@@ -797,17 +1072,4 @@ func formatMediaClock(secs int64) string {
 		return fmt.Sprintf("%d:%02d:%02d", h, m, s)
 	}
 	return fmt.Sprintf("%02d:%02d", m, s)
-}
-
-func supportsPresetFlag(codec string) bool {
-	c := strings.ToLower(strings.TrimSpace(codec))
-	switch {
-	case strings.Contains(c, "264"),
-		strings.Contains(c, "265"),
-		strings.Contains(c, "hevc"),
-		strings.Contains(c, "svtav1"):
-		return true
-	default:
-		return false
-	}
 }
