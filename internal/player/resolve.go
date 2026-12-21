@@ -543,8 +543,12 @@ func resolveRclone(ctx context.Context, lib *Library, target string, opts Resolv
 			RcloneBin:   opts.RcloneBin,
 			RcloneFlags: opts.RcloneFlags,
 		})
+		warning, lerr := archive.Partial(lerr)
 		if lerr != nil {
 			return nil, lerr
+		}
+		if warning != "" {
+			opts.status("⚠ " + warning)
 		}
 		entries = entries[:0]
 		for _, e := range listed {
@@ -556,6 +560,9 @@ func resolveRclone(ctx context.Context, lib *Library, target string, opts Resolv
 	names := make([]string, len(entries))
 	for i, e := range entries {
 		names[i] = e.RemotePath
+		if st.IsDir { // as if all were on the same remote, so they sort together
+			names[i] = transfer.JoinRclonePath(target, e.RelPath)
+		}
 	}
 	idx := opts.ordered(names)
 	picked := make([]string, len(idx))
@@ -566,6 +573,10 @@ func resolveRclone(ctx context.Context, lib *Library, target string, opts Resolv
 	items := make([]Item, 0, len(idx))
 	for i, j := range idx {
 		e := entries[j]
+		rel := lastSegment(e.RemotePath)
+		if st.IsDir { // on other remotes, the path doesn't start with target
+			rel = e.RelPath
+		}
 		ls := &lazySource{target: e.RemotePath, size: e.Size, opts: opts}
 		lib.AddCloser(ls.close)
 		items = append(items, Item{
@@ -576,7 +587,7 @@ func resolveRclone(ctx context.Context, lib *Library, target string, opts Resolv
 			Origin: e.RemotePath,
 			Source: SourceRclone,
 			Path:   e.RemotePath,
-			Rel:    relTo(target, e.RemotePath),
+			Rel:    rel,
 			OpenAt: ls.openAt,
 		})
 	}

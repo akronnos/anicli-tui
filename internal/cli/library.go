@@ -99,6 +99,7 @@ func newLibraryCmd() *cobra.Command {
 				Sources: func() library.Sources {
 					// What changed since (the remote, the folders) counts too.
 					if s, err := config.Load(); err == nil {
+						archive.SetBackupRemotes(s.Remotes())
 						return library.SourcesOf(s, client, password)
 					}
 					return library.SourcesOf(settings, client, password)

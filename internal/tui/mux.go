@@ -444,7 +444,7 @@ func (m *Model) openMux(ret ModalKind, hand []string, marked bool) {
 		}
 		s.in[mfDest].SetValue(m.settings.DownloadDir)
 		s.in[mfTag].SetValue(m.settings.MuxTag)
-		s.in[mfRemote].SetValue(m.settings.DefaultRemote)
+		m.resetDestination(s.in[mfRemote])
 		s.covers = m.settings.IncludeCovers
 	}
 	s.in[mfUploadPass].Placeholder = "Senha de criptografia"
@@ -580,6 +580,7 @@ func (m *Model) readMuxForm() (req muxRequest, ok bool) {
 
 	set := m.settings
 	reenc := transfer.ReencodeOptionsFromSettings(set)
+	remote, remoteChosen := m.destination(*s.in[mfRemote])
 	req = muxRequest{
 		stream:     s.stream,
 		dest:       transfer.ExpandLocalPath(nonEmptyStr(strings.TrimSpace(s.in[mfDest].Value()), set.DownloadDir)),
@@ -609,7 +610,8 @@ func (m *Model) readMuxForm() (req muxRequest, ok bool) {
 			},
 		},
 		upload: transfer.StreamOptions{
-			RemoteDir:      strings.TrimSpace(s.in[mfRemote].Value()),
+			RemoteDir:      remote,
+			RemoteChosen:   remoteChosen,
 			ContainerName:  strings.TrimSpace(s.in[mfContainer].Value()),
 			Password:       m.muxUploadPassword(),
 			Threads:        set.Threads,
@@ -1113,6 +1115,9 @@ func (m *Model) handleMuxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.checkMux()
 	}
 	if in := s.in[s.focus]; in != nil {
+		if s.focus == mfRemote && (key == "left" || key == "right") && m.cycleDestination(in, key) {
+			return m, nil
+		}
 		prev := *in
 		next, cmd := in.Update(msg)
 		if (s.focus == mfAudioDelay || s.focus == mfSubsDelay) && !reDelay.MatchString(next.Value()) {
@@ -1720,7 +1725,10 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 		case mfForce:
 			add(f, check(s.force, "Refazer já mesclados"))
 		case mfRemote:
-			below(f, "Destino rclone:")
+			below(f, m.destinationLabel())
+			if hint := m.destinationHint(*s.in[f]); s.focus == f && hint != "" {
+				lines = append(lines, styleDim.Render("    "+hint))
+			}
 		case mfContainer:
 			below(f, "Contêiner (opcional):")
 		case mfUploadPass:

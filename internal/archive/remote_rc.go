@@ -80,14 +80,15 @@ type rcLister struct {
 
 // listViaDaemon lists remoteDir like `rclone lsjson [--recursive]`. ok is
 // false when the daemon is off or could not answer, for whatever reason:
-// lsjson then lists the folder, and words any error the usual way.
-func listViaDaemon(ctx context.Context, bin string, flags []string, remoteDir string, recursive bool) ([]rcloneLSJSONItem, bool) {
+// lsjson then lists the folder, and words any error the usual way. A folder
+// that doesn't exist is an answer, errRemoteNotFound.
+func listViaDaemon(ctx context.Context, bin string, flags []string, remoteDir string, recursive bool) (items []rcloneLSJSONItem, ok bool, err error) {
 	if !rcListEnabled.Load() {
-		return nil, false
+		return nil, false, nil
 	}
 	fsName, remote, ok := splitRcFs(remoteDir)
 	if !ok {
-		return nil, false
+		return nil, false, nil
 	}
 	in := map[string]any{
 		"fs":     fsName,
@@ -97,8 +98,10 @@ func listViaDaemon(ctx context.Context, bin string, flags []string, remoteDir st
 	var out struct {
 		List []rcloneLSJSONItem `json:"list"`
 	}
-	if err := rcList.call(ctx, bin, flags, "operations/list", in, &out); err != nil {
-		return nil, false
+	if err := rcList.call(ctx, bin, flags, "operations/list", in, &out); errors.Is(err, errRemoteNotFound) {
+		return nil, true, fmt.Errorf("%s: %w", remoteDir, errRemoteNotFound)
+	} else if err != nil {
+		return nil, false, nil
 	}
 	// The daemon's paths start at the remote's root, lsjson's at the folder.
 	if remote != "" {
@@ -107,8 +110,10 @@ func listViaDaemon(ctx context.Context, bin string, flags []string, remoteDir st
 			out.List[i].Path = strings.TrimPrefix(out.List[i].Path, prefix)
 		}
 	}
-	return out.List, true
+	return out.List, true, nil
 }
+
+var errRemoteNotFound = errors.New("pasta não encontrada")
 
 // splitRcFs splits an rclone path into its remote's root, as the daemon
 // names it (one name per remote, so all its folders share the remote's
@@ -174,6 +179,9 @@ func (l *rcLister) post(ctx context.Context, cli *http.Client, user, pass, metho
 			Error string `json:"error"`
 		}
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rcErr)
+		if resp.StatusCode == http.StatusNotFound && strings.HasSuffix(rcErr.Error, "directory not found") {
+			return errRemoteNotFound
+		}
 		return fmt.Errorf("rclone rc %s: HTTP %d: %s", method, resp.StatusCode, rcErr.Error)
 	}
 	if out == nil {

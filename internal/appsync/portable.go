@@ -13,6 +13,7 @@ import (
 // and local binary locations (DownloadDir, TempDir, FFmpegBin, RcloneBin).
 type PortableSettings struct {
 	DefaultRemote       string   `json:"default_remote"`
+	ExtraRemotes        []string `json:"extra_remotes"`
 	SyncRemote          string   `json:"sync_remote"`
 	TempRemote          string   `json:"temp_remote"`
 	DefaultPassword     string   `json:"default_password"`
@@ -58,6 +59,7 @@ func ToPortableSettings(s config.Settings) PortableSettings {
 	copy(rflags, c.RcloneFlags)
 	return PortableSettings{
 		DefaultRemote:       c.DefaultRemote,
+		ExtraRemotes:        append([]string{}, c.ExtraRemotes...),
 		SyncRemote:          c.SyncRemote,
 		TempRemote:          c.TempRemote,
 		DefaultPassword:     c.DefaultPassword,
@@ -109,6 +111,9 @@ func (p PortableSettings) MarshalCanonical() ([]byte, error) {
 func ApplyPortableSettings(base config.Settings, p PortableSettings) config.Settings {
 	out := base
 	out.DefaultRemote = p.DefaultRemote
+	if p.ExtraRemotes != nil { // nil: synced by a version with a single remote
+		out.ExtraRemotes = append([]string(nil), p.ExtraRemotes...)
+	}
 	out.SyncRemote = p.SyncRemote
 	out.TempRemote = p.TempRemote
 	out.DefaultPassword = p.DefaultPassword

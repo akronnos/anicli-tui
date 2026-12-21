@@ -1163,7 +1163,7 @@ func hasCustomPortableDiff(localS, remoteS *PortableSettings) bool {
 			continue
 		}
 		// Allow initial remote connection/password bootstrap values that match remote (or default_remote/sync_remote/default_password).
-		if k == "default_remote" || k == "sync_remote" || k == "default_password" {
+		if k == "default_remote" || k == "extra_remotes" || k == "sync_remote" || k == "default_password" {
 			if remMap == nil || bytes.Equal(compactJSON(lv), compactJSON(remMap[k])) {
 				continue
 			}

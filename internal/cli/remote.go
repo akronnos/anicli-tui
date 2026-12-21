@@ -54,8 +54,10 @@ func newRemoteLsCmd() *cobra.Command {
 
 			dir := strings.TrimSpace(remoteDir)
 			if len(args) > 0 && strings.TrimSpace(args[0]) != "" {
-				dir = archive.ResolveRemoteTarget(settings.DefaultRemote, args[0])
+				dir = archive.ResolveRemoteTarget(nonEmpty(dir, settings.DefaultRemote), args[0])
 			}
+			// A remote that was named is listed by itself.
+			alone := strings.TrimSpace(remoteDir) != "" || len(args) > 0 && archive.IsRcloneRemotePath(args[0])
 			if dir == "" {
 				dir = settings.DefaultRemote
 			}
@@ -65,13 +67,18 @@ func newRemoteLsCmd() *cobra.Command {
 
 			entries, err := archive.ListRemote(ctx, archive.ListOptions{
 				RemoteDir:   dir,
+				Alone:       alone,
 				Recursive:   recursive,
 				IncludeAll:  includeAll,
 				RcloneBin:   settings.RcloneBin,
 				RcloneFlags: settings.RcloneFlags,
 			})
+			warning, err := archive.Partial(err)
 			if err != nil {
 				return err
+			}
+			if warning != "" {
+				fmt.Fprintf(os.Stderr, "Aviso: %s\n", warning)
 			}
 
 			if jsonOut {
@@ -89,11 +96,19 @@ func newRemoteLsCmd() *cobra.Command {
 				archCount int
 				totalSize int64
 			)
-			fmt.Printf("Remoto: %s (%d item(ns))\n", dir, len(entries))
+			spread := !alone && len(archive.BackupRemotes()) > 1
+			if spread {
+				fmt.Printf("Backup em %s (%d item(ns))\n", strings.Join(archive.BackupRemotes(), " + "), len(entries))
+			} else {
+				fmt.Printf("Remoto: %s (%d item(ns))\n", dir, len(entries))
+			}
 			for _, e := range entries {
 				mod := ""
 				if !e.ModTime.IsZero() {
 					mod = e.ModTime.Local().Format("02/01/06 15:04")
+				}
+				if spread && !e.IsDir {
+					mod += "  " + strings.Join(e.Remotes(), " + ")
 				}
 				if e.IsDir {
 					fmt.Printf("  [DIR]  %-44s %10s  %s\n", e.RelPath+"/", "-", mod)

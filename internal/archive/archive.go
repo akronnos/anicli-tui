@@ -355,10 +355,8 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 		}
 		if lerr != nil {
 			tracker.Warn(fmt.Sprintf("não deu para ver se %s tem mais partes: %v", path.Base(target), lerr))
-			throughIndex = opts.Index.usable() && len(opts.Index.Parts) > 0
-		} else {
-			throughIndex = len(parts) > 0
 		}
+		throughIndex = len(parts) > 0 || lerr != nil && opts.Index.usable() && len(opts.Index.Parts) > 0
 	}
 
 	innerOpts := opts

@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,6 +48,9 @@ type ListOptions struct {
 	IncludeAll  bool
 	RcloneBin   string
 	RcloneFlags []string
+	// Alone lists RemoteDir and not the same folder on the backup's other
+	// remotes with it (see remotes.go).
+	Alone bool
 	// Fresh asks a new rclone instead of the listing daemon, which may still
 	// go by the folders it knew earlier: for deciding what gets overwritten.
 	Fresh bool
@@ -128,44 +132,54 @@ func ResolveRemoteTarget(remoteDir, nameOrPath string) string {
 // ResolveRemoteArchiveTarget resolves nameOrPath against remoteDir. When given a
 // bare archive filename (without path separators), it checks remoteDir first for
 // legacy flat layouts and otherwise resolves to the Anitsu bucket subfolder
-// ("0-9" or "Letra A".."Letra Z") when present. rcloneFlags are the user's
-// extra flags, which can decide which remote a name refers to (--config).
+// ("0-9" or "Letra A".."Letra Z") when present, on remoteDir or on another of
+// the backup's remotes. rcloneFlags are the user's extra flags, which can
+// decide which remote a name refers to (--config).
 func ResolveRemoteArchiveTarget(ctx context.Context, remoteDir, nameOrPath, rcloneBin string, rcloneFlags []string) string {
 	direct := ResolveRemoteTarget(remoteDir, nameOrPath)
 	raw := strings.TrimSpace(nameOrPath)
 	if raw == "" || strings.TrimSpace(remoteDir) == "" {
 		return direct
 	}
-	if _, _, isRem := splitRcloneRemoteSpec(raw); isRem || strings.ContainsAny(raw, "/\\") {
+	if _, _, isRem := splitRcloneRemoteSpec(raw); isRem || direct == raw {
 		return direct
 	}
 	if _, err := os.Stat(raw); err == nil {
 		return direct
 	}
-	bucket := paths.AnitsuBucketForName(raw)
-	bucketed := transfer.JoinRclonePath(transfer.JoinRclonePath(remoteDir, bucket), raw)
-	if bucketed == direct {
+	places := []string{direct}
+	if !strings.ContainsAny(raw, "/\\") {
+		bucket := paths.AnitsuBucketForName(raw)
+		if bucketed := transfer.JoinRclonePath(transfer.JoinRclonePath(remoteDir, bucket), raw); bucketed != direct {
+			places = append(places, bucketed)
+		}
+	}
+	for _, p := range places[:len(places):len(places)] {
+		for _, other := range onEachRemote(p) {
+			if !slices.Contains(places, other) {
+				places = append(places, other)
+			}
+		}
+	}
+	if len(places) == 1 {
 		return direct
 	}
-	// Both checks run at once: each is an rclone process, and a bare name is
+	// The checks run at once: each is an rclone process, and a bare name is
 	// usually in its bucket, so asking in turn mostly paid for a miss first.
 	checkCtx, cancel := context.WithCancel(ctx)
-	defer cancel() // stops the bucketed check once the direct one decides
-	directCh := make(chan bool, 1)
-	bucketedCh := make(chan bool, 1)
-	go func() {
-		exists, _ := transfer.RemoteFileExists(checkCtx, rcloneBin, rcloneFlags, direct)
-		directCh <- exists
-	}()
-	go func() {
-		exists, _ := transfer.RemoteFileExists(checkCtx, rcloneBin, rcloneFlags, bucketed)
-		bucketedCh <- exists
-	}()
-	if <-directCh {
-		return direct
+	defer cancel() // stops the rest once one decides
+	exist := make([]chan bool, len(places))
+	for i, p := range places {
+		exist[i] = make(chan bool, 1)
+		go func() {
+			exists, _ := transfer.RemoteFileExists(checkCtx, rcloneBin, rcloneFlags, p)
+			exist[i] <- exists
+		}()
 	}
-	if <-bucketedCh {
-		return bucketed
+	for i, p := range places {
+		if <-exist[i] {
+			return p
+		}
 	}
 	return direct
 }
@@ -309,7 +323,9 @@ func listViaLsjson(ctx context.Context, rcloneBin string, flags []string, remote
 
 // ListRemote lists archives (and subdirectories when non-recursive) in
 // opts.RemoteDir, through the listing daemon when enabled
-// (EnableRemoteListDaemon), otherwise with `rclone lsjson`.
+// (EnableRemoteListDaemon), otherwise with `rclone lsjson`. A folder of the
+// backup is listed on each of its remotes; what comes with a *PartialError
+// lacks some of them.
 func ListRemote(ctx context.Context, opts ListOptions) ([]RemoteEntry, error) {
 	remoteDir := strings.TrimSpace(opts.RemoteDir)
 	if remoteDir == "" {
@@ -321,21 +337,64 @@ func ListRemote(ctx context.Context, opts ListOptions) ([]RemoteEntry, error) {
 	}
 
 	flags := filterReadFlags(opts.RcloneFlags)
-	var (
-		rawItems []rcloneLSJSONItem
-		ok       bool
-	)
-	if !opts.Fresh {
-		rawItems, ok = listViaDaemon(ctx, rcloneBin, flags, remoteDir, opts.Recursive)
+	list := func(ctx context.Context, dir string) ([]rcloneLSJSONItem, error) {
+		if !opts.Fresh {
+			if items, ok, err := listViaDaemon(ctx, rcloneBin, flags, dir, opts.Recursive); ok {
+				return items, err
+			}
+		}
+		return listViaLsjson(ctx, rcloneBin, flags, dir, opts.Recursive)
 	}
-	if !ok {
-		if rawItems, err = listViaLsjson(ctx, rcloneBin, flags, remoteDir, opts.Recursive); err != nil {
+	dirs := []string{remoteDir}
+	if !opts.Alone {
+		dirs = onEachRemote(remoteDir)
+	}
+	if len(dirs) == 1 {
+		items, err := list(ctx, dirs[0])
+		if err != nil {
 			return nil, err
 		}
+		return remoteEntries(dirs[0], items, opts), nil
 	}
+	listed, err := listTogether(ctx, dirs, opts.Fresh, list)
+	if listed == nil {
+		return nil, err
+	}
+	var entries []RemoteEntry
+	for i, items := range listed {
+		entries = append(entries, listedEntries(dirs[i], items, opts)...)
+	}
+	return arrange(mergeFolders(entries)), err
+}
 
-	entries := make([]RemoteEntry, 0, len(rawItems))
-	for _, it := range rawItems {
+// remoteEntries is what a listing of remoteDir shows.
+func remoteEntries(remoteDir string, items []rcloneLSJSONItem, opts ListOptions) []RemoteEntry {
+	return arrange(listedEntries(remoteDir, items, opts))
+}
+
+// mergeFolders leaves one of the folders that are on several remotes, that
+// of the first: opening it lists them all.
+func mergeFolders(entries []RemoteEntry) []RemoteEntry {
+	at := make(map[string]int)
+	out := entries[:0]
+	for _, e := range entries {
+		if i, dup := at[e.RelPath]; e.IsDir && dup {
+			if e.ModTime.After(out[i].ModTime) {
+				out[i].ModTime = e.ModTime
+			}
+			continue
+		}
+		if e.IsDir {
+			at[e.RelPath] = len(out)
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+func listedEntries(remoteDir string, items []rcloneLSJSONItem, opts ListOptions) []RemoteEntry {
+	entries := make([]RemoteEntry, 0, len(items))
+	for _, it := range items {
 		rel := strings.TrimLeft(strings.ReplaceAll(it.Path, "\\", "/"), "/")
 		name := it.Name
 		if name == "" {
@@ -364,14 +423,20 @@ func ListRemote(ctx context.Context, opts ListOptions) ([]RemoteEntry, error) {
 		})
 	}
 
+	return entries
+}
+
+// arrange puts parts in their containers and sorts what is left, folders
+// first.
+func arrange(entries []RemoteEntry) []RemoteEntry {
 	entries = groupParts(entries)
-	sort.Slice(entries, func(i, j int) bool {
+	sort.SliceStable(entries, func(i, j int) bool {
 		if entries[i].IsDir != entries[j].IsDir {
 			return entries[i].IsDir
 		}
 		return strings.ToLower(entries[i].RelPath) < strings.ToLower(entries[j].RelPath)
 	})
-	return entries, nil
+	return entries
 }
 
 func runRcloneSimple(ctx context.Context, rcloneBin string, rcloneFlags []string, args ...string) error {

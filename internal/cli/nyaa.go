@@ -317,7 +317,8 @@ func newTorrentStreamCmd(spec torrentSiteCLI) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if strings.TrimSpace(remoteDir) == "" {
+			remoteChosen := strings.TrimSpace(remoteDir) != ""
+			if !remoteChosen {
 				remoteDir = settings.DefaultRemote
 			}
 			if strings.TrimSpace(remoteDir) == "" {
@@ -361,6 +362,7 @@ func newTorrentStreamCmd(spec torrentSiteCLI) *cobra.Command {
 			res, err := archive.StreamMixed(ctx, client, targets, archive.MixedStreamOptions{
 				StreamOptions: transfer.StreamOptions{
 					RemoteDir:      remoteDir,
+					RemoteChosen:   remoteChosen,
 					ContainerName:  containerName,
 					Flat:           flat,
 					Password:       pass,

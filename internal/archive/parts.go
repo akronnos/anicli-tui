@@ -21,7 +21,8 @@ import (
 // added to a backup goes in a file of its own next to it, "Show.part2.tar.enc"
 // for "Show.tar.enc" (paths.ContainerPartName). Each file is a complete
 // container; reading "Show.tar.enc" reads them all as one, where the newest
-// copy of a file wins.
+// copy of a file wins. The parts may be on any remote of the backup (see
+// remotes.go), and a second "Show.tar.enc" on another one counts as a part.
 
 // maxPartPeeks bounds the parts whose indexes are read at once.
 const maxPartPeeks = 6
@@ -40,14 +41,14 @@ func (e RemoteEntry) TotalSize() int64 {
 func groupParts(entries []RemoteEntry) []RemoteEntry {
 	containers := make(map[string]int)
 	for i, e := range entries {
-		if e.IsArchive {
+		if _, dup := containers[e.RelPath]; e.IsArchive && !dup {
 			containers[e.RelPath] = i
 		}
 	}
 	isPart := make([]bool, len(entries))
 	for i, e := range entries {
 		container, n := paths.SplitContainerPart(e.RelPath)
-		if at, ok := containers[container]; ok && n > 1 && e.IsArchive {
+		if at, ok := containers[container]; ok && at != i && e.IsArchive && (n > 1 || e.RelPath == container) {
 			entries[at].Parts = append(entries[at].Parts, e)
 			isPart[i] = true
 		}
@@ -57,7 +58,7 @@ func groupParts(entries []RemoteEntry) []RemoteEntry {
 		if isPart[i] {
 			continue
 		}
-		slices.SortFunc(e.Parts, func(a, b RemoteEntry) int { return partNumber(a) - partNumber(b) })
+		slices.SortStableFunc(e.Parts, func(a, b RemoteEntry) int { return partNumber(a) - partNumber(b) })
 		out = append(out, e)
 	}
 	return out
@@ -69,7 +70,7 @@ func partNumber(e RemoteEntry) int {
 }
 
 // ContainerParts lists the parts of the container target, in order. A part
-// named on its own has none.
+// named on its own has none. With a *PartialError there may be others.
 func ContainerParts(ctx context.Context, target, rcloneBin string, rcloneFlags []string) ([]RemoteEntry, error) {
 	parent, name := SplitRemoteParent(target)
 	if _, n := paths.SplitContainerPart(name); n > 1 || !IsArchiveName(name) {
@@ -79,20 +80,24 @@ func ContainerParts(ctx context.Context, target, rcloneBin string, rcloneFlags [
 		entries []RemoteEntry
 		err     error
 	)
-	if _, isLocal := isLocalRegularFile(target); isLocal {
+	if _, isLocal := isLocalRegularFile(target); isLocal && len(onEachRemote(parent)) == 1 {
 		entries, err = listLocalContainers(parent)
 	} else {
 		entries, err = ListRemote(ctx, ListOptions{RemoteDir: parent, RcloneBin: rcloneBin, RcloneFlags: rcloneFlags})
 	}
-	if err != nil {
-		return nil, err
-	}
 	for _, e := range entries {
-		if e.Name == name && !e.IsDir {
-			return e.Parts, nil
+		if e.Name != name || e.IsDir {
+			continue
 		}
+		// target may be the one that was listed as a part of the other.
+		if at := slices.IndexFunc(e.Parts, func(p RemoteEntry) bool { return p.RemotePath == target }); at >= 0 {
+			rest := slices.Delete(slices.Clone(e.Parts), at, at+1)
+			e.Parts = nil
+			return append([]RemoteEntry{e}, rest...), err
+		}
+		return e.Parts, err
 	}
-	return nil, nil
+	return nil, err
 }
 
 func listLocalContainers(dir string) ([]RemoteEntry, error) {
@@ -156,7 +161,7 @@ func (idx *ArchiveIndex) Describes(e RemoteEntry) bool {
 
 func (idx *ArchiveIndex) hasParts(parts []RemoteEntry) bool {
 	return slices.EqualFunc(idx.partFiles, parts, func(a, b RemoteEntry) bool {
-		return a.Name == b.Name && a.Size == b.Size
+		return a.RemotePath == b.RemotePath && a.Size == b.Size
 	})
 }
 
@@ -239,7 +244,6 @@ func peekWithParts(ctx context.Context, target string, opts PeekOptions, listed 
 	}
 	if err != nil {
 		base.Warnings = append(base.Warnings, fmt.Sprintf("não deu para ver se %s tem mais partes: %v", base.Name, err))
-		return base, nil
 	}
 	if len(files) == 0 {
 		return base, nil

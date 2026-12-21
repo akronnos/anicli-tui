@@ -101,6 +101,16 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 		}},
 		{"mux", func(m *Model) { m.openMux(ModalNone, []string{anime}, false) }},
 		{"play", func(m *Model) { m.modal = ModalPlay }},
+		{"remotes", func(m *Model) {
+			m.settings.DefaultRemote, m.settings.ExtraRemotes = "gdrive:Animes", []string{"gdrive-da-outra-conta:Animes"}
+			m.openRemotes()
+			m.remotes.room = map[string]string{"gdrive:Animes": "1,20 GiB livres de 15,00 GiB", "gdrive-da-outra-conta:Animes": "espaço livre desconhecido"}
+		}},
+		{"remotes adding", func(m *Model) { m.openRemotes() }},
+		{"remote warning", func(m *Model) {
+			m.tab, m.settings.DefaultRemote, m.remoteDir = TabRemote, "gdrive:Animes", "gdrive:Animes"
+			m.remoteWarn = "gdrive2:Animes não respondeu: demorou demais"
+		}},
 		{"library off", func(m *Model) { m.openLibrary() }},
 		{"library error", func(m *Model) {
 			m.openLibrary()

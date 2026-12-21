@@ -29,6 +29,7 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
   - Releases viram alvos `tosho:<id>` (links `/view/<id>`, `/download/<id>/torrent` e os antigos `animetosho.org/view/<slug>.n<id>` também servem) e usam o mesmo motor BitTorrent do Nyaa: peek, seleção parcial, download, stream `.tar.enc`, player, tamanho, capas e listas. O `.torrent` vem do armazenamento do AnimeTosho (ou do site de origem quando ele não guarda cópia), com magnet como reserva.
   - Os links de download direto (fileditch, gofile etc.) não são usados: exigem páginas anti-robô ou tokens.
   - O feed responde em ~5–30 s a buscas novas (o Cloudflare guarda cada resposta 30 s); buscas repetidas na mesma sessão vêm do cache em memória por 10 min (`r` refaz sem cache).
+- **Backup em vários remotos (`anicli remotes` / tecla `o` em `6Rem`)**: soma o espaço de outras contas ou serviços do `rclone`. Todos aparecem juntos, e cada envio vai para onde o anime já está. [Como funciona](#backup-em-vários-remotos).
 - **Remoto: Espiar (`peek`), Inspecionar (`i`) e Restaurar (`restore`)**:
   - Acesso aleatório AES-256-CBC em `.tar.enc` no remoto (`rclone serve http` via HTTP Range com fallback `rclone cat`): leitura instantânea ($O(1)$) via índice PAX embutido ou busca esparsa de cabeçalhos `tar`, cache local de índices em disco (sem gravar senhas), adição de entradas remotas à seleção (`+`/`s` no Peek) e extração seletiva por pasta/arquivo/glob (`--only`).
   - **Inspeção de Vídeo Remoto (`i` em `6Rem`/Peek/Seleção e `anicli inspect`)**: analisa metadados de vídeo/áudio/legendas e nota de qualidade sem baixar o contêiner inteiro tanto em `remote:<arq.tar.enc>|<entrada>` quanto em arquivos não criptografados no remoto (`gdrive:...`).
@@ -175,6 +176,12 @@ ANICLI_PASSWORD="sua-senha" ./anicli stream "Animes/Letra R/Re-Zero"
 ./anicli sync status
 ./anicli sync merge --conflict merge
 
+# Pôr mais espaço no backup com outro remoto do rclone (outra conta, outro serviço)
+./anicli remotes                                  # lista com o espaço livre de cada um
+./anicli remotes add gdrive2:Animes
+./anicli remotes default gdrive2:Animes           # os animes novos passam a ir para este
+./anicli remotes rm gdrive2:Animes                # sai do backup; os arquivos continuam lá
+
 # Listar, espiar (peek), baixar capas/OST e restaurar arquivos .tar.enc do remoto
 ./anicli remote ls
 ./anicli remote peek Re-Zero.tar.enc
@@ -225,6 +232,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `d` / `D` / `s` / `S` / `v` / `w` | Baixar (abre opções de capa/OST/FFmpeg) / Stream `.tar.enc` (`S` opções) / baixar capas / salvar lista |
 | `Y` / `y` *(Listas/Login)* | Sync criptografado do aplicativo (listas, configurações e sessões via rclone) |
 | `W` *(Login)* / `Enter` | Entrar no World Cloud (público, sem login) / Entrar com Discord OAuth |
+| `o` *(Remoto)* | Remotos do backup: ver o espaço livre, adicionar, tirar e escolher o padrão |
 | `p` / `i` / `r` / `v` / `O` / `g` *(Remoto)* | Espiar `.tar.enc` / inspecionar / restaurar (c/ capas & OST) / baixar capa / baixar capa+OST / trocar pasta |
 | `P` | **Assistir** no player externo: no episódio em foco toca dele em diante (com os próximos da pasta); também pastas, seleção, listas, Catálogo, MAL, Nyaa, Remoto e Peek (`.tar.enc`/torrent). Na janela ▶: `Enter` toca daqui, `o` só este, `y`/`Y` copia URL/playlist, `I` todas as URLs, `x` para, `Esc` deixa em segundo plano |
 | `p` / `x` / `u` / `c` / `Enter` *(Transf.)* | Pausar-retomar / cancelar (ou parar a reprodução ▶) / priorizar fila / limpar concluídas / reabrir a janela ▶ |
@@ -262,7 +270,7 @@ No mpvRex: **Rede** › **Adicionar conexão**, protocolo **SMB**, e copie os ca
 Deixe **Acesso anônimo** desmarcado.
 
 - **SMB ou WebDAV**: os dois funcionam na mesma porta, com o mesmo caminho, usuário e senha. No mpvRex, use **SMB**: é só nele que o app põe os outros episódios da pasta na fila, com próximo, anterior e o seguinte começando sozinho (no WebDAV ele toca um arquivo e volta para a lista). O WebDAV serve para os apps sem SMB, ou que não deixam mudar a porta dele.
-- **O que aparece**: `Anitsu` (com login), `World Cloud`, `Backup` (o `default_remote`), `Listas` e `Baixados`. Um `.tar.enc` aparece como uma pasta, com todas as [partes](#contêineres-em-partes) juntas, e só os trechos pedidos são baixados e decifrados. Torrents das listas ficam de fora: para eles, use `P`.
+- **O que aparece**: `Anitsu` (com login), `World Cloud`, `Backup` (o `default_remote` e os outros [remotos do backup](#backup-em-vários-remotos), juntos), `Listas` e `Baixados`. Um `.tar.enc` aparece como uma pasta, com todas as [partes](#contêineres-em-partes) juntas, e só os trechos pedidos são baixados e decifrados. Torrents das listas ficam de fora: para eles, use `P`.
 - **Duas senhas**: a que o app pede (`library_password`) é criada na primeira vez, só com letras e números fáceis de digitar. A dos contêineres continua sendo a de sempre (`default_password`, `ANICLI_PASSWORD` ou `--ask-password`), fica no aniCLI e nunca vai para o app.
 - **Segurança**: só leitura (nada pode ser apagado ou enviado por ela), sempre com senha. A conexão não é criptografada, então use em redes suas: Wi-Fi de casa ou Tailscale.
 - **Nomes**: `#`, `?`, `%`, `+` e `\` aparecem como `＃`, `？`, `％`, `＋` e `＼`, porque alguns apps não conseguem abrir endereços com eles. Os arquivos não são renomeados.
@@ -309,6 +317,18 @@ Letra F/Frieren.part2.tar.enc    ← o que foi adicionado depois
 - Todas as partes usam a mesma senha. Se o contêiner não abre com a senha informada, nada é enviado.
 - Se o Drive não responde à consulta, o envio para com erro, em vez de supor que o contêiner não existe.
 - Uma parte estragada é avisada e deixada de fora; o resto continua legível, e o que ela tinha volta a contar como faltando.
+
+## Backup em vários remotos
+
+Quando o espaço de um remoto acaba, ponha outro no backup, com `anicli remotes add gdrive2:Animes`, com `o` na aba Remoto ou em `9 Config.` › *Outros remotos do backup*. Ele precisa existir no `rclone` (`rclone config`), e a pasta é criada no primeiro envio. Com um remoto só, nada muda.
+
+- **Juntos na leitura**: a aba Remoto, a biblioteca, `remote ls`, `peek`, `restore` e `play` mostram as pastas de todos como se fossem uma. Na aba Remoto, o que não está só no padrão traz o nome do remoto (`g2`, `gdrive+g2`). `remote ls gdrive2:Animes`, ou com `--remote`, lista só aquele.
+- **Para onde vai um envio**: um anime novo vai para o remoto padrão (★). O que falta de um anime que já está no backup vai para onde ele recebeu a última parte. `--remote`, ou `←→` no destino da janela de envio, escolhe outro só para aquele envio.
+- **Anime dividido**: as [partes](#contêineres-em-partes) de um contêiner podem ficar em remotos diferentes e abrem como um só. Se dois remotos já tinham o mesmo contêiner, os dois também contam como um. `--if-exists replace` deixa só o novo e apaga as partes antigas em todos os remotos.
+- **Espaço**: com mais de um remoto, o envio que não cabe para antes de começar e diz em quais ele cabe (com re-encode ligado, ou num serviço que não informa o espaço, não dá para saber antes).
+- **Remoto fora do ar**: os outros continuam aparecendo e abrindo, com um aviso. Enviar, não: sem ver todos, não dá para saber o que já está no backup. Se ele não volta mais, tire-o com `anicli remotes rm`.
+- **Renomear** mantém cada arquivo no remoto em que está.
+- **Sync**: a lista de remotos é sincronizada; o acesso a eles (`rclone config`) não, e precisa ser feito em cada dispositivo. Trocar o padrão não muda o sync de lugar.
 
 ## Benchmarks
 

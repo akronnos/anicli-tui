@@ -32,6 +32,7 @@ const (
 type Settings struct {
 	DownloadDir         string   `json:"download_dir"`
 	DefaultRemote       string   `json:"default_remote"`
+	ExtraRemotes        []string `json:"extra_remotes,omitempty"` // the backup is on these too, see Remotes
 	SyncRemote          string   `json:"sync_remote,omitempty"`
 	DefaultPassword     string   `json:"default_password,omitempty"`
 	IncludeCovers       bool     `json:"include_covers"`
@@ -152,6 +153,10 @@ func (s Settings) Clamped() Settings {
 	}
 	s.FFmpegSkipCodecs = ParseSkipCodecs(s.FFmpegSkipCodecs...)
 	s.DefaultRemote = strings.TrimSpace(s.DefaultRemote)
+	s.ExtraRemotes = cleanRemotes(s.DefaultRemote, s.ExtraRemotes)
+	if s.DefaultRemote == "" && len(s.ExtraRemotes) > 0 {
+		s.DefaultRemote, s.ExtraRemotes = s.ExtraRemotes[0], s.ExtraRemotes[1:]
+	}
 	s.SyncRemote = strings.TrimSpace(s.SyncRemote)
 	s.FFmpegBin = strings.TrimSpace(s.FFmpegBin)
 	if s.FFmpegBin == "" {

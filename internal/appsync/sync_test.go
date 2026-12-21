@@ -503,3 +503,18 @@ func TestLibrarySettingsStayOnTheDevice(t *testing.T) {
 		t.Errorf("a sync changed them: %v %d %q", got.LibraryEnabled, got.LibraryPort, got.LibraryPassword)
 	}
 }
+
+func TestExtraRemotesAreSynced(t *testing.T) {
+	p := appsync.ToPortableSettings(config.Settings{DefaultRemote: "gdrive:A", ExtraRemotes: []string{"g2:A"}}.Clamped())
+	got := appsync.ApplyPortableSettings(config.Settings{DefaultRemote: "gdrive:A"}, p)
+	if len(got.ExtraRemotes) != 1 || got.ExtraRemotes[0] != "g2:A" {
+		t.Fatalf("on the other device: %q", got.ExtraRemotes)
+	}
+	p.ExtraRemotes = nil // from a version that knows a single remote
+	if after := appsync.ApplyPortableSettings(got, p); len(after.ExtraRemotes) != 1 {
+		t.Error("an older version took them away")
+	}
+	if after := appsync.ApplyPortableSettings(got, appsync.ToPortableSettings(config.Settings{DefaultRemote: "gdrive:A"})); len(after.ExtraRemotes) != 0 {
+		t.Errorf("after removing: %q", after.ExtraRemotes)
+	}
+}

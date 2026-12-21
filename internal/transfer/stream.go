@@ -28,6 +28,7 @@ import (
 type StreamOptions struct {
 	RemoteDir      string   // rclone remote path, e.g. "gdrive:Animes"
 	ContainerName  string   // optional override; defaults to anime dir name + ".tar.enc"
+	RemoteChosen   bool     // RemoteDir was picked for this upload: what is added to a container goes there too, wherever it is
 	Flat           bool     // bypass automatic Anitsu bucket subfolder ("0-9", "Letra X")
 	Target         string   // exact rclone path of the container; overrides the three above
 	Password       string   // OpenSSL AES-256-CBC/PBKDF2 password

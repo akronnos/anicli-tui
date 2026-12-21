@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -460,7 +461,7 @@ func (m *Model) focusedCoverRef() coverRef {
 			// Seasons and episodes of an uploaded anime folder fall back to
 			// the folder's name (containers are named after the anime).
 			if dir, name := remoteParent(e.RemotePath); !e.IsArchive && name != "" &&
-				!bucketFolderRe.MatchString(name) && !strings.EqualFold(dir, strings.TrimRight(m.settings.DefaultRemote, "/")) {
+				!bucketFolderRe.MatchString(name) && !slices.ContainsFunc(m.settings.Remotes(), func(r string) bool { return strings.EqualFold(dir, strings.TrimRight(r, "/")) }) {
 				hints = append(hints, name)
 			}
 			return hintCoverRef(e.Name, hints...)

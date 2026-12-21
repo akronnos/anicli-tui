@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -269,7 +270,11 @@ func (m *Model) handleAppSyncDone(msg msgAppSyncDone) tea.Cmd {
 
 	var cmds []tea.Cmd
 	if updatedSettings, err := config.Load(); err == nil {
+		before := m.settings.Remotes()
 		m.settings = updatedSettings
+		if len(before) > 0 && !slices.Equal(before, updatedSettings.Remotes()) {
+			m.remotesChanged()
+		}
 		if strings.TrimSpace(m.remoteDir) == "" && strings.TrimSpace(updatedSettings.DefaultRemote) != "" {
 			m.remoteDir = strings.TrimSpace(updatedSettings.DefaultRemote)
 			m.remoteLoaded = false

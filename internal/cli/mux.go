@@ -549,6 +549,7 @@ func newMuxStreamCmd() *cobra.Command {
 			}
 			opts := transfer.StreamOptions{
 				RemoteDir:      strings.TrimSpace(nonEmpty(remoteDir, settings.DefaultRemote)),
+				RemoteChosen:   strings.TrimSpace(remoteDir) != "",
 				ContainerName:  containerName,
 				Flat:           flat,
 				Threads:        settings.Threads,

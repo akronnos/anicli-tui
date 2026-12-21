@@ -109,8 +109,12 @@ func (s *Server) remoteDir(dir string) *entry {
 			found, err := archive.ListRemote(ctx, archive.ListOptions{
 				RemoteDir: dir, IncludeAll: true, RcloneBin: from.RcloneBin, RcloneFlags: from.RcloneFlags,
 			})
+			warning, err := archive.Partial(err)
 			if err != nil {
 				return nil, err
+			}
+			if warning != "" {
+				_ = s.note(errors.New(warning))
 			}
 			out := make([]child, 0, len(found))
 			for _, e := range found {

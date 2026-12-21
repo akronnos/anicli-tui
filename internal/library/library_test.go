@@ -579,3 +579,36 @@ func TestPortInUse(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestBackupOnSeveralRemotes(t *testing.T) {
+	needRclone(t)
+	l := start(t, Sources{})
+	one, two := ":local:"+t.TempDir(), ":local:"+t.TempDir()
+	ep1, ep2, other := blob("um", 100_000), blob("dois", 90_000), blob("x", 5000)
+	upload(t, one, "Frieren", map[string][]byte{"ep01.mkv": ep1})
+	upload(t, two, "Akira", map[string][]byte{"filme.mkv": other})
+	archive.SetBackupRemotes([]string{one, two})
+	t.Cleanup(func() { archive.SetBackupRemotes(nil) })
+	src := filepath.Join(t.TempDir(), "Frieren")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "ep02.mkv"), ep2, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := transfer.BuildLocalPlan([]string{src})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := archive.Upload(context.Background(), nil, plan, transfer.StreamOptions{RemoteDir: two, RemoteChosen: true, Password: key, DriveChunkSize: "8M"}, archive.IfExistsAdd); err != nil {
+		t.Fatal(err)
+	}
+	l.from = Sources{RemoteDir: one, Password: key}
+
+	l.wantLs("/Backup", "Letra A/", "Letra F/")
+	l.wantLs("/Backup/Letra A", "Akira/")
+	l.wantLs("/Backup/Letra F/Frieren", "ep01.mkv 100000", "ep02.mkv 90000") // half on each
+	l.wantBytes("/Backup/Letra F/Frieren/ep01.mkv", ep1)
+	l.wantBytes("/Backup/Letra F/Frieren/ep02.mkv", ep2)
+	l.wantBytes("/Backup/Letra A/Akira/filme.mkv", other)
+}

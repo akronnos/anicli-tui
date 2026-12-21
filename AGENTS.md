@@ -16,6 +16,7 @@
 - ENV var for non-interactive password
 - Setting default password
 - Default remote cloud path
+- option to spread the backup over several remotes, shown together
 
 ## Functionality
 - Narrow terminals support (9:20)

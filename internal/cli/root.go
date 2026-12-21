@@ -72,6 +72,7 @@ func NewRootCmd(launchTUI TUILauncher) *cobra.Command {
 		newUploadCmd(),
 		newMuxCmd(),
 		newRemoteCmd(),
+		newRemotesCmd(),
 		newSyncCmd(),
 		newNyaaCmd(),
 		newToshoCmd(),
@@ -91,6 +92,9 @@ func Execute(launchTUI TUILauncher) int {
 	ctx, stop := runContext()
 	defer stop()
 
+	if settings, err := config.Load(); err == nil {
+		archive.SetBackupRemotes(settings.Remotes())
+	}
 	cmd := NewRootCmd(launchTUI)
 	if err := cmd.ExecuteContext(ctx); err != nil {
 		if !errors.Is(err, context.Canceled) {
@@ -380,6 +384,9 @@ func newStatusCmd() *cobra.Command {
 			}
 			fmt.Printf("Pasta local:  %s\n", settings.DownloadDir)
 			fmt.Printf("Remoto padrão:%s %s\n", "", remote)
+			if len(settings.ExtraRemotes) > 0 {
+				fmt.Printf("Outros:        %s\n", strings.Join(settings.ExtraRemotes, ", "))
+			}
 			fmt.Printf("Senha padrão: %s\n", passStatus)
 			fmt.Printf("Capas auto:   %v\n", settings.IncludeCovers)
 			fmt.Printf("Desempenho:   %d threads | %d simultâneos | RAM %d MiB | drive-chunk %s\n",
@@ -1342,7 +1349,8 @@ func newStreamCmd() *cobra.Command {
 				}
 			}
 
-			if strings.TrimSpace(remoteDir) == "" {
+			remoteChosen := strings.TrimSpace(remoteDir) != ""
+			if !remoteChosen {
 				remoteDir = settings.DefaultRemote
 			}
 			if strings.TrimSpace(remoteDir) == "" {
@@ -1416,6 +1424,7 @@ func newStreamCmd() *cobra.Command {
 					res, err = archive.StreamMixed(ctx, client, batch, archive.MixedStreamOptions{
 						StreamOptions: transfer.StreamOptions{
 							RemoteDir:      remoteDir,
+							RemoteChosen:   remoteChosen,
 							ContainerName:  cName,
 							Flat:           flat,
 							Password:       pass,
@@ -1472,6 +1481,7 @@ func newStreamCmd() *cobra.Command {
 
 					res, err = archive.Upload(ctx, client, plan, transfer.StreamOptions{
 						RemoteDir:      remoteDir,
+						RemoteChosen:   remoteChosen,
 						ContainerName:  cName,
 						Flat:           flat,
 						Password:       pass,
@@ -1543,7 +1553,8 @@ func newUploadCmd() *cobra.Command {
 			ctx := cmd.Context()
 			settings, _ := config.Load()
 
-			if strings.TrimSpace(remoteDir) == "" {
+			remoteChosen := strings.TrimSpace(remoteDir) != ""
+			if !remoteChosen {
 				remoteDir = settings.DefaultRemote
 			}
 			if strings.TrimSpace(remoteDir) == "" {
@@ -1611,6 +1622,7 @@ func newUploadCmd() *cobra.Command {
 					res, err = archive.StreamMixed(ctx, nil, rawTargets, archive.MixedStreamOptions{
 						StreamOptions: transfer.StreamOptions{
 							RemoteDir:      remoteDir,
+							RemoteChosen:   remoteChosen,
 							ContainerName:  cName,
 							Flat:           flat,
 							Password:       pass,
@@ -1644,6 +1656,7 @@ func newUploadCmd() *cobra.Command {
 
 					res, err = archive.Upload(ctx, nil, plan, transfer.StreamOptions{
 						RemoteDir:      remoteDir,
+						RemoteChosen:   remoteChosen,
 						ContainerName:  cName,
 						Flat:           flat,
 						Password:       pass,
@@ -2050,6 +2063,7 @@ func newConfigCmd() *cobra.Command {
 				fmt.Printf("temp_remote      = %s\n", nonEmpty(s.TempRemote, "(desativado)"))
 				fmt.Printf("mux_tag          = %s\n", nonEmpty(s.MuxTag, "(sem tag)"))
 				fmt.Printf("default_remote   = %s\n", nonEmpty(s.DefaultRemote, "(não definido)"))
+				fmt.Printf("extra_remotes    = %s\n", nonEmpty(strings.Join(s.ExtraRemotes, ", "), "(nenhum — veja `anicli remotes`)"))
 				syncDisplay := s.SyncRemote
 				if syncDisplay == "" && s.DefaultRemote != "" {
 					syncDisplay = transfer.JoinRclonePath(s.DefaultRemote, ".anicli") + " (auto)"
@@ -2130,7 +2144,17 @@ func newConfigCmd() *cobra.Command {
 				case "mux_tag":
 					s.MuxTag = val
 				case "default_remote", "remote":
-					s.DefaultRemote = val
+					s.EditDefaultRemote(val)
+				case "extra_remotes":
+					s.ExtraRemotes = nil
+					for r := range strings.SplitSeq(val, ",") {
+						if r = strings.TrimSpace(r); r == "" {
+							continue
+						}
+						if err := s.AddRemote(r); err != nil {
+							return err
+						}
+					}
 				case "sync_remote", "sync_dir":
 					s.SyncRemote = val
 				case "default_password", "password":

@@ -1037,3 +1037,41 @@ func TestLaunchForRoutesPlaylistsAndWatchDetectsPlayersWithoutM3U(t *testing.T) 
 		t.Fatalf("closing the session must stop the watch without a fallback")
 	}
 }
+
+// Episodes spread over two remotes play in their order.
+func TestResolveFolderOnSeveralRemotes(t *testing.T) {
+	if _, err := exec.LookPath("rclone"); err != nil {
+		t.Skip("rclone indisponível")
+	}
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	var remotes []string
+	for _, eps := range [][]string{{"ep01.mkv", "ep03.mkv"}, {"ep02.mkv", "ep10.mkv"}} {
+		dir := t.TempDir()
+		for _, ep := range eps {
+			p := filepath.Join(dir, "Show", ep)
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, pattern(1000, 1), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		remotes = append(remotes, ":local:"+dir)
+	}
+	archive.SetBackupRemotes(remotes)
+	defer archive.SetBackupRemotes(nil)
+	for _, r := range remotes {
+		lib, err := Resolve(context.Background(), []string{r + "/Show"}, ResolveOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, it := range lib.Items {
+			got = append(got, it.Title)
+		}
+		lib.Close()
+		if want := "ep01.mkv ep02.mkv ep03.mkv ep10.mkv"; strings.Join(got, " ") != want {
+			t.Errorf("%s: %q, want %s", r, got, want)
+		}
+	}
+}

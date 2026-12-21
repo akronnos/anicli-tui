@@ -107,6 +107,12 @@ func (c *remoteListCache) staleAll() {
 	c.gen++
 }
 
+// clear drops every listing, for a change to the remotes they are of.
+func (c *remoteListCache) clear() {
+	c.staleAll()
+	c.byDir = nil
+}
+
 // forget marks every listing stale, and has the next listing start from
 // fresh folder paths too: for an explicit refresh, and after folders were
 // created, renamed or deleted.

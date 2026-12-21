@@ -1023,6 +1023,9 @@ func (m *Model) viewModal(w, h int) string {
 	case ModalLibrary:
 		return m.viewLibraryModal(w, h, boxW, innerW)
 
+	case ModalRemotes:
+		return m.viewRemotesModal(w, h, boxW, innerW)
+
 	case ModalCover:
 		return m.viewCoverModal(w, h)
 
@@ -1134,8 +1137,15 @@ func (m *Model) viewModal(w, h int) string {
 		lines = append(lines,
 			lbl(0, "Contêiner (opcional):"),
 			inputView(m.streamContainerIn),
-			lbl(1, "Destino rclone (remote:pasta):"),
+			lbl(1, m.destinationLabel()),
 			inputView(m.streamRemoteIn),
+		)
+		remoteHint := m.destinationHint(m.streamRemoteIn)
+		if m.streamFocus == 1 && remoteHint != "" {
+			lines = append(lines, styleDim.Render("    "+remoteHint))
+		}
+		passStart := len(lines)
+		lines = append(lines,
 			lbl(2, "Senha (vazio = ENV/padrão):"),
 			inputView(m.streamPassIn),
 			lbl(3, fmt.Sprintf("%s Incluir capas (Espaço)", chk(m.streamCovers))),
@@ -1144,15 +1154,8 @@ func (m *Model) viewModal(w, h int) string {
 			lbl(6, "Pular: "+skipHint+" (Espaço)"),
 		)
 		focusLine := lblStart + m.streamFocus*2
-		switch m.streamFocus {
-		case 3:
-			focusLine = lblStart + 6
-		case 4:
-			focusLine = lblStart + 7
-		case 5:
-			focusLine = lblStart + 8
-		case 6:
-			focusLine = lblStart + 9
+		if m.streamFocus >= 2 {
+			focusLine = passStart + []int{0, 2, 3, 4, 5}[min(m.streamFocus-2, 4)]
 		}
 		existsRow, existsHint := ifExistsRow(m.streamIfExists)
 		lines = append(lines, lbl(7, existsRow))

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"anicli-tui/internal/anitsu"
@@ -46,8 +47,9 @@ func ParseIfExists(s string) (IfExists, error) {
 }
 
 // FindExisting returns the container plan would go to, with its parts, if it
-// is already on the remote, in its place or where earlier versions put it.
-// Not being able to look is an error: it must not pass for "not there".
+// is already on the remote, or on another of the backup's, in its place or
+// where earlier versions put it. Not being able to look is an error: it must
+// not pass for "not there".
 func FindExisting(ctx context.Context, plan paths.Plan, opts transfer.StreamOptions) (*RemoteEntry, error) {
 	candidates := transfer.ContainerCandidates(opts, plan)
 	type listing struct {
@@ -73,6 +75,9 @@ func FindExisting(ctx context.Context, plan paths.Plan, opts transfer.StreamOpti
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if p := (*PartialError)(nil); errors.As(l.err, &p) {
+			return nil, fmt.Errorf("não deu para ver o que já existe: %w (se não usa mais esse remoto, tire-o do backup: `anicli remotes rm %s`)", p, p.Remotes[0])
+		}
 		if l.err != nil && !isNotFound(l.err) {
 			return nil, fmt.Errorf("não deu para ver o que já existe em %s: %w", dir, l.err)
 		}
@@ -87,8 +92,10 @@ func FindExisting(ctx context.Context, plan paths.Plan, opts transfer.StreamOpti
 		}
 	}
 	for _, c := range candidates {
-		if e, ok := found[c]; ok {
-			return &e, nil
+		for _, p := range onEachRemote(c) {
+			if e, ok := found[p]; ok {
+				return &e, nil
+			}
 		}
 	}
 	return nil, nil
@@ -98,7 +105,7 @@ func FindExisting(ctx context.Context, plan paths.Plan, opts transfer.StreamOpti
 // not exist, which it does with exit codes of their own.
 func isNotFound(err error) bool {
 	var ee *exec.ExitError
-	return errors.As(err, &ee) && (ee.ExitCode() == 3 || ee.ExitCode() == 4)
+	return errors.Is(err, errRemoteNotFound) || errors.As(err, &ee) && (ee.ExitCode() == 3 || ee.ExitCode() == 4)
 }
 
 // Comparison is how the files of an upload compare with those of the
@@ -210,7 +217,7 @@ func Upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 		return fail(err)
 	}
 
-	unlock, err := lockContainer(ctx, target, func() {
+	unlock, err := lockContainer(ctx, onEachRemote(target)[0], func() {
 		tracker.SetStage(transfer.StageScanning, fmt.Sprintf("Esperando outro envio para %s terminar…", name))
 	})
 	if err != nil {
@@ -224,6 +231,9 @@ func Upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 		return fail(err)
 	}
 	if container == nil {
+		if err := checkSpace(ctx, target, plan, opts); err != nil {
+			return fail(err)
+		}
 		return transfer.StreamToRemote(ctx, client, plan, opts)
 	}
 
@@ -232,14 +242,20 @@ func Upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 		return SkipUpload(*container, tracker), nil
 
 	case IfExistsReplace:
-		opts.Target = container.RemotePath
+		opts.Target = moveToChosen(container.RemotePath, opts)
+		if err := checkSpace(ctx, opts.Target, plan, opts); err != nil {
+			return fail(err)
+		}
 		res, err := transfer.StreamToRemote(ctx, client, plan, opts)
 		if err != nil {
 			return res, err
 		}
-		for _, part := range container.Parts {
+		for _, part := range append([]RemoteEntry{*container}, container.Parts...) {
+			if part.RemotePath == opts.Target {
+				continue
+			}
 			if err := runRcloneSimple(ctx, opts.RcloneBin, opts.RcloneFlags, "deletefile", part.RemotePath); err != nil && !isNotFound(err) {
-				return fail(fmt.Errorf("%s foi substituído, mas %s não foi apagado e os arquivos dele ainda valem: %w", container.Name, part.Name, err))
+				return fail(fmt.Errorf("%s foi substituído, mas %s não foi apagado e os arquivos dele ainda valem: %w", container.Name, part.RemotePath, err))
 			}
 		}
 		return res, nil
@@ -262,9 +278,11 @@ func Upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 			Duration:      time.Since(started),
 		}, nil
 	}
-	dir, _ := SplitRemoteParent(container.RemotePath)
-	opts.Target = transfer.JoinRclonePath(dir, paths.ContainerPartName(container.Name, container.nextPart()))
+	opts.Target = transfer.JoinRclonePath(additionDir(*container, opts), paths.ContainerPartName(container.Name, container.nextPart()))
 	plan.Items = c.Missing
+	if err := checkSpace(ctx, opts.Target, plan, opts); err != nil {
+		return fail(err)
+	}
 	res, err := transfer.StreamToRemote(ctx, client, plan, opts)
 	if err != nil {
 		return res, err
@@ -277,6 +295,9 @@ func Upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 // ReportAdded has tracker say what an upload added to a container.
 func ReportAdded(res transfer.StreamResult, tracker *transfer.Tracker) {
 	msg := fmt.Sprintf("%d arquivo(s) adicionado(s) a %s", res.FilesCount, path.Base(res.AddedTo))
+	if to, _, ok := BackupRemoteOf(res.RemoteTarget); ok && remoteOf(res.AddedTo) != to {
+		msg += ", em " + to
+	}
 	if res.FilesPresent > 0 {
 		msg += fmt.Sprintf("; %d já estava(m) lá", res.FilesPresent)
 	}
@@ -327,7 +348,9 @@ func lockContainer(ctx context.Context, target string, onWait func()) (unlock fu
 }
 
 // RenameRemote renames or moves a remote file or directory via `rclone
-// moveto`. The parts of a container go with it.
+// moveto`. The parts of a container go with it, and so does the same folder
+// on the backup's other remotes: what is on another remote than src stays
+// there.
 func RenameRemote(ctx context.Context, srcTarget, dstTarget, rcloneBin string, rcloneFlags []string) error {
 	src, dst := strings.TrimSpace(srcTarget), strings.TrimSpace(dstTarget)
 	if src == "" || dst == "" {
@@ -338,14 +361,44 @@ func RenameRemote(ctx context.Context, srcTarget, dstTarget, rcloneBin string, r
 		return fmt.Errorf("não deu para ver as partes de %s: %w", path.Base(src), err)
 	}
 	moves := [][2]string{{src, dst}}
+	from, _, _ := BackupRemoteOf(src)
+	_, dstRel, dstIn := BackupRemoteOf(dst)
+	// there is dst on the remote that f is on, unless that is src's.
+	there := func(f string) string {
+		if r, _, ok := BackupRemoteOf(f); ok && dstIn && r != from {
+			return onRemote(r, dstRel)
+		}
+		return dst
+	}
 	if len(parts) > 0 {
-		dir, name := SplitRemoteParent(dst)
 		for _, p := range parts {
-			partName := paths.ContainerPartName(name, partNumber(p))
-			if container, n := paths.SplitContainerPart(partName); container != name || n < 2 {
+			dir, name := SplitRemoteParent(there(p.RemotePath))
+			partName := name
+			if n := partNumber(p); n > 1 {
+				partName = paths.ContainerPartName(name, n)
+			}
+			if container, _ := paths.SplitContainerPart(partName); container != name || !IsArchiveName(name) {
 				return fmt.Errorf("%s tem %d parte(s): o novo nome precisa terminar em .tar.enc", path.Base(src), len(parts)+1)
 			}
 			moves = append(moves, [2]string{p.RemotePath, transfer.JoinRclonePath(dir, partName)})
+		}
+	} else if others := onEachRemote(src); len(others) > 1 && !IsArchiveName(src) {
+		folders, err := foldersAmong(ctx, others, rcloneBin, rcloneFlags)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(folders, src) {
+			for _, f := range folders {
+				if f != src {
+					moves = append(moves, [2]string{f, there(f)})
+				}
+			}
+		}
+	}
+	moves = slices.DeleteFunc(moves, func(mv [2]string) bool { return mv[0] == mv[1] })
+	for i, mv := range moves {
+		if slices.ContainsFunc(moves[:i], func(o [2]string) bool { return o[1] == mv[1] }) {
+			return fmt.Errorf("%s já existe", mv[1])
 		}
 	}
 	for i, mv := range moves {
@@ -362,4 +415,31 @@ func RenameRemote(ctx context.Context, srcTarget, dstTarget, rcloneBin string, r
 		return err
 	}
 	return nil
+}
+
+// IsRemoteNotFound reports whether err, from a listing, means that the folder
+// doesn't exist.
+func IsRemoteNotFound(err error) bool { return isNotFound(err) }
+
+// foldersAmong returns those of targets that are folders.
+func foldersAmong(ctx context.Context, targets []string, rcloneBin string, rcloneFlags []string) ([]string, error) {
+	isDir, errs := make([]bool, len(targets)), make([]error, len(targets))
+	var wg sync.WaitGroup
+	for i, t := range targets {
+		wg.Go(func() {
+			st, err := StatRemotePath(ctx, rcloneBin, rcloneFlags, t)
+			isDir[i], errs[i] = st.IsDir, err
+		})
+	}
+	wg.Wait()
+	var out []string
+	for i, t := range targets {
+		if err := errs[i]; err != nil && !isNotFound(err) && !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("não deu para ver %s: %w", t, err)
+		}
+		if isDir[i] {
+			out = append(out, t)
+		}
+	}
+	return out, nil
 }

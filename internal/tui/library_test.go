@@ -158,11 +158,14 @@ func TestLibraryPortSetting(t *testing.T) {
 		t.Errorf("on the new port: %d %s", code, body)
 	}
 
-	busy, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", old))
-	if err != nil {
-		t.Fatal(err)
+	if m.library.srv.Port() == fmt.Sprint(old) {
+		t.Error("still on the old port")
 	}
-	defer busy.Close()
+	// The old port is free now, unless another program was given it already,
+	// which makes it just as busy.
+	if busy, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", old)); err == nil {
+		defer busy.Close()
+	}
 	if err := m.applySettingEdit("library_port", fmt.Sprint(old)); err == nil {
 		t.Error("took a port in use")
 	}

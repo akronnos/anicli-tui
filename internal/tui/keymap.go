@@ -181,6 +181,7 @@ func (m *Model) contextBinds() []keyBind {
 			kb("i", "i", "Info", "Inspecionar vídeo dentro do contêiner"),
 			kb("g", "g", "Remoto", "Trocar pasta/remoto rclone"),
 			kb("backspace", "Bksp", "Subir", "Subir uma pasta"),
+			kb("o", "o", "", "Remotos do backup: ver, adicionar e escolher o padrão"),
 			kb("p", "p", "", "Espiar contêiner (peek)"),
 			kb("d", "d", "", "Baixar contêiner (descriptografar)"),
 			kb("s", "s", "", "Re-stream para outro contêiner"),

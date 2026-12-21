@@ -6,6 +6,7 @@ import (
 	"context"
 	cryptorand "crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -394,8 +395,8 @@ func TestListRemoteThroughDaemonMatchesLsjson(t *testing.T) {
 		t.Fatalf("a call without the credentials got HTTP %d, want 401", resp.StatusCode)
 	}
 
-	// A missing folder falls back to lsjson, which words the error.
-	if _, err := ListRemote(ctx, ListOptions{RemoteDir: ":local:" + root + "/Nope"}); err == nil || !strings.Contains(err.Error(), "lsjson") {
+	// A missing folder is an answer: no lsjson looks for it again.
+	if _, err := ListRemote(ctx, ListOptions{RemoteDir: ":local:" + root + "/Nope"}); !errors.Is(err, errRemoteNotFound) {
 		t.Fatalf("missing folder: %v", err)
 	}
 

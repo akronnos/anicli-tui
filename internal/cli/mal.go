@@ -582,7 +582,8 @@ func newMALStreamCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if strings.TrimSpace(remoteDir) == "" {
+			remoteChosen := strings.TrimSpace(remoteDir) != ""
+			if !remoteChosen {
 				remoteDir = settings.DefaultRemote
 			}
 			if strings.TrimSpace(remoteDir) == "" {
@@ -654,6 +655,7 @@ func newMALStreamCmd() *cobra.Command {
 				tracker := transfer.NewTracker(finalName, renderer.Update)
 				res, err := archive.Upload(ctx, client, plan, transfer.StreamOptions{
 					RemoteDir:      remoteDir,
+					RemoteChosen:   remoteChosen,
 					ContainerName:  cName,
 					Flat:           flat,
 					Password:       pass,

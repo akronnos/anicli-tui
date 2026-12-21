@@ -665,12 +665,15 @@ func (m *Model) cmdMakeRemoteDir(parentDir, relNew string) tea.Cmd {
 	}
 }
 
+// cmdRenameRemote renames srcRemote where it is, which in a backup on several
+// remotes may not be under parentDir, the folder on screen.
 func (m *Model) cmdRenameRemote(parentDir, srcRemote, newName string) tea.Cmd {
 	ctx := m.ctx
 	bin := m.settings.RcloneBin
 	flags := append([]string(nil), m.settings.RcloneFlags...)
 	cleanNew := paths.SafeName(strings.TrimSpace(newName))
-	dst := transfer.JoinRclonePath(parentDir, cleanNew)
+	srcDir, _ := archive.SplitRemoteParent(srcRemote)
+	dst := transfer.JoinRclonePath(srcDir, cleanNew)
 	return func() tea.Msg {
 		if cleanNew == "" {
 			return msgRemoteFsOpDone{err: errors.New("novo nome inválido")}
@@ -773,6 +776,8 @@ func (m *Model) handleRemoteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.remoteCur = max(0, m.remoteCur-10)
 	case "pgdown":
 		m.remoteCur = min(max(0, len(m.remoteVis)-1), m.remoteCur+10)
+	case "o":
+		return m, m.openRemotes()
 	case "g":
 		m.remotePathEdit = true
 		m.remotePathIn.Placeholder = "gdrive:Animes/Backups"
@@ -1307,6 +1312,14 @@ func (m *Model) viewRemoteList(w, h int) string {
 	topLines := []string{""}
 
 	curDir := nonEmptyStr(m.remoteDir, m.settings.DefaultRemote)
+	shownDir := curDir
+	if _, rel, ok := archive.BackupRemoteOf(curDir); ok && m.spread() {
+		// The folder is that of every remote.
+		shownDir = rel
+		if rel == "" {
+			shownDir = fmt.Sprintf("Backup em %d remotos", len(m.settings.Remotes()))
+		}
+	}
 	var archCount int
 	var totalBytes int64
 	for _, e := range m.remoteVis {
@@ -1321,7 +1334,7 @@ func (m *Model) viewRemoteList(w, h int) string {
 	} else if len(m.remoteVis) > 0 {
 		detail = nItens(len(m.remoteVis))
 	}
-	title := truncLeft(glyphArchive+" "+nonEmptyStr(curDir, "(remoto não configurado)"), max(10, w-ansi.StringWidth(detail)-6))
+	title := truncLeft(glyphArchive+" "+nonEmptyStr(shownDir, "(remoto não configurado)"), max(10, w-ansi.StringWidth(detail)-6))
 
 	switch {
 	case m.remoteActionMode == "mkdir":
@@ -1336,6 +1349,11 @@ func (m *Model) viewRemoteList(w, h int) string {
 	default:
 		if fl, ok := m.filterLine(w, m.filterActive && m.tab == TabRemote, m.remoteFilter); ok {
 			topLines = append(topLines, fl)
+		}
+		if m.remoteWarn != "" && m.remoteErr == "" {
+			for _, ln := range wrapped(styleAmber, "⚠ "+m.remoteWarn, max(12, w-2), 3) {
+				topLines = append(topLines, " "+ln)
+			}
 		}
 	}
 
@@ -1406,6 +1424,9 @@ func (m *Model) viewRemoteList(w, h int) string {
 				} else {
 					meta = "ENC · " + containerSize(e)
 				}
+			}
+			if tag := remoteTag(e); tag != "" {
+				meta = strings.TrimSuffix(tag+" · "+meta, " · ")
 			}
 			checked := e.IsArchive && m.selected[paths.FormatRemotePartialTarget(e.RemotePath, "")]
 			lb.add(i, renderListItem(w, m.isNarrow(), focused, checked, icon, e.Name, meta)...)
@@ -1699,7 +1720,8 @@ func (m *Model) viewRemoteRestoreModal(w, h, boxW, innerW int) string {
 
 // handleRemoteListMsg and handleRemotePeekMsg process async messages cleanly.
 func (m *Model) handleRemoteListMsg(msg msgRemoteListDone) {
-	if msg.err == nil {
+	warning, err := archive.Partial(msg.err)
+	if msg.err == nil { // one that lacks a remote is asked again
 		m.remoteLists.put(msg.dir, msg.entries, time.Now(), msg.gen)
 	}
 	if msg.seq != m.remoteSeq {
@@ -1708,8 +1730,9 @@ func (m *Model) handleRemoteListMsg(msg msgRemoteListDone) {
 	m.remoteLoading = false
 	m.remoteLoaded = true
 	m.remoteAwait = ""
-	if msg.err != nil {
-		m.remoteErr = msg.err.Error()
+	m.remoteWarn = warning
+	if err != nil {
+		m.remoteErr = err.Error()
 		m.remoteEntries = nil
 		m.remoteVis = nil
 		m.remoteShown = ""

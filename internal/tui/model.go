@@ -79,6 +79,7 @@ const (
 	ModalCover
 	ModalMux
 	ModalLibrary
+	ModalRemotes
 )
 
 type TransferJob struct {
@@ -356,6 +357,7 @@ type Model struct {
 	streamFocus         int // 0=container, 1=remote, 2=pass, 3=covers, 4=ost, 5=reencode, 6=skipCodecs, 7=ifExists, then streamExtraFocusIndices
 	streamContainerIn   textinput.Model
 	streamRemoteIn      textinput.Model
+	streamRemoteChosen  bool // see transfer.StreamOptions.RemoteChosen
 	streamPassIn        textinput.Model
 
 	// Local Files browser tab (7Loc / U)
@@ -463,6 +465,9 @@ type Model struct {
 	remoteLoading      bool
 	remoteLoaded       bool
 	remoteErr          string
+	remoteWarn         string // what the listing lacks
+	remotes            remotesState
+	remoteSpaceFn      func(ctx context.Context, remote string) (archive.Space, error) // nil: archive.RemoteSpace (tests swap it)
 	remoteEntries      []archive.RemoteEntry
 	remoteVis          []archive.RemoteEntry
 	remoteFilter       string
@@ -1169,6 +1174,7 @@ func (m *Model) cmdExchangeCode(code, verifier string) tea.Cmd {
 // fast one immediately instead of waiting up to a second.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	model, cmd := m.update(msg)
+	archive.SetBackupRemotes(m.settings.Remotes())
 	// Whatever changed focus (keys, taps, new listings, tab switches),
 	// fetch the newly focused anime's cover.
 	if c := m.syncCover(); c != nil {
@@ -1590,6 +1596,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case msgAppSyncDone:
 		return m, m.handleAppSyncDone(msg)
+
+	case msgRemoteRoom:
+		if msg.seq == m.remotes.seq {
+			m.remotes.room = msg.room
+		}
+		return m, nil
 
 	case msgNyaaSearchDone:
 		m.handleNyaaSearchDone(msg)
@@ -2956,6 +2968,7 @@ var settingDocs = map[string]string{
 	"temp_dir":               "Pasta para arquivos intermediários (FFmpeg, staging de torrents). Vazio = disco com mais espaço livre.",
 	"temp_remote":            "Remoto rclone usado como staging em lotes grandes de re-encode. Vazio desativa.",
 	"default_remote":         "Destino padrão dos contêineres .tar.enc (ex.: gdrive:Animes). Segue a estrutura do Anitsu (0-9, Letra A…Z).",
+	"extra_remotes":          "Mais remotos para o backup, para somar o espaço de outras contas ou serviços. Todos aparecem juntos no Remoto e na biblioteca. Enter abre a janela (também com o na aba Remoto).",
 	"sync_remote":            "Onde o sync criptografado guarda listas, config e sessões. Vazio = <remoto padrão>/.anicli.",
 	"app_sync":               "Abre o sync criptografado (merge/push/pull) de listas, configurações e sessões.",
 	"default_password":       "Senha AES-256 usada nos .tar.enc quando nenhuma é informada. ANICLI_PASSWORD tem prioridade. Salva com permissão 0600.",
@@ -3077,6 +3090,7 @@ func (m *Model) configRows() []cfgRow {
 		{"temp_dir", "Pasta temporária", nonEmptyStr(m.settings.TempDir, "(auto — maior disco)"), "", ""},
 		{"temp_remote", "Remoto temp. rclone", nonEmptyStr(m.settings.TempRemote, "(desativado)"), "", ""},
 		{"default_remote", "Remoto nuvem padrão", nonEmptyStr(m.settings.DefaultRemote, "(não definido)"), "", ""},
+		{"extra_remotes", "Outros remotos do backup", nonEmptyStr(strings.Join(m.settings.ExtraRemotes, ", "), "(nenhum)"), "", ""},
 		{"default_password", "Senha padrão (.tar.enc)", passMask, "", ""},
 		{"sync_remote", "Remoto de sync app", syncRemoteStr, "", ""},
 		{"app_sync", "Sincronizar dados (.tar.enc)", "Listas, config, sessões [Y]", "", ""},
@@ -3178,6 +3192,8 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 			m.cycleShareIPSetting()
 		case "library":
 			m.openLibrary()
+		case "extra_remotes":
+			return m, m.openRemotes()
 		case "library_enabled":
 			m.toggleLibraryEnabled()
 		case "app_sync":
@@ -3309,6 +3325,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleMuxKey(msg)
 	case ModalLibrary:
 		return m.handleLibraryKey(msg)
+	case ModalRemotes:
+		return m.handleRemotesKey(msg)
 	case ModalCover:
 		if key == "esc" {
 			m.modal = ModalNone
@@ -3557,6 +3575,9 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 			}
 		case "left", "right":
+			if m.streamFocus == 1 && m.cycleDestination(&m.streamRemoteIn, key) {
+				return m, nil
+			}
 			if m.streamFocus == 7 {
 				step := 1
 				if key == "left" {
@@ -3570,7 +3591,7 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.openLayoutEditorFrom(ModalStream, m.streamTargets)
 				return m, nil
 			}
-			remote := strings.TrimSpace(m.streamRemoteIn.Value())
+			remote, chosen := m.destination(m.streamRemoteIn)
 			if remote == "" {
 				m.setToast("Informe o caminho remoto rclone (ex.: gdrive:Animes)", true)
 				return m, nil
@@ -3596,8 +3617,9 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			reenc.SkipCodecs = append([]string(nil), m.streamSkipCodecs...)
 			start := func() tea.Cmd {
 				m.modal = ModalNone
+				m.streamRemoteChosen = chosen
 				m.startStreamJobWithOpts(m.streamTargets, remote, container, pass, m.streamCovers, m.streamOST, m.streamPerEntry, reenc)
-				m.streamTargets, m.streamIfExists = nil, ""
+				m.streamTargets, m.streamIfExists, m.streamRemoteChosen = nil, "", false
 				if m.streamFromSelection {
 					m.clearSelection()
 					m.streamFromSelection = false
@@ -3698,7 +3720,7 @@ func (m *Model) openStreamModal(targets []string, fromList bool) tea.Cmd {
 	m.streamFocus = 0
 	m.modalScroll = 0
 	m.streamContainerIn.SetValue("")
-	m.streamRemoteIn.SetValue(m.settings.DefaultRemote)
+	m.resetDestination(&m.streamRemoteIn)
 	m.streamPassIn.SetValue("")
 	switch {
 	case os.Getenv(config.EnvPasswordVar) != "":
@@ -3747,9 +3769,8 @@ func (m *Model) applySettingEdit(key, val string) error {
 	case "temp_remote":
 		m.settings.TempRemote = val
 	case "default_remote":
-		m.settings.DefaultRemote = val
-		m.remoteDir = strings.TrimSpace(val)
-		m.remoteLoaded = false
+		m.settings.EditDefaultRemote(val)
+		m.remotesChanged()
 	case "sync_remote":
 		m.settings.SyncRemote = val
 	case "default_password":
@@ -4149,7 +4170,7 @@ func (m *Model) startStreamJobWithOpts(targets []string, remoteDir, containerNam
 	catEntries := append([]catalog.Entry(nil), m.allCatalogEntries()...)
 	srcPass := m.effectiveRemotePassword("")
 	// Captured now: the job runs later on another goroutine.
-	stageFirst, ifExists := m.streamStageFirst, m.streamIfExists
+	stageFirst, ifExists, remoteChosen := m.streamStageFirst, m.streamIfExists, m.streamRemoteChosen
 	idxCache := make(map[string]*archive.ArchiveIndex, len(m.peekCache))
 	for k, v := range m.peekCache {
 		idxCache[k] = v
@@ -4172,6 +4193,7 @@ func (m *Model) startStreamJobWithOpts(targets []string, remoteDir, containerNam
 			if _, err := archive.StreamMixed(jctx, stClient, b, archive.MixedStreamOptions{
 				StreamOptions: transfer.StreamOptions{
 					RemoteDir:      remoteDir,
+					RemoteChosen:   remoteChosen,
 					ContainerName:  cont,
 					Password:       password,
 					Threads:        settings.Threads,
