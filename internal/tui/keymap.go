@@ -251,6 +251,7 @@ func globalBinds() []keyBind {
 		kb("/", "/", "Buscar", "Busca global (catálogo + nuvem)"),
 		kb("e", "e", "Seleção", "Gerenciar seleção (destinos, layout)"),
 		kb("?", "?", "Ajuda", "Ajuda completa"),
+		kb("M", "M", "", "Juntar vídeo, áudio e legendas de fontes diferentes (mux)"),
 		kb("N", "N", "", "Buscar torrents no Nyaa"),
 		kb("A", "A", "", "Buscar releases no AnimeTosho"),
 		kb("I", "I", "", "Ver texto completo do item em foco"),

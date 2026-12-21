@@ -29,8 +29,9 @@ func (f *file) name() string { return f.item.Name }
 
 // Unpaired is a file left out of the merge, and why.
 type Unpaired struct {
-	Name   string
-	Reason string
+	Name    string
+	Episode string // "S01E05", or "" when the name gives none
+	Reason  string
 }
 
 // pair is the sources of one episode.
@@ -77,7 +78,7 @@ func pairFiles(videos []*file, audio, subs role) (pairs []pair, unpaired []Unpai
 			}
 		}
 		if len(missing) > 0 {
-			unpaired = append(unpaired, Unpaired{Name: v.item.Title, Reason: strings.Join(missing, "; ")})
+			unpaired = append(unpaired, Unpaired{Name: v.item.Title, Episode: v.key.String(), Reason: strings.Join(missing, "; ")})
 			continue
 		}
 		if p.audio != nil {
@@ -94,7 +95,7 @@ func pairFiles(videos []*file, audio, subs role) (pairs []pair, unpaired []Unpai
 		for _, f := range r.file {
 			if !used[f] && !seen[f] {
 				seen[f] = true
-				unpaired = append(unpaired, Unpaired{Name: f.item.Title, Reason: "fonte de " + r.name + " sem vídeo correspondente"})
+				unpaired = append(unpaired, Unpaired{Name: f.item.Title, Episode: f.key.String(), Reason: "fonte de " + r.name + " sem vídeo correspondente"})
 			}
 		}
 	}

@@ -10,7 +10,7 @@
 - option to create download lists / downloading using them
 - option to specify container name for stream mode
 - if omitted, use the anime directory name, still including it inside the container
-- option to merge video, audio and subtitles from different files/sources without re-encoding (`mux`), saved locally or streamed encrypted
+- option to merge video, audio and subtitles from different files/sources without re-encoding (`mux`, `M` in the TUI), saved locally or streamed encrypted
 - remote backup directory mirrors Anitsu's structure (`0-9`, `Letra A`..`Letra Z`)
 - option to download/stream OST into `<Anime>/OST/*` alongside episodes (`<Anime>/<Season>/OST/*` for multi-season anime, matched by season number or year)
 - ENV var for non-interactive password

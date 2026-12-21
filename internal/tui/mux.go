@@ -1,0 +1,1445 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+
+	"anicli-tui/internal/archive"
+	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/config"
+	"anicli-tui/internal/mux"
+	"anicli-tui/internal/paths"
+	"anicli-tui/internal/player"
+	"anicli-tui/internal/transfer"
+)
+
+// The mux window (M) merges the video of one source with the audio and
+// subtitles of others. The sources usually sit in different tabs, so they are
+// gathered one by one: M opens the window with the item in focus at hand,
+// Enter gives it a role, and what was gathered stays while the user goes for
+// the next one. The files are then found, paired and probed in the
+// background, and the pairs shown for approval before the merge joins the
+// transfer queue.
+
+type muxRole int
+
+const (
+	muxVideo muxRole = iota
+	muxAudio
+	muxSubs
+	muxRoles
+)
+
+// muxField is a row of the form.
+type muxField int
+
+const (
+	mfVideo muxField = iota
+	mfAudio
+	mfAudioLang
+	mfAudioDelay
+	mfAudioKeep
+	mfSubs
+	mfSubsLang
+	mfSubsDelay
+	mfSubsKeep
+	mfOutput
+	mfDest
+	mfForce
+	mfRemote
+	mfContainer
+	mfUploadPass
+	mfSourcePass
+	mfCovers
+	mfCheck
+)
+
+type muxPhase int
+
+const (
+	muxForm muxPhase = iota
+	muxChecking
+	muxReview
+)
+
+type muxState struct {
+	phase muxPhase
+	ret   ModalKind // window to go back to on Esc
+
+	src  [muxRoles][]string
+	last [muxRoles][]string // sources of the last merge started
+
+	hand     []string // items the window was opened on
+	handAt   int      // 0: all of them, n: only the nth
+	handMark bool     // they are marked items (unmarked once used)
+	handPeek bool     // they are marked files of the peeked container/torrent
+
+	focus    muxField
+	typing   bool // typing a source for the focused role
+	typeIn   textinput.Model
+	in       map[muxField]*textinput.Model
+	keep     [muxRoles]bool // also keep the video's own tracks
+	stream   bool           // upload instead of saving
+	force    bool
+	covers   bool
+	needPass bool // a source is inside a .tar.enc
+	err      string
+
+	seq    int
+	cancel context.CancelFunc // ends the check that is running
+	status *atomic.Pointer[string]
+	hold   *muxHold // the checked plan, kept while only the output changes
+	key    string   // sources hold was checked for
+	review muxPlanView
+	req    muxRequest
+	cur    int
+}
+
+func newMuxState() muxState {
+	field := func(placeholder string, limit int) *textinput.Model {
+		in := textinput.New()
+		in.Prompt = ""
+		in.Placeholder = placeholder
+		in.CharLimit = limit
+		return &in
+	}
+	pass := func() *textinput.Model {
+		in := field("", 256)
+		in.EchoMode = textinput.EchoPassword
+		in.EchoCharacter = '•'
+		return in
+	}
+	return muxState{
+		typeIn: *field("nyaa:123, tosho:456, ~/pasta…", 1024),
+		in: map[muxField]*textinput.Model{
+			mfAudioLang:  field("todos (por,jpn)", 80),
+			mfAudioDelay: field("0", 8),
+			mfSubsLang:   field("todos (por,eng)", 80),
+			mfSubsDelay:  field("0", 8),
+			mfDest:       field("Pasta de destino", 512),
+			mfRemote:     field("gdrive:Animes", 256),
+			mfContainer:  field("(automático: nome do anime)", 160),
+			mfUploadPass: pass(),
+			mfSourcePass: pass(),
+		},
+	}
+}
+
+func (s *muxState) empty() bool {
+	return len(s.src[muxVideo])+len(s.src[muxAudio])+len(s.src[muxSubs]) == 0
+}
+
+func (s *muxState) targets() []string {
+	return slices.Concat(s.src[muxVideo], s.src[muxAudio], s.src[muxSubs])
+}
+
+// fields lists the rows that apply, in order.
+func (s *muxState) fields() []muxField {
+	out := []muxField{mfVideo, mfAudio, mfAudioLang}
+	if len(s.src[muxAudio]) > 0 {
+		out = append(out, mfAudioDelay, mfAudioKeep)
+	}
+	out = append(out, mfSubs, mfSubsLang)
+	if len(s.src[muxSubs]) > 0 {
+		out = append(out, mfSubsDelay, mfSubsKeep)
+	}
+	out = append(out, mfOutput)
+	if s.stream {
+		out = append(out, mfRemote, mfContainer, mfUploadPass)
+	} else {
+		out = append(out, mfDest, mfForce)
+	}
+	if s.needPass {
+		out = append(out, mfSourcePass)
+	}
+	return append(out, mfCovers, mfCheck)
+}
+
+// role returns the role f chooses the sources of.
+func (f muxField) role() (muxRole, bool) {
+	switch f {
+	case mfVideo:
+		return muxVideo, true
+	case mfAudio:
+		return muxAudio, true
+	case mfSubs:
+		return muxSubs, true
+	}
+	return 0, false
+}
+
+func (s *muxState) setFocus(f muxField) {
+	s.focus = f
+	for id, in := range s.in {
+		if id == f {
+			in.Focus()
+			in.CursorEnd()
+		} else {
+			in.Blur()
+		}
+	}
+}
+
+func (s *muxState) moveFocus(delta int) {
+	fields := s.fields()
+	i := max(0, slices.Index(fields, s.focus))
+	s.setFocus(fields[(i+delta+len(fields))%len(fields)])
+}
+
+// sourcesChanged updates what depends on the sources.
+func (s *muxState) sourcesChanged() {
+	s.err = ""
+	s.needPass = player.NeedsFor(s.targets()).Password
+	if !slices.Contains(s.fields(), s.focus) {
+		s.setFocus(mfVideo)
+	}
+}
+
+func (s *muxState) handTargets() []string {
+	if s.handAt > 0 && s.handAt <= len(s.hand) {
+		return s.hand[s.handAt-1 : s.handAt]
+	}
+	return s.hand
+}
+
+// --- Opening and closing ---
+
+// muxHand returns what M puts at hand in the current tab: the marked items,
+// or the one in focus.
+func (m *Model) muxHand() (targets []string, marked bool) {
+	marked = len(m.selected) > 0
+	switch m.tab {
+	case TabBrowser:
+		targets = m.activeBrowserTargets()
+	case TabSearch:
+		switch m.searchSource {
+		case searchNyaa:
+			targets = m.activeNyaaTargets()
+		case searchTosho:
+			targets = m.activeToshoTargets()
+		default:
+			targets = m.activeSearchTargets()
+		}
+	case TabCatalog:
+		targets = m.activeCatalogTargets()
+	case TabMAL:
+		targets = m.activeMALTargets()
+	case TabLocal:
+		targets = m.activeLocalTargets()
+	case TabRemote:
+		if marked {
+			targets = m.selectedList()
+		} else if m.remoteCur < len(m.remoteVis) {
+			e := m.remoteVis[m.remoteCur]
+			targets = []string{e.RemotePath}
+			if e.IsArchive {
+				targets[0] = paths.FormatRemotePartialTarget(e.RemotePath, "")
+			}
+		}
+	case TabLists:
+		if len(m.listPreview) > 0 {
+			return muxSources(m.listPreview), false
+		}
+		targets = m.selectedList()
+	default:
+		targets = m.selectedList()
+	}
+	return muxSources(targets), marked
+}
+
+// muxSources drops what can't be a source: new folders of a custom layout
+// and the root of World Cloud.
+func muxSources(targets []string) []string {
+	var out []string
+	for _, t := range targets {
+		root := strings.TrimSuffix(strings.TrimRight(t, "/"), "/0:")
+		if t != "" && root != paths.WorldsubTargetPrefix && paths.ParseTarget(t).Kind != paths.TargetDir {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// muxFromPeek opens the window on the marked files of the peeked container or
+// torrent, or on the row in focus.
+func (m *Model) muxFromPeek() {
+	if m.peekIndex == nil {
+		return
+	}
+	sel, _ := m.peekSelectedPathsAndBytes()
+	marked := len(sel) > 0
+	if !marked && m.peekCur < len(m.peekRows) {
+		sel = []string{m.peekRows[m.peekCur].Path}
+	}
+	var hand []string
+	switch {
+	case m.peekIsTorrent:
+		hand = m.nyaaPeekTargets(sel)
+	case len(sel) == 0:
+		hand = []string{paths.FormatRemotePartialTarget(m.peekTarget, "")}
+	default:
+		for _, p := range sel {
+			hand = append(hand, paths.FormatRemotePartialTarget(m.peekTarget, p))
+		}
+	}
+	m.openMux(ModalRemotePeek, hand, false)
+	m.mux.handPeek = marked
+}
+
+func (m *Model) openMux(ret ModalKind, hand []string, marked bool) {
+	s := &m.mux
+	s.ret = ret
+	s.hand, s.handAt, s.handMark, s.handPeek = hand, 0, marked, false
+	s.typing = false
+	m.modal = ModalMux
+	m.modalScroll = 0
+	if s.phase != muxForm {
+		return
+	}
+	if s.empty() {
+		s.in[mfDest].SetValue(m.settings.DownloadDir)
+		s.in[mfRemote].SetValue(m.settings.DefaultRemote)
+		s.covers = m.settings.IncludeCovers
+	}
+	s.in[mfUploadPass].Placeholder = "Senha de criptografia"
+	if m.muxUploadPassword() != "" {
+		s.in[mfUploadPass].Placeholder = "(usando env/padrão)"
+	}
+	s.in[mfSourcePass].Placeholder = "Senha dos contêineres"
+	if m.effectiveRemotePassword("") != "" {
+		s.in[mfSourcePass].Placeholder = "(usando sessão/env/padrão)"
+	}
+	s.sourcesChanged()
+	// The first role without a source, or the button when nothing more is
+	// needed nor at hand.
+	focus := mfCheck
+	complete := len(s.src[muxVideo]) > 0 && len(s.src[muxAudio])+len(s.src[muxSubs]) > 0
+	if len(hand) > 0 || !complete {
+		for _, f := range []muxField{mfSubs, mfAudio, mfVideo} {
+			if r, _ := f.role(); len(s.src[r]) == 0 {
+				focus = f
+			}
+		}
+	}
+	s.setFocus(focus)
+}
+
+// closeMux leaves the window. What was gathered stays, and so does a check
+// in progress.
+func (m *Model) closeMux() {
+	s := &m.mux
+	m.modal = ModalNone
+	if s.ret == ModalRemotePeek && m.peekIndex != nil {
+		m.modal = ModalRemotePeek
+	}
+	switch {
+	case s.phase == muxChecking:
+		m.setToast("Conferindo ao fundo · M mostra", false)
+	case !s.empty():
+		m.dropMuxPlan()
+		m.setToast("Guardado · M no próximo item", false)
+	}
+}
+
+// dropMuxPlan closes the checked plan, and with it the torrents and
+// containers it keeps open.
+func (m *Model) dropMuxPlan() {
+	if m.mux.hold != nil {
+		m.mux.hold.cancel()
+		m.mux.hold = nil
+	}
+}
+
+// stopMux ends a check in progress and drops the plan.
+func (m *Model) stopMux() {
+	s := &m.mux
+	s.seq++
+	if s.cancel != nil {
+		s.cancel()
+		s.cancel = nil
+	}
+	m.dropMuxPlan()
+	s.phase = muxForm
+}
+
+func (m *Model) muxUploadPassword() string {
+	if p := m.mux.in[mfUploadPass].Value(); p != "" {
+		return p
+	}
+	if p := os.Getenv(config.EnvPasswordVar); p != "" {
+		return p
+	}
+	return m.settings.DefaultPassword
+}
+
+// --- Checking ---
+
+// muxRequest is a filled form.
+type muxRequest struct {
+	opts       mux.Options
+	key        string // identifies the sources and how their tracks are chosen
+	stream     bool
+	dest       string
+	force      bool
+	upload     transfer.StreamOptions
+	tempRemote string
+}
+
+// readMuxForm validates the form. When something is missing it focuses that
+// row, says so and returns false.
+func (m *Model) readMuxForm() (req muxRequest, ok bool) {
+	s := &m.mux
+	missing := func(f muxField, msg string) (muxRequest, bool) {
+		s.setFocus(f)
+		s.err = msg // the toast can be cut on a narrow screen
+		m.setToast(msg, true)
+		return muxRequest{}, false
+	}
+	if len(s.src[muxVideo]) == 0 {
+		return missing(mfVideo, "Falta a fonte do vídeo")
+	}
+	if len(s.src[muxAudio]) == 0 && len(s.src[muxSubs]) == 0 {
+		return missing(mfAudio, "Falta a fonte do áudio/legendas")
+	}
+	var delay [muxRoles]time.Duration
+	for r, f := range map[muxRole]muxField{muxAudio: mfAudioDelay, muxSubs: mfSubsDelay} {
+		if v := s.in[f].Value(); v != "" && len(s.src[r]) > 0 {
+			ms, err := strconv.Atoi(v)
+			if err != nil {
+				return missing(f, "Atraso em milissegundos, ex.: 500 ou -500")
+			}
+			delay[r] = time.Duration(ms) * time.Millisecond
+		}
+	}
+	langs := func(f muxField) []string {
+		return strings.FieldsFunc(s.in[f].Value(), func(r rune) bool { return r == ',' || r == ' ' || r == ';' })
+	}
+	track := func(r muxRole, lang muxField) mux.TrackSource {
+		t := mux.TrackSource{Targets: slices.Clone(s.src[r]), Langs: langs(lang), Delay: delay[r]}
+		t.Keep = s.keep[r] && len(t.Targets) > 0
+		return t
+	}
+
+	set := m.settings
+	reenc := transfer.ReencodeOptionsFromSettings(set)
+	req = muxRequest{
+		stream:     s.stream,
+		dest:       transfer.ExpandLocalPath(nonEmptyStr(strings.TrimSpace(s.in[mfDest].Value()), set.DownloadDir)),
+		force:      s.force,
+		tempRemote: set.TempRemote,
+		opts: mux.Options{
+			Video:         slices.Clone(s.src[muxVideo]),
+			Audio:         track(muxAudio, mfAudioLang),
+			Subs:          track(muxSubs, mfSubsLang),
+			FFmpegBin:     reenc.Bin,
+			Threads:       set.Threads,
+			ChunkSizeMB:   set.ChunkSizeMB,
+			RAMBufferMB:   set.RAMBufferMB,
+			Catalog:       append([]catalog.Entry(nil), m.allCatalogEntries()...),
+			IncludeCovers: s.covers,
+			Resolve: player.ResolveOptions{
+				Client:          m.client,
+				RcloneBin:       set.RcloneBin,
+				RcloneFlags:     set.RcloneFlags,
+				NyaaBaseURL:     set.NyaaBaseURL,
+				TempDir:         reenc.TempDir,
+				FallbackTempDir: reenc.FallbackTempDir,
+				IndexCache:      make(map[string]*archive.ArchiveIndex, len(m.peekCache)),
+				KnownSizes:      make(map[string]int64, len(m.remoteEntries)),
+			},
+		},
+		upload: transfer.StreamOptions{
+			RemoteDir:      strings.TrimSpace(s.in[mfRemote].Value()),
+			ContainerName:  strings.TrimSpace(s.in[mfContainer].Value()),
+			Password:       m.muxUploadPassword(),
+			Threads:        set.Threads,
+			ChunkSizeMB:    set.ChunkSizeMB,
+			RAMBufferMB:    set.RAMBufferMB,
+			DriveChunkSize: set.DriveChunkSize,
+			RcloneBin:      set.RcloneBin,
+			RcloneFlags:    set.RcloneFlags,
+		},
+	}
+	for k, v := range m.peekCache {
+		req.opts.Resolve.IndexCache[k] = v
+	}
+	for _, e := range m.remoteEntries {
+		if e.Size > 0 {
+			req.opts.Resolve.KnownSizes[e.RemotePath] = e.Size
+		}
+	}
+	if s.needPass {
+		typed := s.in[mfSourcePass].Value()
+		pass := m.effectiveRemotePassword(typed)
+		if pass == "" {
+			return missing(mfSourcePass, "Falta a senha das fontes .tar.enc")
+		}
+		if typed != "" {
+			m.remotePass = typed
+		}
+		req.opts.Resolve.Password = pass
+	}
+	if s.stream {
+		if req.upload.RemoteDir == "" {
+			return missing(mfRemote, "Falta o destino (ex.: gdrive:Animes)")
+		}
+		if req.upload.Password == "" {
+			return missing(mfUploadPass, "Falta a senha do envio")
+		}
+		if err := req.upload.Check(); err != nil {
+			return missing(mfRemote, err.Error())
+		}
+	}
+	o := req.opts
+	req.key = fmt.Sprintf("%q %#v %#v %q %v %q", o.Video, o.Audio, o.Subs, o.Resolve.Password, o.IncludeCovers, o.Resolve.TempDir)
+	return req, true
+}
+
+// muxHold keeps a checked plan alive: the torrents, containers and temporary
+// files behind it last until its context ends, and then for as long as
+// something still uses it.
+type muxHold struct {
+	plan   *mux.Plan
+	ctx    context.Context
+	cancel context.CancelFunc
+	inUse  sync.Mutex
+	closed chan struct{}
+}
+
+func newMuxHold(ctx context.Context, cancel context.CancelFunc, plan *mux.Plan, onClosed func()) *muxHold {
+	h := &muxHold{plan: plan, ctx: ctx, cancel: cancel, closed: make(chan struct{})}
+	context.AfterFunc(ctx, func() {
+		h.inUse.Lock()
+		defer h.inUse.Unlock()
+		plan.Close()
+		close(h.closed)
+		onClosed()
+	})
+	return h
+}
+
+// use runs fn with the plan open, or not at all once it is closing.
+func (h *muxHold) use(fn func()) error {
+	h.inUse.Lock()
+	defer h.inUse.Unlock()
+	if err := h.ctx.Err(); err != nil {
+		return err
+	}
+	fn()
+	return nil
+}
+
+type msgMuxChecked struct {
+	seq     int
+	req     muxRequest
+	hold    *muxHold
+	view    muxPlanView
+	indexes map[string]*archive.ArchiveIndex
+	err     error
+}
+
+// checkMux finds, pairs and probes the sources in the background. A plan
+// already checked for the same sources is reused: only where the result goes
+// changed.
+func (m *Model) checkMux() tea.Cmd {
+	req, ok := m.readMuxForm()
+	if !ok {
+		return nil
+	}
+	s := &m.mux
+	s.err = ""
+	s.seq++
+	seq := s.seq
+	status := new(atomic.Pointer[string])
+	first := "Procurando os arquivos…"
+	status.Store(&first)
+	s.status = status
+	s.phase = muxChecking
+	s.req = req
+	m.modalScroll = 0
+
+	hold := s.hold
+	s.hold = nil
+	if hold != nil && s.key != req.key {
+		hold.cancel()
+		hold = nil
+	}
+	if hold != nil {
+		s.cancel = hold.cancel
+		return func() tea.Msg {
+			var view muxPlanView
+			err := hold.use(func() { view = newMuxPlanView(hold.ctx, hold.plan, req) })
+			return msgMuxChecked{seq: seq, req: req, hold: hold, view: view, err: err}
+		}
+	}
+
+	ctx, cancel := context.WithCancel(m.ctx)
+	s.cancel = cancel
+	prepare := m.muxPrepare
+	if prepare == nil {
+		prepare = mux.Prepare
+	}
+	wg := &m.muxWG
+	wg.Add(1) // until the plan is closed
+	return func() tea.Msg {
+		var mu sync.Mutex
+		indexes := make(map[string]*archive.ArchiveIndex)
+		opts := req.opts
+		opts.OnStatus = func(t string) { status.Store(&t) }
+		opts.Resolve.OnIndex = func(t string, idx *archive.ArchiveIndex) {
+			mu.Lock()
+			defer mu.Unlock()
+			indexes[t] = idx
+		}
+		plan, err := prepare(ctx, opts)
+		if err != nil {
+			cancel()
+			wg.Done()
+			return msgMuxChecked{seq: seq, err: err}
+		}
+		h := newMuxHold(ctx, cancel, plan, wg.Done)
+		var view muxPlanView
+		uerr := h.use(func() {
+			if err = plan.Analyze(ctx); err == nil {
+				view = newMuxPlanView(ctx, plan, req)
+			}
+		})
+		if err = errors.Join(err, uerr); err != nil {
+			cancel()
+			return msgMuxChecked{seq: seq, err: err}
+		}
+		return msgMuxChecked{seq: seq, req: req, hold: h, view: view, indexes: indexes}
+	}
+}
+
+func (m *Model) onMuxChecked(msg msgMuxChecked) {
+	if len(msg.indexes) > 0 && m.peekCache == nil {
+		m.peekCache = make(map[string]*archive.ArchiveIndex)
+	}
+	for t, idx := range msg.indexes {
+		if idx != nil {
+			m.peekCache[t] = idx
+		}
+	}
+	s := &m.mux
+	if msg.seq != s.seq {
+		if msg.hold != nil {
+			msg.hold.cancel() // cancelled or replaced meanwhile
+		}
+		return
+	}
+	s.cancel = nil
+	hidden := m.modal != ModalMux
+	if msg.err != nil {
+		s.phase = muxForm
+		s.err = msg.err.Error()
+		m.modalScroll = 0
+		if hidden {
+			m.setToast("Mesclagem: "+s.err, true)
+		}
+		return
+	}
+	s.phase = muxReview
+	s.hold, s.key, s.review, s.req = msg.hold, msg.req.key, msg.view, msg.req
+	s.cur = 0
+	if hidden {
+		m.setToast(fmt.Sprintf("Mesclagem conferida (%s) · M mostra", nEpisodes(len(s.review.chosen()))), false)
+	} else {
+		m.modalScroll = 0
+	}
+}
+
+func nEpisodes(n int) string {
+	if n == 1 {
+		return "1 episódio"
+	}
+	return fmt.Sprintf("%d episódios", n)
+}
+
+// --- What a plan will do ---
+
+type muxRow struct {
+	job    *mux.Job // nil for a file left out for lack of a pair
+	name   string
+	ep     string // "S01E05", shown first: narrow screens cut the name
+	reason string // why it is left out or can't be merged
+	from   []string
+	tracks string
+	notes  []string
+	exists bool // already saved by an earlier merge
+	off    bool // unmarked by the user
+}
+
+func (r *muxRow) usable() bool { return r.job != nil && r.reason == "" }
+
+type muxPlanView struct {
+	rows     []muxRow
+	target   string // folder or container the result goes to
+	warnings []string
+}
+
+// chosen returns the episodes that will be merged.
+func (v *muxPlanView) chosen() []*mux.Job {
+	var out []*mux.Job
+	for i := range v.rows {
+		if r := &v.rows[i]; r.usable() && !r.off {
+			out = append(out, r.job)
+		}
+	}
+	return out
+}
+
+func newMuxPlanView(ctx context.Context, plan *mux.Plan, req muxRequest) muxPlanView {
+	v := muxPlanView{target: req.dest, warnings: slices.Clone(plan.Warnings)}
+	if req.stream {
+		v.target = plan.UploadTarget(req.upload)
+		if found, ok := plan.FindUploaded(ctx, req.upload); ok {
+			w := "Já existe no remoto e será substituído: " + found
+			if found != v.target {
+				w = "Já existe outro no remoto: " + found
+			}
+			v.warnings = append(v.warnings, w)
+		}
+	}
+	for i, p := range plan.Pairs() {
+		j := plan.Jobs[i]
+		r := muxRow{job: j, name: p.Rel, ep: p.Episode, tracks: j.Tracks(), notes: j.Notes(), from: []string{"vídeo: " + p.Video}}
+		if p.Audio != "" {
+			r.from = append(r.from, "áudio: "+p.Audio)
+		}
+		for _, sub := range p.Subs {
+			r.from = append(r.from, "legenda: "+sub)
+		}
+		if j.Err != nil {
+			r.reason = j.Err.Error()
+		}
+		if !req.stream {
+			dst, exists := j.Destination(req.dest)
+			r.name = path.Join(path.Dir(p.Rel), lastSeg(strings.ReplaceAll(dst, "\\", "/")))
+			r.exists = exists
+		}
+		v.rows = append(v.rows, r)
+	}
+	for _, u := range plan.Unpaired {
+		v.rows = append(v.rows, muxRow{name: u.Name, ep: u.Episode, reason: u.Reason})
+	}
+	return v
+}
+
+// muxSpace checks the temporary space an upload of the marked episodes takes.
+func (m *Model) muxSpace() (warning string, err error) {
+	s := &m.mux
+	if !s.req.stream || s.hold == nil {
+		return "", nil
+	}
+	plan := s.hold.plan
+	all := plan.Jobs
+	plan.Jobs = s.review.chosen()
+	defer func() { plan.Jobs = all }()
+	return plan.CheckSpace(s.req.tempRemote)
+}
+
+// startMux queues the merge of the marked episodes and empties the form.
+func (m *Model) startMux() {
+	s := &m.mux
+	jobs := s.review.chosen()
+	if s.hold == nil || len(jobs) == 0 {
+		m.setToast("Nenhum episódio para mesclar", true)
+		return
+	}
+	if _, err := m.muxSpace(); err != nil {
+		m.setToast(err.Error(), true)
+		return
+	}
+	hold, req := s.hold, s.req
+	s.hold = nil
+	hold.plan.Jobs = jobs
+
+	root, _, _ := strings.Cut(jobs[0].Rel, "/")
+	label := "↓ Mux " + root
+	if req.stream {
+		label = "↑ Mux " + nonEmptyStr(req.upload.ContainerName, root)
+	}
+	job := m.enqueueJob("mux", label, func(ctx context.Context, j *TransferJob) {
+		// The next job in the queue gets the disk and the network this one
+		// was using.
+		defer func() {
+			hold.cancel()
+			<-hold.closed
+		}()
+		var err error
+		if uerr := hold.use(func() { err = runMux(ctx, hold.plan, req, j.Tracker) }); uerr != nil {
+			err = uerr
+		}
+		if err != nil {
+			if st := j.Tracker.Snapshot().Stage; st != transfer.StageError && st != transfer.StageCancelled {
+				j.Tracker.SetError(err)
+			}
+		}
+	})
+	// A job taken off the queue never runs: its plan is closed here.
+	m.jobsMu.Lock()
+	cancel := job.Cancel
+	job.Cancel = func() {
+		cancel()
+		hold.cancel()
+	}
+	m.jobsMu.Unlock()
+
+	s.last = s.src
+	s.src = [muxRoles][]string{}
+	s.hand = nil
+	s.phase = muxForm
+	s.review = muxPlanView{}
+	s.force = false
+	for _, f := range []muxField{mfAudioDelay, mfSubsDelay, mfContainer} { // they belong to these sources
+		s.in[f].SetValue("")
+	}
+	s.sourcesChanged()
+	m.modal = ModalNone
+	m.tab = TabTransfers
+}
+
+func runMux(ctx context.Context, plan *mux.Plan, req muxRequest, tracker *transfer.Tracker) error {
+	if req.stream {
+		opts := req.upload
+		opts.Tracker = tracker
+		_, err := plan.Stream(ctx, opts, req.tempRemote)
+		return err
+	}
+	res, err := plan.Download(ctx, mux.DownloadOptions{DestDir: req.dest, Force: req.force, Tracker: tracker})
+	if err == nil && len(res.Failed) > 0 {
+		f := res.Failed[0]
+		err = fmt.Errorf("%d de %d não mesclado(s): %s: %w", len(res.Failed), len(plan.Jobs), path.Base(f.Name), f.Err)
+	}
+	return err
+}
+
+// --- Keys ---
+
+func (m *Model) handleMuxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	s := &m.mux
+	switch s.phase {
+	case muxChecking:
+		switch msg.String() {
+		case "esc", "q":
+			m.closeMux()
+		case "x", "delete":
+			m.stopMux()
+			m.setToast("Conferência cancelada", false)
+		}
+		return m, nil
+	case muxReview:
+		m.handleMuxReviewKey(msg.String())
+		return m, nil
+	}
+	if s.typing {
+		return m, m.handleMuxTyping(msg)
+	}
+
+	key := msg.String()
+	switch key {
+	case "esc":
+		m.closeMux()
+		return m, nil
+	case "tab", "down":
+		s.moveFocus(1)
+		return m, nil
+	case "shift+tab", "up":
+		s.moveFocus(-1)
+		return m, nil
+	}
+	if role, ok := s.focus.role(); ok {
+		m.handleMuxSourceKey(role, key)
+		return m, nil
+	}
+	if key == "enter" {
+		return m, m.checkMux()
+	}
+	if in := s.in[s.focus]; in != nil {
+		prev := *in
+		next, cmd := in.Update(msg)
+		if (s.focus == mfAudioDelay || s.focus == mfSubsDelay) && !reDelay.MatchString(next.Value()) {
+			next = prev
+		}
+		*in = next
+		return m, cmd
+	}
+	switch key {
+	case "j":
+		s.moveFocus(1)
+	case "k":
+		s.moveFocus(-1)
+	case "q":
+		m.closeMux()
+	case " ", "left", "right", "h", "l":
+		switch s.focus {
+		case mfAudioKeep:
+			s.keep[muxAudio] = !s.keep[muxAudio]
+		case mfSubsKeep:
+			s.keep[muxSubs] = !s.keep[muxSubs]
+		case mfOutput:
+			s.stream = !s.stream
+		case mfForce:
+			s.force = !s.force
+		case mfCovers:
+			s.covers = !s.covers
+		case mfCheck:
+			if key == " " {
+				return m, m.checkMux()
+			}
+		}
+	}
+	return m, nil
+}
+
+var reDelay = regexp.MustCompile(`^-?\d*$`)
+
+// handleMuxSourceKey handles the keys of a role's row.
+func (m *Model) handleMuxSourceKey(role muxRole, key string) {
+	s := &m.mux
+	switch key {
+	case "enter", " ":
+		if len(s.hand) == 0 {
+			s.startTyping()
+			return
+		}
+		m.useMuxHand(role)
+	case "v", "a", "l": // straight to a role, wherever the focus is
+		f := map[string]muxField{"v": mfVideo, "a": mfAudio, "l": mfSubs}[key]
+		s.setFocus(f)
+		role, _ = f.role()
+		m.handleMuxSourceKey(role, "enter")
+	case "+":
+		s.startTyping()
+	case "x", "delete", "backspace":
+		s.src[role] = nil
+		s.sourcesChanged()
+	case "left":
+		if n := len(s.hand); n > 1 {
+			s.handAt = (s.handAt + n) % (n + 1)
+		}
+	case "right":
+		if n := len(s.hand); n > 1 {
+			s.handAt = (s.handAt + 1) % (n + 1)
+		}
+	case "r":
+		if s.empty() {
+			for r := range s.src {
+				s.src[r] = slices.Clone(s.last[r])
+			}
+			s.sourcesChanged()
+			if !s.empty() {
+				s.setFocus(mfCheck)
+			}
+		}
+	case "j":
+		s.moveFocus(1)
+	case "k":
+		s.moveFocus(-1)
+	case "q":
+		m.closeMux()
+	}
+}
+
+func (s *muxState) startTyping() {
+	s.typing = true
+	s.typeIn.SetValue("")
+	s.typeIn.Focus()
+}
+
+func (m *Model) handleMuxTyping(msg tea.KeyMsg) tea.Cmd {
+	s := &m.mux
+	switch msg.String() {
+	case "esc":
+		s.typing = false
+		return nil
+	case "enter":
+		s.typing = false
+		if t := muxSources([]string{paths.NormalizeTargetLine(s.typeIn.Value())}); len(t) > 0 {
+			role, _ := s.focus.role()
+			m.addMuxSource(role, t)
+		}
+		return nil
+	}
+	var cmd tea.Cmd
+	s.typeIn, cmd = s.typeIn.Update(msg)
+	return cmd
+}
+
+// useMuxHand gives what is at hand to role, or takes it back when role
+// already has it.
+func (m *Model) useMuxHand(role muxRole) {
+	s := &m.mux
+	hand := s.handTargets()
+	has := func(t string) bool { return slices.Contains(s.src[role], t) }
+	if !slices.ContainsFunc(hand, func(t string) bool { return !has(t) }) {
+		s.src[role] = slices.DeleteFunc(slices.Clone(s.src[role]), func(t string) bool { return slices.Contains(hand, t) })
+		s.sourcesChanged()
+		return
+	}
+	if !m.addMuxSource(role, hand) {
+		return
+	}
+	// Used marks would otherwise be at hand again for the next source.
+	if s.handMark {
+		for _, t := range hand {
+			delete(m.selected, t)
+		}
+	}
+	if s.handPeek {
+		m.peekSelected = make(map[string]bool)
+	}
+}
+
+// addMuxSource adds targets to role and moves on to the next row.
+func (m *Model) addMuxSource(role muxRole, targets []string) bool {
+	s := &m.mux
+	if role == muxVideo {
+		for _, r := range []muxRole{muxAudio, muxSubs} {
+			s.src[r] = slices.DeleteFunc(slices.Clone(s.src[r]), func(t string) bool { return slices.Contains(targets, t) })
+		}
+	} else if slices.ContainsFunc(targets, func(t string) bool { return slices.Contains(s.src[muxVideo], t) }) {
+		m.setToast("Essa já é a fonte do vídeo", true)
+		return false
+	}
+	for _, t := range targets {
+		if !slices.Contains(s.src[role], t) {
+			s.src[role] = append(slices.Clone(s.src[role]), t)
+		}
+	}
+	s.sourcesChanged()
+	s.moveFocus(1)
+	return true
+}
+
+func (m *Model) handleMuxReviewKey(key string) {
+	s := &m.mux
+	n := len(s.review.rows)
+	switch key {
+	case "esc", "backspace", "left", "h", "q":
+		s.phase = muxForm
+		s.setFocus(mfCheck)
+		m.modalScroll = 0
+	case "up", "k":
+		s.cur = max(0, s.cur-1)
+	case "down", "j":
+		s.cur = min(max(0, n-1), s.cur+1)
+	case "pgup":
+		s.cur = max(0, s.cur-8)
+	case "pgdown":
+		s.cur = min(max(0, n-1), s.cur+8)
+	case "g", "home":
+		s.cur = 0
+	case "G", "end":
+		s.cur = max(0, n-1)
+	case " ":
+		if s.cur < n && s.review.rows[s.cur].usable() {
+			s.review.rows[s.cur].off = !s.review.rows[s.cur].off
+		}
+	case "a":
+		off := len(s.review.chosen()) > 0
+		for i := range s.review.rows {
+			s.review.rows[i].off = off
+		}
+	case "enter":
+		m.startMux()
+	}
+}
+
+// --- Rendering ---
+
+// muxChip is the header reminder that sources were gathered.
+func (m *Model) muxChip(w int) string {
+	s := &m.mux
+	state := ""
+	switch {
+	case s.phase == muxChecking:
+		state = m.spin()
+	case s.phase == muxReview:
+		state = glyphOK
+	case s.empty():
+		return ""
+	default:
+		for r := range s.src {
+			if len(s.src[r]) > 0 {
+				state += [muxRoles]string{"V", "A", "L"}[r]
+			}
+		}
+	}
+	name := " mux "
+	if w < 46 {
+		name = " M:"
+	}
+	return lipgloss.NewStyle().Bold(true).Foreground(colorText).Background(colorAccentDim).Render(name + state + " ")
+}
+
+// muxLabel names a source, with enough of its path to tell a season folder's
+// anime.
+func (m *Model) muxLabel(t string) string {
+	badge, name, _ := paths.FormatTargetDisplay(t)
+	pt := paths.ParseTarget(t)
+	switch {
+	case pt.Kind == paths.TargetNyaa:
+		if title := m.nyaaTitleCache[t]; title != "" && pt.InnerPath == "" {
+			name = title
+		}
+	case pt.Kind != paths.TargetRemotePartial:
+		full := strings.TrimRight(strings.ReplaceAll(nonEmptyStr(pt.LocalPath, pt.AnitsuPath), "\\", "/"), "/")
+		if parent := path.Base(path.Dir(full)); parent != "." && parent != "/" {
+			name = parent + "/" + path.Base(full)
+		}
+	}
+	return badge + " " + name
+}
+
+func (m *Model) viewMuxModal(w, h, boxW, innerW int) string {
+	switch m.mux.phase {
+	case muxChecking:
+		return m.viewMuxChecking(w, h, boxW, innerW)
+	case muxReview:
+		return m.viewMuxReview(w, h, boxW, innerW)
+	}
+	return m.viewMuxForm(w, h, boxW, innerW)
+}
+
+const muxTitle = "Juntar faixas (mux)"
+
+// wrapped renders prose in st, in at most maxLines lines (0: all) of innerW.
+func wrapped(st lipgloss.Style, text string, innerW, maxLines int) []string {
+	var out []string
+	for i, l := range strings.Split(wrapWords(text, innerW), "\n") {
+		if maxLines > 0 && i >= maxLines {
+			break
+		}
+		out = append(out, st.Render(l))
+	}
+	return out
+}
+
+func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
+	s := &m.mux
+	var lines []string
+	if s.err != "" {
+		lines = append(append(lines, wrapped(styleRed, glyphErr+" "+s.err, innerW, 6)...), "")
+	}
+
+	// What Enter would use.
+	hand := s.handTargets()
+	switch {
+	case len(hand) == 1:
+		head := "Em mãos:"
+		if len(s.hand) > 1 {
+			head = fmt.Sprintf("Em mãos ‹%d/%d›:", s.handAt, len(s.hand))
+		}
+		lines = append(lines, styleCyan.Render(head))
+		lines = append(lines, wrapped(styleRowNormal, m.muxLabel(hand[0]), innerW, 3)...)
+	case len(hand) > 1:
+		lines = append(lines, styleCyan.Render(fmt.Sprintf("Em mãos: %d marcados", len(hand))),
+			styleDim.Render(truncW("←→ escolhe um só", innerW)))
+	default:
+		lines = append(lines, wrapped(styleDim, "Abra com M sobre um item de outra aba para usá-lo como fonte, ou digite uma com +.", innerW, 0)...)
+		if s.empty() && len(s.last[muxVideo]) > 0 {
+			lines = append(lines, styleDim.Render(truncW("r repete as últimas fontes", innerW)))
+		}
+	}
+	lines = append(lines, "")
+
+	focusLine := -1
+	add := func(f muxField, text string) {
+		st, mark := styleMuted, "  "
+		if f == s.focus {
+			st, mark = styleAccent, "› "
+			focusLine = len(lines)
+		}
+		lines = append(lines, st.Render(truncW(mark+text, innerW)))
+	}
+	check := func(on bool, text string) string {
+		if on {
+			return "[✓] " + text
+		}
+		return "[ ] " + text
+	}
+	inline := func(f muxField, text string) {
+		in := s.in[f]
+		in.Width = max(6, innerW-ansi.StringWidth(text)-3)
+		add(f, text)
+		lines[len(lines)-1] += in.View()
+	}
+	below := func(f muxField, text string) {
+		in := s.in[f]
+		in.Width = max(12, innerW-3)
+		add(f, text)
+		lines = append(lines, "  "+in.View())
+		if f == s.focus {
+			focusLine++
+		}
+	}
+	source := func(f muxField, name, none string) {
+		role, _ := f.role()
+		add(f, name)
+		src := s.src[role]
+		if len(src) == 0 {
+			lines = append(lines, styleDim.Render(truncW("  – "+none, innerW)))
+		}
+		perItem := 1
+		if f == s.focus {
+			perItem = 3
+		}
+		for i, t := range src {
+			if i == 3 && len(src) > 4 {
+				lines = append(lines, styleMuted.Render(fmt.Sprintf("    e mais %d", len(src)-i)))
+				break
+			}
+			label := m.muxLabel(t)
+			if perItem == 1 {
+				label = truncW(label, innerW-4)
+			}
+			for li, l := range strings.Split(wrapHard(label, innerW-4), "\n") {
+				if li >= perItem {
+					break
+				}
+				mark := "    "
+				if li == 0 {
+					mark = styleGreen.Render("  " + glyphOK + " ")
+				}
+				lines = append(lines, mark+styleRowNormal.Render(l))
+			}
+		}
+		if f == s.focus && s.typing {
+			s.typeIn.Width = max(12, innerW-5)
+			lines = append(lines, styleAccent.Render("  + ")+s.typeIn.View())
+			focusLine = len(lines) - 1
+		}
+	}
+
+	for _, f := range s.fields() {
+		switch f {
+		case mfVideo:
+			source(f, "Vídeo", "escolha a fonte")
+		case mfAudio:
+			source(f, "Áudio", "o do próprio vídeo")
+		case mfSubs:
+			source(f, "Legendas", "as do próprio vídeo")
+		case mfAudioLang, mfSubsLang:
+			inline(f, "  Idiomas: ")
+		case mfAudioDelay, mfSubsDelay:
+			inline(f, "  Atraso (ms): ")
+		case mfAudioKeep:
+			add(f, "  "+check(s.keep[muxAudio], "Manter o do vídeo"))
+		case mfSubsKeep:
+			add(f, "  "+check(s.keep[muxSubs], "Manter as do vídeo"))
+		case mfOutput:
+			lines = append(lines, "")
+			out := "salvar em pasta"
+			if s.stream {
+				out = "enviar .tar.enc"
+			}
+			add(f, "Saída: ‹ "+out+" ›")
+		case mfDest:
+			below(f, "Pasta:")
+		case mfForce:
+			add(f, check(s.force, "Refazer já mesclados"))
+		case mfRemote:
+			below(f, "Destino rclone:")
+		case mfContainer:
+			below(f, "Contêiner (opcional):")
+		case mfUploadPass:
+			below(f, "Senha do envio:")
+		case mfSourcePass:
+			below(f, "Senha das fontes .tar.enc:")
+		case mfCovers:
+			add(f, check(s.covers, "Incluir capas"))
+		case mfCheck:
+			lines = append(lines, "")
+			add(f, "▶ Conferir os pares")
+		}
+	}
+
+	wide := innerW >= 56
+	hint := "↵ Conferir · ↑↓ · Esc"
+	switch _, isSource := s.focus.role(); {
+	case s.typing:
+		hint = "↵ Adicionar · Esc Cancelar"
+	case isSource && len(hand) > 0 && wide:
+		hint = "Enter Usar · v/a/l Vídeo/áudio/leg. · + Digitar · x Limpar"
+	case isSource && len(hand) > 0:
+		hint = "↵ Usar · v/a/l · + · x · Esc"
+	case isSource:
+		hint = "↵ Digitar · x Limpar · Esc"
+	case s.focus == mfOutput, s.focus == mfAudioKeep, s.focus == mfSubsKeep, s.focus == mfForce, s.focus == mfCovers:
+		hint = "␣ Trocar · ↵ Conferir · Esc"
+	}
+	return m.renderScrollableModal(w, h, boxW, muxTitle, lines, hint, focusLine)
+}
+
+func (m *Model) viewMuxChecking(w, h, boxW, innerW int) string {
+	s := &m.mux
+	status := ""
+	if s.status != nil {
+		if p := s.status.Load(); p != nil {
+			status = *p
+		}
+	}
+	lines := wrapped(styleCyan, m.spin()+" "+status, innerW, 3)
+	lines = append(lines, "")
+	note := "Só os cabeçalhos são lidos agora. Você confere os pares antes de mesclar."
+	if player.NeedsFor(s.targets()).Torrent {
+		note += " Torrents podem levar alguns minutos para achar peers."
+	}
+	lines = append(lines, wrapped(styleDim, note, innerW, 0)...)
+	return m.renderScrollableModal(w, h, boxW, muxTitle, lines, "x Cancelar · Esc Ocultar", -1)
+}
+
+func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
+	s := &m.mux
+	v := &s.review
+	jobs := v.chosen()
+	total, usable := 0, 0
+	var size int64
+	for i := range v.rows {
+		if v.rows[i].job != nil {
+			total++
+		}
+		if v.rows[i].usable() {
+			usable++
+		}
+	}
+	for _, j := range jobs {
+		size += j.Size()
+	}
+
+	head := styleCyan.Render(truncW(fmt.Sprintf("%d de %s · lê %s", len(jobs), nEpisodes(total), transfer.FormatBytes(size)), innerW))
+	switch {
+	case total == 0:
+		head = styleRed.Render(truncW("Nenhum episódio formou par", innerW))
+	case usable == 0:
+		head = styleRed.Render(truncW("Nenhum par pode ser mesclado", innerW))
+	}
+	lines := []string{head}
+	if usable > 0 {
+		lines = append(lines, styleMuted.Render("→ "+truncLeft(v.target, innerW-2)))
+	}
+	for _, warn := range v.warnings {
+		lines = append(lines, wrapped(styleAmber, "⚠ "+warn, innerW, 3)...)
+	}
+	switch warn, err := m.muxSpace(); {
+	case err != nil:
+		lines = append(lines, wrapped(styleRed, glyphErr+" "+err.Error(), innerW, 6)...)
+	case warn != "":
+		lines = append(lines, wrapped(styleAmber, "⚠ "+warn, innerW, 6)...)
+	}
+	lines = append(lines, "")
+
+	focusStart, focusEnd := -1, -1
+	rowW := max(10, innerW-2)
+	leftOut := false
+	for i := range v.rows {
+		r := &v.rows[i]
+		if r.job == nil && !leftOut {
+			leftOut = true
+			if i > 0 {
+				lines = append(lines, "")
+			}
+			lines = append(lines, styleAmber.Render(truncW(fmt.Sprintf("Sem par, ficam de fora (%d):", len(v.rows)-i), innerW)))
+		}
+		mark, markSt := glyphChecked, styleGreen
+		switch {
+		case r.job == nil:
+			mark, markSt = "–", styleDim
+		case r.reason != "":
+			mark, markSt = glyphErr, styleRed
+		case r.off:
+			mark, markSt = glyphUnchecked, styleDim
+		}
+		if i != s.cur {
+			name := path.Base(r.name)
+			if r.ep != "" {
+				name = r.ep + " · " + name
+			}
+			tail := ""
+			switch {
+			case len(r.notes) > 0 && r.reason == "":
+				tail = " ⚠"
+			case r.exists && !s.req.force:
+				tail = " (já existe)"
+			}
+			st := styleRowNormal
+			if !r.usable() || r.off {
+				st = styleMuted
+			}
+			lines = append(lines, "  "+markSt.Render(mark)+" "+st.Render(truncW(name, max(8, innerW-4-ansi.StringWidth(tail))))+styleAmber.Render(tail))
+			continue
+		}
+
+		focusStart = len(lines)
+		block := func(st lipgloss.Style, indent, text string, maxLines int) {
+			for li, l := range strings.Split(wrapWords(text, rowW-len(indent)), "\n") {
+				if maxLines > 0 && li >= maxLines {
+					break
+				}
+				lines = append(lines, styleAccent.Render("┃ ")+st.Background(colorHighlight).Width(rowW).Render(indent+l))
+			}
+		}
+		block(styleRowFocused, "", mark+" "+r.name, 4)
+		for _, f := range r.from {
+			block(styleRowFocusedMuted, "  ", f, 2)
+		}
+		if r.reason != "" {
+			block(styleRed, "  ", r.reason, 6)
+		} else {
+			block(styleRowNormal, "  ", "= "+r.tracks, 5)
+		}
+		for _, n := range r.notes {
+			block(styleAmber, "  ", "⚠ "+n, 4)
+		}
+		if r.exists {
+			what := "já existe: será pulado"
+			if s.req.force {
+				what = "já existe: será refeito"
+			}
+			block(styleAmber, "  ", what, 2)
+		}
+		focusEnd = len(lines) - 1
+	}
+
+	// Keep the whole focused block in view, as the playback window does.
+	if focusStart >= 0 {
+		avail := max(2, h-2-modalPadV(h)*2)
+		switch {
+		case s.cur == 0 && focusEnd < avail:
+			m.modalScroll = 0 // with the summary above it
+		case focusStart < m.modalScroll:
+			m.modalScroll = max(0, focusStart-1)
+		case focusEnd >= m.modalScroll+avail:
+			m.modalScroll = max(0, min(focusStart, focusEnd+1-avail))
+		}
+	}
+	verb := "Mesclar"
+	if s.req.stream {
+		verb = "Enviar"
+	}
+	hint := "Esc Voltar às fontes"
+	if usable > 0 {
+		hint = "↵ " + verb + " · ␣ Tirar · Esc"
+		if innerW >= 56 {
+			hint = "Enter " + verb + " · Espaço Tirar/pôr · a Todos · Esc Fontes"
+		}
+	}
+	return m.renderScrollableModal(w, h, boxW, "Conferir pares", lines, hint, -1)
+}

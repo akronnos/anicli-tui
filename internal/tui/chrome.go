@@ -33,6 +33,7 @@ type frameInfo struct {
 	tabsY      int
 	tabSlots   []tabSlot
 	selBadge   [2]int // header "● N" chip x-range (x1 == 0: none)
+	muxBadge   [2]int // header "mux" chip x-range (x1 == 0: none)
 	miniY      int
 	footerY    int
 	footerHits []hitZone
@@ -239,6 +240,11 @@ func (m *Model) viewHeader(w int) string {
 		chip := styleBadgeSel.Render(label)
 		left += bar.Render(" ") + chip
 		m.frame.selBadge = [2]int{x0, x0 + ansi.StringWidth(chip)}
+	}
+	if chip := m.muxChip(w); chip != "" {
+		x0 := ansi.StringWidth(left) + 1
+		left += bar.Render(" ") + chip
+		m.frame.muxBadge = [2]int{x0, x0 + ansi.StringWidth(chip)}
 	}
 
 	user := strings.TrimSpace(m.userName)
@@ -571,7 +577,7 @@ func (m *Model) isAnimating() bool {
 	return m.hasAnimatedJob() || m.authLoading || m.dirLoading || m.gSearchLoading ||
 		m.catLoading || m.wsLoading || m.remoteLoading || m.peekLoading ||
 		m.inspectLoading || m.sizeLoading || m.streamSizeLoading || m.nyaaLoading || m.tosho.loading ||
-		m.malLoading || m.syncLoading ||
+		m.malLoading || m.syncLoading || m.mux.phase == muxChecking ||
 		(m.modal == ModalCover && len(m.cover.loading) > 0) // viewer spinner
 }
 

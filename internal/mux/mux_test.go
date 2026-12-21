@@ -23,6 +23,7 @@ import (
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/nyaa"
+	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
 )
@@ -321,6 +322,76 @@ func TestMergeAcrossSources(t *testing.T) {
 		}
 		check(t, n, write(t, filepath.Join(t.TempDir(), "x.mkv"), string(data)))
 	}
+}
+
+// Episodes picked one by one, and a dub from another folder of the same
+// release: the torrent, then the container, is opened once for all of them.
+func TestSourcesInOneReleaseShareASession(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	release := filepath.Join(t.TempDir(), "[Grp] Show (1080p)")
+	for _, n := range []string{"1", "2", "3"} {
+		makeVideo(t, filepath.Join(release, "[Grp] Show - 0"+n+".mkv"), "3"+n, "jpn")
+		makeVideo(t, filepath.Join(release, "Dub", "[Grp] Show - 0"+n+" [Dub].mkv"), "5"+n, "por")
+	}
+	check := func(t *testing.T, opts Options) {
+		t.Helper()
+		p := prepared(t, ctx, opts)
+		if len(p.sessions) != 1 {
+			t.Errorf("%d sessions for one source", len(p.sessions))
+		}
+		pairs := p.Pairs()
+		if len(pairs) != 2 || len(p.Unpaired) != 1 || !strings.Contains(p.Unpaired[0].Name, "Show - 03 [Dub]") {
+			t.Fatalf("pairs = %+v, unpaired = %+v", pairs, p.Unpaired)
+		}
+		dest := t.TempDir()
+		res, err := p.Download(ctx, DownloadOptions{DestDir: dest})
+		if err != nil || len(res.Files) != 2 || len(res.Failed) != 0 {
+			t.Fatalf("Download = %+v, %v", res, err)
+		}
+		for i, out := range res.Files {
+			n := string(rune('1' + i))
+			if streamMD5(t, out, "v:0") != streamMD5(t, filepath.Join(release, "[Grp] Show - 0"+n+".mkv"), "v:0") ||
+				streamMD5(t, out, "a:0") != streamMD5(t, filepath.Join(release, "Dub", "[Grp] Show - 0"+n+" [Dub].mkv"), "a:0") {
+				t.Errorf("%s has the wrong tracks", filepath.Base(out))
+			}
+		}
+	}
+
+	t.Run("torrent", func(t *testing.T) {
+		torrentFile, seeder := seedTorrent(t, release)
+		check(t, Options{
+			Video: []string{"nyaa:" + torrentFile + "|[Grp] Show - 01.mkv", "nyaa:" + torrentFile + "|[Grp] Show - 02.mkv"},
+			Audio: TrackSource{Targets: []string{"nyaa:" + torrentFile + "|Dub"}},
+			Resolve: player.ResolveOptions{
+				TempDir: t.TempDir(), TorrentPeers: seeder.PeerInfo(), DisableTorrentNet: true,
+			},
+		})
+	})
+	t.Run("container", func(t *testing.T) {
+		if _, err := exec.LookPath("rclone"); err != nil {
+			t.Skip("rclone indisponível")
+		}
+		var plan paths.Plan
+		_ = filepath.WalkDir(release, func(f string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				st, _ := d.Info()
+				rel, _ := filepath.Rel(filepath.Dir(release), f)
+				plan.Items = append(plan.Items, paths.PlannedItem{LocalPath: f, RelPath: filepath.ToSlash(rel), Size: st.Size()})
+			}
+			return nil
+		})
+		up, err := transfer.StreamToRemote(ctx, nil, plan, transfer.StreamOptions{RemoteDir: t.TempDir(), ContainerName: "Show", Password: "pw", Flat: true, DriveChunkSize: "8M"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := "remote:" + up.RemoteTarget + "|" + filepath.Base(release) + "/"
+		check(t, Options{
+			Video:   []string{in + "[Grp] Show - 01.mkv", in + "[Grp] Show - 02.mkv", in + "[Grp] Show - 01.mkv"},
+			Audio:   TrackSource{Targets: []string{in + "Dub"}},
+			Resolve: player.ResolveOptions{TempDir: t.TempDir(), Password: "pw"},
+		})
+	})
 }
 
 func TestDownloadNeverReplacesASource(t *testing.T) {

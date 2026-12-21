@@ -1,0 +1,490 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+
+	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/archive"
+	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/mux"
+	"anicli-tui/internal/nyaa"
+	"anicli-tui/internal/paths"
+	"anicli-tui/internal/transfer"
+)
+
+func muxTestModel(t *testing.T, w, h int) *Model {
+	t.Helper()
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+	t.Setenv("ANICLI_PASSWORD", "")
+	m := NewModel(context.Background())
+	m.authLoading = false
+	m.loggedIn = true
+	m.settings.DefaultPassword = ""
+	m.settings.DefaultRemote = ""
+	m.settings.TempRemote = ""
+	m.settings.IncludeCovers = false
+	m.settings.TempDir = t.TempDir()
+	m.settings.DownloadDir = t.TempDir()
+	m.Update(tea.WindowSizeMsg{Width: w, Height: h})
+	t.Cleanup(func() { m.shutdown(5 * time.Second) })
+	return m
+}
+
+// keys sends key presses by name ("enter", "down") or as typed text.
+func keys(m *Model, ks ...string) tea.Cmd {
+	var cmd tea.Cmd
+	for _, k := range ks {
+		_, cmd = m.Update(keyMsgFromString(k))
+	}
+	return cmd
+}
+
+func screen(m *Model) string { return ansi.Strip(m.View()) }
+
+func TestMuxWindowGathersSourcesAcrossTabs(t *testing.T) {
+	m := muxTestModel(t, 36, 60)
+	var got mux.Options
+	m.muxPrepare = func(_ context.Context, opts mux.Options) (*mux.Plan, error) {
+		got = opts
+		return nil, errors.New("fonte fora do ar")
+	}
+
+	// Video: a Nyaa release.
+	m.tab, m.searchSource = TabSearch, searchNyaa
+	release := nyaa.TorrentItem{ID: "123", Title: "[Sub] Frieren (01-28) [1080p]", ViewURL: "https://nyaa.si/view/123"}
+	m.nyaaItems = []nyaa.TorrentItem{release}
+	video := []string{torrentItemTarget(release)}
+	keys(m, "M")
+	if m.modal != ModalMux || m.mux.focus != mfVideo || !strings.Contains(screen(m), "[Nyaa] [Sub] Frieren (01-28)") {
+		t.Fatalf("M did not bring the release:\n%s", screen(m))
+	}
+	keys(m, "enter")
+	if !slices.Equal(m.mux.src[muxVideo], video) || m.mux.focus != mfAudio {
+		t.Fatalf("video = %q, focus %d", m.mux.src[muxVideo], m.mux.focus)
+	}
+	keys(m, "enter") // a second Enter must not make it the audio source too
+	if len(m.mux.src[muxAudio]) != 0 || !m.statusIsErr {
+		t.Fatalf("the video's own source was taken for audio: %q", m.mux.src[muxAudio])
+	}
+	keys(m, "esc")
+	if m.modal != ModalNone || !strings.Contains(strings.Split(screen(m), "\n")[0], "M:V") {
+		t.Fatalf("no reminder in the header:\n%s", screen(m))
+	}
+
+	// Audio: a folder of the Acervo. The header chip opens the window too.
+	m.tab = TabBrowser
+	m.applyListing(&anitsu.DirectoryListing{Path: "Animes/Letra F/Frieren", Files: []anitsu.FileInfo{{Name: "Season 1", IsDirectory: true}}})
+	m.View()
+	m.Update(tea.MouseMsg{X: m.frame.muxBadge[0], Y: 0, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if m.modal != ModalMux || m.mux.focus != mfAudio || !strings.Contains(screen(m), "[Anitsu] Frieren/Season 1") {
+		t.Fatalf("focus %d:\n%s", m.mux.focus, screen(m))
+	}
+	keys(m, "enter")
+	keys(m, strings.Split("por,jpn", "")...)
+	keys(m, "down")
+	keys(m, strings.Split("-5x0", "")...) // x is no number
+	keys(m, "down", " ", "esc")
+
+	// Subtitles: one of two marked local files; the other stays marked.
+	dir := t.TempDir()
+	subs := []string{filepath.Join(dir, "a.srt"), filepath.Join(dir, "b.srt")}
+	for _, s := range subs {
+		if err := os.WriteFile(s, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m.selected[paths.FormatLocalTarget(s)] = true
+	}
+	m.tab = TabLocal
+	keys(m, "M")
+	if m.mux.focus != mfSubs || !strings.Contains(screen(m), "2 marcados") {
+		t.Fatalf("focus %d:\n%s", m.mux.focus, screen(m))
+	}
+	keys(m, "right", "right", "enter")
+	if want := []string{paths.FormatLocalTarget(subs[1])}; !slices.Equal(m.mux.src[muxSubs], want) || !m.selected["local:"+subs[0]] || len(m.selected) != 1 {
+		t.Fatalf("subs = %q, still marked %v", m.mux.src[muxSubs], m.selected)
+	}
+	keys(m, "up", "enter") // the same item again takes it back
+	if len(m.mux.src[muxSubs]) != 0 {
+		t.Fatalf("Enter did not take the source back: %q", m.mux.src[muxSubs])
+	}
+	m.mux.setFocus(mfAudio)
+	keys(m, "l", "l") // straight to the role; then it is text for its language
+	if m.mux.focus != mfSubsLang || len(m.mux.src[muxSubs]) != 1 {
+		t.Fatalf("l: focus %d, subs %q", m.mux.focus, m.mux.src[muxSubs])
+	}
+	m.mux.in[mfSubsLang].SetValue("")
+	keys(m, "up", "enter", "+")
+	keys(m, strings.Split("tosho:456", "")...)
+	keys(m, "enter")
+	if !slices.Equal(m.mux.src[muxSubs], []string{"tosho:456"}) {
+		t.Fatalf("typed source = %q", m.mux.src[muxSubs])
+	}
+
+	// The check gets all of it, and its failure is shown in the form.
+	_, cmd := m.Update(keyMsgFromString("enter"))
+	if m.mux.phase != muxChecking || !strings.Contains(screen(m), "Procurando") {
+		t.Fatalf("not checking:\n%s", screen(m))
+	}
+	msg, ok := next[msgMuxChecked](runCmd(cmd), 5*time.Second)
+	if !ok {
+		t.Fatal("no answer from the check")
+	}
+	m.Update(msg)
+	wantAudio := mux.TrackSource{Targets: []string{"Animes/Letra F/Frieren/Season 1"}, Langs: []string{"por", "jpn"}, Delay: -50 * time.Millisecond, Keep: true}
+	if !slices.Equal(got.Video, video) || !slices.Equal(got.Subs.Targets, []string{"tosho:456"}) || got.Subs.Keep ||
+		!slices.Equal(got.Audio.Targets, wantAudio.Targets) || !slices.Equal(got.Audio.Langs, wantAudio.Langs) || got.Audio.Delay != wantAudio.Delay || !got.Audio.Keep {
+		t.Fatalf("options = %+v", got)
+	}
+	if m.mux.phase != muxForm || !strings.Contains(screen(m), "fonte fora do ar") {
+		t.Fatalf("the error is not shown:\n%s", screen(m))
+	}
+	for _, size := range [][2]int{{36, 60}, {36, 14}, {60, 20}, {120, 35}} {
+		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		for range m.mux.fields() {
+			keys(m, "down")
+			assertFits(t, m.View(), size[0], size[1], "mux form")
+			if !strings.Contains(screen(m), "› ") {
+				t.Fatalf("focused row out of view at %v:\n%s", size, screen(m))
+			}
+		}
+	}
+}
+
+func TestMuxWindowAsksForWhatIsMissing(t *testing.T) {
+	if _, err := exec.LookPath("rclone"); err != nil {
+		t.Skip("rclone indisponível")
+	}
+	m := muxTestModel(t, 80, 40)
+	m.muxPrepare = func(context.Context, mux.Options) (*mux.Plan, error) { return nil, errors.New("parou aqui") }
+	expect := func(f muxField) {
+		t.Helper()
+		if cmd := m.checkMux(); cmd != nil || m.mux.focus != f || m.mux.phase != muxForm || !m.statusIsErr {
+			t.Fatalf("focus = %d, want %d (%s)", m.mux.focus, f, m.statusMsg)
+		}
+	}
+	m.openMux(ModalNone, nil, false)
+	expect(mfVideo)
+	m.addMuxSource(muxVideo, []string{"remote:gdrive:Letra F/Frieren.tar.enc"})
+	expect(mfAudio)
+	m.addMuxSource(muxAudio, []string{"nyaa:1"})
+	m.mux.in[mfAudioDelay].SetValue("-")
+	expect(mfAudioDelay)
+	m.mux.in[mfAudioDelay].SetValue("")
+	expect(mfSourcePass)
+	m.mux.in[mfSourcePass].SetValue("fonte")
+	m.mux.stream = true
+	expect(mfRemote)
+	m.mux.in[mfRemote].SetValue("gdrive:Animes")
+	expect(mfUploadPass)
+	m.mux.in[mfUploadPass].SetValue("envio")
+	req, ok := m.readMuxForm()
+	if !ok || req.opts.Resolve.Password != "fonte" || req.upload.Password != "envio" || req.upload.RemoteDir != "gdrive:Animes" {
+		t.Fatalf("request = %+v, %v", req, ok)
+	}
+	assertFits(t, m.View(), 80, 40, "upload form")
+}
+
+// Only containers are "remote:" targets; other remote files are plain paths.
+func TestMuxWindowFromRemoteTab(t *testing.T) {
+	m := muxTestModel(t, 60, 40)
+	m.tab = TabRemote
+	m.remoteVis = []archive.RemoteEntry{
+		{Name: "Frieren.tar.enc", RemotePath: "gdrive:Letra F/Frieren.tar.enc", IsArchive: true},
+		{Name: "Dub", RemotePath: "gdrive:Letra F/Dub", IsDir: true},
+	}
+	for i, want := range []string{"remote:gdrive:Letra F/Frieren.tar.enc", "gdrive:Letra F/Dub"} {
+		m.remoteCur = i
+		keys(m, "M")
+		if !slices.Equal(m.mux.hand, []string{want}) {
+			t.Errorf("hand = %q, want %q", m.mux.hand, want)
+		}
+		keys(m, "esc")
+	}
+}
+
+// Files picked inside a torrent go in together, and Esc goes back to them.
+func TestMuxWindowFromPeek(t *testing.T) {
+	m := muxTestModel(t, 36, 60)
+	m.peekIsTorrent, m.nyaaPeekSource, m.peekName = true, "77", "[Dub] Frieren"
+	m.peekIndex = &archive.ArchiveIndex{Entries: []crypto.TarEntryMeta{{Path: "ep01.mkv", Size: 1}, {Path: "ep02.mkv", Size: 1}, {Path: "ep03.mkv", Size: 1}}}
+	m.rebuildPeekRows()
+	m.modal = ModalRemotePeek
+	keys(m, " ", "down", " ", "M")
+	if !slices.Equal(m.mux.hand, []string{"nyaa:77|ep01.mkv", "nyaa:77|ep02.mkv"}) {
+		t.Fatalf("hand = %q", m.mux.hand)
+	}
+	keys(m, "enter", "esc")
+	if m.modal != ModalRemotePeek || len(m.peekSelected) != 0 || len(m.mux.src[muxVideo]) != 2 {
+		t.Fatalf("modal %d, marks %v, video %q", m.modal, m.peekSelected, m.mux.src[muxVideo])
+	}
+	keys(m, "M") // nothing marked: the file in focus
+	if !slices.Equal(m.mux.hand, []string{"nyaa:77|ep02.mkv"}) {
+		t.Fatalf("hand = %q", m.mux.hand)
+	}
+}
+
+// muxFixture writes a folder of three episodes, the last without a subtitle.
+func muxFixture(t *testing.T) (videos, subs string) {
+	t.Helper()
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg indisponível")
+	}
+	dir := t.TempDir()
+	videos, subs = filepath.Join(dir, "Frieren"), filepath.Join(dir, "Legendas")
+	for _, d := range []string{videos, subs} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := filepath.Join(videos, "Frieren - 01.mkv")
+	if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x36:r=5:d=1", "-f", "lavfi", "-i", "sine=d=1",
+		"-c:v", "libx264", "-preset", "ultrafast", "-c:a", "flac", "-metadata:s:a:0", "language=jpn", first).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	data, err := os.ReadFile(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string][]byte{
+		filepath.Join(videos, "Frieren - 02.mkv"):   data,
+		filepath.Join(videos, "Frieren - 03.mkv"):   data,
+		filepath.Join(subs, "Frieren - 01.por.srt"): []byte("1\n00:00:00,100 --> 00:00:00,900\num\n\n"),
+		filepath.Join(subs, "Frieren - 02.por.srt"): []byte("1\n00:00:00,100 --> 00:00:00,900\ndois\n\n"),
+	} {
+		if err := os.WriteFile(name, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return videos, subs
+}
+
+func checked(t *testing.T, m *Model, cmd tea.Cmd) {
+	t.Helper()
+	msg, ok := next[msgMuxChecked](runCmd(cmd), 30*time.Second)
+	if !ok {
+		t.Fatal("no answer from the check")
+	}
+	m.Update(msg)
+}
+
+func waitJob(t *testing.T, m *Model, j *TransferJob) transfer.Snapshot {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		m.jobsMu.Lock()
+		done := j.Done
+		m.jobsMu.Unlock()
+		if done {
+			return j.Tracker.Snapshot()
+		}
+	}
+	t.Fatalf("job still running: %+v", j.Tracker.Snapshot())
+	return transfer.Snapshot{}
+}
+
+func assertEmptyDir(t *testing.T, dir, what string) {
+	t.Helper()
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Errorf("%s: %v left (%v)", what, left, err)
+	}
+}
+
+func TestMuxWindowReviewsAndMerges(t *testing.T) {
+	videos, subs := muxFixture(t)
+	m := muxTestModel(t, 36, 50)
+	prepared := 0
+	m.muxPrepare = func(ctx context.Context, opts mux.Options) (*mux.Plan, error) {
+		prepared++
+		return mux.Prepare(ctx, opts)
+	}
+	gather := func() {
+		m.openMux(ModalNone, nil, false)
+		m.addMuxSource(muxVideo, []string{"local:" + videos})
+		m.addMuxSource(muxSubs, []string{"local:" + subs})
+		checked(t, m, m.checkMux())
+		if m.mux.phase != muxReview {
+			t.Fatalf("no pairs to review: %s", m.mux.err)
+		}
+	}
+	gather()
+	view := screen(m)
+	for _, want := range []string{"2 de 2 episódios", "Frieren/Frieren - 01.mkv", "legenda por", "● E02 · Frieren - 02.mkv", "Sem par, ficam de fora (1):", "– E03 · Frieren - 03"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("review lacks %q:\n%s", want, view)
+		}
+	}
+	for _, size := range [][2]int{{36, 50}, {36, 14}, {120, 35}} {
+		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		for i := range m.mux.review.rows {
+			m.mux.cur = i
+			assertFits(t, m.View(), size[0], size[1], "mux review")
+			if !strings.Contains(screen(m), "┃ ") {
+				t.Fatalf("row %d out of view at %v:\n%s", i, size, screen(m))
+			}
+		}
+	}
+
+	// A language no episode has: nothing to merge, and that is said.
+	keys(m, "esc")
+	m.mux.in[mfAudioLang].SetValue("por")
+	checked(t, m, m.checkMux())
+	if view := screen(m); !strings.Contains(view, "Nenhum par pode ser mesclado") || !strings.Contains(view, "não tem áudio em por") || strings.Contains(view, "Mesclar ·") {
+		t.Fatalf("hopeless review:\n%s", view)
+	}
+	if keys(m, "enter"); len(m.jobs) != 0 {
+		t.Fatal("merged anyway")
+	}
+	keys(m, "esc")
+	m.mux.in[mfAudioLang].SetValue("")
+	checked(t, m, m.checkMux())
+	prepared = 1
+
+	// Only the destination changes: the plan is not made again.
+	dest := t.TempDir()
+	keys(m, "esc")
+	m.mux.in[mfDest].SetValue(dest)
+	checked(t, m, m.checkMux())
+	if prepared != 1 || m.mux.phase != muxReview || m.mux.review.target != dest {
+		t.Fatalf("prepared %d time(s), phase %d, target %q", prepared, m.mux.phase, m.mux.review.target)
+	}
+
+	// Leave episode 1 out and merge.
+	keys(m, "g", " ")
+	if !strings.Contains(screen(m), "1 de 2 episódios") {
+		t.Fatalf("Space did not leave the episode out:\n%s", screen(m))
+	}
+	keys(m, "enter")
+	if m.tab != TabTransfers || m.modal != ModalNone || !m.mux.empty() || len(m.jobs) != 1 {
+		t.Fatalf("not started: tab %d, modal %d, %d job(s)", m.tab, m.modal, len(m.jobs))
+	}
+	if snap := waitJob(t, m, m.jobs[0]); snap.Stage != transfer.StageDone || snap.DoneFiles != 1 {
+		t.Fatalf("job = %+v", snap)
+	}
+	files, _ := filepath.Glob(filepath.Join(dest, "Frieren", "*"))
+	if !slices.Equal(files, []string{filepath.Join(dest, "Frieren", "Frieren - 02.mkv")}) {
+		t.Fatalf("saved %q", files)
+	}
+	assertEmptyDir(t, m.settings.TempDir, "after the merge")
+
+	// The last sources come back with r, and what is done is announced.
+	keys(m, "M", "r")
+	m.mux.in[mfDest].SetValue(dest)
+	checked(t, m, m.checkMux())
+	if got := m.mux.review.rows; len(got) != 3 || got[0].exists || !got[1].exists || !strings.Contains(screen(m), "já existe") {
+		t.Fatalf("rows = %+v\n%s", got, screen(m))
+	}
+	keys(m, "enter")
+	if snap := waitJob(t, m, m.jobs[0]); snap.Message != "1 episódio(s) mesclado(s), 1 já existia(m)" {
+		t.Fatalf("job = %+v", snap)
+	}
+
+	// Upload, over a container that is already there.
+	if _, err := exec.LookPath("rclone"); err != nil {
+		t.Skip("rclone indisponível")
+	}
+	remote := t.TempDir()
+	m.settings.DefaultRemote, m.settings.DefaultPassword = remote, "pw"
+	m.mux.stream = true
+	target := filepath.Join(remote, "Letra F", "Frieren.tar.enc")
+	for i := range 2 {
+		gather()
+		if m.mux.review.target != target || strings.Contains(strings.Join(m.mux.review.warnings, " "), "será substituído: "+target) != (i == 1) {
+			t.Fatalf("upload %d: target %q, warnings %q", i, m.mux.review.target, m.mux.review.warnings)
+		}
+		assertFits(t, m.View(), 120, 35, "upload review")
+		keys(m, "enter")
+		if snap := waitJob(t, m, m.jobs[0]); snap.Stage != transfer.StageDone {
+			t.Fatalf("upload %d = %+v", i, snap)
+		}
+		if _, err := os.Stat(target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertEmptyDir(t, m.settings.TempDir, "after the uploads")
+}
+
+// Plans hold torrents and temporary files: every way out must close them.
+func TestMuxPlansAreReleased(t *testing.T) {
+	videos, subs := muxFixture(t)
+	m := muxTestModel(t, 80, 30)
+	temp := m.settings.TempDir
+	begin := func() tea.Cmd {
+		m.openMux(ModalNone, nil, false)
+		m.addMuxSource(muxVideo, []string{"local:" + videos})
+		m.addMuxSource(muxSubs, []string{"local:" + subs})
+		return m.checkMux()
+	}
+	released := func(what string) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() { m.muxWG.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: plan still open", what)
+		}
+		assertEmptyDir(t, temp, what)
+	}
+
+	// Hidden while it is checked, then left from the form.
+	cmd := begin()
+	keys(m, "esc")
+	if m.modal != ModalNone || m.mux.phase != muxChecking {
+		t.Fatalf("Esc stopped the check (phase %d)", m.mux.phase)
+	}
+	checked(t, m, cmd)
+	if m.modal != ModalNone || !strings.Contains(m.statusMsg, "2 episódios") {
+		t.Fatalf("hidden check: modal %d, %q", m.modal, m.statusMsg)
+	}
+	keys(m, "M")
+	if m.modal != ModalMux || m.mux.phase != muxReview || m.mux.hold == nil {
+		t.Fatalf("M does not show the pairs: phase %d", m.mux.phase)
+	}
+	keys(m, "esc", "esc")
+	released("left from the form")
+
+	// Cancelled while it is checked.
+	cmd = begin()
+	keys(m, "x")
+	if m.mux.phase != muxForm {
+		t.Fatalf("x did not cancel (phase %d)", m.mux.phase)
+	}
+	checked(t, m, cmd)
+	if m.mux.phase != muxForm || m.mux.hold != nil {
+		t.Fatalf("a cancelled check came back: phase %d", m.mux.phase)
+	}
+	released("cancelled check")
+
+	// Taken off the queue before its turn.
+	block := make(chan struct{})
+	m.enqueueJob("download", "antes", func(context.Context, *TransferJob) { <-block })
+	checked(t, m, begin())
+	keys(m, "enter")
+	queued := m.jobs[0]
+	if queued.Kind != "mux" {
+		t.Fatalf("job = %+v", queued)
+	}
+	keys(m, "x")
+	if m.modal == ModalConfirm {
+		keys(m, "S")
+	}
+	released("queued job cancelled")
+	close(block)
+	waitJob(t, m, queued)
+
+	// Quitting with pairs on screen.
+	checked(t, m, begin())
+	m.shutdown(5 * time.Second)
+	released("quit")
+}

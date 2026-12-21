@@ -52,6 +52,8 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	case msg.Y == 0:
 		if f.selBadge[1] > 0 && msg.X >= f.selBadge[0] && msg.X < f.selBadge[1] {
 			m.openSelectionModal()
+		} else if f.muxBadge[1] > 0 && msg.X >= f.muxBadge[0] && msg.X < f.muxBadge[1] {
+			return m.handleKey(keyMsgFromString("M"))
 		}
 		return m, nil
 	case msg.Y == f.tabsY:
@@ -139,6 +141,20 @@ func (m *Model) handleModalWheel(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				m.play.cur--
 			} else if down && m.play.cur+1 < len(m.play.sess.Items()) {
 				m.play.cur++
+			}
+		}
+	case ModalMux:
+		if m.mux.phase == muxReview {
+			if up {
+				m.handleMuxReviewKey("up")
+			} else {
+				m.handleMuxReviewKey("down")
+			}
+		} else if m.mux.phase == muxForm && !m.mux.typing {
+			if up {
+				m.mux.moveFocus(-1)
+			} else {
+				m.mux.moveFocus(1)
 			}
 		}
 	case ModalCover:

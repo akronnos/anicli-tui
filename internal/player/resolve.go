@@ -17,6 +17,7 @@ import (
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
@@ -82,7 +83,7 @@ const (
 type classified struct {
 	kind  targetKind
 	src   string // local path, rclone path, archive target or Anitsu path
-	inner string // entry selector inside an archive ("" = everything)
+	inner string // file selector inside an archive or torrent ("" = everything)
 	label string
 }
 
@@ -117,7 +118,7 @@ func classify(raw string) classified {
 	case paths.TargetDir:
 		c.kind = kindSkip
 	case paths.TargetNyaa:
-		c.kind, c.src = kindNyaa, pt.NyaaSource
+		c.kind, c.src, c.inner = kindNyaa, strings.TrimSpace(pt.NyaaSource), strings.Trim(pt.InnerPath, "/")
 	case paths.TargetRemotePartial:
 		c.kind, c.src, c.inner = kindArchive, pt.RemoteArchive, strings.Trim(pt.InnerPath, "/")
 	case paths.TargetLocal:
@@ -162,6 +163,36 @@ func NeedsFor(targets []string) Needs {
 		}
 	}
 	return n
+}
+
+// SharedSource returns the same key for targets inside one torrent or one
+// .tar.enc container, which Resolve opens once when it gets them together. It
+// is "" for targets that stand alone.
+func SharedSource(target string) string {
+	switch c := classify(target); c.kind {
+	case kindNyaa:
+		return "torrent\x00" + c.src
+	case kindArchive:
+		return "archive\x00" + c.src
+	}
+	return ""
+}
+
+// Selects reports whether target asks for it, an item Resolve returned for
+// several targets with the same SharedSource.
+func Selects(target string, it Item) bool {
+	c := classify(target)
+	if c.inner == "" {
+		return true
+	}
+	switch c.kind {
+	case kindNyaa:
+		meta := nyaa.TorrentMeta{Files: []nyaa.FileEntry{{Path: it.Path, DisplayPath: it.Rel}}}
+		return len(nyaa.SelectMetaFiles(meta, []string{c.inner})) > 0
+	case kindArchive:
+		return len(archive.FilterEntries([]crypto.TarEntryMeta{{Path: it.Path}}, []string{c.inner})) > 0
+	}
+	return true
 }
 
 // Resolve turns targets (Anitsu/World Cloud paths, local:/plain local paths,

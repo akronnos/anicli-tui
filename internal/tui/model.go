@@ -27,6 +27,7 @@ import (
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/lists"
 	"anicli-tui/internal/mal"
+	"anicli-tui/internal/mux"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
@@ -75,11 +76,12 @@ const (
 	ModalConfirm
 	ModalPlay
 	ModalCover
+	ModalMux
 )
 
 type TransferJob struct {
 	ID      int
-	Kind    string // "download", "stream", "upload", "restore", "covers", "play"
+	Kind    string // "download", "stream", "upload", "restore", "covers", "mux", "play"
 	Label   string
 	Tracker *transfer.Tracker
 	Cancel  context.CancelFunc
@@ -563,6 +565,11 @@ type Model struct {
 	clipOut       io.Writer                 // OSC 52 destination (nil = termOut)
 	termOut       io.Writer                 // the program's terminal output (nil = stdout)
 
+	// Merging the tracks of different sources (M)
+	mux        muxState
+	muxWG      sync.WaitGroup                                                 // checks and the plans they leave open (shutdown waits)
+	muxPrepare func(ctx context.Context, opts mux.Options) (*mux.Plan, error) // nil = mux.Prepare
+
 	// Cover art of the focused anime (details panel, narrow card, V viewer)
 	cover      coverState
 	coverFetch func(ctx context.Context, ref coverRef, sources [][]catalog.Entry) ([]byte, string, error)
@@ -731,6 +738,7 @@ func NewModel(ctx context.Context) *Model {
 		paletteIn:         newPaletteInput(),
 		frame:             newFrameInfo(),
 		cover:             newCoverState(),
+		mux:               newMuxState(),
 		coverFetch:        fetchCoverData,
 	}
 }
@@ -1254,6 +1262,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case msgPlayReady:
 		return m, m.onPlayReady(msg)
+
+	case msgMuxChecked:
+		m.onMuxChecked(msg)
+		return m, nil
 
 	case msgPlayerExited:
 		m.onPlayerExited(msg)
@@ -2297,6 +2309,10 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "V":
 		m.openCoverModal()
 		return m, nil
+	case "M":
+		hand, marked := m.muxHand()
+		m.openMux(ModalNone, hand, marked)
+		return m, nil
 	case "N":
 		return m, m.openNyaaSearch()
 	case "A":
@@ -3301,6 +3317,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handlePaletteKey(msg)
 	case ModalPlay:
 		return m.handlePlayModalKey(msg)
+	case ModalMux:
+		return m.handleMuxKey(msg)
 	case ModalCover:
 		if key == "esc" {
 			m.modal = ModalNone
@@ -4258,6 +4276,7 @@ func (m *Model) cancelAllJobs() {
 		m.peekCancel()
 		m.peekCancel = nil
 	}
+	m.stopMux()
 	m.jobsMu.Lock()
 	defer m.jobsMu.Unlock()
 	for _, j := range m.jobs {
@@ -4291,11 +4310,12 @@ func (m *Model) shutdown(timeout time.Duration) {
 			return
 		}
 	}
-	// Playback sessions close their torrent session/stage dir and rclone
-	// serves once the job contexts are cancelled.
+	// Playback sessions and checked merges close their torrent session/stage
+	// dir and rclone serves once their contexts are cancelled.
 	played := make(chan struct{})
 	go func() {
 		m.playWG.Wait()
+		m.muxWG.Wait()
 		close(played)
 	}()
 	select {

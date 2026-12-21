@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -105,8 +106,8 @@ func (j *Job) files() []*file {
 	return append(out, j.pair.subs...)
 }
 
-// size is how many bytes the job's sources hold.
-func (j *Job) size() int64 {
+// Size is how many bytes the job's sources hold, all of which it reads.
+func (j *Job) Size() int64 {
 	var n int64
 	seen := make(map[*file]bool)
 	for _, f := range j.files() {
@@ -140,27 +141,44 @@ func Prepare(ctx context.Context, opts Options) (_ *Plan, err error) {
 	}
 
 	res := p.resolveOptions()
-	bySource := make(map[string][]*file) // a target used twice is opened once
-	open := func(targets []string, role string, keep func(name string) bool) ([]*file, error) {
+	// Files picked one by one inside a torrent or container, and roles that
+	// share it, use one session: a second one would start its own torrent
+	// client.
+	shared := make(map[string][]string)
+	for _, raw := range slices.Concat(opts.Video, opts.Audio.Targets, opts.Subs.Targets) {
+		if key := player.SharedSource(raw); key != "" {
+			shared[key] = append(shared[key], raw)
+		}
+	}
+	opened := make(map[string][]*file) // a source used twice is opened once
+	open := func(targets []string, role, wants string, keep func(name string) bool) ([]*file, error) {
 		var out []*file
 		for _, raw := range targets {
 			src, _, _ := paths.TargetSourceOnly(raw)
-			files, ok := bySource[src]
+			key, group := player.SharedSource(raw), []string{raw}
+			if key == "" {
+				key = src
+			} else {
+				group = shared[key]
+			}
+			files, ok := opened[key]
 			if !ok {
-				if files, err = p.open(ctx, raw, res); err != nil {
+				if files, err = p.open(ctx, group, res); err != nil {
 					return nil, fmt.Errorf("%s (%s): %w", role, src, err)
 				}
-				bySource[src] = files
+				opened[key] = files
 			}
 			found := false
 			for _, f := range files {
-				if keep(f.name()) {
-					out = append(out, f)
+				if keep(f.name()) && (len(group) == 1 || player.Selects(raw, f.item)) {
 					found = true
+					if !slices.Contains(out, f) {
+						out = append(out, f)
+					}
 				}
 			}
 			if !found {
-				return nil, fmt.Errorf("%s (%s): nenhum arquivo serve", role, src)
+				return nil, fmt.Errorf("fonte de %s: não há %s em %s", role, wants, src)
 			}
 		}
 		return out, nil
@@ -168,19 +186,20 @@ func Prepare(ctx context.Context, opts Options) (_ *Plan, err error) {
 
 	var videos []*file
 	for _, raw := range opts.Video {
-		files, err := open([]string{raw}, "vídeo", player.IsVideo)
+		files, err := open([]string{raw}, "vídeo", "nenhum vídeo", player.IsVideo)
 		if err != nil {
 			return nil, err
 		}
+		files = slices.DeleteFunc(files, func(f *file) bool { return slices.Contains(videos, f) })
 		p.place(files, paths.ParseTarget(raw))
 		videos = append(videos, files...)
 	}
-	audio, err := open(opts.Audio.Targets, "áudio", func(n string) bool { return player.IsVideo(n) || player.IsAudio(n) })
+	audio, err := open(opts.Audio.Targets, "áudio", "vídeo nem áudio", func(n string) bool { return player.IsVideo(n) || player.IsAudio(n) })
 	if err != nil {
 		return nil, err
 	}
 	audio = videosFirst(audio)
-	subs, err := open(opts.Subs.Targets, "legenda", func(n string) bool { return player.IsVideo(n) || isSubtitleName(n) })
+	subs, err := open(opts.Subs.Targets, "legenda", "legenda nem vídeo", func(n string) bool { return player.IsVideo(n) || isSubtitleName(n) })
 	if err != nil {
 		return nil, err
 	}
@@ -268,9 +287,10 @@ const (
 	headerCacheBytes = 128 << 20
 )
 
-// open resolves one target into its files and starts serving them to ffmpeg.
-func (p *Plan) open(ctx context.Context, target string, res player.ResolveOptions) ([]*file, error) {
-	lib, err := player.Resolve(ctx, []string{target}, res)
+// open resolves targets, one or several of the same source, into their files
+// and starts serving them to ffmpeg.
+func (p *Plan) open(ctx context.Context, targets []string, res player.ResolveOptions) ([]*file, error) {
+	lib, err := player.Resolve(ctx, targets, res)
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +329,7 @@ func (p *Plan) open(ctx context.Context, target string, res player.ResolveOption
 	return files, nil
 }
 
-// reOwnOutput matches the end of the names Job.destination gives to files
+// reOwnOutput matches the end of the names Job.Destination gives to files
 // that would otherwise replace a source.
 var reOwnOutput = regexp.MustCompile(` \[mux(?: \d+)?\]\.mkv$`)
 

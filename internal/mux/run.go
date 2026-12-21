@@ -55,7 +55,7 @@ func (p *Plan) Download(ctx context.Context, opts DownloadOptions) (Result, erro
 		if err := waitTurn(ctx, tracker); err != nil {
 			return res, stop(tracker, err)
 		}
-		dst, exists := j.destination(opts.DestDir)
+		dst, exists := j.Destination(opts.DestDir)
 		if exists && !opts.Force {
 			res.Skipped = append(res.Skipped, dst)
 			p.finish(j, tracker, "pulado", "")
@@ -85,15 +85,19 @@ func (p *Plan) Download(ctx context.Context, opts DownloadOptions) (Result, erro
 		p.finish(j, tracker, "ok", "")
 	}
 	p.saveCovers(ctx, opts.DestDir)
-	tracker.SetStage(transfer.StageDone, fmt.Sprintf("%d episódio(s) mesclado(s)", len(res.Files)))
+	done := fmt.Sprintf("%d episódio(s) mesclado(s)", len(res.Files))
+	if n := len(res.Skipped); n > 0 {
+		done += fmt.Sprintf(", %d já existia(m)", n)
+	}
+	tracker.SetStage(transfer.StageDone, done)
 	return res, nil
 }
 
-// destination returns where the job's file goes inside dir, and whether an
+// Destination returns where the job's file goes inside dir, and whether an
 // earlier result is there. A source is never the destination, nor is a file
 // the size of the source video, which is a plain download of it: the merged
 // file then goes next to it, as "name [mux].mkv".
-func (j *Job) destination(dir string) (dst string, exists bool) {
+func (j *Job) Destination(dir string) (dst string, exists bool) {
 	dst = paths.LocalPath(dir, j.Rel)
 	if j.isSource(dst) {
 		dst = strings.TrimSuffix(dst, ".mkv") + " [mux].mkv"
@@ -175,6 +179,12 @@ func (p *Plan) layout() paths.Plan {
 	return plan
 }
 
+// UploadTarget is the container Stream would create on the remote.
+func (p *Plan) UploadTarget(opts transfer.StreamOptions) string {
+	_, target := transfer.ResolveRemoteTarget(opts, p.layout())
+	return target
+}
+
 // FindUploaded looks on the remote for the container Stream would upload.
 func (p *Plan) FindUploaded(ctx context.Context, opts transfer.StreamOptions) (target string, ok bool) {
 	return transfer.FindContainer(ctx, opts, p.layout(), true)
@@ -208,10 +218,10 @@ func checkSpace(jobs []*Job, avail int64, dir string, onRemote bool) (warning st
 		torrents = max(torrents, staged)
 	}
 	need := all
-	hint := "; use --temp-remote para guardar os episódios prontos no remoto, ou --temp-dir para usar outro disco"
+	hint := "; temp_remote (--temp-remote) guarda os episódios prontos no remoto, e temp_dir (--temp-dir) muda de disco"
 	if onRemote {
 		need = largest
-		hint = "; use --temp-dir para usar outro disco"
+		hint = "; temp_dir (--temp-dir) muda de disco"
 	}
 	need += torrents
 	msg := fmt.Sprintf("a mesclagem pede cerca de %s temporários e %s tem %s livres%s", transfer.FormatBytes(need), dir, transfer.FormatBytes(avail), hint)
@@ -304,7 +314,7 @@ func (p *Plan) start(tracker *transfer.Tracker, total int) []*Job {
 		if j.Err == nil {
 			jobs = append(jobs, j)
 			names = append(names, j.Rel)
-			sizes = append(sizes, j.size())
+			sizes = append(sizes, j.Size())
 		}
 	}
 	tracker.InitFiles(names, sizes)
@@ -315,7 +325,7 @@ func (p *Plan) start(tracker *transfer.Tracker, total int) []*Job {
 // merge runs the merge of j into dst, once more if a source broke off: what
 // already dropped a connection for good is often back a moment later.
 func (p *Plan) merge(ctx context.Context, j *Job, dst string, tracker *transfer.Tracker) error {
-	size := j.size()
+	size := j.Size()
 	var counted int64
 	progress := func(frac float64) {
 		if done := int64(frac * float64(size)); done > counted {
@@ -337,7 +347,7 @@ func (p *Plan) merge(ctx context.Context, j *Job, dst string, tracker *transfer.
 }
 
 func (p *Plan) finish(j *Job, tracker *transfer.Tracker, status, errMsg string) {
-	size := j.size()
+	size := j.Size()
 	if status == "pulado" {
 		tracker.AddBytes(size)
 	}
@@ -373,7 +383,7 @@ func stop(tracker *transfer.Tracker, err error) error {
 func (p *Plan) Pairs() []PairInfo {
 	out := make([]PairInfo, 0, len(p.Jobs))
 	for _, j := range p.Jobs {
-		info := PairInfo{Rel: j.Rel, Video: j.pair.video.item.Title}
+		info := PairInfo{Rel: j.Rel, Episode: j.pair.video.key.String(), Video: j.pair.video.item.Title}
 		if j.pair.audio != nil {
 			info.Audio = j.pair.audio.item.Title
 		}
@@ -388,10 +398,11 @@ func (p *Plan) Pairs() []PairInfo {
 // PairInfo names the files one episode is merged from. Audio and Subs are
 // empty where the video's own tracks are kept.
 type PairInfo struct {
-	Rel   string
-	Video string
-	Audio string
-	Subs  []string
+	Rel     string
+	Episode string // "S01E05", or "" when the video's name gives none
+	Video   string
+	Audio   string
+	Subs    []string
 }
 
 // Tracks describes the job's output tracks, in short.

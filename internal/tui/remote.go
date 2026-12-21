@@ -1023,6 +1023,8 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "P":
 		return m, m.playFromPeek()
+	case "M":
+		m.muxFromPeek()
 	case "i":
 		if m.peekIsTorrent {
 			m.setToast("Inspeção de vídeo de torrent requer baixar/transmitir", true)
@@ -1549,6 +1551,9 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 		}
 	} else if innerW < 46 {
 		hint = "Ent P:▶ i +/s r:Rst Esc"
+	}
+	if innerW >= 56 {
+		hint = strings.TrimSuffix(hint, "Esc") + "M:Mux Esc"
 	}
 	return m.renderScrollableModal(w, h, boxW, titlePrefix+truncW(m.peekName, max(10, innerW-10)), lines, hint, focusLine)
 }
