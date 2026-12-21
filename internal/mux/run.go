@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"anicli-tui/internal/archive"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
@@ -209,20 +210,43 @@ func (p *Plan) UploadTarget(opts transfer.StreamOptions) string {
 	return target
 }
 
-// FindUploaded looks on the remote for the container Stream would upload.
-func (p *Plan) FindUploaded(ctx context.Context, opts transfer.StreamOptions) (target string, ok bool) {
-	return transfer.FindContainer(ctx, opts, p.layout(), true)
+// FindUploaded returns the container Stream would upload to, if it is
+// already on the remote.
+func (p *Plan) FindUploaded(ctx context.Context, opts transfer.StreamOptions) (*archive.RemoteEntry, error) {
+	return archive.FindExisting(ctx, p.layout(), opts)
+}
+
+// CompareUploaded reads container, which FindUploaded returned.
+func (p *Plan) CompareUploaded(ctx context.Context, container archive.RemoteEntry, opts transfer.StreamOptions) (*archive.Comparison, error) {
+	return archive.Compare(ctx, p.layout(), container, opts)
+}
+
+// UploadedAs returns the path of an earlier result of the job in a
+// container, or "".
+func (j *Job) UploadedAs(idx *archive.ArchiveIndex) string {
+	want := strings.ToLower(path.Dir(j.Rel))
+	for _, e := range idx.Entries {
+		if !e.IsDir && strings.ToLower(path.Dir(e.Path)) == want && sealedAs(path.Base(j.Rel), path.Base(e.Path)) {
+			return e.Path
+		}
+	}
+	return ""
 }
 
 // CheckSpace compares the free space for temporary files with what merging
 // every episode before the upload takes. The error is for a disk that
-// clearly can't hold them, the warning for one that might not.
-func (p *Plan) CheckSpace(tempRemote string) (warning string, err error) {
+// clearly can't hold them, the warning for one that might not. Episodes that
+// uploaded, the container they are to be added to, has already don't count.
+func (p *Plan) CheckSpace(tempRemote string, uploaded *archive.ArchiveIndex) (warning string, err error) {
 	avail, ok := transfer.AvailableSpace(p.tmpDir)
 	if !ok {
 		return "", nil
 	}
-	return checkSpace(p.Jobs, int64(avail), p.tmpDir, tempRemote != "")
+	jobs := p.Jobs
+	if uploaded != nil {
+		jobs = slices.DeleteFunc(slices.Clone(jobs), func(j *Job) bool { return j.UploadedAs(uploaded) != "" })
+	}
+	return checkSpace(jobs, int64(avail), p.tmpDir, tempRemote != "")
 }
 
 func checkSpace(jobs []*Job, avail int64, dir string, onRemote bool) (warning string, err error) {
@@ -256,39 +280,79 @@ func checkSpace(jobs []*Job, avail int64, dir string, onRemote bool) (warning st
 	return "", nil
 }
 
-// Stream merges every job and uploads them as one encrypted container. The
+// StreamOptions configures Plan.Stream.
+type StreamOptions struct {
+	transfer.StreamOptions
+	IfExists   archive.IfExists
+	TempRemote string // rclone folder for the merged episodes until the upload
+}
+
+// Stream merges the jobs and uploads them as one encrypted container. The
 // upload has to state its exact size first, so all episodes are merged before
-// it starts: in the temporary folder, or one by one into tempRemote when set.
-// Any episode that fails stops everything before the upload.
-func (p *Plan) Stream(ctx context.Context, opts transfer.StreamOptions, tempRemote string) (transfer.StreamResult, error) {
+// it starts: in the temporary folder, or one by one into TempRemote when set.
+// Any episode that fails stops everything before the upload. Episodes that a
+// container on the remote already has are not merged again to be added to it.
+func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamResult, error) {
 	started := time.Now()
 	tracker := trackerOr(opts.Tracker, "Mux")
 	opts.Tracker = tracker
-	if err := opts.Check(); err != nil {
+	fail := func(err error) (transfer.StreamResult, error) {
 		return transfer.StreamResult{}, stop(tracker, err)
 	}
+	if err := opts.Check(); err != nil {
+		return fail(err)
+	}
 	if len(p.Jobs) == 0 {
-		return transfer.StreamResult{}, stop(tracker, errors.New("nenhum episódio para mesclar"))
+		return fail(errors.New("nenhum episódio para mesclar"))
 	}
 	for _, j := range p.Jobs {
 		if j.Err != nil {
-			return transfer.StreamResult{}, stop(tracker, fmt.Errorf("%s: %w", j.Rel, j.Err))
+			return fail(fmt.Errorf("%s: %w", j.Rel, j.Err))
 		}
 	}
-	scratch, err := transfer.NewRcloneScratchSession(tempRemote, opts.RcloneBin, opts.RcloneFlags, opts.DriveChunkSize, tracker)
+
+	// Looked up now, hours before the upload looks again.
+	container, err := p.FindUploaded(ctx, opts.StreamOptions)
 	if err != nil {
-		return transfer.StreamResult{}, stop(tracker, err)
+		return fail(err)
+	}
+	var uploaded *archive.ArchiveIndex
+	switch {
+	case container == nil:
+	case opts.IfExists == archive.IfExistsSkip:
+		return archive.SkipUpload(*container, tracker), nil
+	case opts.IfExists != archive.IfExistsReplace:
+		c, err := p.CompareUploaded(ctx, *container, opts.StreamOptions)
+		if err != nil {
+			return fail(err)
+		}
+		uploaded = c.Index
+	}
+
+	scratch, err := transfer.NewRcloneScratchSession(opts.TempRemote, opts.RcloneBin, opts.RcloneFlags, opts.DriveChunkSize, tracker)
+	if err != nil {
+		return fail(err)
 	}
 	defer scratch.Cleanup()
 
 	plan := p.layout()
+	items := plan.Items[:0]
+	present := 0
 	jobs := p.start(tracker, len(p.Jobs))
 	for i, j := range jobs {
 		if err := waitTurn(ctx, tracker); err != nil {
-			return transfer.StreamResult{}, stop(tracker, err)
+			return fail(err)
+		}
+		if uploaded != nil {
+			if earlier := j.UploadedAs(uploaded); earlier != "" {
+				present++
+				p.finish(j, tracker, "pulado", "")
+				tracker.RenameFile(j.Rel, earlier)
+				continue
+			}
 		}
 		out := filepath.Join(p.tmpDir, fmt.Sprintf("mux-%d.mkv", i))
-		it := &plan.Items[i]
+		var it paths.PlannedItem
 		err := p.merge(ctx, j, out, tracker)
 		rel := j.Rel
 		if err == nil {
@@ -309,16 +373,35 @@ func (p *Plan) Stream(ctx context.Context, opts transfer.StreamOptions, tempRemo
 			} else {
 				err = fmt.Errorf("%s: %w (nada foi enviado)", j.Rel, err)
 			}
-			return transfer.StreamResult{}, stop(tracker, err)
+			return fail(err)
 		}
 		p.finish(j, tracker, "ok", "")
 		tracker.RenameFile(j.Rel, rel)
+		items = append(items, it)
+	}
+	plan.Items = items
+	if len(items) == 0 {
+		tracker.SetStage(transfer.StageDone, fmt.Sprintf("Nada a enviar: %s já tem os %d episódio(s)", container.Name, present))
+		return transfer.StreamResult{
+			RemoteTarget:  container.RemotePath,
+			ContainerName: container.Name,
+			AddedTo:       container.RemotePath,
+			FilesPresent:  present,
+			Skipped:       true,
+			Duration:      time.Since(started),
+		}, nil
+	}
+	if container != nil {
+		opts.Target = container.RemotePath // the episodes left may suggest another
 	}
 	plan = p.withCovers(ctx, plan)
 	paths.SortPlanned(plan.Items)
-	opts.SkipExisting = false // checked before the merges
-	res, err := transfer.StreamToRemote(ctx, nil, plan, opts)
+	res, err := archive.Upload(ctx, nil, plan, opts.StreamOptions, opts.IfExists)
 	res.Duration = time.Since(started)
+	if present > 0 && err == nil {
+		res.FilesPresent += present
+		archive.ReportAdded(res, tracker)
+	}
 	return res, err
 }
 

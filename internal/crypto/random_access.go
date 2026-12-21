@@ -350,6 +350,9 @@ type TarEntryMeta struct {
 	ModTime    time.Time `json:"mod_time"`
 	IsDir      bool      `json:"is_dir"`
 	DataOffset int64     `json:"data_offset"`
+	// Part says which file of a container in parts holds the entry: 0 for the
+	// container itself, n for its n-th added part.
+	Part int `json:"part,omitempty"`
 }
 
 // PeekEncryptedTar walks all tar headers of an OpenSSL AES-256-CBC .tar.enc

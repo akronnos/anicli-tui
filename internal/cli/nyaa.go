@@ -297,7 +297,7 @@ func newTorrentStreamCmd(spec torrentSiteCLI) *cobra.Command {
 		rcloneFlags    []string
 		askPassword    bool
 		passwordStdin  bool
-		skipExisting   bool
+		ifExists       ifExistsFlags
 		flat           bool
 		extras         cliExtrasFlags
 		reencFlags     cliReencodeFlags
@@ -308,6 +308,10 @@ func newTorrentStreamCmd(spec torrentSiteCLI) *cobra.Command {
 		Short:   "Transmite torrents do " + spec.site + " em .tar.enc direto para Google Drive via rclone",
 		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			policy, err := ifExists.resolve(cmd)
+			if err != nil {
+				return err
+			}
 			ctx := cmd.Context()
 			settings, err := config.Load()
 			if err != nil {
@@ -366,10 +370,10 @@ func newTorrentStreamCmd(spec torrentSiteCLI) *cobra.Command {
 					DriveChunkSize: driveChunkSize,
 					RcloneBin:      settings.RcloneBin,
 					RcloneFlags:    extraFlags,
-					SkipExisting:   skipExisting,
 					Reencode:       reenc,
 					Tracker:        tracker,
 				},
+				IfExists:       policy,
 				IncludeCovers:  includeCovers,
 				IncludeOST:     includeOST,
 				Catalog:        catEntries,
@@ -380,11 +384,7 @@ func newTorrentStreamCmd(spec torrentSiteCLI) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Printf("Concluído: %s (%s em %s)\n",
-				res.RemoteTarget,
-				transfer.FormatBytes(res.CipherBytes),
-				transfer.FormatElapsed(res.Duration),
-			)
+			printUpload(res)
 			return nil
 		},
 	}
@@ -399,7 +399,7 @@ func newTorrentStreamCmd(spec torrentSiteCLI) *cobra.Command {
 	cmd.Flags().StringArrayVar(&rcloneFlags, "rclone-flag", nil, "Flag extra repassada ao rclone rcat (repetível)")
 	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha interativamente")
 	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
-	cmd.Flags().BoolVar(&skipExisting, "skip-existing", false, "Pular se o contêiner já existir no remoto")
+	ifExists.register(cmd)
 	cmd.Flags().BoolVar(&flat, "flat", false, "Enviar sem criar subpasta Anitsu (0-9 / Letra X)")
 	extras.register(cmd)
 	reencFlags.register(cmd)

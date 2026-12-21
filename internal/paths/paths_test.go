@@ -346,3 +346,17 @@ func TestWorldsubNormalizationAndPlan(t *testing.T) {
 		t.Fatalf("AnitsuBucketForName = %q, want Letra S", got)
 	}
 }
+
+func TestContainerPartNames(t *testing.T) {
+	for _, n := range []int{2, 3, 12} {
+		name := ContainerPartName("Re-Zero.tar.enc", n)
+		if container, got := SplitContainerPart(name); container != "Re-Zero.tar.enc" || got != n {
+			t.Errorf("%s splits into %s, %d", name, container, got)
+		}
+	}
+	for _, name := range []string{"Show.tar.enc", "Show.part1.tar.enc", "Show.part02.tar.enc", "Show.part.tar.enc", "Show.part2.mkv", ".part2.tar.enc", "Show.part2", "Show part2.tar.enc"} {
+		if container, n := SplitContainerPart(name); container != name || n != 1 {
+			t.Errorf("%s is taken for part %d of %s", name, n, container)
+		}
+	}
+}

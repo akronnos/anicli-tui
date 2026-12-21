@@ -1296,7 +1296,7 @@ func newStreamCmd() *cobra.Command {
 		rcloneFlags    []string
 		askPassword    bool
 		passwordStdin  bool
-		skipExisting   bool
+		ifExists       ifExistsFlags
 		flat           bool
 		stageFirst     bool
 		extras         cliExtrasFlags
@@ -1307,6 +1307,10 @@ func newStreamCmd() *cobra.Command {
 		Use:   "stream [caminhos...]",
 		Short: "Transmite direto para Google Drive em .tar.enc (OpenSSL AES-256-CBC) via rclone sem gravar em disco",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			policy, err := ifExists.resolve(cmd)
+			if err != nil {
+				return err
+			}
 			ctx := cmd.Context()
 			targets, err := collectTargets(args, listFile)
 			if err != nil {
@@ -1419,10 +1423,10 @@ func newStreamCmd() *cobra.Command {
 							DriveChunkSize: driveChunkSize,
 							RcloneBin:      settings.RcloneBin,
 							RcloneFlags:    extraFlags,
-							SkipExisting:   skipExisting,
 							Reencode:       reenc,
 							Tracker:        tracker,
 						},
+						IfExists:       policy,
 						IncludeCovers:  includeCovers,
 						IncludeOST:     includeOST,
 						Catalog:        catEntries,
@@ -1464,7 +1468,7 @@ func newStreamCmd() *cobra.Command {
 					renderer := NewProgressRenderer(os.Stderr)
 					tracker := transfer.NewTracker(finalContainer, renderer.Update)
 
-					res, err = transfer.StreamToRemote(ctx, client, plan, transfer.StreamOptions{
+					res, err = archive.Upload(ctx, client, plan, transfer.StreamOptions{
 						RemoteDir:      remoteDir,
 						ContainerName:  cName,
 						Flat:           flat,
@@ -1475,29 +1479,15 @@ func newStreamCmd() *cobra.Command {
 						DriveChunkSize: driveChunkSize,
 						RcloneBin:      settings.RcloneBin,
 						RcloneFlags:    extraFlags,
-						SkipExisting:   skipExisting,
 						Reencode:       reenc,
 						Tracker:        tracker,
-					})
+					}, policy)
 					renderer.Finish(tracker.Snapshot())
 				}
 				if err != nil {
 					return err
 				}
-				if res.Skipped {
-					fmt.Printf("Pulado (já existe): %s\n", res.RemoteTarget)
-				} else {
-					avg := 0.0
-					if res.Duration.Seconds() > 0 {
-						avg = float64(res.CipherBytes) / res.Duration.Seconds()
-					}
-					fmt.Printf("Concluído: %s (%s em %s • média %s)\n",
-						res.RemoteTarget,
-						transfer.FormatBytes(res.CipherBytes),
-						transfer.FormatElapsed(res.Duration),
-						transfer.FormatSpeed(avg),
-					)
-				}
+				printUpload(res)
 			}
 			return nil
 		},
@@ -1516,7 +1506,7 @@ func newStreamCmd() *cobra.Command {
 	cmd.Flags().StringArrayVar(&rcloneFlags, "rclone-flag", nil, "Flag extra repassada ao rclone rcat (repetível)")
 	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Ignorar env/padrão e perguntar a senha interativamente")
 	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
-	cmd.Flags().BoolVar(&skipExisting, "skip-existing", false, "Pular se o contêiner já existir no remoto")
+	ifExists.register(cmd)
 	cmd.Flags().BoolVar(&flat, "flat", false, "Enviar direto na pasta remota sem criar subpasta Anitsu (0-9 / Letra X)")
 	cmd.Flags().BoolVar(&stageFirst, "stage-first", false, "Para torrents (Nyaa/AnimeTosho): baixar peças completas em temp_dir antes de enviar")
 	return cmd
@@ -1533,7 +1523,7 @@ func newUploadCmd() *cobra.Command {
 		rcloneFlags    []string
 		askPassword    bool
 		passwordStdin  bool
-		skipExisting   bool
+		ifExists       ifExistsFlags
 		flat           bool
 		stageFirst     bool
 		reencFlags     cliReencodeFlags
@@ -1544,6 +1534,10 @@ func newUploadCmd() *cobra.Command {
 		Short: "Empacota e envia pastas/arquivos locais para o remoto em .tar.enc (AES-256-CBC via rclone)",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			policy, err := ifExists.resolve(cmd)
+			if err != nil {
+				return err
+			}
 			ctx := cmd.Context()
 			settings, _ := config.Load()
 
@@ -1624,10 +1618,10 @@ func newUploadCmd() *cobra.Command {
 							DriveChunkSize: driveChunkSize,
 							RcloneBin:      settings.RcloneBin,
 							RcloneFlags:    extraFlags,
-							SkipExisting:   skipExisting,
 							Reencode:       reenc,
 							Tracker:        tracker,
 						},
+						IfExists: policy,
 					})
 					renderer.Finish(tracker.Snapshot())
 				} else {
@@ -1646,7 +1640,7 @@ func newUploadCmd() *cobra.Command {
 					renderer := NewProgressRenderer(os.Stderr)
 					tracker := transfer.NewTracker(finalContainer, renderer.Update)
 
-					res, err = transfer.UploadLocalToRemote(ctx, batch, transfer.StreamOptions{
+					res, err = archive.Upload(ctx, nil, plan, transfer.StreamOptions{
 						RemoteDir:      remoteDir,
 						ContainerName:  cName,
 						Flat:           flat,
@@ -1657,29 +1651,15 @@ func newUploadCmd() *cobra.Command {
 						DriveChunkSize: driveChunkSize,
 						RcloneBin:      settings.RcloneBin,
 						RcloneFlags:    extraFlags,
-						SkipExisting:   skipExisting,
 						Reencode:       reenc,
 						Tracker:        tracker,
-					})
+					}, policy)
 					renderer.Finish(tracker.Snapshot())
 				}
 				if err != nil {
 					return err
 				}
-				if res.Skipped {
-					fmt.Printf("Pulado (já existe): %s\n", res.RemoteTarget)
-				} else {
-					avg := 0.0
-					if res.Duration.Seconds() > 0 {
-						avg = float64(res.CipherBytes) / res.Duration.Seconds()
-					}
-					fmt.Printf("Upload concluído: %s (%s em %s • média %s)\n",
-						res.RemoteTarget,
-						transfer.FormatBytes(res.CipherBytes),
-						transfer.FormatElapsed(res.Duration),
-						transfer.FormatSpeed(avg),
-					)
-				}
+				printUpload(res)
 			}
 			return nil
 		},
@@ -1693,7 +1673,7 @@ func newUploadCmd() *cobra.Command {
 	cmd.Flags().StringArrayVar(&rcloneFlags, "rclone-flag", nil, "Flag extra repassada ao rclone rcat (repetível)")
 	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha interativamente")
 	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
-	cmd.Flags().BoolVar(&skipExisting, "skip-existing", false, "Pular se o contêiner já existir no remoto")
+	ifExists.register(cmd)
 	cmd.Flags().BoolVar(&flat, "flat", false, "Enviar direto na pasta remota sem criar subpasta Anitsu (0-9 / Letra X)")
 	cmd.Flags().BoolVar(&stageFirst, "stage-first", false, "Para torrents (Nyaa/AnimeTosho): baixar peças completas em temp_dir antes de enviar")
 	return cmd
@@ -1937,11 +1917,22 @@ func newDecryptCmd() *cobra.Command {
 					totalBytes += e.Size
 					fmt.Printf("  %10s  %s\n", transfer.FormatBytes(e.Size), e.Path)
 				}
-				fmt.Printf("Total: %d arquivo(s), %s (contêiner %s)\n", files, transfer.FormatBytes(totalBytes), transfer.FormatBytes(idx.CipherSize))
+				fmt.Printf("Total: %d arquivo(s), %s (contêiner %s)\n", files, transfer.FormatBytes(totalBytes), transfer.FormatBytes(idx.TotalCipherSize()))
+				for _, w := range idx.Warnings {
+					fmt.Fprintln(os.Stderr, "Aviso: "+w)
+				}
 				return nil
 			}
 
-			if len(only) > 0 {
+			inParts := false // a container with files added later
+			if _, serr := os.Stat(inputPath); serr == nil && !toStdout {
+				parts, err := archive.ContainerParts(ctx, inputPath, settings.RcloneBin, settings.RcloneFlags)
+				if err != nil {
+					return err
+				}
+				inParts = len(parts) > 0
+			}
+			if len(only) > 0 || inParts {
 				if outDir == "" {
 					outDir = "."
 				}
@@ -1951,7 +1942,7 @@ func newDecryptCmd() *cobra.Command {
 					DestDir:     outDir,
 					Password:    pass,
 					SelectPaths: only,
-					Force:       force,
+					Force:       force || len(only) == 0,
 					RcloneBin:   settings.RcloneBin,
 					RcloneFlags: settings.RcloneFlags,
 					Tracker:     tracker,
@@ -1961,7 +1952,12 @@ func newDecryptCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				fmt.Printf("Extração parcial concluída: %d arquivo(s) (%s em %s • média %s) em %s.\n",
+				kind := "Extração parcial concluída"
+				if len(only) == 0 {
+					kind = "Extração concluída"
+				}
+				fmt.Printf("%s: %d arquivo(s) (%s em %s • média %s) em %s.\n",
+					kind,
 					res.Files,
 					transfer.FormatBytes(res.Bytes),
 					transfer.FormatElapsed(res.Duration),

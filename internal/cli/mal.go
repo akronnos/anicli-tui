@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/archive"
 	"anicli-tui/internal/auth"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
@@ -563,7 +564,7 @@ func newMALStreamCmd() *cobra.Command {
 		driveChunkSize string
 		askPassword    bool
 		passwordStdin  bool
-		skipExisting   bool
+		ifExists       ifExistsFlags
 		flat           bool
 		extras         cliExtrasFlags
 		reencFlags     cliReencodeFlags
@@ -572,6 +573,10 @@ func newMALStreamCmd() *cobra.Command {
 		Use:   "stream",
 		Short: "Transmite animes da sua lista MAL direto para Google Drive (.tar.enc via rclone)",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			policy, err := ifExists.resolve(cmd)
+			if err != nil {
+				return err
+			}
 			ctx := cmd.Context()
 			client, settings, err := requireClient(ctx)
 			if err != nil {
@@ -647,7 +652,7 @@ func newMALStreamCmd() *cobra.Command {
 				finalName := paths.ContainerFilename(cName, plan.DefaultContainerName())
 				renderer := NewProgressRenderer(os.Stderr)
 				tracker := transfer.NewTracker(finalName, renderer.Update)
-				res, err := transfer.StreamToRemote(ctx, client, plan, transfer.StreamOptions{
+				res, err := archive.Upload(ctx, client, plan, transfer.StreamOptions{
 					RemoteDir:      remoteDir,
 					ContainerName:  cName,
 					Flat:           flat,
@@ -658,25 +663,14 @@ func newMALStreamCmd() *cobra.Command {
 					DriveChunkSize: driveChunkSize,
 					RcloneBin:      settings.RcloneBin,
 					RcloneFlags:    settings.RcloneFlags,
-					SkipExisting:   skipExisting,
 					Reencode:       reenc,
 					Tracker:        tracker,
-				})
-				snap := tracker.Snapshot()
-				renderer.Finish(snap)
+				}, policy)
+				renderer.Finish(tracker.Snapshot())
 				if err != nil {
 					return err
 				}
-				avg := snap.AvgSpeedBPS
-				if avg <= 0 && res.Duration.Seconds() > 0 {
-					avg = float64(res.CipherBytes) / res.Duration.Seconds()
-				}
-				fmt.Printf("Concluído: %s (%s em %s • média %s)\n",
-					res.RemoteTarget,
-					transfer.FormatBytes(res.CipherBytes),
-					transfer.FormatElapsed(res.Duration),
-					transfer.FormatSpeed(avg),
-				)
+				printUpload(res)
 			}
 			return nil
 		},
@@ -692,7 +686,7 @@ func newMALStreamCmd() *cobra.Command {
 	cmd.Flags().StringVar(&driveChunkSize, "drive-chunk-size", "", "Chunk Google Drive")
 	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar senha interativamente")
 	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler senha via stdin")
-	cmd.Flags().BoolVar(&skipExisting, "skip-existing", false, "Pular contêineres já existentes no remoto")
+	ifExists.register(cmd)
 	cmd.Flags().BoolVar(&flat, "flat", false, "Enviar direto na pasta remota sem subpasta Anitsu (0-9 / Letra X)")
 	return cmd
 }

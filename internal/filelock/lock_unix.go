@@ -1,6 +1,6 @@
 //go:build unix
 
-package nyaa
+package filelock
 
 import (
 	"errors"
@@ -10,7 +10,7 @@ import (
 )
 
 // lockFile takes a BSD lock on f without waiting. These locks belong to the
-// open file, not the process, so two sessions of one process exclude each
+// open file, not the process, so two holders in one process exclude each
 // other too.
 func lockFile(f *os.File) (bool, error) {
 	err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)

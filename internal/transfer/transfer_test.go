@@ -84,6 +84,15 @@ func makeData(n int, seed byte) []byte {
 	return b
 }
 
+func uploadDir(t *testing.T, dir string, opts transfer.StreamOptions) (transfer.StreamResult, error) {
+	t.Helper()
+	plan, err := transfer.BuildLocalPlan([]string{dir})
+	if err != nil {
+		return transfer.StreamResult{}, err
+	}
+	return transfer.StreamToRemote(context.Background(), nil, plan, opts)
+}
+
 func TestExactTarSizeMatchesStreamOutputAcrossUnicodeAndLongNames(t *testing.T) {
 	longName := "Animes/Letra R/Re-Zero/Season 1/" + strings.Repeat("episodio_muito_longo_", 6) + "Instruções_01.mkv"
 	files := map[string][]byte{
@@ -824,14 +833,14 @@ func TestLocalUploadWithReencodeAndEmbeddedIndexAndDownloadReencode(t *testing.T
 		Preset:     "ultrafast",
 		AudioCodec: "copy",
 	}
-	res, err := transfer.UploadLocalToRemote(context.Background(), []string{animeDir}, transfer.StreamOptions{
+	res, err := uploadDir(t, animeDir, transfer.StreamOptions{
 		RemoteDir: remoteDir,
 		Password:  pass,
 		RcloneBin: rcloneBin,
 		Reencode:  reencOpts,
 	})
 	if err != nil {
-		t.Fatalf("UploadLocalToRemote failed: %v", err)
+		t.Fatalf("upload failed: %v", err)
 	}
 	if res.ContainerName != "Re-Zero.tar.enc" || res.FilesCount != 2 {
 		t.Fatalf("unexpected upload result: %+v", res)
@@ -1027,7 +1036,7 @@ func TestDecideReencodeAndSkipSameCodecAcrossUploadDownloadStream(t *testing.T) 
 		t.Fatalf("expected ForceSameCodec to override SkipCodecs, got %+v", dForceAll)
 	}
 
-	// 2. End-to-end mixed H.265 + H.264 across UploadLocalToRemote, DownloadLocal, StreamToRemote.
+	// 2. End-to-end mixed H.265 + H.264 across an upload, DownloadLocal, StreamToRemote.
 	rcloneBin, err := exec.LookPath("rclone")
 	if err != nil {
 		t.Skip("rclone not available")
@@ -1067,14 +1076,14 @@ func TestDecideReencodeAndSkipSameCodecAcrossUploadDownloadStream(t *testing.T) 
 	// Upload mixed directory: ep01_hevc.mp4 must stay .mp4 with identical bytes;
 	// ep02_avc.mp4 must become ep02_avc.mkv transcoded to HEVC.
 	uploadRemote := t.TempDir()
-	upRes, err := transfer.UploadLocalToRemote(context.Background(), []string{animeDir}, transfer.StreamOptions{
+	upRes, err := uploadDir(t, animeDir, transfer.StreamOptions{
 		RemoteDir: uploadRemote,
 		Password:  pass,
 		RcloneBin: rcloneBin,
 		Reencode:  reencOpts,
 	})
 	if err != nil {
-		t.Fatalf("UploadLocalToRemote mixed failed: %v", err)
+		t.Fatalf("mixed upload failed: %v", err)
 	}
 	wantUp86 := filepath.Join(uploadRemote, "0-9", "86-EightySix.tar.enc")
 	if upRes.RemoteTarget != wantUp86 {
@@ -1645,134 +1654,6 @@ func TestFuncOrderedRangeReaderRearmsStragglerGuardForRetry(t *testing.T) {
 	}
 	if got := chunk0Attempts.Load(); got != 3 {
 		t.Fatalf("expected 3 fetches of chunk 0 (2 straggler aborts, then success), got %d", got)
-	}
-}
-
-// `--skip-existing` must recognize containers uploaded by earlier versions:
-// main put "No Game No Life.tar.enc" flat in the remote dir, early v2 put it
-// in the bucket folder with its spaces kept. None may be uploaded again.
-func TestSkipExistingFindsContainersFromEarlierVersions(t *testing.T) {
-	rcloneBin, err := exec.LookPath("rclone")
-	if err != nil {
-		t.Skip("rclone not installed")
-	}
-	// A skipped stream never downloads; if the check misses, downloads fail fast.
-	srv := httptest.NewServer(http.NotFoundHandler())
-	defer srv.Close()
-	client, err := anitsu.NewClientWithCookie(srv.URL, "sb-auth-auth-token.0=test")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	layouts := []struct {
-		name string
-		rel  string // existing container, relative to the remote dir
-	}{
-		{"main flat layout", "No Game No Life.tar.enc"},
-		{"early v2 bucket layout", "Letra N/No Game No Life.tar.enc"},
-		{"current layout", "Letra N/No_Game_No_Life.tar.enc"},
-	}
-	for _, l := range layouts {
-		t.Run(l.name, func(t *testing.T) {
-			remoteRoot := t.TempDir()
-			existing := filepath.Join(remoteRoot, filepath.FromSlash(l.rel))
-			if err := os.MkdirAll(filepath.Dir(existing), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(existing, []byte("Salted__ existing backup"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			wantTarget := ":local:" + remoteRoot + "/" + l.rel
-			opts := transfer.StreamOptions{
-				RemoteDir:    ":local:" + remoteRoot,
-				Password:     "skip-pass",
-				RcloneBin:    rcloneBin,
-				SkipExisting: true,
-			}
-
-			plan := paths.BuildPlan([]paths.PlannedItem{
-				{RemotePath: "Animes/Letra N/No Game No Life/ep01.mkv", RelPath: "No Game No Life/ep01.mkv", Size: 1024},
-			})
-			res, err := transfer.StreamToRemote(context.Background(), client, plan, opts)
-			if err != nil || !res.Skipped || res.RemoteTarget != wantTarget {
-				t.Fatalf("StreamToRemote: skipped=%v target=%q err=%v, want skip of %q", res.Skipped, res.RemoteTarget, err, wantTarget)
-			}
-
-			srcDir := filepath.Join(t.TempDir(), "No Game No Life")
-			if err := os.MkdirAll(srcDir, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(srcDir, "ep01.mkv"), []byte("video"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			res, err = transfer.UploadLocalToRemote(context.Background(), []string{srcDir}, opts)
-			if err != nil || !res.Skipped || res.RemoteTarget != wantTarget {
-				t.Fatalf("UploadLocalToRemote: skipped=%v target=%q err=%v, want skip of %q", res.Skipped, res.RemoteTarget, err, wantTarget)
-			}
-		})
-	}
-}
-
-// --skip-existing must look for the container with the user's extra rclone
-// flags. A flag such as --config decides which remote a name refers to;
-// without it the check missed the container and uploaded it again.
-func TestSkipExistingPassesExtraRcloneFlags(t *testing.T) {
-	rcloneBin, err := exec.LookPath("rclone")
-	if err != nil {
-		t.Skip("rclone not installed")
-	}
-	// The remote exists only in a config file named by a flag; keep the
-	// user's own rclone config out of reach.
-	t.Setenv("RCLONE_CONFIG", filepath.Join(t.TempDir(), "absent.conf"))
-	conf := filepath.Join(t.TempDir(), "rclone.conf")
-	if err := os.WriteFile(conf, []byte("[aniclitest]\ntype = local\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	remoteRoot := t.TempDir()
-	existing := filepath.Join(remoteRoot, "Letra N", "No_Game_No_Life.tar.enc")
-	if err := os.MkdirAll(filepath.Dir(existing), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(existing, []byte("Salted__ existing backup"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// A skipped stream never downloads; if the check misses, downloads fail fast.
-	srv := httptest.NewServer(http.NotFoundHandler())
-	defer srv.Close()
-	client, err := anitsu.NewClientWithCookie(srv.URL, "sb-auth-auth-token.0=test")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	wantTarget := "aniclitest:" + remoteRoot + "/Letra N/No_Game_No_Life.tar.enc"
-	opts := transfer.StreamOptions{
-		RemoteDir:    "aniclitest:" + remoteRoot,
-		Password:     "skip-pass",
-		RcloneBin:    rcloneBin,
-		RcloneFlags:  []string{"--config", conf},
-		SkipExisting: true,
-	}
-	plan := paths.BuildPlan([]paths.PlannedItem{
-		{RemotePath: "Animes/Letra N/No Game No Life/ep01.mkv", RelPath: "No Game No Life/ep01.mkv", Size: 1024},
-	})
-	res, err := transfer.StreamToRemote(context.Background(), client, plan, opts)
-	if err != nil || !res.Skipped || res.RemoteTarget != wantTarget {
-		t.Fatalf("StreamToRemote: skipped=%v target=%q err=%v, want skip of %q", res.Skipped, res.RemoteTarget, err, wantTarget)
-	}
-
-	srcDir := filepath.Join(t.TempDir(), "No Game No Life")
-	if err := os.MkdirAll(srcDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(srcDir, "ep01.mkv"), []byte("video"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	res, err = transfer.UploadLocalToRemote(context.Background(), []string{srcDir}, opts)
-	if err != nil || !res.Skipped || res.RemoteTarget != wantTarget {
-		t.Fatalf("UploadLocalToRemote: skipped=%v target=%q err=%v, want skip of %q", res.Skipped, res.RemoteTarget, err, wantTarget)
-	}
-	if got, err := os.ReadFile(existing); err != nil || string(got) != "Salted__ existing backup" {
-		t.Fatalf("existing container was overwritten (err=%v)", err)
 	}
 }
 

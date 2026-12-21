@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"anicli-tui/internal/archive"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/mux"
@@ -517,7 +518,7 @@ func newMuxStreamCmd() *cobra.Command {
 		remoteDir      string
 		containerName  string
 		flat           bool
-		skipExisting   bool
+		ifExists       ifExistsFlags
 		tempRemote     string
 		driveChunkSize string
 		rcloneFlags    []string
@@ -534,6 +535,10 @@ func newMuxStreamCmd() *cobra.Command {
 		Example: fmt.Sprintf(muxExamples, "stream", " -r gdrive:Animes"),
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			policy, err := ifExists.resolve(cmd)
+			if err != nil {
+				return err
+			}
 			ctx := cmd.Context()
 			settings, err := config.Load()
 			if err != nil {
@@ -568,27 +573,46 @@ func newMuxStreamCmd() *cobra.Command {
 				}
 			}
 			// Checked before reading the sources, unless the name depends on them.
-			skip := func() bool {
-				if !skipExisting || flags.dryRun {
-					return false
+			skip := func() (bool, error) {
+				if policy != archive.IfExistsSkip || flags.dryRun {
+					return false, nil
 				}
-				target, ok := plan.FindUploaded(ctx, opts)
-				if ok {
-					fmt.Printf("Já existe no remoto, pulado: %s\n", target)
+				found, err := plan.FindUploaded(ctx, opts)
+				if err != nil || found == nil {
+					return false, err
 				}
-				return ok
+				printUpload(transfer.StreamResult{RemoteTarget: found.RemotePath, Skipped: true})
+				return true, nil
 			}
 			pending := plan.ContainerPending()
-			if !pending && skip() {
-				return nil
+			if !pending {
+				if done, err := skip(); done || err != nil {
+					return err
+				}
 			}
 			if err := flags.analyze(ctx, plan, status); err != nil {
 				return err
 			}
-			if pending && skip() {
-				return nil
+			if pending {
+				if done, err := skip(); done || err != nil {
+					return err
+				}
 			}
-			warn, err := plan.CheckSpace(tempRemote)
+			var uploaded *archive.ArchiveIndex
+			if policy == archive.IfExistsAdd && !flags.dryRun {
+				found, err := plan.FindUploaded(ctx, opts)
+				if err != nil {
+					return err
+				}
+				if found != nil {
+					c, err := plan.CompareUploaded(ctx, *found, opts)
+					if err != nil {
+						return err // better now than after merging everything
+					}
+					uploaded = c.Index
+				}
+			}
+			warn, err := plan.CheckSpace(tempRemote, uploaded)
 			if err != nil {
 				return err
 			}
@@ -602,12 +626,12 @@ func newMuxStreamCmd() *cobra.Command {
 			renderer := NewProgressRenderer(os.Stderr)
 			tracker := transfer.NewTracker(nonEmpty(containerName, "Mux"), renderer.Update)
 			opts.Tracker = tracker
-			res, err := plan.Stream(ctx, opts, tempRemote)
+			res, err := plan.Stream(ctx, mux.StreamOptions{StreamOptions: opts, IfExists: policy, TempRemote: tempRemote})
 			renderer.Finish(tracker.Snapshot())
 			if err != nil {
 				return err
 			}
-			fmt.Printf("Concluído: %s (%s em %s)\n", res.RemoteTarget, transfer.FormatBytes(res.CipherBytes), transfer.FormatElapsed(res.Duration))
+			printUpload(res)
 			return nil
 		},
 	}
@@ -616,7 +640,7 @@ func newMuxStreamCmd() *cobra.Command {
 	fl.StringVarP(&remoteDir, "remote", "r", "", "Destino rclone (ex.: gdrive:Animes)")
 	fl.StringVarP(&containerName, "container", "n", "", "Nome do contêiner (padrão: pasta do anime)")
 	fl.BoolVar(&flat, "flat", false, "Enviar sem criar subpasta Anitsu (0-9 / Letra X)")
-	fl.BoolVar(&skipExisting, "skip-existing", false, "Pular se o contêiner já existir no remoto")
+	ifExists.register(cmd)
 	fl.StringVar(&tempRemote, "temp-remote", "", "Remoto rclone para os episódios prontos até o envio (ex.: gdrive:.anicli-tmp)")
 	fl.StringVar(&driveChunkSize, "drive-chunk-size", "", "Tamanho de chunk Google Drive do rclone")
 	fl.StringArrayVar(&rcloneFlags, "rclone-flag", nil, "Flag extra repassada ao rclone (repetível)")

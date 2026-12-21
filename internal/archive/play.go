@@ -26,69 +26,31 @@ type PlaybackOptions struct {
 	RcloneFlags []string
 }
 
-// Playback keeps one stream-mode source open for a .tar.enc container so
-// external video players can seek freely inside any entry: each read
-// decrypts only the AES-CBC blocks covering the requested plaintext range.
+// Playback keeps a .tar.enc container open so external video players can seek
+// freely inside any entry: each read decrypts only the AES-CBC blocks
+// covering the requested plaintext range.
 type Playback struct {
-	src   *RemoteSource
+	c     *container
 	Index *ArchiveIndex
 }
 
 // OpenPlayback opens archiveTarget for playback. A cached index is reused
-// only while it still matches the live container (same salt and size); a
-// re-uploaded container is re-peeked so stale offsets never decrypt garbage.
-// The returned Index may be cached by the caller. Caller MUST call Close.
+// only while it still matches the live container (openContainer). The
+// returned Index may be cached by the caller. Caller MUST call Close.
 func OpenPlayback(ctx context.Context, archiveTarget string, opts PlaybackOptions) (*Playback, error) {
-	if opts.Password == "" {
-		return nil, crypto.ErrEmptyPassword
-	}
-	peek := func(knownSize int64) (*ArchiveIndex, error) {
-		return Peek(ctx, archiveTarget, PeekOptions{
+	c, err := openContainer(ctx, archiveTarget, containerOptions{
+		PeekOptions: PeekOptions{
 			Password:    opts.Password,
 			RcloneBin:   opts.RcloneBin,
 			RcloneFlags: opts.RcloneFlags,
-			KnownSize:   knownSize,
-		})
-	}
-	idx := opts.Index
-	if idx != nil && (len(idx.KeyMat.Key) != 32 || len(idx.KeyMat.Salt) != crypto.SaltSize || idx.CipherSize <= 0) {
-		idx = nil // no usable key material (e.g. decoded from JSON): re-derive via peek
-	}
-	if idx == nil {
-		// Peek runs on a small-chunk serve session (fast tar header jumps)
-		// and benefits from the verified on-disk index cache.
-		peeked, err := peek(opts.KnownSize)
-		if err != nil {
-			return nil, err
-		}
-		idx = peeked
-	}
-	open := func(size int64) (*RemoteSource, error) {
-		return openRemoteSourceForMode(ctx, archiveTarget, opts.RcloneBin, opts.RcloneFlags, size, openModeStream, serveProbeBytes)
-	}
-	src, err := open(idx.CipherSize)
+			KnownSize:   opts.KnownSize,
+		},
+		Index: opts.Index,
+	})
 	if err != nil {
 		return nil, err
 	}
-	if !indexMatchesSource(ctx, src, idx) {
-		_ = src.Close()
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		peeked, perr := peek(0) // fresh stat: the cached size may be stale too
-		if perr != nil {
-			return nil, perr
-		}
-		idx = peeked
-		if src, err = open(idx.CipherSize); err != nil {
-			return nil, err
-		}
-		if !indexMatchesSource(ctx, src, idx) {
-			_ = src.Close()
-			return nil, errors.New("o contêiner mudou durante a abertura; tente novamente")
-		}
-	}
-	return &Playback{src: src, Index: idx}, nil
+	return &Playback{c: c, Index: c.Index}, nil
 }
 
 // Entries returns the regular-file entries matching selectors (all when empty).
@@ -106,18 +68,15 @@ func (p *Playback) OpenEntryAt(ctx context.Context, e crypto.TarEntryMeta, off i
 	if off < 0 || off > e.Size {
 		return nil, fmt.Errorf("offset %d fora do arquivo %q (%d bytes)", off, e.Path, e.Size)
 	}
-	if off == e.Size {
-		return io.NopCloser(strings.NewReader("")), nil
-	}
-	return openArchiveEntryReader(ctx, p.src, p.Index.KeyMat, e.DataOffset+off, e.Size-off, RemoteStreamOptions{Threads: 1})
+	return p.c.openEntry(ctx, e, off, RemoteStreamOptions{Threads: 1})
 }
 
-// Close releases the underlying source (local file or rclone serve session).
+// Close releases the underlying files or rclone serve sessions.
 func (p *Playback) Close() error {
-	if p == nil || p.src == nil {
+	if p == nil || p.c == nil {
 		return nil
 	}
-	return p.src.Close()
+	return p.c.Close()
 }
 
 // StatRemotePath reports metadata for a remote (or local) file or folder.

@@ -235,8 +235,8 @@ func (m *Model) inspectorInfo() inspectorData {
 		switch {
 		case e.IsArchive:
 			d.kind, d.kindColor = "CONTÊINER .TAR.ENC", colorGreen
-			d.fields = append(d.fields, [2]string{"Tamanho", transfer.FormatBytes(e.Size)})
-			if _, ok := m.peekCache[e.RemotePath]; ok {
+			d.fields = append(d.fields, [2]string{"Tamanho", containerSize(e)})
+			if m.peekCache[e.RemotePath].Describes(e) {
 				d.fields = append(d.fields, [2]string{"Índice", "em cache (peek instantâneo)"})
 			}
 		case e.IsDir:
@@ -246,7 +246,7 @@ func (m *Model) inspectorInfo() inspectorData {
 			d.fields = append(d.fields, [2]string{"Tamanho", transfer.FormatBytes(e.Size)})
 		}
 		if !e.ModTime.IsZero() {
-			d.fields = append(d.fields, [2]string{"Modificado", e.ModTime.Local().Format("02/01/2006 15:04")})
+			d.fields = append(d.fields, [2]string{"Modificado", containerModTime(e).Local().Format("02/01/2006 15:04")})
 		}
 
 	case TabLocal:
@@ -317,6 +317,9 @@ func (m *Model) inspectorInfo() inspectorData {
 			}
 			if snap.Message != "" && snap.Message != snap.Activity {
 				d.note = append(d.note, snap.Message)
+			}
+			for _, w := range snap.Warnings {
+				d.note = append(d.note, "⚠ "+w)
 			}
 		}
 

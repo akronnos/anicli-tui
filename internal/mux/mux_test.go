@@ -281,10 +281,10 @@ func TestMergeAcrossSources(t *testing.T) {
 	remote, scratch := t.TempDir(), t.TempDir()
 	so := transfer.StreamOptions{RemoteDir: remote, Password: "pw", DriveChunkSize: "8M"}
 	p = prepared(t, ctx, opts)
-	if _, ok := p.FindUploaded(ctx, so); ok {
-		t.Fatal("found a container before the upload")
+	if found, err := p.FindUploaded(ctx, so); found != nil || err != nil {
+		t.Fatalf("FindUploaded before the upload = %v, %v", found, err)
 	}
-	sres, err := p.Stream(ctx, so, scratch)
+	sres, err := p.Stream(ctx, StreamOptions{StreamOptions: so, TempRemote: scratch})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,8 +292,8 @@ func TestMergeAcrossSources(t *testing.T) {
 	if sres.RemoteTarget != want || sres.FilesCount != 2 {
 		t.Fatalf("Stream = %+v, want %s", sres, want)
 	}
-	if target, ok := p.FindUploaded(ctx, so); !ok || target != want {
-		t.Errorf("FindUploaded = %q, %v", target, ok)
+	if found, err := p.FindUploaded(ctx, so); err != nil || found == nil || found.RemotePath != want {
+		t.Errorf("FindUploaded = %+v, %v", found, err)
 	}
 	if left, _ := os.ReadDir(scratch); len(left) != 0 {
 		t.Errorf("temporary remote not emptied: %v", left)
@@ -476,7 +476,7 @@ func TestAnalyzeReportsProblems(t *testing.T) {
 	// An upload with an episode missing would pass for complete.
 	remote := t.TempDir()
 	if _, err := exec.LookPath("rclone"); err == nil {
-		if _, err := p.Stream(ctx, transfer.StreamOptions{RemoteDir: remote, Password: "pw"}, ""); err == nil {
+		if _, err := p.Stream(ctx, StreamOptions{StreamOptions: transfer.StreamOptions{RemoteDir: remote, Password: "pw"}}); err == nil {
 			t.Error("Stream went ahead with a broken episode")
 		}
 		if left, _ := os.ReadDir(remote); len(left) != 0 {

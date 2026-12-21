@@ -206,7 +206,7 @@ func (m *Model) openRemotePeekModal(entry archive.RemoteEntry) tea.Cmd {
 
 	// Instant reopen from in-memory session cache if already peeked!
 	if m.peekCache != nil {
-		if cached, ok := m.peekCache[entry.RemotePath]; ok && cached != nil && (entry.Size <= 0 || cached.CipherSize == entry.Size) {
+		if cached, ok := m.peekCache[entry.RemotePath]; ok && cached.Describes(entry) {
 			m.peekLoading = false
 			m.peekNeedPass = false
 			m.peekPassIn.Blur()
@@ -227,6 +227,27 @@ func (m *Model) openRemotePeekModal(entry archive.RemoteEntry) tea.Cmd {
 	m.peekNeedPass = false
 	m.peekPassIn.Blur()
 	return m.startRemotePeek(pass)
+}
+
+// containerSize is the size of a container and, if files were added to it
+// later, how many it is made of.
+func containerSize(e archive.RemoteEntry) string {
+	size := transfer.FormatBytes(e.TotalSize())
+	if n := len(e.Parts); n > 0 {
+		size += fmt.Sprintf(" (%d partes)", n+1)
+	}
+	return size
+}
+
+// containerModTime is when something was last sent to a container.
+func containerModTime(e archive.RemoteEntry) time.Time {
+	last := e.ModTime
+	for _, p := range e.Parts {
+		if p.ModTime.After(last) {
+			last = p.ModTime
+		}
+	}
+	return last
 }
 
 func (m *Model) startRemotePeek(password string) tea.Cmd {
@@ -1291,7 +1312,7 @@ func (m *Model) viewRemoteList(w, h int) string {
 	for _, e := range m.remoteVis {
 		if e.IsArchive {
 			archCount++
-			totalBytes += e.Size
+			totalBytes += e.TotalSize()
 		}
 	}
 	detail := ""
@@ -1325,7 +1346,7 @@ func (m *Model) viewRemoteList(w, h int) string {
 		e := m.remoteVis[m.remoteCur]
 		tag := "PASTA"
 		if e.IsArchive {
-			tag = "TAR.ENC · " + transfer.FormatBytes(e.Size)
+			tag = "TAR.ENC · " + containerSize(e)
 		} else if !e.IsDir {
 			tag = transfer.FormatBytes(e.Size)
 		}
@@ -1379,9 +1400,9 @@ func (m *Model) viewRemoteList(w, h int) string {
 			} else if e.IsArchive {
 				icon = glyphArchive
 				if !e.ModTime.IsZero() && !m.isNarrow() {
-					meta = transfer.FormatBytes(e.Size) + " · " + e.ModTime.Local().Format("02/01")
+					meta = containerSize(e) + " · " + containerModTime(e).Local().Format("02/01")
 				} else {
-					meta = "ENC · " + transfer.FormatBytes(e.Size)
+					meta = "ENC · " + containerSize(e)
 				}
 			}
 			checked := e.IsArchive && m.selected[paths.FormatRemotePartialTarget(e.RemotePath, "")]
@@ -1467,6 +1488,9 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 		}
 	}
 	lines = append(lines, styleCyan.Render(truncW(summary, innerW)))
+	for _, w := range m.peekIndex.Warnings {
+		lines = append(lines, wrapped(styleAmber, "⚠ "+w, innerW, 3)...)
+	}
 	if m.peekCurDir != "" {
 		lines = append(lines, styleDim.Render("◂ "+truncLeft("/"+m.peekCurDir, max(8, innerW-2))))
 	}
@@ -1593,7 +1617,9 @@ func (m *Model) viewRemoteRestoreModal(w, h, boxW, innerW int) string {
 		lines = append(lines, styleGreen.Render(truncW(modeInfo, innerW)))
 	} else {
 		sz := ""
-		if m.restoreSize > 0 {
+		if idx := m.restoreIndex; idx != nil {
+			sz = " (" + transfer.FormatBytes(idx.TotalCipherSize()) + ")"
+		} else if m.restoreSize > 0 {
 			sz = " (" + transfer.FormatBytes(m.restoreSize) + ")"
 		}
 		lines = append(lines, styleGreen.Render(truncW("Modo: COMPLETO"+sz, innerW)))

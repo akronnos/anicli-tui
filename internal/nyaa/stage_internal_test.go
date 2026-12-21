@@ -13,6 +13,7 @@ import (
 	"github.com/anacrolix/torrent/bencode"
 	"github.com/anacrolix/torrent/metainfo"
 
+	"anicli-tui/internal/filelock"
 	"anicli-tui/internal/paths"
 )
 
@@ -166,11 +167,11 @@ func TestPruneResumeBase(t *testing.T) {
 	mkStage(t, busyDir, "ep01.mkv.part")
 	age(t, oldDir, 8*24*time.Hour)
 	age(t, busyDir, 8*24*time.Hour)
-	busy, held, err := tryLockFile(busyDir + ".lock")
+	busy, held, err := filelock.Try(busyDir + ".lock")
 	if err != nil || !held {
 		t.Fatalf("lock: %v %v", held, err)
 	}
-	defer busy.release()
+	defer busy.Release()
 	privDir := h("d") + ".4242-1"
 	mkStage(t, privDir, "ep01.mkv.part")
 	legacyOld := filepath.Join(base, ".torrent-stage-111")
@@ -218,11 +219,11 @@ func TestPruneTempStages(t *testing.T) {
 	age(t, old, 2*24*time.Hour)
 	age(t, self, 2*24*time.Hour)
 	age(t, unrelated, 2*24*time.Hour)
-	lk, held, err := tryLockFile(filepath.Join(live, tempStageLockName))
+	lk, held, err := filelock.Try(filepath.Join(live, tempStageLockName))
 	if err != nil || !held {
 		t.Fatalf("lock: %v %v", held, err)
 	}
-	defer lk.release()
+	defer lk.Release()
 
 	pruneTempStages(parent, filepath.Base(self), time.Now())
 
@@ -242,7 +243,7 @@ func TestTempSessionHoldsStageLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, held, _ := tryLockFile(filepath.Join(stage, tempStageLockName)); held {
+	if _, held, _ := filelock.Try(filepath.Join(stage, tempStageLockName)); held {
 		t.Fatal("a live session's stage lock should be held")
 	}
 	pruneTempStages(filepath.Dir(stage), "", time.Now())

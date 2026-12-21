@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -51,6 +52,7 @@ type Snapshot struct {
 	Files         []FileProgress
 	Message       string
 	Activity      string
+	Warnings      []string
 	Err           error
 }
 
@@ -73,6 +75,7 @@ type Tracker struct {
 	prePause      Stage
 	message       string
 	activity      string
+	warnings      []string
 	err           error
 	startedAt     time.Time
 	transferAt    time.Time
@@ -194,6 +197,17 @@ func (t *Tracker) SetActivity(act string) {
 	t.activity = act
 	t.mu.Unlock()
 	t.EmitThrottled()
+}
+
+// Warn keeps a notice for the user that outlives the transfer, once each.
+func (t *Tracker) Warn(warnings ...string) {
+	t.mu.Lock()
+	for _, w := range warnings {
+		if !slices.Contains(t.warnings, w) {
+			t.warnings = append(t.warnings, w)
+		}
+	}
+	t.mu.Unlock()
 }
 
 // ClearActivity clears the live activity notice only if it still matches expected.
@@ -629,6 +643,7 @@ func (t *Tracker) Snapshot() Snapshot {
 		Files:         filesCopy,
 		Message:       t.message,
 		Activity:      t.activity,
+		Warnings:      slices.Clone(t.warnings),
 		Err:           t.err,
 	}
 }

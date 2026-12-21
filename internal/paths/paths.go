@@ -6,6 +6,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -101,8 +102,8 @@ func (p Plan) DefaultContainerName() string {
 
 // LegacyContainerName returns the default container filename of versions
 // before the underscore naming: the same title with its spaces kept (e.g.
-// "No Game No Life" -> "No Game No Life.tar.enc"). Existence checks such as
-// `--skip-existing` use it to recognize containers those versions uploaded.
+// "No Game No Life" -> "No Game No Life.tar.enc"). Uploads
+// use it to recognize containers those versions uploaded.
 func (p Plan) LegacyContainerName() string {
 	baseTitle := strings.TrimSpace(p.CommonDirName)
 	if baseTitle == "" && len(p.Items) == 1 {
@@ -139,6 +140,31 @@ func ContainerFilename(custom, fallback string) string {
 	default:
 		return SafeName(name) + ".tar.enc"
 	}
+}
+
+const containerExt = ".tar.enc"
+
+// ContainerPartName names the file holding part n (2, 3, …) of a container:
+// files added to a backup go in a file of their own next to it, since a
+// remote file can't be appended to. "Show.tar.enc" -> "Show.part2.tar.enc".
+func ContainerPartName(container string, n int) string {
+	return strings.TrimSuffix(container, containerExt) + ".part" + strconv.Itoa(n) + containerExt
+}
+
+// SplitContainerPart undoes ContainerPartName: it returns the container a part
+// belongs to and the part's number, or (name, 1) for any other name.
+func SplitContainerPart(name string) (container string, n int) {
+	stem, isContainer := strings.CutSuffix(name, containerExt)
+	i := strings.LastIndex(stem, ".part")
+	if !isContainer || i <= 0 {
+		return name, 1
+	}
+	digits := stem[i+len(".part"):]
+	n, err := strconv.Atoi(digits)
+	if err != nil || n < 2 || strconv.Itoa(n) != digits {
+		return name, 1
+	}
+	return stem[:i] + containerExt, n
 }
 
 // SplitRemote splits a remote Anitsu path into non-empty path components while

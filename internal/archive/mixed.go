@@ -9,9 +9,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
-	"time"
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/catalog"
@@ -47,6 +47,7 @@ type MixedDownloadOptions struct {
 // remote .tar.enc partial entries, local files, and Nyaa torrents into one encrypted .tar.enc.
 type MixedStreamOptions struct {
 	transfer.StreamOptions
+	IfExists       IfExists
 	IncludeCovers  bool
 	IncludeOST     bool
 	Catalog        []catalog.Entry
@@ -185,107 +186,62 @@ func buildZeroDiskRemoteStreamItems(
 		return nil, nil, crypto.ErrEmptyPassword
 	}
 
-	sources := make(map[string]*RemoteSource, len(groups))
-	idxMap := make(map[string]*ArchiveIndex, len(groups))
+	opened := make(map[string]*container, len(groups))
 	cleanup := func() {
-		for _, s := range sources {
-			if s != nil {
-				_ = s.Close()
-			}
+		for _, c := range opened {
+			_ = c.Close()
 		}
 	}
 
-	peekArchive := func(target string, knownSize int64) (*ArchiveIndex, error) {
-		_, archName := SplitRemoteParent(target)
-		if tracker != nil {
-			tracker.SetStage(transfer.StageScanning, fmt.Sprintf("Lendo índice de %s…", nonEmptyArchiveSel(archName)))
-		}
-		peekSrc, err := openRemoteSource(ctx, target, opts.RcloneBin, opts.RcloneFlags, knownSize, openModePeek)
-		if err != nil {
-			return nil, err
-		}
-		peeked, perr := peekFromSource(ctx, peekSrc, password, time.Now(), func(count int, _ crypto.TarEntryMeta) {
-			if tracker != nil {
-				tracker.SetActivity(fmt.Sprintf("Lendo índice: %d arquivo(s)…", count))
-			}
-		})
-		_ = peekSrc.Close()
-		if tracker != nil {
-			tracker.SetActivity("")
-		}
-		return peeked, perr
-	}
-
-	// verified marks archives whose index was peeked or checked in this call;
-	// indexes from the caller's cache may predate a re-upload of the container.
-	verified := make(map[string]bool, len(groups))
 	var items []paths.PlannedItem
 	for _, grp := range groups {
-		idx := idxMap[grp.Archive]
-		if idx == nil && cache != nil {
-			idx = cache[grp.Archive]
-		}
-		if idx == nil || len(idx.KeyMat.Key) == 0 {
-			var knownSize int64
-			if idx != nil && idx.CipherSize > 0 {
-				knownSize = idx.CipherSize
-			}
-			peeked, err := peekArchive(grp.Archive, knownSize)
+		c := opened[grp.Archive]
+		if c == nil {
+			var err error
+			c, err = openContainer(ctx, grp.Archive, containerOptions{
+				PeekOptions: PeekOptions{
+					Password:    password,
+					RcloneBin:   opts.RcloneBin,
+					RcloneFlags: opts.RcloneFlags,
+					OnEntry: func(count int, _ crypto.TarEntryMeta) {
+						if tracker != nil {
+							tracker.SetActivity(fmt.Sprintf("Lendo índice: %d arquivo(s)…", count))
+						}
+					},
+				},
+				Index: cache[grp.Archive],
+				OnPeek: func() {
+					if tracker != nil {
+						_, archName := SplitRemoteParent(grp.Archive)
+						tracker.SetStage(transfer.StageScanning, fmt.Sprintf("Lendo índice de %s…", nonEmptyArchiveSel(archName)))
+					}
+				},
+			})
 			if err != nil {
 				return nil, cleanup, err
 			}
-			idx = peeked
-			verified[grp.Archive] = true
-		}
-		idxMap[grp.Archive] = idx
-
-		streamSrc := sources[grp.Archive]
-		if streamSrc == nil {
-			s, err := openRemoteSource(ctx, grp.Archive, opts.RcloneBin, opts.RcloneFlags, idx.CipherSize, openModeStream)
-			if err != nil {
-				return nil, cleanup, err
+			opened[grp.Archive] = c
+			if tracker != nil {
+				tracker.SetActivity("")
+				tracker.Warn(c.Index.Warnings...)
 			}
-			if !verified[grp.Archive] && !indexMatchesSource(ctx, s, idx) {
-				// Stale cached key/offsets would stream garbage into the new
-				// container: re-read the live archive with a fresh size.
-				_ = s.Close()
-				if ctx.Err() != nil {
-					return nil, cleanup, ctx.Err()
-				}
-				peeked, perr := peekArchive(grp.Archive, 0)
-				if perr != nil {
-					return nil, cleanup, perr
-				}
-				idx = peeked
-				idxMap[grp.Archive] = idx
-				if s, err = openRemoteSource(ctx, grp.Archive, opts.RcloneBin, opts.RcloneFlags, idx.CipherSize, openModeStream); err != nil {
-					return nil, cleanup, err
-				}
-			}
-			verified[grp.Archive] = true
-			sources[grp.Archive] = s
-			streamSrc = s
 		}
 
 		var sel []string
 		if !grp.FullArchive {
 			sel = grp.SelectPaths
 		}
-		matched := FilterEntries(idx.Entries, sel)
+		matched := FilterEntries(c.Index.Entries, sel)
 		if len(matched) == 0 {
 			return nil, cleanup, errors.New("nenhum arquivo no contêiner corresponde à seleção informada")
 		}
-		sort.Slice(matched, func(i, j int) bool {
-			return matched[i].DataOffset < matched[j].DataOffset
-		})
+		slices.SortFunc(matched, compareReadOrder)
 
 		sOpts := RemoteStreamOptions{
 			Threads:        opts.Threads,
 			RAMBufferBytes: int64(opts.RAMBufferMB) * 1024 * 1024,
 			Tracker:        tracker,
 		}
-		km := idx.KeyMat
-		src := streamSrc
 		for _, e := range matched {
 			safeRel, serr := sanitizeArchiveRelPath(e.Path)
 			if serr != nil {
@@ -312,7 +268,7 @@ func buildZeroDiskRemoteStreamItems(
 				Size:            entry.Size,
 				OpenStream: func(streamCtx context.Context) (io.ReadCloser, error) {
 					return transfer.NewSeekableStreamReader(streamCtx, entry.Size, 256*1024, func(reqCtx context.Context, off int64) (io.ReadCloser, error) {
-						return openArchiveEntryReader(reqCtx, src, km, entry.DataOffset+off, entry.Size-off, sOpts)
+						return c.openEntry(reqCtx, entry, off, sOpts)
 					}), nil
 				},
 			})
@@ -1174,9 +1130,14 @@ func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string
 	}
 	opts.Tracker = tracker
 
-	// Pure local path without covers/OST/custom layout -> delegate straight to UploadLocalToRemote.
+	// Pure local path without covers/OST/custom layout: the plan is the disk's.
 	if len(anitsuPaths) == 0 && len(remotePartials) == 0 && len(nyaaTargets) == 0 && !tg.HasCustomLayout() && !opts.IncludeCovers && !opts.IncludeOST {
-		return transfer.UploadLocalToRemote(ctx, localPaths, opts.StreamOptions)
+		plan, err := transfer.BuildLocalPlan(localPaths)
+		if err != nil {
+			tracker.SetError(err)
+			return transfer.StreamResult{}, err
+		}
+		return Upload(ctx, nil, plan, opts.StreamOptions, opts.IfExists)
 	}
 
 	anitsuPlan, err := resolveAnitsuMixedPlan(ctx, client, tg.AnitsuTargets, opts.Catalog, opts.IncludeCovers, opts.IncludeOST, tracker)
@@ -1188,7 +1149,7 @@ func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string
 	// Fast zero-disk path for pure Anitsu batches (preserving any custom empty folders).
 	if len(localPaths) == 0 && len(remotePartials) == 0 && len(nyaaTargets) == 0 && len(anitsuPaths) > 0 {
 		appendEmptyDirsToPlan(&anitsuPlan, emptyDirs)
-		return transfer.StreamToRemote(ctx, client, anitsuPlan, opts.StreamOptions)
+		return Upload(ctx, client, anitsuPlan, opts.StreamOptions, opts.IfExists)
 	}
 
 	localPlan, err := buildLocalPlanForTargets(tg.LocalTargets)
@@ -1354,18 +1315,7 @@ func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string
 		opts.ContainerName = "Selecao-Combinada"
 	}
 
-	if opts.Reencode.Enabled {
-		reencCleanup, rerr := transfer.ReencodeLocalPlanItems(ctx, &combined, opts.StreamOptions, tracker)
-		if reencCleanup != nil {
-			defer reencCleanup()
-		}
-		if rerr != nil {
-			tracker.SetError(rerr)
-			return transfer.StreamResult{}, rerr
-		}
-	}
-
-	return transfer.StreamToRemote(ctx, client, combined, opts.StreamOptions)
+	return Upload(ctx, client, combined, opts.StreamOptions, opts.IfExists)
 }
 
 // ComputeMixedSize summarizes total size and file counts across Anitsu, Local,

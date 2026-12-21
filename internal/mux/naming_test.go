@@ -281,13 +281,30 @@ func TestMergedNames(t *testing.T) {
 	if _, err := exec.LookPath("rclone"); err != nil {
 		t.Skip("rclone indisponível")
 	}
+	so := StreamOptions{StreamOptions: transfer.StreamOptions{RemoteDir: t.TempDir(), Password: "pw", DriveChunkSize: "8M"}}
 	p := prepared(t, ctx, opts)
-	remote := t.TempDir()
-	res, err := p.Stream(ctx, transfer.StreamOptions{RemoteDir: remote, Password: "pw", DriveChunkSize: "8M"}, "")
+	all := p.Jobs
+	p.Jobs = all[:1]
+	res, err := p.Stream(ctx, so)
 	if err != nil {
 		t.Fatal(err)
 	}
-	lib, err := player.Resolve(ctx, []string{"remote:" + res.RemoteTarget}, player.ResolveOptions{Password: "pw"})
+	// Only the episode that is not there yet is merged, whatever the checksum
+	// in the name of the other one.
+	target := res.RemoteTarget
+	p = prepared(t, ctx, opts)
+	so.Tracker = transfer.NewTracker("x", nil)
+	if res, err = p.Stream(ctx, so); err != nil || res.AddedTo != target || res.FilesCount != 1 || res.FilesPresent != 1 {
+		t.Fatalf("adding an episode = %+v, %v", res, err)
+	}
+	if f := so.Tracker.Snapshot().Files; len(f) != 1 || !strings.Contains(f[0].Name, " - 02 ") {
+		t.Errorf("sent %+v", f)
+	}
+	p = prepared(t, ctx, opts)
+	if res, err = p.Stream(ctx, so); err != nil || !res.Skipped || res.FilesPresent != 2 {
+		t.Fatalf("with nothing to add = %+v, %v", res, err)
+	}
+	lib, err := player.Resolve(ctx, []string{"remote:" + target}, player.ResolveOptions{Password: "pw"})
 	if err != nil {
 		t.Fatal(err)
 	}

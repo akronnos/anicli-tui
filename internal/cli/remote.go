@@ -100,13 +100,16 @@ func newRemoteLsCmd() *cobra.Command {
 				} else {
 					if e.IsArchive {
 						archCount++
-						totalSize += e.Size
+						totalSize += e.TotalSize()
 					}
 					tag := "[ARQ]"
 					if e.IsArchive {
 						tag = "[ENC]"
 					}
-					fmt.Printf("  %s  %-44s %10s  %s\n", tag, e.RelPath, transfer.FormatBytes(e.Size), mod)
+					if n := len(e.Parts); n > 0 {
+						mod += fmt.Sprintf("  (%d partes)", n+1)
+					}
+					fmt.Printf("  %s  %-44s %10s  %s\n", tag, e.RelPath, transfer.FormatBytes(e.TotalSize()), strings.TrimSpace(mod))
 				}
 			}
 			if archCount > 0 {
@@ -239,7 +242,14 @@ func newRemotePeekCmd() *cobra.Command {
 					fmt.Printf("  %10s  %s\n", transfer.FormatBytes(e.Size), e.Path)
 				}
 			}
-			fmt.Printf("\nContêiner: %s\n", idx.Name)
+			for _, w := range idx.Warnings {
+				fmt.Fprintln(os.Stderr, "Aviso: "+w)
+			}
+			fmt.Printf("\nContêiner: %s", idx.Name)
+			if n := len(idx.Parts); n > 0 {
+				fmt.Printf(" (%d partes)", n+1)
+			}
+			fmt.Println()
 			fmt.Printf("Arquivos:  %d", shownFiles)
 			if len(filters) > 0 {
 				fmt.Printf(" de %d", idx.TotalFiles)
@@ -250,7 +260,7 @@ func newRemotePeekCmd() *cobra.Command {
 			}
 			fmt.Printf("  •  Conteúdo: %s  •  Criptografado: %s  •  Tempo: %s%s\n",
 				transfer.FormatBytes(shownBytes),
-				transfer.FormatBytes(idx.CipherSize),
+				transfer.FormatBytes(idx.TotalCipherSize()),
 				transfer.FormatElapsed(idx.Duration),
 				idxTag,
 			)

@@ -86,8 +86,14 @@ func (p *ProgressRenderer) Update(snap transfer.Snapshot) {
 func (p *ProgressRenderer) Finish(snap transfer.Snapshot) {
 	p.Update(snap)
 	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.finished {
+		return
+	}
 	p.finished = true
-	p.mu.Unlock()
+	for _, w := range snap.Warnings {
+		fmt.Fprintln(p.out, "Aviso: "+w)
+	}
 }
 
 // FormatProgressLines formats transfer progress cleanly for both 9:20 narrow

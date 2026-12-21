@@ -385,8 +385,7 @@ func seal(ctx context.Context, name, file string, tracker *transfer.Tracker) (st
 // any checksum where dst has crcMark.
 func writtenAs(dst string) []string {
 	dir, base := filepath.Split(dst)
-	before, after, ok := strings.Cut(base, crcMark)
-	if !ok {
+	if !strings.Contains(base, crcMark) {
 		if _, err := os.Stat(dst); err != nil {
 			return nil
 		}
@@ -395,15 +394,26 @@ func writtenAs(dst string) []string {
 	var out []string
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
-		rest, ok := strings.CutPrefix(e.Name(), before)
-		if !ok {
-			continue
-		}
-		if crc, ok := strings.CutSuffix(rest, after); ok && reWrittenCRC.MatchString(crc) {
+		if sealedAs(base, e.Name()) {
 			out = append(out, dir+e.Name())
 		}
 	}
 	return out
+}
+
+// sealedAs reports whether file is name with a checksum in place of crcMark,
+// or name itself when it has no mark.
+func sealedAs(name, file string) bool {
+	before, after, ok := strings.Cut(name, crcMark)
+	if !ok {
+		return name == file
+	}
+	rest, ok := strings.CutPrefix(file, before)
+	if !ok {
+		return false
+	}
+	crc, ok := strings.CutSuffix(rest, after)
+	return ok && reWrittenCRC.MatchString(crc)
 }
 
 // reMuxSuffix matches the end of the names Job.destination gives to files

@@ -398,20 +398,63 @@ func TestMuxWindowReviewsAndMerges(t *testing.T) {
 	m.settings.DefaultRemote, m.settings.DefaultPassword = remote, "pw"
 	m.mux.stream = true
 	target := filepath.Join(remote, "Letra F", "Frieren.tar.enc")
-	for i := range 2 {
+	upload := func(leaveOut int, warning string) transfer.Snapshot {
+		t.Helper()
 		gather()
-		if m.mux.review.target != target || strings.Contains(strings.Join(m.mux.review.warnings, " "), "será substituído: "+target) != (i == 1) {
-			t.Fatalf("upload %d: target %q, warnings %q", i, m.mux.review.target, m.mux.review.warnings)
+		if m.mux.review.target != target || !strings.Contains(strings.Join(m.mux.review.warnings, " "), warning) || warning == "" && len(m.mux.review.warnings) > 0 {
+			t.Fatalf("target %q, warnings %q, want %q", m.mux.review.target, m.mux.review.warnings, warning)
 		}
 		assertFits(t, m.View(), 120, 35, "upload review")
-		keys(m, "enter")
-		if snap := waitJob(t, m, m.jobs[0]); snap.Stage != transfer.StageDone {
-			t.Fatalf("upload %d = %+v", i, snap)
+		if leaveOut >= 0 {
+			m.mux.cur = leaveOut
+			keys(m, " ")
 		}
-		if _, err := os.Stat(target); err != nil {
+		n := len(m.jobs)
+		keys(m, "enter")
+		if m.modal == ModalConfirm {
+			if len(m.jobs) != n || !strings.Contains(screen(m), "2 arquivo(s) só existem no contêiner") {
+				t.Fatalf("confirmation:\n%s", screen(m))
+			}
+			keys(m, "s")
+		}
+		snap := waitJob(t, m, m.jobs[0])
+		if len(m.jobs) != n+1 || snap.Stage != transfer.StageDone {
+			t.Fatalf("job = %+v", snap)
+		}
+		return snap
+	}
+	parts := func(want ...string) {
+		t.Helper()
+		files, _ := filepath.Glob(filepath.Join(remote, "Letra F", "*"))
+		for i, f := range files {
+			files[i] = filepath.Base(f)
+		}
+		if !slices.Equal(files, want) {
+			t.Fatalf("remote has %q, want %q", files, want)
+		}
+	}
+	upload(1, "")
+	parts("Frieren.tar.enc")
+	if snap := upload(-1, "o que falta será adicionado: "+target); snap.Message != "1 arquivo(s) adicionado(s) a Frieren.tar.enc; 1 já estava(m) lá" {
+		t.Errorf("job says %q", snap.Message)
+	}
+	parts("Frieren.part2.tar.enc", "Frieren.tar.enc")
+	if gather(); !m.mux.review.rows[0].exists || !m.mux.review.rows[1].exists {
+		t.Errorf("rows = %+v", m.mux.review.rows)
+	}
+	keys(m, "esc", "esc")
+	m.mux.ifExists = archive.IfExistsSkip
+	upload(-1, "nada será enviado: "+target)
+	parts("Frieren.part2.tar.enc", "Frieren.tar.enc")
+	// Episodes 1 and 2 are only there once these sources are renamed away.
+	for _, n := range []string{"01", "02"} {
+		if err := os.Rename(filepath.Join(videos, "Frieren - "+n+".mkv"), filepath.Join(videos, "Frieren - "+n+" v2.mkv")); err != nil {
 			t.Fatal(err)
 		}
 	}
+	m.mux.ifExists = archive.IfExistsReplace
+	upload(-1, "será substituído: "+target)
+	parts("Frieren.tar.enc")
 	assertEmptyDir(t, m.settings.TempDir, "after the uploads")
 }
 

@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/anacrolix/torrent/metainfo"
+
+	"anicli-tui/internal/filelock"
 )
 
 // Stage dirs.
@@ -48,12 +50,12 @@ type stageDirs struct {
 
 	mu       sync.Mutex
 	torrents map[metainfo.Hash]*torrentStage
-	baseLock *fileLock // temporary stage: <base>/.anicli.lock
+	baseLock *filelock.Lock // temporary stage: <base>/.anicli.lock
 }
 
 type torrentStage struct {
 	dir    string
-	lock   *fileLock
+	lock   *filelock.Lock
 	shared bool // <base>/<infohash>, kept across runs
 }
 
@@ -63,7 +65,7 @@ func newStageDirs(base string, resumable bool) *stageDirs {
 		pruneResumeBase(base, time.Now())
 		return sd
 	}
-	if lk, held, err := tryLockFile(filepath.Join(base, tempStageLockName)); err == nil && held {
+	if lk, held, err := filelock.Try(filepath.Join(base, tempStageLockName)); err == nil && held {
 		sd.baseLock = lk
 	}
 	pruneTempStages(filepath.Dir(base), filepath.Base(base), time.Now())
@@ -84,7 +86,7 @@ func (sd *stageDirs) torrentDir(ih metainfo.Hash) string {
 		return dir
 	}
 	_ = os.MkdirAll(sd.base, 0o755)
-	lk, held, err := tryLockFile(dir + stageLockExtension)
+	lk, held, err := filelock.Try(dir + stageLockExtension)
 	switch {
 	case err != nil:
 		// No lock file possible (read-only folder, odd filesystem): use the
@@ -99,14 +101,14 @@ func (sd *stageDirs) torrentDir(ih metainfo.Hash) string {
 	// work in a private folder rather than write into its files.
 	for n := 1; n < 1000; n++ {
 		priv := fmt.Sprintf("%s.%d-%d", dir, os.Getpid(), n)
-		plk, pheld, perr := tryLockFile(priv + stageLockExtension)
+		plk, pheld, perr := filelock.Try(priv + stageLockExtension)
 		if perr != nil || !pheld {
 			continue
 		}
 		if _, serr := os.Lstat(priv); serr == nil {
-			plk.remove() // a leftover of an earlier process with our pid
+			plk.Remove() // a leftover of an earlier process with our pid
 			_ = os.RemoveAll(priv)
-			plk, pheld, perr = tryLockFile(priv + stageLockExtension)
+			plk, pheld, perr = filelock.Try(priv + stageLockExtension)
 			if perr != nil || !pheld {
 				continue
 			}
@@ -136,7 +138,7 @@ func (sd *stageDirs) release(finished, keepTemp bool) {
 	sd.mu.Lock()
 	defer sd.mu.Unlock()
 	if !sd.resumable {
-		sd.baseLock.release()
+		sd.baseLock.Release()
 		sd.baseLock = nil
 		if !keepTemp {
 			removeStageDir(sd.base)
@@ -147,10 +149,10 @@ func (sd *stageDirs) release(finished, keepTemp bool) {
 		delete(sd.torrents, ih)
 		if finished || !ts.shared || !holdsData(ts.dir) {
 			_ = os.RemoveAll(ts.dir)
-			ts.lock.remove()
+			ts.lock.Remove()
 			continue
 		}
-		ts.lock.release()
+		ts.lock.Release()
 	}
 	_ = os.Remove(sd.base) // only when empty
 }
@@ -215,29 +217,29 @@ func pruneResumeBase(base string, now time.Time) {
 				_ = os.RemoveAll(full)
 			}
 		case e.IsDir() && isInfoHashName(name):
-			lk, held, lerr := tryLockFile(full + stageLockExtension)
+			lk, held, lerr := filelock.Try(full + stageLockExtension)
 			if lerr != nil || !held {
 				continue // in use
 			}
 			if now.Sub(newestChange(full)) > resumeStageMaxAge {
 				_ = os.RemoveAll(full)
-				lk.remove()
+				lk.Remove()
 				continue
 			}
-			lk.release()
+			lk.Release()
 		case e.IsDir() && isInfoHashName(strings.SplitN(name, ".", 2)[0]):
-			lk, held, lerr := tryLockFile(full + stageLockExtension)
+			lk, held, lerr := filelock.Try(full + stageLockExtension)
 			if lerr != nil || !held {
 				continue
 			}
 			_ = os.RemoveAll(full)
-			lk.remove()
+			lk.Remove()
 		case !e.IsDir() && strings.HasSuffix(name, stageLockExtension):
 			if _, serr := os.Lstat(strings.TrimSuffix(full, stageLockExtension)); !errors.Is(serr, fs.ErrNotExist) {
 				continue
 			}
-			if lk, held, lerr := tryLockFile(full); lerr == nil && held {
-				lk.remove()
+			if lk, held, lerr := filelock.Try(full); lerr == nil && held {
+				lk.Remove()
 			}
 		}
 	}
@@ -265,62 +267,11 @@ func pruneTempStages(parent, self string, now time.Time) {
 			}
 			continue
 		}
-		lk, held, lerr := tryLockFile(lockPath)
+		lk, held, lerr := filelock.Try(lockPath)
 		if lerr != nil || !held {
 			continue
 		}
-		lk.release()
+		lk.Release()
 		_ = os.RemoveAll(full)
-	}
-}
-
-// fileLock is an exclusive lock on a file, held until released.
-type fileLock struct {
-	f    *os.File
-	path string
-}
-
-// tryLockFile takes the lock on path without waiting, creating the file.
-// held is false when another process or session holds it.
-func tryLockFile(path string) (lk *fileLock, held bool, err error) {
-	for attempt := 0; attempt < 3; attempt++ {
-		f, oerr := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
-		if oerr != nil {
-			return nil, false, oerr
-		}
-		ok, lerr := lockFile(f)
-		if lerr != nil || !ok {
-			_ = f.Close()
-			return nil, false, lerr
-		}
-		// The previous holder may have deleted the file after we opened it,
-		// and a lock on a deleted file guards nothing: try again.
-		fi, ferr := f.Stat()
-		pi, perr := os.Stat(path)
-		if ferr == nil && perr == nil && os.SameFile(fi, pi) {
-			return &fileLock{f: f, path: path}, true, nil
-		}
-		_ = f.Close()
-	}
-	return nil, false, nil
-}
-
-func (l *fileLock) release() {
-	if l == nil || l.f == nil {
-		return
-	}
-	_ = l.f.Close()
-	l.f = nil
-}
-
-// remove deletes the lock file and releases the lock.
-func (l *fileLock) remove() {
-	if l == nil {
-		return
-	}
-	err := os.Remove(l.path) // while held, so nobody can be relying on it
-	l.release()
-	if err != nil {
-		_ = os.Remove(l.path) // platforms that refuse to delete an open file
 	}
 }

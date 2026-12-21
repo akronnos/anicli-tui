@@ -164,7 +164,7 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 
 		// Also render stream, inspect, and help modals at every size (including software-keyboard 36x14!)
 		m.openStreamModal([]string{"Animes/Letra R/Re-Zero"}, false)
-		for focus := 0; focus <= 3; focus++ {
+		for focus := 0; focus <= 8; focus++ {
 			m.streamFocus = focus
 			v := m.View()
 			if strings.TrimSpace(v) == "" {
@@ -2445,5 +2445,53 @@ func TestMouseClicksUseRenderedZones(t *testing.T) {
 	}
 	if m.modal != ModalHelp {
 		t.Fatalf("expected tapping the '? Ajuda' footer hint to open help, modal=%d", m.modal)
+	}
+}
+
+// Replacing a container is asked about first, and is not the choice the next
+// time the window opens.
+func TestStreamWindowAsksBeforeReplacing(t *testing.T) {
+	m := muxTestModel(t, 36, 50)
+	m.settings.DefaultRemote, m.settings.DefaultPassword = "gdrive:Animes", "pw"
+	open := func() {
+		m.openStreamModal([]string{"Animes/Letra R/Re-Zero"}, false)
+		m.streamFocus = 7
+	}
+	open()
+	if view := screen(m); !strings.Contains(view, "Se existir: ‹ adicionar ›") || !strings.Contains(view, "Envia só o que falta") {
+		t.Fatalf("stream window:\n%s", view)
+	}
+	keys(m, " ")
+	if view := screen(m); !strings.Contains(view, "‹ substituir ›") || !strings.Contains(view, "O que só há lá se perde") {
+		t.Fatalf("after Space:\n%s", view)
+	}
+	keys(m, "enter")
+	if m.modal != ModalConfirm || len(m.jobs) != 0 {
+		t.Fatalf("modal %d, %d job(s)", m.modal, len(m.jobs))
+	}
+	assertFits(t, m.View(), 36, 50, "confirmation")
+	keys(m, "enter") // the safe button
+	if m.modal != ModalStream || len(m.jobs) != 0 || m.streamIfExists != archive.IfExistsReplace {
+		t.Fatalf("declined: modal %d, %d job(s), %q", m.modal, len(m.jobs), m.streamIfExists)
+	}
+	open()
+	if m.streamIfExists != archive.IfExistsAdd {
+		t.Errorf("opened again on %q", m.streamIfExists)
+	}
+}
+
+func TestRemoteTabShowsAContainerWithItsParts(t *testing.T) {
+	show := remoteArchEntry("gdrive:Animes", "Show.tar.enc")
+	show.Size = 1 << 30
+	part := remoteArchEntry("gdrive:Animes", "Show.part2.tar.enc")
+	part.Size = 1 << 30
+	show.Parts = []archive.RemoteEntry{part}
+	f := &fakeRemote{dirs: map[string][]archive.RemoteEntry{"gdrive:Animes": {show}}}
+	m := newRemoteBrowserModel(t, f)
+	m.loggedIn = true // the login window covers the list otherwise
+	deliver(t, m, m.loadRemoteDir("gdrive:Animes"))
+	size := transfer.FormatBytes(2 << 30)
+	if view := screen(m); !strings.Contains(view, "1 .tar.enc · "+size) || !strings.Contains(view, size+" (2 partes)") {
+		t.Errorf("remote tab:\n%s", view)
 	}
 }

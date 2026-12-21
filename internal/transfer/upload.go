@@ -7,12 +7,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/paths"
 )
@@ -246,80 +244,6 @@ func BuildLocalPlan(targets []string) (paths.Plan, error) {
 		CommonDirName: commonDirName,
 		Items:         items,
 	}, nil
-}
-
-// UploadLocalToRemote packs local directories/files into a POSIX tar archive
-// with an embedded PAX index (ANICLI-IDX-V1), encrypts it with OpenSSL
-// AES-256-CBC/PBKDF2, and streams it to an rclone remote (optionally
-// re-encoding video files with FFmpeg first).
-func UploadLocalToRemote(ctx context.Context, targets []string, opts StreamOptions) (StreamResult, error) {
-	started := time.Now()
-	plan, err := BuildLocalPlan(targets)
-	if err != nil {
-		if opts.Tracker != nil {
-			opts.Tracker.SetError(err)
-		}
-		return StreamResult{}, err
-	}
-
-	container, remoteTarget := ResolveRemoteTarget(opts, plan)
-	tracker := opts.Tracker
-	if tracker == nil {
-		tracker = NewTracker(container, nil)
-		opts.Tracker = tracker
-	}
-	fail := func(ferr error) (StreamResult, error) {
-		if errors.Is(ferr, context.Canceled) {
-			tracker.SetStage(StageCancelled, "Upload cancelado")
-		} else {
-			tracker.SetError(ferr)
-		}
-		return StreamResult{}, ferr
-	}
-
-	if strings.TrimSpace(opts.RemoteDir) == "" {
-		return fail(errors.New("caminho remoto rclone não configurado (use --remote ou `anicli config set default_remote gdrive:pasta`)"))
-	}
-	if opts.Password == "" {
-		return fail(crypto.ErrEmptyPassword)
-	}
-	rcloneBin := opts.RcloneBin
-	if rcloneBin == "" {
-		rcloneBin = "rclone"
-	}
-	if _, err := exec.LookPath(rcloneBin); err != nil {
-		return fail(fmt.Errorf("executável `%s` não encontrado no PATH: instale o rclone primeiro", rcloneBin))
-	}
-	if opts.Reencode.Enabled {
-		if _, err := ResolveFFmpeg(opts.Reencode.Bin); err != nil {
-			return fail(err)
-		}
-	}
-
-	if opts.SkipExisting {
-		if found, ok := findExistingContainer(ctx, rcloneBin, opts.RcloneFlags, skipExistingCandidates(opts, plan, container, remoteTarget)); ok {
-			tracker.SetStage(StageDone, fmt.Sprintf("Contêiner já existe no remoto: %s (pulado)", found.Name))
-			return StreamResult{
-				RemoteTarget:  found.Target,
-				ContainerName: found.Name,
-				FilesCount:    len(plan.Items),
-				Skipped:       true,
-				Duration:      time.Since(started),
-			}, nil
-		}
-	}
-
-	if opts.Reencode.Enabled {
-		cleanup, rerr := ReencodeLocalPlanItems(ctx, &plan, opts, tracker)
-		if cleanup != nil {
-			defer cleanup()
-		}
-		if rerr != nil {
-			return fail(rerr)
-		}
-	}
-
-	return streamSourceToRemote(ctx, nil, plan, opts, started)
 }
 
 // ReencodeLocalPlanItems transcodes any video entries in plan with LocalPath != ""

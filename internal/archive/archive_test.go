@@ -1969,4 +1969,19 @@ func TestInspectRemoteEntryRejectsStaleCachedIndex(t *testing.T) {
 	if fresh == nil || fresh == stale || bytes.Equal(fresh.KeyMat.Salt, stale.KeyMat.Salt) {
 		t.Fatalf("expected a refreshed index for the caller's cache, got the stale one back")
 	}
+
+	// A video added later is in a file of its own, and the index at hand
+	// does not know of it.
+	buildTestArchiveFile(t, filepath.Join(tmp, "Show.part2.tar.enc"), pass, map[string][]byte{
+		"Extras/NCED.mkv": makeVideo("v3.mkv", "426x240"),
+	}, []string{"Extras/NCED.mkv"})
+	opts.Index = fresh
+	info, inParts, err := archive.InspectRemoteEntry(context.Background(), ":local:"+archPath, "Extras/NCED.mkv", opts)
+	if err != nil || len(info.Video) == 0 || info.Video[0].Height != 240 {
+		t.Fatalf("inspect of a video in a part: info=%+v err=%v", info, err)
+	}
+	opts.Index = inParts
+	if info, again, err := archive.InspectRemoteEntry(context.Background(), ":local:"+archPath, "Extras/NCED.mkv", opts); err != nil || again != inParts || info.Video[0].Height != 240 {
+		t.Fatalf("inspect with the index of both files: info=%+v err=%v, index kept: %v", info, err, again == inParts)
+	}
 }

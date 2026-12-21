@@ -36,6 +36,9 @@ type RemoteEntry struct {
 	ModTime    time.Time `json:"mod_time"`
 	IsDir      bool      `json:"is_dir"`
 	IsArchive  bool      `json:"is_archive"`
+	// Parts are the files later added to this container, listed with it
+	// instead of on their own (see parts.go). Size is this file's alone.
+	Parts []RemoteEntry `json:"parts,omitempty"`
 }
 
 type ListOptions struct {
@@ -44,6 +47,9 @@ type ListOptions struct {
 	IncludeAll  bool
 	RcloneBin   string
 	RcloneFlags []string
+	// Fresh asks a new rclone instead of the listing daemon, which may still
+	// go by the folders it knew earlier: for deciding what gets overwritten.
+	Fresh bool
 }
 
 type rcloneLSJSONItem struct {
@@ -315,7 +321,13 @@ func ListRemote(ctx context.Context, opts ListOptions) ([]RemoteEntry, error) {
 	}
 
 	flags := filterReadFlags(opts.RcloneFlags)
-	rawItems, ok := listViaDaemon(ctx, rcloneBin, flags, remoteDir, opts.Recursive)
+	var (
+		rawItems []rcloneLSJSONItem
+		ok       bool
+	)
+	if !opts.Fresh {
+		rawItems, ok = listViaDaemon(ctx, rcloneBin, flags, remoteDir, opts.Recursive)
+	}
 	if !ok {
 		if rawItems, err = listViaLsjson(ctx, rcloneBin, flags, remoteDir, opts.Recursive); err != nil {
 			return nil, err
@@ -352,6 +364,7 @@ func ListRemote(ctx context.Context, opts ListOptions) ([]RemoteEntry, error) {
 		})
 	}
 
+	entries = groupParts(entries)
 	sort.Slice(entries, func(i, j int) bool {
 		if entries[i].IsDir != entries[j].IsDir {
 			return entries[i].IsDir
@@ -390,16 +403,6 @@ func MakeRemoteDir(ctx context.Context, targetDir, rcloneBin string, rcloneFlags
 		return errors.New("nome da pasta remota vazio")
 	}
 	return runRcloneSimple(ctx, rcloneBin, rcloneFlags, "mkdir", target)
-}
-
-// RenameRemote renames or moves a remote file or directory via `rclone moveto`.
-func RenameRemote(ctx context.Context, srcTarget, dstTarget, rcloneBin string, rcloneFlags []string) error {
-	src := strings.TrimSpace(srcTarget)
-	dst := strings.TrimSpace(dstTarget)
-	if src == "" || dst == "" {
-		return errors.New("caminho de origem/destino inválido")
-	}
-	return runRcloneSimple(ctx, rcloneBin, rcloneFlags, "moveto", src, dst)
 }
 
 // StatRemote inspects the exact byte size and metadata of a single remote (or

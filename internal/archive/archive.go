@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,6 +40,14 @@ type ArchiveIndex struct {
 	Duration      time.Duration         `json:"duration"`
 	FastServe     bool                  `json:"fast_serve"`
 	EmbeddedIndex bool                  `json:"embedded_index,omitempty"`
+	// Parts are the files added to the container after Target, each with its
+	// own index (see parts.go). Entries covers them all; the sizes and keys
+	// here are Target's.
+	Parts []*ArchiveIndex `json:"parts,omitempty"`
+	// Warnings says what is missing from Entries, such as a damaged part.
+	Warnings []string `json:"warnings,omitempty"`
+
+	partFiles []RemoteEntry // the parts as listed when Entries was read
 }
 
 type PeekOptions struct {
@@ -48,10 +58,8 @@ type PeekOptions struct {
 	OnEntry     func(count int, entry crypto.TarEntryMeta)
 }
 
-// Peek lists all files and folders inside a remote (or local) .tar.enc archive
-// via random-access AES-256-CBC tar header jumping, downloading only ~16 KiB
-// per entry instead of the whole archive.
-func Peek(ctx context.Context, target string, opts PeekOptions) (*ArchiveIndex, error) {
+// peekFile reads the index of one container file.
+func peekFile(ctx context.Context, target string, opts PeekOptions) (*ArchiveIndex, error) {
 	if opts.Password == "" {
 		return nil, crypto.ErrEmptyPassword
 	}
@@ -337,49 +345,21 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 		}
 	}
 
-	// Peek with 64K VFS chunks first if a partial/transcode restore has no index yet,
-	// avoiding multi-MB header jumps before switching to high-throughput 8M stream mode.
-	knownSize := opts.KnownSize
-	if (len(opts.SelectPaths) > 0 || opts.Reencode.Enabled) && (opts.Index == nil || len(opts.Index.KeyMat.Key) == 0) {
-		peekSrc, perr := openRemoteSource(ctx, target, opts.RcloneBin, opts.RcloneFlags, knownSize, openModePeek)
-		if perr != nil {
-			return fail(perr)
-		}
-		knownSize = peekSrc.Size()
-		tracker.SetStage(transfer.StageScanning, fmt.Sprintf("Lendo índice de %s…", peekSrc.Name()))
-		idx, ierr := peekFromSource(ctx, peekSrc, opts.Password, started, func(count int, _ crypto.TarEntryMeta) {
-			tracker.SetActivity(fmt.Sprintf("Lendo índice: %d arquivo(s)…", count))
-		})
-		_ = peekSrc.Close()
-		if ierr != nil {
-			return fail(ierr)
-		}
-		tracker.SetActivity("")
-		opts.Index = idx
-		if knownSize <= 0 && idx.CipherSize > 0 {
-			knownSize = idx.CipherSize
-		}
-	}
-
-	src, err := openRemoteSource(ctx, target, opts.RcloneBin, opts.RcloneFlags, knownSize, openModeStream)
-	if err != nil {
-		return fail(err)
-	}
-	if opts.Index != nil && len(opts.Index.KeyMat.Key) > 0 && !indexMatchesSource(ctx, src, opts.Index) {
-		// The container changed since it was peeked (re-uploaded under the same
-		// name): drop the cached index and the size taken from it, then let the
-		// restore read the live header and table of contents.
-		_ = src.Close()
+	listed := partsLater(ctx, target, opts.RcloneBin, opts.RcloneFlags)
+	throughIndex := len(opts.SelectPaths) > 0 || opts.Reencode.Enabled
+	if !throughIndex {
+		// Only the index of a container in parts tells the newest copy of a file.
+		parts, lerr := listed()
 		if ctx.Err() != nil {
 			return fail(ctx.Err())
 		}
-		tracker.SetActivity("Contêiner mudou desde a última leitura; relendo índice…")
-		opts.Index = nil
-		if src, err = openRemoteSource(ctx, target, opts.RcloneBin, opts.RcloneFlags, 0, openModeStream); err != nil {
-			return fail(err)
+		if lerr != nil {
+			tracker.Warn(fmt.Sprintf("não deu para ver se %s tem mais partes: %v", path.Base(target), lerr))
+			throughIndex = opts.Index.usable() && len(opts.Index.Parts) > 0
+		} else {
+			throughIndex = len(parts) > 0
 		}
 	}
-	defer src.Close()
 
 	innerOpts := opts
 	wantsExtras := (opts.IncludeCovers || opts.IncludeOST) && ctx.Err() == nil
@@ -388,18 +368,60 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 	}
 
 	var (
-		res RestoreResult
+		res  RestoreResult
+		name string
 	)
-	if len(opts.SelectPaths) == 0 && !opts.Reencode.Enabled {
-		res, err = restoreFull(ctx, src, absDest, innerOpts, tracker, started, fail)
+	if throughIndex {
+		c, cerr := openContainer(ctx, target, containerOptions{
+			PeekOptions: PeekOptions{
+				Password:    opts.Password,
+				RcloneBin:   opts.RcloneBin,
+				RcloneFlags: opts.RcloneFlags,
+				KnownSize:   opts.KnownSize,
+				OnEntry: func(count int, _ crypto.TarEntryMeta) {
+					tracker.SetActivity(fmt.Sprintf("Lendo índice: %d arquivo(s)…", count))
+				},
+			},
+			Index: opts.Index,
+			OnPeek: func() {
+				tracker.SetStage(transfer.StageScanning, fmt.Sprintf("Lendo índice de %s…", path.Base(target)))
+			},
+			listed: listed,
+		})
+		if cerr != nil {
+			return fail(cerr)
+		}
+		defer c.Close()
+		tracker.SetActivity("")
+		tracker.Warn(c.Index.Warnings...)
+		name = c.Index.Name
+		res, err = restorePartial(ctx, c, absDest, innerOpts, tracker, started, fail)
 	} else {
-		res, err = restorePartial(ctx, src, absDest, innerOpts, tracker, started, fail)
+		src, serr := openRemoteSource(ctx, target, opts.RcloneBin, opts.RcloneFlags, opts.KnownSize, openModeStream)
+		if serr != nil {
+			return fail(serr)
+		}
+		if idx := innerOpts.Index; idx.usable() && (len(idx.Parts) > 0 || !indexMatchesSource(ctx, src, idx)) {
+			// The container changed since it was peeked (uploaded again under
+			// the same name): neither its index nor its size holds.
+			_ = src.Close()
+			if ctx.Err() != nil {
+				return fail(ctx.Err())
+			}
+			innerOpts.Index = nil
+			if src, serr = openRemoteSource(ctx, target, opts.RcloneBin, opts.RcloneFlags, 0, openModeStream); serr != nil {
+				return fail(serr)
+			}
+		}
+		defer src.Close()
+		name = src.Name()
+		res, err = restoreFull(ctx, src, absDest, innerOpts, tracker, started, fail)
 	}
 	if err != nil {
 		return res, err
 	}
 	if wantsExtras {
-		extraFiles, extraBytes := downloadRestoreExtras(ctx, absDest, src.Target(), src.Name(), res.ExtractedRoots, res.ExtractedPaths, opts, tracker)
+		extraFiles, extraBytes := downloadRestoreExtras(ctx, absDest, target, name, res.ExtractedRoots, res.ExtractedPaths, opts, tracker)
 		res.Files += extraFiles
 		res.Bytes += extraBytes
 		res.Duration = time.Since(started)
@@ -530,26 +552,14 @@ const coalesceGapMax int64 = 256 * 1024 // coalesce adjacent files separated by 
 
 func restorePartial(
 	ctx context.Context,
-	src *RemoteSource,
+	c *container,
 	absDest string,
 	opts RestoreOptions,
 	tracker *transfer.Tracker,
 	started time.Time,
 	fail func(error) (RestoreResult, error),
 ) (RestoreResult, error) {
-	idx := opts.Index
-	if idx == nil || len(idx.KeyMat.Key) == 0 {
-		tracker.SetStage(transfer.StageScanning, fmt.Sprintf("Lendo índice de %s…", src.Name()))
-		var err error
-		idx, err = peekFromSource(ctx, src, opts.Password, started, func(count int, e crypto.TarEntryMeta) {
-			tracker.SetActivity(fmt.Sprintf("Lendo índice: %d arquivo(s)…", count))
-		})
-		if err != nil {
-			return fail(err)
-		}
-		tracker.SetActivity("")
-	}
-
+	idx := c.Index
 	selected := FilterEntries(idx.Entries, opts.SelectPaths)
 	if len(selected) == 0 {
 		return fail(errors.New("nenhum arquivo no contêiner corresponde à seleção informada"))
@@ -582,10 +592,8 @@ func restorePartial(
 		}
 	}
 
-	// Sort by DataOffset so range coalescing & remote reads proceed monotonically forward.
-	sort.Slice(selected, func(i, j int) bool {
-		return selected[i].DataOffset < selected[j].DataOffset
-	})
+	// Read order, so range coalescing & remote reads proceed monotonically forward.
+	slices.SortFunc(selected, compareReadOrder)
 
 	names := make([]string, len(selected))
 	sizes := make([]int64, len(selected))
@@ -705,7 +713,7 @@ func restorePartial(
 				if off >= entry.Size {
 					return io.NopCloser(strings.NewReader("")), nil
 				}
-				return openArchiveEntryReader(reqCtx, src, idx.KeyMat, entry.DataOffset+off, entry.Size-off, streamOpts)
+				return c.openEntry(reqCtx, entry, off, streamOpts)
 			})
 			if herr != nil {
 				// Fall back to temp .src extraction if loopback listener cannot start.
@@ -763,9 +771,7 @@ func restorePartial(
 			tracker.UpdateFile(e.Path, e.Size, e.Size, "ok", "")
 			tracker.IncDoneFiles()
 		}
-		sort.Slice(todo, func(i, j int) bool {
-			return todo[i].DataOffset < todo[j].DataOffset
-		})
+		slices.SortFunc(todo, compareReadOrder)
 	}
 
 	// Group contiguous/nearby entries into coalesced runs to minimize Range requests.
@@ -802,6 +808,10 @@ func restorePartial(
 		if err != nil {
 			return fail(err)
 		}
+		src, err := c.source(ctx, run[0].Part)
+		if err != nil {
+			return fail(err)
+		}
 		rawStream, err := src.OpenBufferedRangeStream(ctx, cr.Offset, cr.Length, RemoteStreamOptions{
 			Threads:        opts.Threads,
 			RAMBufferBytes: int64(opts.RAMBufferMB) * 1024 * 1024,
@@ -810,7 +820,7 @@ func restorePartial(
 		if err != nil {
 			return fail(err)
 		}
-		subDec, err := crypto.NewSubrangeDecryptReader(rawStream, idx.KeyMat, cr)
+		subDec, err := crypto.NewSubrangeDecryptReader(rawStream, idx.file(run[0].Part).KeyMat, cr)
 		if err != nil {
 			_ = rawStream.Close()
 			return fail(err)
@@ -983,16 +993,8 @@ func restorePartial(
 		roots.AddRel(mapOutRel(e.Path))
 	}
 	if skippedCount > 0 {
-		if idx != nil {
-			for _, e := range FilterEntries(idx.Entries, opts.SelectPaths) {
-				if !e.IsDir {
-					roots.AddRel(mapOutRel(e.Path))
-				}
-			}
-		} else {
-			for _, sp := range opts.SelectPaths {
-				roots.AddRel(mapOutRel(sp))
-			}
+		for _, e := range selected {
+			roots.AddRel(mapOutRel(e.Path))
 		}
 	}
 
@@ -1010,7 +1012,7 @@ func restorePartial(
 		tracker.SetStage(transfer.StageDone, msg)
 	}
 	return RestoreResult{
-		Target:         src.Target(),
+		Target:         idx.Target,
 		DestDir:        absDest,
 		Partial:        len(opts.SelectPaths) > 0,
 		Files:          restoredFiles,
@@ -1206,6 +1208,11 @@ func downloadPlanExtrasLocal(
 	return extraFiles, extraBytes
 }
 
+// compareReadOrder sorts entries by where they are in the container's files.
+func compareReadOrder(a, b crypto.TarEntryMeta) int {
+	return cmp.Or(cmp.Compare(a.Part, b.Part), cmp.Compare(a.DataOffset, b.DataOffset))
+}
+
 func coalesceRuns(entries []crypto.TarEntryMeta, maxGap int64) [][]crypto.TarEntryMeta {
 	if len(entries) == 0 {
 		return nil
@@ -1217,7 +1224,7 @@ func coalesceRuns(entries []crypto.TarEntryMeta, maxGap int64) [][]crypto.TarEnt
 	for i := 1; i < len(entries); i++ {
 		e := entries[i]
 		gap := e.DataOffset - curEnd
-		if gap >= 0 && gap <= maxGap {
+		if e.Part == cur[0].Part && gap >= 0 && gap <= maxGap {
 			cur = append(cur, e)
 			if end := e.DataOffset + e.Size; end > curEnd {
 				curEnd = end
@@ -1450,42 +1457,60 @@ func InspectRemoteEntry(
 	if knownSize <= 0 && opts.Index != nil {
 		knownSize = opts.Index.CipherSize
 	}
-	idx := opts.Index
-	var src *RemoteSource
-	if idx != nil {
-		var err error
-		// The probe reads the OpenSSL header, which indexMatchesSource checks.
-		src, err = openRemoteSourceForMode(ctx, archiveTarget, opts.RcloneBin, opts.RcloneFlags, knownSize, openModeInspect, serveProbeBytes)
-		if err != nil {
-			return inspect.VideoInfo{}, opts.Index, err
-		}
-		if len(idx.KeyMat.Salt) == crypto.SaltSize && !indexMatchesSource(ctx, src, idx) {
-			// Stale cached index (container re-uploaded): its offsets and size no
-			// longer apply. Re-peek with a fresh size; the caller caches the
-			// returned index, so the stale entry heals itself.
-			_ = src.Close()
-			if err := ctx.Err(); err != nil {
-				return inspect.VideoInfo{}, nil, err
+	openFile := func(idx *ArchiveIndex, part int) (*RemoteSource, error) {
+		f := idx.file(part)
+		return openRemoteSourceForMode(ctx, f.Target, opts.RcloneBin, opts.RcloneFlags, f.CipherSize, openModeInspect, serveProbeBytes)
+	}
+	var (
+		idx         = opts.Index
+		src         *RemoteSource // the file holding targetEntry
+		targetEntry *crypto.TarEntryMeta
+		folderSum   inspect.SizeSummary
+		err         error
+	)
+	if idx.usable() {
+		targetEntry, folderSum, err = pickInspectArchiveEntry(idx.Entries, selector)
+		if err == nil {
+			// The probe reads the OpenSSL header, which indexMatchesSource checks.
+			if src, err = openFile(idx, targetEntry.Part); err != nil {
+				return inspect.VideoInfo{}, idx, err
 			}
+			if !indexMatchesSource(ctx, src, idx.file(targetEntry.Part)) {
+				_ = src.Close()
+				err = errContainerChanged
+			}
+		}
+		if cerr := ctx.Err(); cerr != nil {
+			return inspect.VideoInfo{}, nil, cerr
+		}
+		if err != nil {
+			// The container was uploaded again or added to since: read it anew.
+			// The caller caches the returned index, so its stale one heals.
 			idx, knownSize = nil, 0
 		}
 	}
-	if idx == nil {
-		var err error
+	if !idx.usable() {
 		if src, idx, err = peekWhileOpeningInspect(ctx, archiveTarget, opts, knownSize); err != nil {
+			return inspect.VideoInfo{}, idx, err
+		}
+		targetEntry, folderSum, err = pickInspectArchiveEntry(idx.Entries, selector)
+		if err == nil && targetEntry.Part > 0 {
+			_ = src.Close()
+			src, err = openFile(idx, targetEntry.Part)
+		}
+		if err != nil {
+			if src != nil {
+				_ = src.Close()
+			}
 			return inspect.VideoInfo{}, idx, err
 		}
 	}
 	defer src.Close()
-
-	targetEntry, folderSum, err := pickInspectArchiveEntry(idx.Entries, selector)
-	if err != nil {
-		return inspect.VideoInfo{}, idx, err
-	}
+	file := idx.file(targetEntry.Part)
 
 	var raDec *crypto.RandomAccessDecryptor
-	if len(idx.KeyMat.Key) == 32 && idx.PlainSize > 0 && idx.CipherSize == src.Size() {
-		raDec, err = crypto.NewRandomAccessDecryptorWithKey(src, src.Size(), idx.PlainSize, idx.KeyMat)
+	if len(file.KeyMat.Key) == 32 && file.PlainSize > 0 && file.CipherSize == src.Size() {
+		raDec, err = crypto.NewRandomAccessDecryptorWithKey(src, src.Size(), file.PlainSize, file.KeyMat)
 	}
 	if raDec == nil || err != nil {
 		src.PrefetchPeekWindow(ctx)

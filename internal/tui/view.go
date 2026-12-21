@@ -662,6 +662,9 @@ func (m *Model) viewTransfersPane(w, h int) string {
 			}
 			card = append(card, st.Render(truncW("   "+snap.Message, w)))
 		}
+		for _, warn := range snap.Warnings {
+			card = append(card, styleAmber.Render(truncW("   ⚠ "+warn, w)))
+		}
 		card = append(card, "")
 		lb.add(i, card...)
 	}
@@ -844,7 +847,7 @@ func (m *Model) focusedItemDetails() (title, meta, fullPath string) {
 			e := m.remoteVis[m.remoteCur]
 			meta := "PASTA REMOTA"
 			if e.IsArchive {
-				meta = "CONTÊINER .TAR.ENC · " + transfer.FormatBytes(e.Size)
+				meta = "CONTÊINER .TAR.ENC · " + containerSize(e)
 			} else if !e.IsDir {
 				meta = transfer.FormatBytes(e.Size)
 			}
@@ -1160,6 +1163,12 @@ func (m *Model) viewModal(w, h int) string {
 			focusLine = lblStart + 8
 		case 6:
 			focusLine = lblStart + 9
+		}
+		existsRow, existsHint := ifExistsRow(m.streamIfExists)
+		lines = append(lines, lbl(7, existsRow))
+		if m.streamFocus == 7 {
+			focusLine = len(lines)
+			lines = append(lines, styleDim.Render(truncW("    "+existsHint, innerW)))
 		}
 		layoutIdx, perEntryIdx, stageFirstIdx, _ := m.streamExtraFocusIndices()
 		tgStr := paths.PartitionAllTargets(m.streamTargets)

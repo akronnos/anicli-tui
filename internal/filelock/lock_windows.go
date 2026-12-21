@@ -1,6 +1,6 @@
 //go:build windows
 
-package nyaa
+package filelock
 
 import (
 	"errors"
@@ -10,7 +10,7 @@ import (
 )
 
 // lockFile locks the first byte of f without waiting. The lock belongs to the
-// handle, so two sessions of one process exclude each other too.
+// handle, so two holders in one process exclude each other too.
 func lockFile(f *os.File) (bool, error) {
 	err := windows.LockFileEx(windows.Handle(f.Fd()),
 		windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, new(windows.Overlapped))

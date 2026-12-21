@@ -345,12 +345,13 @@ type Model struct {
 	streamFromList      bool
 	streamFromSelection bool
 	streamPerEntry      bool
+	streamIfExists      archive.IfExists
 	streamCovers        bool
 	streamOST           bool
 	streamReencode      bool
 	streamSkipSame      bool
 	streamSkipCodecs    []string
-	streamFocus         int // 0=container, 1=remote, 2=pass, 3=covers, 4=ost, 5=reencode, 6=skipCodecs, 7=perEntry
+	streamFocus         int // 0=container, 1=remote, 2=pass, 3=covers, 4=ost, 5=reencode, 6=skipCodecs, 7=ifExists, then streamExtraFocusIndices
 	streamContainerIn   textinput.Model
 	streamRemoteIn      textinput.Model
 	streamPassIn        textinput.Model
@@ -3549,6 +3550,9 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			case 6:
 				m.openSkipCodecsModal(ModalStream)
 				return m, nil
+			case 7:
+				m.streamIfExists = nextIfExists(m.streamIfExists, 1)
+				return m, nil
 			default:
 				if m.streamFocus == layoutIdx {
 					m.openLayoutEditorFrom(ModalStream, m.streamTargets)
@@ -3562,6 +3566,15 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					m.streamStageFirst = !m.streamStageFirst
 					return m, nil
 				}
+			}
+		case "left", "right":
+			if m.streamFocus == 7 {
+				step := 1
+				if key == "left" {
+					step = -1
+				}
+				m.streamIfExists = nextIfExists(m.streamIfExists, step)
+				return m, nil
 			}
 		case "enter":
 			if m.streamFocus == layoutIdx {
@@ -3592,15 +3605,31 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			reenc.Enabled = m.streamReencode
 			reenc.DisableSkipSameCodec = !m.streamSkipSame
 			reenc.SkipCodecs = append([]string(nil), m.streamSkipCodecs...)
-			m.modal = ModalNone
-			m.startStreamJobWithOpts(m.streamTargets, remote, container, pass, m.streamCovers, m.streamOST, m.streamPerEntry, reenc)
-			m.streamTargets = nil
-			if m.streamFromSelection {
-				m.clearSelection()
-				m.streamFromSelection = false
+			start := func() tea.Cmd {
+				m.modal = ModalNone
+				m.startStreamJobWithOpts(m.streamTargets, remote, container, pass, m.streamCovers, m.streamOST, m.streamPerEntry, reenc)
+				m.streamTargets, m.streamIfExists = nil, ""
+				if m.streamFromSelection {
+					m.clearSelection()
+					m.streamFromSelection = false
+				}
+				m.tab = TabTransfers
+				return nil
 			}
-			m.tab = TabTransfers
-			return m, nil
+			if m.streamIfExists == archive.IfExistsReplace {
+				m.openConfirm(confirmState{
+					title: "Substituir o contêiner?",
+					lines: []string{
+						"Se já houver um no remoto, este envio toma o lugar dele. O que só existe lá se perde.",
+						"“Adicionar” envia só o que falta e não apaga nada.",
+					},
+					yesLabel: "Substituir",
+					danger:   true,
+					onYes:    start,
+				})
+				return m, nil
+			}
+			return m, start()
 		}
 
 		var cmd tea.Cmd
@@ -3619,11 +3648,40 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // --- Modal helpers ---
 
+// ifExistsChoices are the answers to "Se existir", with what each does.
+var ifExistsChoices = []struct {
+	value       archive.IfExists
+	label, hint string
+}{
+	{archive.IfExistsAdd, "adicionar", "Envia só o que falta"},
+	{archive.IfExistsReplace, "substituir", "O que só há lá se perde"},
+	{archive.IfExistsSkip, "pular", "Não envia nada"},
+}
+
+func ifExistsIndex(v archive.IfExists) int {
+	for i, c := range ifExistsChoices {
+		if c.value == v {
+			return i
+		}
+	}
+	return 0
+}
+
+func nextIfExists(v archive.IfExists, step int) archive.IfExists {
+	n := len(ifExistsChoices)
+	return ifExistsChoices[(ifExistsIndex(v)+step+n)%n].value
+}
+
+func ifExistsRow(v archive.IfExists) (row, hint string) {
+	c := ifExistsChoices[ifExistsIndex(v)]
+	return "Se existir: ‹ " + c.label + " ›", c.hint
+}
+
 func (m *Model) streamExtraFocusIndices() (layoutIdx, perEntryIdx, stageFirstIdx, maxFocus int) {
-	layoutIdx = 7
+	layoutIdx = 8
 	perEntryIdx = -1
 	stageFirstIdx = -1
-	maxFocus = 7
+	maxFocus = 8
 	if m.streamFromList && len(m.streamTargets) > 1 {
 		maxFocus++
 		perEntryIdx = maxFocus
@@ -3640,6 +3698,7 @@ func (m *Model) openStreamModal(targets []string, fromList bool) tea.Cmd {
 	m.streamFromList = fromList
 	m.streamFromSelection = false
 	m.streamPerEntry = false
+	m.streamIfExists = archive.IfExistsAdd
 	m.streamHasNyaa = len(paths.PartitionAllTargets(targets).Nyaas) > 0
 	m.streamStageFirst = false
 	m.streamCovers = m.settings.IncludeCovers
@@ -4096,7 +4155,8 @@ func (m *Model) startStreamJobWithOpts(targets []string, remoteDir, containerNam
 	settings := m.settings
 	catEntries := append([]catalog.Entry(nil), m.allCatalogEntries()...)
 	srcPass := m.effectiveRemotePassword("")
-	stageFirst := m.streamStageFirst // captured now: the job runs later on another goroutine
+	// Captured now: the job runs later on another goroutine.
+	stageFirst, ifExists := m.streamStageFirst, m.streamIfExists
 	idxCache := make(map[string]*archive.ArchiveIndex, len(m.peekCache))
 	for k, v := range m.peekCache {
 		idxCache[k] = v
@@ -4130,6 +4190,7 @@ func (m *Model) startStreamJobWithOpts(targets []string, remoteDir, containerNam
 					Reencode:       reencode,
 					Tracker:        j.Tracker,
 				},
+				IfExists:       ifExists,
 				IncludeCovers:  includeCovers,
 				IncludeOST:     includeOST,
 				Catalog:        catEntries,

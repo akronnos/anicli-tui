@@ -1,0 +1,443 @@
+package archive
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/paths"
+	"anicli-tui/internal/transfer"
+)
+
+// Containers in parts. A file on a remote can't be appended to, so what is
+// added to a backup goes in a file of its own next to it, "Show.part2.tar.enc"
+// for "Show.tar.enc" (paths.ContainerPartName). Each file is a complete
+// container; reading "Show.tar.enc" reads them all as one, where the newest
+// copy of a file wins.
+
+// maxPartPeeks bounds the parts whose indexes are read at once.
+const maxPartPeeks = 6
+
+// TotalSize is the size of a listed file, with its parts.
+func (e RemoteEntry) TotalSize() int64 {
+	total := e.Size
+	for _, p := range e.Parts {
+		total += p.Size
+	}
+	return total
+}
+
+// groupParts moves every part in entries into the Parts of its container. A
+// part whose container is not there stays on its own.
+func groupParts(entries []RemoteEntry) []RemoteEntry {
+	containers := make(map[string]int)
+	for i, e := range entries {
+		if e.IsArchive {
+			containers[e.RelPath] = i
+		}
+	}
+	isPart := make([]bool, len(entries))
+	for i, e := range entries {
+		container, n := paths.SplitContainerPart(e.RelPath)
+		if at, ok := containers[container]; ok && n > 1 && e.IsArchive {
+			entries[at].Parts = append(entries[at].Parts, e)
+			isPart[i] = true
+		}
+	}
+	out := entries[:0]
+	for i, e := range entries {
+		if isPart[i] {
+			continue
+		}
+		slices.SortFunc(e.Parts, func(a, b RemoteEntry) int { return partNumber(a) - partNumber(b) })
+		out = append(out, e)
+	}
+	return out
+}
+
+func partNumber(e RemoteEntry) int {
+	_, n := paths.SplitContainerPart(e.Name)
+	return n
+}
+
+// ContainerParts lists the parts of the container target, in order. A part
+// named on its own has none.
+func ContainerParts(ctx context.Context, target, rcloneBin string, rcloneFlags []string) ([]RemoteEntry, error) {
+	parent, name := SplitRemoteParent(target)
+	if _, n := paths.SplitContainerPart(name); n > 1 || !IsArchiveName(name) {
+		return nil, nil
+	}
+	var (
+		entries []RemoteEntry
+		err     error
+	)
+	if _, isLocal := isLocalRegularFile(target); isLocal {
+		entries, err = listLocalContainers(parent)
+	} else {
+		entries, err = ListRemote(ctx, ListOptions{RemoteDir: parent, RcloneBin: rcloneBin, RcloneFlags: rcloneFlags})
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if e.Name == name && !e.IsDir {
+			return e.Parts, nil
+		}
+	}
+	return nil, nil
+}
+
+func listLocalContainers(dir string) ([]RemoteEntry, error) {
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var entries []RemoteEntry
+	for _, f := range files {
+		if f.IsDir() || !IsArchiveName(f.Name()) {
+			continue
+		}
+		info, err := os.Stat(transfer.JoinRclonePath(dir, f.Name()))
+		if err != nil {
+			continue
+		}
+		entries = append(entries, RemoteEntry{
+			Name:       f.Name(),
+			RelPath:    f.Name(),
+			RemotePath: transfer.JoinRclonePath(dir, f.Name()),
+			Size:       info.Size(),
+			ModTime:    info.ModTime(),
+			IsArchive:  true,
+		})
+	}
+	return groupParts(entries), nil
+}
+
+// partsLater lists the parts of target in the background, since the container
+// can be opened meanwhile. The function it returns waits for the answer.
+func partsLater(ctx context.Context, target, rcloneBin string, rcloneFlags []string) func() ([]RemoteEntry, error) {
+	get := sync.OnceValues(func() ([]RemoteEntry, error) {
+		return ContainerParts(ctx, target, rcloneBin, rcloneFlags)
+	})
+	go func() { _, _ = get() }()
+	return get
+}
+
+// file returns the index of the file that holds the entries whose Part is part.
+func (idx *ArchiveIndex) file(part int) *ArchiveIndex {
+	if part == 0 {
+		return idx
+	}
+	return idx.Parts[part-1]
+}
+
+// TotalCipherSize is the size of the container's files.
+func (idx *ArchiveIndex) TotalCipherSize() int64 {
+	total := idx.CipherSize
+	for _, p := range idx.Parts {
+		total += p.CipherSize
+	}
+	return total
+}
+
+// Describes reports whether idx, read earlier, still goes with the container
+// as listed now.
+func (idx *ArchiveIndex) Describes(e RemoteEntry) bool {
+	return idx != nil && (e.Size <= 0 || idx.CipherSize == e.Size) && idx.hasParts(e.Parts)
+}
+
+func (idx *ArchiveIndex) hasParts(parts []RemoteEntry) bool {
+	return slices.EqualFunc(idx.partFiles, parts, func(a, b RemoteEntry) bool {
+		return a.Name == b.Name && a.Size == b.Size
+	})
+}
+
+// withParts merges the index of a container with those of its parts.
+func withParts(base *ArchiveIndex, parts []*ArchiveIndex) *ArchiveIndex {
+	if len(parts) == 0 {
+		return base
+	}
+	merged := *base
+	merged.Parts = parts
+	merged.Entries = nil
+	at := make(map[string]int)
+	for part := range len(parts) + 1 {
+		entries := base.Entries
+		if part > 0 {
+			entries = parts[part-1].Entries
+		}
+		for _, e := range entries {
+			e.Part = part
+			key := entryKey(e.Path)
+			if i, dup := at[key]; !dup {
+				at[key] = len(merged.Entries)
+				merged.Entries = append(merged.Entries, e)
+			} else if !e.IsDir {
+				merged.Entries[i] = e
+			}
+		}
+	}
+	slices.SortStableFunc(merged.Entries, func(a, b crypto.TarEntryMeta) int {
+		return paths.NaturalCompare(a.Path, b.Path)
+	})
+	merged.TotalFiles, merged.TotalBytes = 0, 0
+	for _, e := range merged.Entries {
+		if !e.IsDir {
+			merged.TotalFiles++
+			merged.TotalBytes += e.Size
+		}
+	}
+	return &merged
+}
+
+// entryKey is the form in which paths inside containers are compared.
+func entryKey(p string) string {
+	return strings.ToLower(strings.Trim(strings.ReplaceAll(p, "\\", "/"), "/"))
+}
+
+// Peek lists all files and folders inside a remote (or local) .tar.enc archive
+// via random-access AES-256-CBC tar header jumping, downloading only ~16 KiB
+// per entry instead of the whole archive. Parts added to the container are
+// listed with it.
+func Peek(ctx context.Context, target string, opts PeekOptions) (*ArchiveIndex, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	return peekWithParts(ctx, target, opts, partsLater(ctx, target, opts.RcloneBin, opts.RcloneFlags))
+}
+
+// peekWithParts is Peek with the listing of the container's parts, which may
+// still be running.
+func peekWithParts(ctx context.Context, target string, opts PeekOptions, listed func() ([]RemoteEntry, error)) (*ArchiveIndex, error) {
+	started := time.Now()
+	if onEntry := opts.OnEntry; onEntry != nil {
+		var (
+			mu    sync.Mutex
+			count int
+		)
+		opts.OnEntry = func(_ int, e crypto.TarEntryMeta) {
+			mu.Lock()
+			defer mu.Unlock()
+			count++
+			onEntry(count, e)
+		}
+	}
+	base, err := peekFile(ctx, target, opts)
+	if err != nil {
+		return nil, err
+	}
+	files, err := listed()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		base.Warnings = append(base.Warnings, fmt.Sprintf("não deu para ver se %s tem mais partes: %v", base.Name, err))
+		return base, nil
+	}
+	if len(files) == 0 {
+		return base, nil
+	}
+
+	indexes := make([]*ArchiveIndex, len(files))
+	errs := make([]error, len(files))
+	slots := make(chan struct{}, maxPartPeeks)
+	var wg sync.WaitGroup
+	for i, f := range files {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			partOpts := opts
+			partOpts.KnownSize = f.Size
+			indexes[i], errs[i] = peekFile(ctx, f.RemotePath, partOpts)
+		})
+	}
+	wg.Wait()
+
+	var (
+		parts    []*ArchiveIndex
+		warnings []string
+	)
+	for i, f := range files {
+		switch err := errs[i]; {
+		case err == nil && complete(indexes[i]):
+			parts = append(parts, indexes[i])
+		case err == nil, errors.Is(err, crypto.ErrInvalidPadding), errors.Is(err, crypto.ErrInvalidHeader):
+			// One bad file, such as an upload cut short, must not take the
+			// rest of the backup with it.
+			warnings = append(warnings, f.Name+" ficou de fora: está incompleto ou tem outra senha")
+		default:
+			return nil, fmt.Errorf("%s: %w", f.Name, err)
+		}
+	}
+	idx := withParts(base, parts)
+	idx.partFiles = files
+	idx.Warnings = append(idx.Warnings, warnings...)
+	idx.Duration = time.Since(started)
+	return idx, nil
+}
+
+// complete reports whether the file idx was read from holds all it lists.
+func complete(idx *ArchiveIndex) bool {
+	for _, e := range idx.Entries {
+		if e.DataOffset+e.Size > idx.PlainSize {
+			return false
+		}
+	}
+	return true
+}
+
+// container is a .tar.enc container open for reading, with its parts.
+type container struct {
+	Index *ArchiveIndex
+
+	rcloneBin   string
+	rcloneFlags []string
+	files       []openFile // by entry Part
+	closed      atomic.Bool
+}
+
+// openFile is a file of a container, opened on first use.
+type openFile struct {
+	mu  sync.Mutex
+	src *RemoteSource
+}
+
+type containerOptions struct {
+	PeekOptions
+	Index *ArchiveIndex // read earlier; used only if it still matches the live files
+	// OnPeek is called when the container's index has to be read.
+	OnPeek func()
+
+	listed func() ([]RemoteEntry, error) // partsLater, when already asked
+}
+
+// openContainer opens target for reading its entries. An index read earlier
+// is reused only while every file still matches it: containers carry no MAC,
+// so a stale key or offset would silently yield garbage.
+func openContainer(ctx context.Context, target string, opts containerOptions) (*container, error) {
+	if opts.Password == "" {
+		return nil, crypto.ErrEmptyPassword
+	}
+	listCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	listed := opts.listed
+	if listed == nil {
+		listed = partsLater(listCtx, target, opts.RcloneBin, opts.RcloneFlags)
+	}
+	peek := func(knownSize int64) (*ArchiveIndex, error) {
+		if opts.OnPeek != nil {
+			opts.OnPeek()
+		}
+		po := opts.PeekOptions
+		po.KnownSize = knownSize
+		return peekWithParts(ctx, target, po, listed)
+	}
+
+	idx, known := opts.Index, opts.Index.usable()
+	if !known {
+		size := opts.KnownSize
+		if opts.Index != nil && opts.Index.CipherSize > 0 {
+			size = opts.Index.CipherSize
+		}
+		var err error
+		if idx, err = peek(size); err != nil {
+			return nil, err
+		}
+	}
+	open := func(idx *ArchiveIndex) (*container, error) {
+		c := &container{Index: idx, rcloneBin: opts.RcloneBin, rcloneFlags: opts.RcloneFlags, files: make([]openFile, 1+len(idx.Parts))}
+		_, err := c.source(ctx, 0)
+		return c, err
+	}
+	c, err := open(idx)
+	if err == nil && known {
+		// An error here means the parts can't be told: the ones known stay.
+		if parts, lerr := listed(); lerr == nil && !idx.hasParts(parts) {
+			err = errContainerChanged
+		}
+	}
+	if errors.Is(err, errContainerChanged) {
+		_ = c.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if idx, err = peek(0); err != nil { // the size known may be stale too
+			return nil, err
+		}
+		c, err = open(idx)
+	}
+	if err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+var errContainerChanged = errors.New("o contêiner mudou durante a abertura; tente novamente")
+
+// usable reports whether idx has the keys to read its files, which an index
+// decoded from JSON lacks.
+func (idx *ArchiveIndex) usable() bool {
+	return idx != nil && len(idx.KeyMat.Key) == 32 && len(idx.KeyMat.Salt) == crypto.SaltSize && idx.CipherSize > 0
+}
+
+// source returns the open file holding the entries whose Part is part.
+func (c *container) source(ctx context.Context, part int) (*RemoteSource, error) {
+	f := &c.files[part]
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c.closed.Load() {
+		return nil, os.ErrClosed
+	}
+	if f.src != nil {
+		return f.src, nil
+	}
+	idx := c.Index.file(part)
+	src, err := openRemoteSource(ctx, idx.Target, c.rcloneBin, c.rcloneFlags, idx.CipherSize, openModeStream)
+	if err != nil {
+		return nil, err
+	}
+	if !indexMatchesSource(ctx, src, idx) {
+		_ = src.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errContainerChanged
+	}
+	f.src = src
+	return src, nil
+}
+
+// openEntry reads entry e, decrypted, from byte off on.
+func (c *container) openEntry(ctx context.Context, e crypto.TarEntryMeta, off int64, opts RemoteStreamOptions) (io.ReadCloser, error) {
+	if off >= e.Size {
+		return io.NopCloser(strings.NewReader("")), nil
+	}
+	src, err := c.source(ctx, e.Part)
+	if err != nil {
+		return nil, err
+	}
+	return openArchiveEntryReader(ctx, src, c.Index.file(e.Part).KeyMat, e.DataOffset+off, e.Size-off, opts)
+}
+
+func (c *container) Close() error {
+	c.closed.Store(true)
+	var errs []error
+	for i := range c.files {
+		f := &c.files[i]
+		f.mu.Lock()
+		if f.src != nil {
+			errs = append(errs, f.src.Close())
+			f.src = nil
+		}
+		f.mu.Unlock()
+	}
+	return errors.Join(errs...)
+}

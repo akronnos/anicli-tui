@@ -70,6 +70,7 @@ const (
 	mfRemote
 	mfContainer
 	mfUploadPass
+	mfIfExists
 	mfSourcePass
 	mfTag
 	mfCovers
@@ -109,6 +110,7 @@ type muxState struct {
 	keep     [muxRoles]bool // also keep the video's own tracks
 	stream   bool           // upload instead of saving
 	force    bool
+	ifExists archive.IfExists
 	covers   bool
 	needPass bool // a source is inside a .tar.enc
 	err      string
@@ -206,7 +208,7 @@ func (s *muxState) fields() []muxField {
 	}
 	out = append(out, mfOutput)
 	if s.stream {
-		out = append(out, mfRemote, mfContainer, mfUploadPass)
+		out = append(out, mfRemote, mfContainer, mfUploadPass, mfIfExists)
 	} else {
 		out = append(out, mfDest, mfForce)
 	}
@@ -522,6 +524,7 @@ type muxRequest struct {
 	dest       string
 	force      bool
 	upload     transfer.StreamOptions
+	ifExists   archive.IfExists
 	tempRemote string
 }
 
@@ -580,7 +583,8 @@ func (m *Model) readMuxForm() (req muxRequest, ok bool) {
 	req = muxRequest{
 		stream:     s.stream,
 		dest:       transfer.ExpandLocalPath(nonEmptyStr(strings.TrimSpace(s.in[mfDest].Value()), set.DownloadDir)),
-		force:      s.force,
+		force:      s.force && !s.stream,
+		ifExists:   s.ifExists,
 		tempRemote: set.TempRemote,
 		opts: mux.Options{
 			Video:         slices.Clone(s.src[muxVideo]),
@@ -856,6 +860,11 @@ type muxPlanView struct {
 	tracks   [2][]mux.TrackGroup // by transfer.MuxTrackKind
 	target   string              // folder or container the result goes to
 	warnings []string
+
+	// Of the container that is already on the remote, if any.
+	uploadedTo string                // UploadTarget when it was looked for
+	uploaded   *archive.ArchiveIndex // what it has, when it is added to
+	lost       int                   // files only it has, when it is replaced
 }
 
 // chosen returns the episodes that will be merged.
@@ -872,16 +881,44 @@ func (v *muxPlanView) chosen() []*mux.Job {
 func newMuxPlanView(ctx context.Context, plan *mux.Plan, req muxRequest) muxPlanView {
 	v := muxPlanView{target: req.dest, warnings: slices.Clone(plan.Warnings)}
 	if req.stream {
-		if found, ok := plan.FindUploaded(ctx, req.upload); ok {
-			w := "Já existe no remoto e será substituído: " + found
-			if found != plan.UploadTarget(req.upload) {
-				w = "Já existe outro no remoto: " + found
-			}
-			v.warnings = append(v.warnings, w)
-		}
+		v.checkUploaded(ctx, plan, req)
 	}
 	v.setRows(plan, req)
 	return v
+}
+
+// checkUploaded looks for the container on the remote, to say what the upload
+// will do to it.
+func (v *muxPlanView) checkUploaded(ctx context.Context, plan *mux.Plan, req muxRequest) {
+	v.uploadedTo = plan.UploadTarget(req.upload)
+	warn := func(w string) { v.warnings = append(v.warnings, w) }
+	found, err := plan.FindUploaded(ctx, req.upload)
+	if err != nil {
+		warn(err.Error())
+	}
+	if found == nil {
+		return
+	}
+	if req.ifExists == archive.IfExistsSkip {
+		warn("Já existe no remoto, nada será enviado: " + found.RemotePath)
+		return
+	}
+	c, err := plan.CompareUploaded(ctx, *found, req.upload)
+	if req.ifExists == archive.IfExistsReplace {
+		w := "Já existe no remoto e será substituído: " + found.RemotePath
+		if err == nil && len(c.Lost) > 0 {
+			v.lost = len(c.Lost)
+			w += fmt.Sprintf(". Só ele tem %d arquivo(s), que se perdem", v.lost)
+		}
+		warn(w)
+		return
+	}
+	if err != nil {
+		warn(err.Error())
+		return
+	}
+	v.uploaded = c.Index
+	warn("Já existe no remoto; o que falta será adicionado: " + found.RemotePath)
 }
 
 // setRows lists what plan does with each episode, keeping the user's marks.
@@ -909,7 +946,10 @@ func (v *muxPlanView) setRows(plan *mux.Plan, req muxRequest) {
 		if j.Err != nil {
 			r.reason = j.Err.Error()
 		}
-		if !req.stream {
+		if req.stream {
+			// Another choice of tracks may name the container differently.
+			r.exists = v.uploaded != nil && v.uploadedTo == v.target && j.UploadedAs(v.uploaded) != ""
+		} else {
 			dst, exists := j.Destination(req.dest)
 			r.name = path.Join(path.Dir(p.Rel), lastSeg(strings.ReplaceAll(dst, "\\", "/")))
 			r.exists = exists
@@ -947,7 +987,7 @@ func (m *Model) muxSpace() (warning string, err error) {
 	all := plan.Jobs
 	plan.Jobs = s.review.chosen()
 	defer func() { plan.Jobs = all }()
-	return plan.CheckSpace(s.req.tempRemote)
+	return plan.CheckSpace(s.req.tempRemote, s.review.uploaded)
 }
 
 // startMux queues the merge of the marked episodes and empties the form.
@@ -1007,7 +1047,7 @@ func (m *Model) startMux() {
 	s.hand = nil
 	s.phase = muxForm
 	s.review = muxPlanView{}
-	s.force = false
+	s.force, s.ifExists = false, archive.IfExistsAdd
 	for _, f := range []muxField{mfAudioDelay, mfSubsDelay, mfContainer} { // they belong to these sources
 		s.in[f].SetValue("")
 	}
@@ -1020,7 +1060,7 @@ func runMux(ctx context.Context, plan *mux.Plan, req muxRequest, tracker *transf
 	if req.stream {
 		opts := req.upload
 		opts.Tracker = tracker
-		_, err := plan.Stream(ctx, opts, req.tempRemote)
+		_, err := plan.Stream(ctx, mux.StreamOptions{StreamOptions: opts, IfExists: req.ifExists, TempRemote: req.tempRemote})
 		return err
 	}
 	res, err := plan.Download(ctx, mux.DownloadOptions{DestDir: req.dest, Force: req.force, Tracker: tracker})
@@ -1108,6 +1148,12 @@ func (m *Model) handleMuxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			s.stream = !s.stream
 		case mfForce:
 			s.force = !s.force
+		case mfIfExists:
+			step := 1
+			if key == "left" || key == "h" {
+				step = -1
+			}
+			s.ifExists = nextIfExists(s.ifExists, step)
 		case mfCovers:
 			s.covers = !s.covers
 		case mfCheck:
@@ -1367,6 +1413,19 @@ func (m *Model) handleMuxReviewKey(key string) {
 			s.picking, s.pickCur, m.modalScroll = true, 0, 0
 		}
 	case "enter":
+		if n := m.mux.review.lost; n > 0 {
+			m.openConfirm(confirmState{
+				title:    "Substituir o contêiner?",
+				lines:    []string{fmt.Sprintf("%d arquivo(s) só existem no contêiner que já está no remoto, e se perdem.", n)},
+				yesLabel: "Substituir",
+				danger:   true,
+				onYes: func() tea.Cmd {
+					m.startMux()
+					return nil
+				},
+			})
+			return
+		}
 		m.startMux()
 	}
 }
@@ -1666,6 +1725,12 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 			below(f, "Contêiner (opcional):")
 		case mfUploadPass:
 			below(f, "Senha do envio:")
+		case mfIfExists:
+			row, hint := ifExistsRow(s.ifExists)
+			add(f, row)
+			if s.focus == f {
+				lines = append(lines, styleDim.Render(truncW("    "+hint, innerW)))
+			}
 		case mfSourcePass:
 			below(f, "Senha das fontes .tar.enc:")
 		case mfTag:
@@ -1697,7 +1762,7 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 		hint = "←→ · ␣ Ajustar · s Salvar"
 	case s.focus == mfCheck && len(hand) > 0:
 		hint = "↵ Conferir · v/a/l Usar · Esc"
-	case s.focus == mfOutput, s.focus == mfAudioKeep, s.focus == mfSubsKeep, s.focus == mfJoint, s.focus == mfForce, s.focus == mfCovers:
+	case s.focus == mfOutput, s.focus == mfAudioKeep, s.focus == mfSubsKeep, s.focus == mfJoint, s.focus == mfForce, s.focus == mfIfExists, s.focus == mfCovers:
 		hint = "␣ Trocar · ↵ Conferir · Esc"
 	}
 	return m.renderScrollableModal(w, h, boxW, muxTitle, lines, hint, focusLine)

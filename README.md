@@ -10,6 +10,7 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
 - **Upload stream criptografado para Google Drive via `rclone` (zero disco)**:
   - Pipeline otimizado: downloads HTTP/1.1 multi-conexão (ou arquivos locais / Nyaa / remoto reempacotados) em **buffer circular limitado em RAM** (`64 MiB` padrão) → `tar` sem compressão com **índice PAX embutido (`ANICLI-IDX-V1`)** → **OpenSSL AES-256-CBC/PBKDF2** (`.tar.enc`) → `rclone rcat --size <exato> --drive-chunk-size 64M`.
   - **Nomenclatura e organização no Drive**: por padrão gera o nome do contêiner a partir do **nome do anime/pasta sem espaços** (`_` no lugar de espaços, ex.: `No Game No Life` → `No_Game_No_Life.tar.enc`) dentro da estrutura do Anitsu (`0-9`, `Letra A`–`Letra Z`, ou `--flat`), preservando dentro do arquivo a pasta original do anime/temporadas. Compatível com `openssl enc -d -aes-256-cbc -pbkdf2` e `anicli decrypt`.
+  - **Completar um backup sem reenviar tudo**: se o contêiner já existe no Drive, só o que falta é enviado, num arquivo ao lado (`No_Game_No_Life.part2.tar.enc`), e nada do que já estava lá é tocado. Listar, espiar, tocar e restaurar tratam as partes como um contêiner só. `--if-exists replace` substitui tudo e `--if-exists skip` pula (veja [Contêineres em partes](#contêineres-em-partes)).
 - **Assistir em players externos (`anicli play` / tecla `P`)**:
   - Servidor HTTP local com token aleatório nas URLs, **busca (HTTP Range)** e **playlist M3U** que entrega vídeos de **todas as fontes** — Anitsu Cloud, World Cloud, arquivos locais, remotos `rclone`, entradas de contêineres `.tar.enc` (descriptografia AES sob demanda com busca instantânea) e torrents do Nyaa (download sob demanda priorizando o trecho que o player pede) — para **mpv, VLC, IINA, Celluloid, MX Player, mpv-android, Just Player** etc.
   - Detecta o player automaticamente (no Termux abre o app de vídeo do Android via intent, com a playlist dos próximos episódios), aceita comando próprio (`player_cmd`, com `{url}`, `{mime}`, `{title}`) e libera a rede local com `--lan` / `player_bind lan` para assistir na TV/celular. Nada é gravado em disco, exceto o cache temporário de torrents, apagado ao parar; o trecho recém-servido fica em RAM, para trocas de legenda/áudio sem travar.
@@ -124,7 +125,7 @@ GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
 ./anicli mal list --status plan_to_watch --available-only
 ./anicli mal list --refresh            # atualiza catálogo Jikan e índice de pastas da nuvem
 ./anicli mal export minha-ptw --status plan_to_watch
-./anicli mal stream --status plan_to_watch --per-entry --skip-existing
+./anicli mal stream --status plan_to_watch --per-entry   # rode de novo depois: só o que falta é enviado
 ./anicli mal update "Re:Zero" --status watching --episodes 12 --score 9
 
 # Download local (preserva pasta base + cover.jpg; --ost inclui OST; --reencode converte com FFmpeg)
@@ -134,6 +135,7 @@ GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
 # Stream criptografado zero-disco para Google Drive (.tar.enc com Nome_do_Anime por padrão)
 ANICLI_PASSWORD="sua-senha" ./anicli stream "Animes/Letra R/Re-Zero"
 ./anicli stream --container MeuBackup "Animes/Letra R/Re-Zero"
+./anicli stream "Animes/Letra R/Re-Zero" --if-exists replace   # padrão: add, envia só o que falta no contêiner
 
 # Upload de pastas/arquivos locais para .tar.enc e combinação mista com layout personalizado (=>, --mkdir, --rename, --wrap)
 ./anicli upload ./AnimeLocal
@@ -249,10 +251,32 @@ Ações destrutivas — sair com transferência ativa, sair da conta, excluir li
 - **Faixas uma a uma**: `--dry-run` numera as faixas de todas as fontes, e `--audio-track` / `--subs-track` (repetíveis, no lugar de `--audio-lang` / `--subs-lang`) escolhem pelo número (`--subs-track 1,3`) ou por palavras do idioma e do nome (`--subs-track "por signs"`; vale para as do próprio vídeo quando nenhuma fonte tem a faixa), a primeira como padrão. Vale para todos os episódios; os que não têm a faixa são avisados.
 - **Sincronia**: `--audio-delay` / `--subs-delay` deslocam em milissegundos (negativo adianta), com um valor para todas as fontes ou um por fonte, na ordem (`--audio-delay 0,250`). Se as durações diferem, o comando avisa: cortes diferentes (abertura, comerciais) não se acertam só com atraso.
 - **Destino**: `mux download` usa o mesmo layout de `download` (`=> destino` também vale) e nunca substitui uma fonte: se o arquivo já for uma delas, salva ao lado como `nome [mux].mkv`. Episódios já mesclados são pulados (`--force`, ou "Refazer já mesclados" na TUI, refaz).
-- **Envio**: `mux stream` precisa saber o tamanho exato antes de começar, então mescla todos os episódios primeiro: reserve espaço temporário para o lote, ou use `--temp-remote gdrive:.anicli-tmp` para manter só um por vez no disco. Se um episódio falhar, nada é enviado. Na TUI, os que não podem ser mesclados aparecem na conferência e ficam de fora do envio, e um contêiner de mesmo nome já no remoto, que seria substituído, é avisado antes.
+- **Envio**: `mux stream` precisa saber o tamanho exato antes de começar, então mescla todos os episódios primeiro: reserve espaço temporário para o lote, ou use `--temp-remote gdrive:.anicli-tmp` para manter só um por vez no disco. Se um episódio falhar, nada é enviado. Na TUI, os que não podem ser mesclados aparecem na conferência e ficam de fora do envio. Se o contêiner já existe no remoto, os episódios que ele tem não são mesclados de novo, e só os que faltam são adicionados (`--if-exists` ou `Se existir` na janela muda isso).
 - **Nome dos arquivos**: vem do vídeo, sem o que deixa de ser verdade depois da mesclagem. A tag do grupo dá lugar à sua (`Tag no nome` na TUI, que fica lembrada, `--tag Eu` ou `anicli config set mux_tag Eu`; sem tag, a do grupo só sai), `v2` some, `[Dual-Audio]`/`[Multi-Audio]` segue os idiomas de áudio que o arquivo tem de fato, e o checksum, quando o nome traz um, é recalculado. Ex.: `[OZR] Kage - S01E01 (v2) (BD 1080p) [Dual-Audio] [DF94E169].mkv` com só o áudio japonês vira `[Eu] Kage - S01E01 (BD 1080p) [1A2B3C4D].mkv` (na conferência, `[CRC32]` marca o lugar dele). As pastas do release seguem as mesmas regras: `Kage S01 (v2) (BD 1080p) [Dual-Audio] [OZR]` vira `Kage S01 (BD 1080p) [Eu]`, e mantém `[Dual-Audio]` se algum episódio tiver os dois áudios. A pasta do anime, as de temporada e o que você escolher com `=> destino` ficam como estão.
 - **Ordem dentro do arquivo**: cada fonte é lida por um FFmpeg próprio e o `anicli` intercala as faixas pelo tempo, para cada legenda ficar ao lado da cena em que aparece. (O FFmpeg sozinho atrasa uma das fontes quando a outra tem uma legenda com longos silêncios, como a de placas; o player lista a legenda, mas não a mostra.)
 - **Download**: áudio e legendas ficam intercalados com a imagem dentro do arquivo de origem, então cada fonte é lida por inteiro, mesmo quando só o áudio dela interessa. Se uma fonte cair no meio, o episódio é tentado mais uma vez e, se falhar de novo, descartado, em vez de sair com o áudio cortado.
+
+## Contêineres em partes
+
+Um arquivo no Drive não pode crescer: antes, enviar um episódio novo trocava o contêiner inteiro por um só com ele. Agora, quando o contêiner já existe, o envio compara o que há nele com o que você pediu e manda só a diferença, num arquivo ao lado:
+
+```
+Letra F/Frieren.tar.enc          ← o primeiro envio, intocado
+Letra F/Frieren.part2.tar.enc    ← o que foi adicionado depois
+```
+
+| `--if-exists` | Na TUI (`Se existir`) | O que faz |
+|---|---|---|
+| `add` (padrão) | adicionar | Envia os arquivos que faltam e os que têm outro tamanho; na leitura vale a cópia mais nova. Se nada falta, nada é enviado |
+| `replace` | substituir | Envia tudo por cima e apaga as partes antigas. O que só existia no contêiner se perde: a TUI pergunta antes, a CLI não |
+| `skip` (`--skip-existing`) | pular | Não envia nada se o contêiner existe |
+
+- Vale para `stream`, `upload`, `mal stream`, `nyaa stream`, `tosho stream`, `mux stream` e para a TUI. Contêineres enviados por versões antigas (nome com espaços, fora da pasta da letra) são reconhecidos onde estão.
+- `remote ls`, `peek`, `restore`, `play`, `inspect` e a aba Remoto mostram e leem as partes como um contêiner só. Renomear leva as partes junto. Cada parte também é um `.tar.enc` completo: com `openssl`, extraia uma por uma, na ordem.
+- A comparação usa caminho e tamanho. Com re-encode ligado, só o caminho, já que o tamanho muda.
+- Todas as partes usam a mesma senha. Se o contêiner não abre com a senha informada, nada é enviado.
+- Se o Drive não responde à consulta, o envio para com erro, em vez de supor que o contêiner não existe.
+- Uma parte estragada é avisada e deixada de fora; o resto continua legível, e o que ela tinha volta a contar como faltando.
 
 ## Benchmarks
 
