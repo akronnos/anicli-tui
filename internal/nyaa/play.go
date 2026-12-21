@@ -47,6 +47,7 @@ type PlaybackFile struct {
 	pb          *Playback
 	started     atomic.Bool // fetching the whole file in the background
 	readers     int         // open readers, guarded by pb.mu
+	discard     bool        // delete the cached data once readers close, guarded by pb.mu
 }
 
 // Open returns a new, independent seekable reader (one per HTTP request).
@@ -80,6 +81,7 @@ func (pf *PlaybackFile) acquire() {
 	pb.mu.Lock()
 	defer pb.mu.Unlock()
 	pf.readers++
+	pf.discard = false
 	if pb.current != pf {
 		pb.current = pf
 		for _, other := range pb.Files {
@@ -106,6 +108,39 @@ func (pf *PlaybackFile) releaseReader() {
 		pf.readers = 0
 		pf.stopFetch()
 	}
+	if pf.readers <= 0 && pf.discard {
+		pf.dropData()
+	}
+}
+
+// Discard deletes what the stage holds of the file, now or as soon as its
+// open readers close, and stops fetching it. It is for files that won't be
+// read again: a piece shared with the next file still counts as complete.
+// The other files stay readable.
+func (pf *PlaybackFile) Discard() {
+	if pf == nil || pf.pb == nil {
+		return
+	}
+	pf.pb.mu.Lock()
+	defer pf.pb.mu.Unlock()
+	if pf.readers > 0 {
+		pf.discard = true
+		return
+	}
+	pf.dropData()
+}
+
+// dropData does what Discard says; callers hold pb.mu.
+func (pf *PlaybackFile) dropData() {
+	pf.discard = false
+	if pf.pb.closed {
+		return // Close deletes the whole stage
+	}
+	if pf.pb.current == pf {
+		pf.pb.current = nil
+	}
+	pf.stopFetch()
+	pf.sess.dropFileData(pf.f.Torrent(), pf.f)
 }
 
 func (pf *PlaybackFile) startFetch() {
@@ -154,6 +189,7 @@ type Playback struct {
 
 	mu      sync.Mutex
 	current *PlaybackFile // the file a player opened last
+	closed  bool
 }
 
 // OpenPlayback fetches metadata for groups, starts an ephemeral BitTorrent
@@ -241,6 +277,9 @@ func (p *Playback) Close() {
 		return
 	}
 	p.closeOnce.Do(func() {
+		p.mu.Lock()
+		p.closed = true
+		p.mu.Unlock()
 		p.sess.Close(true)
 	})
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -281,5 +282,64 @@ func TestSeedingEndsWithJobDone(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	if later := tracker.Snapshot().Elapsed; later != snap.Elapsed {
 		t.Errorf("elapsed still running after seeding: %v -> %v", snap.Elapsed, later)
+	}
+}
+
+// A merge looks at the start of every episode, then reads them one after the
+// other. Each one's data goes as soon as it was read, and the next ones,
+// which share a piece with it, stay readable.
+func TestPlaybackDiscardFreesTheEpisode(t *testing.T) {
+	files := twoEpisodes()
+	sw := newLoopbackSwarm(t, loopbackRelName, files)
+	tmp := t.TempDir()
+	pb, err := nyaa.OpenPlayback(context.Background(), []nyaa.GroupedTarget{{Source: sw.torrentFile}},
+		nyaa.PlaybackOptions{ExtraPeers: sw.peers, DisableNet: true, TempDir: tmp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pb.Close()
+	if len(pb.Files) != len(files) {
+		t.Fatalf("%d files, want %d", len(pb.Files), len(files))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	staged := func(name string) (n int) {
+		_ = filepath.WalkDir(tmp, func(p string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() && strings.HasPrefix(d.Name(), name) {
+				n++
+			}
+			return nil
+		})
+		return n
+	}
+	for _, pf := range pb.Files {
+		r, err := pf.Open(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(r, make([]byte, 100)); err != nil {
+			t.Fatal(err)
+		}
+		_ = r.Close()
+	}
+	for _, pf := range pb.Files {
+		name := filepath.Base(pf.Path)
+		r, err := pf.Open(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(r)
+		if err != nil || !bytes.Equal(got, files[pf.DisplayPath]) {
+			t.Fatalf("%s: read %d of %d bytes, %v", name, len(got), pf.Size, err)
+		}
+		pf.Discard() // waits for the reader
+		if staged(name) == 0 {
+			t.Fatalf("%s was deleted with a reader open", name)
+		}
+		_ = r.Close()
+		if n := staged(name); n != 0 {
+			t.Fatalf("%s still has %d staged file(s) after Discard", name, n)
+		}
 	}
 }

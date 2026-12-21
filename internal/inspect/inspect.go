@@ -61,6 +61,7 @@ type VideoInfo struct {
 	Container         string           `json:"container"`
 	FileSize          int64            `json:"file_size"`
 	DurationSec       float64          `json:"duration_sec"`
+	StartSec          float64          `json:"-"` // first timestamp (ffprobe only); MPEG-TS clocks start anywhere
 	OverallBitrateBPS int64            `json:"overall_bitrate_bps"`
 	Video             []VideoStream    `json:"video"`
 	Audio             []AudioStream    `json:"audio"`
@@ -409,6 +410,7 @@ type ffprobeOut struct {
 		FormatName     string `json:"format_name"`
 		FormatLongName string `json:"format_long_name"`
 		Duration       string `json:"duration"`
+		StartTime      string `json:"start_time"`
 		Size           string `json:"size"`
 		BitRate        string `json:"bit_rate"`
 	} `json:"format"`
@@ -468,6 +470,7 @@ func runFFprobe(ctx context.Context, ffprobeBin, input, targetLabel string, know
 		info.FileSize, _ = strconv.ParseInt(raw.Format.Size, 10, 64)
 	}
 	info.DurationSec, _ = strconv.ParseFloat(raw.Format.Duration, 64)
+	info.StartSec, _ = strconv.ParseFloat(raw.Format.StartTime, 64)
 	info.OverallBitrateBPS, _ = strconv.ParseInt(raw.Format.BitRate, 10, 64)
 	if info.OverallBitrateBPS <= 0 && info.FileSize > 0 && info.DurationSec > 0 {
 		info.OverallBitrateBPS = int64((float64(info.FileSize) * 8.0) / info.DurationSec)

@@ -68,6 +68,7 @@ func NewRootCmd(launchTUI TUILauncher) *cobra.Command {
 		newDownloadCmd(),
 		newStreamCmd(),
 		newUploadCmd(),
+		newMuxCmd(),
 		newRemoteCmd(),
 		newSyncCmd(),
 		newNyaaCmd(),

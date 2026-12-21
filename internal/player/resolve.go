@@ -41,6 +41,13 @@ type ResolveOptions struct {
 	// so callers can refresh their cache.
 	OnIndex func(archiveTarget string, idx *archive.ArchiveIndex)
 
+	// Pick selects which of a source's files (by name or path) become items,
+	// as indexes. Nil picks what a player plays: the videos, or the audio
+	// tracks where there are none.
+	Pick func(names []string) []int
+	// OpenAnitsu, when set, replaces how Anitsu/World Cloud files are read.
+	OpenAnitsu func(remotePath string, size int64) func(ctx context.Context, off int64) (io.ReadCloser, error)
+
 	TorrentPeers      []torrent.PeerInfo // direct peers (tests)
 	DisableTorrentNet bool               // no DHT/trackers (tests)
 }
@@ -50,6 +57,16 @@ func (o ResolveOptions) status(s string) {
 		o.OnStatus(s)
 	}
 }
+
+func (o ResolveOptions) pick(names []string) []int {
+	if o.Pick != nil {
+		return o.Pick(names)
+	}
+	return pickMedia(names)
+}
+
+// picks reports whether a file named name, on its own, becomes an item.
+func (o ResolveOptions) picks(name string) bool { return len(o.pick([]string{name})) > 0 }
 
 type targetKind int
 
@@ -271,9 +288,9 @@ func archiveSelectors(targets []string, arch string) []string {
 	return sels
 }
 
-// ordered returns the indexes picked by pickMedia sorted naturally by name.
-func ordered(names []string) []int {
-	idx := pickMedia(names)
+// ordered returns the indexes of the picked names sorted naturally by name.
+func (o ResolveOptions) ordered(names []string) []int {
+	idx := o.pick(names)
 	sort.SliceStable(idx, func(a, b int) bool {
 		return paths.NaturalCompare(names[idx[a]], names[idx[b]]) < 0
 	})
@@ -289,7 +306,7 @@ func resolveAnitsu(ctx context.Context, target string, opts ResolveOptions) ([]I
 		return nil, errors.New("caminho vazio")
 	}
 	var files []anitsu.RemoteFile
-	if size := opts.KnownSizes[target]; size > 0 && IsMedia(target) {
+	if size := opts.KnownSizes[target]; size > 0 && opts.picks(target) {
 		files = []anitsu.RemoteFile{{RemotePath: target, Size: size}} // already listed: no probe
 	} else {
 		opts.status("Mapeando " + lastSegment(target) + "...")
@@ -302,12 +319,18 @@ func resolveAnitsu(ctx context.Context, target string, opts ResolveOptions) ([]I
 	for i, f := range files {
 		names[i] = f.RemotePath
 	}
-	idx := ordered(names)
+	idx := opts.ordered(names)
 	picked := make([]string, len(idx))
 	for i, j := range idx {
 		picked[i] = names[j]
 	}
 	titles := relTitles(picked)
+	open := opts.OpenAnitsu
+	if open == nil {
+		open = func(remotePath string, _ int64) func(context.Context, int64) (io.ReadCloser, error) {
+			return anitsuOpener(opts.Client, remotePath)
+		}
+	}
 	items := make([]Item, 0, len(idx))
 	for i, j := range idx {
 		rf := files[j]
@@ -321,7 +344,10 @@ func resolveAnitsu(ctx context.Context, target string, opts ResolveOptions) ([]I
 			Size:   rf.Size,
 			Badge:  badge,
 			Origin: rf.RemotePath,
-			OpenAt: anitsuOpener(opts.Client, rf.RemotePath),
+			Source: SourceAnitsu,
+			Path:   rf.RemotePath,
+			Rel:    relTo(target, rf.RemotePath),
+			OpenAt: open(rf.RemotePath, rf.Size),
 		})
 	}
 	return items, nil
@@ -342,10 +368,10 @@ func resolveLocal(ctx context.Context, p string, opts ResolveOptions) ([]Item, e
 		return nil, err
 	}
 	if !st.IsDir() {
-		if !IsMedia(p) {
+		if !opts.picks(p) {
 			return nil, fmt.Errorf("%s não é um arquivo de vídeo ou áudio", filepath.Base(p))
 		}
-		return []Item{localItem(p, st.Size(), filepath.Base(p))}, nil
+		return []Item{localItem(p, filepath.Base(p), st.Size(), filepath.Base(p))}, nil
 	}
 	opts.status("Mapeando " + filepath.Base(p) + "...")
 	var (
@@ -365,7 +391,7 @@ func resolveLocal(ctx context.Context, p string, opts ResolveOptions) ([]Item, e
 			}
 			return nil
 		}
-		if !IsMedia(d.Name()) {
+		if opts.Pick == nil && !IsMedia(d.Name()) {
 			return nil
 		}
 		info, ierr := d.Info()
@@ -381,7 +407,7 @@ func resolveLocal(ctx context.Context, p string, opts ResolveOptions) ([]Item, e
 	if werr != nil {
 		return nil, werr
 	}
-	idx := ordered(files)
+	idx := opts.ordered(files)
 	picked := make([]string, len(idx))
 	for i, j := range idx {
 		picked[i] = files[j]
@@ -389,18 +415,21 @@ func resolveLocal(ctx context.Context, p string, opts ResolveOptions) ([]Item, e
 	titles := relTitles(picked) // same compact titles as the other sources
 	items := make([]Item, 0, len(idx))
 	for i, rel := range picked {
-		items = append(items, localItem(filepath.Join(p, filepath.FromSlash(rel)), sizes[rel], titles[i]))
+		items = append(items, localItem(filepath.Join(p, filepath.FromSlash(rel)), rel, sizes[rel], titles[i]))
 	}
 	return items, nil
 }
 
-func localItem(p string, size int64, title string) Item {
+func localItem(p, rel string, size int64, title string) Item {
 	return Item{
 		Name:   filepath.Base(p),
 		Title:  title,
 		Size:   size,
 		Badge:  "[Local]",
 		Origin: p,
+		Source: SourceLocal,
+		Path:   filepath.ToSlash(p),
+		Rel:    rel,
 		OpenSeeker: func(context.Context) (io.ReadSeekCloser, error) {
 			return os.Open(p)
 		},
@@ -436,7 +465,7 @@ func resolveArchive(ctx context.Context, lib *Library, arch string, selectors []
 	for i, e := range entries {
 		names[i] = e.Path
 	}
-	idx := ordered(names)
+	idx := opts.ordered(names)
 	picked := make([]string, len(idx))
 	for i, j := range idx {
 		picked[i] = names[j]
@@ -451,6 +480,9 @@ func resolveArchive(ctx context.Context, lib *Library, arch string, selectors []
 			Size:   e.Size,
 			Badge:  "[Rem]",
 			Origin: paths.FormatRemotePartialTarget(arch, e.Path),
+			Source: SourceArchive,
+			Path:   e.Path,
+			Rel:    e.Path,
 			OpenAt: func(ctx context.Context, off int64) (io.ReadCloser, error) {
 				return pb.OpenEntryAt(ctx, e, off)
 			},
@@ -461,7 +493,7 @@ func resolveArchive(ctx context.Context, lib *Library, arch string, selectors []
 
 func resolveRclone(ctx context.Context, lib *Library, target string, opts ResolveOptions) ([]Item, error) {
 	var st archive.RemoteEntry
-	if size := opts.KnownSizes[target]; size > 0 && IsMedia(target) {
+	if size := opts.KnownSizes[target]; size > 0 && opts.picks(target) {
 		st = archive.RemoteEntry{Name: lastSegment(target), RemotePath: target, Size: size} // already listed
 	} else {
 		opts.status("Consultando " + lastSegment(target) + "...")
@@ -493,7 +525,7 @@ func resolveRclone(ctx context.Context, lib *Library, target string, opts Resolv
 	for i, e := range entries {
 		names[i] = e.RemotePath
 	}
-	idx := ordered(names)
+	idx := opts.ordered(names)
 	picked := make([]string, len(idx))
 	for i, j := range idx {
 		picked[i] = names[j]
@@ -510,6 +542,9 @@ func resolveRclone(ctx context.Context, lib *Library, target string, opts Resolv
 			Size:   e.Size,
 			Badge:  "[rclone]",
 			Origin: e.RemotePath,
+			Source: SourceRclone,
+			Path:   e.RemotePath,
+			Rel:    relTo(target, e.RemotePath),
 			OpenAt: ls.openAt,
 		})
 	}
@@ -602,7 +637,7 @@ func resolveNyaa(ctx context.Context, lib *Library, targets []string, opts Resol
 		for i, f := range group {
 			names[i] = f.Path
 		}
-		idx := ordered(names)
+		idx := opts.ordered(names)
 		picked := make([]string, len(idx))
 		for i, j := range idx {
 			picked[i] = names[j]
@@ -616,12 +651,26 @@ func resolveNyaa(ctx context.Context, lib *Library, targets []string, opts Resol
 				Size:       f.Size,
 				Badge:      paths.TorrentSourceBadge(f.Source),
 				Origin:     paths.FormatNyaaTarget(f.Source, f.DisplayPath),
+				Source:     SourceTorrent,
+				Path:       f.Path,
+				Rel:        f.DisplayPath,
+				Release:    f.Title,
+				Discard:    f.Discard,
 				OpenSeeker: f.Open,
 			})
 		}
 		start = end
 	}
 	return items, nil
+}
+
+// relTo returns p relative to the folder base, or its name when p is not
+// inside base (base was the file itself).
+func relTo(base, p string) string {
+	if rel, ok := strings.CutPrefix(p, strings.TrimRight(base, "/")+"/"); ok && rel != "" {
+		return rel
+	}
+	return lastSegment(p)
 }
 
 func lastSegment(p string) string {

@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -235,5 +236,39 @@ func TestCacheOffReadsTheSourceAgain(t *testing.T) {
 	}
 	if n := len(src.offsets()); n != 2 {
 		t.Fatalf("with the cache off, %d opens for 2 requests", n)
+	}
+}
+
+// A merge probes every episode before it reads the first one whole; the
+// others' headers must survive that.
+func TestCacheHeadKeepsEveryHeader(t *testing.T) {
+	const size = 6 << 20
+	data := pattern(size, 5)
+	var opened [2]atomic.Int32
+	lib := &Library{}
+	for i := range opened {
+		lib.Items = append(lib.Items, Item{Name: "ep.mkv", Size: size, OpenAt: func(_ context.Context, off int64) (io.ReadCloser, error) {
+			opened[i].Add(1)
+			return io.NopCloser(bytes.NewReader(data[off:])), nil
+		}})
+	}
+	sess, err := Serve(context.Background(), lib, ServeOptions{CacheBytes: 4 << 20, CacheHeadBytes: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	const header = "bytes=0-99999"
+	for i := range opened {
+		get(t, http.MethodGet, sess.ItemURL(i), header)
+	}
+	if _, body := get(t, http.MethodGet, sess.ItemURL(0), ""); !bytes.Equal(body, data) {
+		t.Fatalf("whole file: %d of %d bytes", len(body), size)
+	}
+	before := opened[1].Load()
+	if _, body := get(t, http.MethodGet, sess.ItemURL(1), header); !bytes.Equal(body, data[:100000]) {
+		t.Fatalf("header: %d bytes", len(body))
+	}
+	if n := opened[1].Load() - before; n != 0 {
+		t.Errorf("the second file's header was fetched again")
 	}
 }

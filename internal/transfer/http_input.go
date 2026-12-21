@@ -176,13 +176,9 @@ func StartRemoteHTTPInput(ctx context.Context, client *anitsu.Client, remotePath
 		totalSize = pr.Total
 	}
 	return StartStreamHTTPInput(ctx, remotePath, totalSize, func(reqCtx context.Context, off int64) (io.ReadCloser, error) {
-		bodyCtx, cancelBody := context.WithCancel(reqCtx)
-		rc, err := client.OpenDownloadFrom(bodyCtx, remotePath, off)
-		if err != nil {
-			cancelBody()
-			return nil, err
-		}
-		return &idleTimeoutBody{ctx: reqCtx, body: rc, cancel: cancelBody}, nil
+		return OpenWithIdleTimeout(reqCtx, func(bodyCtx context.Context) (io.ReadCloser, error) {
+			return client.OpenDownloadFrom(bodyCtx, remotePath, off)
+		})
 	})
 }
 

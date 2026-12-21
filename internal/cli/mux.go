@@ -1,0 +1,425 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/config"
+	"anicli-tui/internal/mux"
+	"anicli-tui/internal/player"
+	"anicli-tui/internal/transfer"
+)
+
+func newMuxCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "mux",
+		Aliases: []string{"mesclar", "merge"},
+		Short:   "Junta vídeo, áudio e legendas de arquivos diferentes num só .mkv, sem re-encodar",
+		Long: "Junta o vídeo de uma fonte com o áudio e/ou as legendas de outras num .mkv por\n" +
+			"episódio, copiando as faixas como são (requer FFmpeg). As fontes podem ser de\n" +
+			"qualquer tipo aceito pelo anicli: Anitsu Cloud, World Cloud, Nyaa, AnimeTosho,\n" +
+			"contêineres .tar.enc (remote:), pastas/arquivos locais e remotos rclone.\n\n" +
+			"Pastas e torrents inteiros são casados por temporada e número do episódio. O que\n" +
+			"não tem par é listado em vez de adivinhado; use --dry-run para só conferir.\n" +
+			"Fontes de cortes diferentes (aberturas, comerciais) ficam fora de sincronia: o\n" +
+			"comando avisa quando as durações não batem, e --audio-delay/--subs-delay ajustam\n" +
+			"um atraso constante.",
+	}
+	cmd.AddCommand(newMuxDownloadCmd(), newMuxStreamCmd())
+	return cmd
+}
+
+const muxExamples = `  # vídeo do Nyaa, dublagem do Anitsu e legendas do AnimeTosho
+  anicli mux %[1]s --video nyaa:1234567 --audio "Animes/Letra F/Frieren" --audio-lang por \
+    --subs tosho:686871 --subs-lang por%[2]s
+  # legendas soltas (.ass/.srt) meio segundo mais cedo, mantendo as do vídeo
+  anicli mux %[1]s --video ~/Videos/Frieren --subs ~/Legendas/Frieren --subs-delay -500 --keep-subs%[2]s
+  # só conferir quais episódios formam par
+  anicli mux %[1]s --video nyaa:1234567 --audio "remote:gdrive:Letra F/Frieren.tar.enc" --dry-run`
+
+type cliMuxFlags struct {
+	video, audio, subs    []string
+	audioLangs, subsLangs []string
+	audioDelay, subsDelay int
+	keepAudio, keepSubs   bool
+	dryRun                bool
+	tempDir               string
+	askPassword           bool
+	passwordStdin         bool
+	covers, noCovers      bool
+}
+
+func (f *cliMuxFlags) register(cmd *cobra.Command) {
+	fl := cmd.Flags()
+	fl.StringArrayVar(&f.video, "video", nil, "Fonte do vídeo; dá nome aos arquivos gerados (repetível)")
+	fl.StringArrayVar(&f.audio, "audio", nil, "Fonte do áudio (repetível; sem ela, fica o áudio do vídeo)")
+	fl.StringArrayVar(&f.subs, "subs", nil, "Fonte das legendas: vídeos ou .ass/.srt/.vtt/.sup (repetível; sem ela, ficam as do vídeo)")
+	fl.StringSliceVar(&f.audioLangs, "audio-lang", nil, "Só o áudio nestes idiomas, o primeiro como padrão (ex.: por,jpn)")
+	fl.StringSliceVar(&f.subsLangs, "subs-lang", nil, "Só as legendas nestes idiomas, o primeiro como padrão (ex.: por,eng)")
+	fl.IntVar(&f.audioDelay, "audio-delay", 0, "Atraso do áudio de --audio em ms (negativo adianta)")
+	fl.IntVar(&f.subsDelay, "subs-delay", 0, "Atraso das legendas de --subs em ms (negativo adianta)")
+	fl.BoolVar(&f.keepAudio, "keep-audio", false, "Manter também o áudio do próprio vídeo")
+	fl.BoolVar(&f.keepSubs, "keep-subs", false, "Manter também as legendas do próprio vídeo")
+	fl.BoolVar(&f.dryRun, "dry-run", false, "Só mostrar os pares e as faixas, sem mesclar")
+	fl.StringVar(&f.tempDir, "temp-dir", "", "Pasta temporária (padrão: maior disco disponível)")
+	fl.BoolVar(&f.askPassword, "ask-password", false, "Perguntar a senha dos contêineres interativamente")
+	fl.BoolVar(&f.passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
+	fl.BoolVar(&f.covers, "covers", true, "Incluir cover.jpg do catálogo junto aos animes")
+	fl.BoolVar(&f.noCovers, "no-covers", false, "Não incluir capas")
+	_ = cmd.MarkFlagRequired("video")
+}
+
+// check rejects flags that would silently do nothing.
+func (f *cliMuxFlags) check() error {
+	if len(f.audio) == 0 && len(f.subs) == 0 {
+		return errors.New("informe de onde vem o áudio (--audio) e/ou as legendas (--subs)")
+	}
+	if len(f.audio) == 0 && (f.audioDelay != 0 || f.keepAudio) {
+		return errors.New("--audio-delay e --keep-audio valem para a fonte de --audio, que não foi informada")
+	}
+	if len(f.subs) == 0 && (f.subsDelay != 0 || f.keepSubs) {
+		return errors.New("--subs-delay e --keep-subs valem para a fonte de --subs, que não foi informada")
+	}
+	return nil
+}
+
+// prepare finds and pairs the sources, and prints the pairs. needPassword
+// asks for the password even when no source is encrypted.
+func (f *cliMuxFlags) prepare(ctx context.Context, cmd *cobra.Command, settings config.Settings, needPassword bool) (plan *mux.Plan, password string, status *statusLine, err error) {
+	if err := f.check(); err != nil {
+		return nil, "", nil, err
+	}
+	targets := slices.Concat(f.video, f.audio, f.subs)
+	needs := player.NeedsFor(targets)
+	reenc := transfer.ReencodeOptionsFromSettings(settings)
+	if dir := strings.TrimSpace(f.tempDir); dir != "" {
+		reenc.TempDir = dir
+	}
+	res := player.ResolveOptions{
+		RcloneBin:       settings.RcloneBin,
+		RcloneFlags:     settings.RcloneFlags,
+		NyaaBaseURL:     settings.NyaaBaseURL,
+		TempDir:         reenc.TempDir,
+		FallbackTempDir: reenc.FallbackTempDir,
+	}
+	if len(needs.Anitsu) > 0 {
+		client, _, cerr := requireClientForTargets(ctx, needs.Anitsu)
+		if cerr != nil {
+			return nil, "", nil, cerr
+		}
+		res.Client = client
+	}
+	if needs.Password || needPassword {
+		password, err = config.ResolvePassword(settings, config.PasswordOptions{
+			AskInteractive: f.askPassword,
+			FromStdin:      f.passwordStdin,
+			PromptLabel:    "Senha do contêiner (.tar.enc)",
+		})
+		if err != nil {
+			return nil, "", nil, err
+		}
+		res.Password = password
+	}
+	covers := settings.IncludeCovers
+	if cmd.Flags().Changed("covers") {
+		covers = f.covers
+	}
+	covers = covers && !f.noCovers && !f.dryRun
+
+	status = newStatusLine(os.Stderr)
+	defer status.Clear()
+	var cat []catalog.Entry
+	if covers || len(needs.Anitsu) > 0 || needs.Torrent {
+		status.Set("Carregando catálogo...")
+		cat = loadCombinedCatalogForTargets(ctx, f.video, false, nil)
+	}
+	plan, err = mux.Prepare(ctx, mux.Options{
+		Video:         f.video,
+		Audio:         mux.TrackSource{Targets: f.audio, Langs: f.audioLangs, Delay: time.Duration(f.audioDelay) * time.Millisecond, Keep: f.keepAudio},
+		Subs:          mux.TrackSource{Targets: f.subs, Langs: f.subsLangs, Delay: time.Duration(f.subsDelay) * time.Millisecond, Keep: f.keepSubs},
+		Resolve:       res,
+		FFmpegBin:     reenc.Bin,
+		Threads:       settings.Threads,
+		ChunkSizeMB:   settings.ChunkSizeMB,
+		RAMBufferMB:   settings.RAMBufferMB,
+		Catalog:       cat,
+		IncludeCovers: covers,
+		OnStatus:      status.Set,
+	})
+	if err != nil {
+		return nil, "", nil, err
+	}
+	status.Clear()
+	printMuxPairs(os.Stdout, plan)
+	if len(plan.Jobs) == 0 {
+		plan.Close()
+		return nil, "", nil, errors.New("nenhum episódio com todas as fontes; nada a mesclar")
+	}
+	return plan, password, status, nil
+}
+
+// analyze reads the tracks of every pair and prints what goes in the files.
+func (f *cliMuxFlags) analyze(ctx context.Context, plan *mux.Plan, status *statusLine) error {
+	err := plan.Analyze(ctx)
+	status.Clear()
+	if err != nil {
+		return err
+	}
+	printMuxTracks(os.Stdout, plan)
+	failed := 0
+	for _, j := range plan.Jobs {
+		if j.Err != nil {
+			failed++
+		}
+	}
+	if failed == len(plan.Jobs) || (failed > 0 && f.dryRun) {
+		return fmt.Errorf("%d de %d episódio(s) não podem ser mesclados", failed, len(plan.Jobs))
+	}
+	return nil
+}
+
+func printMuxPairs(w io.Writer, plan *mux.Plan) {
+	for _, warn := range plan.Warnings {
+		fmt.Fprintf(w, "Aviso: %s\n", warn)
+	}
+	pairs := plan.Pairs()
+	if len(pairs) > 0 {
+		fmt.Fprintf(w, "%d episódio(s) para mesclar:\n", len(pairs))
+	}
+	for i, p := range pairs {
+		fmt.Fprintf(w, "%3d. %s\n", i+1, p.Rel)
+		fmt.Fprintf(w, "     vídeo:   %s\n", p.Video)
+		if p.Audio != "" {
+			fmt.Fprintf(w, "     áudio:   %s\n", p.Audio)
+		}
+		for _, s := range p.Subs {
+			fmt.Fprintf(w, "     legenda: %s\n", s)
+		}
+	}
+	if len(plan.Unpaired) > 0 {
+		fmt.Fprintf(w, "Sem par, ficam de fora (%d):\n", len(plan.Unpaired))
+		for _, u := range plan.Unpaired {
+			fmt.Fprintf(w, "  - %s: %s\n", u.Name, u.Reason)
+		}
+	}
+}
+
+// printMuxTracks lists the output tracks, once for all the episodes that
+// have the same ones, then what to look out for.
+func printMuxTracks(w io.Writer, plan *mux.Plan) {
+	var order []string
+	groups := make(map[string][]int)
+	for i, j := range plan.Jobs {
+		if j.Err != nil {
+			continue
+		}
+		t := j.Tracks()
+		if _, ok := groups[t]; !ok {
+			order = append(order, t)
+		}
+		groups[t] = append(groups[t], i+1)
+	}
+	if len(order) > 0 {
+		fmt.Fprintln(w, "Faixas:")
+	}
+	for _, t := range order {
+		fmt.Fprintf(w, "  %s: %s\n", formatRanges(groups[t]), t)
+	}
+	for i, j := range plan.Jobs {
+		if j.Err != nil {
+			fmt.Fprintf(w, "Erro (%d): %v\n", i+1, j.Err)
+			continue
+		}
+		for _, n := range j.Notes() {
+			fmt.Fprintf(w, "Aviso (%d): %s\n", i+1, n)
+		}
+	}
+}
+
+// formatRanges writes ascending numbers compactly: "1–3, 5".
+func formatRanges(nums []int) string {
+	var parts []string
+	for i := 0; i < len(nums); {
+		k := i
+		for k+1 < len(nums) && nums[k+1] == nums[k]+1 {
+			k++
+		}
+		if k == i {
+			parts = append(parts, strconv.Itoa(nums[i]))
+		} else {
+			parts = append(parts, fmt.Sprintf("%d–%d", nums[i], nums[k]))
+		}
+		i = k + 1
+	}
+	return strings.Join(parts, ", ")
+}
+
+func newMuxDownloadCmd() *cobra.Command {
+	var (
+		flags  cliMuxFlags
+		outDir string
+		force  bool
+	)
+	cmd := &cobra.Command{
+		Use:     "download",
+		Aliases: []string{"dl"},
+		Short:   "Mescla e salva localmente em <pasta>/<Anime>/...",
+		Example: fmt.Sprintf(muxExamples, "download", " -o ~/Videos"),
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			settings, err := config.Load()
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(outDir) == "" {
+				outDir = settings.DownloadDir
+			}
+			plan, _, status, err := flags.prepare(ctx, cmd, settings, false)
+			if err != nil {
+				return err
+			}
+			defer plan.Close()
+			if err := flags.analyze(ctx, plan, status); err != nil || flags.dryRun {
+				return err
+			}
+
+			renderer := NewProgressRenderer(os.Stderr)
+			tracker := transfer.NewTracker("Mux", renderer.Update)
+			res, err := plan.Download(ctx, mux.DownloadOptions{DestDir: outDir, Force: force, Tracker: tracker})
+			renderer.Finish(tracker.Snapshot())
+			for _, s := range res.Skipped {
+				fmt.Printf("Já existe, pulado (--force refaz): %s\n", s)
+			}
+			for _, fail := range res.Failed {
+				if !fail.Known { // else printed with the tracks
+					fmt.Fprintf(os.Stderr, "Falhou: %s: %v\n", fail.Name, fail.Err)
+				}
+			}
+			if len(res.Files) > 0 {
+				fmt.Printf("Mesclado(s) %d episódio(s) (%s) em %s\n", len(res.Files), transfer.FormatBytes(res.Bytes), outDir)
+			}
+			if err != nil {
+				return err
+			}
+			if len(res.Failed) > 0 {
+				return fmt.Errorf("%d de %d episódio(s) não foram mesclados", len(res.Failed), len(plan.Jobs))
+			}
+			return nil
+		},
+	}
+	flags.register(cmd)
+	cmd.Flags().StringVarP(&outDir, "out", "o", "", "Pasta de destino (padrão: pasta de downloads)")
+	cmd.Flags().BoolVar(&force, "force", false, "Refazer arquivos já mesclados (as fontes nunca são sobrescritas)")
+	return cmd
+}
+
+func newMuxStreamCmd() *cobra.Command {
+	var (
+		flags          cliMuxFlags
+		remoteDir      string
+		containerName  string
+		flat           bool
+		skipExisting   bool
+		tempRemote     string
+		driveChunkSize string
+		rcloneFlags    []string
+	)
+	cmd := &cobra.Command{
+		Use:     "stream",
+		Aliases: []string{"str"},
+		Short:   "Mescla e envia criptografado (.tar.enc) ao Google Drive via rclone",
+		Long: "Mescla todos os episódios e os envia num único contêiner .tar.enc. O envio precisa\n" +
+			"declarar o tamanho exato no início, então a mesclagem termina antes dele: reserve\n" +
+			"espaço temporário para o lote inteiro, ou use --temp-remote para guardar cada\n" +
+			"episódio pronto no remoto e manter só um por vez no disco.\n" +
+			"Se algum episódio falhar, nada é enviado.",
+		Example: fmt.Sprintf(muxExamples, "stream", " -r gdrive:Animes"),
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			settings, err := config.Load()
+			if err != nil {
+				return err
+			}
+			if !cmd.Flags().Changed("temp-remote") {
+				tempRemote = settings.TempRemote
+			}
+			opts := transfer.StreamOptions{
+				RemoteDir:      strings.TrimSpace(nonEmpty(remoteDir, settings.DefaultRemote)),
+				ContainerName:  containerName,
+				Flat:           flat,
+				Threads:        settings.Threads,
+				ChunkSizeMB:    settings.ChunkSizeMB,
+				RAMBufferMB:    settings.RAMBufferMB,
+				DriveChunkSize: nonEmpty(driveChunkSize, settings.DriveChunkSize),
+				RcloneBin:      settings.RcloneBin,
+				RcloneFlags:    slices.Concat(settings.RcloneFlags, rcloneFlags),
+			}
+			if opts.RemoteDir == "" && !flags.dryRun {
+				return errors.New("nenhum caminho remoto informado (use --remote ou configure `anicli config set default_remote gdrive:pasta`)")
+			}
+			plan, pass, status, err := flags.prepare(ctx, cmd, settings, !flags.dryRun)
+			if err != nil {
+				return err
+			}
+			defer plan.Close()
+			opts.Password = pass
+			if !flags.dryRun {
+				if err := opts.Check(); err != nil {
+					return err
+				}
+				if skipExisting {
+					if target, ok := plan.FindUploaded(ctx, opts); ok {
+						fmt.Printf("Já existe no remoto, pulado: %s\n", target)
+						return nil
+					}
+				}
+			}
+			if err := flags.analyze(ctx, plan, status); err != nil {
+				return err
+			}
+			warn, err := plan.CheckSpace(tempRemote)
+			if err != nil {
+				return err
+			}
+			if warn != "" {
+				fmt.Fprintf(os.Stderr, "Aviso: %s\n", warn)
+			}
+			if flags.dryRun {
+				return nil
+			}
+
+			renderer := NewProgressRenderer(os.Stderr)
+			tracker := transfer.NewTracker(nonEmpty(containerName, "Mux"), renderer.Update)
+			opts.Tracker = tracker
+			res, err := plan.Stream(ctx, opts, tempRemote)
+			renderer.Finish(tracker.Snapshot())
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Concluído: %s (%s em %s)\n", res.RemoteTarget, transfer.FormatBytes(res.CipherBytes), transfer.FormatElapsed(res.Duration))
+			return nil
+		},
+	}
+	flags.register(cmd)
+	fl := cmd.Flags()
+	fl.StringVarP(&remoteDir, "remote", "r", "", "Destino rclone (ex.: gdrive:Animes)")
+	fl.StringVarP(&containerName, "container", "n", "", "Nome do contêiner (padrão: pasta do anime)")
+	fl.BoolVar(&flat, "flat", false, "Enviar sem criar subpasta Anitsu (0-9 / Letra X)")
+	fl.BoolVar(&skipExisting, "skip-existing", false, "Pular se o contêiner já existir no remoto")
+	fl.StringVar(&tempRemote, "temp-remote", "", "Remoto rclone para os episódios prontos até o envio (ex.: gdrive:.anicli-tmp)")
+	fl.StringVar(&driveChunkSize, "drive-chunk-size", "", "Tamanho de chunk Google Drive do rclone")
+	fl.StringArrayVar(&rcloneFlags, "rclone-flag", nil, "Flag extra repassada ao rclone (repetível)")
+	return cmd
+}

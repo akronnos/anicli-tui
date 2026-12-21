@@ -34,6 +34,9 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
   - Os presets `ultrafast`…`placebo` valem para qualquer encoder: viram os números do SVT-AV1 (`medium` = 8), `p1`–`p7` do NVENC, os nomes do QSV e `speed`/`balanced`/`quality` do AMF; um preset próprio do encoder (ex.: `p5`, `6`) passa como está. O `--crf` vira o controle de qualidade constante dos encoders de hardware (`-cq` no NVENC, `-global_quality` no QSV, QP no VA-API e AMF). Com o libx265, as threads limitam o pool de trabalho do x265 (`pools`), e legendas de texto de MP4 (`mov_text`) viram SubRip no `.mkv`.
   - Re-encode só fica se valer a pena: um vídeo já comprimido com bitrate baixo pode sair maior (e sempre perde qualidade). Se o re-encode não ficar ao menos 5% menor que o original, o `.mkv` recebe o vídeo original copiado como está (áudio e legendas seguem a configuração). `--force-reencode` mantém o re-encode mesmo assim.
   - Áudio (`--acodec`) é decidido faixa a faixa: uma faixa já no codec de destino (com `ffmpeg_skip_same_codec`), uma faixa com perdas quando o destino é sem perdas (ex.: AAC → FLAC), ou uma faixa com perdas cujo bitrate não ficaria ao menos 5% menor (ex.: E-AC3 5.1 a 224k → Opus, que usa 320k em 5.1; o `-b:a` dos argumentos extras conta) é copiada como está. Se o vídeo é pulado e todas as faixas seriam copiadas, o arquivo fica como veio. Com o vídeo copiado, se a conversão deixar o arquivo maior (faixas cujo bitrate o Matroska não informa), o áudio original fica. No `libopus`, faixas 5.1 de AC3/E-AC3/DTS (e outros layouts que ele recusa) viram o layout mais próximo que ele aceita, em vez de falhar. `--force-reencode` converte todas as faixas.
+- **Juntar vídeo, áudio e legendas de arquivos diferentes (`anicli mux`)**:
+  - Pega o vídeo de uma fonte, a dublagem de outra e as legendas de uma terceira e grava um `.mkv` por episódio, **sem re-encodar** (cópia das faixas com FFmpeg). Cada fonte pode ser de qualquer tipo: Anitsu, World Cloud, Nyaa, AnimeTosho, entradas de `.tar.enc`, pastas locais (inclusive `.ass`/`.srt` soltos) e remotos `rclone`.
+  - `mux download` salva em qualquer pasta (`-o`); `mux stream` envia direto para o Drive como `.tar.enc`. Episódios são casados por temporada e número, e o que não tem par é listado em vez de adivinhado.
 - **Integração MyAnimeList (`anicli mal` / aba `[4] MAL`)**:
   - OAuth2 PKCE + cruzamento multi-camada entre sua lista MAL, títulos alternativos e relações de franquia Jikan (continuações, filmes, OVAs, especiais) e o índice de pastas na nuvem (`cloud_folders.json`); inclui filtros por status (`a`/`p`/`C`/`h`/`x`/`t`), ordenação (`S`), filtro Anitsu/Local (`o`/`O`), exportação (`E`) e edição direta (`m` / `anicli mal update`).
 - **Inspeção e Tamanho (`anicli inspect` / `anicli size`)**:
@@ -54,7 +57,7 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
 
 - **Go** `1.27+` (para compilar a partir do código-fonte)
 - **`rclone`** no `PATH` (necessário para `stream`, `upload`, `remote`, `sync`, restauração remota e benchmark `--live` de upload)
-- **`ffmpeg` / `ffprobe`** (opcionais: `inspect` possui parser nativo MKV em Go como fallback, e `ffmpeg` habilita `--reencode`) e **`openssl`** (opcional, caso queira extrair `.tar.enc` manualmente fora do `anicli`)
+- **`ffmpeg` / `ffprobe`** (opcionais: `inspect` possui parser nativo MKV em Go como fallback, e `ffmpeg` habilita `--reencode` e é obrigatório para `mux`) e **`openssl`** (opcional, caso queira extrair `.tar.enc` manualmente fora do `anicli`)
 
 ```bash
 go build -o anicli ./cmd/anicli
@@ -135,6 +138,12 @@ ANICLI_PASSWORD="sua-senha" ./anicli stream "Animes/Letra R/Re-Zero"
 ./anicli upload ./AnimeLocal
 ./anicli stream "Animes/Letra N/[Anitsu] No Game No Life" "remote:gdrive:Animes/Letra N/NGNL_Extras.tar.enc|Extras => [Anitsu] No Game No Life/Extras"
 ./anicli stream "Animes/Letra N/No Game No Life" --rename "No Game No Life=NGNL" --mkdir "NGNL/Notas" --wrap "Colecao_NGNL"
+
+# Juntar vídeo, dublagem e legendas de fontes diferentes, sem re-encodar (requer FFmpeg)
+./anicli mux download --video nyaa:1234567 --audio "Animes/Letra F/Frieren" --audio-lang por --subs tosho:686871 --subs-lang por -o ~/Videos
+./anicli mux stream   --video nyaa:1234567 --audio "Animes/Letra F/Frieren" --audio-lang por -r gdrive:Animes
+./anicli mux download --video ~/Videos/Frieren --subs ~/Legendas/Frieren --subs-delay -500 --keep-subs   # legendas soltas, 0,5 s mais cedo
+./anicli mux download --video nyaa:1234567 --audio "remote:gdrive:Letra F/Frieren.tar.enc" --dry-run     # só confere os pares e as faixas
 
 # Nyaa: buscar, espiar, baixar ou fazer stream direto para .tar.enc
 ./anicli nyaa search "frieren"
@@ -221,6 +230,16 @@ Ações destrutivas — sair com transferência ativa, sair da conta, excluir li
 - **TV/celular na rede**: `--lan` ou `player_bind lan` (alterna com `Enter` em `9 Config.`) abre o servidor na rede local e mostra as URLs com o IP do dispositivo, mais uma página simples (`/<token>/`) para navegadores de TV. Fora desse modo, só o próprio dispositivo acessa.
 - **Qual IP vai no link**: por padrão, o da rota padrão. Quando a TV/celular chega por outra rede (Tailscale, Wi-Fi com VPN ligada, ponte do WSL ou Docker), `i` na janela ▶ alterna entre os IPs deste dispositivo e `y`/`Y` passam a copiar a URL/playlist com o escolhido; `I` lista todos. A escolha fica salva (`player_share_ip`, também em `9 Config.` › IP do link) e vale para as próximas sessões; se o IP mudar (DHCP), segue a mesma interface. No CLI: `--ip <IP|interface>`. Não é sincronizada entre dispositivos.
 - **Termux**: para sessões longas com o app de vídeo em primeiro plano, rode `termux-wake-lock` antes, para o Android não suspender o Termux.
+
+## Juntar faixas de arquivos diferentes (`mux`)
+
+- **Fontes**: `--video` dá a imagem, os capítulos e o nome dos arquivos; `--audio` e `--subs` dizem de onde vêm as outras faixas (sem um deles, ficam as do próprio vídeo). Todas são repetíveis e aceitam qualquer alvo do `anicli`; `--subs` também aceita `.ass`, `.ssa`, `.srt`, `.vtt` e `.sup` soltos, vários por episódio (o idioma sai do nome, ex.: `ep01.pt-BR.srt`). As fontes (tipografia) das legendas vão junto, e legendas antigas em Windows-1252 viram UTF-8.
+- **Pares**: pastas e torrents inteiros são casados por temporada e episódio (`S01E05`, `1x05`, ` - 05v2`, `Episódio 05`, `NCOP1`, `OVA 2`…). Um único vídeo e uma única fonte formam par mesmo com nomes diferentes. Tudo aparece na tela antes da mesclagem; o que ficou sem par, ou com duas fontes possíveis, é listado com o motivo.
+- **Idiomas**: `--audio-lang por,jpn` / `--subs-lang por` escolhem as faixas, a primeira como padrão. `--keep-audio` / `--keep-subs` mantêm também as do vídeo, depois das novas.
+- **Sincronia**: `--audio-delay` / `--subs-delay` deslocam em milissegundos (negativo adianta). Se as durações diferem, o comando avisa: cortes diferentes (abertura, comerciais) não se acertam só com atraso.
+- **Destino**: `mux download` usa o mesmo layout de `download` (`=> destino` também vale) e nunca substitui uma fonte: se o arquivo já for uma delas, salva ao lado como `nome [mux].mkv`. Episódios já mesclados são pulados (`--force` refaz).
+- **Envio**: `mux stream` precisa saber o tamanho exato antes de começar, então mescla todos os episódios primeiro: reserve espaço temporário para o lote, ou use `--temp-remote gdrive:.anicli-tmp` para manter só um por vez no disco. Se um episódio falhar, nada é enviado.
+- **Download**: áudio e legendas ficam intercalados com a imagem dentro do arquivo de origem, então cada fonte é lida por inteiro, mesmo quando só o áudio dela interessa. Se uma fonte cair no meio, o episódio é tentado mais uma vez e, se falhar de novo, descartado, em vez de sair com o áudio cortado.
 
 ## Benchmarks
 

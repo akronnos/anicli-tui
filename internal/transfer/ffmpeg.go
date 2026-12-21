@@ -822,6 +822,44 @@ type ffmpegRun struct {
 	durationSec float64 // how long the input plays; 0 when unknown
 	tracker     *Tracker
 	label       string // the file's name for progress and errors
+
+	// merge lists the sources of a merge (src is unused then). A source that
+	// breaks off leaves the output at its full length, only with that
+	// source's tracks cut short, so any failed read fails the whole run.
+	merge []mergeSource
+	// onProgress, when set, gets the share [0..1) done so far.
+	onProgress func(frac float64)
+}
+
+// mergeSource is one input of a merge: what ffmpeg opens, and its name for
+// error messages.
+type mergeSource struct {
+	src  string
+	name string
+}
+
+// readFailed returns what a stderr line says went wrong reading an input, or
+// "" when it says nothing of the kind.
+func (r ffmpegRun) readFailed(line string) string {
+	if len(r.merge) == 0 {
+		if inputReadFailed(line, r.src) {
+			return cleanFFmpegLine(line)
+		}
+		return ""
+	}
+	for i, m := range r.merge {
+		if strings.HasPrefix(line, fmt.Sprintf("[in#%d/", i)) && inputReadFailed(line, m.src) || strings.HasPrefix(line, m.src+": ") {
+			_, cause, _ := strings.Cut(line, "Error during demuxing: ")
+			if cause == "" {
+				cause = strings.TrimPrefix(line, m.src+": ")
+			}
+			return m.name + ": " + cleanFFmpegLine(cause)
+		}
+	}
+	if inputReadFailed(line, r.merge[0].src) {
+		return cleanFFmpegLine(line)
+	}
+	return ""
 }
 
 func (r ffmpegRun) notify(msg string) {
@@ -834,7 +872,7 @@ func (r ffmpegRun) notify(msg string) {
 // tag. A pass that fails, or whose input broke off partway, leaves no
 // dstPath behind.
 func (r ffmpegRun) run(ctx context.Context, args []string, dstPath, tag string) error {
-	ffmpegBin, srcPath, durationSec, tracker, actBase := r.bin, r.src, r.durationSec, r.tracker, r.label
+	ffmpegBin, durationSec, tracker, actBase := r.bin, r.durationSec, r.tracker, r.label
 	cmd := exec.CommandContext(ctx, ffmpegBin, args...)
 
 	stdout, err := cmd.StdoutPipe()
@@ -865,8 +903,8 @@ func (r ffmpegRun) run(ctx context.Context, args []string, dstPath, tag string) 
 			if ln == "" {
 				continue
 			}
-			if inputErr == "" && inputReadFailed(ln, srcPath) {
-				inputErr = cleanFFmpegLine(ln)
+			if inputErr == "" {
+				inputErr = r.readFailed(ln)
 			}
 			stderrLog.add(ln)
 		}
@@ -914,6 +952,9 @@ func (r ffmpegRun) run(ctx context.Context, args []string, dstPath, tag string) 
 				lowerProcessPriority(cmd.Process.Pid)
 				lastPrioAt = time.Now()
 				prioChecks++
+			}
+			if r.onProgress != nil && durationSec > 0 {
+				r.onProgress(math.Min(0.995, float64(outUS)/1e6/durationSec))
 			}
 			if tracker != nil {
 				var fileFrac, speedMult, remainSec, epTotalSec float64
@@ -983,6 +1024,10 @@ func (r ffmpegRun) run(ctx context.Context, args []string, dstPath, tag string) 
 	// When reading the input fails partway, ffmpeg stops reading, finishes the
 	// output with what it has and still exits 0: a half episode that would
 	// otherwise be kept (and skipped on reruns) as done.
+	if inputErr != "" && len(r.merge) > 0 {
+		_ = os.Remove(dstPath)
+		return fmt.Errorf("ffmpeg (%s): %w; arquivo incompleto descartado (%s)", actBase, ErrMergeSource, inputErr)
+	}
 	if inputErr != "" && encodeEndedEarly(outUS, durationSec) {
 		_ = os.Remove(dstPath)
 		at := formatMediaClock(outSecs)
@@ -1009,19 +1054,19 @@ func isHTTPInput(src string) bool {
 // inspection cannot take: it starts with os.Stat), for what ReencodeFile
 // needs to know. When the probe fails, nothing is known.
 func probeInput(ctx context.Context, src, ffmpegBin string) inputFacts {
-	pctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	return inputFactsFromProbe(ProbeMedia(ctx, src, ffmpegBin, 45*time.Second))
+}
+
+// ProbeMedia runs the ffprobe that belongs to ffmpegBin on src, a local file
+// or an HTTP input URL.
+func ProbeMedia(ctx context.Context, src, ffmpegBin string, timeout time.Duration) (inspect.VideoInfo, error) {
+	pctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	ffprobe := siblingFFprobe(ffmpegBin)
-	var (
-		info inspect.VideoInfo
-		err  error
-	)
 	if isHTTPInput(src) {
-		info, err = inspect.InspectURLWithFFprobe(pctx, src, ffprobe, src, 0)
-	} else {
-		info, err = inspect.InspectLocalWithFFprobe(pctx, src, ffprobe)
+		return inspect.InspectURLWithFFprobe(pctx, src, ffprobe, src, 0)
 	}
-	return inputFactsFromProbe(info, err)
+	return inspect.InspectLocalWithFFprobe(pctx, src, ffprobe)
 }
 
 // inputReadFailed reports whether an ffmpeg stderr line says reading input

@@ -1,0 +1,423 @@
+package mux
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"anicli-tui/internal/inspect"
+	"anicli-tui/internal/paths"
+	"anicli-tui/internal/player"
+	"anicli-tui/internal/transfer"
+)
+
+// DownloadOptions configures Plan.Download.
+type DownloadOptions struct {
+	DestDir string
+	Force   bool // overwrite earlier results (never a source)
+	Tracker *transfer.Tracker
+}
+
+// Failure is an episode that could not be merged.
+type Failure struct {
+	Name  string
+	Err   error
+	Known bool // Analyze had already found it
+}
+
+// Result says what Download did.
+type Result struct {
+	Files   []string // merged files written
+	Skipped []string // files that were already there
+	Failed  []Failure
+	Bytes   int64 // size of Files
+}
+
+// Download merges every job into DestDir, one at a time. An episode that
+// fails does not stop the others: it is listed in Result.Failed. The error is
+// for what stops them all, like a full disk.
+func (p *Plan) Download(ctx context.Context, opts DownloadOptions) (Result, error) {
+	var res Result
+	tracker := trackerOr(opts.Tracker, "Mux")
+	jobs := p.start(tracker, len(p.Jobs))
+	for _, j := range p.Jobs {
+		if j.Err != nil {
+			res.Failed = append(res.Failed, Failure{Name: j.Rel, Err: j.Err, Known: true})
+			p.release(j)
+		}
+	}
+	for _, j := range jobs {
+		if err := waitTurn(ctx, tracker); err != nil {
+			return res, stop(tracker, err)
+		}
+		dst, exists := j.destination(opts.DestDir)
+		if exists && !opts.Force {
+			res.Skipped = append(res.Skipped, dst)
+			p.finish(j, tracker, "pulado", "")
+			continue
+		}
+		part := dst + ".part"
+		err := p.merge(ctx, j, part, tracker)
+		if err == nil {
+			err = os.Rename(part, dst)
+		}
+		if err != nil {
+			_ = os.Remove(part)
+			if ctx.Err() != nil {
+				return res, stop(tracker, ctx.Err())
+			}
+			res.Failed = append(res.Failed, Failure{Name: j.Rel, Err: err})
+			p.finish(j, tracker, "erro", err.Error())
+			if transfer.IsNoSpaceError(err) {
+				return res, stop(tracker, err)
+			}
+			continue
+		}
+		if st, serr := os.Stat(dst); serr == nil {
+			res.Bytes += st.Size()
+		}
+		res.Files = append(res.Files, dst)
+		p.finish(j, tracker, "ok", "")
+	}
+	p.saveCovers(ctx, opts.DestDir)
+	tracker.SetStage(transfer.StageDone, fmt.Sprintf("%d episódio(s) mesclado(s)", len(res.Files)))
+	return res, nil
+}
+
+// destination returns where the job's file goes inside dir, and whether an
+// earlier result is there. A source is never the destination, nor is a file
+// the size of the source video, which is a plain download of it: the merged
+// file then goes next to it, as "name [mux].mkv".
+func (j *Job) destination(dir string) (dst string, exists bool) {
+	dst = paths.LocalPath(dir, j.Rel)
+	if j.isSource(dst) {
+		dst = strings.TrimSuffix(dst, ".mkv") + " [mux].mkv"
+		for n := 2; j.isSource(dst); n++ {
+			dst = strings.TrimSuffix(paths.LocalPath(dir, j.Rel), ".mkv") + fmt.Sprintf(" [mux %d].mkv", n)
+		}
+	}
+	_, err := os.Stat(dst)
+	return dst, err == nil
+}
+
+func (j *Job) isSource(dst string) bool {
+	st, err := os.Stat(dst)
+	if err != nil {
+		return false
+	}
+	if st.Size() == j.pair.video.item.Size {
+		return true
+	}
+	for _, f := range j.files() {
+		if f.item.Source != player.SourceLocal {
+			continue
+		}
+		if src, err := os.Stat(filepath.FromSlash(f.item.Path)); err == nil && os.SameFile(src, st) {
+			return true
+		}
+	}
+	return false
+}
+
+// saveCovers puts the cover of each anime next to its episodes.
+func (p *Plan) saveCovers(ctx context.Context, dir string) {
+	if !p.opts.IncludeCovers || ctx.Err() != nil {
+		return
+	}
+	for _, it := range p.withCovers(ctx, paths.Plan{}).Items {
+		dst := paths.LocalPath(dir, it.RelPath)
+		if _, err := os.Stat(dst); err == nil {
+			continue
+		}
+		if _, err := os.Stat(filepath.Dir(dst)); err != nil {
+			continue // nothing was merged there
+		}
+		_ = os.WriteFile(dst, it.CoverData, 0o644)
+	}
+}
+
+func (p *Plan) withCovers(ctx context.Context, plan paths.Plan) paths.Plan {
+	if !p.opts.IncludeCovers {
+		return plan
+	}
+	var roots []string
+	for _, j := range p.Jobs {
+		if root, _, ok := strings.Cut(j.Rel, "/"); ok {
+			roots = append(roots, root)
+		}
+	}
+	return transfer.AttachExtrasForRoots(ctx, plan, roots, nil, transfer.PlanExtrasOptions{
+		Catalog:       p.opts.Catalog,
+		IncludeCovers: true,
+	})
+}
+
+// layout is the upload plan of the jobs, without contents yet.
+func (p *Plan) layout() paths.Plan {
+	plan := paths.Plan{CommonDirPath: p.common}
+	for i, j := range p.Jobs {
+		root, _, _ := strings.Cut(j.Rel, "/")
+		if i == 0 {
+			plan.CommonDirName = root
+		} else if !strings.EqualFold(root, plan.CommonDirName) {
+			plan.CommonDirName = ""
+		}
+		plan.Items = append(plan.Items, paths.PlannedItem{RemotePath: j.Rel, RelPath: j.Rel})
+	}
+	if plan.CommonDirName == "" {
+		plan.CommonDirPath = ""
+	}
+	return plan
+}
+
+// FindUploaded looks on the remote for the container Stream would upload.
+func (p *Plan) FindUploaded(ctx context.Context, opts transfer.StreamOptions) (target string, ok bool) {
+	return transfer.FindContainer(ctx, opts, p.layout(), true)
+}
+
+// CheckSpace compares the free space for temporary files with what merging
+// every episode before the upload takes. The error is for a disk that
+// clearly can't hold them, the warning for one that might not.
+func (p *Plan) CheckSpace(tempRemote string) (warning string, err error) {
+	avail, ok := transfer.AvailableSpace(p.tmpDir)
+	if !ok {
+		return "", nil
+	}
+	return checkSpace(p.Jobs, int64(avail), p.tmpDir, tempRemote != "")
+}
+
+func checkSpace(jobs []*Job, avail int64, dir string, onRemote bool) (warning string, err error) {
+	var all, largest, torrents int64
+	for _, j := range jobs {
+		size := j.pair.video.item.Size
+		all += size
+		largest = max(largest, size)
+		var staged int64 // a torrent is fetched to disk before it can be read
+		seen := make(map[*file]bool)
+		for _, f := range j.files() {
+			if f.item.Source == player.SourceTorrent && !seen[f] {
+				seen[f] = true
+				staged += f.item.Size
+			}
+		}
+		torrents = max(torrents, staged)
+	}
+	need := all
+	hint := "; use --temp-remote para guardar os episódios prontos no remoto, ou --temp-dir para usar outro disco"
+	if onRemote {
+		need = largest
+		hint = "; use --temp-dir para usar outro disco"
+	}
+	need += torrents
+	msg := fmt.Sprintf("a mesclagem pede cerca de %s temporários e %s tem %s livres%s", transfer.FormatBytes(need), dir, transfer.FormatBytes(avail), hint)
+	switch {
+	case avail < need/2: // dropped audio tracks can shrink an episode, not this much
+		return "", errors.New("espaço em disco insuficiente: " + msg)
+	case avail < need+need/20:
+		return "espaço em disco apertado: " + msg, nil
+	}
+	return "", nil
+}
+
+// Stream merges every job and uploads them as one encrypted container. The
+// upload has to state its exact size first, so all episodes are merged before
+// it starts: in the temporary folder, or one by one into tempRemote when set.
+// Any episode that fails stops everything before the upload.
+func (p *Plan) Stream(ctx context.Context, opts transfer.StreamOptions, tempRemote string) (transfer.StreamResult, error) {
+	started := time.Now()
+	tracker := trackerOr(opts.Tracker, "Mux")
+	opts.Tracker = tracker
+	if err := opts.Check(); err != nil {
+		return transfer.StreamResult{}, stop(tracker, err)
+	}
+	if len(p.Jobs) == 0 {
+		return transfer.StreamResult{}, stop(tracker, errors.New("nenhum episódio para mesclar"))
+	}
+	for _, j := range p.Jobs {
+		if j.Err != nil {
+			return transfer.StreamResult{}, stop(tracker, fmt.Errorf("%s: %w", j.Rel, j.Err))
+		}
+	}
+	scratch, err := transfer.NewRcloneScratchSession(tempRemote, opts.RcloneBin, opts.RcloneFlags, opts.DriveChunkSize, tracker)
+	if err != nil {
+		return transfer.StreamResult{}, stop(tracker, err)
+	}
+	defer scratch.Cleanup()
+
+	plan := p.layout()
+	jobs := p.start(tracker, len(p.Jobs))
+	for i, j := range jobs {
+		if err := waitTurn(ctx, tracker); err != nil {
+			return transfer.StreamResult{}, stop(tracker, err)
+		}
+		out := filepath.Join(p.tmpDir, fmt.Sprintf("mux-%d.mkv", i))
+		it := &plan.Items[i]
+		err := p.merge(ctx, j, out, tracker)
+		if err == nil {
+			it.LocalPath = out
+			it.Size, err = fileSize(out)
+		}
+		if err == nil && scratch != nil {
+			var open func(context.Context) (io.ReadCloser, error)
+			it.Size, open, err = scratch.StageEncodedFile(ctx, out, fmt.Sprintf("mux-%d.mkv", i), j.Rel)
+			it.LocalPath, it.OpenStream = "", open
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			} else {
+				err = fmt.Errorf("%s: %w (nada foi enviado)", j.Rel, err)
+			}
+			return transfer.StreamResult{}, stop(tracker, err)
+		}
+		p.finish(j, tracker, "ok", "")
+	}
+	plan = p.withCovers(ctx, plan)
+	paths.SortPlanned(plan.Items)
+	opts.SkipExisting = false // checked before the merges
+	res, err := transfer.StreamToRemote(ctx, nil, plan, opts)
+	res.Duration = time.Since(started)
+	return res, err
+}
+
+func fileSize(p string) (int64, error) {
+	st, err := os.Stat(p)
+	if err != nil {
+		return 0, err
+	}
+	return st.Size(), nil
+}
+
+// start shows the jobs that can run in tracker, and returns them.
+func (p *Plan) start(tracker *transfer.Tracker, total int) []*Job {
+	var (
+		jobs  []*Job
+		names []string
+		sizes []int64
+	)
+	for _, j := range p.Jobs {
+		if j.Err == nil {
+			jobs = append(jobs, j)
+			names = append(names, j.Rel)
+			sizes = append(sizes, j.size())
+		}
+	}
+	tracker.InitFiles(names, sizes)
+	tracker.SetStage(transfer.StageRunning, fmt.Sprintf("Mesclando %d de %d episódio(s)...", len(jobs), total))
+	return jobs
+}
+
+// merge runs the merge of j into dst, once more if a source broke off: what
+// already dropped a connection for good is often back a moment later.
+func (p *Plan) merge(ctx context.Context, j *Job, dst string, tracker *transfer.Tracker) error {
+	size := j.size()
+	var counted int64
+	progress := func(frac float64) {
+		if done := int64(frac * float64(size)); done > counted {
+			tracker.AddBytes(done - counted)
+			counted = done
+			tracker.UpdateFile(j.Rel, done, size, "baixando", "")
+		}
+	}
+	tracker.UpdateFile(j.Rel, 0, size, "baixando", "")
+	err := transfer.MuxFile(ctx, p.opts.FFmpegBin, j.spec, dst, tracker, j.Rel, progress)
+	if errors.Is(err, transfer.ErrMergeSource) && ctx.Err() == nil {
+		tracker.SetActivity("Uma fonte falhou; tentando de novo: " + j.pair.video.name())
+		err = transfer.MuxFile(ctx, p.opts.FFmpegBin, j.spec, dst, tracker, j.Rel, progress)
+	}
+	if err == nil {
+		tracker.AddBytes(size - counted)
+	}
+	return err
+}
+
+func (p *Plan) finish(j *Job, tracker *transfer.Tracker, status, errMsg string) {
+	size := j.size()
+	if status == "pulado" {
+		tracker.AddBytes(size)
+	}
+	tracker.UpdateFile(j.Rel, size, size, status, errMsg)
+	tracker.IncDoneFiles()
+	p.release(j)
+}
+
+func trackerOr(t *transfer.Tracker, title string) *transfer.Tracker {
+	if t == nil {
+		return transfer.NewTracker(title, nil)
+	}
+	return t
+}
+
+func waitTurn(ctx context.Context, tracker *transfer.Tracker) error {
+	if !tracker.WaitIfPaused(ctx.Done()) || ctx.Err() != nil {
+		return context.Canceled
+	}
+	return nil
+}
+
+func stop(tracker *transfer.Tracker, err error) error {
+	if errors.Is(err, context.Canceled) {
+		tracker.SetStage(transfer.StageCancelled, "Mesclagem cancelada")
+	} else {
+		tracker.SetError(err)
+	}
+	return err
+}
+
+// Pairs describes each job's sources, in job order.
+func (p *Plan) Pairs() []PairInfo {
+	out := make([]PairInfo, 0, len(p.Jobs))
+	for _, j := range p.Jobs {
+		info := PairInfo{Rel: j.Rel, Video: j.pair.video.item.Title}
+		if j.pair.audio != nil {
+			info.Audio = j.pair.audio.item.Title
+		}
+		for _, s := range j.pair.subs {
+			info.Subs = append(info.Subs, s.item.Title)
+		}
+		out = append(out, info)
+	}
+	return out
+}
+
+// PairInfo names the files one episode is merged from. Audio and Subs are
+// empty where the video's own tracks are kept.
+type PairInfo struct {
+	Rel   string
+	Video string
+	Audio string
+	Subs  []string
+}
+
+// Tracks describes the job's output tracks, in short.
+func (j *Job) Tracks() string {
+	var parts []string
+	if len(j.video.Video) > 0 {
+		v := j.video.Video[0]
+		parts = append(parts, strings.TrimSpace(fmt.Sprintf("vídeo %s %s", v.Codec, resolution(v))))
+	}
+	for _, t := range j.tracks {
+		lang := t.lang
+		if lang == "" {
+			lang = "?"
+		}
+		s := kindName(t.kind) + " " + lang + " " + t.codec
+		if t.from == j.pair.video {
+			s += " (do vídeo)"
+		}
+		parts = append(parts, s)
+	}
+	return strings.Join(parts, " · ")
+}
+
+func resolution(v inspect.VideoStream) string {
+	if v.Height <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%dp", v.Height)
+}

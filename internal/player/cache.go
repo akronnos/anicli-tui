@@ -35,6 +35,7 @@ type cacheChunk struct {
 type playCache struct {
 	mu        sync.Mutex
 	maxChunks int
+	head      int64 // keep only this much from where each upstream stream starts (0 = all)
 	chunks    map[chunkKey]*cacheChunk
 	clock     uint64
 }
@@ -139,7 +140,7 @@ func (c *playCache) teeOpener(item int, open func(ctx context.Context, off int64
 		if err != nil {
 			return nil, err
 		}
-		return &teeReadCloser{rc: rc, cache: c, item: item, off: off}, nil
+		return &teeReadCloser{rc: rc, cache: c, item: item, off: off, start: off}, nil
 	}
 }
 
@@ -148,12 +149,15 @@ type teeReadCloser struct {
 	cache *playCache
 	item  int
 	off   int64
+	start int64
 }
 
 func (t *teeReadCloser) Read(p []byte) (int, error) {
 	n, err := t.rc.Read(p)
 	if n > 0 {
-		t.cache.write(t.item, t.off, p[:n])
+		if t.cache.head <= 0 || t.off-t.start < t.cache.head {
+			t.cache.write(t.item, t.off, p[:n])
+		}
 		t.off += int64(n)
 	}
 	return n, err

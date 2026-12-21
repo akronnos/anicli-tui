@@ -40,6 +40,28 @@ type StreamOptions struct {
 	Tracker        *Tracker
 }
 
+func (o StreamOptions) rclone() string {
+	if o.RcloneBin == "" {
+		return "rclone"
+	}
+	return o.RcloneBin
+}
+
+// Check reports what keeps an upload with these options from starting, so
+// callers with slow work to do first can find out before it.
+func (o StreamOptions) Check() error {
+	if strings.TrimSpace(o.RemoteDir) == "" {
+		return errors.New("caminho remoto rclone não configurado (use --remote ou `anicli config set default_remote gdrive:pasta`)")
+	}
+	if o.Password == "" {
+		return crypto.ErrEmptyPassword
+	}
+	if _, err := exec.LookPath(o.rclone()); err != nil {
+		return fmt.Errorf("executável `%s` não encontrado no PATH: instale o rclone primeiro", o.rclone())
+	}
+	return nil
+}
+
 type StreamResult struct {
 	RemoteTarget  string
 	ContainerName string
@@ -236,6 +258,18 @@ func findExistingContainer(ctx context.Context, rcloneBin string, rcloneFlags []
 		}
 	}
 	return existingContainer{}, false
+}
+
+// FindContainer looks for the container plan would upload to, also where
+// earlier versions put it when legacy is set. It returns its rclone path.
+func FindContainer(ctx context.Context, opts StreamOptions, plan paths.Plan, legacy bool) (target string, ok bool) {
+	container, remoteTarget := ResolveRemoteTarget(opts, plan)
+	candidates := []existingContainer{{Target: remoteTarget, Name: container}}
+	if legacy {
+		candidates = skipExistingCandidates(opts, plan, container, remoteTarget)
+	}
+	found, ok := findExistingContainer(ctx, opts.rclone(), opts.RcloneFlags, candidates)
+	return found.Target, ok
 }
 
 // ReadRcloneFlags returns the user's extra rclone flags for a command that
@@ -743,19 +777,10 @@ func streamSourceToRemote(ctx context.Context, client *anitsu.Client, plan paths
 	if len(plan.Items) == 0 {
 		return StreamResult{}, errors.New("nenhum arquivo para transmitir")
 	}
-	if strings.TrimSpace(opts.RemoteDir) == "" {
-		return StreamResult{}, errors.New("caminho remoto rclone não configurado (use --remote ou `anicli config set default_remote gdrive:pasta`)")
+	if err := opts.Check(); err != nil {
+		return StreamResult{}, err
 	}
-	if opts.Password == "" {
-		return StreamResult{}, crypto.ErrEmptyPassword
-	}
-	rcloneBin := opts.RcloneBin
-	if rcloneBin == "" {
-		rcloneBin = "rclone"
-	}
-	if _, err := exec.LookPath(rcloneBin); err != nil {
-		return StreamResult{}, fmt.Errorf("executável `%s` não encontrado no PATH: instale o rclone primeiro", rcloneBin)
-	}
+	rcloneBin := opts.rclone()
 
 	container, remoteTarget := ResolveRemoteTarget(opts, plan)
 

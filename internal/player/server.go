@@ -32,13 +32,33 @@ type Item struct {
 	Badge  string // source badge: [Anitsu] [World] [Local] [Rem] [Nyaa] [rclone]
 	Origin string // full origin (remote path, archive › entry, torrent › file)
 
+	Source  SourceKind
+	Path    string // slash path within the source: remote path, archive entry, file inside the torrent (release folder included), absolute local path
+	Rel     string // Path relative to the folder that was asked for (file name for a single file); torrents: relative to the release folder
+	Release string // torrent title
+
 	// OpenAt opens a sequential reader positioned at byte off (HTTP, rclone
 	// and archive sources). Seeks reopen lazily at the new offset.
 	OpenAt func(ctx context.Context, off int64) (io.ReadCloser, error)
 	// OpenSeeker opens a natively seekable reader (local files, torrent
 	// readers). Preferred over OpenAt when set.
 	OpenSeeker func(ctx context.Context) (io.ReadSeekCloser, error)
+	// Discard deletes what reading the item left on disk (torrents only; nil
+	// otherwise), once its open readers close. The item must not be read
+	// again.
+	Discard func()
 }
+
+// SourceKind says what kind of source an Item comes from.
+type SourceKind int
+
+const (
+	SourceAnitsu SourceKind = iota // Anitsu Cloud / World Cloud
+	SourceLocal
+	SourceRclone  // plain file on an rclone remote
+	SourceArchive // entry of a .tar.enc container
+	SourceTorrent
+)
 
 // Library is the set of resolved items plus the resources (torrent session,
 // rclone/archive sources) that must stay open while they are served.
@@ -125,6 +145,10 @@ type ServeOptions struct {
 	// player reading again what it just had (mpv on every track switch, see
 	// DefaultCacheBytes) gets it at once: 0 = DefaultCacheBytes, < 0 = off.
 	CacheBytes int64
+	// CacheHeadBytes, when set, keeps only that much from where each upstream
+	// stream starts: the headers and indexes of many files instead of the
+	// last stretch of one.
+	CacheHeadBytes int64
 }
 
 // Stats is a snapshot of the server activity.
@@ -237,6 +261,9 @@ func Serve(ctx context.Context, lib *Library, opts ServeOptions) (*Session, erro
 		ctx:       sctx,
 		cancel:    cancel,
 		closed:    make(chan struct{}),
+	}
+	if s.cache != nil {
+		s.cache.head = opts.CacheHeadBytes
 	}
 	shareHost := net.JoinHostPort(shareIP, actualPort)
 	s.shareHost.Store(&shareHost)
