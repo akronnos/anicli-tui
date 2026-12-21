@@ -16,6 +16,7 @@ import (
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/mux"
 	"anicli-tui/internal/nyaa"
@@ -595,4 +596,160 @@ func TestMuxPlansAreReleased(t *testing.T) {
 	checked(t, m, begin())
 	m.shutdown(5 * time.Second)
 	released("quit")
+}
+
+// With a preset, only the sources are left to choose: nothing but M, Enter
+// and Esc from the first item to the merged file.
+func TestMuxWindowPreset(t *testing.T) {
+	videos, subs := muxFixture(t)
+	m := muxTestModel(t, 36, 60)
+	open := func(target string) { m.openMux(ModalNone, []string{paths.FormatLocalTarget(target)}, false) }
+	saved := func() config.Settings {
+		t.Helper()
+		s, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	open(videos)
+	if m.mux.preset != "" || !strings.Contains(screen(m), "‹ nenhuma ›") {
+		t.Fatalf("starts with a preset:\n%s", screen(m))
+	}
+	keys(m, "up", "right")
+	if m.mux.preset != "dual" || !strings.Contains(screen(m), "‹ dual ›") || !strings.Contains(screen(m), "jpn do vídeo") || saved().MuxPreset != "dual" {
+		t.Fatalf("→ did not choose the preset:\n%s", screen(m))
+	}
+	keys(m, "down", "enter")
+	if m.mux.focus != mfAudio || !strings.Contains(screen(m), "Áudio e legendas") {
+		t.Fatalf("focus %d after the video:\n%s", m.mux.focus, screen(m))
+	}
+	keys(m, "esc")
+	open(subs)
+	keys(m, "enter")
+	if want := []string{paths.FormatLocalTarget(subs)}; m.mux.focus != mfCheck || !slices.Equal(m.mux.src[muxAudio], want) || !slices.Equal(m.mux.src[muxSubs], want) {
+		t.Fatalf("focus %d, sources %q", m.mux.focus, m.mux.src)
+	}
+	for _, f := range m.mux.fields() {
+		if f == mfAudioLang || f == mfSubsKeep || f == mfJoint {
+			t.Errorf("row %d is there with the preset closed", f)
+		}
+	}
+	// This source has subtitles only: the video keeps its Japanese audio.
+	checked(t, m, keys(m, "enter"))
+	if m.mux.phase != muxReview || len(m.mux.review.chosen()) != 2 {
+		t.Fatalf("phase %d, %d episode(s): %s\n%s", m.mux.phase, len(m.mux.review.chosen()), m.mux.err, screen(m))
+	}
+	if got, want := m.mux.review.chosen()[0].Tracks(), "vídeo H.264 36p · áudio jpn FLAC (do vídeo) · legenda por SRT"; got != want {
+		t.Errorf("tracks = %q, want %q", got, want)
+	}
+	keys(m, "enter")
+	if snap := waitJob(t, m, m.jobs[0]); snap.Stage != transfer.StageDone || snap.DoneFiles != 2 {
+		t.Fatalf("job = %+v", snap)
+	}
+
+	// The next merge starts with it too, whatever this one had changed.
+	m.mux.in[mfAudioDefault].SetValue("eng")
+	open(videos)
+	if m.mux.preset != "dual" || m.mux.in[mfAudioDefault].Value() != "jpn" || m.mux.focus != mfVideo || strings.Contains(screen(m), "dual*") {
+		t.Fatalf("second merge:\n%s", screen(m))
+	}
+
+	// Adjusted, it can be saved under another name, or in its place.
+	keys(m, "up", " ", "down", "down", "down")
+	if m.mux.focus != mfAudioLang {
+		t.Fatalf("Space did not open the preset: focus %d\n%s", m.mux.focus, screen(m))
+	}
+	m.mux.in[mfAudioLang].SetValue("por, eng")
+	if !strings.Contains(screen(m), "‹ dual* ›") {
+		t.Errorf("not marked as changed:\n%s", screen(m))
+	}
+	sizes := [][2]int{{36, 60}, {36, 14}, {60, 20}, {120, 35}}
+	fits := func(what string) {
+		t.Helper()
+		for _, size := range sizes {
+			m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+			for range m.mux.fields() {
+				keys(m, "down")
+				assertFits(t, m.View(), size[0], size[1], what)
+				if !strings.Contains(screen(m), "› ") {
+					t.Fatalf("%s: focused row out of view at %v:\n%s", what, size, screen(m))
+				}
+			}
+		}
+	}
+	fits("open preset")
+	m.mux.setFocus(mfPreset)
+	keys(m, "s")
+	m.mux.nameIn.SetValue("")
+	keys(m, strings.Split("minha", "")...)
+	for _, size := range sizes {
+		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		assertFits(t, m.View(), size[0], size[1], "naming a preset")
+		if !strings.Contains(screen(m), "Salvar como: minha") {
+			t.Errorf("the name being typed is not shown at %v:\n%s", size, screen(m))
+		}
+	}
+	keys(m, "enter")
+	fits("closed preset")
+	if p, ok := saved().FindMuxPreset("minha"); !ok || !slices.Equal(p.Audio.Langs, []string{"por", "eng"}) || !p.SameSource || saved().MuxPreset != "minha" || m.mux.details {
+		t.Fatalf("saved %+v, %v, last used %q", p, ok, saved().MuxPreset)
+	}
+	if again := NewModel(context.Background()); again.settings.MuxPreset != "minha" {
+		t.Error("not remembered by the next run")
+	}
+
+	// ← and → go around; x deletes only what was saved.
+	m.mux.setFocus(mfPreset)
+	keys(m, "right")
+	if m.mux.preset != "" || m.mux.joint || m.mux.keep[muxAudio] || m.mux.in[mfAudioLang].Value() != "" || saved().MuxPreset != "" {
+		t.Errorf("without a preset: %+v", m.mux.rules())
+	}
+	keys(m, "left", "x")
+	if _, ok := saved().FindMuxPreset("minha"); ok || m.mux.preset != "" {
+		t.Error("x did not delete the preset")
+	}
+	keys(m, "right", "x")
+	if m.mux.preset != "dual" || !m.statusIsErr {
+		t.Errorf("x on the one that comes with the program: preset %q", m.mux.preset)
+	}
+}
+
+// One source for both kinds of tracks goes in and out of both at once.
+func TestMuxWindowJointSource(t *testing.T) {
+	m := muxTestModel(t, 80, 40)
+	var got mux.Options
+	m.muxPrepare = func(_ context.Context, opts mux.Options) (*mux.Plan, error) {
+		got = opts
+		return nil, errors.New("parou aqui")
+	}
+	m.openMux(ModalNone, []string{"nyaa:2"}, false)
+	m.addMuxSource(muxVideo, []string{"nyaa:1"})
+	m.addMuxSource(muxAudio, []string{"nyaa:3"})
+	m.addMuxSource(muxSubs, []string{"nyaa:4"})
+	m.mux.in[mfSubsDelay].SetValue("-500")
+	m.mux.setFocus(mfJoint)
+	keys(m, " ")
+	if want := []string{"nyaa:3", "nyaa:4"}; !slices.Equal(m.mux.src[muxAudio], want) || !slices.Equal(m.mux.src[muxSubs], want) {
+		t.Fatalf("joined: %q", m.mux.src)
+	}
+	if fields := m.mux.fields(); slices.Contains(fields, mfSubs) || slices.Contains(fields, mfSubsDelay) {
+		t.Error("the subtitles still have rows of their own")
+	}
+	keys(m, "l") // the item at hand, to both
+	if m.mux.focus != mfCheck || len(m.mux.src[muxAudio]) != 3 || len(m.mux.src[muxSubs]) != 3 {
+		t.Fatalf("focus %d, sources %q", m.mux.focus, m.mux.src)
+	}
+	m.mux.setFocus(mfAudio)
+	keys(m, "enter", "x") // Enter takes out the one at hand, x the last one
+	if want := []string{"nyaa:3"}; !slices.Equal(m.mux.src[muxAudio], want) || !slices.Equal(m.mux.src[muxSubs], want) {
+		t.Fatalf("after taking out: %q", m.mux.src)
+	}
+	checked(t, m, m.checkMux())
+	for _, s := range []mux.TrackSource{got.Audio, got.Subs} {
+		if !slices.Equal(s.Targets, []string{"nyaa:3"}) || !slices.Equal(s.Delays, []time.Duration{-500 * time.Millisecond}) || !s.Optional {
+			t.Errorf("source = %+v", s)
+		}
+	}
 }

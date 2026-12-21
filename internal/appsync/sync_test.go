@@ -465,3 +465,28 @@ func sortedKeys(m map[string][]byte) []string {
 	sort.Strings(keys)
 	return keys
 }
+
+func TestMuxPresetsAreSynced(t *testing.T) {
+	saved := config.MuxPreset{Name: "minha", SameSource: true, Audio: config.MuxTracks{Langs: []string{"por"}, Keep: true, KeepLangs: []string{"jpn"}, Default: "jpn"}}
+	p := appsync.ToPortableSettings(config.Settings{MuxPresets: []config.MuxPreset{saved}, MuxPreset: "minha"})
+	enc, err := appsync.EncodeBundle(appsync.Bundle{Settings: &p}, "senha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, err := appsync.DecodeBundle(enc, "senha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := appsync.ApplyPortableSettings(config.Settings{}, *dec.Settings)
+	if len(got.MuxPresets) != 1 || got.MuxPresets[0].Name != "minha" || !got.MuxPresets[0].Equal(saved) || got.MuxPreset != "minha" {
+		t.Fatalf("on the other device: %+v, %q", got.MuxPresets, got.MuxPreset)
+	}
+	// Removing the last one there removes it here; a version that knows no
+	// presets does not.
+	if after := appsync.ApplyPortableSettings(got, appsync.ToPortableSettings(config.Settings{})); len(after.MuxPresets) != 0 || after.MuxPreset != "" {
+		t.Errorf("after removing: %+v, %q", after.MuxPresets, after.MuxPreset)
+	}
+	if after := appsync.ApplyPortableSettings(got, appsync.PortableSettings{}); len(after.MuxPresets) != 1 || after.MuxPreset != "minha" {
+		t.Errorf("after an older version synced: %+v, %q", after.MuxPresets, after.MuxPreset)
+	}
+}

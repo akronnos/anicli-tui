@@ -97,7 +97,7 @@ func (p *Plan) TrackGroups(kind transfer.MuxTrackKind) []TrackGroup {
 		if j.read != nil || j.info == nil {
 			continue
 		}
-		for _, t := range j.found(kind, normLangs(p.source(kind).Langs)) {
+		for _, t := range j.found(kind, p.source(kind)) {
 			i, ok := at[t.id]
 			if !ok {
 				i = len(out)
@@ -231,8 +231,8 @@ var reTrackNumbers = regexp.MustCompile(`^\s*\d+(?:\s*,\s*\d+)*\s*$`)
 // SelectTracks takes only the tracks that patterns pick, in that order, the
 // first one as default. A pattern is one or more numbers from TrackGroups
 // ("2" or "1,3"), or words that must all be in the track: its language or
-// part of its name ("por signs"). Words look at the role's sources, and
-// numbers also at the video's own tracks.
+// part of its name ("por signs"). Words look at the role's sources, and at
+// the video's own tracks when no source has it.
 func (p *Plan) SelectTracks(kind transfer.MuxTrackKind, patterns []string) error {
 	groups := p.TrackGroups(kind)
 	src := p.source(kind)
@@ -254,11 +254,16 @@ func (p *Plan) SelectTracks(kind transfer.MuxTrackKind, patterns []string) error
 			continue
 		}
 		found := false
-		for _, g := range groups {
-			if (g.Source > 0 || len(src.Targets) == 0) && g.matches(pat) {
-				found = true
-				add(g.TrackID)
+		match := func(own bool) {
+			for _, g := range groups {
+				if (g.Source == 0) == own && g.matches(pat) {
+					found = true
+					add(g.TrackID)
+				}
 			}
+		}
+		if match(false); !found {
+			match(true)
 		}
 		if !found {
 			var have []string
@@ -274,7 +279,7 @@ func (p *Plan) SelectTracks(kind transfer.MuxTrackKind, patterns []string) error
 	def := ids[0]
 	if src.Keep && len(src.Targets) > 0 {
 		for _, g := range groups {
-			if g.Source == 0 {
+			if langs := src.keepLangs(); g.Source == 0 && (len(langs) == 0 || slices.Contains(langs, g.Lang)) {
 				add(g.TrackID)
 			}
 		}
@@ -329,17 +334,22 @@ func (p *Plan) SetChoice(c Choice) {
 	p.build()
 }
 
+// Rules identifies which tracks t asks for, apart from where they come from
+// and their delays.
+func (t TrackSource) Rules() string {
+	return fmt.Sprintf("%q %v %q %q %v", normLangs(t.Langs), t.Keep, t.keepLangs(), normLang(t.Default), t.Optional)
+}
+
 // Retrack changes how the tracks are chosen and delayed, for the same
 // targets, without reading the sources again. Tracks picked one by one stay
-// picked unless the languages or Keep of their kind change.
+// picked unless what is asked for of their kind changes.
 func (p *Plan) Retrack(audio, subs TrackSource) error {
 	for kind, next := range []TrackSource{audio, subs} {
 		k := transfer.MuxTrackKind(kind)
 		if err := next.check(kindName(k)); err != nil {
 			return err
 		}
-		cur := p.source(k)
-		if cur.Keep != next.Keep || !slices.Equal(normLangs(cur.Langs), normLangs(next.Langs)) {
+		if p.source(k).Rules() != next.Rules() {
 			p.choice.kinds[k] = nil
 		}
 	}

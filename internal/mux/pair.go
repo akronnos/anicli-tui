@@ -63,8 +63,9 @@ type source struct {
 }
 
 type role struct {
-	name    string // "áudio", "legenda"
-	sources []source
+	name     string // "áudio", "legenda"
+	sources  []source
+	optional bool // an episode can do without it when it has the other role
 }
 
 func (r role) files() []*file {
@@ -76,7 +77,7 @@ func (r role) files() []*file {
 }
 
 // pairFiles matches every video with its audio and subtitle files by season
-// and episode, one file from every source that has it. A role without sources
+// and episode, one file from every source that has it. A role without files
 // is not asked for. Files that match nothing, or more than one thing, are
 // reported instead of guessed.
 func pairFiles(videos []*file, audio, subs role) (pairs []pair, unpaired []Unpaired) {
@@ -100,7 +101,7 @@ func pairFiles(videos []*file, audio, subs role) (pairs []pair, unpaired []Unpai
 			role
 			to *[]sourced
 		}{{audio, &p.audio}, {subs, &p.subs}} {
-			if len(want.sources) == 0 {
+			if len(want.files()) == 0 {
 				continue
 			}
 			got, notes, reason := want.match(v, videos)
@@ -110,6 +111,9 @@ func pairFiles(videos []*file, audio, subs role) (pairs []pair, unpaired []Unpai
 			}
 			*want.to = got
 			p.notes = append(p.notes, notes...)
+		}
+		if len(missing) == 0 && len(p.audio)+len(p.subs) == 0 {
+			missing = p.notes // optional ones, both of them
 		}
 		if len(missing) > 0 {
 			unpaired = append(unpaired, Unpaired{Name: v.item.Title, Episode: v.key.String(), Reason: strings.Join(missing, "; ")})
@@ -191,10 +195,14 @@ func (r role) match(v *file, videos []*file) (got []sourced, notes []string, rea
 		}
 	}
 	if len(got) == 0 {
+		reason = fmt.Sprintf("sem %s para %s", r.name, v.key)
 		if !numbered && v.key.season == 0 {
-			return nil, nil, "nenhuma fonte de " + r.name + " corresponde"
+			reason = "nenhuma fonte de " + r.name + " corresponde"
 		}
-		return nil, nil, fmt.Sprintf("sem %s para %s", r.name, v.key)
+		if r.optional {
+			return nil, []string{reason}, ""
+		}
+		return nil, nil, reason
 	}
 	return got, notes, ""
 }

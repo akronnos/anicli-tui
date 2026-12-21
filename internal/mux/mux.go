@@ -32,6 +32,13 @@ type TrackSource struct {
 	Langs   []string // only these languages, the first one as default; empty: all
 	Keep    bool     // also keep the video's own tracks, after those of Targets
 
+	KeepLangs []string // with Keep, only these of the video's own; empty: all
+	Default   string   // language that comes first and plays by default; empty: the first of Langs
+
+	// Optional lets an episode go on, with a note, when Targets lack what is
+	// asked of them, as long as it gets something from the other source.
+	Optional bool
+
 	// Delays play the tracks later (earlier when negative): one for each of
 	// Sources(Targets), or a single one for all of them.
 	Delays []time.Duration
@@ -183,7 +190,7 @@ func Prepare(ctx context.Context, opts Options) (_ *Plan, err error) {
 		}
 	}
 	opened := make(map[string][]*file) // a source used twice is opened once
-	open := func(targets []string, role, wants string, keep func(name string) bool) ([]*file, error) {
+	open := func(targets []string, role, wants string, optional bool, keep func(name string) bool) ([]*file, error) {
 		var out []*file
 		for _, raw := range targets {
 			src, _, _ := paths.TargetSourceOnly(raw)
@@ -210,7 +217,11 @@ func Prepare(ctx context.Context, opts Options) (_ *Plan, err error) {
 				}
 			}
 			if !found {
-				return nil, fmt.Errorf("fonte de %s: não há %s em %s", role, wants, src)
+				err := fmt.Errorf("fonte de %s: não há %s em %s", role, wants, src)
+				if !optional {
+					return nil, err
+				}
+				p.Warnings = append(p.Warnings, err.Error())
 			}
 		}
 		return out, nil
@@ -218,7 +229,7 @@ func Prepare(ctx context.Context, opts Options) (_ *Plan, err error) {
 
 	var videos []*file
 	for _, raw := range opts.Video {
-		files, err := open([]string{raw}, "vídeo", "nenhum vídeo", player.IsVideo)
+		files, err := open([]string{raw}, "vídeo", "nenhum vídeo", false, player.IsVideo)
 		if err != nil {
 			return nil, err
 		}
@@ -226,10 +237,10 @@ func Prepare(ctx context.Context, opts Options) (_ *Plan, err error) {
 		p.place(files, paths.ParseTarget(raw))
 		videos = append(videos, files...)
 	}
-	sources := func(kind transfer.MuxTrackKind, targets []string, wants string, keep func(string) bool) (role, error) {
-		r := role{name: kindName(kind)}
-		for _, group := range Sources(targets) {
-			files, err := open(group, r.name, wants, keep)
+	sources := func(kind transfer.MuxTrackKind, src TrackSource, wants string, keep func(string) bool) (role, error) {
+		r := role{name: kindName(kind), optional: src.Optional}
+		for _, group := range Sources(src.Targets) {
+			files, err := open(group, r.name, wants, src.Optional, keep)
 			if err != nil {
 				return r, err
 			}
@@ -242,13 +253,17 @@ func Prepare(ctx context.Context, opts Options) (_ *Plan, err error) {
 		}
 		return r, nil
 	}
-	audio, err := sources(transfer.MuxAudio, opts.Audio.Targets, "vídeo nem áudio", func(n string) bool { return player.IsVideo(n) || player.IsAudio(n) })
+	audio, err := sources(transfer.MuxAudio, opts.Audio, "vídeo nem áudio", func(n string) bool { return player.IsVideo(n) || player.IsAudio(n) })
 	if err != nil {
 		return nil, err
 	}
-	subs, err := sources(transfer.MuxSubtitle, opts.Subs.Targets, "legenda nem vídeo", func(n string) bool { return player.IsVideo(n) || isSubtitleName(n) })
+	subs, err := sources(transfer.MuxSubtitle, opts.Subs, "legenda nem vídeo", func(n string) bool { return player.IsVideo(n) || isSubtitleName(n) })
 	if err != nil {
 		return nil, err
+	}
+
+	if len(audio.files())+len(subs.files()) == 0 {
+		return nil, errors.New(strings.Join(p.Warnings, "; "))
 	}
 
 	pairs, unpaired := pairFiles(videos, audio, subs)

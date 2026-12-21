@@ -49,15 +49,21 @@ const (
 type muxField int
 
 const (
-	mfVideo muxField = iota
+	mfPreset muxField = iota
+	mfVideo
 	mfAudio
 	mfAudioLang
 	mfAudioDelay
 	mfAudioKeep
+	mfAudioKeepLang
+	mfAudioDefault
 	mfSubs
 	mfSubsLang
 	mfSubsDelay
 	mfSubsKeep
+	mfSubsKeepLang
+	mfSubsDefault
+	mfJoint
 	mfOutput
 	mfDest
 	mfForce
@@ -89,9 +95,15 @@ type muxState struct {
 	handMark bool     // they are marked items (unmarked once used)
 	handPeek bool     // they are marked files of the peeked container/torrent
 
+	preset  string // name of the preset the form was filled with, "" for none
+	details bool   // its rows are open, to be changed
+	joint   bool   // one source for both audio and subtitles: src has it twice
+
 	focus    muxField
 	typing   bool // typing a source for the focused role
+	naming   bool // typing the name to save the preset under
 	typeIn   textinput.Model
+	nameIn   textinput.Model
 	in       map[muxField]*textinput.Model
 	keep     [muxRoles]bool // also keep the video's own tracks
 	stream   bool           // upload instead of saving
@@ -115,7 +127,7 @@ type muxState struct {
 	pickKey string     // what picked belongs to
 }
 
-func newMuxState() muxState {
+func newMuxState(stream bool) muxState {
 	field := func(placeholder string, limit int) *textinput.Model {
 		in := textinput.New()
 		in.Prompt = ""
@@ -130,17 +142,24 @@ func newMuxState() muxState {
 		return in
 	}
 	return muxState{
+		stream: stream,
 		typeIn: *field("nyaa:123, tosho:456, ~/pasta…", 1024),
+		nameIn: *field("nome", 40),
 		in: map[muxField]*textinput.Model{
 			mfAudioLang:  field("todos (por,jpn)", 80),
 			mfAudioDelay: field("0", 60),
-			mfSubsLang:   field("todos (por,eng)", 80),
-			mfSubsDelay:  field("0", 60),
-			mfDest:       field("Pasta de destino", 512),
-			mfRemote:     field("gdrive:Animes", 256),
-			mfContainer:  field("(automático: nome do anime)", 160),
-			mfUploadPass: pass(),
-			mfSourcePass: pass(),
+
+			mfAudioKeepLang: field("todos (jpn)", 80),
+			mfAudioDefault:  field("automático (jpn)", 20),
+			mfSubsKeepLang:  field("todos (por)", 80),
+			mfSubsDefault:   field("automático (por)", 20),
+			mfSubsLang:      field("todos (por,eng)", 80),
+			mfSubsDelay:     field("0", 60),
+			mfDest:          field("Pasta de destino", 512),
+			mfRemote:        field("gdrive:Animes", 256),
+			mfContainer:     field("(automático: nome do anime)", 160),
+			mfUploadPass:    pass(),
+			mfSourcePass:    pass(),
 		},
 	}
 }
@@ -155,13 +174,33 @@ func (s *muxState) targets() []string {
 
 // fields lists the rows that apply, in order.
 func (s *muxState) fields() []muxField {
-	out := []muxField{mfVideo, mfAudio, mfAudioLang}
-	if len(s.src[muxAudio]) > 0 {
-		out = append(out, mfAudioDelay, mfAudioKeep)
+	details := s.preset == "" || s.details
+	out := []muxField{mfPreset, mfVideo}
+	for _, r := range []muxRole{muxAudio, muxSubs} {
+		f := muxRoleFields[r]
+		has := len(s.src[r]) > 0
+		if !s.joint || r == muxAudio {
+			out = append(out, f.source)
+		}
+		if s.joint && has && r == muxAudio {
+			out = append(out, f.delay) // one for both: the file is late as a whole
+		}
+		if details {
+			out = append(out, f.lang)
+		}
+		if !s.joint && has {
+			out = append(out, f.delay)
+		}
+		if details && (has || s.joint || s.preset != "") {
+			out = append(out, f.keep)
+			if s.keep[r] {
+				out = append(out, f.keepLang)
+			}
+			out = append(out, f.def)
+		}
 	}
-	out = append(out, mfSubs, mfSubsLang)
-	if len(s.src[muxSubs]) > 0 {
-		out = append(out, mfSubsDelay, mfSubsKeep)
+	if details {
+		out = append(out, mfJoint)
 	}
 	out = append(out, mfOutput)
 	if s.stream {
@@ -173,6 +212,12 @@ func (s *muxState) fields() []muxField {
 		out = append(out, mfSourcePass)
 	}
 	return append(out, mfCovers, mfCheck)
+}
+
+// muxRoleFields are the rows of the audio and of the subtitles.
+var muxRoleFields = map[muxRole]struct{ source, lang, delay, keep, keepLang, def muxField }{
+	muxAudio: {mfAudio, mfAudioLang, mfAudioDelay, mfAudioKeep, mfAudioKeepLang, mfAudioDefault},
+	muxSubs:  {mfSubs, mfSubsLang, mfSubsDelay, mfSubsKeep, mfSubsKeepLang, mfSubsDefault},
 }
 
 // role returns the role f chooses the sources of.
@@ -204,6 +249,79 @@ func (s *muxState) moveFocus(delta int) {
 	fields := s.fields()
 	i := max(0, slices.Index(fields, s.focus))
 	s.setFocus(fields[(i+delta+len(fields))%len(fields)])
+}
+
+// nextFocus goes to the first role without a source, or to the button when
+// nothing more is needed nor at hand.
+func (s *muxState) nextFocus(atHand bool) {
+	focus := mfCheck
+	complete := len(s.src[muxVideo]) > 0 && len(s.src[muxAudio])+len(s.src[muxSubs]) > 0
+	if atHand || !complete {
+		for _, f := range []muxField{mfSubs, mfAudio, mfVideo} {
+			if r, _ := f.role(); len(s.src[r]) == 0 {
+				focus = f
+			}
+		}
+	}
+	s.setFocus(focus)
+}
+
+// linked returns the roles that get the sources of role.
+func (s *muxState) linked(role muxRole) []muxRole {
+	if s.joint && role != muxVideo {
+		return []muxRole{muxAudio, muxSubs}
+	}
+	return []muxRole{role}
+}
+
+// setJoint turns the single source for audio and subtitles on or off. What
+// either of them had becomes the source of both.
+func (s *muxState) setJoint(on bool) {
+	s.joint = on
+	if !on {
+		return
+	}
+	var all []string
+	for _, t := range slices.Concat(s.src[muxAudio], s.src[muxSubs]) {
+		if !slices.Contains(all, t) {
+			all = append(all, t)
+		}
+	}
+	s.src[muxAudio], s.src[muxSubs] = all, slices.Clone(all)
+	if s.in[mfAudioDelay].Value() == "" {
+		s.in[mfAudioDelay].SetValue(s.in[mfSubsDelay].Value())
+	}
+}
+
+// rules returns what the form takes from the sources, as a preset would.
+func (s *muxState) rules() config.MuxPreset {
+	tracks := func(r muxRole) config.MuxTracks {
+		f := muxRoleFields[r]
+		t := config.MuxTracks{Langs: muxList(s.in[f.lang]), Keep: s.keep[r], Default: strings.TrimSpace(s.in[f.def].Value())}
+		if t.Keep {
+			t.KeepLangs = muxList(s.in[f.keepLang])
+		}
+		return t
+	}
+	return config.MuxPreset{Name: s.preset, SameSource: s.joint, Audio: tracks(muxAudio), Subs: tracks(muxSubs)}
+}
+
+func muxList(in *textinput.Model) []string {
+	return strings.FieldsFunc(in.Value(), isListSep)
+}
+
+// usePreset fills the form with p. The zero preset empties it.
+func (s *muxState) usePreset(p config.MuxPreset) {
+	s.preset, s.details = p.Name, false
+	for r, t := range map[muxRole]config.MuxTracks{muxAudio: p.Audio, muxSubs: p.Subs} {
+		f := muxRoleFields[r]
+		s.in[f.lang].SetValue(strings.Join(t.Langs, ","))
+		s.in[f.keepLang].SetValue(strings.Join(t.KeepLangs, ","))
+		s.in[f.def].SetValue(t.Default)
+		s.keep[r] = t.Keep
+	}
+	s.setJoint(p.SameSource)
+	s.sourcesChanged()
 }
 
 // sourcesChanged updates what depends on the sources.
@@ -310,13 +428,16 @@ func (m *Model) openMux(ret ModalKind, hand []string, marked bool) {
 	s := &m.mux
 	s.ret = ret
 	s.hand, s.handAt, s.handMark, s.handPeek = hand, 0, marked, false
-	s.typing = false
+	s.typing, s.naming = false, false
 	m.modal = ModalMux
 	m.modalScroll = 0
 	if s.phase != muxForm {
 		return
 	}
 	if s.empty() {
+		if p, ok := m.settings.FindMuxPreset(m.settings.MuxPreset); ok {
+			s.usePreset(p)
+		}
 		s.in[mfDest].SetValue(m.settings.DownloadDir)
 		s.in[mfRemote].SetValue(m.settings.DefaultRemote)
 		s.covers = m.settings.IncludeCovers
@@ -330,18 +451,7 @@ func (m *Model) openMux(ret ModalKind, hand []string, marked bool) {
 		s.in[mfSourcePass].Placeholder = "(usando sessão/env/padrão)"
 	}
 	s.sourcesChanged()
-	// The first role without a source, or the button when nothing more is
-	// needed nor at hand.
-	focus := mfCheck
-	complete := len(s.src[muxVideo]) > 0 && len(s.src[muxAudio])+len(s.src[muxSubs]) > 0
-	if len(hand) > 0 || !complete {
-		for _, f := range []muxField{mfSubs, mfAudio, mfVideo} {
-			if r, _ := f.role(); len(s.src[r]) == 0 {
-				focus = f
-			}
-		}
-	}
-	s.setFocus(focus)
+	s.nextFocus(len(hand) > 0)
 }
 
 // closeMux leaves the window. What was gathered stays, and so does a check
@@ -429,7 +539,12 @@ func (m *Model) readMuxForm() (req muxRequest, ok bool) {
 		return missing(mfAudio, "Falta a fonte do áudio/legendas")
 	}
 	var delays [muxRoles][]time.Duration
-	for r, f := range map[muxRole]muxField{muxAudio: mfAudioDelay, muxSubs: mfSubsDelay} {
+	for _, r := range []muxRole{muxAudio, muxSubs} {
+		f := muxRoleFields[r].delay
+		if s.joint && r == muxSubs {
+			delays[r] = delays[muxAudio]
+			continue
+		}
 		if len(s.src[r]) == 0 {
 			continue
 		}
@@ -444,14 +559,18 @@ func (m *Model) readMuxForm() (req muxRequest, ok bool) {
 			return missing(f, fmt.Sprintf("Use 1 atraso, ou %d (1 por fonte)", want))
 		}
 	}
-	langs := func(f muxField) []string {
-		return strings.FieldsFunc(s.in[f].Value(), isListSep)
+	rules := s.rules()
+	audio, subs := mux.PresetSources(rules, s.src[muxAudio], s.src[muxSubs])
+	if s.preset == "" {
+		// Without a source, the languages are about the video's own tracks.
+		if len(audio.Targets) == 0 {
+			audio.Langs = rules.Audio.Langs
+		}
+		if len(subs.Targets) == 0 {
+			subs.Langs = rules.Subs.Langs
+		}
 	}
-	track := func(r muxRole, lang muxField) mux.TrackSource {
-		t := mux.TrackSource{Targets: slices.Clone(s.src[r]), Langs: langs(lang), Delays: delays[r]}
-		t.Keep = s.keep[r] && len(t.Targets) > 0
-		return t
-	}
+	audio.Delays, subs.Delays = delays[muxAudio], delays[muxSubs]
 
 	set := m.settings
 	reenc := transfer.ReencodeOptionsFromSettings(set)
@@ -462,8 +581,8 @@ func (m *Model) readMuxForm() (req muxRequest, ok bool) {
 		tempRemote: set.TempRemote,
 		opts: mux.Options{
 			Video:         slices.Clone(s.src[muxVideo]),
-			Audio:         track(muxAudio, mfAudioLang),
-			Subs:          track(muxSubs, mfSubsLang),
+			Audio:         audio,
+			Subs:          subs,
 			FFmpegBin:     reenc.Bin,
 			Threads:       set.Threads,
 			ChunkSizeMB:   set.ChunkSizeMB,
@@ -530,11 +649,11 @@ func (m *Model) readMuxForm() (req muxRequest, ok bool) {
 
 func isListSep(r rune) bool { return r == ',' || r == ' ' || r == ';' }
 
-// pickKey identifies what picked tracks depend on besides the sources: other
-// languages start the choice over.
+// pickKey identifies what picked tracks depend on: asking for other ones
+// starts the choice over.
 func (r muxRequest) pickKey() string {
 	o := r.opts
-	return fmt.Sprintf("%q %q %q %q %v %q %v", o.Video, o.Audio.Targets, o.Subs.Targets, o.Audio.Langs, o.Audio.Keep, o.Subs.Langs, o.Subs.Keep)
+	return fmt.Sprintf("%q %q %q %s %s", o.Video, o.Audio.Targets, o.Subs.Targets, o.Audio.Rules(), o.Subs.Rules())
 }
 
 // muxHold keeps a checked plan alive: the torrents, containers and temporary
@@ -872,6 +991,10 @@ func (m *Model) startMux() {
 	}
 	m.jobsMu.Unlock()
 
+	if m.settings.MuxUpload != req.stream {
+		m.settings.MuxUpload = req.stream
+		m.saveSettings("")
+	}
 	s.last = s.src
 	s.src = [muxRoles][]string{}
 	s.hand = nil
@@ -919,7 +1042,7 @@ func (m *Model) handleMuxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.handleMuxListKey(msg.String())
 		return m, nil
 	}
-	if s.typing {
+	if s.typing || s.naming {
 		return m, m.handleMuxTyping(msg)
 	}
 
@@ -951,6 +1074,9 @@ func (m *Model) handleMuxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		*in = next
 		return m, cmd
 	}
+	if s.focus == mfPreset && m.handleMuxPresetKey(key) {
+		return m, nil
+	}
 	if len(s.hand) > 0 && (key == "v" || key == "a" || key == "l") {
 		m.handleMuxSourceKey(muxVideo, key)
 		return m, nil
@@ -968,6 +1094,9 @@ func (m *Model) handleMuxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			s.keep[muxAudio] = !s.keep[muxAudio]
 		case mfSubsKeep:
 			s.keep[muxSubs] = !s.keep[muxSubs]
+		case mfJoint:
+			s.setJoint(!s.joint)
+			s.sourcesChanged()
 		case mfOutput:
 			s.stream = !s.stream
 		case mfForce:
@@ -981,6 +1110,59 @@ func (m *Model) handleMuxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+// handleMuxPresetKey handles the keys of the preset row, and reports whether
+// key was one.
+func (m *Model) handleMuxPresetKey(key string) bool {
+	s := &m.mux
+	switch key {
+	case "left", "right":
+		list := append([]config.MuxPreset{{}}, m.settings.AllMuxPresets()...)
+		i := max(0, slices.IndexFunc(list, func(p config.MuxPreset) bool { return strings.EqualFold(p.Name, s.preset) }))
+		step := 1
+		if key == "left" {
+			step = len(list) - 1
+		}
+		s.usePreset(list[(i+step)%len(list)])
+		m.settings.MuxPreset = s.preset
+		m.saveSettings("")
+	case " ", "e":
+		s.details = s.preset != "" && !s.details
+	case "s":
+		s.naming = true
+		s.nameIn.SetValue(s.preset)
+		s.nameIn.CursorEnd()
+		s.nameIn.Focus()
+	case "x", "delete":
+		if !m.settings.DeleteMuxPreset(s.preset) {
+			m.setToast("Só as salvas podem ser apagadas", true)
+			break
+		}
+		name := s.preset
+		p, _ := m.settings.FindMuxPreset(name) // one that comes with the program is back as it was
+		s.usePreset(p)
+		m.settings.MuxPreset = s.preset
+		m.saveSettings("Predefinição apagada: " + name)
+	default:
+		return false
+	}
+	return true
+}
+
+// saveMuxPreset saves what the form takes from the sources as a preset.
+func (m *Model) saveMuxPreset(name string) {
+	s := &m.mux
+	if name = strings.TrimSpace(name); name == "" {
+		return
+	}
+	p := s.rules()
+	p.Name = name
+	m.settings.SetMuxPreset(p)
+	m.settings.MuxPreset = name
+	s.preset, s.details = name, false
+	s.sourcesChanged()
+	m.saveSettings("Predefinição salva: " + name)
 }
 
 // reDelay matches the start of a list of delays: "500" or "0, -500".
@@ -998,6 +1180,9 @@ func (m *Model) handleMuxSourceKey(role muxRole, key string) {
 		m.useMuxHand(role)
 	case "v", "a", "l": // straight to a role, wherever the focus is
 		f := map[string]muxField{"v": mfVideo, "a": mfAudio, "l": mfSubs}[key]
+		if f == mfSubs && s.joint {
+			f = mfAudio
+		}
 		s.setFocus(f)
 		role, _ = f.role()
 		m.handleMuxSourceKey(role, "enter")
@@ -1005,7 +1190,9 @@ func (m *Model) handleMuxSourceKey(role muxRole, key string) {
 		s.startTyping()
 	case "x", "delete", "backspace": // the last one added
 		if groups := mux.Sources(s.src[role]); len(groups) > 0 {
-			s.src[role] = slices.Concat(groups[:len(groups)-1]...)
+			for _, r := range s.linked(role) {
+				s.src[r] = slices.Concat(groups[:len(groups)-1]...)
+			}
 		}
 		s.sourcesChanged()
 	case "left":
@@ -1021,6 +1208,7 @@ func (m *Model) handleMuxSourceKey(role muxRole, key string) {
 			for r := range s.src {
 				s.src[r] = slices.Clone(s.last[r])
 			}
+			s.setJoint(s.joint)
 			s.sourcesChanged()
 			if !s.empty() {
 				s.setFocus(mfCheck)
@@ -1043,6 +1231,20 @@ func (s *muxState) startTyping() {
 
 func (m *Model) handleMuxTyping(msg tea.KeyMsg) tea.Cmd {
 	s := &m.mux
+	if s.naming {
+		switch msg.String() {
+		case "esc":
+			s.naming = false
+			return nil
+		case "enter":
+			s.naming = false
+			m.saveMuxPreset(s.nameIn.Value())
+			return nil
+		}
+		var cmd tea.Cmd
+		s.nameIn, cmd = s.nameIn.Update(msg)
+		return cmd
+	}
 	switch msg.String() {
 	case "esc":
 		s.typing = false
@@ -1067,7 +1269,9 @@ func (m *Model) useMuxHand(role muxRole) {
 	hand := s.handTargets()
 	has := func(t string) bool { return slices.Contains(s.src[role], t) }
 	if !slices.ContainsFunc(hand, func(t string) bool { return !has(t) }) {
-		s.src[role] = slices.DeleteFunc(slices.Clone(s.src[role]), func(t string) bool { return slices.Contains(hand, t) })
+		for _, r := range s.linked(role) {
+			s.src[r] = slices.DeleteFunc(slices.Clone(s.src[r]), func(t string) bool { return slices.Contains(hand, t) })
+		}
 		s.sourcesChanged()
 		return
 	}
@@ -1096,13 +1300,19 @@ func (m *Model) addMuxSource(role muxRole, targets []string) bool {
 		m.setToast("Essa já é a fonte do vídeo", true)
 		return false
 	}
-	for _, t := range targets {
-		if !slices.Contains(s.src[role], t) {
-			s.src[role] = append(slices.Clone(s.src[role]), t)
+	for _, r := range s.linked(role) {
+		for _, t := range targets {
+			if !slices.Contains(s.src[r], t) {
+				s.src[r] = append(slices.Clone(s.src[r]), t)
+			}
 		}
 	}
 	s.sourcesChanged()
-	s.moveFocus(1)
+	if role == muxVideo || s.joint || (s.preset != "" && !s.details) {
+		s.nextFocus(false)
+	} else {
+		s.moveFocus(1) // to its languages
+	}
 	return true
 }
 
@@ -1369,14 +1579,53 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 
 	for _, f := range s.fields() {
 		switch f {
+		case mfPreset:
+			name := "nenhuma"
+			rules := s.rules()
+			if s.preset != "" {
+				name = s.preset
+				if saved, ok := m.settings.FindMuxPreset(s.preset); ok && !saved.Equal(rules) {
+					name += "*" // changed since
+				}
+			}
+			if s.naming {
+				s.nameIn.Width = max(6, innerW-16)
+				add(f, "Salvar como: ")
+				lines[len(lines)-1] += s.nameIn.View()
+			} else {
+				add(f, "Predefinição: ‹ "+name+" ›")
+			}
+			if s.preset != "" && !s.details {
+				for _, l := range wrapped(styleDim, mux.DescribePreset(rules), innerW-2, 0) {
+					lines = append(lines, "  "+l)
+				}
+			}
+			lines = append(lines, "")
 		case mfVideo:
 			source(f, "Vídeo", "escolha a fonte")
 		case mfAudio:
-			source(f, "Áudio", "o do próprio vídeo")
+			if s.joint {
+				source(f, "Áudio e legendas", "escolha a fonte")
+			} else {
+				source(f, "Áudio", "o do próprio vídeo")
+			}
 		case mfSubs:
 			source(f, "Legendas", "as do próprio vídeo")
 		case mfAudioLang, mfSubsLang:
+			if s.joint {
+				title := "Áudio"
+				if f == mfSubsLang {
+					title = "Legendas"
+				}
+				lines = append(lines, styleMuted.Render("  "+title))
+			}
 			inline(f, "  Idiomas: ")
+		case mfAudioKeepLang, mfSubsKeepLang:
+			inline(f, "    Do vídeo: ")
+		case mfAudioDefault, mfSubsDefault:
+			inline(f, "  Padrão: ")
+		case mfJoint:
+			add(f, check(s.joint, "Mesma fonte p/ os dois"))
 		case mfAudioDelay, mfSubsDelay:
 			role := muxAudio
 			if f == mfSubsDelay {
@@ -1431,9 +1680,15 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 		hint = "↵ Usar · v/a/l · + · x · Esc"
 	case isSource:
 		hint = "↵ Digitar · x Tirar · Esc"
+	case s.naming:
+		hint = "↵ Salvar · Esc Cancelar"
+	case s.focus == mfPreset && wide:
+		hint = "←→ Trocar · Espaço Ajustar · s Salvar · x Apagar · Esc"
+	case s.focus == mfPreset:
+		hint = "←→ · ␣ Ajustar · s Salvar"
 	case s.focus == mfCheck && len(hand) > 0:
 		hint = "↵ Conferir · v/a/l Usar · Esc"
-	case s.focus == mfOutput, s.focus == mfAudioKeep, s.focus == mfSubsKeep, s.focus == mfForce, s.focus == mfCovers:
+	case s.focus == mfOutput, s.focus == mfAudioKeep, s.focus == mfSubsKeep, s.focus == mfJoint, s.focus == mfForce, s.focus == mfCovers:
 		hint = "␣ Trocar · ↵ Conferir · Esc"
 	}
 	return m.renderScrollableModal(w, h, boxW, muxTitle, lines, hint, focusLine)

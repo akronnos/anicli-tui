@@ -96,25 +96,40 @@ type foundTrack struct {
 	sole bool   // nothing tells its language, but it is all the file has
 }
 
-// found lists every track of one kind in the job's files: those of its
-// sources, then the video's own.
-func (j *Job) found(kind transfer.MuxTrackKind, langs []string) []foundTrack {
+// sourcesOf returns the job's files for one kind of track, and what to take from
+// them. When an Optional source has none, that is what the video's own tracks
+// were to give next to them.
+func (j *Job) sourcesOf(kind transfer.MuxTrackKind, src TrackSource) ([]sourced, TrackSource) {
 	files := j.pair.audio
 	if kind == transfer.MuxSubtitle {
 		files = j.pair.subs
 	}
+	if len(files) == 0 && src.Optional {
+		src.Langs, src.Keep, src.KeepLangs = src.keepLangs(), false, nil
+	}
+	return files, src
+}
+
+// found lists every track of one kind in the job's files: those of its
+// sources, then the video's own.
+func (j *Job) found(kind transfer.MuxTrackKind, src TrackSource) []foundTrack {
+	files, src := j.sourcesOf(kind, src)
 	var out []foundTrack
 	seen := make(map[TrackID]int)
 	for _, f := range append(slices.Clone(files), sourced{j.pair.video, 0}) {
 		all := tracksOf(kind, j.info[f.file])
+		langs := normLangs(src.Langs)
+		if f.src == 0 && len(files) > 0 {
+			langs = src.keepLangs()
+		}
 		for _, t := range all {
 			ft := foundTrack{track: t, kind: kind, from: f.file}
 			if ft.lang == "" && f.nameLang != "" {
 				ft.lang, ft.relabel = f.nameLang, true
 			}
 			// A track without a language can only be the one asked for when
-			// it is the only one.
-			if ft.lang == "" && len(all) == 1 && len(langs) > 0 && (f.src > 0 || len(files) == 0) {
+			// it is the only one, and the source was named for having it.
+			if ft.lang == "" && len(all) == 1 && len(langs) > 0 && (f.src == 0 || !src.Optional) {
 				ft.sole = true
 				if len(langs) == 1 {
 					ft.lang, ft.relabel = langs[0], true
@@ -135,10 +150,7 @@ func (j *Job) found(kind transfer.MuxTrackKind, langs []string) []foundTrack {
 // pick chooses among all, the tracks found of one kind. With languages it
 // takes those, in the order they are listed.
 func (j *Job) pick(kind transfer.MuxTrackKind, all []foundTrack, src TrackSource, langs []string) ([]foundTrack, error) {
-	files := j.pair.audio
-	if kind == transfer.MuxSubtitle {
-		files = j.pair.subs
-	}
+	files, src := j.sourcesOf(kind, src)
 	external := len(files) > 0
 	if !external {
 		files = []sourced{{j.pair.video, 0}}
@@ -157,11 +169,7 @@ func (j *Job) pick(kind transfer.MuxTrackKind, all []foundTrack, src TrackSource
 			if len(langs) == 0 || t.sole || slices.Contains(langs, t.lang) {
 				out = append(out, t)
 			}
-			l := t.lang
-			if l == "" {
-				l = "sem idioma"
-			}
-			if !slices.Contains(have, l) {
+			if l := nonEmpty(t.lang, "sem idioma"); !slices.Contains(have, l) {
 				have = append(have, l)
 			}
 		}
@@ -170,7 +178,10 @@ func (j *Job) pick(kind transfer.MuxTrackKind, all []foundTrack, src TrackSource
 		}
 	}
 	if len(out) == 0 && (external || len(langs) > 0) {
-		return nil, missing
+		if !src.Optional {
+			return nil, missing
+		}
+		j.note(missing.Error())
 	}
 	if len(langs) > 0 {
 		slices.SortStableFunc(out, func(a, b foundTrack) int {
@@ -178,13 +189,54 @@ func (j *Job) pick(kind transfer.MuxTrackKind, all []foundTrack, src TrackSource
 		})
 	}
 	if external && src.Keep {
-		for _, t := range all {
-			if t.id.Source == 0 {
-				out = append(out, t)
-			}
-		}
+		out = append(out, j.keep(kind, all, src.keepLangs())...)
+	}
+	if len(out) == 0 { // an Optional source without them: better the video's than none
+		out = j.keep(kind, all, nil)
+	}
+	if d := normLang(src.Default); d != "" {
+		slices.SortStableFunc(out, func(a, b foundTrack) int { return notLang(a, d) - notLang(b, d) })
 	}
 	return out, nil
+}
+
+func notLang(t foundTrack, lang string) int {
+	if t.lang == lang {
+		return 0
+	}
+	return 1
+}
+
+// keep returns the video's own tracks in langs, or all of them.
+func (j *Job) keep(kind transfer.MuxTrackKind, all []foundTrack, langs []string) []foundTrack {
+	var (
+		out  []foundTrack
+		have []string
+	)
+	for _, t := range all {
+		if t.id.Source != 0 {
+			continue
+		}
+		if len(langs) == 0 || t.sole || slices.Contains(langs, t.lang) {
+			out = append(out, t)
+		}
+		if l := nonEmpty(t.lang, "sem idioma"); !slices.Contains(have, l) {
+			have = append(have, l)
+		}
+	}
+	if len(out) == 0 && len(langs) > 0 {
+		j.note(missingLang(j.pair.video, kind, langs, have).Error())
+	}
+	return out
+}
+
+// keepLangs is which of the video's own tracks stay next to the new ones;
+// empty means any.
+func (t TrackSource) keepLangs() []string {
+	if !t.Keep {
+		return nil
+	}
+	return normLangs(t.KeepLangs)
 }
 
 // build chooses the tracks of every job, without reading anything again.
@@ -207,6 +259,9 @@ func (j *Job) build(opts Options, choice Choice) error {
 	subsErr := b.add(transfer.MuxSubtitle, opts.Subs, choice.kinds[transfer.MuxSubtitle])
 	if err := cmp.Or(audioErr, subsErr); err != nil {
 		return err
+	}
+	if choice == (Choice{}) && !slices.ContainsFunc(j.tracks, func(t foundTrack) bool { return t.id.Source > 0 }) {
+		return fmt.Errorf("as fontes não têm nada do que foi pedido: %s", strings.Join(j.notes, "; "))
 	}
 	j.spec = b.spec
 	return nil
@@ -250,8 +305,9 @@ func (b *specBuilder) attach(input int) {
 // asks for.
 func (b *specBuilder) add(kind transfer.MuxTrackKind, src TrackSource, chosen *kindChoice) error {
 	j := b.job
+	_, src = j.sourcesOf(kind, src)
 	langs := normLangs(src.Langs)
-	all := j.found(kind, langs)
+	all := j.found(kind, src)
 	external := len(src.Targets) > 0
 	var (
 		out []foundTrack
@@ -269,7 +325,14 @@ func (b *specBuilder) add(kind transfer.MuxTrackKind, src TrackSource, chosen *k
 	if kind == transfer.MuxSubtitle && !external {
 		b.attach(0)
 	}
-	def := defaultTrack(out, chosen, len(langs) > 0)
+	first := ""
+	if len(out) > 0 && len(langs) > 0 {
+		first = out[0].lang
+	}
+	if d := normLang(src.Default); d != "" && slices.ContainsFunc(out, func(t foundTrack) bool { return t.lang == d }) {
+		first = d
+	}
+	def := defaultTrack(out, chosen, first)
 	compared := make(map[*file]bool)
 	for i, t := range out {
 		in := b.input(t.from, src.delay(t.id.Source))
@@ -288,7 +351,7 @@ func (b *specBuilder) add(kind transfer.MuxTrackKind, src TrackSource, chosen *k
 		mt := transfer.MuxTrack{
 			Kind: kind, Input: in, Index: t.index, Codec: t.codec,
 			// Tracks left as the video had them keep their flags.
-			SetDefault: external || len(langs) > 0 || chosen != nil,
+			SetDefault: external || first != "" || chosen != nil,
 			Default:    i == def,
 		}
 		if t.relabel {
@@ -305,11 +368,12 @@ func (b *specBuilder) add(kind transfer.MuxTrackKind, src TrackSource, chosen *k
 	return nil
 }
 
-// defaultTrack returns which of out plays by default: the chosen one, or the
-// source's own default if it is among the tracks of the first language (or of
-// the first source, when no language was asked for), or the first of those
-// that is not a forced one.
-func defaultTrack(out []foundTrack, chosen *kindChoice, byLang bool) int {
+// defaultTrack returns which of out plays by default: the chosen one, or one
+// in lang, or else one of the first source. Of several, the first source's
+// own default wins, then its first one that is not forced. In a language that
+// was asked for, a forced track (only signs) comes last even when it is its
+// source's default, as in releases whose default audio is a dub.
+func defaultTrack(out []foundTrack, chosen *kindChoice, lang string) int {
 	if len(out) == 0 {
 		return -1
 	}
@@ -318,15 +382,14 @@ func defaultTrack(out []foundTrack, chosen *kindChoice, byLang bool) int {
 			return i
 		}
 	}
-	first := func(t foundTrack) bool {
-		if byLang {
-			return t.lang == out[0].lang
-		}
-		return t.id.Source == out[0].id.Source
-	}
+	inLang := func(t foundTrack) bool { return lang == "" || t.lang == lang }
+	source := out[max(0, slices.IndexFunc(out, inLang))].id.Source
 	for _, ok := range []func(foundTrack) bool{
-		func(t foundTrack) bool { return t.def && first(t) },
-		func(t foundTrack) bool { return !t.forced && first(t) },
+		func(t foundTrack) bool {
+			return t.def && inLang(t) && t.id.Source == source && (lang == "" || !t.forced)
+		},
+		func(t foundTrack) bool { return !t.forced && inLang(t) && t.id.Source == source },
+		func(t foundTrack) bool { return !t.forced && inLang(t) },
 		func(t foundTrack) bool { return !t.forced },
 	} {
 		if i := slices.IndexFunc(out, ok); i >= 0 {

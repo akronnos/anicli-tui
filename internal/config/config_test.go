@@ -140,3 +140,40 @@ func TestCoverGraphicsValues(t *testing.T) {
 		}
 	}
 }
+
+func TestMuxPresets(t *testing.T) {
+	var s Settings
+	dual, ok := s.FindMuxPreset(" DUAL ")
+	if !ok || !dual.SameSource || len(s.AllMuxPresets()) != 1 {
+		t.Fatalf("dual = %+v, %v", dual, ok)
+	}
+	if s.DeleteMuxPreset("dual") {
+		t.Error("deleted the one that comes with the program")
+	}
+
+	// Saving over it replaces it in place, and deleting that brings it back.
+	changed := dual
+	changed.Audio.Default = "por"
+	s.SetMuxPreset(MuxPreset{Name: "Só legendas", Subs: MuxTracks{Langs: []string{"por"}}})
+	before := s.MuxPresets
+	s.SetMuxPreset(changed)
+	if got, _ := s.FindMuxPreset("dual"); !got.Equal(changed) || got.Equal(dual) || len(s.AllMuxPresets()) != 2 || len(before) != 1 {
+		t.Errorf("after saving: %+v", s.AllMuxPresets())
+	}
+	renamed := changed
+	renamed.Name, renamed.Audio.Langs = "outro nome", []string{"POR"}
+	if !renamed.Equal(changed) {
+		t.Error("the name and the case of a language make no difference to what a preset does")
+	}
+	if !s.DeleteMuxPreset("Dual") || !s.DeleteMuxPreset("só legendas") || len(s.MuxPresets) != 0 {
+		t.Errorf("left after deleting: %+v", s.MuxPresets)
+	}
+	if got, _ := s.FindMuxPreset("dual"); !got.Equal(dual) {
+		t.Errorf("dual = %+v", got)
+	}
+
+	s.MuxPresets = []MuxPreset{{Name: " a "}, {Name: ""}, {Name: "A", SameSource: true}}
+	if got := s.Clamped().MuxPresets; len(got) != 1 || got[0].Name != "a" || got[0].SameSource {
+		t.Errorf("cleaned = %+v", got)
+	}
+}

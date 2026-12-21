@@ -150,7 +150,7 @@ func (m *Model) handleModalWheel(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			} else {
 				m.handleMuxListKey("down")
 			}
-		} else if m.mux.phase == muxForm && !m.mux.typing {
+		} else if m.mux.phase == muxForm && !m.mux.typing && !m.mux.naming {
 			if up {
 				m.mux.moveFocus(-1)
 			} else {

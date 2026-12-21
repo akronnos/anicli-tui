@@ -82,6 +82,11 @@ type Settings struct {
 	// (DHCP). Both describe this device's network, so they are never synced.
 	PlayerShareIP    string `json:"player_share_ip,omitempty"`
 	PlayerShareIface string `json:"player_share_iface,omitempty"`
+	// MuxPresets are the saved ways of choosing tracks for a merge, and
+	// MuxPreset the one the TUI's mux window starts with ("" = none).
+	MuxPresets []MuxPreset `json:"mux_presets,omitempty"`
+	MuxPreset  string      `json:"mux_preset,omitempty"`
+	MuxUpload  bool        `json:"mux_upload,omitempty"` // that window's last output: upload instead of saving
 }
 
 func DefaultDownloadDir() string {
@@ -237,6 +242,8 @@ func (s Settings) Clamped() Settings {
 	if s.PlayerPort < 0 || s.PlayerPort > 65535 {
 		s.PlayerPort = 0
 	}
+	s.MuxPresets = cleanMuxPresets(s.MuxPresets)
+	s.MuxPreset = strings.TrimSpace(s.MuxPreset)
 	s.PlayerShareIP = strings.Trim(strings.TrimSpace(s.PlayerShareIP), "[]")
 	s.PlayerShareIface = strings.TrimSpace(s.PlayerShareIface)
 	switch ip := net.ParseIP(s.PlayerShareIP); {

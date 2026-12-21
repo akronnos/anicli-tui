@@ -36,7 +36,7 @@ func newMuxCmd() *cobra.Command {
 			"comando avisa quando as durações não batem, e --audio-delay/--subs-delay ajustam\n" +
 			"um atraso constante.",
 	}
-	cmd.AddCommand(newMuxDownloadCmd(), newMuxStreamCmd())
+	cmd.AddCommand(newMuxDownloadCmd(), newMuxStreamCmd(), newMuxPresetsCmd())
 	return cmd
 }
 
@@ -51,6 +51,8 @@ const muxExamples = `  # vídeo do Nyaa, dublagem do Anitsu e legendas do AnimeT
   anicli mux %[1]s --video nyaa:1234567 --subs nyaa:7654321 --subs-track "por signs" --subs-track eng%[2]s
   # legendas soltas (.ass/.srt) meio segundo mais cedo, mantendo as do vídeo
   anicli mux %[1]s --video ~/Videos/Frieren --subs ~/Legendas/Frieren --subs-delay -500 --keep-subs%[2]s
+  # predefinição: áudio jpn do vídeo + por da outra fonte, e as legendas das duas
+  anicli mux %[1]s --preset dual --video nyaa:1234567 --subs nyaa:7654321%[2]s
   # só conferir quais episódios formam par
   anicli mux %[1]s --video nyaa:1234567 --audio "remote:gdrive:Letra F/Frieren.tar.enc" --dry-run`
 
@@ -60,7 +62,10 @@ type cliMuxFlags struct {
 	audioTracks           []string
 	subsTracks            []string
 	audioDelay, subsDelay []int
-	keepAudio, keepSubs   bool
+	audioDefault          string
+	subsDefault           string
+	keepAudio, keepSubs   []string
+	preset                string
 	dryRun                bool
 	tempDir               string
 	askPassword           bool
@@ -68,19 +73,33 @@ type cliMuxFlags struct {
 	covers, noCovers      bool
 }
 
-func (f *cliMuxFlags) register(cmd *cobra.Command) {
+// keepAll is the value of --keep-audio and --keep-subs without languages.
+const keepAll = "todos"
+
+// registerTracks adds the flags a preset can hold.
+func (f *cliMuxFlags) registerTracks(cmd *cobra.Command) {
 	fl := cmd.Flags()
+	fl.StringSliceVar(&f.audioLangs, "audio-lang", nil, "Só o áudio nestes idiomas, o primeiro como padrão (ex.: por,jpn)")
+	fl.StringSliceVar(&f.subsLangs, "subs-lang", nil, "Só as legendas nestes idiomas, o primeiro como padrão (ex.: por,eng)")
+	fl.StringSliceVar(&f.keepAudio, "keep-audio", nil, "Manter também o áudio do próprio vídeo: todo, ou --keep-audio=jpn")
+	fl.StringSliceVar(&f.keepSubs, "keep-subs", nil, "Manter também as legendas do próprio vídeo: todas, ou --keep-subs=por,eng")
+	fl.Lookup("keep-audio").NoOptDefVal = keepAll
+	fl.Lookup("keep-subs").NoOptDefVal = keepAll
+	fl.StringVar(&f.audioDefault, "audio-default", "", "Idioma do áudio padrão, que também vem primeiro (ex.: jpn)")
+	fl.StringVar(&f.subsDefault, "subs-default", "", "Idioma da legenda padrão, que também vem primeiro (ex.: por)")
+}
+
+func (f *cliMuxFlags) register(cmd *cobra.Command) {
+	f.registerTracks(cmd)
+	fl := cmd.Flags()
+	fl.StringVar(&f.preset, "preset", "", "Predefinição de faixas (veja `anicli mux presets`); as outras opções prevalecem sobre ela")
 	fl.StringArrayVar(&f.video, "video", nil, "Fonte do vídeo; dá nome aos arquivos gerados (repetível)")
 	fl.StringArrayVar(&f.audio, "audio", nil, "Fonte do áudio (repita para somar fontes; sem ela, fica o áudio do vídeo)")
 	fl.StringArrayVar(&f.subs, "subs", nil, "Fonte das legendas: vídeos ou .ass/.srt/.vtt/.sup (repita para somar fontes; sem ela, ficam as do vídeo)")
-	fl.StringSliceVar(&f.audioLangs, "audio-lang", nil, "Só o áudio nestes idiomas, o primeiro como padrão (ex.: por,jpn)")
-	fl.StringSliceVar(&f.subsLangs, "subs-lang", nil, "Só as legendas nestes idiomas, o primeiro como padrão (ex.: por,eng)")
 	fl.StringArrayVar(&f.audioTracks, "audio-track", nil, "Só estas faixas de áudio, a primeira como padrão: número do --dry-run ou texto (idioma, nome); repetível")
 	fl.StringArrayVar(&f.subsTracks, "subs-track", nil, "Só estas legendas, a primeira como padrão: número do --dry-run ou texto (ex.: 1,3 ou \"por signs\"); repetível")
 	fl.IntSliceVar(&f.audioDelay, "audio-delay", nil, "Atraso do áudio de --audio em ms, um para todas as fontes ou um por fonte (negativo adianta)")
 	fl.IntSliceVar(&f.subsDelay, "subs-delay", nil, "Atraso das legendas de --subs em ms, um para todas as fontes ou um por fonte (negativo adianta)")
-	fl.BoolVar(&f.keepAudio, "keep-audio", false, "Manter também o áudio do próprio vídeo")
-	fl.BoolVar(&f.keepSubs, "keep-subs", false, "Manter também as legendas do próprio vídeo")
 	fl.BoolVar(&f.dryRun, "dry-run", false, "Só mostrar os pares e as faixas, sem mesclar")
 	fl.StringVar(&f.tempDir, "temp-dir", "", "Pasta temporária (padrão: maior disco disponível)")
 	fl.BoolVar(&f.askPassword, "ask-password", false, "Perguntar a senha dos contêineres interativamente")
@@ -95,10 +114,10 @@ func (f *cliMuxFlags) check() error {
 	if len(f.audio) == 0 && len(f.subs) == 0 {
 		return errors.New("informe de onde vem o áudio (--audio) e/ou as legendas (--subs)")
 	}
-	if len(f.audio) == 0 && (len(f.audioDelay) > 0 || f.keepAudio) {
+	if len(f.audio) == 0 && (len(f.audioDelay) > 0 || len(f.keepAudio) > 0) {
 		return errors.New("--audio-delay e --keep-audio valem para a fonte de --audio, que não foi informada")
 	}
-	if len(f.subs) == 0 && (len(f.subsDelay) > 0 || f.keepSubs) {
+	if len(f.subs) == 0 && (len(f.subsDelay) > 0 || len(f.keepSubs) > 0) {
 		return errors.New("--subs-delay e --keep-subs valem para a fonte de --subs, que não foi informada")
 	}
 	if len(f.audioTracks) > 0 && len(f.audioLangs) > 0 {
@@ -108,6 +127,82 @@ func (f *cliMuxFlags) check() error {
 		return errors.New("use --subs-lang ou --subs-track, não os dois")
 	}
 	return nil
+}
+
+// keepFlag reads --keep-audio or --keep-subs: whether to keep the video's
+// tracks, and in which languages.
+func keepFlag(v []string) (keep bool, langs []string) {
+	for _, l := range v {
+		switch strings.ToLower(strings.TrimSpace(l)) {
+		case "false", "":
+			return false, nil
+		case keepAll, "todas", "true":
+			return true, nil
+		}
+		langs = append(langs, l)
+	}
+	return len(langs) > 0, langs
+}
+
+// applyTo changes in t what the flags given say.
+func (f *cliMuxFlags) applyTo(cmd *cobra.Command, kind string, t *config.MuxTracks) {
+	langs, keep, def := f.audioLangs, f.keepAudio, f.audioDefault
+	if kind == "subs" {
+		langs, keep, def = f.subsLangs, f.keepSubs, f.subsDefault
+	}
+	if cmd.Flags().Changed(kind + "-lang") {
+		t.Langs = langs
+	}
+	if cmd.Flags().Changed("keep-" + kind) {
+		t.Keep, t.KeepLangs = keepFlag(keep)
+	}
+	if cmd.Flags().Changed(kind + "-default") {
+		t.Default = def
+	}
+}
+
+// sources says where the audio and the subtitles come from and what to take:
+// what the preset does, with the other flags on top.
+func (f *cliMuxFlags) sources(cmd *cobra.Command, settings config.Settings) (audio, subs mux.TrackSource, err error) {
+	var p config.MuxPreset
+	if f.preset != "" {
+		var ok bool
+		if p, ok = settings.FindMuxPreset(f.preset); !ok {
+			var names []string
+			for _, p := range settings.AllMuxPresets() {
+				names = append(names, p.Name)
+			}
+			return audio, subs, fmt.Errorf("não há a predefinição %q (há: %s)", f.preset, strings.Join(names, ", "))
+		}
+		if p.SameSource && len(f.audio) == 0 {
+			f.audio = f.subs
+			if len(f.audioDelay) == 0 {
+				f.audioDelay = f.subsDelay
+			}
+		} else if p.SameSource && len(f.subs) == 0 {
+			f.subs = f.audio
+			if len(f.subsDelay) == 0 {
+				f.subsDelay = f.audioDelay
+			}
+		}
+	}
+	if err := f.check(); err != nil {
+		return audio, subs, err
+	}
+	f.applyTo(cmd, "audio", &p.Audio)
+	f.applyTo(cmd, "subs", &p.Subs)
+	audio, subs = mux.PresetSources(p, f.audio, f.subs)
+	// Without a source, the languages are about the video's own tracks.
+	for _, own := range []struct {
+		src   *mux.TrackSource
+		langs []string
+	}{{&audio, f.audioLangs}, {&subs, f.subsLangs}} {
+		if len(own.src.Targets) == 0 && len(own.langs) > 0 {
+			own.src.Langs = own.langs
+		}
+	}
+	audio.Delays, subs.Delays = millis(f.audioDelay), millis(f.subsDelay)
+	return audio, subs, nil
 }
 
 func millis(in []int) []time.Duration {
@@ -121,10 +216,11 @@ func millis(in []int) []time.Duration {
 // prepare finds and pairs the sources, and prints the pairs. needPassword
 // asks for the password even when no source is encrypted.
 func (f *cliMuxFlags) prepare(ctx context.Context, cmd *cobra.Command, settings config.Settings, needPassword bool) (plan *mux.Plan, password string, status *statusLine, err error) {
-	if err := f.check(); err != nil {
+	audio, subs, err := f.sources(cmd, settings)
+	if err != nil {
 		return nil, "", nil, err
 	}
-	targets := slices.Concat(f.video, f.audio, f.subs)
+	targets := slices.Concat(f.video, audio.Targets, subs.Targets)
 	needs := player.NeedsFor(targets)
 	reenc := transfer.ReencodeOptionsFromSettings(settings)
 	if dir := strings.TrimSpace(f.tempDir); dir != "" {
@@ -170,8 +266,8 @@ func (f *cliMuxFlags) prepare(ctx context.Context, cmd *cobra.Command, settings 
 	}
 	plan, err = mux.Prepare(ctx, mux.Options{
 		Video:         f.video,
-		Audio:         mux.TrackSource{Targets: f.audio, Langs: f.audioLangs, Delays: millis(f.audioDelay), Keep: f.keepAudio},
-		Subs:          mux.TrackSource{Targets: f.subs, Langs: f.subsLangs, Delays: millis(f.subsDelay), Keep: f.keepSubs},
+		Audio:         audio,
+		Subs:          subs,
 		Resolve:       res,
 		FFmpegBin:     reenc.Bin,
 		Threads:       settings.Threads,
@@ -491,4 +587,102 @@ func newMuxStreamCmd() *cobra.Command {
 	fl.StringVar(&driveChunkSize, "drive-chunk-size", "", "Tamanho de chunk Google Drive do rclone")
 	fl.StringArrayVar(&rcloneFlags, "rclone-flag", nil, "Flag extra repassada ao rclone (repetível)")
 	return cmd
+}
+
+func newMuxPresetsCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "presets",
+		Aliases: []string{"preset", "predefinicoes"},
+		Short:   "Lista, salva e remove predefinições de faixas",
+		Long: "Uma predefinição guarda quais faixas tirar de cada fonte, não as fontes. Use com\n" +
+			"--preset, ou na janela M da TUI, que lembra a última usada.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			settings, err := config.Load()
+			if err != nil {
+				return err
+			}
+			for _, p := range settings.AllMuxPresets() {
+				mark := " "
+				if strings.EqualFold(p.Name, settings.MuxPreset) {
+					mark = "*"
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n    %s\n", mark, p.Name, mux.DescribePreset(p))
+			}
+			return nil
+		},
+	}
+	cmd.AddCommand(newMuxPresetsSaveCmd(), newMuxPresetsRemoveCmd())
+	return cmd
+}
+
+func newMuxPresetsSaveCmd() *cobra.Command {
+	var (
+		flags cliMuxFlags
+		same  bool
+	)
+	cmd := &cobra.Command{
+		Use:   "save <nome>",
+		Short: "Salva uma predefinição (as opções não informadas ficam como estavam)",
+		Example: `  # áudio jpn do vídeo + eng da outra fonte, legendas só da outra fonte
+  anicli mux presets save dual-eng --same-source --audio-lang eng --keep-audio=jpn --audio-default jpn --subs-default eng
+  # mudar só o áudio padrão da que vem com o programa
+  anicli mux presets save dual --audio-default por`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := strings.TrimSpace(args[0])
+			if name == "" {
+				return errors.New("informe o nome da predefinição")
+			}
+			settings, err := config.Load()
+			if err != nil {
+				return err
+			}
+			p, ok := settings.FindMuxPreset(name)
+			if !ok {
+				p.Name = name
+			}
+			if cmd.Flags().Changed("same-source") {
+				p.SameSource = same
+			}
+			flags.applyTo(cmd, "audio", &p.Audio)
+			flags.applyTo(cmd, "subs", &p.Subs)
+			settings.SetMuxPreset(p)
+			if err := config.Save(settings); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Predefinição %q salva. %s\n", p.Name, mux.DescribePreset(p))
+			return nil
+		},
+	}
+	flags.registerTracks(cmd)
+	cmd.Flags().BoolVar(&same, "same-source", false, "Uma fonte só para áudio e legendas")
+	return cmd
+}
+
+func newMuxPresetsRemoveCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "rm <nome>",
+		Aliases: []string{"remove", "delete"},
+		Short:   "Remove uma predefinição salva (a que vem com o programa volta ao original)",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			settings, err := config.Load()
+			if err != nil {
+				return err
+			}
+			if !settings.DeleteMuxPreset(args[0]) {
+				return fmt.Errorf("não há predefinição salva com o nome %q", args[0])
+			}
+			if _, ok := settings.FindMuxPreset(args[0]); ok {
+				fmt.Fprintf(cmd.OutOrStdout(), "Predefinição %q de volta ao original.\n", args[0])
+			} else {
+				fmt.Fprintf(cmd.OutOrStdout(), "Predefinição %q removida.\n", args[0])
+				if strings.EqualFold(settings.MuxPreset, strings.TrimSpace(args[0])) {
+					settings.MuxPreset = ""
+				}
+			}
+			return config.Save(settings)
+		},
+	}
 }

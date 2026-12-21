@@ -738,7 +738,7 @@ func NewModel(ctx context.Context) *Model {
 		paletteIn:         newPaletteInput(),
 		frame:             newFrameInfo(),
 		cover:             newCoverState(),
-		mux:               newMuxState(),
+		mux:               newMuxState(settings.MuxUpload),
 		coverFetch:        fetchCoverData,
 	}
 }

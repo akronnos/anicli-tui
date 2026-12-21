@@ -1,11 +1,14 @@
 package mux
 
 import (
+	"context"
+	"fmt"
 	"path"
 	"slices"
 	"strings"
 	"testing"
 
+	"anicli-tui/internal/config"
 	"anicli-tui/internal/player"
 )
 
@@ -230,5 +233,38 @@ func TestLanguages(t *testing.T) {
 		if rest, lang := splitLangSuffix(in); rest != want[0] || lang != want[1] {
 			t.Errorf("splitLangSuffix(%q) = %q, %q, want %q", in, rest, lang, want)
 		}
+	}
+}
+
+// One source for both roles does not have to have both for every episode.
+func TestPairFilesOptional(t *testing.T) {
+	audio, subs := testRole("áudio", []string{"D - 01.mkv", "D - 02.mkv"}), testRole("legenda", []string{"L - 01.srt", "L - 03.srt"})
+	audio.optional, subs.optional = true, true
+	pairs, left := pairFiles(testFiles("Show - 01.mkv", "Show - 02.mkv", "Show - 03.mkv", "Show - 04.mkv"), audio, subs)
+	var got []string
+	for _, p := range pairs {
+		got = append(got, fmt.Sprintf("%s %d %d %s", p.video.key, len(p.audio), len(p.subs), strings.Join(p.notes, "; ")))
+	}
+	for _, u := range left {
+		got = append(got, "- "+u.Name+": "+u.Reason)
+	}
+	want := []string{"E01 1 1 ", "E02 1 0 sem legenda para E02", "E03 0 1 sem áudio para E03", "- Show - 04.mkv: sem áudio para E04; sem legenda para E04"}
+	for i, g := range got { // a source that has other episodes says which one it lacks
+		got[i] = strings.NewReplacer("sem áudio para E03 em fonte 1; ", "", "sem legenda para E02 em fonte 1; ", "", "sem áudio para E04 em fonte 1; ", "", "sem legenda para E04 em fonte 1; ", "").Replace(g)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestSharedSourceWithNothingToTake(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir+"/v/Show - 01.mkv", "x")
+	write(t, dir+"/o/leia.txt", "x")
+	dual, _ := config.Settings{}.FindMuxPreset("dual")
+	audio, subs := PresetSources(dual, nil, []string{dir + "/o"})
+	_, err := Prepare(context.Background(), Options{Video: []string{dir + "/v"}, Audio: audio, Subs: subs, Resolve: player.ResolveOptions{TempDir: t.TempDir()}})
+	if err == nil || !strings.Contains(err.Error(), "nenhum vídeo ou áudio") {
+		t.Errorf("err = %v", err)
 	}
 }
