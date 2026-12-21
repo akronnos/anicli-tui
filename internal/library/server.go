@@ -39,6 +39,7 @@ import (
 	"anicli-tui/internal/library/smb"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
+	"anicli-tui/internal/watch"
 )
 
 const (
@@ -70,6 +71,9 @@ type Options struct {
 	// may change while the library is on.
 	Sources func() Sources
 	OnBytes func(n int64)
+	// Watch follows what apps play, and has the folder "Continuar
+	// assistindo" list what is being watched (nil = neither).
+	Watch *watch.Store
 }
 
 // Server is a library that is on.
@@ -132,6 +136,9 @@ func serve(ctx context.Context, ln *player.Listener, opts Options) *Server {
 		opened:  make(map[*source]bool),
 	}
 	s.share.Store(&ln.ShareHost)
+	if opts.Watch != nil {
+		s.streams.SetWatch(opts.Watch.Hook)
+	}
 	s.top = s.folder(0, s.root)
 	web := split(sctx, ln, smb.New(Share, User, opts.Password, files{s}))
 	s.http = &http.Server{

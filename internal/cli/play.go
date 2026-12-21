@@ -17,6 +17,7 @@ import (
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
+	"anicli-tui/internal/watch"
 )
 
 func newPlayCmd() *cobra.Command {
@@ -29,6 +30,8 @@ func newPlayCmd() *cobra.Command {
 		shareIP       string
 		port          int
 		start         int
+		from          string
+		next          bool
 		askPassword   bool
 		passwordStdin bool
 	)
@@ -143,15 +146,26 @@ func newPlayCmd() *cobra.Command {
 			for _, w := range lib.Warnings {
 				fmt.Fprintf(os.Stderr, "Aviso: %s\n", w)
 			}
+			if i := player.FocusIndex(lib.Items, from); from != "" && i >= 0 {
+				start = i + 1
+				if next && i+1 < len(lib.Items) {
+					start++
+				} else if next {
+					fmt.Fprintln(os.Stderr, "Esse era o último episódio da pasta.")
+				}
+			}
 			if start < 1 || start > len(lib.Items) {
 				lib.Close()
 				return fmt.Errorf("--start %d fora do intervalo (1–%d)", start, len(lib.Items))
 			}
 
+			store := watch.Open()
+			defer func() { _ = store.Flush() }()
 			sess, err := player.Serve(ctx, lib, player.ServeOptions{
 				Bind:    settings.PlayerBind,
 				Port:    settings.PlayerPort,
 				ShareIP: shareAddr,
+				Watch:   store.Hook,
 			})
 			if err != nil {
 				return err
@@ -258,6 +272,8 @@ func newPlayCmd() *cobra.Command {
 	cmd.Flags().StringVar(&shareIP, "ip", "", "IP ou interface (ex.: tailscale0) posto nas URLs para outros dispositivos; implica --lan")
 	cmd.Flags().IntVar(&port, "port", 0, "Porta fixa do servidor (0 = aleatória)")
 	cmd.Flags().IntVar(&start, "start", 1, "Começar pelo item N da playlist (1 = primeiro)")
+	cmd.Flags().StringVar(&from, "from", "", "Começar pelo item deste alvo (ex.: o episódio em que parou)")
+	cmd.Flags().BoolVar(&next, "next", false, "Com --from, começar pelo item seguinte a ele")
 	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha do .tar.enc interativamente")
 	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha do .tar.enc do stdin")
 	return cmd

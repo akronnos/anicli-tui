@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,10 +31,49 @@ const (
 
 const containerExt = ".tar.enc"
 
+// continuing is an anime being watched, for the folder "Continuar
+// assistindo": its folder there shows its episodes from where to go on.
+type continuing struct {
+	Anime string    // its name
+	Dir   string    // target of the folder its episodes are in
+	From  string    // the file in Dir to start from
+	After bool      // start after From instead: it was watched
+	At    time.Time // when it was played last
+}
+
+// The folder that lists the anime being watched, and how many and how long.
+const (
+	continueFolder = "Continuar assistindo"
+	continueMax    = 40
+	continueFor    = 90 * 24 * time.Hour
+)
+
+// beingWatched lists what goes in "Continuar assistindo". Torrents are left
+// out, as everywhere in the library.
+func (s *Server) beingWatched() []continuing {
+	if s.opts.Watch == nil {
+		return nil
+	}
+	var out []continuing
+	for _, c := range s.opts.Watch.Continuing() {
+		if len(out) == continueMax || time.Since(c.Last.At) > continueFor {
+			break
+		}
+		if kind, _, _, ok := player.Locate(c.Last.Target); !ok || kind == player.SourceTorrent || c.Last.Dir == "" {
+			continue
+		}
+		out = append(out, continuing{Anime: c.Anime, Dir: c.Last.Dir, From: c.Last.Name(), After: c.Next(), At: c.Last.At})
+	}
+	return out
+}
+
 // root lists what there is to watch from.
 func (s *Server) root(context.Context) ([]child, error) {
 	from := s.opts.Sources()
 	var out []child
+	if len(s.beingWatched()) > 0 {
+		out = append(out, child{real: continueFolder, entry: s.intern("continue", func() *entry { return s.folder(0, s.continuing) })})
+	}
 	if from.Client != nil {
 		if !from.Client.IsPublicOnly() {
 			out = append(out, child{entry: s.cloudDir(""), real: "Anitsu"})
@@ -216,6 +256,50 @@ func (s *Server) container(target string, size int64, parts int, total int64, mo
 		e.inside = inside
 		return e
 	})
+}
+
+// continuing lists a folder for each anime being watched.
+func (s *Server) continuing(context.Context) ([]child, error) {
+	var out []child
+	for _, c := range s.beingWatched() {
+		key := "continue\x00" + c.Dir + "\x00" + c.From + "\x00" + strconv.FormatBool(c.After)
+		out = append(out, child{real: c.Anime, mod: c.At, entry: s.intern(key, func() *entry {
+			return s.folder(0, func(ctx context.Context) ([]child, error) { return s.goingOn(ctx, c) })
+		})})
+	}
+	return out, nil
+}
+
+// goingOn lists the files of c's folder from the one to go on with: what
+// apps play next and before is what comes next and before there.
+func (s *Server) goingOn(ctx context.Context, c continuing) ([]child, error) {
+	dir, err := s.target(ctx, c.Dir)
+	if err != nil {
+		return nil, err
+	}
+	if !dir.dir {
+		return nil, fs.ErrNotExist
+	}
+	kids, err := dir.children(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	// "ep02.pt-BR.ass" goes with "ep02.mkv".
+	stem := strings.TrimSuffix(c.From, path.Ext(c.From)) + "."
+	var out []child
+	for _, k := range kids {
+		if k.dir {
+			continue
+		}
+		n := paths.NaturalCompare(k.real, c.From)
+		if strings.HasPrefix(k.real, stem) {
+			n = 0
+		}
+		if n > 0 || n == 0 && !c.After {
+			out = append(out, k)
+		}
+	}
+	return out, nil
 }
 
 func (s *Server) savedLists(context.Context) ([]child, error) {

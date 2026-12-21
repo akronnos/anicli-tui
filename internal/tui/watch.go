@@ -1,0 +1,255 @@
+package tui
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"anicli-tui/internal/mal"
+	"anicli-tui/internal/watch"
+)
+
+// watchState is the window "Continuar assistindo": the anime being watched,
+// here and on the phone, with what MAL could be told of them.
+type watchState struct {
+	cur  int
+	rows []watchRow
+	busy bool // MAL is being updated
+}
+
+type watchRow struct {
+	c       watch.Continue
+	props   []watch.Proposal
+	pending int // episodes watched that MAL wasn't told of
+}
+
+type msgWatchEvent struct{ ev watch.Event }
+
+type msgWatchMAL struct {
+	anime    string
+	props    []watch.Proposal
+	statuses []mal.ListStatus // one for each proposal MAL took
+	err      error
+}
+
+// waitWatch hears the next episode that begins or ends.
+func (m *Model) waitWatch() tea.Cmd {
+	if m.watch == nil {
+		return nil
+	}
+	ch, ctx := m.watch.Changes(), m.ctx
+	return func() tea.Msg {
+		select {
+		case ev := <-ch:
+			return msgWatchEvent{ev}
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
+func (m *Model) handleWatchEvent(ev watch.Event) tea.Cmd {
+	if m.modal == ModalWatch {
+		m.refreshWatch()
+	}
+	if ev.Finished {
+		msg := "Assistido: " + ev.Episode.Anime + " " + ev.Episode.Label()
+		if props := m.proposalsFor(ev.Episode.Anime); len(props) > 0 {
+			msg += " · W atualiza o MAL"
+		}
+		m.setToast(msg, false)
+	}
+	return m.waitWatch()
+}
+
+// proposalsFor works out what MAL could be told of anime's watched episodes.
+// Episodes MAL already counts are marked as told.
+func (m *Model) proposalsFor(anime string) []watch.Proposal {
+	if !m.malConnected || m.watch == nil {
+		return nil
+	}
+	var eps []watch.Episode
+	for _, e := range m.watch.Pending() {
+		if strings.EqualFold(e.Anime, anime) {
+			eps = append(eps, e)
+		}
+	}
+	if len(eps) == 0 {
+		return nil
+	}
+	cands := watch.Candidates(anime, m.malMatched, m.allCatalogEntries(), m.malRelations)
+	if len(m.malRaw) > 0 { // the list is known: what it counts needs no asking
+		m.watch.SetMAL(anime, watch.Accounted(eps, cands), watch.MALDone)
+	}
+	return watch.Propose(eps, cands)
+}
+
+func (m *Model) refreshWatch() {
+	w := &m.watchUI
+	w.rows = w.rows[:0]
+	if m.watch == nil {
+		return
+	}
+	pending := make(map[string]int)
+	for _, e := range m.watch.Pending() {
+		pending[strings.ToLower(e.Anime)]++
+	}
+	for _, c := range m.watch.Continuing() {
+		row := watchRow{c: c, pending: pending[strings.ToLower(c.Anime)]}
+		if row.pending > 0 {
+			row.props = m.proposalsFor(c.Anime)
+		}
+		w.rows = append(w.rows, row)
+	}
+	w.cur = min(w.cur, max(0, len(w.rows)-1))
+}
+
+func (m *Model) openWatch() {
+	m.modal = ModalWatch
+	m.modalScroll = 0
+	m.watchUI.cur = 0
+	m.refreshWatch()
+}
+
+func (m *Model) handleWatchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	w := &m.watchUI
+	var row *watchRow
+	if w.cur < len(w.rows) {
+		row = &w.rows[w.cur]
+	}
+	switch msg.String() {
+	case "esc", "q", "W":
+		m.modal = ModalNone
+	case "up", "k":
+		w.cur = max(0, w.cur-1)
+	case "down", "j":
+		w.cur = min(max(0, len(w.rows)-1), w.cur+1)
+	case "enter", "P", "l", "right":
+		if row != nil {
+			return m, m.continueWatching(row.c)
+		}
+	case "m":
+		switch {
+		case row == nil:
+		case w.busy:
+			m.setToast("O MAL ainda está sendo atualizado", false)
+		case !m.malConnected:
+			m.setToast("Conecte o MyAnimeList na aba 4 MAL", true)
+		case len(row.props) == 0:
+			m.setToast("Nada a atualizar no MAL para "+row.c.Anime, false)
+		default:
+			w.busy = true
+			m.setToast("Atualizando o MyAnimeList…", false)
+			return m, m.cmdWatchMAL(row.c.Anime, row.props)
+		}
+	case "n":
+		if row != nil && row.pending > 0 {
+			m.watch.SetMAL(row.c.Anime, func(watch.Episode) bool { return true }, watch.MALSkipped)
+			m.setToast("O MAL fica como está para "+row.c.Anime, false)
+			m.refreshWatch()
+		}
+	case "x", "delete":
+		if row != nil {
+			m.watch.Hide(row.c.Anime)
+			m.setToast(row.c.Anime+" saiu da lista; volta se você assistir de novo", false)
+			m.refreshWatch()
+		}
+	}
+	return m, nil
+}
+
+// continueWatching plays on: the episode after the last one, or the last one
+// again.
+func (m *Model) continueWatching(c watch.Continue) tea.Cmd {
+	targets := []string{c.Last.Dir}
+	if c.Last.Dir == "" {
+		targets = []string{c.Last.Target}
+	}
+	return m.startPlay(playRequest{targets: targets, focus: c.Last.Target, after: c.Next(), label: c.Anime, ret: ModalWatch})
+}
+
+func (m *Model) cmdWatchMAL(anime string, props []watch.Proposal) tea.Cmd {
+	client, ctx := m.malClient, m.ctx
+	return func() tea.Msg {
+		out := msgWatchMAL{anime: anime, props: props}
+		if client == nil {
+			out.err = mal.ErrNoSession
+			return out
+		}
+		for _, p := range props {
+			to := p.To
+			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			st, err := client.UpdateAnimeStatus(ctx, p.Node.ID, mal.UpdateInput{Status: p.Status, EpisodesWatched: &to})
+			cancel()
+			if err != nil {
+				out.err = err
+				break
+			}
+			out.statuses = append(out.statuses, st)
+		}
+		return out
+	}
+}
+
+func (m *Model) handleWatchMAL(msg msgWatchMAL) {
+	m.watchUI.busy = false
+	var done []string
+	for i, st := range msg.statuses {
+		p := msg.props[i]
+		found := false
+		for j := range m.malRaw {
+			if m.malRaw[j].Node.ID == p.Node.ID {
+				m.malRaw[j].ListStatus, found = st, true
+				break
+			}
+		}
+		if !found {
+			m.malRaw = append([]mal.UserAnimeItem{{Node: p.Node, ListStatus: st}}, m.malRaw...)
+		}
+		m.watch.SetMAL(msg.anime, p.Covers, watch.MALDone)
+		done = append(done, p.Describe())
+	}
+	if len(msg.statuses) > 0 {
+		m.rematchMAL()
+	}
+	if msg.err != nil {
+		m.setToast("MAL: "+msg.err.Error(), true)
+	} else {
+		m.setToast("MAL atualizado: "+strings.Join(done, "; "), false)
+	}
+	m.refreshWatch()
+}
+
+func (m *Model) viewWatchModal(w, h, boxW, _ int) string {
+	ws := &m.watchUI
+	now := time.Now()
+	lines := []string{styleMuted.Render("O que você está vendo, com P aqui ou pela biblioteca no celular (pasta Continuar assistindo)."), ""}
+	pendingAny := false
+	focusLine := -1
+	for i, row := range ws.rows {
+		pendingAny = pendingAny || row.pending > 0
+		if i == ws.cur { // whole: nothing else shows the name
+			focusLine = len(lines)
+			lines = append(lines, styleAccent.Render("› "+row.c.Anime))
+		} else {
+			lines = append(lines, styleRowNormal.Render("  "+row.c.Anime))
+		}
+		lines = append(lines, styleDim.Render("  "+row.c.Status()+" · "+watch.Ago(row.c.Last.At, now)))
+		for _, p := range row.props {
+			lines = append(lines, styleAmber.Render("  MAL: "+p.Describe()))
+		}
+		if row.pending > 0 && len(row.props) == 0 && m.malConnected {
+			lines = append(lines, styleDim.Render("  MAL: não sei a que entrada estes episódios são (n deixa como está)"))
+		}
+	}
+	if len(ws.rows) == 0 {
+		lines = append(lines, styleMuted.Render("Nada ainda. O que você assistir com P, ou pela biblioteca (B) no celular ou na TV, aparece aqui."))
+	}
+	if pendingAny && !m.malConnected {
+		lines = append(lines, "", styleMuted.Render("Conecte o MyAnimeList na aba 4 para atualizar o que você assistiu."))
+	}
+	hint := "↵ Assistir · m MAL · x Tirar · Esc"
+	return m.renderScrollableModal(w, h, boxW, "Continuar assistindo", lines, hint, focusLine)
+}

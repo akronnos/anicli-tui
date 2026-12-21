@@ -15,6 +15,7 @@ import (
 	"anicli-tui/internal/library"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
+	"anicli-tui/internal/watch"
 )
 
 func newLibraryCmd() *cobra.Command {
@@ -91,7 +92,10 @@ func newLibraryCmd() *cobra.Command {
 				port = settings.LibraryPort
 			}
 			archive.EnableRemoteListDaemon(true) // stopped by Execute, with the serve pool
+			store := watch.Open()
+			defer func() { _ = store.Flush() }()
 			srv, err := library.Start(ctx, library.Options{
+				Watch:    store,
 				Bind:     bind,
 				Port:     port,
 				ShareIP:  share,
@@ -122,6 +126,11 @@ func newLibraryCmd() *cobra.Command {
 				select {
 				case <-srv.Done():
 					on = false
+				case ev := <-store.Changes():
+					if ev.Finished {
+						status.Clear()
+						fmt.Fprintf(os.Stderr, "Assistido: %s %s (o MAL: anicli continuar mal)\n", ev.Episode.Anime, ev.Episode.Label())
+					}
 				case <-tick.C:
 					st := srv.Stats()
 					speed = speed*0.6 + float64(st.Served-last)*0.4

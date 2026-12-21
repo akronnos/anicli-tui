@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"anicli-tui/internal/watch"
 	"errors"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 
@@ -107,6 +109,17 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 			m.remotes.room = map[string]string{"gdrive:Animes": "1,20 GiB livres de 15,00 GiB", "gdrive-da-outra-conta:Animes": "espaço livre desconhecido"}
 		}},
 		{"remotes adding", func(m *Model) { m.openRemotes() }},
+		{"watching", func(m *Model) {
+			m.watch = watch.New(filepath.Join(t.TempDir(), "watch.json"), nil)
+			m.watch.Put(watch.Episode{Anime: "Kage no Jitsuryokusha ni Naritakute! 2nd Season", Rel: "S2/ep05.mkv", Season: 2, Number: "5", Watched: true})
+			m.watch.Put(watch.Episode{Anime: "Ano", Rel: "OVA/ova1.mkv", Number: "1", Kind: "ova", Duration: 1500, Position: 700, At: time.Now().Add(-26 * time.Hour)})
+			m.malConnected = false
+			m.openWatch()
+		}},
+		{"watching, nothing yet", func(m *Model) {
+			m.watch = watch.New(filepath.Join(t.TempDir(), "watch.json"), nil)
+			m.openWatch()
+		}},
 		{"remote warning", func(m *Model) {
 			m.tab, m.settings.DefaultRemote, m.remoteDir = TabRemote, "gdrive:Animes", "gdrive:Animes"
 			m.remoteWarn = "gdrive2:Animes não respondeu: demorou demais"

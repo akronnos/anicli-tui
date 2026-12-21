@@ -17,6 +17,7 @@
 - Setting default password
 - Default remote cloud path
 - option to spread the backup over several remotes, shown together
+- watch progress (TUI, `play`, the phone library), "continue watching" and MAL updates that ask first
 
 ## Functionality
 - Narrow terminals support (9:20)

@@ -1,6 +1,7 @@
 package library
 
 import (
+	"anicli-tui/internal/watch"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -611,4 +612,33 @@ func TestBackupOnSeveralRemotes(t *testing.T) {
 	l.wantBytes("/Backup/Letra F/Frieren/ep01.mkv", ep1)
 	l.wantBytes("/Backup/Letra F/Frieren/ep02.mkv", ep2)
 	l.wantBytes("/Backup/Letra A/Akira/filme.mkv", other)
+}
+
+func TestContinueWatching(t *testing.T) {
+	l := start(t, Sources{})
+	dl := t.TempDir()
+	show := filepath.Join(dl, "Sousou no Frieren", "S1")
+	if err := os.MkdirAll(show, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, ep := range []string{"ep01.mkv", "ep02.mkv", "ep02.ass", "ep03.mkv", "ep10.mkv"} {
+		if err := os.WriteFile(filepath.Join(show, ep), []byte(ep), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := watch.New(filepath.Join(t.TempDir(), "watch.json"), nil)
+	l.opts.Watch = store
+	l.from = Sources{LocalDir: dl}
+	l.wantLs("/", "Baixados/")
+
+	ep2 := filepath.Join(show, "ep02.mkv")
+	store.Put(watch.Episode{Anime: "Sousou no Frieren", Rel: "S1/ep02.mkv", Target: ep2, Dir: show, At: time.Now().Add(-time.Hour)})
+	store.Put(watch.Episode{Anime: "Torrent", Rel: "ep01.mkv", Target: "nyaa:1|ep01.mkv", Dir: "nyaa:1", At: time.Now()})
+	l.wantLs("/", "Continuar assistindo/", "Baixados/")
+	l.wantLs("/Continuar assistindo", "Sousou no Frieren/")
+	l.wantLs("/Continuar assistindo/Sousou no Frieren", "ep02.mkv 8", "ep02.ass 8", "ep03.mkv 8", "ep10.mkv 8")
+	l.wantBytes("/Continuar assistindo/Sousou no Frieren/ep03.mkv", []byte("ep03.mkv"))
+
+	store.Put(watch.Episode{Anime: "Sousou no Frieren", Rel: "S1/ep02.mkv", Target: ep2, Dir: show, Watched: true, At: time.Now().Add(-time.Hour)})
+	l.wantLs("/Continuar assistindo/Sousou no Frieren", "ep03.mkv 8", "ep10.mkv 8")
 }

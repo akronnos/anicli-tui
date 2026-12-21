@@ -50,6 +50,7 @@ func (m *Model) startLibrary() bool {
 		Password: m.settings.LibraryPassword,
 		Sources:  func() library.Sources { return *m.librarySources.Load() },
 		OnBytes:  l.tracker.AddBytes,
+		Watch:    m.watch,
 	})
 	if err != nil {
 		l.err = err.Error()

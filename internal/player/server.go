@@ -149,6 +149,8 @@ type ServeOptions struct {
 	// stream starts: the headers and indexes of many files instead of the
 	// last stretch of one.
 	CacheHeadBytes int64
+	// Watch hears what the player reads of each item (watch progress).
+	Watch Watcher
 }
 
 // Stats is a snapshot of the server activity.
@@ -243,6 +245,7 @@ func Serve(ctx context.Context, lib *Library, opts ServeOptions) (*Session, erro
 	if s.streams.cache != nil {
 		s.streams.cache.head = opts.CacheHeadBytes
 	}
+	s.streams.SetWatch(opts.Watch)
 	s.shareHost.Store(&ln.ShareHost)
 	s.srv = &http.Server{
 		Handler:           s,

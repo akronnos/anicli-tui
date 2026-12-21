@@ -12,6 +12,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -446,6 +447,51 @@ func TestReadsAtTheEnd(t *testing.T) {
 	c.do(stEndOfFile, cmdRead, readBody(id, 1<<62, 1))
 	c.do(stInvalidParameter, cmdRead, readBody(id, -1, 1))
 	c.do(stInvalidParameter, cmdRead, readBody(id, 0, maxRead+1))
+}
+
+// counted counts the sources a tree opens and closes.
+type counted struct {
+	tree
+	opened, closed atomic.Int32
+}
+
+type countedFile struct {
+	io.ReadSeekCloser
+	c *counted
+}
+
+func (f countedFile) Close() error {
+	f.c.closed.Add(1)
+	return f.ReadSeekCloser.Close()
+}
+
+func (c *counted) Open(ctx context.Context, name string) (io.ReadSeekCloser, error) {
+	c.opened.Add(1)
+	rs, err := c.tree.Open(ctx, name)
+	return countedFile{rs, c}, err
+}
+
+// A file's source stays open until the app closes the file, even once it
+// read to the end: that is how the library tells it stopped playing.
+func TestOneSourceUntilClosed(t *testing.T) {
+	data := content(1000)
+	files := &counted{tree: tree{"": nil, "ep.mkv": data}}
+	c := dial(t, files)
+	c.signIn(ok, "senha")
+	c.connect()
+	id := c.open("ep.mkv")
+	c.do(ok, cmdRead, readBody(id, 900, maxRead)) // short of what it asks
+	c.do(stEndOfFile, cmdRead, readBody(id, 1000, 1))
+	if msg := c.do(ok, cmdRead, readBody(id, 0, 10)); !bytes.Equal(msg[headerLen+16:], data[:10]) {
+		t.Errorf("first bytes = %x", msg[headerLen+16:])
+	}
+	if o, cl := files.opened.Load(), files.closed.Load(); o != 1 || cl != 0 {
+		t.Errorf("before the close: %d opened, %d closed", o, cl)
+	}
+	c.do(ok, cmdClose, closeBody(id))
+	if o, cl := files.opened.Load(), files.closed.Load(); o != 1 || cl != 1 {
+		t.Errorf("after it: %d opened, %d closed", o, cl)
+	}
 }
 
 func TestNothingBeforeSigningIn(t *testing.T) {

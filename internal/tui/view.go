@@ -1026,6 +1026,9 @@ func (m *Model) viewModal(w, h int) string {
 	case ModalRemotes:
 		return m.viewRemotesModal(w, h, boxW, innerW)
 
+	case ModalWatch:
+		return m.viewWatchModal(w, h, boxW, innerW)
+
 	case ModalCover:
 		return m.viewCoverModal(w, h)
 

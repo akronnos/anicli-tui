@@ -254,6 +254,7 @@ func globalBinds() []keyBind {
 		kb("?", "?", "Ajuda", "Ajuda completa"),
 		kb("M", "M", "", "Juntar vídeo, áudio e legendas de fontes diferentes (mux)"),
 		kb("B", "B", "", "Biblioteca: ver o acervo e o backup no celular/TV (SMB ou WebDAV)"),
+		kb("W", "W", "", "Continuar assistindo: o próximo episódio do que você está vendo, e o MAL"),
 		kb("N", "N", "", "Buscar torrents no Nyaa"),
 		kb("A", "A", "", "Buscar releases no AnimeTosho"),
 		kb("I", "I", "", "Ver texto completo do item em foco"),

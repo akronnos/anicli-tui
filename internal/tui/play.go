@@ -41,6 +41,7 @@ type playState struct {
 	job         *TransferJob
 	label       string
 	focus       string
+	after       bool
 	loading     bool
 	err         string
 	warnings    []string
@@ -61,6 +62,7 @@ type playState struct {
 type playRequest struct {
 	targets []string
 	focus   string           // origin of the item to start from (episode under the cursor)
+	after   bool             // start from the item after focus instead (it was watched)
 	label   string           // session label ("" = derived from targets)
 	sizes   map[string]int64 // sizes already listed by the tab (skips probes)
 	ret     ModalKind        // modal to return to on Esc
@@ -134,6 +136,7 @@ func (m *Model) startPlay(req playRequest) tea.Cmd {
 		job:         job,
 		label:       label,
 		focus:       req.focus,
+		after:       req.after,
 		loading:     true,
 		launcher:    launcher,
 		returnModal: req.ret,
@@ -183,6 +186,7 @@ func (m *Model) cmdPlayResolve(seq int, ctx context.Context, job *TransferJob, t
 	}
 	tracker := job.Tracker
 	lanAddrs := m.lanAddrsFunc()
+	store := m.watch
 	wg := &m.playWG
 	wg.Add(1)
 	return func() tea.Msg {
@@ -226,6 +230,7 @@ func (m *Model) cmdPlayResolve(seq int, ctx context.Context, job *TransferJob, t
 			Port:    settings.PlayerPort,
 			ShareIP: shareIP,
 			OnBytes: tracker.AddBytes,
+			Watch:   store.Hook,
 		})
 		if err != nil {
 			wg.Done()
@@ -284,6 +289,11 @@ func (m *Model) onPlayReady(msg msgPlayReady) tea.Cmd {
 	if p.focus != "" {
 		if i := player.FocusIndex(items, p.focus); i >= 0 {
 			p.cur = i
+			if p.after && i+1 < len(items) {
+				p.cur = i + 1
+			} else if p.after {
+				m.setToast("Esse era o último episódio da pasta", false)
+			}
 		}
 	}
 	p.job.Tracker.SetStage(transfer.StageStreaming, fmt.Sprintf("Servindo %s · %s", nItens(len(items)), playScope(msg.sess)))

@@ -34,6 +34,7 @@ import (
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/termimg"
 	"anicli-tui/internal/transfer"
+	"anicli-tui/internal/watch"
 )
 
 type Tab int
@@ -80,6 +81,7 @@ const (
 	ModalMux
 	ModalLibrary
 	ModalRemotes
+	ModalWatch
 )
 
 type TransferJob struct {
@@ -467,6 +469,8 @@ type Model struct {
 	remoteErr          string
 	remoteWarn         string // what the listing lacks
 	remotes            remotesState
+	watch              *watch.Store // what was watched (watch.Open)
+	watchUI            watchState
 	remoteSpaceFn      func(ctx context.Context, remote string) (archive.Space, error) // nil: archive.RemoteSpace (tests swap it)
 	remoteEntries      []archive.RemoteEntry
 	remoteVis          []archive.RemoteEntry
@@ -703,6 +707,7 @@ func NewModel(ctx context.Context) *Model {
 		width:             80,
 		height:            24,
 		settings:          settings,
+		watch:             watch.Open(),
 		authLoading:       true,
 		tab:               TabBrowser,
 		selected:          make(map[string]bool),
@@ -765,6 +770,7 @@ func (m *Model) Init() tea.Cmd {
 		m.cmdInitMAL(),
 		m.cmdLoadLists(),
 		m.scheduleTick(),
+		m.waitWatch(),
 	)
 }
 
@@ -1597,6 +1603,13 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case msgAppSyncDone:
 		return m, m.handleAppSyncDone(msg)
 
+	case msgWatchEvent:
+		return m, m.handleWatchEvent(msg.ev)
+
+	case msgWatchMAL:
+		m.handleWatchMAL(msg)
+		return m, nil
+
 	case msgRemoteRoom:
 		if msg.seq == m.remotes.seq {
 			m.remotes.room = msg.room
@@ -2294,6 +2307,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "B":
 		m.openLibrary()
+		return m, nil
+	case "W":
+		m.openWatch()
 		return m, nil
 	case "N":
 		return m, m.openNyaaSearch()
@@ -3327,6 +3343,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleLibraryKey(msg)
 	case ModalRemotes:
 		return m.handleRemotesKey(msg)
+	case ModalWatch:
+		return m.handleWatchKey(msg)
 	case ModalCover:
 		if key == "esc" {
 			m.modal = ModalNone
@@ -4370,6 +4388,7 @@ func (m *Model) cancelAllJobs() {
 // shutdown cancels any active peek/jobs and waits boundedly for the transfer
 // queue goroutine so embedded BitTorrent/rclone sessions close sockets cleanly.
 func (m *Model) shutdown(timeout time.Duration) {
+	defer func() { _ = m.watch.Flush() }()
 	m.cancelAllJobs()
 	m.stopLibrary()
 	archive.CloseWarmServes()

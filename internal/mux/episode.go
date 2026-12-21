@@ -219,3 +219,11 @@ func seasonIn(name string) int {
 	}
 	return 0
 }
+
+// ParseEpisode reads the season (0 = not stated), episode number ("5",
+// "13.5"; "" = none) and kind ("" for a regular episode, else "ova", "sp",
+// "movie", "ncop"...) out of a file's slash path.
+func ParseEpisode(p string) (season int, number, kind string) {
+	k := parseEpisode(p)
+	return k.season, k.ep, k.kind
+}

@@ -24,6 +24,31 @@ type Streams struct {
 	onBytes func(int64)
 	active  atomic.Int64
 	served  atomic.Int64
+	watch   atomic.Pointer[Watcher]
+}
+
+// ReadHook hears what one player's reader of an item reads: where it reads,
+// what and when tell how far the player went.
+type ReadHook interface {
+	// Read is told of the bytes p just read at off. p must not be kept.
+	Read(off int64, p []byte)
+	Close()
+}
+
+// Watcher is asked for a ReadHook for every reader of an item that opens;
+// nil leaves that one unheard. held says the reader lasts as long as the app
+// has the file open (SMB), so its Close means the app let go of the file. An
+// HTTP reader ends with its request, and a player that read to the end plays
+// on from what it read.
+type Watcher func(it Item, held bool) ReadHook
+
+// SetWatch has w hear the readers that open from now on (nil = none).
+func (s *Streams) SetWatch(w Watcher) {
+	if w == nil {
+		s.watch.Store(nil)
+		return
+	}
+	s.watch.Store(&w)
 }
 
 func NewStreams(cacheBytes int64, onBytes func(int64)) *Streams {
@@ -72,7 +97,7 @@ func (s *Streams) Serve(w http.ResponseWriter, r *http.Request, key int, name st
 	it, err := open(r.Context())
 	var rs io.ReadSeekCloser
 	if err == nil {
-		rs, err = s.open(r.Context(), key, it)
+		rs, err = s.open(r.Context(), key, it, false)
 	}
 	if err != nil {
 		if r.Context().Err() == nil {
@@ -86,8 +111,9 @@ func (s *Streams) Serve(w http.ResponseWriter, r *http.Request, key int, name st
 
 // Open reads it for who asks for bytes in another way than HTTP. It counts
 // as one that is Active until closed.
+// Whoever opens it keeps it open while the app has the file open.
 func (s *Streams) Open(ctx context.Context, key int, it Item) (io.ReadSeekCloser, error) {
-	rs, err := s.open(ctx, key, it)
+	rs, err := s.open(ctx, key, it, true)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +138,20 @@ func (r *countedReader) Close() error {
 	return r.ReadSeekCloser.Close()
 }
 
-func (s *Streams) open(ctx context.Context, key int, it Item) (io.ReadSeekCloser, error) {
+func (s *Streams) open(ctx context.Context, key int, it Item, held bool) (io.ReadSeekCloser, error) {
+	rs, err := s.openSource(ctx, key, it)
+	if err != nil {
+		return nil, err
+	}
+	if w := s.watch.Load(); w != nil {
+		if hook := (*w)(it, held); hook != nil {
+			return &heardReader{ReadSeekCloser: rs, hook: hook}, nil
+		}
+	}
+	return rs, nil
+}
+
+func (s *Streams) openSource(ctx context.Context, key int, it Item) (io.ReadSeekCloser, error) {
 	if it.OpenSeeker != nil {
 		rs, err := it.OpenSeeker(ctx)
 		if err != nil {
@@ -137,6 +176,36 @@ func (s *Streams) open(ctx context.Context, key int, it Item) (io.ReadSeekCloser
 		size:  it.Size,
 		newUp: func() io.ReadSeekCloser { return transfer.NewSeekableStreamReader(ctx, it.Size, 256<<10, open) },
 	}, nil
+}
+
+// heardReader tells a ReadHook what the player reads.
+type heardReader struct {
+	io.ReadSeekCloser
+	hook ReadHook
+	off  int64
+	once sync.Once
+}
+
+func (r *heardReader) Read(p []byte) (int, error) {
+	n, err := r.ReadSeekCloser.Read(p)
+	if n > 0 {
+		r.hook.Read(r.off, p[:n])
+		r.off += int64(n)
+	}
+	return n, err
+}
+
+func (r *heardReader) Seek(off int64, whence int) (int64, error) {
+	at, err := r.ReadSeekCloser.Seek(off, whence)
+	if err == nil {
+		r.off = at
+	}
+	return at, err
+}
+
+func (r *heardReader) Close() error {
+	r.once.Do(r.hook.Close)
+	return r.ReadSeekCloser.Close()
 }
 
 // Listener is a server's socket and the addresses it is reached at.
