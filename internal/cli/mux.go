@@ -31,6 +31,7 @@ func newMuxCmd() *cobra.Command {
 			"contêineres .tar.enc (remote:), pastas/arquivos locais e remotos rclone.\n\n" +
 			"Pastas e torrents inteiros são casados por temporada e número do episódio. O que\n" +
 			"não tem par é listado em vez de adivinhado; use --dry-run para só conferir.\n" +
+			"Repita --audio e --subs para juntar faixas de várias fontes no mesmo episódio.\n" +
 			"Fontes de cortes diferentes (aberturas, comerciais) ficam fora de sincronia: o\n" +
 			"comando avisa quando as durações não batem, e --audio-delay/--subs-delay ajustam\n" +
 			"um atraso constante.",
@@ -42,6 +43,12 @@ func newMuxCmd() *cobra.Command {
 const muxExamples = `  # vídeo do Nyaa, dublagem do Anitsu e legendas do AnimeTosho
   anicli mux %[1]s --video nyaa:1234567 --audio "Animes/Letra F/Frieren" --audio-lang por \
     --subs tosho:686871 --subs-lang por%[2]s
+  # duas dublagens e legendas de dois grupos, a segunda 1,5 s mais tarde
+  anicli mux %[1]s --video nyaa:1234567 --audio ~/Dub/PT --audio ~/Dub/EN \
+    --subs nyaa:7654321 --subs ~/Legendas/Fansub --subs-delay 0,1500%[2]s
+  # várias legendas da mesma fonte: --dry-run numera as faixas, --subs-track escolhe
+  anicli mux %[1]s --video nyaa:1234567 --subs nyaa:7654321 --subs-track 1,3%[2]s
+  anicli mux %[1]s --video nyaa:1234567 --subs nyaa:7654321 --subs-track "por signs" --subs-track eng%[2]s
   # legendas soltas (.ass/.srt) meio segundo mais cedo, mantendo as do vídeo
   anicli mux %[1]s --video ~/Videos/Frieren --subs ~/Legendas/Frieren --subs-delay -500 --keep-subs%[2]s
   # só conferir quais episódios formam par
@@ -50,7 +57,9 @@ const muxExamples = `  # vídeo do Nyaa, dublagem do Anitsu e legendas do AnimeT
 type cliMuxFlags struct {
 	video, audio, subs    []string
 	audioLangs, subsLangs []string
-	audioDelay, subsDelay int
+	audioTracks           []string
+	subsTracks            []string
+	audioDelay, subsDelay []int
 	keepAudio, keepSubs   bool
 	dryRun                bool
 	tempDir               string
@@ -62,12 +71,14 @@ type cliMuxFlags struct {
 func (f *cliMuxFlags) register(cmd *cobra.Command) {
 	fl := cmd.Flags()
 	fl.StringArrayVar(&f.video, "video", nil, "Fonte do vídeo; dá nome aos arquivos gerados (repetível)")
-	fl.StringArrayVar(&f.audio, "audio", nil, "Fonte do áudio (repetível; sem ela, fica o áudio do vídeo)")
-	fl.StringArrayVar(&f.subs, "subs", nil, "Fonte das legendas: vídeos ou .ass/.srt/.vtt/.sup (repetível; sem ela, ficam as do vídeo)")
+	fl.StringArrayVar(&f.audio, "audio", nil, "Fonte do áudio (repita para somar fontes; sem ela, fica o áudio do vídeo)")
+	fl.StringArrayVar(&f.subs, "subs", nil, "Fonte das legendas: vídeos ou .ass/.srt/.vtt/.sup (repita para somar fontes; sem ela, ficam as do vídeo)")
 	fl.StringSliceVar(&f.audioLangs, "audio-lang", nil, "Só o áudio nestes idiomas, o primeiro como padrão (ex.: por,jpn)")
 	fl.StringSliceVar(&f.subsLangs, "subs-lang", nil, "Só as legendas nestes idiomas, o primeiro como padrão (ex.: por,eng)")
-	fl.IntVar(&f.audioDelay, "audio-delay", 0, "Atraso do áudio de --audio em ms (negativo adianta)")
-	fl.IntVar(&f.subsDelay, "subs-delay", 0, "Atraso das legendas de --subs em ms (negativo adianta)")
+	fl.StringArrayVar(&f.audioTracks, "audio-track", nil, "Só estas faixas de áudio, a primeira como padrão: número do --dry-run ou texto (idioma, nome); repetível")
+	fl.StringArrayVar(&f.subsTracks, "subs-track", nil, "Só estas legendas, a primeira como padrão: número do --dry-run ou texto (ex.: 1,3 ou \"por signs\"); repetível")
+	fl.IntSliceVar(&f.audioDelay, "audio-delay", nil, "Atraso do áudio de --audio em ms, um para todas as fontes ou um por fonte (negativo adianta)")
+	fl.IntSliceVar(&f.subsDelay, "subs-delay", nil, "Atraso das legendas de --subs em ms, um para todas as fontes ou um por fonte (negativo adianta)")
 	fl.BoolVar(&f.keepAudio, "keep-audio", false, "Manter também o áudio do próprio vídeo")
 	fl.BoolVar(&f.keepSubs, "keep-subs", false, "Manter também as legendas do próprio vídeo")
 	fl.BoolVar(&f.dryRun, "dry-run", false, "Só mostrar os pares e as faixas, sem mesclar")
@@ -84,13 +95,27 @@ func (f *cliMuxFlags) check() error {
 	if len(f.audio) == 0 && len(f.subs) == 0 {
 		return errors.New("informe de onde vem o áudio (--audio) e/ou as legendas (--subs)")
 	}
-	if len(f.audio) == 0 && (f.audioDelay != 0 || f.keepAudio) {
+	if len(f.audio) == 0 && (len(f.audioDelay) > 0 || f.keepAudio) {
 		return errors.New("--audio-delay e --keep-audio valem para a fonte de --audio, que não foi informada")
 	}
-	if len(f.subs) == 0 && (f.subsDelay != 0 || f.keepSubs) {
+	if len(f.subs) == 0 && (len(f.subsDelay) > 0 || f.keepSubs) {
 		return errors.New("--subs-delay e --keep-subs valem para a fonte de --subs, que não foi informada")
 	}
+	if len(f.audioTracks) > 0 && len(f.audioLangs) > 0 {
+		return errors.New("use --audio-lang ou --audio-track, não os dois")
+	}
+	if len(f.subsTracks) > 0 && len(f.subsLangs) > 0 {
+		return errors.New("use --subs-lang ou --subs-track, não os dois")
+	}
 	return nil
+}
+
+func millis(in []int) []time.Duration {
+	var out []time.Duration
+	for _, ms := range in {
+		out = append(out, time.Duration(ms)*time.Millisecond)
+	}
+	return out
 }
 
 // prepare finds and pairs the sources, and prints the pairs. needPassword
@@ -145,8 +170,8 @@ func (f *cliMuxFlags) prepare(ctx context.Context, cmd *cobra.Command, settings 
 	}
 	plan, err = mux.Prepare(ctx, mux.Options{
 		Video:         f.video,
-		Audio:         mux.TrackSource{Targets: f.audio, Langs: f.audioLangs, Delay: time.Duration(f.audioDelay) * time.Millisecond, Keep: f.keepAudio},
-		Subs:          mux.TrackSource{Targets: f.subs, Langs: f.subsLangs, Delay: time.Duration(f.subsDelay) * time.Millisecond, Keep: f.keepSubs},
+		Audio:         mux.TrackSource{Targets: f.audio, Langs: f.audioLangs, Delays: millis(f.audioDelay), Keep: f.keepAudio},
+		Subs:          mux.TrackSource{Targets: f.subs, Langs: f.subsLangs, Delays: millis(f.subsDelay), Keep: f.keepSubs},
 		Resolve:       res,
 		FFmpegBin:     reenc.Bin,
 		Threads:       settings.Threads,
@@ -175,6 +200,16 @@ func (f *cliMuxFlags) analyze(ctx context.Context, plan *mux.Plan, status *statu
 	if err != nil {
 		return err
 	}
+	for kind, patterns := range [][]string{f.audioTracks, f.subsTracks} {
+		if len(patterns) > 0 {
+			if err := plan.SelectTracks(transfer.MuxTrackKind(kind), patterns); err != nil {
+				return err
+			}
+		}
+	}
+	if f.dryRun {
+		printMuxChoices(os.Stdout, plan)
+	}
 	printMuxTracks(os.Stdout, plan)
 	failed := 0
 	for _, j := range plan.Jobs {
@@ -199,8 +234,8 @@ func printMuxPairs(w io.Writer, plan *mux.Plan) {
 	for i, p := range pairs {
 		fmt.Fprintf(w, "%3d. %s\n", i+1, p.Rel)
 		fmt.Fprintf(w, "     vídeo:   %s\n", p.Video)
-		if p.Audio != "" {
-			fmt.Fprintf(w, "     áudio:   %s\n", p.Audio)
+		for _, a := range p.Audio {
+			fmt.Fprintf(w, "     áudio:   %s\n", a)
 		}
 		for _, s := range p.Subs {
 			fmt.Fprintf(w, "     legenda: %s\n", s)
@@ -210,6 +245,40 @@ func printMuxPairs(w io.Writer, plan *mux.Plan) {
 		fmt.Fprintf(w, "Sem par, ficam de fora (%d):\n", len(plan.Unpaired))
 		for _, u := range plan.Unpaired {
 			fmt.Fprintf(w, "  - %s: %s\n", u.Name, u.Reason)
+		}
+	}
+}
+
+// printMuxChoices numbers every track the sources offer, for --audio-track
+// and --subs-track.
+func printMuxChoices(w io.Writer, plan *mux.Plan) {
+	for _, k := range []struct {
+		kind       transfer.MuxTrackKind
+		name, flag string
+	}{{transfer.MuxAudio, "Áudio", "--audio-track"}, {transfer.MuxSubtitle, "Legendas", "--subs-track"}} {
+		groups := plan.TrackGroups(k.kind)
+		if len(groups) == 0 {
+			continue
+		}
+		fmt.Fprintf(w, "%s (* entra, > é o padrão; %s escolhe):\n", k.name, k.flag)
+		label := ""
+		for i, g := range groups {
+			if g.Label != label {
+				label = g.Label
+				fmt.Fprintf(w, "  %s\n", label)
+			}
+			mark := " "
+			switch {
+			case g.On && g.Default:
+				mark = ">"
+			case g.On:
+				mark = "*"
+			}
+			fmt.Fprintf(w, "  %s %2d. %s", mark, i+1, g)
+			if g.Episodes < len(plan.Jobs) {
+				fmt.Fprintf(w, " (em %d de %d)", g.Episodes, len(plan.Jobs))
+			}
+			fmt.Fprintln(w)
 		}
 	}
 }

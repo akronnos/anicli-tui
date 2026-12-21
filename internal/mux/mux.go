@@ -28,10 +28,32 @@ import (
 
 // TrackSource says where the audio or subtitle tracks come from.
 type TrackSource struct {
-	Targets []string      // empty: the video's own tracks
-	Langs   []string      // only these languages, the first one as default; empty: all
-	Delay   time.Duration // play the tracks of Targets later (earlier when negative)
-	Keep    bool          // also keep the video's own tracks, after those of Targets
+	Targets []string // empty: the video's own tracks. An episode gets tracks from each of its Sources
+	Langs   []string // only these languages, the first one as default; empty: all
+	Keep    bool     // also keep the video's own tracks, after those of Targets
+
+	// Delays play the tracks later (earlier when negative): one for each of
+	// Sources(Targets), or a single one for all of them.
+	Delays []time.Duration
+}
+
+// delay returns how much later the tracks of the nth source play.
+func (t TrackSource) delay(src int) time.Duration {
+	switch {
+	case src < 1 || len(t.Delays) == 0:
+		return 0
+	case len(t.Delays) == 1:
+		return t.Delays[0]
+	}
+	return t.Delays[min(src, len(t.Delays))-1]
+}
+
+// check validates the delays of a role ("áudio", "legenda").
+func (t TrackSource) check(role string) error {
+	if n := len(Sources(t.Targets)); len(t.Delays) > 1 && len(t.Delays) != n {
+		return fmt.Errorf("%d atrasos para %d fonte(s) de %s: informe um só, ou um por fonte", len(t.Delays), n, role)
+	}
+	return nil
 }
 
 // Options configures a merge.
@@ -68,6 +90,9 @@ type Plan struct {
 	tmpDir   string
 	sessions []*player.Session
 	common   string // folder the videos share in Anitsu's tree, for its letter bucket
+	labels   [2][]string
+	choice   Choice
+	reads    atomic.Int32 // Anitsu/World Cloud files an episode reads side by side
 }
 
 // Job is the merge of one episode.
@@ -76,20 +101,15 @@ type Job struct {
 	Err error  // why it can't be merged (set by Analyze)
 
 	pair   pair
+	info   map[*file]inspect.VideoInfo // what probing found
+	read   error                       // why a source could not be read
 	spec   transfer.MuxSpec
-	video  inspect.VideoInfo
-	tracks []trackLine
+	tracks []foundTrack // the output's, in order
 	notes  []string
 }
 
-type trackLine struct {
-	track
-	kind transfer.MuxTrackKind
-	from *file
-}
-
 func (j *Job) note(n string) {
-	if n != "" {
+	if n != "" && !slices.Contains(j.notes, n) {
 		j.notes = append(j.notes, n)
 	}
 }
@@ -100,21 +120,30 @@ func (j *Job) Notes() []string { return j.notes }
 // files returns the distinct sources of the job.
 func (j *Job) files() []*file {
 	out := []*file{j.pair.video}
-	if j.pair.audio != nil {
-		out = append(out, j.pair.audio)
+	for _, f := range slices.Concat(j.pair.audio, j.pair.subs) {
+		if !slices.Contains(out, f.file) {
+			out = append(out, f.file)
+		}
 	}
-	return append(out, j.pair.subs...)
+	return out
 }
 
-// Size is how many bytes the job's sources hold, all of which it reads.
+// reads returns the sources the merge reads: all of them, except those none
+// of whose tracks were chosen.
+func (j *Job) reads() []*file {
+	if j.Err != nil || len(j.spec.Inputs) == 0 {
+		return j.files()
+	}
+	return slices.DeleteFunc(j.files(), func(f *file) bool {
+		return f != j.pair.video && !slices.ContainsFunc(j.tracks, func(t foundTrack) bool { return t.from == f })
+	})
+}
+
+// Size is how many bytes the merge reads.
 func (j *Job) Size() int64 {
 	var n int64
-	seen := make(map[*file]bool)
-	for _, f := range j.files() {
-		if !seen[f] {
-			seen[f] = true
-			n += f.item.Size
-		}
+	for _, f := range j.reads() {
+		n += f.item.Size
 	}
 	return n
 }
@@ -126,6 +155,9 @@ func Prepare(ctx context.Context, opts Options) (_ *Plan, err error) {
 	}
 	if len(opts.Audio.Targets) == 0 && len(opts.Subs.Targets) == 0 {
 		return nil, errors.New("informe de onde vem o áudio (--audio) e/ou a legenda (--subs)")
+	}
+	if err := errors.Join(opts.Audio.check("áudio"), opts.Subs.check("legenda")); err != nil {
+		return nil, err
 	}
 	if _, err := transfer.ResolveFFmpeg(opts.FFmpegBin); err != nil {
 		return nil, err
@@ -194,17 +226,32 @@ func Prepare(ctx context.Context, opts Options) (_ *Plan, err error) {
 		p.place(files, paths.ParseTarget(raw))
 		videos = append(videos, files...)
 	}
-	audio, err := open(opts.Audio.Targets, "áudio", "vídeo nem áudio", func(n string) bool { return player.IsVideo(n) || player.IsAudio(n) })
+	sources := func(kind transfer.MuxTrackKind, targets []string, wants string, keep func(string) bool) (role, error) {
+		r := role{name: kindName(kind)}
+		for _, group := range Sources(targets) {
+			files, err := open(group, r.name, wants, keep)
+			if err != nil {
+				return r, err
+			}
+			if kind == transfer.MuxAudio {
+				files = videosFirst(files)
+			}
+			label := sourceLabel(group, files)
+			r.sources = append(r.sources, source{label, files})
+			p.labels[kind] = append(p.labels[kind], label)
+		}
+		return r, nil
+	}
+	audio, err := sources(transfer.MuxAudio, opts.Audio.Targets, "vídeo nem áudio", func(n string) bool { return player.IsVideo(n) || player.IsAudio(n) })
 	if err != nil {
 		return nil, err
 	}
-	audio = videosFirst(audio)
-	subs, err := open(opts.Subs.Targets, "legenda", "legenda nem vídeo", func(n string) bool { return player.IsVideo(n) || isSubtitleName(n) })
+	subs, err := sources(transfer.MuxSubtitle, opts.Subs.Targets, "legenda nem vídeo", func(n string) bool { return player.IsVideo(n) || isSubtitleName(n) })
 	if err != nil {
 		return nil, err
 	}
 
-	pairs, unpaired := pairFiles(videos, role{"áudio", audio}, role{"legenda", subs})
+	pairs, unpaired := pairFiles(videos, audio, subs)
 	p.Unpaired = unpaired
 	taken := make(map[string]bool)
 	for _, pr := range pairs {
@@ -214,6 +261,7 @@ func Prepare(ctx context.Context, opts Options) (_ *Plan, err error) {
 		}
 		p.Jobs = append(p.Jobs, j)
 	}
+	p.countReads()
 	return p, nil
 }
 
@@ -250,29 +298,39 @@ func (p *Plan) resolveOptions() player.ResolveOptions {
 		}
 		return out
 	}
-	threads, chunk, ram := p.opts.cloudBudget()
 	res.OpenAnitsu = func(remotePath string, size int64) func(context.Context, int64) (io.ReadCloser, error) {
-		o := &transfer.RemoteOpener{Client: res.Client, RemotePath: remotePath, Size: size, Threads: threads, ChunkBytes: chunk, RAMBytes: ram}
-		return o.Open
+		return func(ctx context.Context, off int64) (io.ReadCloser, error) {
+			threads, chunk, ram := p.opts.cloudBudget(int(p.reads.Load()))
+			o := &transfer.RemoteOpener{Client: res.Client, RemotePath: remotePath, Size: size, Threads: threads, ChunkBytes: chunk, RAMBytes: ram}
+			return o.Open(ctx, off)
+		}
 	}
 	return res
+}
+
+// countReads updates what cloudBudget shares the memory among.
+func (p *Plan) countReads() {
+	most := 0
+	for _, j := range p.Jobs {
+		n := 0
+		for _, f := range j.reads() {
+			if f.item.Source == player.SourceAnitsu {
+				n++
+			}
+		}
+		most = max(most, n)
+	}
+	p.reads.Store(int32(most))
 }
 
 // cloudBudget is what each Anitsu/World Cloud source may use to read one
 // file: every configured connection, as a download has for each file, in
 // blocks as large as the memory budget holds. Each block costs the server's
 // response time (about a second), so small ones waste most of the
-// connection. An episode's sources are read side by side and share the
-// memory; local files and torrents need none of it.
-func (o Options) cloudBudget() (threads int, chunk, ram int64) {
-	sources := make(map[string]bool)
-	for _, targets := range [][]string{o.Video, o.Audio.Targets, o.Subs.Targets} {
-		if cloud := player.NeedsFor(targets).Anitsu; len(cloud) > 0 {
-			sources[strings.Join(cloud, "\x00")] = true // the same one twice is read once
-		}
-	}
+// connection. The files an episode reads side by side share the memory.
+func (o Options) cloudBudget(files int) (threads int, chunk, ram int64) {
 	threads = max(2, o.Threads)
-	ram = int64(max(16, o.RAMBufferMB)) << 20 / int64(max(1, len(sources)))
+	ram = int64(max(16, o.RAMBufferMB)) << 20 / int64(max(1, files))
 	chunk = min(int64(max(1, o.ChunkSizeMB))<<20, max(1<<20, ram/int64(threads)))
 	return threads, chunk, ram
 }
@@ -281,11 +339,17 @@ func (o Options) cloudBudget() (threads int, chunk, ram int64) {
 // first 5 to 10 MiB (embedded fonts, then ffmpeg's own look at the streams)
 // and the index at its end, one slow request each. Keeping them in memory
 // saves about three seconds per episode from the cloud. The budget holds a
-// season, and is less than what playing keeps (player.DefaultCacheBytes).
+// season, and is less than what playing keeps (player.DefaultCacheBytes);
+// from the fourth source on they share what three take.
 const (
 	headerBytes      = 12 << 20
 	headerCacheBytes = 128 << 20
 )
+
+func (o Options) headerCache() int64 {
+	n := len(Sources(o.Video)) + len(Sources(o.Audio.Targets)) + len(Sources(o.Subs.Targets))
+	return headerCacheBytes * 3 / int64(max(3, n))
+}
 
 // open resolves targets, one or several of the same source, into their files
 // and starts serving them to ffmpeg.
@@ -303,7 +367,7 @@ func (p *Plan) open(ctx context.Context, targets []string, res player.ResolveOpt
 		}
 	}
 	p.Warnings = append(p.Warnings, lib.Warnings...)
-	sess, err := player.Serve(ctx, lib, player.ServeOptions{CacheBytes: headerCacheBytes, CacheHeadBytes: headerBytes})
+	sess, err := player.Serve(ctx, lib, player.ServeOptions{CacheBytes: p.opts.headerCache(), CacheHeadBytes: headerBytes})
 	if err != nil {
 		return nil, err
 	}
@@ -548,7 +612,7 @@ func (p *Plan) Analyze(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return
 			}
-			j.Err = j.analyze(ctx, p.opts)
+			j.probe(ctx)
 			mu.Lock()
 			done++
 			p.opts.status(fmt.Sprintf("Lendo as faixas: %d/%d episódio(s)...", done, len(p.Jobs)))
@@ -556,6 +620,7 @@ func (p *Plan) Analyze(ctx context.Context) error {
 		}()
 	}
 	wg.Wait()
+	p.build()
 	return ctx.Err()
 }
 

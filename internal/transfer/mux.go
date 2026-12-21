@@ -49,6 +49,7 @@ type MuxTrack struct {
 	Index      int    // position among that input's tracks of the same kind
 	Codec      string // as inspect names it
 	Language   string // replaces the track's language when set
+	Title      string // replaces the track's name when set
 	SetDefault bool   // write the default flag as Default says instead of keeping the source's
 	Default    bool
 }
@@ -140,6 +141,9 @@ func buildMuxArgs(spec MuxSpec, dstPath string) []string {
 		}
 		if t.Language != "" {
 			args = append(args, "-metadata:s"+out, "language="+t.Language)
+		}
+		if t.Title != "" {
+			args = append(args, "-metadata:s"+out, "title="+t.Title)
 		}
 		if t.SetDefault {
 			flag := "-default"

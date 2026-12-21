@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -208,10 +209,8 @@ func checkSpace(jobs []*Job, avail int64, dir string, onRemote bool) (warning st
 		all += size
 		largest = max(largest, size)
 		var staged int64 // a torrent is fetched to disk before it can be read
-		seen := make(map[*file]bool)
-		for _, f := range j.files() {
-			if f.item.Source == player.SourceTorrent && !seen[f] {
-				seen[f] = true
+		for _, f := range j.reads() {
+			if f.item.Source == player.SourceTorrent {
 				staged += f.item.Size
 			}
 		}
@@ -384,11 +383,11 @@ func (p *Plan) Pairs() []PairInfo {
 	out := make([]PairInfo, 0, len(p.Jobs))
 	for _, j := range p.Jobs {
 		info := PairInfo{Rel: j.Rel, Episode: j.pair.video.key.String(), Video: j.pair.video.item.Title}
-		if j.pair.audio != nil {
-			info.Audio = j.pair.audio.item.Title
+		for _, f := range j.pair.audio {
+			info.Audio = append(info.Audio, f.item.Title)
 		}
-		for _, s := range j.pair.subs {
-			info.Subs = append(info.Subs, s.item.Title)
+		for _, f := range j.pair.subs {
+			info.Subs = append(info.Subs, f.item.Title)
 		}
 		out = append(out, info)
 	}
@@ -401,25 +400,36 @@ type PairInfo struct {
 	Rel     string
 	Episode string // "S01E05", or "" when the video's name gives none
 	Video   string
-	Audio   string
+	Audio   []string
 	Subs    []string
 }
 
 // Tracks describes the job's output tracks, in short.
 func (j *Job) Tracks() string {
 	var parts []string
-	if len(j.video.Video) > 0 {
-		v := j.video.Video[0]
+	if video := j.info[j.pair.video].Video; len(video) > 0 {
+		v := video[0]
 		parts = append(parts, strings.TrimSpace(fmt.Sprintf("vídeo %s %s", v.Codec, resolution(v))))
 	}
-	for _, t := range j.tracks {
+	for i, t := range j.tracks {
 		lang := t.lang
 		if lang == "" {
 			lang = "?"
 		}
-		s := kindName(t.kind) + " " + lang + " " + t.codec
+		s := kindName(t.kind) + " " + lang
+		if t.title != "" && slices.ContainsFunc(j.tracks, func(o foundTrack) bool {
+			return o.kind == t.kind && o.lang == t.lang && (o.from != t.from || o.index != t.index)
+		}) {
+			s += " “" + t.title + "”" // what tells them apart
+		}
+		s += " " + t.codec
 		if t.from == j.pair.video {
 			s += " (do vídeo)"
+		}
+		if i < len(j.spec.Tracks) {
+			if d := j.spec.Inputs[j.spec.Tracks[i].Input].Delay; d != 0 {
+				s += fmt.Sprintf(" %+d ms", d.Milliseconds())
+			}
 		}
 		parts = append(parts, s)
 	}

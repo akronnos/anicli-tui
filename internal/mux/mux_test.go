@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -493,7 +495,7 @@ func TestCheckSpace(t *testing.T) {
 	var jobs []*Job
 	for range 10 {
 		dub := &file{item: player.Item{Size: gb, Source: player.SourceTorrent}}
-		jobs = append(jobs, &Job{pair: pair{video: &file{item: player.Item{Size: gb}}, audio: dub, subs: []*file{dub}}})
+		jobs = append(jobs, &Job{pair: pair{video: &file{item: player.Item{Size: gb}}, audio: []sourced{{dub, 1}}, subs: []sourced{{dub, 1}}}})
 	}
 	for _, tc := range []struct {
 		avail      int64
@@ -525,23 +527,180 @@ func TestPrepareRejectsIncompleteRequests(t *testing.T) {
 }
 
 func TestCloudBudget(t *testing.T) {
-	subs := t.TempDir()
-	base := Options{Video: []string{"Animes/Letra S/Show"}, Threads: 6, ChunkSizeMB: 8, RAMBufferMB: 64}
+	cloud := func() *file { return &file{item: player.Item{Source: player.SourceAnitsu}} }
+	local := &file{item: player.Item{Source: player.SourceLocal}}
+	video, dub, dub2 := cloud(), cloud(), cloud()
 	for name, tc := range map[string]struct {
-		audio, subs string
-		chunk, ram  int64
+		pair       pair
+		chunk, ram int64
 	}{
-		"local subtitles take nothing": {"", subs, 8 << 20, 64 << 20},
-		"two cloud sources":            {"Animes/Letra S/Dub", subs, 32 << 20 / 6, 32 << 20},
-		"one source for both":          {"Animes/Letra S/Dub", "Animes/Letra S/Dub", 32 << 20 / 6, 32 << 20},
+		"local subtitles take nothing": {pair{video: video, subs: []sourced{{local, 1}}}, 8 << 20, 64 << 20},
+		"two cloud sources":            {pair{video: video, audio: []sourced{{dub, 1}}, subs: []sourced{{local, 1}}}, 32 << 20 / 6, 32 << 20},
+		"one source for both":          {pair{video: video, audio: []sourced{{dub, 1}}, subs: []sourced{{dub, 1}}}, 32 << 20 / 6, 32 << 20},
+		"four cloud sources":           {pair{video: video, audio: []sourced{{dub, 1}, {dub2, 2}}, subs: []sourced{{cloud(), 1}}}, 16 << 20 / 6, 16 << 20},
 	} {
-		o := base
-		if tc.audio != "" {
-			o.Audio.Targets = []string{tc.audio}
-		}
-		o.Subs.Targets = []string{tc.subs}
-		if threads, chunk, ram := o.cloudBudget(); threads != 6 || chunk != tc.chunk || ram != tc.ram {
+		p := Plan{opts: Options{Threads: 6, ChunkSizeMB: 8, RAMBufferMB: 64}, Jobs: []*Job{{pair: pair{video: video}}, {pair: tc.pair}}}
+		p.countReads()
+		if threads, chunk, ram := p.opts.cloudBudget(int(p.reads.Load())); threads != 6 || chunk != tc.chunk || ram != tc.ram {
 			t.Errorf("%s: %d connections of %d in %d bytes", name, threads, chunk, ram)
 		}
 	}
+}
+
+// makeSubbed writes a file with one subtitle track per title, all with the
+// text of their title. A title is "lang/name", with "!" in front of a forced
+// one.
+func makeSubbed(t *testing.T, p string, titles ...string) {
+	t.Helper()
+	args := []string{"-f", "lavfi", "-i", "testsrc2=s=64x36:r=5:d=4"}
+	var maps []string
+	for i, title := range titles {
+		lang, name, _ := strings.Cut(strings.TrimPrefix(title, "!"), "/")
+		args = append(args, "-i", write(t, filepath.Join(t.TempDir(), "s.srt"), strings.ReplaceAll(srt, "%", name)))
+		n := strconv.Itoa(i)
+		flag := "0"
+		if strings.HasPrefix(title, "!") {
+			flag = "forced"
+		}
+		maps = append(maps, "-map", strconv.Itoa(i+1)+":0", "-metadata:s:s:"+n, "language="+lang, "-metadata:s:s:"+n, "title="+name, "-disposition:s:"+n, flag)
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ffmpeg(t, append(append(append(args, "-map", "0:v"), maps...), "-c:v", "mpeg4", "-c:s", "srt", p)...)
+}
+
+// Two dubs, and subtitles picked one by one from two sources.
+func TestSeveralSourcesAndTracks(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	src := t.TempDir()
+	in := func(parts ...string) string { return filepath.Join(append([]string{src}, parts...)...) }
+	for _, n := range []string{"1", "2"} {
+		makeVideo(t, in("v", "Show - 0"+n+".mkv"), "3"+n, "jpn")
+		makeVideo(t, in("pt", "[PT] Show - 0"+n+".mkv"), "4"+n, "por")
+		makeVideo(t, in("en", "Show - 0"+n+" [Dual].mkv"), "5"+n, "jpn", "eng")
+		titles := []string{"por/Completa", "!por/Placas", "eng/Full"}
+		if n == "2" {
+			titles = titles[:1]
+		}
+		makeSubbed(t, in("s", "[Grupo] Show - 0"+n+".mkv"), titles...)
+		write(t, in("fan", "[Fansub] Show - 0"+n+".por.srt"), strings.ReplaceAll(srt, "%", "fã"))
+	}
+	base := Options{
+		Video:   []string{in("v")},
+		Audio:   TrackSource{Targets: []string{in("pt"), in("en")}, Langs: []string{"por", "eng"}, Delays: []time.Duration{0, time.Second}},
+		Subs:    TrackSource{Targets: []string{in("s"), in("fan")}},
+		Resolve: player.ResolveOptions{TempDir: t.TempDir()},
+	}
+	p := prepared(t, ctx, base)
+	groups := func(kind transfer.MuxTrackKind) string {
+		var out []string
+		for i, g := range p.TrackGroups(kind) {
+			mark := " "
+			if g.On {
+				mark = "*"
+			}
+			if g.On && g.Default {
+				mark = ">"
+			}
+			out = append(out, fmt.Sprintf("%s%d. %s [%s] %d", mark, i+1, g, g.Label, g.Episodes))
+		}
+		return strings.Join(out, "\n")
+	}
+	expect := func(what, got string, want ...string) {
+		t.Helper()
+		if got != strings.Join(want, "\n") {
+			t.Errorf("%s:\n%s\nwant\n%s", what, got, strings.Join(want, "\n"))
+		}
+	}
+	expect("audio", groups(transfer.MuxAudio),
+		">1. por FLAC mono [pt] 2", " 2. jpn FLAC mono [en] 2", "*3. eng FLAC mono [en] 2", " 4. jpn FLAC mono [do próprio vídeo] 2")
+	expect("subtitles", groups(transfer.MuxSubtitle),
+		">1. por “Completa” SRT [s] 2", "*2. por “Placas” SRT (forçada) [s] 1", "*3. eng “Full” SRT [s] 1", "*4. por SRT [fan] 2",
+		" 5. eng ASS/SSA [do próprio vídeo] 2")
+
+	// Nothing is read again from here on.
+	for _, j := range p.Jobs {
+		for _, f := range j.files() {
+			f.probe = nil
+		}
+	}
+	if err := p.SelectTracks(transfer.MuxSubtitle, []string{"por placas", "4"}); err != nil {
+		t.Fatal(err)
+	}
+	expect("picked", groups(transfer.MuxSubtitle),
+		" 1. por “Completa” SRT [s] 2", ">2. por “Placas” SRT (forçada) [s] 1", " 3. eng “Full” SRT [s] 1", "*4. por SRT [fan] 2",
+		" 5. eng ASS/SSA [do próprio vídeo] 2")
+	if n := p.Jobs[1].Notes(); p.Jobs[1].Err != nil || !slices.Equal(n, []string{"sem legenda por “Placas” neste episódio"}) {
+		t.Errorf("episode without a picked track: %v, %q", p.Jobs[1].Err, n)
+	}
+	if got := p.Jobs[1].reads(); len(got) != 4 { // [Grupo] 02 gives nothing now
+		t.Errorf("episode 2 reads %d files", len(got))
+	}
+	for pat, want := range map[string]string{"9": "número 9", "klingon": "klingon"} {
+		if err := p.SelectTracks(transfer.MuxSubtitle, []string{pat}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("SelectTracks(%q) = %v", pat, err)
+		}
+	}
+	completa := p.TrackGroups(transfer.MuxSubtitle)[0].TrackID
+	p.SetDefaultTrack(transfer.MuxSubtitle, completa)
+	// A new delay keeps what was picked; other languages do not.
+	next := base.Audio
+	next.Delays = []time.Duration{0, 500 * time.Millisecond}
+	if err := p.Retrack(next, base.Subs); err != nil {
+		t.Fatal(err)
+	}
+	expect("after a new delay", groups(transfer.MuxSubtitle),
+		">1. por “Completa” SRT [s] 2", "*2. por “Placas” SRT (forçada) [s] 1", " 3. eng “Full” SRT [s] 1", "*4. por SRT [fan] 2",
+		" 5. eng ASS/SSA [do próprio vídeo] 2")
+
+	res, err := p.Download(ctx, DownloadOptions{DestDir: t.TempDir()})
+	if err != nil || len(res.Files) != 2 {
+		t.Fatalf("Download = %+v, %v", res, err)
+	}
+	if got, want := p.Jobs[1].Tracks(), "vídeo H.264 90p · áudio por FLAC · áudio eng FLAC +500 ms · legenda por “Fansub” SRT · legenda por “Completa” SRT"; got != want {
+		t.Errorf("Tracks = %q, want %q", got, want)
+	}
+	info := probe(t, res.Files[0])
+	if a := info.Audio; len(a) != 2 || normLang(a[0].Language) != "por" || !a[0].Default || normLang(a[1].Language) != "eng" || a[1].Default {
+		t.Fatalf("audio = %+v", a)
+	}
+	if streamMD5(t, res.Files[0], "a:0") != streamMD5(t, in("pt", "[PT] Show - 01.mkv"), "a:0") ||
+		streamMD5(t, res.Files[0], "a:1") != streamMD5(t, in("en", "Show - 01 [Dual].mkv"), "a:1") {
+		t.Error("wrong audio tracks")
+	}
+	if got := ffprobeStart(t, res.Files[0], "a:0"); got != "0.000000" {
+		t.Errorf("first dub starts at %s", got)
+	}
+	if got := ffprobeStart(t, res.Files[0], "a:1"); got != "0.500000" {
+		t.Errorf("second dub starts at %s", got)
+	}
+	// The untitled one is told apart from the others by its group.
+	var subs []string
+	for _, s := range info.Subtitles {
+		subs = append(subs, fmt.Sprintf("%s %s %v", normLang(s.Language), s.Title, s.Default))
+	}
+	if want := []string{"por Placas false", "por Fansub false", "por Completa true"}; !slices.Equal(subs, want) {
+		t.Errorf("subtitles = %q, want %q", subs, want)
+	}
+	if got := ffmpeg(t, "-i", res.Files[0], "-map", "0:s:1", "-f", "srt", "-"); !strings.Contains(got, "fã") {
+		t.Errorf("second subtitle = %q", got)
+	}
+
+	if next.Langs = nil; p.Retrack(next, base.Subs) != nil || len(p.chosen(transfer.MuxAudio)) != 3 {
+		t.Errorf("without languages: %+v", p.chosen(transfer.MuxAudio))
+	}
+	if next.Delays = make([]time.Duration, 3); p.Retrack(next, base.Subs) == nil {
+		t.Error("three delays for two sources were taken")
+	}
+}
+
+func ffprobeStart(t *testing.T, file, stream string) string {
+	t.Helper()
+	out, err := exec.Command("ffprobe", "-v", "error", "-select_streams", stream, "-show_entries", "packet=pts_time", "-of", "csv=p=0", "-read_intervals", "%+#1", file).Output()
+	if err != nil {
+		t.Skip("ffprobe indisponível")
+	}
+	return strings.Trim(strings.TrimSpace(string(out)), ",")
 }

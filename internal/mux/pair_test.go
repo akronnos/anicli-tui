@@ -19,14 +19,28 @@ func testFiles(names ...string) []*file {
 	return out
 }
 
+// testRole makes a role of one source, or of several set apart by "|".
+func testRole(name string, files []string) role {
+	r := role{name: name}
+	for len(files) > 0 {
+		n := slices.Index(files, "|")
+		if n < 0 {
+			n = len(files)
+		}
+		r.sources = append(r.sources, source{"fonte " + string(rune('1'+len(r.sources))), testFiles(files[:n]...)})
+		files = files[min(n+1, len(files)):]
+	}
+	return r
+}
+
 // pairing renders what pairFiles did, one line per pair or leftover.
 func pairing(videos, audio, subs []string) []string {
-	pairs, left := pairFiles(testFiles(videos...), role{"áudio", testFiles(audio...)}, role{"legenda", testFiles(subs...)})
+	pairs, left := pairFiles(testFiles(videos...), testRole("áudio", audio), testRole("legenda", subs))
 	var out []string
 	for _, p := range pairs {
 		parts := []string{p.video.item.Title}
-		if p.audio != nil {
-			parts = append(parts, "a:"+p.audio.item.Title)
+		for _, a := range p.audio {
+			parts = append(parts, "a:"+a.item.Title)
 		}
 		for _, s := range p.subs {
 			parts = append(parts, "s:"+s.item.Title)
@@ -89,7 +103,7 @@ func TestPairFiles(t *testing.T) {
 			audio:  []string{"A - 01.mkv", "A - 01v2.mkv", "A - 02.mkv", "B - 02.mkv"},
 			want: []string{
 				"Show - 01.mkv a:A - 01v2.mkv",
-				"- Show - 02.mkv: 2 fontes de áudio para o mesmo episódio (A - 02.mkv, B - 02.mkv); indique uma só",
+				"- Show - 02.mkv: 2 arquivos de áudio para o mesmo episódio em uma só fonte (A - 02.mkv, B - 02.mkv); indique cada pasta ou arquivo como uma fonte",
 				"- A - 01.mkv: fonte de áudio sem vídeo correspondente",
 				"- A - 02.mkv: fonte de áudio sem vídeo correspondente",
 				"- B - 02.mkv: fonte de áudio sem vídeo correspondente",
@@ -124,10 +138,78 @@ func TestPairFiles(t *testing.T) {
 			subs:   []string{"Film.por.srt", "Film.eng.srt"},
 			want:   []string{"Film.mkv s:Film.por.srt s:Film.eng.srt"},
 		},
+		{
+			name:   "every source adds its own, and one that lacks an episode is noted",
+			videos: []string{"Show - 01.mkv", "Show - 02.mkv", "Show NCOP1.mkv"},
+			audio:  []string{"PT/01.mkv", "PT/02.mkv", "|", "EN/01.mkv", "EN/03.mkv", "EN/NCOP1.mkv"},
+			subs:   []string{"A/01.mkv", "A/02.mkv", "|", "B/01.por.ass", "B/01.eng.ass", "B/02.por.ass", "|", "C/01.mkv"},
+			want: []string{
+				"Show - 01.mkv a:PT/01.mkv a:EN/01.mkv s:A/01.mkv s:B/01.por.ass s:B/01.eng.ass s:C/01.mkv",
+				"Show - 02.mkv a:PT/02.mkv s:A/02.mkv s:B/02.por.ass !sem áudio para E02 em fonte 2",
+				"- Show NCOP1.mkv: sem legenda para NCOP1",
+				"- EN/03.mkv: fonte de áudio sem vídeo correspondente",
+				"- EN/NCOP1.mkv: fonte de áudio sem vídeo correspondente",
+			},
+		},
+		{
+			name:   "a source for each season, the first one unnumbered",
+			videos: []string{"S01E01.mkv", "S01E02.mkv", "S02E01.mkv", "S02E02.mkv"},
+			audio:  []string{"X/Show - 01.mkv", "X/Show - 02.mkv", "|", "Y/Show S2 - 01.mkv", "Y/Show S2 - 02.mkv"},
+			want: []string{
+				"S01E01.mkv a:X/Show - 01.mkv",
+				"S01E02.mkv a:X/Show - 02.mkv",
+				"S02E01.mkv a:Y/Show S2 - 01.mkv",
+				"S02E02.mkv a:Y/Show S2 - 02.mkv",
+			},
+		},
+		{
+			name:   "releases of the only season, one of which does not say which it is",
+			videos: []string{"S02E01.mkv", "S02E02.mkv"},
+			audio:  []string{"X/Show - 01.mkv", "X/Show - 02.mkv", "|", "Y/S02E01.mkv", "Y/S02E02.mkv"},
+			want:   []string{"S02E01.mkv a:X/Show - 01.mkv a:Y/S02E01.mkv", "S02E02.mkv a:X/Show - 02.mkv a:Y/S02E02.mkv"},
+		},
+		{
+			name:   "seasons of the sources are not mixed up in a video that states none",
+			videos: []string{"Show - 01.mkv"},
+			audio:  []string{"S01E01.mkv", "S01E02.mkv", "|", "S02E01.mkv", "S02E02.mkv"},
+			want: []string{
+				"- Show - 01.mkv: sem áudio para E01",
+				"- S01E01.mkv: fonte de áudio sem vídeo correspondente",
+				"- S01E02.mkv: fonte de áudio sem vídeo correspondente",
+				"- S02E01.mkv: fonte de áudio sem vídeo correspondente",
+				"- S02E02.mkv: fonte de áudio sem vídeo correspondente",
+			},
+		},
+		{
+			name:   "a film with a file from each of several sources",
+			videos: []string{"Your Name.mkv"},
+			audio:  []string{"dub pt.mka", "|", "dub en.mka"},
+			want:   []string{"Your Name.mkv a:dub pt.mka a:dub en.mka"},
+		},
+		{
+			name:   "overlapping sources give a file once",
+			videos: []string{"Show - 01.mkv", "Show - 02.mkv"},
+			audio:  []string{"D/01.mkv", "D/02.mkv", "|", "D/01.mkv"},
+			want:   []string{"Show - 01.mkv a:D/01.mkv", "Show - 02.mkv a:D/02.mkv"},
+		},
 	} {
 		if got := pairing(tc.videos, tc.audio, tc.subs); !slices.Equal(got, tc.want) {
 			t.Errorf("%s:\n got %s\nwant %s", tc.name, strings.Join(got, "\n     "), strings.Join(tc.want, "\n     "))
 		}
+	}
+}
+
+func TestSources(t *testing.T) {
+	got := Sources([]string{
+		"nyaa:1", "local:/a/ep01.mkv", "nyaa:2|Dub/ep01.mkv", "local:/a/ep02.mkv", "nyaa:2|Dub/ep02.mkv", "nyaa:2|Eng/ep01.mkv",
+		"local:/a/ep01.por.srt", "Animes/Letra F/Frieren", "nyaa:1", "local:/a/ep02.por.srt", "remote:gdrive:X/Show.tar.enc", "nyaa:3|Dub/ep01.mkv",
+	})
+	want := [][]string{
+		{"nyaa:1"}, {"local:/a/ep01.mkv", "local:/a/ep02.mkv"}, {"nyaa:2|Dub/ep01.mkv", "nyaa:2|Dub/ep02.mkv"}, {"nyaa:2|Eng/ep01.mkv"},
+		{"local:/a/ep01.por.srt", "local:/a/ep02.por.srt"}, {"Animes/Letra F/Frieren"}, {"remote:gdrive:X/Show.tar.enc"}, {"nyaa:3|Dub/ep01.mkv"},
+	}
+	if !slices.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("Sources =\n%q, want\n%q", got, want)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"anicli-tui/internal/inspect"
@@ -27,6 +28,12 @@ type file struct {
 
 func (f *file) name() string { return f.item.Name }
 
+// id is the same for a file reached through two sources that overlap, like a
+// folder and one inside it.
+func (f *file) id() string {
+	return fmt.Sprintf("%d|%s|%s", f.item.Source, f.item.Origin, f.item.Path)
+}
+
 // Unpaired is a file left out of the merge, and why.
 type Unpaired struct {
 	Name    string
@@ -37,75 +44,93 @@ type Unpaired struct {
 // pair is the sources of one episode.
 type pair struct {
 	video *file
-	audio *file
-	subs  []*file
+	audio []sourced
+	subs  []sourced
 	notes []string
 }
 
-type role struct {
-	name string // "áudio", "legenda"
-	file []*file
+// sourced is a file and which source of its role it came from, from 1 on.
+type sourced struct {
+	*file
+	src int
 }
 
-// pairFiles matches every video with its audio and subtitle sources by
-// season and episode. A role without files is not asked for. Files that
-// match nothing, or more than one thing, are reported instead of guessed.
+// source is one place a role's tracks come from. It gives an episode one
+// file, or several bare subtitle files (one per language).
+type source struct {
+	label string
+	files []*file
+}
+
+type role struct {
+	name    string // "áudio", "legenda"
+	sources []source
+}
+
+func (r role) files() []*file {
+	var out []*file
+	for _, s := range r.sources {
+		out = append(out, s.files...)
+	}
+	return out
+}
+
+// pairFiles matches every video with its audio and subtitle files by season
+// and episode, one file from every source that has it. A role without sources
+// is not asked for. Files that match nothing, or more than one thing, are
+// reported instead of guessed.
 func pairFiles(videos []*file, audio, subs role) (pairs []pair, unpaired []Unpaired) {
 	markFirstSeason(videos)
-	markFirstSeason(audio.file)
-	markFirstSeason(subs.file)
-	used := make(map[*file]bool)
+	for _, r := range []role{audio, subs} {
+		for _, s := range r.sources {
+			markFirstSeason(s.files)
+		}
+		if seasons(videos) > 1 {
+			// Sources of one season each: the one that states none is the
+			// first. With a single season to fill they are releases of it.
+			markFirstSeason(r.files())
+		}
+	}
+	used := make(map[string]bool)
 
 	for _, v := range videos {
 		p := pair{video: v}
 		var missing []string
-		if len(audio.file) > 0 {
-			got, note, reason := match(v, videos, audio)
+		for _, want := range []struct {
+			role
+			to *[]sourced
+		}{{audio, &p.audio}, {subs, &p.subs}} {
+			if len(want.sources) == 0 {
+				continue
+			}
+			got, notes, reason := want.match(v, videos)
 			if reason != "" {
 				missing = append(missing, reason)
-			} else {
-				p.audio = got[0]
-				p.addNote(note)
+				continue
 			}
-		}
-		if len(subs.file) > 0 {
-			got, note, reason := match(v, videos, subs)
-			if reason != "" {
-				missing = append(missing, reason)
-			} else {
-				p.subs = got
-				p.addNote(note)
-			}
+			*want.to = got
+			p.notes = append(p.notes, notes...)
 		}
 		if len(missing) > 0 {
 			unpaired = append(unpaired, Unpaired{Name: v.item.Title, Episode: v.key.String(), Reason: strings.Join(missing, "; ")})
 			continue
 		}
-		if p.audio != nil {
-			used[p.audio] = true
-		}
-		for _, s := range p.subs {
-			used[s] = true
+		for _, f := range slices.Concat(p.audio, p.subs) {
+			used[f.id()] = true
 		}
 		pairs = append(pairs, p)
 	}
 
-	seen := make(map[*file]bool)
+	seen := make(map[string]bool)
 	for _, r := range []role{audio, subs} {
-		for _, f := range r.file {
-			if !used[f] && !seen[f] {
-				seen[f] = true
+		for _, f := range r.files() {
+			if !used[f.id()] && !seen[f.id()] {
+				seen[f.id()] = true
 				unpaired = append(unpaired, Unpaired{Name: f.item.Title, Episode: f.key.String(), Reason: "fonte de " + r.name + " sem vídeo correspondente"})
 			}
 		}
 	}
 	return pairs, unpaired
-}
-
-func (p *pair) addNote(n string) {
-	if n != "" {
-		p.notes = append(p.notes, n)
-	}
 }
 
 // markFirstSeason gives season 1 to the files that state none, when the
@@ -142,32 +167,68 @@ func seasons(files []*file) int {
 	return len(set)
 }
 
-// match finds the files of r for the video v, one of videos: one file, or
-// several bare subtitle files (one per language). reason says why there is
-// none.
-func match(v *file, videos []*file, r role) (got []*file, note, reason string) {
-	if len(videos) == 1 && len(r.file) == 1 {
-		// Both were picked by hand, so their names don't have to agree.
-		f := r.file[0]
-		if a, b := v.key, f.key; a.ep != "" && b.ep != "" && (a.ep != b.ep || a.kind != b.kind || (a.season > 0 && b.season > 0 && a.season != b.season)) {
-			note = fmt.Sprintf("os nomes indicam episódios diferentes (vídeo %s, %s %s)", a, r.name, b)
+// match finds the files of r for the video v, one of videos. reason says why
+// there is none.
+func (r role) match(v *file, videos []*file) (got []sourced, notes []string, reason string) {
+	numbered := v.key.ep != "" || v.key.kind != ""
+	if !numbered && len(videos) > 1 {
+		return nil, nil, "nome sem número de episódio"
+	}
+	seen := make(map[string]bool)
+	for i, s := range r.sources {
+		files, note, reason := s.match(v, videos, r)
+		if reason != "" {
+			return nil, nil, reason
 		}
-		return r.file, note, ""
-	}
-	if v.key.ep == "" && v.key.kind == "" && len(videos) > 1 {
-		return nil, "", "nome sem número de episódio"
-	}
-
-	for _, f := range r.file {
-		if f.key.ep == v.key.ep && f.key.kind == v.key.kind && sameSeason(v, videos, f, r.file) {
-			got = append(got, f)
+		if note != "" {
+			notes = append(notes, note)
+		}
+		for _, f := range files {
+			if !seen[f.id()] {
+				seen[f.id()] = true
+				got = append(got, sourced{f, i + 1})
+			}
 		}
 	}
 	if len(got) == 0 {
-		if v.key.String() == "" {
-			return nil, "", "nenhuma fonte de " + r.name + " corresponde"
+		if !numbered && v.key.season == 0 {
+			return nil, nil, "nenhuma fonte de " + r.name + " corresponde"
 		}
-		return nil, "", fmt.Sprintf("sem %s para %s", r.name, v.key)
+		return nil, nil, fmt.Sprintf("sem %s para %s", r.name, v.key)
+	}
+	return got, notes, ""
+}
+
+// match finds the files of s, a source of r, for the video v. None is only
+// worth a note when s has other episodes of the same season.
+func (s source) match(v *file, videos []*file, r role) (got []*file, note, reason string) {
+	if len(videos) == 1 && len(s.files) == 1 {
+		// Both were picked by hand, so their names don't have to agree.
+		a, b := v.key, s.files[0].key
+		disagree := a.ep != "" && b.ep != "" && (a.ep != b.ep || a.kind != b.kind || (a.season > 0 && b.season > 0 && a.season != b.season))
+		switch {
+		case !disagree:
+			return s.files, "", ""
+		case len(r.sources) == 1:
+			return s.files, fmt.Sprintf("os nomes indicam episódios diferentes (vídeo %s, %s %s)", a, r.name, b), ""
+		}
+	}
+
+	covers := false
+	for _, f := range s.files {
+		if !sameSeason(v, videos, f, r) {
+			continue
+		}
+		if f.key.ep == v.key.ep && f.key.kind == v.key.kind {
+			got = append(got, f)
+		}
+		covers = covers || f.key.kind == ""
+	}
+	if len(got) == 0 {
+		if covers && len(s.files) > 1 && v.key.kind == "" && v.key.ep != "" {
+			note = fmt.Sprintf("sem %s para %s em %s", r.name, v.key, s.label)
+		}
+		return nil, note, ""
 	}
 
 	// Bare subtitle files come one per language, and win over the tracks
@@ -187,20 +248,20 @@ func match(v *file, videos []*file, r role) (got []*file, note, reason string) {
 		for _, f := range got[:min(len(got), 3)] {
 			names = append(names, f.item.Title)
 		}
-		return nil, "", fmt.Sprintf("%d fontes de %s para o mesmo episódio (%s); indique uma só", len(got), r.name, strings.Join(names, ", "))
+		return nil, "", fmt.Sprintf("%d arquivos de %s para o mesmo episódio em uma só fonte (%s); indique cada pasta ou arquivo como uma fonte", len(got), r.name, strings.Join(names, ", "))
 	}
 	return got, "", ""
 }
 
-// sameSeason reports whether v and f can be of one season. When one of them
-// states none, they can as long as the other side only has one season to
-// choose from.
-func sameSeason(v *file, videos []*file, f *file, sources []*file) bool {
+// sameSeason reports whether v and f, a file of r, can be of one season. When
+// one of them states none, they can as long as the other side only has one
+// season to choose from.
+func sameSeason(v *file, videos []*file, f *file, r role) bool {
 	switch a, b := v.key.season, f.key.season; {
 	case a == b:
 		return true
 	case a == 0:
-		return seasons(sources) <= 1
+		return seasons(r.files()) <= 1
 	case b == 0:
 		return seasons(videos) <= 1
 	}

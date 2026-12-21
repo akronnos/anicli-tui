@@ -16,11 +16,13 @@ func TestFormatRanges(t *testing.T) {
 func TestMuxFlagsThatWouldDoNothing(t *testing.T) {
 	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
 	for args, want := range map[string]string{
-		"mux download --audio x":                          "video",
-		"mux download --video x":                          "--audio",
-		"mux download --video x --subs y --keep-audio":    "--keep-audio",
-		"mux download --video x --audio y --subs-delay 5": "--subs-delay",
-		"mux stream --video x --audio y":                  "--remote",
+		"mux download --audio x":                                             "video",
+		"mux download --video x":                                             "--audio",
+		"mux download --video x --subs y --keep-audio":                       "--keep-audio",
+		"mux download --video x --audio y --subs-delay 5":                    "--subs-delay",
+		"mux stream --video x --audio y":                                     "--remote",
+		"mux download --video x --audio y --audio z --audio-delay 1,2,3":     "3 atrasos para 2",
+		"mux download --video x --subs y --subs-lang por --subs-track signs": "--subs-track",
 	} {
 		root := NewRootCmd(nil)
 		root.SetArgs(strings.Fields(args))

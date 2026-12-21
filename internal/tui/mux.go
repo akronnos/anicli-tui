@@ -108,6 +108,11 @@ type muxState struct {
 	review muxPlanView
 	req    muxRequest
 	cur    int
+
+	picking bool // the track list is open over the pairs
+	pickCur int
+	picked  mux.Choice // tracks picked in the last plan, for the next one of the same sources
+	pickKey string     // what picked belongs to
 }
 
 func newMuxState() muxState {
@@ -128,9 +133,9 @@ func newMuxState() muxState {
 		typeIn: *field("nyaa:123, tosho:456, ~/pasta…", 1024),
 		in: map[muxField]*textinput.Model{
 			mfAudioLang:  field("todos (por,jpn)", 80),
-			mfAudioDelay: field("0", 8),
+			mfAudioDelay: field("0", 60),
 			mfSubsLang:   field("todos (por,eng)", 80),
-			mfSubsDelay:  field("0", 8),
+			mfSubsDelay:  field("0", 60),
 			mfDest:       field("Pasta de destino", 512),
 			mfRemote:     field("gdrive:Animes", 256),
 			mfContainer:  field("(automático: nome do anime)", 160),
@@ -360,9 +365,16 @@ func (m *Model) closeMux() {
 // containers it keeps open.
 func (m *Model) dropMuxPlan() {
 	if m.mux.hold != nil {
+		m.mux.keepPicks()
 		m.mux.hold.cancel()
 		m.mux.hold = nil
 	}
+}
+
+// keepPicks remembers the tracks picked in the checked plan, so that checking
+// the same sources again does not silently undo them.
+func (s *muxState) keepPicks() {
+	s.picked, s.pickKey = s.hold.plan.Choice(), s.req.pickKey()
 }
 
 // stopMux ends a check in progress and drops the plan.
@@ -374,7 +386,7 @@ func (m *Model) stopMux() {
 		s.cancel = nil
 	}
 	m.dropMuxPlan()
-	s.phase = muxForm
+	s.phase, s.picking = muxForm, false
 }
 
 func (m *Model) muxUploadPassword() string {
@@ -392,7 +404,7 @@ func (m *Model) muxUploadPassword() string {
 // muxRequest is a filled form.
 type muxRequest struct {
 	opts       mux.Options
-	key        string // identifies the sources and how their tracks are chosen
+	key        string // identifies the sources: a plan made for them can be used again
 	stream     bool
 	dest       string
 	force      bool
@@ -416,21 +428,27 @@ func (m *Model) readMuxForm() (req muxRequest, ok bool) {
 	if len(s.src[muxAudio]) == 0 && len(s.src[muxSubs]) == 0 {
 		return missing(mfAudio, "Falta a fonte do áudio/legendas")
 	}
-	var delay [muxRoles]time.Duration
+	var delays [muxRoles][]time.Duration
 	for r, f := range map[muxRole]muxField{muxAudio: mfAudioDelay, muxSubs: mfSubsDelay} {
-		if v := s.in[f].Value(); v != "" && len(s.src[r]) > 0 {
+		if len(s.src[r]) == 0 {
+			continue
+		}
+		for _, v := range strings.FieldsFunc(s.in[f].Value(), isListSep) {
 			ms, err := strconv.Atoi(v)
 			if err != nil {
 				return missing(f, "Atraso em milissegundos, ex.: 500 ou -500")
 			}
-			delay[r] = time.Duration(ms) * time.Millisecond
+			delays[r] = append(delays[r], time.Duration(ms)*time.Millisecond)
+		}
+		if n, want := len(delays[r]), len(mux.Sources(s.src[r])); n > 1 && n != want {
+			return missing(f, fmt.Sprintf("Use 1 atraso, ou %d (1 por fonte)", want))
 		}
 	}
 	langs := func(f muxField) []string {
-		return strings.FieldsFunc(s.in[f].Value(), func(r rune) bool { return r == ',' || r == ' ' || r == ';' })
+		return strings.FieldsFunc(s.in[f].Value(), isListSep)
 	}
 	track := func(r muxRole, lang muxField) mux.TrackSource {
-		t := mux.TrackSource{Targets: slices.Clone(s.src[r]), Langs: langs(lang), Delay: delay[r]}
+		t := mux.TrackSource{Targets: slices.Clone(s.src[r]), Langs: langs(lang), Delays: delays[r]}
 		t.Keep = s.keep[r] && len(t.Targets) > 0
 		return t
 	}
@@ -506,8 +524,17 @@ func (m *Model) readMuxForm() (req muxRequest, ok bool) {
 		}
 	}
 	o := req.opts
-	req.key = fmt.Sprintf("%q %#v %#v %q %v %q", o.Video, o.Audio, o.Subs, o.Resolve.Password, o.IncludeCovers, o.Resolve.TempDir)
+	req.key = fmt.Sprintf("%q %q %q %q %v %q", o.Video, o.Audio.Targets, o.Subs.Targets, o.Resolve.Password, o.IncludeCovers, o.Resolve.TempDir)
 	return req, true
+}
+
+func isListSep(r rune) bool { return r == ',' || r == ' ' || r == ';' }
+
+// pickKey identifies what picked tracks depend on besides the sources: other
+// languages start the choice over.
+func (r muxRequest) pickKey() string {
+	o := r.opts
+	return fmt.Sprintf("%q %q %q %q %v %q %v", o.Video, o.Audio.Targets, o.Subs.Targets, o.Audio.Langs, o.Audio.Keep, o.Subs.Langs, o.Subs.Keep)
 }
 
 // muxHold keeps a checked plan alive: the torrents, containers and temporary
@@ -554,8 +581,8 @@ type msgMuxChecked struct {
 }
 
 // checkMux finds, pairs and probes the sources in the background. A plan
-// already checked for the same sources is reused: only where the result goes
-// changed.
+// already checked for the same sources is reused: only how the tracks are
+// chosen or where the result goes changed.
 func (m *Model) checkMux() tea.Cmd {
 	req, ok := m.readMuxForm()
 	if !ok {
@@ -583,13 +610,23 @@ func (m *Model) checkMux() tea.Cmd {
 		s.cancel = hold.cancel
 		return func() tea.Msg {
 			var view muxPlanView
-			err := hold.use(func() { view = newMuxPlanView(hold.ctx, hold.plan, req) })
-			return msgMuxChecked{seq: seq, req: req, hold: hold, view: view, err: err}
+			var err error
+			uerr := hold.use(func() {
+				if err = hold.plan.Retrack(req.opts.Audio, req.opts.Subs); err == nil {
+					view = newMuxPlanView(hold.ctx, hold.plan, req)
+				}
+			})
+			if err = errors.Join(err, uerr); err != nil {
+				hold.cancel()
+				return msgMuxChecked{seq: seq, err: err}
+			}
+			return msgMuxChecked{seq: seq, req: req, hold: hold, view: view}
 		}
 	}
 
 	ctx, cancel := context.WithCancel(m.ctx)
 	s.cancel = cancel
+	picked, again := s.picked, s.pickKey == req.pickKey()
 	prepare := m.muxPrepare
 	if prepare == nil {
 		prepare = mux.Prepare
@@ -616,6 +653,9 @@ func (m *Model) checkMux() tea.Cmd {
 		var view muxPlanView
 		uerr := h.use(func() {
 			if err = plan.Analyze(ctx); err == nil {
+				if again {
+					plan.SetChoice(picked)
+				}
 				view = newMuxPlanView(ctx, plan, req)
 			}
 		})
@@ -654,7 +694,7 @@ func (m *Model) onMuxChecked(msg msgMuxChecked) {
 		}
 		return
 	}
-	s.phase = muxReview
+	s.phase, s.picking = muxReview, false
 	s.hold, s.key, s.review, s.req = msg.hold, msg.req.key, msg.view, msg.req
 	s.cur = 0
 	if hidden {
@@ -689,7 +729,8 @@ func (r *muxRow) usable() bool { return r.job != nil && r.reason == "" }
 
 type muxPlanView struct {
 	rows     []muxRow
-	target   string // folder or container the result goes to
+	tracks   [2][]mux.TrackGroup // by transfer.MuxTrackKind
+	target   string              // folder or container the result goes to
 	warnings []string
 }
 
@@ -716,11 +757,25 @@ func newMuxPlanView(ctx context.Context, plan *mux.Plan, req muxRequest) muxPlan
 			v.warnings = append(v.warnings, w)
 		}
 	}
+	v.setRows(plan, req)
+	return v
+}
+
+// setRows lists what plan does with each episode, keeping the user's marks.
+func (v *muxPlanView) setRows(plan *mux.Plan, req muxRequest) {
+	off := make(map[*mux.Job]bool)
+	for _, r := range v.rows {
+		off[r.job] = r.off
+	}
+	v.rows = nil
+	for kind := range v.tracks {
+		v.tracks[kind] = plan.TrackGroups(transfer.MuxTrackKind(kind))
+	}
 	for i, p := range plan.Pairs() {
 		j := plan.Jobs[i]
-		r := muxRow{job: j, name: p.Rel, ep: p.Episode, tracks: j.Tracks(), notes: j.Notes(), from: []string{"vídeo: " + p.Video}}
-		if p.Audio != "" {
-			r.from = append(r.from, "áudio: "+p.Audio)
+		r := muxRow{job: j, name: p.Rel, ep: p.Episode, tracks: j.Tracks(), notes: j.Notes(), off: off[j], from: []string{"vídeo: " + p.Video}}
+		for _, a := range p.Audio {
+			r.from = append(r.from, "áudio: "+a)
 		}
 		for _, sub := range p.Subs {
 			r.from = append(r.from, "legenda: "+sub)
@@ -738,7 +793,22 @@ func newMuxPlanView(ctx context.Context, plan *mux.Plan, req muxRequest) muxPlan
 	for _, u := range plan.Unpaired {
 		v.rows = append(v.rows, muxRow{name: u.Name, ep: u.Episode, reason: u.Reason})
 	}
-	return v
+}
+
+// muxTrackRow is a row of the track list.
+type muxTrackRow struct {
+	kind transfer.MuxTrackKind
+	mux.TrackGroup
+}
+
+func (v *muxPlanView) trackRows() []muxTrackRow {
+	var out []muxTrackRow
+	for kind, groups := range v.tracks {
+		for _, g := range groups {
+			out = append(out, muxTrackRow{transfer.MuxTrackKind(kind), g})
+		}
+	}
+	return out
 }
 
 // muxSpace checks the temporary space an upload of the marked episodes takes.
@@ -767,6 +837,7 @@ func (m *Model) startMux() {
 		return
 	}
 	hold, req := s.hold, s.req
+	s.keepPicks()
 	s.hold = nil
 	hold.plan.Jobs = jobs
 
@@ -845,7 +916,7 @@ func (m *Model) handleMuxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case muxReview:
-		m.handleMuxReviewKey(msg.String())
+		m.handleMuxListKey(msg.String())
 		return m, nil
 	}
 	if s.typing {
@@ -880,6 +951,10 @@ func (m *Model) handleMuxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		*in = next
 		return m, cmd
 	}
+	if len(s.hand) > 0 && (key == "v" || key == "a" || key == "l") {
+		m.handleMuxSourceKey(muxVideo, key)
+		return m, nil
+	}
 	switch key {
 	case "j":
 		s.moveFocus(1)
@@ -908,7 +983,8 @@ func (m *Model) handleMuxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-var reDelay = regexp.MustCompile(`^-?\d*$`)
+// reDelay matches the start of a list of delays: "500" or "0, -500".
+var reDelay = regexp.MustCompile(`^(?:-?\d*[,; ]+)*-?\d*$`)
 
 // handleMuxSourceKey handles the keys of a role's row.
 func (m *Model) handleMuxSourceKey(role muxRole, key string) {
@@ -927,8 +1003,10 @@ func (m *Model) handleMuxSourceKey(role muxRole, key string) {
 		m.handleMuxSourceKey(role, "enter")
 	case "+":
 		s.startTyping()
-	case "x", "delete", "backspace":
-		s.src[role] = nil
+	case "x", "delete", "backspace": // the last one added
+		if groups := mux.Sources(s.src[role]); len(groups) > 0 {
+			s.src[role] = slices.Concat(groups[:len(groups)-1]...)
+		}
 		s.sourcesChanged()
 	case "left":
 		if n := len(s.hand); n > 1 {
@@ -1028,6 +1106,16 @@ func (m *Model) addMuxSource(role muxRole, targets []string) bool {
 	return true
 }
 
+// handleMuxListKey handles the keys of the pairs, or of the track list that
+// is open over them.
+func (m *Model) handleMuxListKey(key string) {
+	if m.mux.picking {
+		m.handleMuxPickKey(key)
+	} else {
+		m.handleMuxReviewKey(key)
+	}
+}
+
 func (m *Model) handleMuxReviewKey(key string) {
 	s := &m.mux
 	n := len(s.review.rows)
@@ -1057,8 +1145,49 @@ func (m *Model) handleMuxReviewKey(key string) {
 		for i := range s.review.rows {
 			s.review.rows[i].off = off
 		}
+	case "t":
+		if len(s.review.trackRows()) > 0 {
+			s.picking, s.pickCur, m.modalScroll = true, 0, 0
+		}
 	case "enter":
 		m.startMux()
+	}
+}
+
+// handleMuxPickKey handles the list of tracks, where each one is put in or
+// left out of every episode at once.
+func (m *Model) handleMuxPickKey(key string) {
+	s := &m.mux
+	rows := s.review.trackRows()
+	last := max(0, len(rows)-1)
+	change := func(fn func(p *mux.Plan, r muxTrackRow)) {
+		if s.hold == nil || s.pickCur >= len(rows) {
+			return
+		}
+		_ = s.hold.use(func() {
+			fn(s.hold.plan, rows[s.pickCur])
+			s.review.setRows(s.hold.plan, s.req)
+		})
+	}
+	switch key {
+	case "esc", "backspace", "left", "h", "q", "enter", "t":
+		s.picking, m.modalScroll = false, 0
+	case "up", "k":
+		s.pickCur = max(0, s.pickCur-1)
+	case "down", "j":
+		s.pickCur = min(last, s.pickCur+1)
+	case "pgup":
+		s.pickCur = max(0, s.pickCur-8)
+	case "pgdown":
+		s.pickCur = min(last, s.pickCur+8)
+	case "g", "home":
+		s.pickCur = 0
+	case "G", "end":
+		s.pickCur = last
+	case " ", "x":
+		change(func(p *mux.Plan, r muxTrackRow) { p.ToggleTrack(r.kind, r.TrackID) })
+	case "d", "p":
+		change(func(p *mux.Plan, r muxTrackRow) { p.SetDefaultTrack(r.kind, r.TrackID) })
 	}
 }
 
@@ -1113,6 +1242,9 @@ func (m *Model) viewMuxModal(w, h, boxW, innerW int) string {
 	case muxChecking:
 		return m.viewMuxChecking(w, h, boxW, innerW)
 	case muxReview:
+		if m.mux.picking {
+			return m.viewMuxPick(w, h, boxW, innerW)
+		}
 		return m.viewMuxReview(w, h, boxW, innerW)
 	}
 	return m.viewMuxForm(w, h, boxW, innerW)
@@ -1193,7 +1325,7 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 	source := func(f muxField, name, none string) {
 		role, _ := f.role()
 		add(f, name)
-		src := s.src[role]
+		src := mux.Sources(s.src[role])
 		if len(src) == 0 {
 			lines = append(lines, styleDim.Render(truncW("  – "+none, innerW)))
 		}
@@ -1201,15 +1333,22 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 		if f == s.focus {
 			perItem = 3
 		}
-		for i, t := range src {
-			if i == 3 && len(src) > 4 {
+		for i, group := range src {
+			if i == 5 && len(src) > 6 {
 				lines = append(lines, styleMuted.Render(fmt.Sprintf("    e mais %d", len(src)-i)))
 				break
 			}
-			label := m.muxLabel(t)
-			if perItem == 1 {
-				label = truncW(label, innerW-4)
+			label, tail := m.muxLabel(group[0]), ""
+			if len(group) > 1 {
+				tail = fmt.Sprintf(" +%d", len(group)-1)
 			}
+			if len(src) > 1 && role != muxVideo {
+				label = fmt.Sprintf("%d. %s", i+1, label) // the order of the delays
+			}
+			if perItem == 1 {
+				label = truncW(label, innerW-4-len(tail))
+			}
+			label += tail
 			for li, l := range strings.Split(wrapHard(label, innerW-4), "\n") {
 				if li >= perItem {
 					break
@@ -1239,7 +1378,17 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 		case mfAudioLang, mfSubsLang:
 			inline(f, "  Idiomas: ")
 		case mfAudioDelay, mfSubsDelay:
-			inline(f, "  Atraso (ms): ")
+			role := muxAudio
+			if f == mfSubsDelay {
+				role = muxSubs
+			}
+			label := "  Atraso (ms): "
+			s.in[f].Placeholder = "0"
+			if n := len(mux.Sources(s.src[role])); n > 1 {
+				label = "  Atrasos (ms): "
+				s.in[f].Placeholder = strings.TrimSuffix(strings.Repeat("0, ", n), ", ")
+			}
+			inline(f, label)
 		case mfAudioKeep:
 			add(f, "  "+check(s.keep[muxAudio], "Manter o do vídeo"))
 		case mfSubsKeep:
@@ -1277,11 +1426,13 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 	case s.typing:
 		hint = "↵ Adicionar · Esc Cancelar"
 	case isSource && len(hand) > 0 && wide:
-		hint = "Enter Usar · v/a/l Vídeo/áudio/leg. · + Digitar · x Limpar"
+		hint = "Enter Somar · v/a/l Vídeo/áudio/leg. · + Digitar · x Tirar"
 	case isSource && len(hand) > 0:
 		hint = "↵ Usar · v/a/l · + · x · Esc"
 	case isSource:
-		hint = "↵ Digitar · x Limpar · Esc"
+		hint = "↵ Digitar · x Tirar · Esc"
+	case s.focus == mfCheck && len(hand) > 0:
+		hint = "↵ Conferir · v/a/l Usar · Esc"
 	case s.focus == mfOutput, s.focus == mfAudioKeep, s.focus == mfSubsKeep, s.focus == mfForce, s.focus == mfCovers:
 		hint = "␣ Trocar · ↵ Conferir · Esc"
 	}
@@ -1403,7 +1554,7 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 		if r.reason != "" {
 			block(styleRed, "  ", r.reason, 6)
 		} else {
-			block(styleRowNormal, "  ", "= "+r.tracks, 5)
+			block(styleRowNormal, "  ", "= "+r.tracks, 12)
 		}
 		for _, n := range r.notes {
 			block(styleAmber, "  ", "⚠ "+n, 4)
@@ -1436,10 +1587,91 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 	}
 	hint := "Esc Voltar às fontes"
 	if usable > 0 {
-		hint = "↵ " + verb + " · ␣ Tirar · Esc"
+		hint = "↵ " + verb + " · ␣ · t Faixas · Esc"
 		if innerW >= 56 {
-			hint = "Enter " + verb + " · Espaço Tirar/pôr · a Todos · Esc Fontes"
+			hint = "Enter " + verb + " · Espaço Tirar/pôr · a Todos · t Faixas · Esc"
 		}
+	} else if total > 0 {
+		hint = "t Faixas · Esc Voltar às fontes"
 	}
 	return m.renderScrollableModal(w, h, boxW, "Conferir pares", lines, hint, -1)
+}
+
+// viewMuxPick lists every track the sources offer. A mark counts for all the
+// episodes that have the track.
+func (m *Model) viewMuxPick(w, h, boxW, innerW int) string {
+	s := &m.mux
+	rows := s.review.trackRows()
+	total := 0
+	for i := range s.review.rows {
+		if s.review.rows[i].job != nil {
+			total++
+		}
+	}
+	lines := wrapped(styleDim, "Vale para todos os episódios. "+glyphStar+" é a faixa padrão.", innerW, 0)
+	focus := -1
+	for i, r := range rows {
+		if i == 0 || rows[i-1].kind != r.kind {
+			name := "Áudio"
+			if r.kind == transfer.MuxSubtitle {
+				name = "Legendas"
+			}
+			lines = append(lines, "", styleCyan.Render(name))
+		}
+		if i == 0 || rows[i-1].kind != r.kind || rows[i-1].Source != r.Source {
+			lines = append(lines, styleMuted.Render(truncW("  "+m.muxTrackSource(r), innerW)))
+		}
+		mark, markSt := glyphUnchecked, styleDim
+		if r.On {
+			mark, markSt = glyphChecked, styleGreen
+		}
+		tail := ""
+		if r.On && r.Default {
+			tail = " " + glyphStar
+		}
+		if r.Episodes < total {
+			tail += fmt.Sprintf(" %d/%d ep.", r.Episodes, total)
+		}
+		name := r.String()
+		if i != s.pickCur {
+			st := styleRowNormal
+			if !r.On {
+				st = styleMuted
+			}
+			lines = append(lines, "    "+markSt.Render(mark)+" "+st.Render(truncW(name, max(8, innerW-6-ansi.StringWidth(tail))))+styleAmber.Render(tail))
+			continue
+		}
+		focus = len(lines)
+		rowW := max(10, innerW-4)
+		for li, l := range strings.Split(wrapWords(mark+" "+name+tail, rowW), "\n") {
+			if li == 4 {
+				break
+			}
+			lines = append(lines, styleAccent.Render("  ┃ ")+styleRowFocused.Width(rowW).Render(l))
+		}
+	}
+	if s.pickCur == 0 {
+		focus = 0 // with the explanation above it
+	}
+	hint := "␣ Trocar · d Padrão · Esc"
+	if innerW >= 56 {
+		hint = "Espaço Pôr/tirar · d Padrão · Enter/Esc Voltar aos pares"
+	}
+	return m.renderScrollableModal(w, h, boxW, "Escolher faixas", lines, hint, focus)
+}
+
+// muxTrackSource names the source of a track as the form does.
+func (m *Model) muxTrackSource(r muxTrackRow) string {
+	src := m.mux.req.opts.Audio.Targets
+	if r.kind == transfer.MuxSubtitle {
+		src = m.mux.req.opts.Subs.Targets
+	}
+	if groups := mux.Sources(src); r.Source > 0 && r.Source <= len(groups) {
+		label := m.muxLabel(groups[r.Source-1][0])
+		if n := len(groups[r.Source-1]); n > 1 {
+			label += fmt.Sprintf(" +%d", n-1)
+		}
+		return label
+	}
+	return "Do próprio vídeo"
 }

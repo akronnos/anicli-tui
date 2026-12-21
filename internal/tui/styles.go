@@ -432,6 +432,7 @@ const (
 	glyphOK        = "✓"
 	glyphErr       = "✗"
 	glyphInfo      = "›"
+	glyphStar      = "★"
 )
 
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}

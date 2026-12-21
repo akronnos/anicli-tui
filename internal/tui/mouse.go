@@ -146,9 +146,9 @@ func (m *Model) handleModalWheel(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	case ModalMux:
 		if m.mux.phase == muxReview {
 			if up {
-				m.handleMuxReviewKey("up")
+				m.handleMuxListKey("up")
 			} else {
-				m.handleMuxReviewKey("down")
+				m.handleMuxListKey("down")
 			}
 		} else if m.mux.phase == muxForm && !m.mux.typing {
 			if up {
