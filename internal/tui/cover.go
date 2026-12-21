@@ -858,7 +858,7 @@ func (m *Model) coverPreviewCard(w, h, topCount int, name, meta, fullPath string
 	if room := crow - len(tl); len(sub) > room {
 		sub = sub[:room]
 		if room > 0 {
-			sub[room-1].text = truncW(sub[room-1].text, max(2, textW-1)) + "…"
+			sub[room-1].text = markCut(sub[room-1].text, textW)
 		}
 	}
 
@@ -891,8 +891,13 @@ func capLines(lines []string, n, w int) []string {
 		return lines
 	}
 	lines = lines[:n]
-	lines[n-1] = truncW(lines[n-1], max(2, w-1)) + "…"
+	lines[n-1] = markCut(lines[n-1], w)
 	return lines
+}
+
+// markCut ends a line with the "…" of the text that didn't fit.
+func markCut(s string, w int) string {
+	return truncW(strings.TrimRight(s, " ")+"…", w)
 }
 
 func joinNonEmpty(sep string, parts ...string) string {
@@ -1051,9 +1056,9 @@ func (m *Model) viewCoverModal(w, h int) string {
 			if errors.Is(it.err, errNoCover) {
 				msg = "Nenhuma capa encontrada para este item."
 			}
-			return []string{styleAmber.Render("Capa indisponível"), styleMuted.Render(truncW(msg, innerW))}
+			return append([]string{styleAmber.Render("Capa indisponível")}, wrapStyled(styleMuted.Render(msg), innerW)...)
 		case it != nil && it.img != nil: // loaded, but the window is too small
-			return []string{styleMuted.Render(truncW("Aumente a janela para ver a capa.", innerW))}
+			return wrapStyled(styleMuted.Render("Aumente a janela para ver a capa."), innerW)
 		}
 		return []string{styleMuted.Render("Sem capa para este item.")}
 	}

@@ -1559,11 +1559,11 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 		lines = append(lines, wrapped(styleRowNormal, m.muxLabel(hand[0]), innerW, 3)...)
 	case len(hand) > 1:
 		lines = append(lines, styleCyan.Render(fmt.Sprintf("Em mãos: %d marcados", len(hand))),
-			styleDim.Render(truncW("←→ escolhe um só", innerW)))
+			styleDim.Render("←→ escolhe um só"))
 	default:
 		lines = append(lines, wrapped(styleDim, "Abra com M sobre um item de outra aba para usá-lo como fonte, ou digite uma com +.", innerW, 0)...)
 		if s.empty() && len(s.last[muxVideo]) > 0 {
-			lines = append(lines, styleDim.Render(truncW("r repete as últimas fontes", innerW)))
+			lines = append(lines, styleDim.Render("r repete as últimas fontes"))
 		}
 	}
 	lines = append(lines, "")
@@ -1575,7 +1575,7 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 			st, mark = styleAccent, "› "
 			focusLine = len(lines)
 		}
-		lines = append(lines, st.Render(truncW(mark+text, innerW)))
+		lines = append(lines, st.Render(mark+text))
 	}
 	check := func(on bool, text string) string {
 		if on {
@@ -1587,13 +1587,13 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 		in := s.in[f]
 		in.Width = max(6, innerW-ansi.StringWidth(text)-3)
 		add(f, text)
-		lines[len(lines)-1] += in.View()
+		lines[len(lines)-1] += inputView(*in)
 	}
 	below := func(f muxField, text string) {
 		in := s.in[f]
 		in.Width = max(12, innerW-3)
 		add(f, text)
-		lines = append(lines, "  "+in.View())
+		lines = append(lines, "  "+inputView(*in))
 		if f == s.focus {
 			focusLine++
 		}
@@ -1603,7 +1603,7 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 		add(f, name)
 		src := mux.Sources(s.src[role])
 		if len(src) == 0 {
-			lines = append(lines, styleDim.Render(truncW("  – "+none, innerW)))
+			lines = append(lines, styleDim.Render("  – "+none))
 		}
 		perItem := 1
 		if f == s.focus {
@@ -1638,7 +1638,7 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 		}
 		if f == s.focus && s.typing {
 			s.typeIn.Width = max(12, innerW-5)
-			lines = append(lines, styleAccent.Render("  + ")+s.typeIn.View())
+			lines = append(lines, styleAccent.Render("  + ")+inputView(s.typeIn))
 			focusLine = len(lines) - 1
 		}
 	}
@@ -1657,7 +1657,7 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 			if s.naming {
 				s.nameIn.Width = max(6, innerW-16)
 				add(f, "Salvar como: ")
-				lines[len(lines)-1] += s.nameIn.View()
+				lines[len(lines)-1] += inputView(s.nameIn)
 			} else {
 				add(f, "Predefinição: ‹ "+name+" ›")
 			}
@@ -1729,7 +1729,7 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 			row, hint := ifExistsRow(s.ifExists)
 			add(f, row)
 			if s.focus == f {
-				lines = append(lines, styleDim.Render(truncW("    "+hint, innerW)))
+				lines = append(lines, styleDim.Render("    "+hint))
 			}
 		case mfSourcePass:
 			below(f, "Senha das fontes .tar.enc:")
@@ -1804,14 +1804,13 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 		size += j.Size()
 	}
 
-	head := styleCyan.Render(truncW(fmt.Sprintf("%d de %s · lê %s", len(jobs), nEpisodes(total), transfer.FormatBytes(size)), innerW))
+	lines := wrapped(styleCyan, fmt.Sprintf("%d de %s · lê %s", len(jobs), nEpisodes(total), transfer.FormatBytes(size)), innerW, 0)
 	switch {
 	case total == 0:
-		head = styleRed.Render(truncW("Nenhum episódio formou par", innerW))
+		lines = wrapped(styleRed, "Nenhum episódio formou par", innerW, 0)
 	case usable == 0:
-		head = styleRed.Render(truncW("Nenhum par pode ser mesclado", innerW))
+		lines = wrapped(styleRed, "Nenhum par pode ser mesclado", innerW, 0)
 	}
-	lines := []string{head}
 	if usable > 0 {
 		lines = append(lines, styleMuted.Render("→ "+truncLeft(v.target, innerW-2)))
 	}

@@ -1,0 +1,260 @@
+package tui
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/charmbracelet/x/ansi"
+
+	"anicli-tui/internal/appsync"
+	"anicli-tui/internal/archive"
+	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/transfer"
+)
+
+// cutTexts returns the lines of a view where a text lost its end: they have
+// an ellipsis the sources of this package don't write themselves. Paths may
+// lose their beginning ("…/Letra A/Show").
+func cutTexts(t *testing.T, view string) []string {
+	t.Helper()
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var src strings.Builder
+	for _, f := range files {
+		if !strings.HasSuffix(f, "_test.go") {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			src.Write(b)
+		}
+	}
+	var out []string
+	for _, ln := range strings.Split(view, "\n") {
+		for i, part := range strings.SplitAfter(ln, "…") {
+			before, cut := strings.CutSuffix(part, "…")
+			if !cut || i == 0 && strings.Trim(before, " │▌┃") == "" {
+				continue
+			}
+			if r := []rune(before); !strings.Contains(src.String(), string(r[max(0, len(r)-5):])+"…") {
+				out = append(out, ln)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// On a phone, messages, hints and labels go on to the next line instead of
+// losing their end. Only names in lists are shortened: the panel under the
+// list has them whole.
+func TestNothingIsCutOnNarrowScreens(t *testing.T) {
+	const anime = "Animes/Letra A/Ano"
+	peek := &archive.ArchiveIndex{Target: "g:A/Ano.tar.enc", Entries: []crypto.TarEntryMeta{{Path: "Ano/01.mkv", Size: 1 << 30}}}
+	screens := []struct {
+		name string
+		open func(m *Model)
+	}{
+		{"stream", func(m *Model) { m.openStreamModal([]string{anime}, false) }},
+		{"stream list", func(m *Model) { m.openStreamModal([]string{anime, "nyaa:12", "Animes/Letra B/Bo"}, true) }},
+		{"stream replace", func(m *Model) {
+			m.openStreamModal([]string{anime}, false)
+			m.streamFocus, m.streamIfExists = 7, archive.IfExistsReplace
+		}},
+		{"download", func(m *Model) { m.openDownloadModal([]string{anime, "remote:g:A/Ano.tar.enc"}) }},
+		{"codecs", func(m *Model) { m.openSkipCodecsModal(ModalStream) }},
+		{"import", func(m *Model) { m.openImportListModal() }},
+		{"export", func(m *Model) { m.openExportListModal("fila", "/l/fila.json") }},
+		{"save list", func(m *Model) { m.openSaveListModal([]string{anime}) }},
+		{"help", func(m *Model) { m.modal = ModalHelp }},
+		{"palette", func(m *Model) { m.openPalette() }},
+		{"mal login", func(m *Model) { m.openMALLoginModal() }},
+		{"mal code", func(m *Model) {
+			m.openMALLoginModal()
+			m.malLoginStep, m.malLoginURL, m.malLoginNote = 1, "https://myanimelist.net/v1/oauth2/authorize?x=1", "Aguardando a autorização no navegador"
+		}},
+		{"mal edit", func(m *Model) { m.openMALEditFor(1, "Ano", 12, nil) }},
+		{"selection", func(m *Model) { m.selected[anime] = true; m.openSelectionModal() }},
+		{"layout", func(m *Model) { m.openLayoutEditorFrom(ModalNone, []string{anime}) }},
+		{"sync", func(m *Model) {
+			m.openAppSyncModal(false)
+			m.syncReport = &appsync.Report{RemoteTarget: "g:.anicli/sync.tar.enc", Items: []appsync.PlanItem{{Key: "settings", Action: appsync.ActionMerge, Detail: "local mais novo que o remoto"}}}
+		}},
+		{"restore", func(m *Model) { m.openRemoteRestoreModal("g:A/Ano.tar.enc", "Ano.tar.enc", 1<<30, nil, nil, false) }},
+		{"peek", func(m *Model) { m.modal, m.peekName, m.peekIndex = ModalRemotePeek, "Ano.tar.enc", peek }},
+		{"peek error", func(m *Model) {
+			m.modal, m.peekName, m.peekErr = ModalRemotePeek, "Ano.tar.enc", "senha incorreta ou contêiner danificado: não foi possível ler o índice"
+		}},
+		{"peek password", func(m *Model) {
+			m.modal, m.peekName, m.peekNeedPass, m.peekErr = ModalRemotePeek, "Ano.tar.enc", true, "Senha incorreta: tente de novo com a senha do contêiner"
+		}},
+		{"peek loading", func(m *Model) { m.modal, m.peekName, m.peekLoading = ModalRemotePeek, "Ano.tar.enc", true }},
+		{"torrent loading", func(m *Model) {
+			m.modal, m.peekName, m.peekLoading, m.nyaaPeekSource = ModalRemotePeek, "Ano", true, "nyaa:12"
+		}},
+		{"mux", func(m *Model) { m.openMux(ModalNone, []string{anime}, false) }},
+		{"play", func(m *Model) { m.modal = ModalPlay }},
+		{"inspect loading", func(m *Model) { m.modal, m.inspectLoading, m.inspectTarget = ModalInspect, true, "Ano/01.mkv" }},
+		{"size loading", func(m *Model) { m.modal, m.sizeLoading = ModalSize, true }},
+		{"cover", func(m *Model) { m.modal = ModalCover }},
+		{"toast", func(m *Model) {
+			m.setToast("Erro ao salvar a lista: sem permissão para gravar em /home/x/listas/fila.json", true)
+		}},
+		{"nyaa error", func(m *Model) {
+			m.tab, m.searchSource, m.nyaaErr = TabSearch, searchNyaa, "o site não respondeu: tempo esgotado (tente de novo em instantes)"
+		}},
+		{"nyaa empty", func(m *Model) { m.tab, m.searchSource = TabSearch, searchNyaa }},
+		{"tosho error", func(m *Model) {
+			m.tab, m.searchSource, m.tosho.err = TabSearch, searchTosho, "o AnimeTosho não respondeu: tempo esgotado (tente de novo)"
+		}},
+		{"tosho empty", func(m *Model) { m.tab, m.searchSource = TabSearch, searchTosho }},
+		{"login", func(m *Model) { m.loggedIn, m.loginCur = false, 2 }},
+		{"login link", func(m *Model) {
+			m.loggedIn, m.loginURL, m.loginNote = false, "https://discord.com/oauth2/authorize?client_id=1", "Abra o link em qualquer aparelho e cole a resposta aqui"
+		}},
+		{"local error", func(m *Model) {
+			m.tab, m.localErr = TabLocal, "open /home/x/animes: permission denied por falta de acesso"
+		}},
+	}
+	for tab := TabBrowser; tab <= TabSettings; tab++ {
+		screens = append(screens, struct {
+			name string
+			open func(m *Model)
+		}{fmt.Sprintf("empty tab %d", tab), func(m *Model) { m.tab = tab }})
+	}
+	for _, dim := range [][2]int{{42, 60}, {36, 64}} {
+		for _, sc := range screens {
+			m := muxTestModel(t, dim[0], dim[1])
+			m.settings.DownloadDir, m.settings.TempDir = "/home/x/Animes", "/home/x/tmp"
+			sc.open(m)
+			view := m.View()
+			assertFits(t, view, dim[0], dim[1], sc.name)
+			if cut := cutTexts(t, screen(m)); len(cut) > 0 {
+				t.Errorf("%s at %d columns:\n%s", sc.name, dim[0], strings.Join(cut, "\n"))
+			}
+		}
+	}
+}
+
+func TestTransferCardsShowWholeMessages(t *testing.T) {
+	job := func(m *Model, label string, set func(*transfer.Tracker)) {
+		tr := transfer.NewTracker("", nil)
+		set(tr)
+		m.jobs = append(m.jobs, &TransferJob{Label: label, Tracker: tr, Done: true, ID: len(m.jobs) + 1})
+	}
+	for _, w := range []int{42, 36} {
+		m := muxTestModel(t, w, 44)
+		m.tab = TabTransfers
+		job(m, "↑ Stream Ano [BD]", func(tr *transfer.Tracker) {
+			tr.Warn("parte danificada: Corpse_Party_Tortured_Souls.part2.tar.enc")
+			tr.SetStage(transfer.StageDone, "3 arquivo(s) adicionado(s) a Corpse_Party_Tortured_Souls.tar.enc; 1 já estava(m) lá")
+		})
+		job(m, "↑ Stream Bo", func(tr *transfer.Tracker) {
+			tr.SetStage(transfer.StageDone, "Upload criptografado concluído: gdrive:Animes/Letra C/Corpse_Party_Tortured_Souls.tar.enc")
+		})
+		job(m, "↓ Cid", func(tr *transfer.Tracker) {
+			tr.SetError(errors.New("rclone rcat falhou: googleapi: Error 403: The user's Drive storage quota has been exceeded"))
+		})
+		view := screen(m)
+		assertFits(t, m.View(), w, 44, "transfers")
+		if cut := cutTexts(t, view); len(cut) > 0 {
+			t.Errorf("cut at %d columns:\n%s", w, strings.Join(cut, "\n"))
+		}
+		flat := strings.ReplaceAll(strings.Join(strings.Fields(view), ""), "│", "")
+		for _, want := range []string{"adicionado(s)aCorpse_Party_Tortured_Souls.tar.enc;1jáestava(m)lá", "part2.tar.enc", "LetraC/Corpse_Party_Tortured_Souls.tar.enc", "quotahasbeenexceeded"} {
+			if !strings.Contains(flat, want) {
+				t.Errorf("%d columns: no %q in\n%s", w, want, view)
+			}
+		}
+	}
+}
+
+func TestWrapStyledKeepsTextAndAlignment(t *testing.T) {
+	red := func(s string) string { return "\x1b[31m" + s + "\x1b[0m" }
+	for _, c := range []struct {
+		in   string
+		w    int
+		want []string
+	}{
+		{"curto", 10, []string{"curto"}},
+		{red("  [ ] Baixar OST junto (Espaço)"), 20, []string{"  [ ] Baixar OST", "      junto (Espaço)"}},
+		{red("› Layout: Personalizar"), 16, []string{"› Layout:", "  Personalizar"}},
+		{"g:Letra C/Corpse_Party_Tortured.tar.enc", 20, []string{"g:Letra C/Corpse_", "Party_Tortured.tar.e", "nc"}},
+		{"日本語のタイトル", 6, []string{"日本語", "のタイ", "トル"}},
+	} {
+		got := wrapStyled(c.in, c.w)
+		for i, l := range got {
+			if lw := ansi.StringWidth(l); lw > c.w {
+				t.Errorf("%q: line %d is %d wide", c.in, i, lw)
+			}
+			if strings.Contains(c.in, "\x1b") && !strings.Contains(l, "\x1b[31m") {
+				t.Errorf("%q: line %d lost its color: %q", c.in, i, l)
+			}
+			got[i] = strings.TrimRight(ansi.Strip(l), " ")
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("wrapStyled(%q, %d) = %q, want %q", ansi.Strip(c.in), c.w, got, c.want)
+		}
+	}
+}
+
+func TestFitHintDropsWholeKeys(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		w    int
+		want string
+	}{
+		{"[Enter] Iniciar · [Ctrl+L] Layout · [Esc]", 60, "[Enter] Iniciar · [Ctrl+L] Layout · [Esc]"},
+		{"[Enter] Iniciar · [Ctrl+L] Layout · [Esc]", 34, "↵ Iniciar · ^L Layout · Esc"},
+		{"↵ Mesclar · ␣ · t Faixas · Esc", 28, "↵ Mesclar · t Faixas · Esc"},
+		{"[Enter] Autorizar · [Tab] Campo · [Esc]", 28, "↵ Autorizar · Esc"},
+		{"[u] Tentar de novo · [Esc] Fechar", 28, "u Tentar de novo · Esc"},
+		{"n:Pasta r:Ren m:Mov u:Sub L:Lst Esc", 34, "n:Pasta r:Ren m:Mov u:Sub Esc"},
+	} {
+		if got := fitHint(c.in, c.w); got != c.want {
+			t.Errorf("fitHint(%q, %d) = %q, want %q", c.in, c.w, got, c.want)
+		}
+	}
+}
+
+func TestScrollWindowKeepsTheFocusedItemWhole(t *testing.T) {
+	heights := []int{6, 9, 4, 6, 3}
+	for _, c := range [][5]int{ // off, cur, avail, want off, want end
+		{0, 0, 20, 0, 3},
+		{0, 3, 20, 1, 4},
+		{4, 4, 28, 0, 5},
+		{3, 1, 9, 1, 2},
+		{0, 1, 5, 1, 2}, // taller than the pane: still there
+	} {
+		if off, end := scrollWindow(c[0], c[1], c[2], heights); off != c[3] || end != c[4] {
+			t.Errorf("scrollWindow(%d, %d, %d) = %d, %d; want %d, %d", c[0], c[1], c[2], off, end, c[3], c[4])
+		}
+	}
+	if off, end := scrollWindow(3, 2, 10, nil); off != 0 || end != 0 {
+		t.Errorf("no items: %d, %d", off, end)
+	}
+}
+
+func TestLongFieldsShowTheirValue(t *testing.T) {
+	const remote = "gdrive:Backups/Animes/Dublados/Temporada de Inverno"
+	m := muxTestModel(t, 36, 50)
+	m.settings.DefaultRemote = remote
+	m.openStreamModal([]string{"Animes/Letra A/Ano"}, false)
+	flat := func() string { return strings.ReplaceAll(strings.Join(strings.Fields(screen(m)), ""), "│", "") }
+	want := strings.ReplaceAll(remote, " ", "")
+	if !strings.Contains(flat(), want) {
+		t.Errorf("not whole while another field is edited:\n%s", screen(m))
+	}
+	keys(m, "down")
+	if view := flat(); strings.Contains(view, want) || !strings.Contains(view, "TemporadadeInverno") {
+		t.Errorf("the field being edited doesn't show its end:\n%s", screen(m))
+	}
+	assertFits(t, m.View(), 36, 50, "stream")
+}

@@ -57,7 +57,7 @@ func newRemoteInputs() (pathIn, peekPassIn, peekFilterIn, restDestIn, restPassIn
 	pathIn.Prompt = "" // labelled by the pane
 
 	peekPassIn = textinput.New()
-	peekPassIn.Placeholder = "Digite a senha do .tar.enc"
+	peekPassIn.Placeholder = "Senha do .tar.enc"
 	peekPassIn.EchoMode = textinput.EchoPassword
 	peekPassIn.EchoCharacter = '•'
 	peekPassIn.CharLimit = 256
@@ -561,7 +561,7 @@ func (m *Model) openRemoteRestoreModal(target, name string, knownSize int64, idx
 	case m.settings.DefaultPassword != "":
 		m.restorePassIn.Placeholder = "(usando senha padrão)"
 	default:
-		m.restorePassIn.Placeholder = "Digite a senha do .tar.enc"
+		m.restorePassIn.Placeholder = "Senha do .tar.enc"
 	}
 	m.syncRestoreFocus()
 	m.modal = ModalRemoteRestore
@@ -1326,13 +1326,13 @@ func (m *Model) viewRemoteList(w, h int) string {
 	switch {
 	case m.remoteActionMode == "mkdir":
 		m.remotePathIn.Width = max(8, w-14)
-		topLines = append(topLines, " "+styleAccent.Render("Nova pasta ")+m.remotePathIn.View())
+		topLines = append(topLines, " "+styleAccent.Render("Nova pasta ")+inputView(m.remotePathIn))
 	case m.remoteActionMode == "rename":
 		m.remotePathIn.Width = max(8, w-12)
-		topLines = append(topLines, " "+styleAccent.Render("Renomear ")+m.remotePathIn.View())
+		topLines = append(topLines, " "+styleAccent.Render("Renomear ")+inputView(m.remotePathIn))
 	case m.remotePathEdit:
 		m.remotePathIn.Width = max(8, w-10)
-		topLines = append(topLines, " "+styleAccent.Render("Remoto ")+m.remotePathIn.View())
+		topLines = append(topLines, " "+styleAccent.Render("Remoto ")+inputView(m.remotePathIn))
 	default:
 		if fl, ok := m.filterLine(w, m.filterActive && m.tab == TabRemote, m.remoteFilter); ok {
 			topLines = append(topLines, fl)
@@ -1373,21 +1373,23 @@ func (m *Model) viewRemoteList(w, h int) string {
 	var lb listBuf
 	switch {
 	case m.remoteLoading && len(m.remoteVis) == 0:
-		lb.text("", " "+styleCyan.Render(m.spin())+styleMuted.Render(truncW(" Listando arquivos no remoto rclone…", w-4)))
+		lb.text("", " "+styleCyan.Render(m.spin())+styleMuted.Render(truncW(" Listando arquivos do remoto…", w-4)))
 	case m.remoteErr != "":
 		lb.text("")
 		for _, ln := range strings.Split(wrapWords(glyphErr+" "+m.remoteErr, max(12, w-2)), "\n") {
 			lb.text(" " + styleRed.Render(ln))
 		}
-		lb.text("", " "+styleDim.Render(truncW("g informar caminho · u tentar de novo · 9 configurar", w-2)))
+		lb.text("")
+		lb.note(styleDim, "g informar caminho · u tentar de novo · 9 configurar", w)
 	case curDir == "":
-		lb.text("",
-			" "+styleAmber.Render(truncW("Nenhum remoto rclone configurado.", w-2)),
-			" "+styleMuted.Render(truncW("Pressione g para abrir um remoto (ex.: gdrive:Animes)", w-2)),
-			" "+styleDim.Render(truncW("ou defina 'Remoto nuvem padrão' na aba 9 Config.", w-2)))
+		lb.text("")
+		lb.note(styleAmber, "Nenhum remoto rclone configurado.", w)
+		lb.note(styleMuted, "Pressione g para abrir um remoto (ex.: gdrive:Animes)", w)
+		lb.note(styleDim, "ou defina 'Remoto nuvem padrão' na aba 9 Config.", w)
 	case len(m.remoteVis) == 0:
-		lb.text("", " "+styleMuted.Render(truncW("Nenhum contêiner .tar.enc nesta pasta.", w-2)),
-			" "+styleDim.Render(truncW("u atualizar · g outro caminho · Bksp subir", w-2)))
+		lb.text("")
+		lb.note(styleMuted, "Nenhum contêiner .tar.enc nesta pasta.", w)
+		lb.note(styleDim, "u atualizar · g outro caminho · Bksp subir", w)
 	default:
 		end := min(len(m.remoteVis), m.remoteOff+visibleRows)
 		for i := m.remoteOff; i < end; i++ {
@@ -1418,16 +1420,16 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 	focusLine := -1
 
 	if m.peekNeedPass {
-		lines = append(lines, styleCyan.Render(truncW("Arquivo: "+m.peekName, innerW)))
+		lines = append(lines, styleCyan.Render("Arquivo: "+m.peekName))
 		if m.peekSize > 0 {
 			lines = append(lines, styleMuted.Render("Tamanho: "+transfer.FormatBytes(m.peekSize)))
 		}
 		lines = append(lines, "", styleAccent.Render("› Senha do contêiner .tar.enc:"))
-		m.peekPassIn.Width = max(12, innerW-2)
-		lines = append(lines, m.peekPassIn.View())
+		m.peekPassIn.Width = max(12, innerW-3)
+		lines = append(lines, inputView(m.peekPassIn))
 		focusLine = len(lines) - 1
 		if m.peekErr != "" {
-			lines = append(lines, styleRed.Render(truncW(m.peekErr, innerW)))
+			lines = append(lines, styleRed.Render(m.peekErr))
 		}
 		return m.renderScrollableModal(w, h, boxW, "Espiar Contêiner Remoto", lines, "[Enter] Abrir índice · [Esc] Fechar", focusLine)
 	}
@@ -1439,9 +1441,9 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 		}
 		if m.peekIsTorrent {
 			lines = append(lines,
-				styleCyan.Render(truncW("Carregando arquivos do torrent…"+elapsedStr, innerW)),
-				styleMuted.Render(truncW(m.peekName, innerW)),
-				styleDim.Render(truncW("Baixando .torrent ou metadados DHT/magnet.", innerW)),
+				styleCyan.Render("Carregando arquivos do torrent…"+elapsedStr),
+				styleMuted.Render(m.peekName),
+				styleDim.Render("Baixando .torrent ou metadados DHT/magnet."),
 			)
 			return m.renderScrollableModal(w, h, boxW, torrentSiteName(m.nyaaPeekSource)+" — Arquivos", lines, "[Esc] Cancelar", -1)
 		}
@@ -1452,9 +1454,9 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 			}
 		}
 		lines = append(lines,
-			styleCyan.Render(truncW(progLine, innerW)),
-			styleMuted.Render(truncW(m.peekName, innerW)),
-			styleDim.Render(truncW("Apenas cabeçalhos tar são lidos (~8 KiB/arq).", innerW)),
+			styleCyan.Render(progLine),
+			styleMuted.Render(m.peekName),
+			styleDim.Render("Apenas cabeçalhos tar são lidos (~8 KiB/arq)."),
 		)
 		return m.renderScrollableModal(w, h, boxW, "Espiar Contêiner", lines, "[Esc] Cancelar", -1)
 	}
@@ -1487,7 +1489,7 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 			lines = append(lines, styleRowNormal.Render(nl))
 		}
 	}
-	lines = append(lines, styleCyan.Render(truncW(summary, innerW)))
+	lines = append(lines, styleCyan.Render(summary))
 	for _, w := range m.peekIndex.Warnings {
 		lines = append(lines, wrapped(styleAmber, "⚠ "+w, innerW, 3)...)
 	}
@@ -1497,10 +1499,10 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 
 	if m.peekFilterMode {
 		m.peekFilterIn.Width = max(12, innerW-9)
-		lines = append(lines, styleAccent.Render("Filtro: ")+m.peekFilterIn.View())
+		lines = append(lines, styleAccent.Render("Filtro: ")+inputView(m.peekFilterIn))
 		focusLine = len(lines) - 1
 	} else if m.peekFilter != "" {
-		lines = append(lines, styleAmber.Render(truncW("Filtro: "+m.peekFilter+" (Esc limpa)", innerW)))
+		lines = append(lines, styleAmber.Render("Filtro: "+m.peekFilter+" (Esc limpa)"))
 	}
 
 	if len(m.peekRows) == 0 {
@@ -1583,8 +1585,8 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 }
 
 func (m *Model) viewRemoteRestoreModal(w, h, boxW, innerW int) string {
-	m.restoreDestIn.Width = max(14, innerW-2)
-	m.restorePassIn.Width = max(14, innerW-2)
+	m.restoreDestIn.Width = max(14, innerW-3)
+	m.restorePassIn.Width = max(14, innerW-3)
 
 	lbl := func(idx int, text string) string {
 		if m.restoreFocus == idx {
@@ -1614,7 +1616,7 @@ func (m *Model) viewRemoteRestoreModal(w, h, boxW, innerW int) string {
 			modeInfo += " · " + transfer.FormatBytes(selBytes)
 		}
 		modeInfo += ")"
-		lines = append(lines, styleGreen.Render(truncW(modeInfo, innerW)))
+		lines = append(lines, styleGreen.Render(modeInfo))
 	} else {
 		sz := ""
 		if idx := m.restoreIndex; idx != nil {
@@ -1622,18 +1624,18 @@ func (m *Model) viewRemoteRestoreModal(w, h, boxW, innerW int) string {
 		} else if m.restoreSize > 0 {
 			sz = " (" + transfer.FormatBytes(m.restoreSize) + ")"
 		}
-		lines = append(lines, styleGreen.Render(truncW("Modo: COMPLETO"+sz, innerW)))
+		lines = append(lines, styleGreen.Render("Modo: COMPLETO"+sz))
 	}
 
 	if m.restoreFocus == 0 {
 		focusLine = len(lines) + 1
 	}
-	lines = append(lines, lbl(0, "Destino local:"), m.restoreDestIn.View())
+	lines = append(lines, lbl(0, "Destino local:"), inputView(m.restoreDestIn))
 
 	if m.restoreFocus == 1 {
 		focusLine = len(lines) + 1
 	}
-	lines = append(lines, lbl(1, "Senha .tar.enc:"), m.restorePassIn.View())
+	lines = append(lines, lbl(1, "Senha .tar.enc:"), inputView(m.restorePassIn))
 
 	forceChk := "[ ] Pular arquivos já extraídos"
 	if m.restoreForce {
@@ -1692,7 +1694,7 @@ func (m *Model) viewRemoteRestoreModal(w, h, boxW, innerW int) string {
 		lines = append(lines, lbl(partialIdx, partChk))
 	}
 
-	return m.renderScrollableModal(w, h, boxW, "Restaurar do Remoto", lines, "Tab/↑↓:Campo  Enter:Iniciar  Esc:Voltar", focusLine)
+	return m.renderScrollableModal(w, h, boxW, "Restaurar do Remoto", lines, "[Enter] Iniciar · [Tab] Campo · [Esc] Voltar", focusLine)
 }
 
 // handleRemoteListMsg and handleRemotePeekMsg process async messages cleanly.

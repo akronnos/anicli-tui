@@ -1,0 +1,192 @@
+package tui
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+)
+
+// Text that says something (messages, labels, hints, errors) goes on to the
+// next line on narrow screens. truncW is for names in lists, which the panel
+// under the list has whole.
+
+// wrapStyled breaks an already styled line at w columns, keeping its styles.
+// The lines after the first align with the text, past its mark or checkbox.
+func wrapStyled(line string, w int) []string {
+	if w <= 0 || ansi.StringWidth(line) <= w {
+		return []string{line}
+	}
+	plain := []rune(ansi.Strip(line))
+	indent := 0
+	for indent < len(plain) && strings.ContainsRune(" >›»•↳⚠✗✓", plain[indent]) {
+		indent++
+	}
+	if rest := string(plain[indent:]); strings.HasPrefix(rest, "[ ] ") || strings.HasPrefix(rest, "[✓] ") {
+		indent += 4
+	}
+	if indent > w/3 {
+		indent = 0
+	}
+
+	var out []string
+	pad, at, col := "", 0, 0 // at indexes plain, col counts its cells
+	for at < len(plain) {
+		room := w - len(pad)
+		end, used, brk := at, 0, -1
+		for end < len(plain) {
+			rw := ansi.StringWidth(string(plain[end]))
+			if used+rw > room {
+				break
+			}
+			used += rw
+			end++
+			// Past the indent, a line may end at a space or inside a path.
+			if end > indent && end < len(plain) && (plain[end] == ' ' || strings.ContainsRune("/_-", plain[end-1]) && end-at > room/2) {
+				brk = end
+			}
+		}
+		if end < len(plain) && brk > at {
+			end = brk
+		}
+		if end == at {
+			end++ // wider than the whole room
+		}
+		cells := ansi.StringWidth(string(plain[at:end]))
+		out = append(out, pad+ansi.Cut(line, col, col+cells))
+		col += cells
+		for at = end; at < len(plain) && plain[at] == ' '; at++ {
+			col++
+		}
+		pad = strings.Repeat(" ", indent)
+	}
+	return out
+}
+
+// wrapLines wraps the lines of a window and moves the pinned one along,
+// giving its first and last line.
+func wrapLines(lines []string, w, pin int) (out []string, first, last int) {
+	first, last = pin, pin
+	for i, ln := range lines {
+		at := len(out)
+		out = append(out, wrapStyled(ln, w)...)
+		if i == pin {
+			first, last = at, len(out)-1
+		}
+	}
+	return out, first, last
+}
+
+// cardLines renders text under the title of a card, at most n lines of it.
+func cardLines(st lipgloss.Style, text string, w, n int) []string {
+	lines := capLines(wrapStyled("   "+text, w), n, w)
+	for i, l := range lines {
+		lines[i] = st.Render(l)
+	}
+	return lines
+}
+
+// noteLines renders a message of a list pane.
+func noteLines(st lipgloss.Style, text string, w int) []string {
+	lines := wrapStyled(" "+text, w-1)
+	for i, l := range lines {
+		lines[i] = st.Render(l)
+	}
+	return lines
+}
+
+func (b *listBuf) note(st lipgloss.Style, text string, w int) {
+	b.text(noteLines(st, text, w)...)
+}
+
+// fitHint shortens the keys shown under a window until they fit: short key
+// names first, then without keys that don't say what they do, then without
+// the last ones. The way out, at the end, stays.
+func fitHint(hint string, w int) string {
+	if ansi.StringWidth(hint) <= w {
+		return hint
+	}
+	hint = strings.NewReplacer("[Espaço]", "␣", "[Enter]", "↵", "Enter", "↵", "Ctrl+", "^", "[", "", "]", "").Replace(hint)
+	sep := " · "
+	if !strings.Contains(hint, sep) {
+		sep = " "
+	}
+	parts := strings.Split(hint, sep)
+	last := len(parts) - 1
+	if ansi.StringWidth(hint) > w && strings.HasPrefix(parts[last], "Esc ") {
+		parts[last] = "Esc"
+	}
+	for len(parts) > 2 && ansi.StringWidth(strings.Join(parts, sep)) > w {
+		drop := len(parts) - 2
+		if sep != " " {
+			for i := drop; i > 0; i-- {
+				if !strings.Contains(parts[i], " ") {
+					drop = i
+					break
+				}
+			}
+		}
+		parts = slices.Delete(parts, drop, drop+1)
+	}
+	return strings.Join(parts, sep)
+}
+
+// inputView draws a text field: the one being edited on a single line that
+// follows the cursor, the others with their whole value, which windows wrap.
+func inputView(in textinput.Model) string {
+	in.Placeholder = shortExample(in.Placeholder, in.Width-2) // the field keeps two columns
+	if !in.Focused() && in.Value() != "" {
+		in.Width = 0
+	}
+	in.SetCursor(in.Position()) // the value may be from before the width
+	return in.View()
+}
+
+func shortExample(s string, w int) string {
+	if w <= 0 || ansi.StringWidth(s) <= w {
+		return s
+	}
+	for _, sep := range []string{" (", " — ", " ou "} {
+		head, _, ok := strings.Cut(s, sep)
+		if !ok {
+			continue
+		}
+		if strings.HasPrefix(head, "(") {
+			head += ")"
+		}
+		if ansi.StringWidth(head) <= w {
+			return head
+		}
+	}
+	if first := wrapStyled(s, w)[0]; strings.Contains(first, " ") {
+		return strings.TrimRight(first, " ,:(")
+	}
+	return truncLeft(s, w)
+}
+
+// scrollWindow returns the items [off, end) to draw in avail lines, keeping
+// cur whole among them. Items have their own heights.
+func scrollWindow(off, cur, avail int, heights []int) (int, int) {
+	if len(heights) == 0 {
+		return 0, 0
+	}
+	cur = max(0, min(cur, len(heights)-1))
+	off = max(0, min(off, cur))
+	used := 0
+	for _, h := range heights[off : cur+1] {
+		used += h
+	}
+	for ; off < cur && used > avail; off++ {
+		used -= heights[off]
+	}
+	end := cur + 1
+	for ; end < len(heights) && used+heights[end] <= avail; end++ {
+		used += heights[end]
+	}
+	for ; end == len(heights) && off > 0 && used+heights[off-1] <= avail; off-- {
+		used += heights[off-1]
+	}
+	return off, end
+}

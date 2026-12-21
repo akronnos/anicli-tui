@@ -407,7 +407,7 @@ func (m *Model) viewNyaaSearchList(w, h int) string {
 	if m.gSearchFocused {
 		promptSt = styleAccent
 	}
-	topLines = append(topLines, " "+promptSt.Render("› Nyaa: ")+m.gSearchInput.View())
+	topLines = append(topLines, " "+promptSt.Render("› Nyaa: ")+inputView(m.gSearchInput))
 	m.frame.inputRow = 0
 
 	catLbl := nyaa.CategoryOptions[m.nyaaCatIdx%len(nyaa.CategoryOptions)].Label
@@ -419,12 +419,12 @@ func (m *Model) viewNyaaSearchList(w, h int) string {
 	case m.nyaaLoading:
 		topLines = append(topLines, " "+styleCyan.Render(m.spin())+styleMuted.Render(truncW(" Buscando no Nyaa… "+metaLine, w-4)))
 	case m.nyaaErr != "":
-		topLines = append(topLines, " "+styleRed.Render(truncW(glyphErr+" "+m.nyaaErr, w-2)))
+		topLines = append(topLines, noteLines(styleRed, glyphErr+" "+m.nyaaErr, w)...)
 	default:
 		if len(m.nyaaItems) > 0 {
 			metaLine = fmt.Sprintf("%d res · p%d · %s · %s", len(m.nyaaItems), max(1, m.nyaaPage), catLbl, srtLbl)
 		}
-		topLines = append(topLines, " "+styleMuted.Render(truncW(metaLine, w-2)))
+		topLines = append(topLines, noteLines(styleMuted, metaLine, w)...)
 	}
 
 	previewBlock, previewH := m.focusedPreviewBlock(w, h, len(topLines), func() (string, string, string) {
@@ -456,15 +456,15 @@ func (m *Model) viewNyaaSearchList(w, h int) string {
 		m.nyaaOff = m.nyaaCur - visibleRows + 1
 	}
 	if arrows := scrollBadge(m.nyaaOff, visibleRows, len(m.nyaaItems)); arrows != "" {
-		topLines[1] = truncW(topLines[1]+" "+styleDim.Render(arrows), w)
+		topLines[len(topLines)-1] = truncW(topLines[len(topLines)-1]+" "+styleDim.Render(arrows), w)
 	}
 
 	var lb listBuf
 	switch {
 	case len(m.nyaaItems) == 0 && !m.nyaaLoading && m.nyaaErr == "":
-		lb.text("",
-			" "+styleMuted.Render(truncW("Digite anime/release e Enter (ou cole magnet:/URL).", w-2)),
-			" "+styleDim.Render(truncW("t: voltar à busca Anitsu · Ctrl+S: AnimeTosho", w-2)))
+		lb.text("")
+		lb.note(styleMuted, "Digite anime/release e Enter (ou cole magnet:/URL).", w)
+		lb.note(styleDim, "t: voltar à busca Anitsu · Ctrl+S: AnimeTosho", w)
 	case m.nyaaLoading && len(m.nyaaItems) == 0:
 		lb.text(" " + styleCyan.Render(m.spin()) + styleMuted.Render(" Consultando torrents no Nyaa…"))
 	default:

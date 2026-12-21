@@ -276,7 +276,11 @@ func Upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 
 // ReportAdded has tracker say what an upload added to a container.
 func ReportAdded(res transfer.StreamResult, tracker *transfer.Tracker) {
-	tracker.SetStage(transfer.StageDone, fmt.Sprintf("%d arquivo(s) adicionado(s) a %s; %d já estava(m) lá", res.FilesCount, path.Base(res.AddedTo), res.FilesPresent))
+	msg := fmt.Sprintf("%d arquivo(s) adicionado(s) a %s", res.FilesCount, path.Base(res.AddedTo))
+	if res.FilesPresent > 0 {
+		msg += fmt.Sprintf("; %d já estava(m) lá", res.FilesPresent)
+	}
+	tracker.SetStage(transfer.StageDone, msg)
 }
 
 // SkipUpload ends an upload that container, already there, made unnecessary.

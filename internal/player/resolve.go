@@ -488,6 +488,7 @@ func resolveArchive(ctx context.Context, lib *Library, arch string, selectors []
 		return nil, err
 	}
 	lib.AddCloser(func() { _ = pb.Close() })
+	lib.Warnings = append(lib.Warnings, pb.Index.Warnings...) // parts left out
 	if opts.OnIndex != nil && pb.Index != cached {
 		opts.OnIndex(arch, pb.Index)
 	}

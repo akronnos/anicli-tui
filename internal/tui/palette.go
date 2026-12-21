@@ -23,7 +23,7 @@ type paletteEntry struct {
 
 func newPaletteInput() textinput.Model {
 	in := textinput.New()
-	in.Placeholder = "Digite um comando… (ex.: baixar, nyaa, sync)"
+	in.Placeholder = "Digite um comando (ex.: baixar, nyaa, sync)"
 	in.Prompt = "› "
 	in.PromptStyle = styleAccent
 	in.CharLimit = 80
@@ -184,7 +184,7 @@ func (m *Model) handlePaletteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *Model) viewPaletteModal(w, h, boxW, innerW int) string {
 	m.paletteIn.Width = max(8, innerW-3)
-	lines := []string{m.paletteIn.View(), dividerLine(innerW)}
+	lines := []string{inputView(m.paletteIn), dividerLine(innerW)}
 
 	// Height budget: renderScrollableModal chrome (2 borders + optional padding).
 	padV := 1
@@ -192,12 +192,6 @@ func (m *Model) viewPaletteModal(w, h, boxW, innerW int) string {
 		padV = 0
 	}
 	avail := max(1, h-2-padV*2-len(lines))
-	if m.paletteCur < m.paletteOff {
-		m.paletteOff = m.paletteCur
-	}
-	if m.paletteCur >= m.paletteOff+avail {
-		m.paletteOff = m.paletteCur - avail + 1
-	}
 
 	if len(m.paletteVis) == 0 {
 		lines = append(lines, styleMuted.Render("Nenhum comando encontrado."))
@@ -207,32 +201,34 @@ func (m *Model) viewPaletteModal(w, h, boxW, innerW int) string {
 		keyW = max(keyW, ansi.StringWidth(e.bind.disp))
 	}
 	keyW = min(keyW, 9)
-	end := min(len(m.paletteVis), m.paletteOff+avail)
-	for i := m.paletteOff; i < end; i++ {
-		e := m.paletteVis[i]
-		sec := e.section
-		descW := max(6, innerW-keyW-3)
-		showSec := innerW >= 44
+	showSec := innerW >= 44
+	rows := make([][]string, len(m.paletteVis))
+	heights := make([]int, len(rows))
+	for i, e := range m.paletteVis {
+		sec, secW := "", 0
 		if showSec {
-			descW -= ansi.StringWidth(sec) + 1
+			sec = e.section + " "
+			secW = ansi.StringWidth(sec)
 		}
-		desc := padRightW(e.bind.desc, descW)
-		keyCol := padRightW(e.bind.disp, keyW)
-		if i == m.paletteCur {
-			row := styleAccent.Render(glyphFocusBar) + styleRowFocused.Render(" "+desc+" ")
-			if showSec {
-				row += styleRowFocusedMuted.Render(sec + " ")
+		descW := max(6, innerW-keyW-3-secW)
+		for li, desc := range wrapStyled(e.bind.desc, descW) {
+			desc, sec, key := padRightW(desc, descW), sec, padRightW(e.bind.disp, keyW)
+			if li > 0 {
+				sec, key = strings.Repeat(" ", secW), strings.Repeat(" ", keyW)
 			}
-			row += styleKey.Background(colorHighlight).Render(keyCol)
-			lines = append(lines, row)
-			continue
+			if i == m.paletteCur {
+				rows[i] = append(rows[i], styleAccent.Render(glyphFocusBar)+styleRowFocused.Render(" "+desc+" ")+
+					styleRowFocusedMuted.Render(sec)+styleKey.Background(colorHighlight).Render(key))
+			} else {
+				rows[i] = append(rows[i], "  "+styleRowNormal.Render(desc)+" "+styleDim.Render(sec)+styleKey.Render(key))
+			}
 		}
-		row := "  " + styleRowNormal.Render(desc) + " "
-		if showSec {
-			row += styleDim.Render(sec) + " "
-		}
-		row += styleKey.Render(keyCol)
-		lines = append(lines, row)
+		heights[i] = len(rows[i])
+	}
+	off, end := scrollWindow(m.paletteOff, m.paletteCur, avail, heights)
+	m.paletteOff = off
+	for _, row := range rows[off:end] {
+		lines = append(lines, row...)
 	}
 	badge := fmt.Sprintf("%d/%d", min(len(m.paletteVis), m.paletteCur+1), len(m.paletteVis))
 	return m.renderModalBox(w, h, boxW, "Comandos", badge, lines, "↑↓ Navegar · Enter Executar · Esc")

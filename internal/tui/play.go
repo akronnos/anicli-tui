@@ -685,18 +685,18 @@ func (m *Model) viewPlayModal(w, h, boxW, innerW int) string {
 		}
 	}
 	if p.launcherErr != "" {
-		wrapInto(styleRed.Render, glyphErr+" Player: "+p.launcherErr, 3)
+		wrapInto(styleRed.Render, glyphErr+" Player: "+p.launcherErr, 0)
 	}
 	switch {
 	case p.loading:
 		snap := p.job.Tracker.Snapshot()
-		lines = append(lines, styleCyan.Render(truncW(m.spin()+" "+nonEmptyStr(snap.Message, "Preparando…"), innerW)))
+		wrapInto(styleCyan.Render, m.spin()+" "+nonEmptyStr(snap.Message, "Preparando…"), 0)
 		wrapInto(styleDim.Render, "O player abre assim que o servidor local estiver pronto.", 0)
 		return m.renderScrollableModal(w, h, boxW, title, lines, "[x] Cancelar · [Esc] Ocultar", -1)
 	case p.err != "":
-		wrapInto(styleRed.Render, glyphErr+" "+p.err, 8)
+		wrapInto(styleRed.Render, glyphErr+" "+p.err, 0)
 		for _, wmsg := range p.warnings {
-			wrapInto(styleAmber.Render, wmsg, 2)
+			wrapInto(styleAmber.Render, wmsg, 0)
 		}
 		return m.renderScrollableModal(w, h, boxW, title, lines, "[Esc] Fechar", -1)
 	case p.sess == nil:
@@ -707,19 +707,19 @@ func (m *Model) viewPlayModal(w, h, boxW, innerW int) string {
 	items := sess.Items()
 	st := sess.Stats()
 	snap := p.job.Tracker.Snapshot()
-	lines = append(lines, styleCyan.Render(truncW(fmt.Sprintf("%s · %s · %s", p.launcher.Label(), nItens(len(items)), playScope(sess)), innerW)))
-	lines = append(lines, styleMuted.Render(truncW(playStats(st, snap.SpeedBPS, innerW < 40), innerW)))
+	wrapInto(styleCyan.Render, fmt.Sprintf("%s · %s · %s", p.launcher.Label(), nItens(len(items)), playScope(sess)), 0)
+	wrapInto(styleMuted.Render, playStats(st, snap.SpeedBPS, innerW < 40), 0)
 	if sess.ShareIPSelectable() {
 		lines = append(lines, styleMuted.Render(shareIPLine(p.shareAddrs, sess.ShareIP(), innerW)))
 	}
 	if st.Source != "" {
-		lines = append(lines, styleDim.Render(truncW(st.Source, innerW)))
+		wrapInto(styleDim.Render, st.Source, 0)
 	}
 	if p.launchErr != "" {
-		wrapInto(styleRed.Render, glyphErr+" "+p.launchErr, 3)
+		wrapInto(styleRed.Render, glyphErr+" "+p.launchErr, 0)
 	}
 	for _, wmsg := range p.warnings {
-		wrapInto(styleAmber.Render, "⚠ "+wmsg, 2)
+		wrapInto(styleAmber.Render, "⚠ "+wmsg, 0)
 	}
 	lines = append(lines, "")
 
@@ -797,14 +797,23 @@ func (m *Model) playJobCard(j *TransferJob, focused bool, w int, compact bool) [
 		title = "  " + stageSt.Render(badge) + " " + styleRowNormal.Render(truncW(j.Label, labelW))
 	}
 	card := []string{truncW(title, w)}
+	most := 6 // lines one message may take
+	if compact {
+		most = 1
+		if focused {
+			most = 3
+		}
+	}
+	say := func(st lipgloss.Style, text string) {
+		card = append(card, cardLines(st, text, w, most)...)
+	}
 
 	switch {
 	case live:
 		sess := m.play.sess
 		st := sess.Stats()
-		card = append(card, styleCyan.Render(truncW("   "+playStats(st, snap.SpeedBPS, w < 48), w)))
-		info := fmt.Sprintf("   %s · %s · %s", nItens(len(sess.Items())), m.play.launcher.Label(), playScope(sess))
-		card = append(card, styleMuted.Render(truncW(info, w)))
+		say(styleCyan, playStats(st, snap.SpeedBPS, w < 48))
+		say(styleMuted, fmt.Sprintf("%s · %s · %s", nItens(len(sess.Items())), m.play.launcher.Label(), playScope(sess)))
 		if compact {
 			return card
 		}
@@ -812,30 +821,21 @@ func (m *Model) playJobCard(j *TransferJob, focused bool, w int, compact bool) [
 			card = append(card, styleDim.Render(truncW("   » "+sess.Items()[st.LastItem].Title, w)))
 		}
 		if st.Source != "" {
-			card = append(card, styleDim.Render(truncW("   "+st.Source, w)))
+			say(styleDim, st.Source)
 		}
-		card = append(card, styleDim.Render(truncW("   Enter abre a lista e as URLs · x para", w)))
+		say(styleDim, "Enter abre a lista e as URLs · x para")
 	case m.isPlaySession(j) && m.play.loading:
-		card = append(card, styleAmber.Render(truncW("   "+m.spin()+" "+nonEmptyStr(snap.Message, "Preparando…"), w)))
-		if compact {
-			return card
-		}
+		say(styleAmber, m.spin()+" "+nonEmptyStr(snap.Message, "Preparando…"))
 	case isErr && snap.Err != nil:
-		for li, el := range strings.Split(wrapWords(glyphErr+" "+snap.Err.Error(), max(12, w-4)), "\n") {
-			if li >= 3 || (compact && li >= 1) {
-				break
-			}
-			card = append(card, styleRed.Render(truncW("   "+el, w)))
-		}
-		if compact {
-			return card
-		}
+		say(styleRed, glyphErr+" "+snap.Err.Error())
 	default:
-		card = append(card, styleMuted.Render(truncW("   "+nonEmptyStr(snap.Message, "Encerrada"), w)))
-		if compact {
-			return card
+		say(styleMuted, nonEmptyStr(snap.Message, "Encerrada"))
+		if !compact {
+			say(styleDim, "Tempo "+transfer.FormatElapsed(snap.Elapsed))
 		}
-		card = append(card, styleDim.Render(truncW("   Tempo "+transfer.FormatElapsed(snap.Elapsed), w)))
+	}
+	if compact {
+		return card
 	}
 	return append(card, "")
 }

@@ -86,7 +86,7 @@ func (m *Model) recordList(topCount, w, availH int, b *listBuf) {
 
 // chromeLayout computes the vertical budget. Short screens (soft keyboard
 // open on a phone) drop the status rule so the list keeps every row.
-func (m *Model) chromeLayout(h int) (statusRow bool, hasMini bool, bodyH int) {
+func (m *Model) chromeLayout(w, h int) (statusRow bool, hasMini bool, bodyH int) {
 	statusRow = h >= 16
 	hasMini = m.hasActiveJob()
 	used := 2 + 1 // header + tabs + key row
@@ -96,6 +96,7 @@ func (m *Model) chromeLayout(h int) (statusRow bool, hasMini bool, bodyH int) {
 	if hasMini {
 		used++
 	}
+	used += max(0, len(m.toastLines(w, h))-1)
 	bodyH = max(3, h-used)
 	return statusRow, hasMini, bodyH
 }
@@ -113,7 +114,7 @@ func (m *Model) View() string {
 	}
 
 	m.frame = newFrameInfo()
-	statusRow, hasMini, bodyH := m.chromeLayout(h)
+	statusRow, hasMini, bodyH := m.chromeLayout(w, h)
 	m.frame.bodyY = 2
 	m.frame.bodyH = bodyH
 
@@ -133,7 +134,7 @@ func (m *Model) View() string {
 		parts = append(parts, m.viewMiniTransferBar(w))
 		y++
 	}
-	parts = append(parts, m.viewFooter(w, statusRow)...)
+	parts = append(parts, m.viewFooter(w, h, statusRow)...)
 	m.frame.footerY = h - 1
 	return strings.Join(parts, "\n")
 }
@@ -383,32 +384,49 @@ func (m *Model) footerBinds() []keyBind {
 	return out
 }
 
-func (m *Model) viewToastLine(w int) string {
+// toastLines is the current message, on as many lines as the screen can
+// spare for it.
+func (m *Model) toastLines(w, h int) []string {
+	if m.statusMsg == "" {
+		return nil
+	}
+	n := 1
+	if h >= 14 {
+		n = max(2, min(5, h/8))
+	}
+	textW := max(4, w-4)
+	return capLines(wrapStyled(strings.ReplaceAll(m.statusMsg, "\n", " "), textW), n, textW)
+}
+
+func (m *Model) viewToast(w, h int) []string {
 	st := lipgloss.NewStyle().Background(colorSurface)
 	icon, ic := glyphInfo, styleAccent
 	if m.statusIsErr {
 		icon, ic = glyphErr, styleRed
 	}
-	txt := ic.Background(colorSurface).Render(" "+icon+" ") +
-		st.Foreground(colorText).Render(truncW(m.statusMsg, max(4, w-4)))
-	if pad := w - ansi.StringWidth(txt); pad > 0 {
-		txt += st.Render(strings.Repeat(" ", pad))
+	lines := m.toastLines(w, h)
+	for i, l := range lines {
+		head := "   "
+		if i == 0 {
+			head = " " + icon + " "
+		}
+		lines[i] = ic.Background(colorSurface).Render(head) + st.Foreground(colorText).Render(padRightW(l, max(0, w-3)))
 	}
-	return truncW(txt, w)
+	return lines
 }
 
-func (m *Model) viewFooter(w int, statusRow bool) []string {
+func (m *Model) viewFooter(w, h int, statusRow bool) []string {
 	var lines []string
 	if statusRow {
 		if m.statusMsg != "" {
-			lines = append(lines, m.viewToastLine(w))
+			lines = append(lines, m.viewToast(w, h)...)
 		} else {
 			lines = append(lines, dividerLine(w))
 		}
 	} else if m.statusMsg != "" {
 		// No room for a dedicated row: the toast temporarily replaces hints.
 		m.frame.footerHits = nil
-		return append(lines, m.viewToastLine(w))
+		return append(lines, m.viewToast(w, h)...)
 	}
 
 	binds := m.footerBinds()
@@ -813,7 +831,7 @@ func (m *Model) renderModalBox(w, h, boxW int, title, badge string, lines []stri
 	if len(body) > h-2 {
 		body = body[:max(0, h-2)]
 	}
-	return strings.Join(drawBox(boxW, title, badge, hint, body, colorAccent, 1), "\n")
+	return strings.Join(drawBox(boxW, title, badge, fitHint(hint, boxW-6), body, colorAccent, 1), "\n")
 }
 
 // renderScrollableModal renders any modal inside a height-safe rounded box
@@ -823,13 +841,14 @@ func (m *Model) renderModalBox(w, h, boxW int, title, badge string, lines []stri
 func (m *Model) renderScrollableModal(w, h, boxW int, title string, bodyLines []string, footerHint string, pinLine int) string {
 	padV := modalPadV(h)
 	availBody := max(2, h-2-padV*2)
+	bodyLines, pinLine, pinLast := wrapLines(bodyLines, boxW-4, pinLine)
 
 	maxScroll := max(0, len(bodyLines)-availBody)
 	if pinLine >= 0 {
 		if pinLine < m.modalScroll {
 			m.modalScroll = max(0, pinLine-1)
-		} else if pinLine+1 >= m.modalScroll+availBody {
-			m.modalScroll = min(maxScroll, pinLine+2-availBody)
+		} else if pinLast+1 >= m.modalScroll+availBody {
+			m.modalScroll = min(maxScroll, pinLast+2-availBody)
 		}
 	}
 	m.modalScroll = max(0, min(m.modalScroll, maxScroll))
@@ -865,7 +884,7 @@ func (m *Model) viewLogin(w, h int) string {
 	var lines []string
 	lines = append(lines,
 		lipgloss.NewStyle().Bold(true).Foreground(colorAccent).Render("✦ aniCLI"),
-		styleMuted.Render(truncW("Anitsu Cloud no terminal", innerW)),
+		styleMuted.Render("Anitsu Cloud no terminal"),
 		"",
 	)
 	switch {
@@ -879,7 +898,7 @@ func (m *Model) viewLogin(w, h int) string {
 			if focused {
 				lines = append(lines, styleAccent.Render(glyphFocusBar)+styleRowFocused.Render(" "+txt)+styleKey.Background(colorHighlight).Render(padRightW(key, 6)))
 				if op.desc != "" && h >= 16 {
-					lines = append(lines, "  "+styleMuted.Render(truncW(op.desc, innerW-2)))
+					lines = append(lines, wrapStyled("  "+styleMuted.Render(op.desc), innerW)...)
 				}
 			} else {
 				lines = append(lines, "  "+styleRowNormal.Render(txt)+styleKey.Render(key))
@@ -904,9 +923,9 @@ func (m *Model) viewLogin(w, h int) string {
 				lines = append(lines, styleMuted.Render(ln))
 			}
 		}
-		lines = append(lines, styleRowNormal.Render("Retorno manual (URL ou código):"))
+		lines = append(lines, wrapStyled(styleRowNormal.Render("Retorno manual (URL ou código):"), innerW)...)
 		m.loginInput.Width = max(12, innerW-3)
-		lines = append(lines, m.loginInput.View())
+		lines = append(lines, inputView(m.loginInput))
 	}
 
 	hint := "↑↓ Escolher · Enter"

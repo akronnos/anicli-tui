@@ -26,7 +26,7 @@ func newDownloadAndListInputs() (dlDest, dlPass, impSrc, impName, expDest textin
 	dlPass.CharLimit = 256
 
 	impSrc = textinput.New()
-	impSrc.Placeholder = "Ex.: ~/Downloads/minha-lista.txt"
+	impSrc.Placeholder = "~/Downloads/lista.txt"
 	impSrc.CharLimit = 512
 
 	impName = textinput.New()
@@ -34,7 +34,7 @@ func newDownloadAndListInputs() (dlDest, dlPass, impSrc, impName, expDest textin
 	impName.CharLimit = 120
 
 	expDest = textinput.New()
-	expDest.Placeholder = "Ex.: ~/Downloads/minha-lista.txt"
+	expDest.Placeholder = "~/Downloads/lista.txt"
 	expDest.CharLimit = 512
 	return
 }
@@ -69,7 +69,7 @@ func (m *Model) openDownloadModal(targets []string) tea.Cmd {
 		case m.effectiveRemotePassword("") != "":
 			m.dlPassIn.Placeholder = "(usando env/padrão)"
 		default:
-			m.dlPassIn.Placeholder = "Digite a senha do .tar.enc"
+			m.dlPassIn.Placeholder = "Senha do .tar.enc"
 		}
 	}
 	m.syncDownloadFocus()
@@ -184,8 +184,8 @@ func (m *Model) handleDownloadModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) viewDownloadModal(w, h, boxW, innerW int) string {
-	m.dlDestIn.Width = max(12, innerW-2)
-	m.dlPassIn.Width = max(12, innerW-2)
+	m.dlDestIn.Width = max(12, innerW-3)
+	m.dlPassIn.Width = max(12, innerW-3)
 
 	lbl := func(idx int, text string) string {
 		if m.dlFocus == idx {
@@ -206,7 +206,7 @@ func (m *Model) viewDownloadModal(w, h, boxW, innerW int) string {
 	}
 	skipHint := config.FormatSkipSummary(m.dlSkipSame, m.settings.FFmpegCodec, m.dlSkipCodecs)
 	lines := []string{
-		styleCyan.Render(truncW(fmt.Sprintf("%d alvo(s) · pasta do anime", len(m.dlTargets)), innerW)),
+		styleCyan.Render(fmt.Sprintf("%d alvo(s) · pasta do anime", len(m.dlTargets))),
 	}
 	if len(m.dlTargets) == 1 {
 		_, singleName, _ := paths.FormatTargetDisplay(m.dlTargets[0])
@@ -223,7 +223,7 @@ func (m *Model) viewDownloadModal(w, h, boxW, innerW int) string {
 	lblStart := len(lines)
 	lines = append(lines,
 		lbl(0, "Pasta local de destino:"),
-		m.dlDestIn.View(),
+		inputView(m.dlDestIn),
 		lbl(1, fmt.Sprintf("%s Incluir capas (Espaço)", chk(m.dlCovers))),
 		lbl(2, fmt.Sprintf("%s Baixar OST junto (Espaço)", chk(m.dlOST))),
 		lbl(3, fmt.Sprintf("%s Re-enc FFmpeg (%s)", chk(m.dlReencode), ffHint)),
@@ -244,7 +244,7 @@ func (m *Model) viewDownloadModal(w, h, boxW, innerW int) string {
 	}
 	layoutIdx, _ := m.dlLayoutFocusIdx()
 	if m.dlHasRemote {
-		lines = append(lines, lbl(5, "Senha (.tar.enc remoto):"), m.dlPassIn.View())
+		lines = append(lines, lbl(5, "Senha (.tar.enc remoto):"), inputView(m.dlPassIn))
 		if m.dlFocus == 5 {
 			focusLine = len(lines) - 1
 		}
@@ -334,8 +334,8 @@ func (m *Model) handleImportListModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) viewImportListModal(w, h, boxW, innerW int) string {
-	m.importSrcIn.Width = max(12, innerW-2)
-	m.importNameIn.Width = max(12, innerW-2)
+	m.importSrcIn.Width = max(12, innerW-3)
+	m.importNameIn.Width = max(12, innerW-3)
 	lbl := func(idx int, text string) string {
 		if m.importFocus == idx {
 			return styleAccent.Render("› " + text)
@@ -347,11 +347,11 @@ func (m *Model) viewImportListModal(w, h, boxW, innerW int) string {
 		chk = "[✓]"
 	}
 	lines := []string{
-		styleCyan.Render(truncW("Importar .txt/.list (Anitsu, local:, remote:)", innerW)),
+		styleCyan.Render("Importar .txt/.list (Anitsu, local:, remote:)"),
 		lbl(0, "Arquivo de origem:"),
-		m.importSrcIn.View(),
+		inputView(m.importSrcIn),
 		lbl(1, "Nome da lista (opcional):"),
-		m.importNameIn.View(),
+		inputView(m.importNameIn),
 		lbl(2, fmt.Sprintf("%s Mesclar se já existir (Espaço)", chk)),
 	}
 	focusLine := 2
@@ -396,11 +396,11 @@ func (m *Model) handleExportListModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) viewExportListModal(w, h, boxW, innerW int) string {
-	m.exportDestIn.Width = max(12, innerW-2)
+	m.exportDestIn.Width = max(12, innerW-3)
 	lines := []string{
-		styleCyan.Render(truncW("Exportar lista: "+m.exportListName, innerW)),
+		styleCyan.Render("Exportar lista: " + m.exportListName),
 		styleAccent.Render("› Caminho de destino (.txt ou pasta):"),
-		m.exportDestIn.View(),
+		inputView(m.exportDestIn),
 	}
 	return m.renderScrollableModal(w, h, boxW, "Exportar Lista", lines, "[Enter] Exportar · [Esc] Cancelar", 2)
 }
@@ -574,7 +574,7 @@ func (m *Model) viewSkipCodecsModal(w, h, boxW, innerW int) string {
 		}
 	}
 	lines := []string{
-		styleCyan.Render(truncW("Ativo: "+config.FormatSkipSummary(m.skipModalSame, m.settings.FFmpegCodec, selList), innerW)),
+		styleCyan.Render("Ativo: " + config.FormatSkipSummary(m.skipModalSame, m.settings.FFmpegCodec, selList)),
 	}
 	focusLine := 1
 
@@ -586,11 +586,13 @@ func (m *Model) viewSkipCodecsModal(w, h, boxW, innerW int) string {
 		text := fmt.Sprintf("%s %s", chk, label)
 		if !m.skipAddMode && m.skipModalCur == rowIdx {
 			focusLine = len(lines)
-			lines = append(lines, styleAccent.Render("┃ ")+styleRowFocused.Width(max(10, innerW-2)).Render(truncW(text, innerW-2)))
+			for _, l := range wrapStyled(text, max(10, innerW-2)) {
+				lines = append(lines, styleAccent.Render("┃ ")+styleRowFocused.Width(max(10, innerW-2)).Render(l))
+			}
 		} else if checked {
-			lines = append(lines, "  "+styleGreen.Render(truncW(text, innerW-2)))
+			lines = append(lines, "  "+styleGreen.Render(text))
 		} else {
-			lines = append(lines, "  "+styleRowNormal.Render(truncW(text, innerW-2)))
+			lines = append(lines, "  "+styleRowNormal.Render(text))
 		}
 	}
 
@@ -604,8 +606,8 @@ func (m *Model) viewSkipCodecsModal(w, h, boxW, innerW int) string {
 	}
 
 	if m.skipAddMode {
-		m.skipAddIn.Width = max(12, innerW-2)
-		lines = append(lines, styleAccent.Render("› Adicionar codec (ex.: av2, vvc):"), m.skipAddIn.View())
+		m.skipAddIn.Width = max(12, innerW-3)
+		lines = append(lines, styleAccent.Render("› Adicionar codec (ex.: av2, vvc):"), inputView(m.skipAddIn))
 		focusLine = len(lines) - 1
 	}
 

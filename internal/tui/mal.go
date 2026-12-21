@@ -845,8 +845,9 @@ func (m *Model) viewMALList(w, h int) string {
 			for _, ln := range strings.Split(wrapWords("Conecte sua conta MAL para cruzar sua lista com o acervo, ver badges e atualizar episódios/notas.", max(16, w-2)), "\n") {
 				lb.text(" " + styleRowNormal.Render(ln))
 			}
-			lb.text("", " "+styleGreen.Render("Enter · Conectar conta MyAnimeList"),
-				" "+styleDim.Render(truncW("Client ID grátis: myanimelist.net/apiconfig", w-2)))
+			lb.text("")
+			lb.note(styleGreen, "Enter · Conectar conta MyAnimeList", w)
+			lb.note(styleDim, "Client ID grátis: myanimelist.net/apiconfig", w)
 		}
 		m.recordList(len(topLines), w, h-1, &lb)
 		return composePane(w, h, topLines, lb.lines, "")
@@ -1065,9 +1066,9 @@ func formatMALItemMeta(it mal.MatchedAnime) string {
 
 func (m *Model) viewMALLoginModal(w, h, boxW, innerW int) string {
 	if m.malLoginStep == 0 {
-		m.malClientIDIn.Width = max(12, innerW-2)
-		m.malSecretIn.Width = max(12, innerW-2)
-		m.malRedirectIn.Width = max(12, innerW-2)
+		m.malClientIDIn.Width = max(12, innerW-3)
+		m.malSecretIn.Width = max(12, innerW-3)
+		m.malRedirectIn.Width = max(12, innerW-3)
 
 		lbl := func(idx int, text string) string {
 			if m.malLoginFocus == idx {
@@ -1076,23 +1077,23 @@ func (m *Model) viewMALLoginModal(w, h, boxW, innerW int) string {
 			return styleMuted.Render("  " + text)
 		}
 		lines := []string{
-			styleDim.Render(truncW("Crie grátis em myanimelist.net/apiconfig (other)", innerW)),
+			styleDim.Render("Crie grátis em myanimelist.net/apiconfig (other)"),
 			lbl(0, "MAL Client ID:"),
-			m.malClientIDIn.View(),
+			inputView(m.malClientIDIn),
 			lbl(1, "Client Secret (opcional):"),
-			m.malSecretIn.View(),
+			inputView(m.malSecretIn),
 			lbl(2, "Redirect URI:"),
-			m.malRedirectIn.View(),
+			inputView(m.malRedirectIn),
 		}
 		if m.malLoginNote != "" {
-			lines = append(lines, styleAmber.Render(truncW(m.malLoginNote, innerW)))
+			lines = append(lines, styleAmber.Render(m.malLoginNote))
 		}
 		focusLine := 1 + m.malLoginFocus*2
 		return m.renderScrollableModal(w, h, boxW, "Conectar MyAnimeList", lines, "[Enter] Autorizar · [Tab] Campo · [Esc]", focusLine)
 	}
 
 	// Step 1: OAuth URL + manual paste fallback
-	m.malCodeIn.Width = max(12, innerW-2)
+	m.malCodeIn.Width = max(12, innerW-3)
 	var lines []string
 	if h >= 18 {
 		lines = append(lines, styleCyan.Render("Abra no navegador:"))
@@ -1106,7 +1107,7 @@ func (m *Model) viewMALLoginModal(w, h, boxW, innerW int) string {
 		}
 	}
 	lines = append(lines, styleAccent.Render("› Colar URL de retorno ou code:"))
-	lines = append(lines, m.malCodeIn.View())
+	lines = append(lines, inputView(m.malCodeIn))
 	return m.renderScrollableModal(w, h, boxW, "Autorizar MAL", lines, "[Enter] Confirmar · [Esc] Cancelar", len(lines)-1)
 }
 
@@ -1126,12 +1127,12 @@ func (m *Model) viewMALEditModal(w, h, boxW, innerW int) string {
 		epLabel = fmt.Sprintf("Episódios (0–%d, ←/→):", m.malEditTotalEps)
 	}
 	lines := []string{
-		styleRowNormal.Render(truncW(m.malEditTitle, innerW)),
+		styleRowNormal.Render(m.malEditTitle),
 		lbl(0, fmt.Sprintf("Status: ◂ %s ▸", mal.StatusLabelPT(stCode))),
 		lbl(1, "Nota (0–10, ←/→):"),
-		m.malEditScoreIn.View(),
+		inputView(m.malEditScoreIn),
 		lbl(2, epLabel),
-		m.malEditEpsIn.View(),
+		inputView(m.malEditEpsIn),
 	}
 	focusLine := 1
 	switch m.malEditFocus {
@@ -1159,7 +1160,7 @@ func newMALInputs() (cid, sec, redir, code, score, eps textinput.Model) {
 	redir.CharLimit = 256
 
 	code = textinput.New()
-	code.Placeholder = "http://localhost:3001/mal/callback?code=... ou código"
+	code.Placeholder = "URL de retorno (http://localhost:3001/mal/callback?code=...) ou código"
 	code.CharLimit = 1024
 
 	score = textinput.New()

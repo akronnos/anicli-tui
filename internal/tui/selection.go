@@ -563,7 +563,7 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 		}
 		lines = append(lines, dividerLine(innerW))
 		m.selDestIn.Width = max(10, innerW-4)
-		lines = append(lines, m.selDestIn.View())
+		lines = append(lines, inputView(m.selDestIn))
 		focusLine = len(lines) - 1
 
 		curVal := strings.TrimSpace(m.selDestIn.Value())
@@ -664,20 +664,20 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 		} else if knownBytes > 0 {
 			summary += fmt.Sprintf(" · ≥%s", transfer.FormatBytes(knownBytes))
 		}
-		lines = append(lines, styleCyan.Render(truncW(summary, innerW)))
+		lines = append(lines, styleCyan.Render(summary))
 	}
 
 	if m.selAddMode {
 		m.selAddIn.Width = max(10, innerW-4)
 		lines = append(lines, styleAccent.Render("› Adicionar (Anitsu, local:, remote:, magnet:?):"))
-		lines = append(lines, m.selAddIn.View())
+		lines = append(lines, inputView(m.selAddIn))
 		focusLine = len(lines) - 1
 	}
 
 	if len(items) == 0 {
 		lines = append(lines, "")
 		lines = append(lines, styleMuted.Render("Nenhum item selecionado."))
-		lines = append(lines, styleDim.Render(truncW("Use Espaço nas abas ou aperte '+' aqui.", innerW)))
+		lines = append(lines, styleDim.Render("Use Espaço nas abas ou aperte '+' aqui."))
 	} else {
 		for i, p := range items {
 			focused := !m.selAddMode && i == m.selCur

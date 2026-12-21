@@ -285,7 +285,7 @@ func (m *Model) viewToshoSearchList(w, h int) string {
 	if m.gSearchFocused {
 		promptSt = styleAccent
 	}
-	topLines = append(topLines, " "+promptSt.Render("› Tosho: ")+m.gSearchInput.View())
+	topLines = append(topLines, " "+promptSt.Render("› Tosho: ")+inputView(m.gSearchInput))
 	m.frame.inputRow = 0
 
 	srtLbl := tosho.SortOptions[m.tosho.sortIdx%len(tosho.SortOptions)].Label
@@ -295,7 +295,7 @@ func (m *Model) viewToshoSearchList(w, h int) string {
 		secs := int(time.Since(m.tosho.started).Seconds())
 		topLines = append(topLines, " "+styleCyan.Render(m.spin())+styleMuted.Render(truncW(fmt.Sprintf(" Buscando… %ds · %s", secs, metaLine), w-4)))
 	case m.tosho.err != "":
-		topLines = append(topLines, " "+styleRed.Render(truncW(glyphErr+" "+m.tosho.err, w-2)))
+		topLines = append(topLines, noteLines(styleRed, glyphErr+" "+m.tosho.err, w)...)
 	default:
 		if len(m.tosho.items) > 0 {
 			metaLine = fmt.Sprintf("%d res · p%d · %s", len(m.tosho.items), max(1, m.tosho.page), srtLbl)
@@ -303,7 +303,7 @@ func (m *Model) viewToshoSearchList(w, h int) string {
 				metaLine += " · cache"
 			}
 		}
-		topLines = append(topLines, " "+styleMuted.Render(truncW(metaLine, w-2)))
+		topLines = append(topLines, noteLines(styleMuted, metaLine, w)...)
 	}
 
 	previewBlock, previewH := m.focusedPreviewBlock(w, h, len(topLines), func() (string, string, string) {
@@ -332,19 +332,19 @@ func (m *Model) viewToshoSearchList(w, h int) string {
 		m.tosho.off = m.tosho.cur - visibleRows + 1
 	}
 	if arrows := scrollBadge(m.tosho.off, visibleRows, len(m.tosho.items)); arrows != "" {
-		topLines[1] = truncW(topLines[1]+" "+styleDim.Render(arrows), w)
+		topLines[len(topLines)-1] = truncW(topLines[len(topLines)-1]+" "+styleDim.Render(arrows), w)
 	}
 
 	var lb listBuf
 	switch {
 	case len(m.tosho.items) == 0 && !m.tosho.loading && m.tosho.err == "":
-		lb.text("",
-			" "+styleMuted.Render(truncW("Digite anime/release e Enter (ou cole link/tosho:<id>).", w-2)),
-			" "+styleDim.Render(truncW("Espelho de Nyaa, TokyoTosho, AniDex e nekoBT · aid:<n> = anime AniDB", w-2)),
-			" "+styleDim.Render(truncW("t: voltar à busca Anitsu · Ctrl+S: trocar fonte", w-2)))
+		lb.text("")
+		lb.note(styleMuted, "Digite anime/release e Enter (ou cole link/tosho:<id>).", w)
+		lb.note(styleDim, "Espelho de Nyaa, TokyoTosho, AniDex e nekoBT · aid:<n> = anime AniDB", w)
+		lb.note(styleDim, "t: voltar à busca Anitsu · Ctrl+S: trocar fonte", w)
 	case m.tosho.loading && len(m.tosho.items) == 0:
-		lb.text(" "+styleCyan.Render(m.spin())+styleMuted.Render(truncW(" Consultando o AnimeTosho…", w-4)),
-			" "+styleDim.Render(truncW("Buscas novas levam ~10–30 s; repetidas vêm do cache.", w-2)))
+		lb.text(" " + styleCyan.Render(m.spin()) + styleMuted.Render(truncW(" Consultando o AnimeTosho…", w-4)))
+		lb.note(styleDim, "Buscas novas levam ~10–30 s; repetidas vêm do cache.", w)
 	default:
 		end := min(len(m.tosho.items), m.tosho.off+visibleRows)
 		for i := m.tosho.off; i < end; i++ {

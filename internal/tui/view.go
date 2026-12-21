@@ -47,7 +47,7 @@ func (m *Model) paneHeader(w int, title, detail string, loading bool, arrows str
 func (m *Model) filterLine(w int, active bool, persisted string) (string, bool) {
 	if active {
 		m.filterInput.Width = max(8, w-12)
-		return " " + styleAccent.Render("Filtro ") + m.filterInput.View(), true
+		return " " + styleAccent.Render("Filtro ") + inputView(m.filterInput), true
 	}
 	if q := strings.TrimSpace(persisted); q != "" {
 		return " " + styleAmber.Render(truncW("Filtro: "+q, w-14)) + styleDim.Render("  Esc limpa"), true
@@ -176,7 +176,7 @@ func (m *Model) viewSearchList(w, h int) string {
 	if m.gSearchFocused {
 		promptSt = styleAccent
 	}
-	topLines = append(topLines, " "+promptSt.Render("› Buscar: ")+m.gSearchInput.View())
+	topLines = append(topLines, " "+promptSt.Render("› Buscar: ")+inputView(m.gSearchInput))
 	m.frame.inputRow = 0
 
 	q := strings.TrimSpace(m.gSearchQuery)
@@ -202,7 +202,7 @@ func (m *Model) viewSearchList(w, h int) string {
 		}
 		status = styleMuted.Render(txt)
 	}
-	topLines = append(topLines, " "+truncW(status, w-2))
+	topLines = append(topLines, wrapStyled(" "+status, w-1)...)
 
 	previewBlock, previewH := m.focusedPreviewBlock(w, h, len(topLines), func() (string, string, string) {
 		if len(m.gSearchHits) == 0 || m.gSearchCur >= len(m.gSearchHits) {
@@ -229,14 +229,14 @@ func (m *Model) viewSearchList(w, h int) string {
 		m.gSearchOff = m.gSearchCur - visibleRows + 1
 	}
 	if arrows := scrollBadge(m.gSearchOff, visibleRows, len(m.gSearchHits)); arrows != "" {
-		topLines[1] = truncW(topLines[1]+" "+styleDim.Render(arrows), w)
+		topLines[len(topLines)-1] = truncW(topLines[len(topLines)-1]+" "+styleDim.Render(arrows), w)
 	}
 
 	var lb listBuf
 	if q == "" {
-		lb.text("",
-			" "+styleMuted.Render(truncW("Digite o nome (ex.: re:zero, 86) e Enter.", w-2)),
-			" "+styleDim.Render(truncW("↓ vai aos resultados · Espaço marca · d baixa", w-2)))
+		lb.text("")
+		lb.note(styleMuted, "Digite o nome (ex.: re:zero, 86) e Enter.", w)
+		lb.note(styleDim, "↓ vai aos resultados · Espaço marca · d baixa", w)
 	} else if len(m.gSearchHits) == 0 {
 		if m.gSearchLoading {
 			lb.text(" " + styleCyan.Render(m.spin()) + styleMuted.Render(" Buscando na nuvem Anitsu…"))
@@ -400,9 +400,9 @@ func (m *Model) viewListsPane(w, h int) string {
 	var lb listBuf
 	if len(m.savedLists) == 0 {
 		topLines[0] = m.paneHeader(w, "Listas salvas", "0", false, "")
-		lb.text("",
-			" "+styleMuted.Render("Nenhuma lista salva."),
-			" "+styleDim.Render(truncW("Marque itens com Espaço e aperte w (ou n aqui).", w-2)))
+		lb.text("")
+		lb.note(styleMuted, "Nenhuma lista salva.", w)
+		lb.note(styleDim, "Marque itens com Espaço e aperte w (ou n aqui).", w)
 		m.recordList(len(topLines), w, h-len(topLines), &lb)
 		return composePane(w, h, topLines, lb.lines, "")
 	}
@@ -492,7 +492,7 @@ func snapshotDisplayProgress(snap transfer.Snapshot) (pct float64, speedLabel st
 
 func (m *Model) viewTransfersPane(w, h int) string {
 	m.jobsMu.Lock()
-	jobsCopy := append([]*TransferJob(nil), m.jobs...)
+	jobs := append([]*TransferJob(nil), m.jobs...)
 	queuedCount := len(m.jobQueue)
 	m.jobsMu.Unlock()
 
@@ -503,173 +503,149 @@ func (m *Model) viewTransfersPane(w, h int) string {
 	}
 
 	var lb listBuf
-	if len(jobsCopy) == 0 {
+	if len(jobs) == 0 {
 		topLines[0] = m.paneHeader(w, "Transferências", detail, false, "")
-		lb.text("",
-			" "+styleMuted.Render("Nenhuma transferência ativa ou recente."),
-			" "+styleDim.Render(truncW("Marque itens e use d (baixar) ou s (stream).", w-2)))
+		lb.text("")
+		lb.note(styleMuted, "Nenhuma transferência ativa ou recente.", w)
+		lb.note(styleDim, "Marque itens e use d (baixar) ou s (stream).", w)
 		m.recordList(len(topLines), w, h-1, &lb)
 		return composePane(w, h, topLines, lb.lines, "")
 	}
+	cur := min(m.transfCur, len(jobs)-1)
 
+	// The cards say everything but the names, which are whole down here.
 	previewBlock, previewH := m.focusedPreviewBlock(w, h, len(topLines), func() (string, string, string) {
-		if len(jobsCopy) == 0 || m.transfCur >= len(jobsCopy) {
-			return "", "", ""
-		}
-		j := jobsCopy[m.transfCur]
+		j := jobs[cur]
 		snap := j.Tracker.Snapshot()
-		if snap.Stage == transfer.StageDone {
-			meta := fmt.Sprintf("%d/%d arq · %s · Tempo %s · Méd %s",
-				snap.DoneFiles, snap.TotalFiles,
-				transfer.FormatBytes(snap.DoneBytes),
-				transfer.FormatElapsed(snap.Elapsed),
-				transfer.FormatSpeed(snap.AvgSpeedBPS),
-			)
-			return j.Label, meta, snap.Message
+		if snap.Stage == transfer.StageDone || snap.Stage == transfer.StageIdle {
+			return j.Label, "", ""
 		}
-		meta := nonEmptyStr(snap.CurrentFile, snap.Message)
-		extra := nonEmptyStr(snap.Activity, snap.Message)
-		if snap.Err != nil {
-			extra = snap.Err.Error()
-		}
-		return j.Label, meta, extra
+		return j.Label, snap.CurrentFile, ""
 	})
 
 	availH := max(3, h-len(topLines)-previewH)
-	// Compact 3-line cards on short screens (software keyboard open), full
-	// 6-line cards when tall.
-	compact := availH < 10
-	cardH := 6
-	if compact {
-		cardH = 3
+	compact := availH < 10 // short screens: the software keyboard is open
+	cards := make([][]string, len(jobs))
+	heights := make([]int, len(jobs))
+	for i, j := range jobs {
+		if j.Kind == jobKindPlay {
+			cards[i] = m.playJobCard(j, i == cur, w, compact)
+		} else {
+			cards[i] = m.transferCard(j, i == cur, w, compact)
+		}
+		heights[i] = len(cards[i])
 	}
-	visibleJobs := max(1, availH/cardH)
-	if m.transfCur < m.transfOff {
-		m.transfOff = m.transfCur
-	}
-	if m.transfCur >= m.transfOff+visibleJobs {
-		m.transfOff = m.transfCur - visibleJobs + 1
-	}
-	arrows := scrollBadge(m.transfOff, visibleJobs, len(jobsCopy))
+	off, end := scrollWindow(m.transfOff, cur, availH, heights)
+	m.transfOff = off
+	arrows := scrollBadge(off, end-off, len(jobs))
 	if arrows != "" {
-		arrows = fmt.Sprintf("%d/%d %s", m.transfCur+1, len(jobsCopy), arrows)
+		arrows = fmt.Sprintf("%d/%d %s", cur+1, len(jobs), arrows)
 	}
 	topLines[0] = m.paneHeader(w, "Transferências", detail, false, arrows)
-
-	barW := max(10, min(60, w-20))
-	end := min(len(jobsCopy), m.transfOff+visibleJobs)
-	for i := m.transfOff; i < end; i++ {
-		j := jobsCopy[i]
-		if j.Kind == jobKindPlay {
-			lb.add(i, m.playJobCard(j, i == m.transfCur, w, compact)...)
-			continue
-		}
-		snap := j.Tracker.Snapshot()
-		pct, speedLabel := snapshotDisplayProgress(snap)
-		isDone := snap.Stage == transfer.StageDone
-		isErr := snap.Stage == transfer.StageError
-		isPaused := snap.Stage == transfer.StagePaused || snap.Stage == transfer.StageCancelled
-		isIdle := snap.Stage == transfer.StageIdle
-		sc := stageColor(isDone, isErr, isPaused, isIdle)
-		stageSt := lipgloss.NewStyle().Bold(true).Foreground(sc)
-		if isIdle {
-			stageSt = styleMuted
-		}
-		focused := i == m.transfCur
-
-		badge := "[" + compactStageBadge(snap.Stage) + "]"
-		var title string
-		if focused {
-			hl := styleRowFocused
-			title = styleAccent.Background(colorHighlight).Render(glyphFocusBar) + hl.Render(" ") +
-				stageSt.Background(colorHighlight).Render(badge) +
-				hl.Render(" "+padRightW(j.Label, max(4, w-3-ansi.StringWidth(badge))))
-		} else {
-			title = "  " + stageSt.Render(badge) + " " + styleRowNormal.Render(truncW(j.Label, max(4, w-3-ansi.StringWidth(badge))))
-		}
-		card := []string{truncW(title, w)}
-		card = append(card, truncW("   "+renderProgressBarColor(pct, barW, sc)+styleRowNormal.Render(fmt.Sprintf(" %3.0f%% ", pct))+styleCyan.Render(speedLabel), w))
-
-		elapsedStr := transfer.FormatElapsed(snap.Elapsed)
-		avgStr := transfer.FormatSpeed(snap.AvgSpeedBPS)
-
-		if compact {
-			switch {
-			case isIdle:
-				card = append(card, styleMuted.Render(truncW("   "+nonEmptyStr(snap.Message, "Na fila aguardando…"), w)))
-			case isErr && snap.Err != nil:
-				card = append(card, styleRed.Render(truncW("   "+glyphErr+" "+snap.Err.Error(), w)))
-			case isDone:
-				card = append(card, styleGreen.Render(truncW(fmt.Sprintf("   %d/%d · %s · %s",
-					snap.DoneFiles, snap.TotalFiles, transfer.FormatBytes(snap.DoneBytes), elapsedStr), w)))
-			default:
-				card = append(card, styleMuted.Render(truncW(fmt.Sprintf("   %d/%d · %s/%s · %s ETA %s",
-					snap.DoneFiles, snap.TotalFiles,
-					transfer.FormatBytes(snap.DoneBytes), transfer.FormatBytes(snap.TotalBytes),
-					elapsedStr, transfer.FormatDuration(snap.ETA)), w)))
-			}
-			lb.add(i, card...)
-			continue
-		}
-
-		if isIdle {
-			card = append(card,
-				styleMuted.Render(truncW("   "+nonEmptyStr(snap.Message, "Aguardando na fila…"), w)),
-				styleDim.Render(truncW("   Inicia automaticamente após o item anterior", w)),
-				"",
-			)
-			lb.add(i, card...)
-			continue
-		}
-
-		var statLine string
-		if isDone {
-			statLine = fmt.Sprintf("   %d/%d arq · %s", snap.DoneFiles, snap.TotalFiles, transfer.FormatBytes(snap.DoneBytes))
-		} else {
-			statLine = fmt.Sprintf("   %d/%d arq · %s/%s · ETA %s",
-				snap.DoneFiles, snap.TotalFiles,
-				transfer.FormatBytes(snap.DoneBytes), transfer.FormatBytes(snap.TotalBytes),
-				transfer.FormatDuration(snap.ETA))
-		}
-		timing := fmt.Sprintf(" · Tempo %s · Méd %s", elapsedStr, avgStr)
-		if ansi.StringWidth(statLine+timing) <= w {
-			card = append(card, styleMuted.Render(statLine)+styleDim.Render(timing))
-		} else {
-			card = append(card, styleMuted.Render(truncW(statLine, w)), styleDim.Render(truncW("   "+strings.TrimPrefix(timing, " · "), w)))
-		}
-
-		switch {
-		case isErr && snap.Err != nil:
-			errLines := strings.Split(wrapWords(glyphErr+" "+snap.Err.Error(), max(12, w-4)), "\n")
-			maxErr := 2
-			if focused || len(jobsCopy) == 1 {
-				maxErr = 5
-			}
-			for li := 0; li < len(errLines) && li < maxErr; li++ {
-				card = append(card, styleRed.Render(truncW("   "+errLines[li], w)))
-			}
-		case snap.Activity != "" && !isDone:
-			card = append(card, styleAmber.Render(truncW("   "+snap.Activity, w)))
-			if snap.CurrentFile != "" {
-				card = append(card, styleDim.Render(truncW("   » "+snap.CurrentFile, w)))
-			}
-		case snap.CurrentFile != "" && !isDone:
-			card = append(card, styleDim.Render(truncW("   » "+snap.CurrentFile, w)))
-		case snap.Message != "":
-			st := styleDim
-			if isDone {
-				st = styleGreen
-			}
-			card = append(card, st.Render(truncW("   "+snap.Message, w)))
-		}
-		for _, warn := range snap.Warnings {
-			card = append(card, styleAmber.Render(truncW("   ⚠ "+warn, w)))
-		}
-		card = append(card, "")
-		lb.add(i, card...)
+	for i := off; i < end; i++ {
+		lb.add(i, cards[i]...)
 	}
 	m.recordList(len(topLines), w, availH, &lb)
 	return composePane(w, h, topLines, lb.lines, previewBlock)
+}
+
+// transferCard draws one transfer: its name, progress, numbers and, on as
+// many lines as it takes, what it has to say. Compact cards keep to three
+// lines unless they are focused.
+func (m *Model) transferCard(j *TransferJob, focused bool, w int, compact bool) []string {
+	snap := j.Tracker.Snapshot()
+	pct, speedLabel := snapshotDisplayProgress(snap)
+	isDone := snap.Stage == transfer.StageDone
+	isErr := snap.Stage == transfer.StageError
+	isPaused := snap.Stage == transfer.StagePaused || snap.Stage == transfer.StageCancelled
+	isIdle := snap.Stage == transfer.StageIdle
+	sc := stageColor(isDone, isErr, isPaused, isIdle)
+	stageSt := lipgloss.NewStyle().Bold(true).Foreground(sc)
+	if isIdle {
+		stageSt = styleMuted
+	}
+
+	badge := "[" + compactStageBadge(snap.Stage) + "]"
+	labelW := max(4, w-3-ansi.StringWidth(badge))
+	var title string
+	if focused {
+		hl := styleRowFocused
+		title = styleAccent.Background(colorHighlight).Render(glyphFocusBar) + hl.Render(" ") +
+			stageSt.Background(colorHighlight).Render(badge) +
+			hl.Render(" "+padRightW(j.Label, labelW))
+	} else {
+		title = "  " + stageSt.Render(badge) + " " + styleRowNormal.Render(truncW(j.Label, labelW))
+	}
+	barW := max(10, min(60, w-20))
+	card := []string{
+		truncW(title, w),
+		truncW("   "+renderProgressBarColor(pct, barW, sc)+styleRowNormal.Render(fmt.Sprintf(" %3.0f%% ", pct))+styleCyan.Render(speedLabel), w),
+	}
+	most := 6 // lines one message may take
+	if focused {
+		most = 10
+	}
+	elapsed := transfer.FormatElapsed(snap.Elapsed)
+
+	if compact {
+		most = 1
+		if focused {
+			most = 3
+		}
+		switch {
+		case isIdle:
+			return append(card, cardLines(styleMuted, nonEmptyStr(snap.Message, "Na fila aguardando…"), w, most)...)
+		case isErr && snap.Err != nil:
+			return append(card, cardLines(styleRed, glyphErr+" "+snap.Err.Error(), w, most)...)
+		case isDone:
+			return append(card, cardLines(styleGreen, fmt.Sprintf("%d/%d · %s · %s",
+				snap.DoneFiles, snap.TotalFiles, transfer.FormatBytes(snap.DoneBytes), elapsed), w, most)...)
+		}
+		return append(card, cardLines(styleMuted, fmt.Sprintf("%d/%d · %s/%s · %s ETA %s",
+			snap.DoneFiles, snap.TotalFiles,
+			transfer.FormatBytes(snap.DoneBytes), transfer.FormatBytes(snap.TotalBytes),
+			elapsed, transfer.FormatDuration(snap.ETA)), w, most)...)
+	}
+
+	if isIdle {
+		card = append(card, cardLines(styleMuted, nonEmptyStr(snap.Message, "Aguardando na fila…"), w, most)...)
+		card = append(card, cardLines(styleDim, "Inicia automaticamente após o item anterior", w, most)...)
+		return append(card, "")
+	}
+
+	stats := fmt.Sprintf("%d/%d arq · %s", snap.DoneFiles, snap.TotalFiles, transfer.FormatBytes(snap.DoneBytes))
+	if !isDone {
+		stats += fmt.Sprintf("/%s · ETA %s", transfer.FormatBytes(snap.TotalBytes), transfer.FormatDuration(snap.ETA))
+	}
+	timing := fmt.Sprintf("Tempo %s · Méd %s", elapsed, transfer.FormatSpeed(snap.AvgSpeedBPS))
+	if ansi.StringWidth(stats)+ansi.StringWidth(timing)+6 <= w {
+		card = append(card, styleMuted.Render("   "+stats)+styleDim.Render(" · "+timing))
+	} else {
+		card = append(card, cardLines(styleMuted, stats, w, most)...)
+		card = append(card, cardLines(styleDim, timing, w, most)...)
+	}
+
+	switch {
+	case isErr && snap.Err != nil:
+		card = append(card, cardLines(styleRed, glyphErr+" "+snap.Err.Error(), w, most)...)
+	case snap.Message != "" && (isDone || snap.Activity == "" && snap.CurrentFile == ""):
+		st := styleDim
+		if isDone {
+			st = styleGreen
+		}
+		card = append(card, cardLines(st, snap.Message, w, most)...)
+	case !isDone:
+		if snap.Activity != "" {
+			card = append(card, cardLines(styleAmber, snap.Activity, w, most)...)
+		}
+		if snap.CurrentFile != "" {
+			card = append(card, styleDim.Render(truncW("   » "+snap.CurrentFile, w)))
+		}
+	}
+	for _, warn := range snap.Warnings {
+		card = append(card, cardLines(styleAmber, "⚠ "+warn, w, most)...)
+	}
+	return append(card, "")
 }
 
 func compactStageBadge(st transfer.Stage) string {
@@ -725,12 +701,23 @@ func (m *Model) viewSettingsPane(w, h int) string {
 			focusFirst = len(all.lines)
 		}
 		if narrow {
+			label := wrapStyled(r.label, w-2)
+			value := capLines(wrapStyled(r.value, w-4), 4, w-4)
 			if focused {
-				all.add(i,
-					styleAccent.Background(colorHighlight).Render(glyphFocusBar)+styleRowFocused.Render(" "+padRightW(r.label, w-2)),
-					styleAccent.Background(colorHighlight).Render(glyphFocusBar)+styleRowFocusedMuted.Render("   "+padRightW(r.value, w-4)))
+				bar := styleAccent.Background(colorHighlight).Render(glyphFocusBar)
+				for _, l := range label {
+					all.add(i, bar+styleRowFocused.Render(" "+padRightW(l, w-2)))
+				}
+				for _, l := range value {
+					all.add(i, bar+styleRowFocusedMuted.Render("   "+padRightW(l, w-4)))
+				}
 			} else {
-				all.add(i, "  "+styleRowNormal.Render(truncW(r.label, w-2)), "    "+styleMuted.Render(truncW(r.value, w-4)))
+				for _, l := range label {
+					all.add(i, "  "+styleRowNormal.Render(l))
+				}
+				for _, l := range value {
+					all.add(i, "    "+styleMuted.Render(l))
+				}
 			}
 		} else {
 			lw := min(labelW, max(12, w/2))
@@ -753,7 +740,7 @@ func (m *Model) viewSettingsPane(w, h int) string {
 			return "", "", ""
 		}
 		r := rows[m.cfgCur]
-		return r.label, r.value, r.desc
+		return r.label, "", r.desc // the row has the value
 	})
 	availH := max(2, h-len(topLines)-previewH)
 	if focusFirst < m.cfgOff {
@@ -939,7 +926,7 @@ func (m *Model) helpLines(innerW int) []string {
 	var lines []string
 	keyW := 10
 	if innerW < 40 {
-		keyW = 8
+		keyW = 9 // "Shift+Tab"
 	}
 	for si, sec := range m.helpSections() {
 		if si > 0 {
@@ -1076,25 +1063,25 @@ func (m *Model) viewModal(w, h int) string {
 		return m.renderScrollableModal(w, h, boxW, "Tamanho dos Vídeos", lines, "↑↓ Rolar · [Esc/z] Fechar", -1)
 
 	case ModalSaveList:
-		m.saveListIn.Width = max(12, innerW-2)
+		m.saveListIn.Width = max(12, innerW-3)
 		lines := []string{
 			styleMuted.Render(fmt.Sprintf("%d caminho(s) selecionados", len(m.saveListTargets))),
 			"Nome da lista:",
-			m.saveListIn.View(),
+			inputView(m.saveListIn),
 		}
 		return m.renderScrollableModal(w, h, boxW, "Salvar Lista", lines, "[Enter] Salvar · [Esc] Cancelar", 2)
 
 	case ModalEditSetting:
-		m.editSettingIn.Width = max(12, innerW-2)
+		m.editSettingIn.Width = max(12, innerW-3)
 		lines := []string{
-			m.editSettingIn.View(),
+			inputView(m.editSettingIn),
 		}
 		return m.renderScrollableModal(w, h, boxW, "Editar: "+m.editSettingKey, lines, "[Enter] Salvar · [Esc] Cancelar", 0)
 
 	case ModalStream:
-		m.streamContainerIn.Width = max(12, innerW-2)
-		m.streamRemoteIn.Width = max(12, innerW-2)
-		m.streamPassIn.Width = max(12, innerW-2)
+		m.streamContainerIn.Width = max(12, innerW-3)
+		m.streamRemoteIn.Width = max(12, innerW-3)
+		m.streamPassIn.Width = max(12, innerW-3)
 
 		lbl := func(idx int, text string) string {
 			if m.streamFocus == idx {
@@ -1126,7 +1113,7 @@ func (m *Model) viewModal(w, h int) string {
 		}
 		skipHint := config.FormatSkipSummary(m.streamSkipSame, m.settings.FFmpegCodec, m.streamSkipCodecs)
 		lines := []string{
-			styleCyan.Render(truncW(sizeNote, innerW)),
+			styleCyan.Render(sizeNote),
 		}
 		if len(m.streamTargets) == 1 {
 			_, singleName, _ := paths.FormatTargetDisplay(m.streamTargets[0])
@@ -1143,11 +1130,11 @@ func (m *Model) viewModal(w, h int) string {
 		lblStart := len(lines)
 		lines = append(lines,
 			lbl(0, "Contêiner (opcional):"),
-			m.streamContainerIn.View(),
+			inputView(m.streamContainerIn),
 			lbl(1, "Destino rclone (remote:pasta):"),
-			m.streamRemoteIn.View(),
+			inputView(m.streamRemoteIn),
 			lbl(2, "Senha (vazio = ENV/padrão):"),
-			m.streamPassIn.View(),
+			inputView(m.streamPassIn),
 			lbl(3, fmt.Sprintf("%s Incluir capas (Espaço)", chk(m.streamCovers))),
 			lbl(4, fmt.Sprintf("%s Baixar OST junto (Espaço)", chk(m.streamOST))),
 			lbl(5, fmt.Sprintf("%s Re-enc FFmpeg (%s)", chk(m.streamReencode), ffHint)),
@@ -1168,7 +1155,7 @@ func (m *Model) viewModal(w, h int) string {
 		lines = append(lines, lbl(7, existsRow))
 		if m.streamFocus == 7 {
 			focusLine = len(lines)
-			lines = append(lines, styleDim.Render(truncW("    "+existsHint, innerW)))
+			lines = append(lines, styleDim.Render("    "+existsHint))
 		}
 		layoutIdx, perEntryIdx, stageFirstIdx, _ := m.streamExtraFocusIndices()
 		tgStr := paths.PartitionAllTargets(m.streamTargets)
@@ -1504,7 +1491,7 @@ func (m *Model) focusedPreviewBlock(w, h, topCount int, fetch func() (name, meta
 	if block, bh, ok := m.coverPreviewCard(w, h, topCount, name, meta, fullPath); ok {
 		return block, bh
 	}
-	maxTotalLines := max(4, min(9, h-topCount-3))
+	maxTotalLines := max(4, min(9, h-topCount-3), min(12, h/3))
 	if maxTotalLines < 4 {
 		return "", 0
 	}
@@ -1523,8 +1510,7 @@ func renderFocusedPreviewBounded(w, maxTotalLines int, name, meta, fullPath stri
 	titleCap := max(2, min(6, maxTotalLines-2))
 	wrapped := strings.Split(wrapWords(name, innerW), "\n")
 	if len(wrapped) > titleCap {
-		wrapped = wrapped[:titleCap]
-		wrapped[titleCap-1] = truncW(wrapped[titleCap-1], max(6, innerW-1)) + "…"
+		wrapped = capLines(wrapped, titleCap, innerW)
 	}
 	lines := []string{dividerLine(w)}
 	for _, wl := range wrapped {
@@ -1543,11 +1529,7 @@ func renderFocusedPreviewBounded(w, maxTotalLines int, name, meta, fullPath stri
 	}
 	if sub != "" {
 		subLines := strings.Split(wrapWords(sub, innerW), "\n")
-		subCap := max(1, min(3, maxTotalLines-len(lines)+1))
-		if len(subLines) > subCap {
-			subLines = subLines[:subCap]
-			subLines[subCap-1] = truncW(subLines[subCap-1], max(6, innerW-1)) + "…"
-		}
+		subLines = capLines(subLines, max(1, maxTotalLines-len(lines)+1), innerW)
 		subSt := lipgloss.NewStyle().Foreground(colorCyan).Background(colorSurface)
 		for _, sl := range subLines {
 			txt := " " + sl

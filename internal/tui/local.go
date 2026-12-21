@@ -420,13 +420,13 @@ func (m *Model) viewLocalList(w, h int) string {
 	switch {
 	case m.localActionMode == "mkdir":
 		m.localAddIn.Width = max(8, w-14)
-		topLines = append(topLines, " "+styleAccent.Render("Nova pasta ")+m.localAddIn.View())
+		topLines = append(topLines, " "+styleAccent.Render("Nova pasta ")+inputView(m.localAddIn))
 	case m.localActionMode == "rename":
 		m.localAddIn.Width = max(8, w-12)
-		topLines = append(topLines, " "+styleAccent.Render("Renomear ")+m.localAddIn.View())
+		topLines = append(topLines, " "+styleAccent.Render("Renomear ")+inputView(m.localAddIn))
 	case m.localAddMode:
 		m.localAddIn.Width = max(8, w-12)
-		topLines = append(topLines, " "+styleAccent.Render("Caminho ")+m.localAddIn.View())
+		topLines = append(topLines, " "+styleAccent.Render("Caminho ")+inputView(m.localAddIn))
 	default:
 		if fl, ok := m.filterLine(w, m.filterActive && m.tab == TabLocal, m.localFilter); ok {
 			topLines = append(topLines, fl)
@@ -466,8 +466,10 @@ func (m *Model) viewLocalList(w, h int) string {
 	var lb listBuf
 	switch {
 	case m.localErr != "":
-		lb.text("", " "+styleRed.Render(truncW(glyphErr+" "+m.localErr, max(12, w-2))),
-			"", " "+styleDim.Render(truncW("Bksp subir · ~ início · r recarregar", max(12, w-2))))
+		lb.text("")
+		lb.note(styleRed, glyphErr+" "+m.localErr, w)
+		lb.text("")
+		lb.note(styleDim, "Bksp subir · ~ início · r recarregar", w)
 	case len(m.localVis) == 0:
 		lb.text("", " "+styleMuted.Render("Diretório vazio."))
 	default:

@@ -643,7 +643,7 @@ func NewModel(ctx context.Context) *Model {
 	settings, _ := config.Load()
 
 	loginIn := textinput.New()
-	loginIn.Placeholder = "Cole a URL localhost:3000/auth/callback?code=... ou código"
+	loginIn.Placeholder = "Cole a URL (localhost:3000/auth/callback?code=...) ou código"
 	loginIn.CharLimit = 512
 
 	filterIn := textinput.New()
@@ -652,12 +652,12 @@ func NewModel(ctx context.Context) *Model {
 	filterIn.Prompt = "" // labelled by the pane ("Filtro")
 
 	gSearchIn := textinput.New()
-	gSearchIn.Placeholder = "Digite o nome do anime, mangá ou pasta..."
+	gSearchIn.Placeholder = "Nome do anime, mangá ou pasta"
 	gSearchIn.CharLimit = 160
 	gSearchIn.Prompt = "" // labelled by the pane ("› Buscar" / "› Nyaa:" / "› Tosho:")
 
 	scIn := textinput.New()
-	scIn.Placeholder = "(automático: nome_do_anime)"
+	scIn.Placeholder = "automático (nome_do_anime)"
 	scIn.CharLimit = 160
 
 	srIn := textinput.New()
@@ -3717,7 +3717,7 @@ func (m *Model) openStreamModal(targets []string, fromList bool) tea.Cmd {
 	case m.settings.DefaultPassword != "":
 		m.streamPassIn.Placeholder = "(usando senha padrão)"
 	default:
-		m.streamPassIn.Placeholder = "Digite a senha de criptografia"
+		m.streamPassIn.Placeholder = "Senha de criptografia"
 	}
 	m.syncStreamFocus()
 	m.modal = ModalStream

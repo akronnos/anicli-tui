@@ -1669,7 +1669,8 @@ func TestSelectionModalSetDestinationWithTabSuggestions(t *testing.T) {
 			t.Fatalf("selDestMode narrow line %d exceeded width 48 (%d cols): %q", li, runewidth.StringWidth(ln), ln)
 		}
 	}
-	if !strings.Contains(destOut, "No Game No Life/[2014] No Game No Life") || !strings.Contains(destOut, "[DUAL]/Extras") {
+	flat := strings.ReplaceAll(strings.Join(strings.Fields(destOut), ""), "│", "")
+	if !strings.Contains(flat, strings.ReplaceAll(wantFirst, " ", "")) {
 		t.Fatalf("expected full wrapped destination path in selDestMode:\n%s", destOut)
 	}
 

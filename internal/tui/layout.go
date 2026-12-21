@@ -441,12 +441,12 @@ func (m *Model) viewSelectionLayoutModal(w, h, boxW, innerW int) string {
 		if tree.Bucket != "" {
 			contInfo += " · " + tree.Bucket
 		}
-		lines = append(lines, styleCyan.Render(truncW(contInfo, innerW)))
+		lines = append(lines, styleCyan.Render(contInfo))
 	} else {
-		lines = append(lines, styleCyan.Render(truncW("Contêiner: (pasta automática no stream)", innerW)))
+		lines = append(lines, styleCyan.Render("Contêiner: (pasta automática no stream)"))
 	}
 	if tree.CustomCount > 0 {
-		lines = append(lines, styleGreen.Render(truncW(fmt.Sprintf("%d pasta(s)/item(ns) personalizado(s)", tree.CustomCount), innerW)))
+		lines = append(lines, styleGreen.Render(fmt.Sprintf("%d pasta(s)/item(ns) personalizado(s)", tree.CustomCount)))
 	}
 
 	if m.selLayoutOp != "" {
@@ -467,14 +467,14 @@ func (m *Model) viewSelectionLayoutModal(w, h, boxW, innerW int) string {
 		for _, pl := range wrapClean(prompt, innerW) {
 			lines = append(lines, styleAccent.Render(pl))
 		}
-		lines = append(lines, m.selLayoutIn.View())
+		lines = append(lines, inputView(m.selLayoutIn))
 		focusLine = len(lines) - 1
 	}
 	lines = append(lines, dividerLine(innerW))
 
 	if len(targets) == 0 {
 		lines = append(lines, styleMuted.Render("Nenhum item ou pasta no lote."))
-		lines = append(lines, styleDim.Render(truncW("Pressione 'n' para criar pasta ou Tab para Lista.", innerW)))
+		lines = append(lines, styleDim.Render("Pressione 'n' para criar pasta ou Tab para Lista."))
 	} else {
 		for i, node := range tree.Nodes {
 			focused := m.selLayoutOp == "" && i == m.selLayoutCur

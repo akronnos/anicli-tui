@@ -306,14 +306,14 @@ func (m *Model) viewAppSyncModal(w, h, boxW, innerW int) string {
 		return "[ ]"
 	}
 
-	m.syncRemoteIn.Width = max(14, innerW-2)
-	m.syncPassIn.Width = max(14, innerW-2)
+	m.syncRemoteIn.Width = max(14, innerW-3)
+	m.syncPassIn.Width = max(14, innerW-3)
 
 	lines := []string{
 		lbl(0, "Remoto sync (vazio = Remoto/.anicli):"),
-		m.syncRemoteIn.View(),
+		inputView(m.syncRemoteIn),
 		lbl(1, "Senha .tar.enc (vazio = ENV/padrão):"),
-		m.syncPassIn.View(),
+		inputView(m.syncPassIn),
 		lbl(2, "Modo: "+syncModeLabel(m.syncModeIdx)),
 		lbl(3, chk(m.syncLists)+" Listas salvas (Espaço)"),
 		lbl(4, chk(m.syncSettings)+" Config portáteis (Espaço)"),
@@ -374,8 +374,8 @@ func formatSyncReportLines(rep appsync.Report, innerW int) []string {
 	}
 	head := fmt.Sprintf("%s · ↑%d ↓%d ⇄%d -%d =%d", state, push, pull, merge, delLoc+delRem, same)
 	out := []string{
-		styleCyan.Render(truncW(rep.RemoteTarget, innerW)),
-		styleGreen.Render(truncW(head, innerW)),
+		styleCyan.Render(rep.RemoteTarget),
+		styleGreen.Render(head),
 	}
 	for _, it := range rep.Items {
 		tag := "[=]"
@@ -398,7 +398,7 @@ func formatSyncReportLines(rep appsync.Report, innerW int) []string {
 		if it.Detail != "" {
 			txt += " · " + it.Detail
 		}
-		out = append(out, st.Render(truncW(txt, innerW)))
+		out = append(out, st.Render(txt))
 	}
 	return out
 }
