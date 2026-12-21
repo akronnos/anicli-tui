@@ -52,10 +52,11 @@ type ReencodeOptions struct {
 
 // inputFacts is what probing a re-encode's input with ffprobe found out.
 type inputFacts struct {
-	known       bool     // a probe of the input filled these in
-	durationSec float64  // how long it plays; 0 when unknown
-	sizeBytes   int64    // how big it is; 0 when unknown
-	subCodecs   []string // each subtitle stream's codec as inspect names it, in stream order
+	known       bool                  // a probe of the input filled these in
+	durationSec float64               // how long it plays; 0 when unknown
+	sizeBytes   int64                 // how big it is; 0 when unknown
+	subCodecs   []string              // each subtitle stream's codec as inspect names it, in stream order
+	audio       []inspect.AudioStream // its audio tracks, in stream order
 }
 
 // inputFactsFromProbe keeps what ReencodeFile needs from a probe's result.
@@ -69,6 +70,7 @@ func inputFactsFromProbe(info inspect.VideoInfo, err error) inputFacts {
 	for _, sub := range info.Subtitles {
 		f.subCodecs = append(f.subCodecs, sub.Codec)
 	}
+	f.audio = append([]inspect.AudioStream(nil), info.Audio...)
 	return f
 }
 
@@ -367,7 +369,9 @@ func DecideReencodeFromInfo(info inspect.VideoInfo, probeErr error, opts Reencod
 		detected = info.Video[0].Codec
 		isCopyVideo := strings.EqualFold(norm.VideoCodec, "copy")
 		if !isCopyVideo && !NeedsVideoReencode(info, norm) {
-			if strings.EqualFold(norm.AudioCodec, "copy") {
+			// Nothing to do either when every audio track would be copied
+			// as it is: the file stays as it came.
+			if strings.EqualFold(norm.AudioCodec, "copy") || keepsEveryAudioTrack(info.Audio, norm) {
 				return ReencodeDecision{
 					SkipAll:       true,
 					DetectedCodec: detected,
@@ -504,8 +508,11 @@ func ReencodeFile(
 	if err := run.run(ctx, buildFFmpegArgs(srcPath, dstPath, opts), dstPath, "ffmpeg"); err != nil {
 		return err
 	}
-	if opts.ForceSameCodec || strings.EqualFold(strings.TrimSpace(opts.VideoCodec), "copy") {
+	if opts.ForceSameCodec {
 		return nil
+	}
+	if strings.EqualFold(strings.TrimSpace(opts.VideoCodec), "copy") {
+		return run.keepSourceAudioUnlessSmaller(ctx, dstPath, opts)
 	}
 	return run.keepSourceVideoUnlessSmaller(ctx, dstPath, opts)
 }
@@ -552,7 +559,7 @@ func (r ffmpegRun) keepSourceVideoUnlessSmaller(ctx context.Context, dstPath str
 	}
 	copyOpts := opts
 	copyOpts.VideoCodec = "copy"
-	copyOpts.ExtraArgs = withoutVideoFilters(opts.ExtraArgs)
+	copyOpts.ExtraArgs = withoutFilters(opts.ExtraArgs, false)
 	tmp := dstPath + ".copy"
 	err := r.run(ctx, buildFFmpegArgs(r.src, tmp, copyOpts), tmp, "ffmpeg (cópia)")
 	if err == nil {
@@ -582,20 +589,230 @@ func (r ffmpegRun) keepSourceVideoUnlessSmaller(ctx context.Context, dstPath str
 	return nil
 }
 
-// withoutVideoFilters drops the video filter options (and their values)
-// from ffmpeg arguments: ffmpeg refuses to filter a stream it copies.
-func withoutVideoFilters(args []string) []string {
+// keepSourceAudioUnlessSmaller handles a run that copied the video and
+// converted audio: when that left the file no smaller than its source, the
+// conversion only cost quality (lossy tracks whose bitrate the probe could
+// not tell), and dstPath gets the source's streams copied as they are. Audio
+// is a small part of a file, so any saving counts here.
+func (r ffmpegRun) keepSourceAudioUnlessSmaller(ctx context.Context, dstPath string, opts ReencodeOptions) error {
+	if strings.EqualFold(strings.TrimSpace(opts.AudioCodec), "copy") {
+		return nil
+	}
+	srcSize := sourceSize(r.src, opts.input)
+	var outSize int64
+	if st, err := os.Stat(dstPath); err == nil {
+		outSize = st.Size()
+	}
+	if srcSize <= 0 || outSize <= 0 || outSize < srcSize {
+		return nil
+	}
+	copyOpts := opts
+	copyOpts.AudioCodec = "copy"
+	copyOpts.ExtraArgs = withoutFilters(opts.ExtraArgs, true)
+	tmp := dstPath + ".copy"
+	err := r.run(ctx, buildFFmpegArgs(r.src, tmp, copyOpts), tmp, "ffmpeg (cópia)")
+	if err == nil {
+		err = os.Rename(tmp, dstPath)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		if ctx.Err() != nil {
+			_ = os.Remove(dstPath)
+			return ctx.Err()
+		}
+		r.notify(fmt.Sprintf("ffmpeg: converter o áudio de %s não o deixou menor (%s → %s), mas copiar o original falhou; mantida a conversão (%v)",
+			r.label, FormatBytes(srcSize), FormatBytes(outSize), err))
+		return nil
+	}
+	r.notify(fmt.Sprintf("ffmpeg: converter o áudio de %s não o deixou menor (%s → %s); mantido o áudio original",
+		r.label, FormatBytes(srcSize), FormatBytes(outSize)))
+	return nil
+}
+
+// withoutFilters drops the video filter options (and their values) from
+// ffmpeg arguments, and the audio ones too when audio is true: ffmpeg
+// refuses to filter a stream it copies.
+func withoutFilters(args []string, audio bool) []string {
 	var out []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if a == "-vf" || a == "-filter_complex" || a == "-lavfi" ||
-			strings.HasPrefix(a, "-vf:") || strings.HasPrefix(a, "-filter:v") || strings.HasPrefix(a, "-filter:V") {
+		if isVideoFilterFlag(a) || (audio && isAudioFilterFlag(a)) {
 			i++ // its value
 			continue
 		}
 		out = append(out, a)
 	}
 	return out
+}
+
+func isVideoFilterFlag(a string) bool {
+	return a == "-vf" || a == "-filter_complex" || a == "-lavfi" ||
+		strings.HasPrefix(a, "-vf:") || strings.HasPrefix(a, "-filter:v") || strings.HasPrefix(a, "-filter:V")
+}
+
+func isAudioFilterFlag(a string) bool {
+	return a == "-af" || a == "-filter_complex" || a == "-lavfi" ||
+		strings.HasPrefix(a, "-af:") || strings.HasPrefix(a, "-filter:a")
+}
+
+// keepsEveryAudioTrack reports whether every track in tracks would be
+// copied as it is (true for none).
+func keepsEveryAudioTrack(tracks []inspect.AudioStream, opts ReencodeOptions) bool {
+	if hasAudioFilter(opts.ExtraArgs) {
+		return len(tracks) == 0
+	}
+	for _, a := range tracks {
+		if !keepAudioTrack(a, opts) {
+			return false
+		}
+	}
+	return true
+}
+
+// keepAudioTrack reports whether converting audio track a to
+// opts.AudioCodec would only make it worse, so it is copied as it is
+// instead: it is in that codec already (unless same-codec skipping is off),
+// or it is lossy and the target is lossless, or it is lossy and converting
+// would not save reencodeMinSavingPct of its bitrate. --force-reencode
+// converts every track.
+func keepAudioTrack(a inspect.AudioStream, opts ReencodeOptions) bool {
+	if opts.ForceSameCodec {
+		return false
+	}
+	src := inspect.NormalizeAudioCodec(a.Codec)
+	if src == "" {
+		return false
+	}
+	target := audioEncoderFamily(opts.AudioCodec)
+	if src == target && !opts.DisableSkipSameCodec {
+		return true
+	}
+	if losslessAudio(src) {
+		return false
+	}
+	if losslessAudio(target) {
+		return true
+	}
+	if a.BitrateBPS > 0 {
+		if t := targetAudioBitrate(opts, a.Channels); t > 0 && !reencodeSavesEnough(a.BitrateBPS, t) {
+			return true
+		}
+	}
+	return false
+}
+
+// audioEncoderFamily names the codec an FFmpeg audio encoder writes, as
+// inspect names a track's codec.
+func audioEncoderFamily(enc string) string {
+	enc = strings.ToLower(strings.TrimSpace(enc))
+	if enc == "dca" {
+		return "DTS"
+	}
+	return inspect.NormalizeAudioCodec(enc)
+}
+
+// losslessAudio reports whether codec (as inspect names it) is lossless.
+func losslessAudio(codec string) bool {
+	switch codec {
+	case "FLAC", "TrueHD", "DTS-HD MA", "PCM", "ALAC", "WAVPACK", "TTA", "APE", "MLP":
+		return true
+	}
+	return false
+}
+
+// Default bitrates, in kb/s, that ffmpeg n9.1's encoders pick for 1 to 8
+// channels when given none (measured): aac spends 128k per channel pair,
+// 69k per single channel and 16k on LFE; libopus 64k per Opus stream plus
+// 32k per coupled pair; ac3 and eac3 stop at 448k (5.1 at most).
+var defaultAudioKbps = map[string][8]int64{
+	"aac":       {69, 128, 197, 256, 325, 341, 410, 469},
+	"libopus":   {64, 96, 160, 192, 256, 320, 384, 416},
+	"ac3":       {96, 192, 320, 384, 448, 448, 448, 448},
+	"ac3_fixed": {96, 192, 320, 384, 448, 448, 448, 448},
+	"eac3":      {96, 192, 320, 384, 448, 448, 448, 448},
+}
+
+// targetAudioBitrate returns, in bits per second, the bitrate opts would
+// convert a track of channels channels to: the extra arguments' -b:a, or
+// else the encoder's default. 0 when unknown (a quality-based mode, a
+// per-track bitrate, or an encoder whose default is not known).
+func targetAudioBitrate(opts ReencodeOptions, channels int) int64 {
+	for i, a := range opts.ExtraArgs {
+		switch {
+		case a == "-b:a" || a == "-ab":
+			if i+1 < len(opts.ExtraArgs) {
+				return parseFFmpegBitrate(opts.ExtraArgs[i+1])
+			}
+			return 0
+		case strings.HasPrefix(a, "-b:a:") || a == "-q:a" || a == "-qscale:a" || a == "-aq" || a == "-vbr":
+			return 0
+		}
+	}
+	kbps, ok := defaultAudioKbps[strings.ToLower(strings.TrimSpace(opts.AudioCodec))]
+	if !ok || channels < 1 || channels > len(kbps) {
+		return 0
+	}
+	return kbps[channels-1] * 1000
+}
+
+// parseFFmpegBitrate parses a bitrate as ffmpeg takes one ("96k", "1.5M",
+// "128000"), or returns 0.
+func parseFFmpegBitrate(v string) int64 {
+	v = strings.TrimSpace(v)
+	mult := 1.0
+	if n := len(v); n > 0 {
+		switch v[n-1] {
+		case 'k', 'K':
+			mult, v = 1e3, v[:n-1]
+		case 'M':
+			mult, v = 1e6, v[:n-1]
+		case 'G':
+			mult, v = 1e9, v[:n-1]
+		}
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || f <= 0 {
+		return 0
+	}
+	return int64(f * mult)
+}
+
+// hasAudioFilter reports whether ffmpeg arguments filter audio: then every
+// track is converted, as a copied track cannot be filtered.
+func hasAudioFilter(args []string) bool {
+	return slices.ContainsFunc(args, isAudioFilterFlag)
+}
+
+// opusLayouts are the channel layouts libopus takes (Vorbis channel order).
+// It refuses the rest, 5.1(side) included, which is how ffmpeg decodes
+// AC3, E-AC3 and DTS 5.1: aformat converts those to the nearest of these.
+const opusLayoutFilter = "aformat=channel_layouts=mono|stereo|3.0|quad|5.0|5.1|6.1|7.1"
+
+// audioTrackArgs returns per-track audio options for a run converting audio:
+// tracks that converting would only make worse are copied, and libopus gets
+// channel layouts it takes.
+func audioTrackArgs(opts ReencodeOptions) []string {
+	ac := strings.ToLower(strings.TrimSpace(opts.AudioCodec))
+	if ac == "copy" || hasAudioFilter(opts.ExtraArgs) {
+		return nil
+	}
+	opus := ac == "libopus"
+	if !opts.input.known {
+		if opus {
+			return []string{"-filter:a", opusLayoutFilter}
+		}
+		return nil
+	}
+	var args []string
+	for i, a := range opts.input.audio {
+		n := strconv.Itoa(i)
+		if keepAudioTrack(a, opts) {
+			args = append(args, "-c:a:"+n, "copy")
+		} else if opus {
+			args = append(args, "-filter:a:"+n, opusLayoutFilter)
+		}
+	}
+	return args
 }
 
 // ffmpegRun runs ffmpeg passes over one input, reporting their progress.
@@ -988,10 +1205,9 @@ func buildFFmpegArgs(srcPath, dstPath string, opts ReencodeOptions) []string {
 			args = append(args, presetArgs(vc, opts.Preset)...)
 		}
 	}
-	args = append(args,
-		"-c:a", opts.AudioCodec,
-		"-c:s", "copy",
-	)
+	args = append(args, "-c:a", opts.AudioCodec)
+	args = append(args, audioTrackArgs(opts)...)
+	args = append(args, "-c:s", "copy")
 	// Matroska cannot hold every subtitle codec that other containers can:
 	// convert those, stream by stream, and copy the rest.
 	for i, c := range opts.input.subCodecs {

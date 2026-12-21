@@ -313,6 +313,11 @@ func NormalizeVideoCodec(c string) string {
 	return config.NormalizeVideoCodec(c)
 }
 
+// NormalizeAudioCodec maps an audio codec name, as ffprobe, Matroska or an
+// FFmpeg encoder names it (e.g. "eac3", "A_OPUS", "libopus"), to a canonical
+// name such as "AAC", "Opus", "EAC3", "FLAC" or "DTS-HD MA".
+func NormalizeAudioCodec(c string) string { return normalizeAudioCodec(c) }
+
 func normalizeAudioCodec(c string) string {
 	u := strings.ToUpper(strings.TrimSpace(c))
 	switch {

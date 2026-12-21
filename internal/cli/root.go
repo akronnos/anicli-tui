@@ -995,7 +995,7 @@ type cliReencodeFlags struct {
 func (f *cliReencodeFlags) register(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&f.reencode, "reencode", false, "Re-encodar vídeos com FFmpeg antes de salvar/enviar")
 	cmd.Flags().BoolVar(&f.noReencode, "no-reencode", false, "Desativar re-encode FFmpeg")
-	cmd.Flags().BoolVar(&f.forceReencode, "force-reencode", false, "Forçar re-encode de todos os vídeos (ignorar codecs pulados e manter o re-encode mesmo quando ele não fica menor)")
+	cmd.Flags().BoolVar(&f.forceReencode, "force-reencode", false, "Forçar re-encode de todos os vídeos e faixas de áudio (ignorar codecs pulados e manter o re-encode mesmo quando ele não fica menor)")
 	cmd.Flags().BoolVar(&f.skipSameCodec, "skip-same-codec", true, "Pular re-encode se o vídeo já estiver no codec alvo")
 	cmd.Flags().StringSliceVar(&f.skipCodecs, "skip-codecs", nil, "Codecs de vídeo extras p/ pular re-encode (ex.: av1,av2,h266; none limpa)")
 	cmd.Flags().StringVar(&f.tempDir, "temp-dir", "", "Pasta temporária para re-encode (padrão: maior disco disponível)")

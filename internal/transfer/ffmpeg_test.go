@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -778,17 +779,23 @@ func makeLowBitrateVideo(t *testing.T) string {
 // video stream: the same for a stream copy, different for a re-encode.
 func videoStreamHash(t *testing.T, p string) string {
 	t.Helper()
-	out, err := exec.Command("ffmpeg", "-v", "error", "-i", p, "-map", "0:v:0", "-c", "copy",
+	return streamHash(t, p, "0:v:0")
+}
+
+// streamHash is videoStreamHash for the stream that spec maps.
+func streamHash(t *testing.T, p, spec string) string {
+	t.Helper()
+	out, err := exec.Command("ffmpeg", "-v", "error", "-i", p, "-map", spec, "-c", "copy",
 		"-f", "streamhash", "-hash", "md5", "-").Output()
 	if err != nil {
-		t.Fatalf("hash video of %s: %v", p, err)
+		t.Fatalf("hash %s of %s: %v", spec, p, err)
 	}
 	for _, ln := range strings.Split(string(out), "\n") {
 		if strings.HasPrefix(ln, "0,") {
 			return strings.Join(strings.Fields(ln), " ")
 		}
 	}
-	t.Fatalf("no video stream hash for %s in %q", p, out)
+	t.Fatalf("no stream hash for %s in %q", p, out)
 	return ""
 }
 
@@ -871,6 +878,7 @@ func TestReencodeFileKeepsTheSourceVideoWhenTheReencodeIsNoSmaller(t *testing.T)
 	t.Run("audio still converted", func(t *testing.T) {
 		opts := inflate
 		opts.AudioCodec = "libopus"
+		opts.ExtraArgs = []string{"-b:a", "16k"} // under the source's 32k AAC
 		dst, tr := encode(t, src, opts, nil)
 		expectCopy(t, dst, tr)
 		info, err := inspect.InspectLocalWithFFprobe(context.Background(), dst, "")
@@ -907,9 +915,10 @@ func TestReencodeFileKeepsTheSourceVideoWhenTheReencodeIsNoSmaller(t *testing.T)
 	})
 }
 
-// Converting the audio can grow a file by itself. When it hides what the
-// video re-encode saved, the copy, which carries the same converted audio,
-// is the larger one, and the re-encode stays.
+// Converting the audio can grow a file by itself, when the probe cannot
+// tell a lossy track's bitrate (Matroska does not record it). When that
+// hides what the video re-encode saved, the copy, which carries the same
+// converted audio, is the larger one, and the re-encode stays.
 func TestReencodeFileComparesWithTheCopyWhenAudioIsConverted(t *testing.T) {
 	ffmpegBin, err := exec.LookPath("ffmpeg")
 	if err != nil {
@@ -920,20 +929,20 @@ func TestReencodeFileComparesWithTheCopyWhenAudioIsConverted(t *testing.T) {
 	}
 	src := filepath.Join(t.TempDir(), "src.mkv")
 	cmd := exec.Command(ffmpegBin, "-y", "-hide_banner", "-loglevel", "error",
-		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24",
-		"-f", "lavfi", "-i", "anoisesrc=sample_rate=48000",
+		"-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24",
+		"-f", "lavfi", "-i", "anoisesrc=sample_rate=48000,aformat=channel_layouts=stereo",
 		"-t", "6", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
-		"-c:a", "aac", "-b:a", "32k", src)
+		"-c:a", "libopus", "-b:a", "6k", src)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Skipf("unable to create test video: %v (%s)", err, out)
 	}
 	dst := filepath.Join(t.TempDir(), "out.mkv")
-	opts := ReencodeOptions{Enabled: true, VideoCodec: "libx264", Preset: "ultrafast", CRF: 40, AudioCodec: "flac"}
+	opts := ReencodeOptions{Enabled: true, VideoCodec: "libx264", Preset: "ultrafast", CRF: 40, AudioCodec: "aac", ExtraArgs: []string{"-b:a", "512k"}}
 	if err := ReencodeFile(context.Background(), src, dst, opts, nil, "ep01.mkv"); err != nil {
 		t.Fatal(err)
 	}
 	if s, d := fileSize(t, src), fileSize(t, dst); d*100 <= s*95 {
-		t.Fatalf("output %d bytes, source %d: the test needs FLAC to outweigh what the video saved", d, s)
+		t.Fatalf("output %d bytes, source %d: the test needs the AAC to outweigh what the video saved", d, s)
 	}
 	if videoStreamHash(t, dst) == videoStreamHash(t, src) {
 		t.Error("the re-encode was replaced by a larger copy of the source's video")
@@ -974,10 +983,254 @@ func TestReencodeSavesEnough(t *testing.T) {
 	}
 }
 
-func TestWithoutVideoFilters(t *testing.T) {
-	in := []string{"-tune", "animation", "-vf", "scale=-2:720", "-b:a", "96k", "-filter:v:0", "fps=24", "-filter:V", "yadif", "-filter_complex", "[0:v]null", "-af", "volume=2", "-map_metadata", "0"}
-	want := []string{"-tune", "animation", "-b:a", "96k", "-af", "volume=2", "-map_metadata", "0"}
-	if got := withoutVideoFilters(in); !slices.Equal(got, want) {
-		t.Errorf("withoutVideoFilters:\n got %q\nwant %q", got, want)
+func TestWithoutFilters(t *testing.T) {
+	in := []string{"-tune", "animation", "-vf", "scale=-2:720", "-b:a", "96k", "-filter:v:0", "fps=24", "-filter:V", "yadif", "-filter_complex", "[0:v]null", "-af", "volume=2", "-filter:a:1", "loudnorm", "-map_metadata", "0"}
+	want := []string{"-tune", "animation", "-b:a", "96k", "-af", "volume=2", "-filter:a:1", "loudnorm", "-map_metadata", "0"}
+	if got := withoutFilters(in, false); !slices.Equal(got, want) {
+		t.Errorf("withoutFilters(video):\n got %q\nwant %q", got, want)
+	}
+	want = []string{"-tune", "animation", "-b:a", "96k", "-map_metadata", "0"}
+	if got := withoutFilters(in, true); !slices.Equal(got, want) {
+		t.Errorf("withoutFilters(video and audio):\n got %q\nwant %q", got, want)
+	}
+}
+
+// makeAudioTracksVideo writes a 3 s video (H.264) in a container chosen by
+// ext with one audio track per entry of tracks, each given as the ffmpeg
+// output options for it (codec, bitrate, layout filter).
+func makeAudioTracksVideo(t *testing.T, ext string, tracks ...[]string) string {
+	t.Helper()
+	ffmpegBin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe not available")
+	}
+	src := filepath.Join(t.TempDir(), "src"+ext)
+	args := []string{"-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=3"}
+	for range tracks {
+		args = append(args, "-f", "lavfi", "-i", "anoisesrc=sample_rate=48000:amplitude=0.2:duration=3")
+	}
+	args = append(args, "-map", "0:v")
+	for i := range tracks {
+		args = append(args, "-map", strconv.Itoa(i+1)+":a")
+	}
+	args = append(args, "-c:v", "libx264", "-preset", "ultrafast")
+	for i, opts := range tracks {
+		for _, o := range opts {
+			args = append(args, strings.ReplaceAll(o, "{i}", strconv.Itoa(i)))
+		}
+	}
+	args = append(args, src)
+	if out, err := exec.Command(ffmpegBin, args...).CombinedOutput(); err != nil {
+		t.Skipf("unable to create test video: %v (%s)", err, out)
+	}
+	return src
+}
+
+func audioCodecs(t *testing.T, p string) []string {
+	t.Helper()
+	info, err := inspect.InspectLocalWithFFprobe(context.Background(), p, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, a := range info.Audio {
+		out = append(out, fmt.Sprintf("%s/%d", a.Codec, a.Channels))
+	}
+	return out
+}
+
+// libopus refuses most channel layouts, 5.1(side) among them, which is how
+// ffmpeg decodes AC3, E-AC3 and DTS 5.1: converting such a track to Opus
+// failed the whole re-encode. It gets the nearest layout libopus takes,
+// even next to a track that is copied (a copied stream cannot be filtered).
+func TestReencodeFileConvertsSurroundToOpus(t *testing.T) {
+	src := makeAC3SurroundVideo(t)
+	for _, c := range []struct {
+		name  string
+		input func(t *testing.T) string
+	}{
+		{"local file", func(*testing.T) string { return src }},
+		{"HTTP input", func(t *testing.T) string { url, _ := serveBreakingInput(t, src, 0); return url }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dst := filepath.Join(t.TempDir(), "out.mkv")
+			opts := ReencodeOptions{Enabled: true, VideoCodec: "copy", AudioCodec: "libopus"}
+			if err := ReencodeFile(context.Background(), c.input(t), dst, opts, nil, "ep01.mkv"); err != nil {
+				t.Fatalf("ReencodeFile: %v", err)
+			}
+			if got, want := audioCodecs(t, dst), []string{"Opus/2", "Opus/6"}; !slices.Equal(got, want) {
+				t.Errorf("audio = %v, want %v", got, want)
+			}
+			if streamHash(t, dst, "0:a:0") != streamHash(t, src, "0:a:0") {
+				t.Error("the Opus track was converted again instead of copied")
+			}
+		})
+	}
+}
+
+// makeAC3SurroundVideo writes a video with an Opus stereo track and an AC3
+// 5.1 one, which ffmpeg decodes as 5.1(side).
+func makeAC3SurroundVideo(t *testing.T) string {
+	return makeAudioTracksVideo(t, ".mkv",
+		[]string{"-c:a:{i}", "libopus", "-b:a:{i}", "64k", "-filter:a:{i}", "aformat=channel_layouts=stereo"},
+		[]string{"-c:a:{i}", "ac3", "-filter:a:{i}", "aformat=channel_layouts=5.1(side)"})
+}
+
+// Converting a lossy track again costs quality: a track already in the
+// target codec is copied, and so is one whose bitrate is no higher than
+// what the encoder would spend (here AAC at 64k against Opus's 96k for
+// stereo). Higher-bitrate lossy tracks and lossless ones are converted.
+// --force-reencode converts them all.
+func TestReencodeFileCopiesAudioThatConvertingWouldWorsen(t *testing.T) {
+	src := makeAudioTracksVideo(t, ".mp4", // MP4 records each track's bitrate
+		[]string{"-c:a:{i}", "aac", "-b:a:{i}", "64k", "-filter:a:{i}", "aformat=channel_layouts=stereo"},
+		[]string{"-c:a:{i}", "ac3", "-b:a:{i}", "192k", "-filter:a:{i}", "aformat=channel_layouts=stereo"},
+		[]string{"-c:a:{i}", "libopus", "-b:a:{i}", "48k", "-filter:a:{i}", "aformat=channel_layouts=stereo"},
+		[]string{"-c:a:{i}", "flac", "-filter:a:{i}", "aformat=channel_layouts=stereo"})
+	run := func(t *testing.T, opts ReencodeOptions) string {
+		t.Helper()
+		dst := filepath.Join(t.TempDir(), "out.mkv")
+		if err := ReencodeFile(context.Background(), src, dst, opts, nil, "ep01.mkv"); err != nil {
+			t.Fatalf("ReencodeFile: %v", err)
+		}
+		return dst
+	}
+	t.Run("rules", func(t *testing.T) {
+		dst := run(t, ReencodeOptions{Enabled: true, VideoCodec: "copy", AudioCodec: "libopus"})
+		if got, want := audioCodecs(t, dst), []string{"AAC/2", "Opus/2", "Opus/2", "Opus/2"}; !slices.Equal(got, want) {
+			t.Errorf("audio = %v, want %v", got, want)
+		}
+		for _, i := range []string{"0", "2"} {
+			if streamHash(t, dst, "0:a:"+i) != streamHash(t, src, "0:a:"+i) {
+				t.Errorf("audio track %s was converted instead of copied", i)
+			}
+		}
+	})
+	t.Run("force-reencode", func(t *testing.T) {
+		dst := run(t, ReencodeOptions{Enabled: true, ForceSameCodec: true, VideoCodec: "copy", AudioCodec: "libopus"})
+		if got, want := audioCodecs(t, dst), []string{"Opus/2", "Opus/2", "Opus/2", "Opus/2"}; !slices.Equal(got, want) {
+			t.Errorf("audio = %v, want %v", got, want)
+		}
+		if streamHash(t, dst, "0:a:2") == streamHash(t, src, "0:a:2") {
+			t.Error("--force-reencode copied the Opus track")
+		}
+	})
+}
+
+// With the video copied, converting audio whose bitrate the probe cannot
+// tell (Matroska does not record it) can leave the file larger: then the
+// source's audio is kept, unless --force-reencode is set.
+func TestReencodeFileKeepsTheSourceAudioWhenConvertingGrowsTheFile(t *testing.T) {
+	src := makeAudioTracksVideo(t, ".mkv",
+		[]string{"-c:a:{i}", "libopus", "-b:a:{i}", "8k", "-filter:a:{i}", "aformat=channel_layouts=stereo"})
+	opts := ReencodeOptions{Enabled: true, VideoCodec: "copy", AudioCodec: "aac"}
+	encode := func(t *testing.T, opts ReencodeOptions) (string, *Tracker) {
+		t.Helper()
+		dst := filepath.Join(t.TempDir(), "out.mkv")
+		tr := NewTracker("test", nil)
+		if err := ReencodeFile(context.Background(), src, dst, opts, tr, "ep01.mkv"); err != nil {
+			t.Fatalf("ReencodeFile: %v", err)
+		}
+		return dst, tr
+	}
+	t.Run("kept", func(t *testing.T) {
+		dst, tr := encode(t, opts)
+		if streamHash(t, dst, "0:a:0") != streamHash(t, src, "0:a:0") {
+			t.Errorf("audio = %v, want the source's Opus copied", audioCodecs(t, dst))
+		}
+		if act := tr.Snapshot().Activity; !strings.Contains(act, "mantido o áudio original") {
+			t.Errorf("activity does not say the original audio was kept: %q", act)
+		}
+	})
+	t.Run("force-reencode", func(t *testing.T) {
+		forced := opts
+		forced.ForceSameCodec = true
+		dst, _ := encode(t, forced)
+		if got := audioCodecs(t, dst); !slices.Equal(got, []string{"AAC/2"}) {
+			t.Errorf("audio = %v, want the AAC conversion kept", got)
+		}
+	})
+}
+
+func TestKeepAudioTrack(t *testing.T) {
+	opus := ReencodeOptions{AudioCodec: "libopus"}
+	for _, c := range []struct {
+		name  string
+		track inspect.AudioStream
+		opts  ReencodeOptions
+		want  bool
+	}{
+		{"same codec", inspect.AudioStream{Codec: "Opus", Channels: 2, BitrateBPS: 160000}, opus, true},
+		{"same codec, ffprobe name", inspect.AudioStream{Codec: "opus", Channels: 2}, opus, true},
+		{"same codec, skip same off, saves", inspect.AudioStream{Codec: "Opus", Channels: 2, BitrateBPS: 160000}, ReencodeOptions{AudioCodec: "libopus", DisableSkipSameCodec: true}, false},
+		{"same codec, skip same off, would not save", inspect.AudioStream{Codec: "Opus", Channels: 2, BitrateBPS: 96000}, ReencodeOptions{AudioCodec: "libopus", DisableSkipSameCodec: true}, true},
+		{"lossless source", inspect.AudioStream{Codec: "FLAC", Channels: 2, BitrateBPS: 900000}, opus, false},
+		{"TrueHD source", inspect.AudioStream{Codec: "TrueHD", Channels: 8}, opus, false},
+		{"lossy to lossless", inspect.AudioStream{Codec: "AAC", Channels: 2}, ReencodeOptions{AudioCodec: "flac"}, true},
+		{"lossy, bitrate unknown", inspect.AudioStream{Codec: "AAC", Channels: 2}, opus, false},
+		{"lossy, would not save", inspect.AudioStream{Codec: "AAC", Channels: 2, BitrateBPS: 100000}, opus, true},
+		{"lossy, saves", inspect.AudioStream{Codec: "AAC", Channels: 2, BitrateBPS: 192000}, opus, false},
+		{"E-AC3 5.1 at 224k to Opus 320k", inspect.AudioStream{Codec: "EAC3", Channels: 6, BitrateBPS: 224000}, opus, true},
+		{"E-AC3 5.1 at 640k to Opus 320k", inspect.AudioStream{Codec: "EAC3", Channels: 6, BitrateBPS: 640000}, opus, false},
+		{"lossy, -b:a under it", inspect.AudioStream{Codec: "AAC", Channels: 2, BitrateBPS: 100000}, ReencodeOptions{AudioCodec: "libopus", ExtraArgs: []string{"-b:a", "64k"}}, false},
+		{"lossy, quality mode", inspect.AudioStream{Codec: "AAC", Channels: 2, BitrateBPS: 100000}, ReencodeOptions{AudioCodec: "aac", DisableSkipSameCodec: true, ExtraArgs: []string{"-q:a", "2"}}, false},
+		{"force", inspect.AudioStream{Codec: "Opus", Channels: 2}, ReencodeOptions{AudioCodec: "libopus", ForceSameCodec: true}, false},
+		{"unknown codec", inspect.AudioStream{Channels: 2}, opus, false},
+	} {
+		if got := keepAudioTrack(c.track, c.opts); got != c.want {
+			t.Errorf("%s: keepAudioTrack = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestTargetAudioBitrate(t *testing.T) {
+	for _, c := range []struct {
+		codec    string
+		extra    []string
+		channels int
+		want     int64
+	}{
+		{"libopus", nil, 2, 96000},
+		{"libopus", nil, 6, 320000},
+		{"aac", nil, 2, 128000},
+		{"aac", nil, 6, 341000},
+		{"eac3", nil, 8, 448000},
+		{"libvorbis", nil, 2, 0}, // quality-based
+		{"libopus", nil, 9, 0},
+		{"libopus", []string{"-b:a", "128k"}, 6, 128000},
+		{"libvorbis", []string{"-ab", "1.5M"}, 2, 1500000},
+		{"libopus", []string{"-b:a:0", "64k"}, 2, 0},
+		{"aac", []string{"-q:a", "2"}, 2, 0},
+		{"aac", []string{"-b:a", "lots"}, 2, 0},
+	} {
+		opts := ReencodeOptions{AudioCodec: c.codec, ExtraArgs: c.extra}
+		if got := targetAudioBitrate(opts, c.channels); got != c.want {
+			t.Errorf("targetAudioBitrate(%s %q, %d ch) = %d, want %d", c.codec, c.extra, c.channels, got, c.want)
+		}
+	}
+}
+
+func TestAudioTrackArgs(t *testing.T) {
+	tracks := []inspect.AudioStream{{Codec: "Opus", Channels: 2}, {Codec: "AC3", Channels: 6, BitrateBPS: 448000}, {Codec: "FLAC", Channels: 2}}
+	known := inputFacts{known: true, audio: tracks}
+	for _, c := range []struct {
+		name string
+		opts ReencodeOptions
+		want []string
+	}{
+		{"opus", ReencodeOptions{AudioCodec: "libopus", input: known},
+			[]string{"-c:a:0", "copy", "-filter:a:1", opusLayoutFilter, "-filter:a:2", opusLayoutFilter}},
+		{"aac", ReencodeOptions{AudioCodec: "aac", input: known}, nil},
+		{"input unknown", ReencodeOptions{AudioCodec: "libopus"}, []string{"-filter:a", opusLayoutFilter}},
+		{"user audio filter", ReencodeOptions{AudioCodec: "libopus", input: known, ExtraArgs: []string{"-af", "loudnorm"}}, nil},
+		{"copy", ReencodeOptions{AudioCodec: "copy", input: known}, nil},
+	} {
+		if got := audioTrackArgs(c.opts); !slices.Equal(got, c.want) {
+			t.Errorf("%s: audioTrackArgs = %q, want %q", c.name, got, c.want)
+		}
 	}
 }

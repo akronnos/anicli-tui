@@ -931,13 +931,23 @@ func TestDecideReencodeAndSkipSameCodecAcrossUploadDownloadStream(t *testing.T) 
 		t.Fatalf("expected SkipAll=true when HEVC already matches libx265, got %+v", dSkip)
 	}
 
-	dAudioOnly := transfer.DecideReencodeFromInfo(hevcInfo, nil, transfer.ReencodeOptions{
+	flacAudio := []inspect.AudioStream{{Codec: "FLAC", Channels: 2}}
+	hevcFLACInfo := inspect.VideoInfo{Video: hevcInfo.Video, Audio: flacAudio}
+	dAudioOnly := transfer.DecideReencodeFromInfo(hevcFLACInfo, nil, transfer.ReencodeOptions{
 		Enabled:    true,
 		VideoCodec: "hevc_nvenc",
 		AudioCodec: "aac",
 	})
 	if dAudioOnly.SkipAll || dAudioOnly.EffectiveOpts.VideoCodec != "copy" || dAudioOnly.EffectiveOpts.AudioCodec != "aac" {
 		t.Fatalf("expected video copy + audio aac when HEVC already matches target, got %+v", dAudioOnly)
+	}
+	// Audio that would be copied as it is (already AAC, or no audio at all)
+	// leaves nothing to do.
+	for _, audio := range [][]inspect.AudioStream{{{Codec: "AAC", Channels: 2}}, nil} {
+		info := inspect.VideoInfo{Video: hevcInfo.Video, Audio: audio}
+		if d := transfer.DecideReencodeFromInfo(info, nil, transfer.ReencodeOptions{Enabled: true, VideoCodec: "libx265", AudioCodec: "aac"}); !d.SkipAll {
+			t.Fatalf("expected SkipAll for HEVC with audio %+v and target aac, got %+v", audio, d)
+		}
 	}
 
 	dEncode := transfer.DecideReencodeFromInfo(h264Info, nil, transfer.ReencodeOptions{
@@ -997,7 +1007,7 @@ func TestDecideReencodeAndSkipSameCodecAcrossUploadDownloadStream(t *testing.T) 
 		t.Fatalf("expected DisableSkipSameCodec to still skip AV2 in SkipCodecs, got %+v", dAV2Skip)
 	}
 	// Audio-only transcode when video matches SkipCodecs and audio != copy:
-	dCustomAudio := transfer.DecideReencodeFromInfo(inspect.VideoInfo{Video: []inspect.VideoStream{{Codec: "H.266"}}}, nil, transfer.ReencodeOptions{
+	dCustomAudio := transfer.DecideReencodeFromInfo(inspect.VideoInfo{Video: []inspect.VideoStream{{Codec: "H.266"}}, Audio: flacAudio}, nil, transfer.ReencodeOptions{
 		Enabled:    true,
 		SkipCodecs: []string{"H.266"},
 		VideoCodec: "libx265",

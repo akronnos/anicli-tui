@@ -2986,7 +2986,7 @@ var settingDocs = map[string]string{
 	"ffmpeg_crf":             "Qualidade constante: menor = melhor qualidade e arquivo maior. 20–26 é típico para x265.",
 	"ffmpeg_preset":          "Velocidade × compressão do encoder (ultrafast…veryslow).",
 	"ffmpeg_threads":         "Threads do FFmpeg. 0 = automático deixando folga para a transferência.",
-	"ffmpeg_audio":           "Codec de áudio (copy mantém o original sem perdas).",
+	"ffmpeg_audio":           "Codec de áudio (copy mantém o original sem perdas; faixas já nesse codec, ou que só piorariam, são copiadas).",
 	"ffmpeg_extra_args":      "Argumentos extras repassados ao FFmpeg.",
 	"threads":                "Conexões HTTP Range paralelas por arquivo. Mais conexões = mais velocidade até o limite do servidor.",
 	"concurrency":            "Quantos arquivos baixar ao mesmo tempo.",
