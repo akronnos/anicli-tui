@@ -621,7 +621,13 @@ func TestMuxWindowPreset(t *testing.T) {
 	if m.mux.preset != "dual" || !strings.Contains(screen(m), "‹ dual ›") || !strings.Contains(screen(m), "jpn do vídeo") || saved().MuxPreset != "dual" {
 		t.Fatalf("→ did not choose the preset:\n%s", screen(m))
 	}
-	keys(m, "down", "enter")
+	m.mux.setFocus(mfTag)
+	keys(m, strings.Split("[Eu]", "")...)
+	if !strings.Contains(screen(m), "Tag no nome: [Eu]") {
+		t.Errorf("no tag:\n%s", screen(m))
+	}
+	m.mux.setFocus(mfVideo)
+	keys(m, "enter")
 	if m.mux.focus != mfAudio || !strings.Contains(screen(m), "Áudio e legendas") {
 		t.Fatalf("focus %d after the video:\n%s", m.mux.focus, screen(m))
 	}
@@ -644,15 +650,28 @@ func TestMuxWindowPreset(t *testing.T) {
 	if got, want := m.mux.review.chosen()[0].Tracks(), "vídeo H.264 36p · áudio jpn FLAC (do vídeo) · legenda por SRT"; got != want {
 		t.Errorf("tracks = %q, want %q", got, want)
 	}
+	if m.mux.review.rows[0].name != "Frieren/[Eu] Frieren - 01.mkv" {
+		t.Errorf("the review does not show the new name:\n%s", screen(m))
+	}
+	// Another tag does not take another check of the sources.
+	keys(m, "esc")
+	m.mux.in[mfTag].SetValue("Nós")
+	checked(t, m, m.checkMux())
+	if m.mux.review.rows[0].name != "Frieren/[Nós] Frieren - 01.mkv" {
+		t.Errorf("after changing the tag:\n%s", screen(m))
+	}
 	keys(m, "enter")
-	if snap := waitJob(t, m, m.jobs[0]); snap.Stage != transfer.StageDone || snap.DoneFiles != 2 {
+	if snap := waitJob(t, m, m.jobs[0]); snap.Stage != transfer.StageDone || snap.DoneFiles != 2 || snap.Files[0].Name != "Frieren/[Nós] Frieren - 01.mkv" {
 		t.Fatalf("job = %+v", snap)
+	}
+	if saved().MuxTag != "Nós" {
+		t.Errorf("tag remembered: %q", saved().MuxTag)
 	}
 
 	// The next merge starts with it too, whatever this one had changed.
 	m.mux.in[mfAudioDefault].SetValue("eng")
 	open(videos)
-	if m.mux.preset != "dual" || m.mux.in[mfAudioDefault].Value() != "jpn" || m.mux.focus != mfVideo || strings.Contains(screen(m), "dual*") {
+	if m.mux.preset != "dual" || m.mux.in[mfAudioDefault].Value() != "jpn" || m.mux.focus != mfVideo || strings.Contains(screen(m), "dual*") || m.mux.in[mfTag].Value() != "Nós" {
 		t.Fatalf("second merge:\n%s", screen(m))
 	}
 

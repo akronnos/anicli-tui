@@ -71,6 +71,7 @@ const (
 	mfContainer
 	mfUploadPass
 	mfSourcePass
+	mfTag
 	mfCovers
 	mfCheck
 )
@@ -156,6 +157,7 @@ func newMuxState(stream bool) muxState {
 			mfSubsLang:      field("todos (por,eng)", 80),
 			mfSubsDelay:     field("0", 60),
 			mfDest:          field("Pasta de destino", 512),
+			mfTag:           field("(sem tag)", 40),
 			mfRemote:        field("gdrive:Animes", 256),
 			mfContainer:     field("(automático: nome do anime)", 160),
 			mfUploadPass:    pass(),
@@ -211,7 +213,7 @@ func (s *muxState) fields() []muxField {
 	if s.needPass {
 		out = append(out, mfSourcePass)
 	}
-	return append(out, mfCovers, mfCheck)
+	return append(out, mfTag, mfCovers, mfCheck)
 }
 
 // muxRoleFields are the rows of the audio and of the subtitles.
@@ -439,6 +441,7 @@ func (m *Model) openMux(ret ModalKind, hand []string, marked bool) {
 			s.usePreset(p)
 		}
 		s.in[mfDest].SetValue(m.settings.DownloadDir)
+		s.in[mfTag].SetValue(m.settings.MuxTag)
 		s.in[mfRemote].SetValue(m.settings.DefaultRemote)
 		s.covers = m.settings.IncludeCovers
 	}
@@ -589,6 +592,7 @@ func (m *Model) readMuxForm() (req muxRequest, ok bool) {
 			RAMBufferMB:   set.RAMBufferMB,
 			Catalog:       append([]catalog.Entry(nil), m.allCatalogEntries()...),
 			IncludeCovers: s.covers,
+			Tag:           strings.TrimSpace(s.in[mfTag].Value()),
 			Resolve: player.ResolveOptions{
 				Client:          m.client,
 				RcloneBin:       set.RcloneBin,
@@ -731,6 +735,7 @@ func (m *Model) checkMux() tea.Cmd {
 			var view muxPlanView
 			var err error
 			uerr := hold.use(func() {
+				hold.plan.SetTag(req.opts.Tag)
 				if err = hold.plan.Retrack(req.opts.Audio, req.opts.Subs); err == nil {
 					view = newMuxPlanView(hold.ctx, hold.plan, req)
 				}
@@ -867,10 +872,9 @@ func (v *muxPlanView) chosen() []*mux.Job {
 func newMuxPlanView(ctx context.Context, plan *mux.Plan, req muxRequest) muxPlanView {
 	v := muxPlanView{target: req.dest, warnings: slices.Clone(plan.Warnings)}
 	if req.stream {
-		v.target = plan.UploadTarget(req.upload)
 		if found, ok := plan.FindUploaded(ctx, req.upload); ok {
 			w := "Já existe no remoto e será substituído: " + found
-			if found != v.target {
+			if found != plan.UploadTarget(req.upload) {
 				w = "Já existe outro no remoto: " + found
 			}
 			v.warnings = append(v.warnings, w)
@@ -887,6 +891,9 @@ func (v *muxPlanView) setRows(plan *mux.Plan, req muxRequest) {
 		off[r.job] = r.off
 	}
 	v.rows = nil
+	if req.stream {
+		v.target = plan.UploadTarget(req.upload) // may follow the tracks too
+	}
 	for kind := range v.tracks {
 		v.tracks[kind] = plan.TrackGroups(transfer.MuxTrackKind(kind))
 	}
@@ -991,8 +998,8 @@ func (m *Model) startMux() {
 	}
 	m.jobsMu.Unlock()
 
-	if m.settings.MuxUpload != req.stream {
-		m.settings.MuxUpload = req.stream
+	if m.settings.MuxUpload != req.stream || m.settings.MuxTag != req.opts.Tag {
+		m.settings.MuxUpload, m.settings.MuxTag = req.stream, req.opts.Tag
 		m.saveSettings("")
 	}
 	s.last = s.src
@@ -1661,6 +1668,8 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 			below(f, "Senha do envio:")
 		case mfSourcePass:
 			below(f, "Senha das fontes .tar.enc:")
+		case mfTag:
+			inline(f, "Tag no nome: ")
 		case mfCovers:
 			add(f, check(s.covers, "Incluir capas"))
 		case mfCheck:

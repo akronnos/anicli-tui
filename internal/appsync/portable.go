@@ -45,6 +45,7 @@ type PortableSettings struct {
 
 	MuxPresets []config.MuxPreset `json:"mux_presets"`
 	MuxPreset  string             `json:"mux_preset"`
+	MuxTag     string             `json:"mux_tag"`
 }
 
 // ToPortableSettings extracts the portable subset from s with normalized
@@ -88,6 +89,7 @@ func ToPortableSettings(s config.Settings) PortableSettings {
 		MALRedirectURI:      c.MALRedirectURI,
 		MuxPresets:          append([]config.MuxPreset{}, c.MuxPresets...),
 		MuxPreset:           c.MuxPreset,
+		MuxTag:              c.MuxTag,
 	}
 }
 
@@ -142,6 +144,9 @@ func ApplyPortableSettings(base config.Settings, p PortableSettings) config.Sett
 	out.MALClientID = p.MALClientID
 	out.MALClientSecret = p.MALClientSecret
 	out.MALRedirectURI = p.MALRedirectURI
+	if p.MuxTag != "" {
+		out.MuxTag = p.MuxTag
+	}
 	if p.MuxPresets != nil { // nil: synced by a version without presets
 		out.MuxPresets = append([]config.MuxPreset(nil), p.MuxPresets...)
 		out.MuxPreset = p.MuxPreset

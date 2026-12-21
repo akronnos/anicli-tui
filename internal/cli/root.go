@@ -2050,6 +2050,7 @@ func newConfigCmd() *cobra.Command {
 				fmt.Printf("download_dir     = %s\n", s.DownloadDir)
 				fmt.Printf("temp_dir         = %s\n", nonEmpty(s.TempDir, "(automática — maior disco)"))
 				fmt.Printf("temp_remote      = %s\n", nonEmpty(s.TempRemote, "(desativado)"))
+				fmt.Printf("mux_tag          = %s\n", nonEmpty(s.MuxTag, "(sem tag)"))
 				fmt.Printf("default_remote   = %s\n", nonEmpty(s.DefaultRemote, "(não definido)"))
 				syncDisplay := s.SyncRemote
 				if syncDisplay == "" && s.DefaultRemote != "" {
@@ -2121,6 +2122,8 @@ func newConfigCmd() *cobra.Command {
 					s.TempDir = val
 				case "temp_remote":
 					s.TempRemote = val
+				case "mux_tag":
+					s.MuxTag = val
 				case "default_remote", "remote":
 					s.DefaultRemote = val
 				case "sync_remote", "sync_dir":

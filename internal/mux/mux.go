@@ -75,6 +75,10 @@ type Options struct {
 	ChunkSizeMB int
 	RAMBufferMB int
 
+	// Tag takes the place of the release's group in the names of the merged
+	// files: they are not that group's. Empty: the group just goes.
+	Tag string
+
 	Catalog       []catalog.Entry // names anime folders and finds covers
 	IncludeCovers bool
 
@@ -104,8 +108,11 @@ type Plan struct {
 
 // Job is the merge of one episode.
 type Job struct {
-	Rel string // slash path of the merged file, from the anime folder on
-	Err error  // why it can't be merged (set by Analyze)
+	// Rel is the slash path of the merged file, from the anime folder on.
+	// Before Analyze it is that of the video; from then on it is named after
+	// what the file will have, with crcMark for its checksum.
+	Rel string
+	Err error // why it can't be merged (set by Analyze)
 
 	pair   pair
 	info   map[*file]inspect.VideoInfo // what probing found
@@ -113,6 +120,8 @@ type Job struct {
 	spec   transfer.MuxSpec
 	tracks []foundTrack // the output's, in order
 	notes  []string
+
+	languages int // how many the audio has
 }
 
 func (j *Job) note(n string) {
@@ -389,12 +398,13 @@ func (p *Plan) open(ctx context.Context, targets []string, res player.ResolveOpt
 	p.sessions = append(p.sessions, sess)
 
 	files := make([]*file, 0, len(lib.Items))
-	names := make(map[string]bool, len(lib.Items))
+	names := make([]string, 0, len(lib.Items))
 	for _, it := range lib.Items {
-		names[it.Path] = true
+		names = append(names, it.Path)
 	}
+	own := ownOutputs(names, p.opts.Tag)
 	for i, it := range lib.Items {
-		if m := reOwnOutput.FindStringIndex(it.Path); m != nil && names[it.Path[:m[0]]+".mkv"] {
+		if own[it.Path] {
 			continue // merged by an earlier run into the source's own folder
 		}
 		f := &file{item: it, src: sess.ItemURL(i)}
@@ -407,10 +417,6 @@ func (p *Plan) open(ctx context.Context, targets []string, res player.ResolveOpt
 	}
 	return files, nil
 }
-
-// reOwnOutput matches the end of the names Job.Destination gives to files
-// that would otherwise replace a source.
-var reOwnOutput = regexp.MustCompile(` \[mux(?: \d+)?\]\.mkv$`)
 
 // probeTimeout is long enough for a torrent to find peers and fetch a
 // file's header.
@@ -454,6 +460,9 @@ func (p *Plan) place(files []*file, target paths.ParsedTarget) {
 	for _, f := range files {
 		it := f.item
 		dest := target.DestOverride
+		if dest != "" {
+			f.keep = strings.Count(paths.CleanDestOverride(dest), "/") + 1
+		}
 		var rel string
 		switch it.Source {
 		case player.SourceAnitsu:
@@ -465,6 +474,7 @@ func (p *Plan) place(files []*file, target paths.ParsedTarget) {
 				anitsu = p.placeAnitsu(files)
 			}
 			rel = anitsu[it.Path]
+			f.keep = 1 // uploads mirror the site's folder
 		case player.SourceTorrent:
 			if dest != "" {
 				rel = paths.RebaseRelPathWithOverride(it.Rel, target.InnerPath, dest)

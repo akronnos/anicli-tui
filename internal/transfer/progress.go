@@ -242,6 +242,17 @@ func (t *Tracker) InitFiles(names []string, sizes []int64) {
 	t.EmitForce()
 }
 
+// RenameFile changes the name a file is listed under.
+func (t *Tracker) RenameFile(from, to string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if i, ok := t.fileIdx[from]; ok && from != to {
+		delete(t.fileIdx, from)
+		t.fileIdx[to] = i
+		t.files[i].Name = to
+	}
+}
+
 func (t *Tracker) SetTotalBytes(total int64) {
 	t.totalBytes.Store(total)
 }

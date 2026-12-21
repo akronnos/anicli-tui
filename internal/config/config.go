@@ -87,6 +87,9 @@ type Settings struct {
 	MuxPresets []MuxPreset `json:"mux_presets,omitempty"`
 	MuxPreset  string      `json:"mux_preset,omitempty"`
 	MuxUpload  bool        `json:"mux_upload,omitempty"` // that window's last output: upload instead of saving
+	// MuxTag takes the place of the release's group in the names of merged
+	// files ("" = no tag).
+	MuxTag string `json:"mux_tag,omitempty"`
 }
 
 func DefaultDownloadDir() string {
@@ -244,6 +247,7 @@ func (s Settings) Clamped() Settings {
 	}
 	s.MuxPresets = cleanMuxPresets(s.MuxPresets)
 	s.MuxPreset = strings.TrimSpace(s.MuxPreset)
+	s.MuxTag = strings.TrimSpace(strings.Trim(strings.TrimSpace(s.MuxTag), "[]"))
 	s.PlayerShareIP = strings.Trim(strings.TrimSpace(s.PlayerShareIP), "[]")
 	s.PlayerShareIface = strings.TrimSpace(s.PlayerShareIface)
 	switch ip := net.ParseIP(s.PlayerShareIP); {

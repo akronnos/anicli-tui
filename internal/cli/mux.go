@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -66,6 +67,7 @@ type cliMuxFlags struct {
 	subsDefault           string
 	keepAudio, keepSubs   []string
 	preset                string
+	tag                   string
 	dryRun                bool
 	tempDir               string
 	askPassword           bool
@@ -92,6 +94,7 @@ func (f *cliMuxFlags) registerTracks(cmd *cobra.Command) {
 func (f *cliMuxFlags) register(cmd *cobra.Command) {
 	f.registerTracks(cmd)
 	fl := cmd.Flags()
+	fl.StringVar(&f.tag, "tag", "", "Tag no lugar da do grupo no nome dos arquivos, ex.: --tag Eu vira \"[Eu] …\" (padrão: mux_tag; vazia tira a do grupo)")
 	fl.StringVar(&f.preset, "preset", "", "Predefinição de faixas (veja `anicli mux presets`); as outras opções prevalecem sobre ela")
 	fl.StringArrayVar(&f.video, "video", nil, "Fonte do vídeo; dá nome aos arquivos gerados (repetível)")
 	fl.StringArrayVar(&f.audio, "audio", nil, "Fonte do áudio (repita para somar fontes; sem ela, fica o áudio do vídeo)")
@@ -256,6 +259,10 @@ func (f *cliMuxFlags) prepare(ctx context.Context, cmd *cobra.Command, settings 
 		covers = f.covers
 	}
 	covers = covers && !f.noCovers && !f.dryRun
+	tag := settings.MuxTag
+	if cmd.Flags().Changed("tag") {
+		tag = f.tag
+	}
 
 	status = newStatusLine(os.Stderr)
 	defer status.Clear()
@@ -275,6 +282,7 @@ func (f *cliMuxFlags) prepare(ctx context.Context, cmd *cobra.Command, settings 
 		RAMBufferMB:   settings.RAMBufferMB,
 		Catalog:       cat,
 		IncludeCovers: covers,
+		Tag:           tag,
 		OnStatus:      status.Set,
 	})
 	if err != nil {
@@ -328,7 +336,7 @@ func printMuxPairs(w io.Writer, plan *mux.Plan) {
 		fmt.Fprintf(w, "%d episódio(s) para mesclar:\n", len(pairs))
 	}
 	for i, p := range pairs {
-		fmt.Fprintf(w, "%3d. %s\n", i+1, p.Rel)
+		fmt.Fprintf(w, "%3d. %s\n", i+1, strings.TrimSpace(path.Dir(p.Rel)+"/ "+p.Episode))
 		fmt.Fprintf(w, "     vídeo:   %s\n", p.Video)
 		for _, a := range p.Audio {
 			fmt.Fprintf(w, "     áudio:   %s\n", a)
@@ -399,6 +407,20 @@ func printMuxTracks(w io.Writer, plan *mux.Plan) {
 	}
 	for _, t := range order {
 		fmt.Fprintf(w, "  %s: %s\n", formatRanges(groups[t]), t)
+	}
+	if len(order) > 0 {
+		fmt.Fprintln(w, "Nomes ([CRC32] vira o checksum do arquivo pronto):")
+	}
+	folder := ""
+	for i, j := range plan.Jobs {
+		if j.Err != nil {
+			continue
+		}
+		if dir := path.Dir(j.Rel); dir != folder {
+			folder = dir
+			fmt.Fprintf(w, "  %s/\n", dir)
+		}
+		fmt.Fprintf(w, "%3d. %s\n", i+1, path.Base(j.Rel))
 	}
 	for i, j := range plan.Jobs {
 		if j.Err != nil {
@@ -544,15 +566,27 @@ func newMuxStreamCmd() *cobra.Command {
 				if err := opts.Check(); err != nil {
 					return err
 				}
-				if skipExisting {
-					if target, ok := plan.FindUploaded(ctx, opts); ok {
-						fmt.Printf("Já existe no remoto, pulado: %s\n", target)
-						return nil
-					}
+			}
+			// Checked before reading the sources, unless the name depends on them.
+			skip := func() bool {
+				if !skipExisting || flags.dryRun {
+					return false
 				}
+				target, ok := plan.FindUploaded(ctx, opts)
+				if ok {
+					fmt.Printf("Já existe no remoto, pulado: %s\n", target)
+				}
+				return ok
+			}
+			pending := plan.ContainerPending()
+			if !pending && skip() {
+				return nil
 			}
 			if err := flags.analyze(ctx, plan, status); err != nil {
 				return err
+			}
+			if pending && skip() {
+				return nil
 			}
 			warn, err := plan.CheckSpace(tempRemote)
 			if err != nil {

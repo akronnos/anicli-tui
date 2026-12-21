@@ -246,6 +246,7 @@ func (p *Plan) build() {
 			j.Err = j.build(p.opts, p.choice)
 		}
 	}
+	p.rename()
 	p.countReads()
 }
 

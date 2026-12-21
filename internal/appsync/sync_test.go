@@ -468,7 +468,7 @@ func sortedKeys(m map[string][]byte) []string {
 
 func TestMuxPresetsAreSynced(t *testing.T) {
 	saved := config.MuxPreset{Name: "minha", SameSource: true, Audio: config.MuxTracks{Langs: []string{"por"}, Keep: true, KeepLangs: []string{"jpn"}, Default: "jpn"}}
-	p := appsync.ToPortableSettings(config.Settings{MuxPresets: []config.MuxPreset{saved}, MuxPreset: "minha"})
+	p := appsync.ToPortableSettings(config.Settings{MuxPresets: []config.MuxPreset{saved}, MuxPreset: "minha", MuxTag: "[EU]"}.Clamped())
 	enc, err := appsync.EncodeBundle(appsync.Bundle{Settings: &p}, "senha")
 	if err != nil {
 		t.Fatal(err)
@@ -478,7 +478,7 @@ func TestMuxPresetsAreSynced(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := appsync.ApplyPortableSettings(config.Settings{}, *dec.Settings)
-	if len(got.MuxPresets) != 1 || got.MuxPresets[0].Name != "minha" || !got.MuxPresets[0].Equal(saved) || got.MuxPreset != "minha" {
+	if len(got.MuxPresets) != 1 || got.MuxPresets[0].Name != "minha" || !got.MuxPresets[0].Equal(saved) || got.MuxPreset != "minha" || got.MuxTag != "EU" {
 		t.Fatalf("on the other device: %+v, %q", got.MuxPresets, got.MuxPreset)
 	}
 	// Removing the last one there removes it here; a version that knows no

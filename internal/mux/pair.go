@@ -16,6 +16,7 @@ type file struct {
 	item player.Item
 	src  string // what ffmpeg opens: a local path or loopback URL
 	rel  string // where the merged episode goes (videos only)
+	keep int    // how many names of rel, from the first, are not the release's
 	key  epKey
 
 	standalone bool   // a bare subtitle or audio file: its name gives the language

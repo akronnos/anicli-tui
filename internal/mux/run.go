@@ -1,11 +1,13 @@
 package mux
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -56,16 +58,23 @@ func (p *Plan) Download(ctx context.Context, opts DownloadOptions) (Result, erro
 		if err := waitTurn(ctx, tracker); err != nil {
 			return res, stop(tracker, err)
 		}
-		dst, exists := j.Destination(opts.DestDir)
-		if exists && !opts.Force {
-			res.Skipped = append(res.Skipped, dst)
+		dst, earlier := j.destination(opts.DestDir)
+		if earlier != "" && !opts.Force {
+			res.Skipped = append(res.Skipped, earlier)
 			p.finish(j, tracker, "pulado", "")
+			tracker.RenameFile(j.Rel, path.Join(path.Dir(j.Rel), filepath.Base(earlier)))
 			continue
 		}
 		part := dst + ".part"
 		err := p.merge(ctx, j, part, tracker)
 		if err == nil {
+			dst, err = seal(ctx, dst, part, tracker)
+		}
+		if err == nil {
 			err = os.Rename(part, dst)
+		}
+		if err == nil && earlier != "" && earlier != dst { // under another checksum
+			_ = os.Remove(earlier)
 		}
 		if err != nil {
 			_ = os.Remove(part)
@@ -84,6 +93,7 @@ func (p *Plan) Download(ctx context.Context, opts DownloadOptions) (Result, erro
 		}
 		res.Files = append(res.Files, dst)
 		p.finish(j, tracker, "ok", "")
+		tracker.RenameFile(j.Rel, path.Join(path.Dir(j.Rel), filepath.Base(dst)))
 	}
 	p.saveCovers(ctx, opts.DestDir)
 	done := fmt.Sprintf("%d episódio(s) mesclado(s)", len(res.Files))
@@ -99,15 +109,28 @@ func (p *Plan) Download(ctx context.Context, opts DownloadOptions) (Result, erro
 // the size of the source video, which is a plain download of it: the merged
 // file then goes next to it, as "name [mux].mkv".
 func (j *Job) Destination(dir string) (dst string, exists bool) {
-	dst = paths.LocalPath(dir, j.Rel)
-	if j.isSource(dst) {
-		dst = strings.TrimSuffix(dst, ".mkv") + " [mux].mkv"
-		for n := 2; j.isSource(dst); n++ {
-			dst = strings.TrimSuffix(paths.LocalPath(dir, j.Rel), ".mkv") + fmt.Sprintf(" [mux %d].mkv", n)
+	dst, earlier := j.destination(dir)
+	return cmp.Or(earlier, dst), earlier != ""
+}
+
+// destination is Destination with both paths: the one to write, which may
+// have crcMark in it, and that of the earlier result, if any.
+func (j *Job) destination(dir string) (dst, earlier string) {
+	plain := paths.LocalPath(dir, j.Rel)
+	dst = plain
+	for n := 1; ; n++ {
+		there := writtenAs(dst)
+		if !slices.ContainsFunc(there, j.isSource) {
+			if len(there) > 0 {
+				earlier = there[0]
+			}
+			return dst, earlier
+		}
+		dst = strings.TrimSuffix(plain, ".mkv") + " [mux].mkv"
+		if n > 1 {
+			dst = strings.TrimSuffix(plain, ".mkv") + fmt.Sprintf(" [mux %d].mkv", n)
 		}
 	}
-	_, err := os.Stat(dst)
-	return dst, err == nil
 }
 
 func (j *Job) isSource(dst string) bool {
@@ -267,13 +290,17 @@ func (p *Plan) Stream(ctx context.Context, opts transfer.StreamOptions, tempRemo
 		out := filepath.Join(p.tmpDir, fmt.Sprintf("mux-%d.mkv", i))
 		it := &plan.Items[i]
 		err := p.merge(ctx, j, out, tracker)
+		rel := j.Rel
 		if err == nil {
-			it.LocalPath = out
+			rel, err = seal(ctx, rel, out, tracker)
+		}
+		if err == nil {
+			it.RemotePath, it.RelPath, it.LocalPath = rel, rel, out
 			it.Size, err = fileSize(out)
 		}
 		if err == nil && scratch != nil {
 			var open func(context.Context) (io.ReadCloser, error)
-			it.Size, open, err = scratch.StageEncodedFile(ctx, out, fmt.Sprintf("mux-%d.mkv", i), j.Rel)
+			it.Size, open, err = scratch.StageEncodedFile(ctx, out, fmt.Sprintf("mux-%d.mkv", i), rel)
 			it.LocalPath, it.OpenStream = "", open
 		}
 		if err != nil {
@@ -285,6 +312,7 @@ func (p *Plan) Stream(ctx context.Context, opts transfer.StreamOptions, tempRemo
 			return transfer.StreamResult{}, stop(tracker, err)
 		}
 		p.finish(j, tracker, "ok", "")
+		tracker.RenameFile(j.Rel, rel)
 	}
 	plan = p.withCovers(ctx, plan)
 	paths.SortPlanned(plan.Items)
