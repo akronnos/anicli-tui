@@ -1,0 +1,192 @@
+package tui
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/paths"
+	"anicli-tui/internal/queue"
+	"anicli-tui/internal/transfer"
+)
+
+// queueModel is a model whose queue is kept in file.
+func queueModel(t *testing.T, file string) *Model {
+	t.Helper()
+	m := muxTestModel(t, 42, 40)
+	m.queue.Close()
+	q, err := queue.New(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.queue = q
+	return m
+}
+
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if cond() {
+			return
+		}
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func kept(t *testing.T, file string) []queue.Job {
+	t.Helper()
+	q, err := queue.New(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	jobs, err := q.Jobs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return jobs
+}
+
+func TestTransfersLeftWhenClosingAreOffered(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "queue.json")
+	src := filepath.Join(t.TempDir(), "Show")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"ep01.mkv", "ep02.mkv"} {
+		if err := os.WriteFile(filepath.Join(src, n), []byte("video "+n), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dest := t.TempDir()
+
+	a := queueModel(t, file)
+	a.enqueueJob("mux", "↓ Mux Show", func(ctx context.Context, _ *TransferJob) { <-ctx.Done() }) // keeps the queue busy
+	a.startDownloadJobWithOpts([]string{paths.FormatLocalTarget(src)}, dest, "segredo", false, false, transfer.ReencodeOptions{})
+	if saved, lost := a.quitting(); saved != 1 || lost != 1 {
+		t.Fatalf("quitting stops %d kept and %d lost", saved, lost)
+	}
+	a.quitCmd()
+	if v := screen(a); !strings.Contains(v, "continuam da") || !strings.Contains(v, "(mux) serão") {
+		t.Errorf("quit dialog:\n%s", v)
+	}
+	a.cancelAllJobs()
+	a.shutdown(5 * time.Second)
+
+	jobs := kept(t, file)
+	if len(jobs) != 1 || jobs[0].Kind != queue.Download || !jobs[0].Password || !jobs[0].Typed || jobs[0].DestDir != dest {
+		t.Fatalf("kept %+v", jobs)
+	}
+	if b, _ := os.ReadFile(file); strings.Contains(string(b), "segredo") {
+		t.Fatal("the password went to the queue file")
+	}
+
+	b := queueModel(t, file)
+	b.queueTick(time.Now())
+	if v := screen(b); b.modal != ModalConfirm || !strings.Contains(v, "Retomar transferências?") || !strings.Contains(v, "↓ Show") {
+		t.Fatalf("no offer:\n%s", v)
+	}
+	keys(b, "enter")
+	if b.modal != ModalQueuePass || !strings.Contains(screen(b), "Senha para retomar") {
+		t.Fatalf("the typed password was not asked for:\n%s", screen(b))
+	}
+	keys(b, "segredo", "enter")
+	waitUntil(t, "the resumed download", func() bool { return len(kept(t, file)) == 0 })
+	if got, err := os.ReadFile(filepath.Join(dest, "Show", "ep02.mkv")); err != nil || string(got) != "video ep02.mkv" {
+		t.Errorf("downloaded %q, %v", got, err)
+	}
+	b.queueTick(time.Now())
+	if b.modal != ModalNone {
+		t.Error("offered twice")
+	}
+}
+
+func TestFailedTransfersAreTriedAgain(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "queue.json")
+	m := queueModel(t, file)
+	runs := 0
+	m.runSaved = func(_ context.Context, j queue.Job, _ queue.Env, tr *transfer.Tracker) error {
+		runs++
+		err := &anitsu.StatusError{Status: 503}
+		tr.SetError(err)
+		return err
+	}
+	m.tab = TabTransfers
+	m.startDownloadJobWithOpts([]string{"Animes/Letra S/Show"}, t.TempDir(), "", false, false, transfer.ReencodeOptions{})
+
+	waiting := func(attempts int) func() bool {
+		return func() bool {
+			m.jobsMu.Lock()
+			defer m.jobsMu.Unlock()
+			j := m.jobs[0]
+			return !j.Running && !j.Done && !j.retryAt.IsZero() && j.saved.Attempts == attempts
+		}
+	}
+	waitUntil(t, "the first failure", waiting(1))
+	if jobs := kept(t, file); len(jobs) != 1 || jobs[0].Attempts != 1 || !jobs[0].Retry || !strings.Contains(jobs[0].Error, "503") {
+		t.Fatalf("kept %+v", jobs)
+	}
+	if v := screen(m); !strings.Contains(v, "Nova tentativa em") || !strings.Contains(v, "(1 de 3)") {
+		t.Errorf("no retry note:\n%s", v)
+	}
+	if saved, _ := m.quitting(); saved != 0 || m.hasActiveJob() {
+		t.Error("a job waiting to be tried again counts as running")
+	}
+
+	m.queueTick(time.Now().Add(61 * time.Second))
+	waitUntil(t, "the second failure", waiting(2))
+	m.jobsMu.Lock()
+	in := time.Until(m.jobs[0].retryAt)
+	n := len(m.jobs)
+	m.jobsMu.Unlock()
+	if in < 4*time.Minute || in > 5*time.Minute || n != 1 {
+		t.Errorf("next try in %v, %d jobs listed", in, n)
+	}
+
+	keys(m, "r")
+	waitUntil(t, "the try by hand", waiting(1))
+	keys(m, "x")
+	if jobs := kept(t, file); len(jobs) != 0 || runs != 3 {
+		t.Errorf("x kept %+v, after %d runs", jobs, runs)
+	}
+	m.jobsMu.Lock()
+	done := m.jobs[0].Done
+	m.jobsMu.Unlock()
+	if !done {
+		t.Error("x left it waiting")
+	}
+}
+
+// A transfer stopped by quitting is left as it was, not as cancelled by hand
+// or failed.
+func TestRunningTransferIsKeptWhenQuitting(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "queue.json")
+	m := queueModel(t, file)
+	started := make(chan struct{})
+	m.runSaved = func(ctx context.Context, _ queue.Job, _ queue.Env, tr *transfer.Tracker) error {
+		close(started)
+		<-ctx.Done()
+		tr.SetError(ctx.Err())
+		return ctx.Err()
+	}
+	m.startDownloadJobWithOpts([]string{"Animes/Letra S/Show"}, t.TempDir(), "", false, false, transfer.ReencodeOptions{})
+	<-started
+	if saved, lost := m.quitting(); saved != 1 || lost != 0 {
+		t.Fatalf("quitting stops %d kept, %d lost", saved, lost)
+	}
+	m.cancelAllJobs()
+	m.shutdown(5 * time.Second)
+	jobs := kept(t, file)
+	if len(jobs) != 1 || jobs[0].Failed() || jobs[0].Attempts != 0 {
+		t.Fatalf("kept %+v", jobs)
+	}
+	q, _ := queue.New(file)
+	defer q.Close()
+	if left, _ := q.Left(); len(left) != 1 {
+		t.Errorf("not left for the next aniCLI: %+v", left)
+	}
+}

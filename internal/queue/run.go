@@ -1,0 +1,271 @@
+package queue
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"strings"
+	"syscall"
+	"time"
+
+	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/archive"
+	"anicli-tui/internal/auth"
+	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/config"
+	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/transfer"
+)
+
+// Env is what a job runs with, besides itself.
+type Env struct {
+	Client   *anitsu.Client
+	Settings config.Settings
+	Catalog  []catalog.Entry // nil: loaded when a job needs it
+	Password string          // the containers' password
+	// SourcePassword is what a stream's sources open with ("" = Password).
+	SourcePassword string
+	Index          map[string]*archive.ArchiveIndex
+	Indexed        *archive.ArchiveIndex // a restore's container, already read (nil: read it)
+}
+
+// Run runs j, telling tracker how it goes. Its error is on tracker too.
+func Run(ctx context.Context, j Job, env Env, tracker *transfer.Tracker) error {
+	err := run(ctx, j, env, tracker)
+	if err != nil {
+		if st := tracker.Snapshot().Stage; st != transfer.StageError && st != transfer.StageCancelled {
+			tracker.SetError(err)
+		}
+	}
+	return err
+}
+
+func run(ctx context.Context, j Job, env Env, tracker *transfer.Tracker) error {
+	s := env.Settings
+	client := env.Client
+	if j.OST {
+		client = OSTClient(ctx, client, s.BaseURL)
+	}
+	catalogFor := func() []catalog.Entry {
+		if len(env.Catalog) == 0 && (j.Covers || j.OST || j.Kind == Covers) {
+			tracker.SetStage(transfer.StageCovers, "Carregando catálogo...")
+			anitsuCat, _ := catalog.LoadOrFetch(ctx, false, nil)
+			wsCat, _ := catalog.LoadOrFetchWorldsub(ctx, false, nil)
+			env.Catalog = catalog.MergeEntries(anitsuCat, wsCat)
+		}
+		return env.Catalog
+	}
+	switch j.Kind {
+	case Download:
+		return archive.DownloadMixed(ctx, client, j.Targets, archive.MixedDownloadOptions{
+			DestDir:          j.DestDir,
+			RemotePassword:   env.Password,
+			IndexCache:       env.Index,
+			IncludeCovers:    j.Covers,
+			IncludeOST:       j.OST,
+			Threads:          s.Threads,
+			Concurrency:      s.Concurrency,
+			RcloneBin:        s.RcloneBin,
+			RcloneFlags:      s.RcloneFlags,
+			Reencode:         j.Reencode,
+			Catalog:          catalogFor(),
+			NyaaBaseURL:      s.NyaaBaseURL,
+			TorrentSeedRatio: s.TorrentSeedRatio,
+			Tracker:          tracker,
+		})
+
+	case Stream:
+		_, err := archive.StreamMixed(ctx, client, j.Targets, archive.MixedStreamOptions{
+			StreamOptions: transfer.StreamOptions{
+				RemoteDir:      j.RemoteDir,
+				RemoteChosen:   j.RemoteChosen,
+				ContainerName:  j.Container,
+				Password:       env.Password,
+				Threads:        s.Threads,
+				ChunkSizeMB:    s.ChunkSizeMB,
+				RAMBufferMB:    s.RAMBufferMB,
+				DriveChunkSize: s.DriveChunkSize,
+				RcloneBin:      s.RcloneBin,
+				RcloneFlags:    s.RcloneFlags,
+				Reencode:       j.Reencode,
+				Tracker:        tracker,
+			},
+			IfExists:       j.IfExists,
+			IncludeCovers:  j.Covers,
+			IncludeOST:     j.OST,
+			Catalog:        catalogFor(),
+			SourcePassword: cmp.Or(env.SourcePassword, env.Password),
+			IndexCache:     env.Index,
+			NyaaBaseURL:    s.NyaaBaseURL,
+			NyaaStageFirst: j.StageFirst,
+		})
+		return err
+
+	case Restore:
+		if len(j.Targets) != 1 {
+			return errors.New("restauração sem contêiner")
+		}
+		_, err := archive.Restore(ctx, j.Targets[0], archive.RestoreOptions{
+			DestDir:       j.DestDir,
+			Password:      env.Password,
+			SelectPaths:   j.Select,
+			Index:         env.Indexed,
+			KnownSize:     j.Size,
+			Force:         j.Force,
+			RcloneBin:     s.RcloneBin,
+			RcloneFlags:   s.RcloneFlags,
+			Reencode:      j.Reencode,
+			IncludeCovers: j.Covers,
+			IncludeOST:    j.OST,
+			Client:        client,
+			Catalog:       catalogFor(),
+			Tracker:       tracker,
+		})
+		return err
+
+	case Covers:
+		cat := catalogFor()
+		if len(cat) == 0 {
+			return errors.New("catálogo vazio")
+		}
+		saved, err := transfer.DownloadCoversOnly(ctx, j.Targets, cat, j.DestDir, func(done, total int, name string) {
+			tracker.SetTotalBytes(int64(total))
+			tracker.SetCurrentFile(name, int64(done), int64(total))
+			tracker.SetStage(transfer.StageCovers, fmt.Sprintf("%d/%d %s", done, total, name))
+		})
+		if err != nil {
+			return err
+		}
+		tracker.SetStage(transfer.StageDone, fmt.Sprintf("%d capa(s) salva(s) em %s", saved, j.DestDir))
+		return nil
+
+	case Extras:
+		saved, err := transfer.DownloadExtrasOnly(ctx, client, j.Targets, transfer.PlanExtrasOptions{
+			Client:        client,
+			Catalog:       catalogFor(),
+			IncludeCovers: j.Covers,
+			IncludeOST:    j.OST,
+			OnStatus:      tracker.SetActivity,
+		}, transfer.LocalDownloadOptions{
+			DestDir:     j.DestDir,
+			Threads:     s.Threads,
+			Concurrency: 3,
+			Tracker:     tracker,
+		})
+		if err != nil {
+			return err
+		}
+		tracker.SetStage(transfer.StageDone, fmt.Sprintf("%d arquivo(s) de capa/OST salvo(s) em %s", saved, j.DestDir))
+		return nil
+	}
+	return fmt.Errorf("tipo de transferência desconhecido: %q", j.Kind)
+}
+
+// OSTClient returns a client that can list OST folders: World Cloud's
+// public one can't, so the saved Anitsu session is used, if there is one.
+func OSTClient(ctx context.Context, current *anitsu.Client, baseURL string) *anitsu.Client {
+	if current != nil && !current.IsPublicOnly() {
+		return current
+	}
+	sess, err := auth.LoadSession()
+	if err != nil {
+		return current
+	}
+	if auth.NeedsRefresh(sess, time.Now().Unix()) {
+		if refreshed, rerr := auth.Refresh(ctx, sess); rerr == nil {
+			sess = refreshed
+			_ = auth.SaveSession(sess)
+		}
+	}
+	if config.IsWorldsubBaseURL(baseURL) {
+		baseURL = ""
+	}
+	if c, cerr := anitsu.NewClientWithSession(baseURL, sess, true); cerr == nil {
+		return c
+	}
+	return current
+}
+
+// Delays are the waits before each try again of a job whose error may go
+// away by itself. Past them, it waits for someone to try it again.
+var Delays = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute}
+
+// RetryIn says how long to wait before trying j again by itself, after it
+// failed: false when it is not to be tried again by itself.
+func RetryIn(j Job) (time.Duration, bool) {
+	if !j.Retry || j.Attempts < 1 || j.Attempts > len(Delays) {
+		return 0, false
+	}
+	return Delays[j.Attempts-1], true
+}
+
+// Failure records in j that a try of it failed with err.
+func Failure(j *Job, err error) {
+	j.Attempts++
+	j.Error = err.Error()
+	j.Retry = Retryable(err)
+}
+
+// Retryable reports whether err may go away by itself: the network or a
+// remote failed for a while. A wrong password, a missing file or a full
+// disk stay as they are.
+func Retryable(err error) bool {
+	switch {
+	case err == nil, errors.Is(err, context.Canceled),
+		errors.Is(err, crypto.ErrInvalidPadding), errors.Is(err, syscall.ENOSPC),
+		errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission):
+		return false
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, io.ErrUnexpectedEOF),
+		errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.ECONNREFUSED),
+		errors.Is(err, syscall.EPIPE), errors.Is(err, syscall.ETIMEDOUT),
+		errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.ENETUNREACH):
+		return true
+	}
+	var partial *archive.PartialError
+	if errors.As(err, &partial) {
+		return true
+	}
+	var status *anitsu.StatusError
+	if errors.As(err, &status) {
+		return status.Status >= 500 || status.Status == 429 || status.Status == 408
+	}
+	msg := strings.ToLower(err.Error())
+	for _, w := range lasting {
+		if strings.Contains(msg, w) {
+			return false
+		}
+	}
+	var nerr net.Error
+	if errors.As(err, &nerr) {
+		return true
+	}
+	for _, w := range passing {
+		if strings.Contains(msg, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// What rclone, Drive and the rest say of errors that stay, and of those that
+// pass.
+var (
+	lasting = []string{
+		"senha incorreta", "bad decrypt", "no space left", "não cabe", "storagequotaexceeded",
+		"quota exceeded", "not found", "não encontrad", "http 404", "http 403", "http 401",
+		"error 404", "error 403", "permission denied", "não configurado",
+	}
+	passing = []string{
+		"timeout", "timed out", "deadline exceeded", "connection reset", "connection refused",
+		"broken pipe", "unexpected eof", "tls handshake", "no such host", "network is unreachable",
+		"temporary failure", "http 500", "http 502", "http 503", "http 504", "http 429",
+		"error 500", "error 502", "error 503", "error 504", "error 429", "ratelimitexceeded",
+		"backenderror", "internal error", "service unavailable", "too many requests",
+		"não respondeu", "demorou demais", "conexão interrompida", "stream sequencial incompleto",
+		"tamanho incorreto",
+	}
+)

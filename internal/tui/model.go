@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,6 +33,7 @@ import (
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
+	"anicli-tui/internal/queue"
 	"anicli-tui/internal/termimg"
 	"anicli-tui/internal/transfer"
 	"anicli-tui/internal/watch"
@@ -82,6 +84,7 @@ const (
 	ModalLibrary
 	ModalRemotes
 	ModalWatch
+	ModalQueuePass
 )
 
 type TransferJob struct {
@@ -92,6 +95,15 @@ type TransferJob struct {
 	Cancel  context.CancelFunc
 	Running bool
 	Done    bool
+
+	// Kept in the queue file, so it survives closing (nil: not kept). The
+	// fields below change under jobsMu.
+	saved    *queue.Job
+	password string    // the containers' password it runs with; never kept
+	srcPass  string    // its sources' password
+	retryAt  time.Time // when it is tried again by itself (zero: not)
+	left     bool      // left unfinished by an aniCLI before: runs when asked
+	err      error     // how its last run ended (set by the runner)
 }
 
 type queuedTransferJob struct {
@@ -469,7 +481,12 @@ type Model struct {
 	remoteErr          string
 	remoteWarn         string // what the listing lacks
 	remotes            remotesState
-	watch              *watch.Store // what was watched (watch.Open)
+	watch              *watch.Store                                                         // what was watched (watch.Open)
+	queue              *queue.Store                                                         // the transfers kept for after closing (nil: none)
+	closing            atomic.Bool                                                          // quitting: jobs cancelled now are left, not dropped
+	leftOffered        bool                                                                 // the jobs left from before were offered
+	runSaved           func(context.Context, queue.Job, queue.Env, *transfer.Tracker) error // queue.Run (tests fake it)
+	queuePass          queuePassState
 	watchUI            watchState
 	remoteSpaceFn      func(ctx context.Context, remote string) (archive.Space, error) // nil: archive.RemoteSpace (tests swap it)
 	remoteEntries      []archive.RemoteEntry
@@ -708,6 +725,7 @@ func NewModel(ctx context.Context) *Model {
 		height:            24,
 		settings:          settings,
 		watch:             watch.Open(),
+		queue:             openQueue(),
 		authLoading:       true,
 		tab:               TabBrowser,
 		selected:          make(map[string]bool),
@@ -1229,6 +1247,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusMsg = ""
 			m.statusUntil = time.Time{}
 		}
+		m.queueTick(msg.t)
 		return m, m.scheduleTick()
 
 	case msgToast:
@@ -2049,8 +2068,12 @@ func (m *Model) quitCmd() tea.Cmd {
 	if m.play.job != nil && !m.play.job.Done {
 		playing = 1
 	}
-	if n := active - playing; n > 0 {
-		lines = append(lines, fmt.Sprintf("%d transferência(s) em andamento ou na fila serão canceladas.", n))
+	saved, lost := m.quitting()
+	if saved > 0 {
+		lines = append(lines, fmt.Sprintf("%d transferência(s) param agora e continuam da próxima vez que você abrir o aniCLI (ou com anicli fila run).", saved))
+	}
+	if lost > 0 {
+		lines = append(lines, fmt.Sprintf("%d junção(ões) de faixas (mux) serão canceladas.", lost))
 	}
 	if playing > 0 {
 		lines = append(lines, "A reprodução ▶ em andamento será encerrada (o player perde a conexão).")
@@ -2063,7 +2086,7 @@ func (m *Model) quitCmd() tea.Cmd {
 		lines: append(lines,
 			"Ctrl+C novamente sai imediatamente.",
 		),
-		yesLabel:  "Sair e cancelar",
+		yesLabel:  "Sair",
 		noLabel:   "Continuar",
 		danger:    true,
 		forceQuit: true,
@@ -2882,9 +2905,20 @@ func (m *Model) handleTransfersKey(key string) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.jobsMu.Unlock()
+	case "r":
+		j := m.focusedJob()
+		m.jobsMu.Lock()
+		can := j != nil && j.saved != nil && !j.Running &&
+			(j.left || !j.retryAt.IsZero() || j.Done && j.Tracker.Snapshot().Stage != transfer.StageDone)
+		m.jobsMu.Unlock()
+		if !can {
+			m.setToast("r tenta de novo uma transferência que falhou ou ficou da última vez", false)
+			return m, nil
+		}
+		m.retry([]*TransferJob{j})
 	case "x":
 		m.jobsMu.Lock()
-		var running *TransferJob
+		var running, dropped *TransferJob
 		if m.transfCur < len(m.jobs) {
 			j := m.jobs[m.transfCur]
 			if !j.Done {
@@ -2894,14 +2928,25 @@ func (m *Model) handleTransfersKey(key string) (tea.Model, tea.Cmd) {
 					if j.Cancel != nil {
 						j.Cancel()
 					}
-					j.Done = true
+					j.Done, j.left, j.retryAt = true, false, time.Time{}
 					m.removeFromQueueLocked(j)
 					m.refreshQueueMessagesLocked()
 					j.Tracker.SetStage(transfer.StageCancelled, "Removido da fila")
+					dropped = j
 				}
+			} else if j.saved != nil && j.Tracker.Snapshot().Stage == transfer.StageError {
+				dropped = j // failed and kept: let go of it
+				m.jobs = slices.Delete(m.jobs, m.transfCur, m.transfCur+1)
+				m.transfCur = min(m.transfCur, max(0, len(m.jobs)-1))
 			}
 		}
 		m.jobsMu.Unlock()
+		if dropped != nil {
+			m.forget(dropped)
+			if dropped.saved != nil {
+				m.setToast("Descartada: "+dropped.Label, false)
+			}
+		}
 		if running != nil && running.Kind == jobKindPlay {
 			job := running
 			m.openConfirm(confirmState{
@@ -2955,9 +3000,12 @@ func (m *Model) handleTransfersKey(key string) (tea.Model, tea.Cmd) {
 	case "c":
 		m.jobsMu.Lock()
 		kept := m.jobs[:0]
+		var cleared []*TransferJob
 		for _, j := range m.jobs {
 			if !j.Done {
 				kept = append(kept, j)
+			} else {
+				cleared = append(cleared, j)
 			}
 		}
 		m.jobs = kept
@@ -2965,6 +3013,9 @@ func (m *Model) handleTransfersKey(key string) (tea.Model, tea.Cmd) {
 			m.transfCur = max(0, len(m.jobs)-1)
 		}
 		m.jobsMu.Unlock()
+		for _, j := range cleared {
+			m.forget(j) // the failed ones the list kept go too
+		}
 	}
 	return m, nil
 }
@@ -3345,6 +3396,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleRemotesKey(msg)
 	case ModalWatch:
 		return m.handleWatchKey(msg)
+	case ModalQueuePass:
+		return m.handleQueuePassKey(msg)
 	case ModalCover:
 		if key == "esc" {
 			m.modal = ModalNone
@@ -3960,24 +4013,40 @@ func (m *Model) activeCatalogTargets() []string {
 }
 
 func (m *Model) addJob(kind, label string) (*TransferJob, context.Context) {
+	return m.addJobAt(-1, kind, label, nil, "", "")
+}
+
+// addJobAt lists a job at position at of the list (-1: on top, focused).
+func (m *Model) addJobAt(at int, kind, label string, saved *queue.Job, pass, srcPass string) (*TransferJob, context.Context) {
 	jobCtx, cancel := context.WithCancel(m.ctx)
 	m.jobsMu.Lock()
 	m.nextJobID++
 	j := &TransferJob{
-		ID:      m.nextJobID,
-		Kind:    kind,
-		Label:   label,
-		Tracker: transfer.NewTracker(label, nil),
-		Cancel:  cancel,
+		ID:       m.nextJobID,
+		Kind:     kind,
+		Label:    label,
+		Tracker:  transfer.NewTracker(label, nil),
+		Cancel:   cancel,
+		saved:    saved,
+		password: pass,
+		srcPass:  srcPass,
 	}
-	m.jobs = append([]*TransferJob{j}, m.jobs...)
-	m.transfCur = 0
+	if at >= 0 && at <= len(m.jobs) {
+		m.jobs = slices.Insert(m.jobs, at, j)
+	} else {
+		m.jobs = append([]*TransferJob{j}, m.jobs...)
+		m.transfCur = 0
+	}
 	m.jobsMu.Unlock()
 	return j, jobCtx
 }
 
 func (m *Model) enqueueJob(kind, label string, run func(context.Context, *TransferJob)) *TransferJob {
-	job, jobCtx := m.addJob(kind, label)
+	return m.enqueueJobAt(-1, kind, label, nil, "", "", run)
+}
+
+func (m *Model) enqueueJobAt(at int, kind, label string, saved *queue.Job, pass, srcPass string, run func(context.Context, *TransferJob)) *TransferJob {
+	job, jobCtx := m.addJobAt(at, kind, label, saved, pass, srcPass)
 	m.jobsMu.Lock()
 	hasRunning := false
 	for _, existing := range m.jobs {
@@ -4083,15 +4152,17 @@ func (m *Model) runJobQueue(done chan struct{}) {
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
-					item.job.Tracker.SetError(fmt.Errorf("erro interno na transferência: %v", r))
+					item.job.err = fmt.Errorf("erro interno na transferência: %v", r)
+					item.job.Tracker.SetError(item.job.err)
 				}
 			}()
 			item.run(item.ctx, item.job)
 		}()
 
+		waits := m.settleSaved(item.job)
 		m.jobsMu.Lock()
 		item.job.Running = false
-		item.job.Done = true
+		item.job.Done = !waits
 		m.jobsMu.Unlock()
 		m.jobsFinished.Add(1)
 	}
@@ -4116,48 +4187,21 @@ func (m *Model) startDownloadJobWithOpts(targets []string, destDir, remotePass s
 			label = "↓ " + nm
 		}
 	}
-	client := m.client
-	settings := m.settings
-	catEntries := append([]catalog.Entry(nil), m.allCatalogEntries()...)
-	targetsCopy := append([]string(nil), targets...)
-	idxCache := make(map[string]*archive.ArchiveIndex, len(m.peekCache))
-	for k, v := range m.peekCache {
-		idxCache[k] = v
-	}
 	if strings.TrimSpace(destDir) == "" {
-		destDir = settings.DownloadDir
+		destDir = m.settings.DownloadDir
 	}
 	if remotePass == "" {
 		remotePass = m.effectiveRemotePassword("")
 	}
-
-	m.enqueueJob("download", label, func(jobCtx context.Context, job *TransferJob) {
-		dlClient := client
-		if dlClient == nil && includeOST {
-			dlClient = resolveOSTClient(jobCtx, client, settings.BaseURL)
-		}
-		if err := archive.DownloadMixed(jobCtx, dlClient, targetsCopy, archive.MixedDownloadOptions{
-			DestDir:          destDir,
-			RemotePassword:   remotePass,
-			IndexCache:       idxCache,
-			IncludeCovers:    includeCovers,
-			IncludeOST:       includeOST,
-			Threads:          settings.Threads,
-			Concurrency:      settings.Concurrency,
-			RcloneBin:        settings.RcloneBin,
-			RcloneFlags:      settings.RcloneFlags,
-			Reencode:         reencode,
-			Catalog:          catEntries,
-			NyaaBaseURL:      settings.NyaaBaseURL,
-			TorrentSeedRatio: settings.TorrentSeedRatio,
-			Tracker:          job.Tracker,
-		}); err != nil {
-			snap := job.Tracker.Snapshot()
-			if snap.Stage != transfer.StageError && snap.Stage != transfer.StageCancelled {
-				job.Tracker.SetError(err)
-			}
-		}
-	})
+	m.enqueueSaved(queue.Job{
+		Kind:     queue.Download,
+		Label:    label,
+		Targets:  append([]string(nil), targets...),
+		DestDir:  destDir,
+		Covers:   includeCovers,
+		OST:      includeOST,
+		Reencode: reencode,
+	}, remotePass, remotePass, nil)
 }
 
 func (m *Model) startStreamJob(targets []string, remoteDir, containerName, password string, includeCovers, perEntry bool) {
@@ -4183,17 +4227,9 @@ func (m *Model) startStreamJobWithOpts(targets []string, remoteDir, containerNam
 		batches = [][]string{targets}
 	}
 
-	client := m.client
-	settings := m.settings
-	catEntries := append([]catalog.Entry(nil), m.allCatalogEntries()...)
 	srcPass := m.effectiveRemotePassword("")
-	// Captured now: the job runs later on another goroutine.
+	// Captured now: the job runs later.
 	stageFirst, ifExists, remoteChosen := m.streamStageFirst, m.streamIfExists, m.streamRemoteChosen
-	idxCache := make(map[string]*archive.ArchiveIndex, len(m.peekCache))
-	for k, v := range m.peekCache {
-		idxCache[k] = v
-	}
-
 	for _, batch := range batches {
 		b := append([]string(nil), batch...)
 		cName := containerName
@@ -4201,117 +4237,35 @@ func (m *Model) startStreamJobWithOpts(targets []string, remoteDir, containerNam
 			cName = ""
 		}
 		_, firstLabel, _ := paths.FormatTargetDisplay(b[0])
-		label := "↑ Stream " + nonEmptyStr(cName, firstLabel)
-		cont := cName
-		m.enqueueJob("stream", label, func(jctx context.Context, j *TransferJob) {
-			stClient := client
-			if stClient == nil && includeOST {
-				stClient = resolveOSTClient(jctx, client, settings.BaseURL)
-			}
-			if _, err := archive.StreamMixed(jctx, stClient, b, archive.MixedStreamOptions{
-				StreamOptions: transfer.StreamOptions{
-					RemoteDir:      remoteDir,
-					RemoteChosen:   remoteChosen,
-					ContainerName:  cont,
-					Password:       password,
-					Threads:        settings.Threads,
-					ChunkSizeMB:    settings.ChunkSizeMB,
-					RAMBufferMB:    settings.RAMBufferMB,
-					DriveChunkSize: settings.DriveChunkSize,
-					RcloneBin:      settings.RcloneBin,
-					RcloneFlags:    settings.RcloneFlags,
-					Reencode:       reencode,
-					Tracker:        j.Tracker,
-				},
-				IfExists:       ifExists,
-				IncludeCovers:  includeCovers,
-				IncludeOST:     includeOST,
-				Catalog:        catEntries,
-				SourcePassword: srcPass,
-				IndexCache:     idxCache,
-				NyaaBaseURL:    settings.NyaaBaseURL,
-				NyaaStageFirst: stageFirst,
-			}); err != nil {
-				snap := j.Tracker.Snapshot()
-				if snap.Stage != transfer.StageError && snap.Stage != transfer.StageCancelled {
-					j.Tracker.SetError(err)
-				}
-			}
-		})
+		m.enqueueSaved(queue.Job{
+			Kind:         queue.Stream,
+			Label:        "↑ Stream " + nonEmptyStr(cName, firstLabel),
+			Targets:      b,
+			RemoteDir:    remoteDir,
+			RemoteChosen: remoteChosen,
+			Container:    cName,
+			IfExists:     ifExists,
+			StageFirst:   stageFirst,
+			Covers:       includeCovers,
+			OST:          includeOST,
+			Reencode:     reencode,
+		}, password, srcPass, nil)
 	}
 }
 
 func (m *Model) startCoversJob(targets []string) {
-	settings := m.settings
-	catEntries := append([]catalog.Entry(nil), m.allCatalogEntries()...)
-	targetsCopy := append([]string(nil), targets...)
-
-	m.enqueueJob("covers", fmt.Sprintf("Capas (%d alvo(s))", len(targets)), func(jobCtx context.Context, job *TransferJob) {
-		job.Tracker.SetStage(transfer.StageCovers, "Carregando catálogo...")
-		if len(catEntries) == 0 {
-			anitsuCat, aerr := catalog.LoadOrFetch(jobCtx, false, nil)
-			wsCat, werr := catalog.LoadOrFetchWorldsub(jobCtx, false, nil)
-			catEntries = catalog.MergeEntries(anitsuCat, wsCat)
-			if len(catEntries) == 0 {
-				if aerr != nil {
-					job.Tracker.SetError(aerr)
-				} else if werr != nil {
-					job.Tracker.SetError(werr)
-				} else {
-					job.Tracker.SetError(errors.New("catálogo vazio"))
-				}
-				return
-			}
-		}
-		saved, err := transfer.DownloadCoversOnly(jobCtx, targetsCopy, catEntries, settings.DownloadDir, func(done, total int, name string) {
-			job.Tracker.SetTotalBytes(int64(total))
-			job.Tracker.SetCurrentFile(name, int64(done), int64(total))
-			job.Tracker.SetStage(transfer.StageCovers, fmt.Sprintf("%d/%d %s", done, total, name))
-		})
-		if err != nil {
-			job.Tracker.SetError(err)
-			return
-		}
-		job.Tracker.SetStage(transfer.StageDone, fmt.Sprintf("%d capa(s) salva(s) em %s", saved, settings.DownloadDir))
-	})
-}
-
-// resolveOSTClient returns an authenticated Anitsu client for OST lookups
-// (World Cloud public clients cannot list OST folders). It runs on job
-// goroutines, so it only uses values captured when the job was queued —
-// never live Model fields, which the UI goroutine may mutate (e.g. logout).
-func resolveOSTClient(ctx context.Context, current *anitsu.Client, baseURL string) *anitsu.Client {
-	if current != nil && !current.IsPublicOnly() {
-		return current
-	}
-	sess, err := auth.LoadSession()
-	if err != nil {
-		return current
-	}
-	if auth.NeedsRefresh(sess, time.Now().Unix()) {
-		if refreshed, rerr := auth.Refresh(ctx, sess); rerr == nil {
-			sess = refreshed
-			_ = auth.SaveSession(sess)
-		}
-	}
-	if config.IsWorldsubBaseURL(baseURL) {
-		baseURL = ""
-	}
-	if c, cerr := anitsu.NewClientWithSession(baseURL, sess, true); cerr == nil {
-		return c
-	}
-	return current
+	m.enqueueSaved(queue.Job{
+		Kind:    queue.Covers,
+		Label:   fmt.Sprintf("Capas (%d alvo(s))", len(targets)),
+		Targets: append([]string(nil), targets...),
+		DestDir: m.settings.DownloadDir,
+	}, "", "", nil)
 }
 
 func (m *Model) startExtrasJob(targets []string, includeCovers, includeOST bool) {
 	if !includeCovers && !includeOST {
 		return
 	}
-	settings := m.settings
-	curClient := m.client
-	catEntries := append([]catalog.Entry(nil), m.allCatalogEntries()...)
-	targetsCopy := append([]string(nil), targets...)
-
 	kind := "Extras"
 	switch {
 	case includeCovers && !includeOST:
@@ -4329,43 +4283,18 @@ func (m *Model) startExtrasJob(targets []string, includeCovers, includeOST bool)
 		}
 	}
 
-	m.enqueueJob("extras", label, func(jobCtx context.Context, job *TransferJob) {
-		var client *anitsu.Client
-		if includeOST {
-			client = resolveOSTClient(jobCtx, curClient, settings.BaseURL)
-		}
-		if len(catEntries) == 0 {
-			job.Tracker.SetStage(transfer.StageCovers, "Carregando catálogo...")
-			anitsuCat, _ := catalog.LoadOrFetch(jobCtx, false, nil)
-			wsCat, _ := catalog.LoadOrFetchWorldsub(jobCtx, false, nil)
-			catEntries = catalog.MergeEntries(anitsuCat, wsCat)
-		}
-		saved, err := transfer.DownloadExtrasOnly(jobCtx, client, targetsCopy, transfer.PlanExtrasOptions{
-			Client:        client,
-			Catalog:       catEntries,
-			IncludeCovers: includeCovers,
-			IncludeOST:    includeOST,
-			OnStatus: func(s string) {
-				job.Tracker.SetActivity(s)
-			},
-		}, transfer.LocalDownloadOptions{
-			DestDir:     settings.DownloadDir,
-			Threads:     settings.Threads,
-			Concurrency: 3,
-			Tracker:     job.Tracker,
-		})
-		if err != nil {
-			snap := job.Tracker.Snapshot()
-			if snap.Stage != transfer.StageError && snap.Stage != transfer.StageCancelled {
-				job.Tracker.SetError(err)
-			}
-			return
-		}
-		job.Tracker.SetStage(transfer.StageDone, fmt.Sprintf("%d arquivo(s) de capa/OST salvo(s) em %s", saved, settings.DownloadDir))
-	})
+	m.enqueueSaved(queue.Job{
+		Kind:    queue.Extras,
+		Label:   label,
+		Targets: append([]string(nil), targets...),
+		Covers:  includeCovers,
+		OST:     includeOST,
+		DestDir: m.settings.DownloadDir,
+	}, "", "", nil)
 }
 
 func (m *Model) cancelAllJobs() {
+	m.closing.Store(true) // only quitting cancels them all
 	if m.peekCancel != nil {
 		m.peekCancel()
 		m.peekCancel = nil
@@ -4388,7 +4317,10 @@ func (m *Model) cancelAllJobs() {
 // shutdown cancels any active peek/jobs and waits boundedly for the transfer
 // queue goroutine so embedded BitTorrent/rclone sessions close sockets cleanly.
 func (m *Model) shutdown(timeout time.Duration) {
-	defer func() { _ = m.watch.Flush() }()
+	defer func() {
+		_ = m.watch.Flush()
+		m.queue.Close() // what is not done is left for the next aniCLI
+	}()
 	m.cancelAllJobs()
 	m.stopLibrary()
 	archive.CloseWarmServes()

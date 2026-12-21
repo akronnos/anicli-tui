@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"anicli-tui/internal/queue"
 	"anicli-tui/internal/watch"
 	"errors"
 	"fmt"
@@ -115,6 +116,18 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 			m.watch.Put(watch.Episode{Anime: "Ano", Rel: "OVA/ova1.mkv", Number: "1", Kind: "ova", Duration: 1500, Position: 700, At: time.Now().Add(-26 * time.Hour)})
 			m.malConnected = false
 			m.openWatch()
+		}},
+		{"queue password", func(m *Model) {
+			m.openQueuePass([]*TransferJob{{Label: "↑ Stream Kage no Jitsuryokusha ni Naritakute! 2nd Season"}})
+		}},
+		{"transfer tried again", func(m *Model) {
+			m.tab = TabTransfers
+			j, _ := m.addJobAt(-1, "stream", "↑ Stream Kage S2", &queue.Job{Attempts: 2, Retry: true}, "", "")
+			j.Tracker.SetError(errors.New("rclone rcat falhou: exit status 1 (googleapi: Error 503: Backend Error, backendError)"))
+			j.retryAt = time.Now().Add(4 * time.Minute)
+			l, _ := m.addJobAt(-1, "download", "↓ Sousou no Frieren", &queue.Job{}, "", "")
+			l.left = true
+			l.Tracker.SetStage(transfer.StageIdle, "Ficou da última vez · falhou: senha incorreta ou arquivo corrompido")
 		}},
 		{"watching, nothing yet", func(m *Model) {
 			m.watch = watch.New(filepath.Join(t.TempDir(), "watch.json"), nil)

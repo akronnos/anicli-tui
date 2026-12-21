@@ -18,6 +18,7 @@
 - Default remote cloud path
 - option to spread the backup over several remotes, shown together
 - watch progress (TUI, `play`, the phone library), "continue watching" and MAL updates that ask first
+- transfer queue that survives closing (resumed when asked, or with `anicli fila run`), with automatic retries of network errors
 
 ## Functionality
 - Narrow terminals support (9:20)

@@ -223,6 +223,7 @@ func (m *Model) contextBinds() []keyBind {
 		}
 		return []keyBind{
 			kb("p", "p", "Pausar", "Pausar/retomar transferência"),
+			kb("r", "r", "De novo", "Tentar de novo o que falhou ou ficou da última vez"),
 			kb("x", "x", "Cancelar", "Cancelar / remover da fila"),
 			kb("u", "u", "Priorizar", "Subir na fila"),
 			kb("c", "c", "Limpar", "Limpar concluídas"),

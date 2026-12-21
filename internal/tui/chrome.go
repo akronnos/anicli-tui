@@ -209,7 +209,10 @@ func (m *Model) activeTransferSummary() (active int, speed float64) {
 	jobs := append([]*TransferJob(nil), m.jobs...)
 	m.jobsMu.Unlock()
 	for _, j := range jobs {
-		if j.Done {
+		m.jobsMu.Lock()
+		idle := j.idle()
+		m.jobsMu.Unlock()
+		if j.Done || idle {
 			continue
 		}
 		active++
@@ -616,7 +619,7 @@ func (m *Model) hasAnimatedJob() bool {
 	m.jobsMu.Lock()
 	defer m.jobsMu.Unlock()
 	for _, j := range m.jobs {
-		if j.Done {
+		if j.Done || j.idle() {
 			continue
 		}
 		if j.Kind == jobKindPlay && !(j == m.play.job && m.play.loading) {
@@ -631,7 +634,7 @@ func (m *Model) hasActiveJob() bool {
 	m.jobsMu.Lock()
 	defer m.jobsMu.Unlock()
 	for _, j := range m.jobs {
-		if !j.Done {
+		if !j.Done && !j.idle() {
 			return true
 		}
 	}

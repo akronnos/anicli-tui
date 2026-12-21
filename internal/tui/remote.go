@@ -15,12 +15,11 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
-	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/archive"
-	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/paths"
+	"anicli-tui/internal/queue"
 	"anicli-tui/internal/transfer"
 )
 
@@ -603,39 +602,19 @@ func (m *Model) startRestoreJob(target, name string, knownSize int64, destDir, p
 		prefix = fmt.Sprintf("↓ Parcial (%d) ", len(selectPaths))
 	}
 	label := prefix + nonEmptyStr(name, lastSeg(target))
-	settings := m.settings
-	curClient := m.client
-	selCopy := append([]string(nil), selectPaths...)
-	catEntries := append([]catalog.Entry(nil), m.allCatalogEntries()...)
-
-	m.enqueueJob("restore", label, func(jobCtx context.Context, job *TransferJob) {
-		var ostClient *anitsu.Client
-		if includeOST {
-			ostClient = resolveOSTClient(jobCtx, curClient, settings.BaseURL)
-		}
-		_, err := archive.Restore(jobCtx, target, archive.RestoreOptions{
-			DestDir:       destDir,
-			Password:      password,
-			SelectPaths:   selCopy,
-			Index:         idx,
-			KnownSize:     knownSize,
-			Force:         force,
-			RcloneBin:     settings.RcloneBin,
-			RcloneFlags:   settings.RcloneFlags,
-			Reencode:      reenc,
-			IncludeCovers: includeCovers,
-			IncludeOST:    includeOST,
-			Client:        ostClient,
-			Catalog:       catEntries,
-			Tracker:       job.Tracker,
-		})
-		if err != nil {
-			snap := job.Tracker.Snapshot()
-			if snap.Stage != transfer.StageError && snap.Stage != transfer.StageCancelled {
-				job.Tracker.SetError(err)
-			}
-		}
-	})
+	m.enqueueSaved(queue.Job{
+		Kind:     queue.Restore,
+		Label:    label,
+		Targets:  []string{target},
+		Name:     name,
+		Size:     knownSize,
+		DestDir:  destDir,
+		Select:   append([]string(nil), selectPaths...),
+		Force:    force,
+		Covers:   includeCovers,
+		OST:      includeOST,
+		Reencode: reenc,
+	}, password, password, idx)
 }
 
 // --- Key handlers ---

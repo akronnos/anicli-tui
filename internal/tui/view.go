@@ -494,6 +494,11 @@ func (m *Model) viewTransfersPane(w, h int) string {
 	m.jobsMu.Lock()
 	jobs := append([]*TransferJob(nil), m.jobs...)
 	queuedCount := len(m.jobQueue)
+	notes := make([]string, len(jobs))
+	now := time.Now()
+	for i, j := range jobs {
+		notes[i] = m.jobNote(j, now)
+	}
 	m.jobsMu.Unlock()
 
 	topLines := []string{""}
@@ -531,7 +536,7 @@ func (m *Model) viewTransfersPane(w, h int) string {
 		if j.Kind == jobKindPlay {
 			cards[i] = m.playJobCard(j, i == cur, w, compact)
 		} else {
-			cards[i] = m.transferCard(j, i == cur, w, compact)
+			cards[i] = m.transferCard(j, i == cur, w, compact, notes[i])
 		}
 		heights[i] = len(cards[i])
 	}
@@ -550,9 +555,9 @@ func (m *Model) viewTransfersPane(w, h int) string {
 }
 
 // transferCard draws one transfer: its name, progress, numbers and, on as
-// many lines as it takes, what it has to say. Compact cards keep to three
-// lines unless they are focused.
-func (m *Model) transferCard(j *TransferJob, focused bool, w int, compact bool) []string {
+// many lines as it takes, what it has to say, and note: what a kept one waits
+// for. Compact cards keep to three lines unless they are focused.
+func (m *Model) transferCard(j *TransferJob, focused bool, w int, compact bool, note string) []string {
 	snap := j.Tracker.Snapshot()
 	pct, speedLabel := snapshotDisplayProgress(snap)
 	isDone := snap.Stage == transfer.StageDone
@@ -593,6 +598,11 @@ func (m *Model) transferCard(j *TransferJob, focused bool, w int, compact bool) 
 			most = 3
 		}
 		switch {
+		case note != "" && isErr && snap.Err != nil:
+			card = append(card, cardLines(styleRed, glyphErr+" "+snap.Err.Error(), w, 1)...)
+			return append(card, cardLines(styleAmber, note, w, most)...)
+		case note != "":
+			return append(card, cardLines(styleAmber, note, w, most)...)
 		case isIdle:
 			return append(card, cardLines(styleMuted, nonEmptyStr(snap.Message, "Na fila aguardando…"), w, most)...)
 		case isErr && snap.Err != nil:
@@ -609,7 +619,11 @@ func (m *Model) transferCard(j *TransferJob, focused bool, w int, compact bool) 
 
 	if isIdle {
 		card = append(card, cardLines(styleMuted, nonEmptyStr(snap.Message, "Aguardando na fila…"), w, most)...)
-		card = append(card, cardLines(styleDim, "Inicia automaticamente após o item anterior", w, most)...)
+		if note != "" {
+			card = append(card, cardLines(styleAmber, note, w, most)...)
+		} else {
+			card = append(card, cardLines(styleDim, "Inicia automaticamente após o item anterior", w, most)...)
+		}
 		return append(card, "")
 	}
 
@@ -641,6 +655,9 @@ func (m *Model) transferCard(j *TransferJob, focused bool, w int, compact bool) 
 		if snap.CurrentFile != "" {
 			card = append(card, styleDim.Render(truncW("   » "+snap.CurrentFile, w)))
 		}
+	}
+	if note != "" {
+		card = append(card, cardLines(styleAmber, note, w, most)...)
 	}
 	for _, warn := range snap.Warnings {
 		card = append(card, cardLines(styleAmber, "⚠ "+warn, w, most)...)
@@ -1028,6 +1045,9 @@ func (m *Model) viewModal(w, h int) string {
 
 	case ModalWatch:
 		return m.viewWatchModal(w, h, boxW, innerW)
+
+	case ModalQueuePass:
+		return m.viewQueuePassModal(w, h, boxW, innerW)
 
 	case ModalCover:
 		return m.viewCoverModal(w, h)

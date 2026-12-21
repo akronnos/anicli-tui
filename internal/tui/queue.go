@@ -1,0 +1,385 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"time"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+
+	"anicli-tui/internal/archive"
+	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/config"
+	"anicli-tui/internal/queue"
+	"anicli-tui/internal/transfer"
+)
+
+// Transfers are kept in the queue file while they are not done, so closing
+// aniCLI does not lose them: the next one offers to resume them. Those that
+// fail from the network or a remote are tried again by themselves.
+
+func openQueue() *queue.Store {
+	q, err := queue.Open()
+	if err != nil {
+		return nil // transfers still run; they just don't survive closing
+	}
+	return q
+}
+
+// idle reports whether j waits for its time or for someone to run it.
+// Called with jobsMu held.
+func (j *TransferJob) idle() bool {
+	return !j.Running && !j.Done && (j.left || !j.retryAt.IsZero())
+}
+
+// typedPassword reports whether pass was typed for a transfer: not the one
+// aniCLI would find by itself again.
+func (m *Model) typedPassword(pass string) bool {
+	return pass != "" && pass != os.Getenv(config.EnvPasswordVar) && pass != m.settings.DefaultPassword
+}
+
+func (m *Model) queueEnv(pass, srcPass string, indexed *archive.ArchiveIndex) queue.Env {
+	idx := make(map[string]*archive.ArchiveIndex, len(m.peekCache))
+	for k, v := range m.peekCache {
+		idx[k] = v
+	}
+	return queue.Env{
+		Client:         m.client,
+		Settings:       m.settings,
+		Catalog:        append([]catalog.Entry(nil), m.allCatalogEntries()...),
+		Password:       pass,
+		SourcePassword: srcPass,
+		Index:          idx,
+		Indexed:        indexed,
+	}
+}
+
+// enqueueSaved queues j and keeps it in the queue file. pass is what the
+// job's containers open with, srcPass what its sources' do.
+func (m *Model) enqueueSaved(j queue.Job, pass, srcPass string, indexed *archive.ArchiveIndex) *TransferJob {
+	if pass != "" {
+		j.Password, j.Typed = true, m.typedPassword(pass)
+	}
+	if m.queue != nil {
+		if added, err := m.queue.Add(j); err != nil {
+			m.setToast("Fila: não deu para guardar "+j.Label+" para depois de fechar: "+err.Error(), true)
+		} else {
+			j = added
+		}
+	}
+	return m.queueSaved(-1, j, pass, srcPass, indexed)
+}
+
+// queueSaved queues a run of j, at position at of the list (-1: on top).
+func (m *Model) queueSaved(at int, j queue.Job, pass, srcPass string, indexed *archive.ArchiveIndex) *TransferJob {
+	env := m.queueEnv(pass, srcPass, indexed)
+	run := m.runSaved
+	if run == nil {
+		run = queue.Run
+	}
+	saved := j
+	return m.enqueueJobAt(at, j.Kind, j.Label, &saved, pass, srcPass, func(ctx context.Context, tj *TransferJob) {
+		tj.err = run(ctx, j, env, tj.Tracker)
+	})
+}
+
+// forget drops j from the queue file: it is done, or nobody wants it.
+func (m *Model) forget(j *TransferJob) {
+	if m.queue != nil && j.saved != nil && j.saved.ID != "" {
+		_ = m.queue.Remove(j.saved.ID)
+	}
+}
+
+// settleSaved keeps in the queue file how a run of j ended, and plans its
+// next try. It reports whether j waits for one. Run by the queue's runner.
+func (m *Model) settleSaved(j *TransferJob) (waits bool) {
+	if j.saved == nil || m.closing.Load() || m.ctx.Err() != nil {
+		return false // closing: it is left for the next aniCLI
+	}
+	snap := j.Tracker.Snapshot()
+	switch {
+	case errors.Is(j.err, context.Canceled) || snap.Stage == transfer.StageCancelled:
+		m.forget(j) // cancelled by hand
+		return false
+	case j.err == nil && snap.Stage != transfer.StageError:
+		m.forget(j)
+		return false
+	}
+	err := j.err
+	if err == nil {
+		err = cmpOr(snap.Err, errors.New(snap.Message))
+	}
+	m.jobsMu.Lock()
+	queue.Failure(j.saved, err)
+	s := *j.saved
+	d, again := queue.RetryIn(s)
+	if again {
+		j.retryAt = time.Now().Add(d)
+	}
+	m.jobsMu.Unlock()
+	if m.queue != nil && s.ID != "" {
+		_ = m.queue.Update(s.ID, func(q *queue.Job) { q.Attempts, q.Error, q.Retry = s.Attempts, s.Error, s.Retry })
+	}
+	return again
+}
+
+func cmpOr(err, or error) error {
+	if err != nil {
+		return err
+	}
+	return or
+}
+
+// queueTick offers what was left unfinished, once the main screen shows,
+// and tries again what failed once its time comes.
+func (m *Model) queueTick(now time.Time) {
+	if m.queue != nil && !m.leftOffered && m.loggedIn && !m.authLoading && m.modal == ModalNone {
+		m.offerLeft()
+	}
+	m.jobsMu.Lock()
+	var due []*TransferJob
+	for _, j := range m.jobs {
+		if !j.Done && !j.Running && !j.retryAt.IsZero() && !now.Before(j.retryAt) {
+			due = append(due, j)
+		}
+	}
+	m.jobsMu.Unlock()
+	for _, j := range due {
+		m.retryJob(j, false)
+	}
+}
+
+// offerLeft lists the transfers no running aniCLI has, and asks whether to
+// resume them.
+func (m *Model) offerLeft() {
+	m.leftOffered = true
+	left, err := m.queue.Left()
+	if err != nil {
+		m.setToast(err.Error(), true)
+	}
+	if len(left) == 0 {
+		return
+	}
+	jobs := make([]*TransferJob, len(left))
+	for i := len(left) - 1; i >= 0; i-- { // the first queued on top
+		j := left[i]
+		tj, _ := m.addJobAt(-1, j.Kind, j.Label, &j, "", "")
+		m.jobsMu.Lock()
+		tj.left = true
+		m.jobsMu.Unlock()
+		msg := "Ficou da última vez"
+		if j.Failed() {
+			msg += " · falhou: " + j.Error
+		}
+		tj.Tracker.SetStage(transfer.StageIdle, msg)
+		jobs[i] = tj
+	}
+	lines := []string{fmt.Sprintf("%d transferência(s) ficaram pela metade da última vez:", len(left))}
+	for i, j := range left {
+		if i == 4 && len(left) > 5 {
+			lines = append(lines, fmt.Sprintf("… e mais %d", len(left)-4))
+			break
+		}
+		lines = append(lines, "• "+j.Label)
+	}
+	lines = append(lines, "", "Elas continuam de onde pararam: o que já foi feito é pulado.",
+		"Depois: ficam na aba 8, onde r retoma e x descarta.")
+	m.openConfirm(confirmState{
+		title:    "Retomar transferências?",
+		lines:    lines,
+		yesLabel: "Retomar",
+		noLabel:  "Depois",
+		focusYes: true,
+		onYes: func() tea.Cmd {
+			m.retry(jobs)
+			return nil
+		},
+	})
+}
+
+// retry runs jobs again, asking first for the password of those that were
+// sent with one typed for them.
+func (m *Model) retry(jobs []*TransferJob) {
+	var ask []*TransferJob
+	for _, j := range jobs {
+		m.jobsMu.Lock()
+		need := j.saved != nil && j.saved.Password && j.password == "" &&
+			(j.saved.Typed || m.effectiveRemotePassword("") == "")
+		m.jobsMu.Unlock()
+		if need {
+			ask = append(ask, j)
+		} else {
+			m.retryJob(j, true)
+		}
+	}
+	if len(ask) > 0 {
+		m.openQueuePass(ask)
+	}
+}
+
+// retryJob runs old again, in its place in the list. By hand, it gets its
+// tries by itself back.
+func (m *Model) retryJob(old *TransferJob, manual bool) {
+	m.jobsMu.Lock()
+	if old.Running || old.saved == nil || slices.ContainsFunc(m.jobQueue, func(q *queuedTransferJob) bool { return q.job == old }) {
+		m.jobsMu.Unlock()
+		return
+	}
+	spec := *old.saved
+	pass, src := old.password, old.srcPass
+	old.retryAt = time.Time{}
+	m.jobsMu.Unlock()
+	if spec.Password && pass == "" {
+		pass = m.effectiveRemotePassword("")
+	}
+	if src == "" {
+		src = m.effectiveRemotePassword("")
+	}
+	if m.queue != nil && spec.ID != "" {
+		got, err := m.queue.Claim(spec.ID)
+		switch {
+		case err != nil:
+			m.setToast("Fila: "+err.Error(), true)
+		case len(got) == 1:
+			spec.Owner = got[0].Owner
+		default: // another aniCLI has it, or it was dropped
+			if jobs, _ := m.queue.Jobs(); slices.ContainsFunc(jobs, func(j queue.Job) bool { return j.ID == spec.ID }) {
+				m.jobsMu.Lock()
+				old.Done, old.left = true, false
+				m.jobsMu.Unlock()
+				old.Tracker.SetStage(transfer.StageCancelled, "Outro aniCLI já está com esta transferência")
+				return
+			}
+			spec.ID = ""
+			if added, err := m.queue.Add(spec); err == nil {
+				spec = added
+			}
+		}
+	}
+	if manual {
+		spec.Attempts = 0
+		if m.queue != nil && spec.ID != "" {
+			_ = m.queue.Update(spec.ID, func(q *queue.Job) { q.Attempts = 0 })
+		}
+	}
+	m.jobsMu.Lock()
+	at := slices.Index(m.jobs, old)
+	if at >= 0 {
+		m.jobs = slices.Delete(m.jobs, at, at+1)
+	}
+	old.Done, old.left = true, false
+	m.jobsMu.Unlock()
+	if old.Cancel != nil {
+		old.Cancel()
+	}
+	nj := m.queueSaved(at, spec, pass, src, nil)
+	if !manual {
+		nj.Tracker.Warn(fmt.Sprintf("Tentativa %d de %d: a anterior falhou (%s)", spec.Attempts+1, len(queue.Delays)+1, spec.Error))
+	}
+}
+
+// jobNote says what an idle or failed kept job waits for. Called with
+// jobsMu held.
+func (m *Model) jobNote(j *TransferJob, now time.Time) string {
+	switch {
+	case j.saved == nil || j.Running:
+		return ""
+	case j.left:
+		return "Não começa sozinha: r retoma · x descarta"
+	case !j.Done && !j.retryAt.IsZero():
+		return fmt.Sprintf("↻ Nova tentativa %s (%d de %d) · r tenta agora", soon(j.retryAt.Sub(now)), j.saved.Attempts, len(queue.Delays))
+	case j.Done && j.Tracker.Snapshot().Stage == transfer.StageError:
+		return "Fica guardada: r tenta de novo · x descarta"
+	}
+	return ""
+}
+
+func soon(d time.Duration) string {
+	switch {
+	case d < 5*time.Second:
+		return "agora"
+	case d < time.Minute:
+		return fmt.Sprintf("em %d s", int(d.Seconds()))
+	}
+	return fmt.Sprintf("em %d min", int(d.Minutes()+0.99))
+}
+
+// queuePassState asks for the password of transfers that were sent with
+// one typed for them, which is never kept.
+type queuePassState struct {
+	jobs []*TransferJob
+	in   textinput.Model
+}
+
+func (m *Model) openQueuePass(jobs []*TransferJob) {
+	in := textinput.New()
+	in.EchoMode = textinput.EchoPassword
+	in.EchoCharacter = '•'
+	in.Placeholder = "Senha do .tar.enc"
+	in.Focus()
+	m.queuePass = queuePassState{jobs: jobs, in: in}
+	m.modal = ModalQueuePass
+}
+
+func (m *Model) handleQueuePassKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	q := &m.queuePass
+	switch msg.String() {
+	case "esc":
+		m.modal = ModalNone
+		m.setToast("Ficam na aba 8 Transf.: r retoma, x descarta", false)
+		return m, nil
+	case "enter":
+		pass := q.in.Value()
+		if pass == "" {
+			m.setToast("Digite a senha (ou Esc para deixar para depois)", true)
+			return m, nil
+		}
+		m.modal = ModalNone
+		for _, j := range q.jobs {
+			m.jobsMu.Lock()
+			j.password = pass
+			m.jobsMu.Unlock()
+			m.retryJob(j, true)
+		}
+		q.jobs = nil
+		return m, nil
+	}
+	var cmd tea.Cmd
+	q.in, cmd = q.in.Update(msg)
+	return m, cmd
+}
+
+func (m *Model) viewQueuePassModal(w, h, boxW, innerW int) string {
+	q := &m.queuePass
+	lines := []string{
+		fmt.Sprintf("%d transferência(s) foram enviadas com uma senha digitada na hora, que o aniCLI não guarda. Digite-a de novo para retomar:", len(q.jobs)),
+		"",
+	}
+	for _, j := range q.jobs {
+		lines = append(lines, "• "+j.Label)
+	}
+	q.in.Width = max(8, innerW-4)
+	lines = append(lines, "", q.in.View())
+	return m.renderScrollableModal(w, h, boxW, "Senha para retomar", lines, "↵ Retomar · Esc Depois", -1)
+}
+
+// quitting counts the transfers that closing stops: the kept ones go on
+// next time, the others are lost.
+func (m *Model) quitting() (saved, lost int) {
+	m.jobsMu.Lock()
+	defer m.jobsMu.Unlock()
+	for _, j := range m.jobs {
+		switch {
+		case j.Done || j.idle() || j.Kind == jobKindPlay:
+		case j.saved != nil && m.queue != nil:
+			saved++
+		default:
+			lost++
+		}
+	}
+	return saved, lost
+}
