@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/anacrolix/dht/v2"
+	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/bencode"
 	"github.com/anacrolix/torrent/metainfo"
 
@@ -190,24 +191,30 @@ func TestLoopbackTorrentPartialDownloadAndDirectStreamToEncryptedArchive(t *test
 	}
 
 	// Spin up an offline loopback seeder serving those exact hashed pieces.
-	seederSess, err := nyaa.NewSession(seedBase, nyaa.SessionOptions{
-		SeedRatio:       -1,
-		DisableTrackers: true,
-		DisableDHT:      true,
-	})
-	if err != nil {
-		t.Fatal(err)
+	// Each session below needs its own: after one failed handshake anacrolix
+	// refuses every later connection from the same address.
+	seed := func() (peers []torrent.PeerInfo, stop func()) {
+		t.Helper()
+		sess, err := nyaa.NewSession(seedBase, nyaa.SessionOptions{
+			SeedRatio:       -1,
+			DisableTrackers: true,
+			DisableDHT:      true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stop = func() { sess.Close(false) }
+		seedTorrent, err := sess.Client.AddTorrent(&mi)
+		if err == nil {
+			err = seedTorrent.VerifyDataContext(context.Background())
+		}
+		if err != nil {
+			stop()
+			t.Fatalf("seeding failed: %v", err)
+		}
+		return sess.PeerInfo(), stop
 	}
-	defer seederSess.Close(false)
-
-	seedTorrent, err := seederSess.Client.AddTorrent(&mi)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := seedTorrent.VerifyDataContext(context.Background()); err != nil {
-		t.Fatalf("VerifyDataContext failed: %v", err)
-	}
-	peerAddrs := seederSess.PeerInfo()
+	peerAddrs, stopSeeder := seed()
 
 	// Serve .torrent over HTTP like Nyaa `/download/<id>.torrent`.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -254,6 +261,7 @@ func TestLoopbackTorrentPartialDownloadAndDirectStreamToEncryptedArchive(t *test
 	if err := prepDL.FinishAndCleanup(context.Background(), nil); err != nil {
 		t.Fatalf("FinishAndCleanup failed: %v", err)
 	}
+	stopSeeder()
 
 	wantDLPath := filepath.Join(dlDest, "Sousou no Frieren", relName, "Season 1", "ep01.mkv")
 	gotDL, err := os.ReadFile(wantDLPath)
@@ -270,6 +278,8 @@ func TestLoopbackTorrentPartialDownloadAndDirectStreamToEncryptedArchive(t *test
 	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
 	_ = config.Save(config.DefaultSettings())
 
+	peerAddrs, stopSeeder = seed()
+	defer stopSeeder()
 	prepStr, err := nyaa.PrepareStream(context.Background(), groups, nyaa.BuildOptions{
 		BaseURL:    srv.URL,
 		Catalog:    cat,
