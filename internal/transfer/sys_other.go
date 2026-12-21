@@ -14,3 +14,6 @@ func systemTotalRAMBytes() uint64 {
 
 // lowerProcessPriority is a no-op on non-Linux platforms.
 func lowerProcessPriority(int) {}
+
+// growPipe is a no-op on non-Linux platforms.
+func growPipe(any) {}

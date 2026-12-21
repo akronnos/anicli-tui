@@ -1,18 +1,23 @@
 package transfer
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/childproc"
 	"anicli-tui/internal/paths"
 )
 
@@ -93,45 +98,211 @@ func MuxFile(ctx context.Context, ffmpegBin string, spec MuxSpec, dstPath string
 		label:       paths.SafeName(path.Base(strings.ReplaceAll(label, "\\", "/"))),
 		onProgress:  onProgress,
 	}
-	for _, in := range spec.Inputs {
-		run.merge = append(run.merge, mergeSource{src: in.Src, name: in.Name})
+	if len(spec.Inputs) == 1 {
+		run.src, run.mergeName = spec.Inputs[0].Src, spec.Inputs[0].Name
+		args := append([]string{"-progress", "pipe:1", "-nostats"}, muxSourceArgs(spec, 0)...)
+		return run.run(ctx, append(args, "-y", dstPath), dstPath, "mux")
 	}
-	return run.run(ctx, buildMuxArgs(spec, dstPath), dstPath, "mux")
+	return run.join(ctx, spec, dstPath)
 }
 
-func buildMuxArgs(spec MuxSpec, dstPath string) []string {
+func mergeSourceError(label, cause string) error {
+	return fmt.Errorf("ffmpeg (%s): %w; arquivo incompleto descartado (%s)", label, ErrMergeSource, cause)
+}
+
+// join merges the inputs of spec into dstPath: an ffmpeg for each writes the
+// tracks taken from it to a pipe, and one more writes the file from the
+// joined streams, with its index.
+func (r ffmpegRun) join(ctx context.Context, spec MuxSpec, dstPath string) (err error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	var sources []*muxSource
+	defer func() {
+		cancel(nil)
+		for _, s := range sources {
+			_ = s.wait()
+		}
+		if err != nil {
+			_ = os.Remove(dstPath)
+		}
+	}()
+	var streams []io.Reader
+	for i, in := range spec.Inputs {
+		if i > 0 && !spec.uses(i) {
+			continue
+		}
+		s := &muxSource{input: i, run: ffmpegRun{bin: r.bin, src: in.Src, mergeName: in.Name, label: r.label}}
+		if err := s.start(ctx, append(muxSourceArgs(spec, i), "pipe:1")); err != nil {
+			return err
+		}
+		sources = append(sources, s)
+		streams = append(streams, s.stdout)
+	}
+	read, write, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	growPipe(read)
+	r.src, r.stdin = "pipe:0", read
+	out := &joinOutput{w: write}
+	joined := make(chan error, 1)
+	go func() {
+		err := joinMatroska(out, streams, func(tracks []int) [][2]int { return spec.trackOrder(sources, tracks) },
+			func(i int) error { return sources[i].wait() })
+		if err != nil && !out.failed {
+			cancel(err) // before ffmpeg takes the end of the pipe for that of the file
+		}
+		_ = write.Close()
+		joined <- err
+	}()
+	outErr := r.run(ctx, []string{
+		"-progress", "pipe:1", "-nostats", "-hide_banner", "-loglevel", "error",
+		"-copyts", "-f", "matroska", "-i", "pipe:0",
+		"-map", "0", "-c", "copy",
+		"-max_muxing_queue_size", "1024",
+		"-f", "matroska", "-y", dstPath,
+	}, dstPath, "mux")
+	stopped := context.Cause(ctx) // nil when ffmpeg ended by itself
+	cancel(nil)
+	joinErr := <-joined
+	return cmp.Or(stopped, outErr, joinErr)
+}
+
+// joinOutput notes when writing fails: the ffmpeg reading it is gone, and its
+// own error says why.
+type joinOutput struct {
+	w      io.Writer
+	failed bool
+}
+
+func (o *joinOutput) Write(p []byte) (int, error) {
+	n, err := o.w.Write(p)
+	o.failed = o.failed || err != nil
+	return n, err
+}
+
+// uses reports whether anything is taken from input i.
+func (spec MuxSpec) uses(i int) bool {
+	return slices.Contains(spec.Attachments, i) || slices.ContainsFunc(spec.Tracks, func(t MuxTrack) bool { return t.Input == i })
+}
+
+// trackOrder returns where each output track comes from: the source, and the
+// position among the tracks it wrote, of which tracks has the counts.
+func (spec MuxSpec) trackOrder(sources []*muxSource, tracks []int) [][2]int {
+	var order [][2]int
+	next := make([]int, len(sources))
+	own := 0
+	for _, t := range spec.Tracks {
+		if t.Input == 0 {
+			own++
+		}
+	}
+	for ; next[0] < tracks[0]-own; next[0]++ { // the video comes first
+		order = append(order, [2]int{0, next[0]})
+	}
+	for _, t := range spec.Tracks {
+		s := slices.IndexFunc(sources, func(s *muxSource) bool { return s.input == t.Input })
+		order = append(order, [2]int{s, next[s]})
+		next[s]++
+	}
+	return order
+}
+
+// muxSource is the ffmpeg that reads one of the inputs being joined.
+type muxSource struct {
+	input  int
+	run    ffmpegRun
+	cmd    *exec.Cmd
+	stdout io.ReadCloser
+
+	stderr   sync.WaitGroup
+	log      ffmpegStderr
+	inputErr string
+	done     bool
+	err      error
+}
+
+func (s *muxSource) start(ctx context.Context, args []string) error {
+	s.cmd = exec.CommandContext(ctx, s.run.bin, args...)
+	stderr, err := s.cmd.StderrPipe()
+	if err == nil {
+		s.stdout, err = s.cmd.StdoutPipe()
+	}
+	if err == nil {
+		err = childproc.Start(s.cmd)
+	}
+	if err != nil {
+		return fmt.Errorf("iniciar ffmpeg: %w", err)
+	}
+	growPipe(s.stdout)
+	lowerProcessPriority(s.cmd.Process.Pid)
+	s.stderr.Go(func() { s.inputErr = s.run.watchStderr(stderr, &s.log) })
+	return nil
+}
+
+// wait returns how reading the source went, once its output was read to the
+// end or its context is over.
+func (s *muxSource) wait() error {
+	if s.done {
+		return s.err
+	}
+	s.done = true
+	s.stderr.Wait()
+	err := s.cmd.Wait()
+	switch msg := s.log.summary(); {
+	case s.inputErr != "":
+		s.err = mergeSourceError(s.run.label, s.inputErr)
+	case err != nil && msg != "":
+		s.err = fmt.Errorf("ffmpeg (%s): %s: %w (%s)", s.run.label, s.run.mergeName, err, msg)
+	case err != nil:
+		s.err = fmt.Errorf("ffmpeg (%s): %s: %w", s.run.label, s.run.mergeName, err)
+	}
+	return s.err
+}
+
+// muxSourceArgs returns the arguments that copy what spec takes from input i,
+// without the output's name.
+func muxSourceArgs(spec MuxSpec, i int) []string {
+	in := spec.Inputs[i]
 	args := []string{
-		"-y",
 		"-hide_banner",
 		"-loglevel", "error",
-		"-progress", "pipe:1",
-		"-nostats",
 		// Without this ffmpeg moves every input to start at 0 on its own, so a
 		// file whose only track starts late (a dub in an .mka) would play
 		// early against the video.
 		"-copyts",
 	}
-	for _, in := range spec.Inputs {
-		if isHTTPInput(in.Src) {
-			args = append(args, "-reconnect", "1", "-reconnect_delay_max", strconv.Itoa(httpInputReconnectDelayMax))
-		}
-		if off := in.Delay.Seconds() - in.StartSec; off != 0 {
-			args = append(args, "-itsoffset", strconv.FormatFloat(off, 'f', 6, 64))
-		}
-		args = append(args, "-i", in.Src)
+	if isHTTPInput(in.Src) {
+		args = append(args, "-reconnect", "1", "-reconnect_delay_max", strconv.Itoa(httpInputReconnectDelayMax))
 	}
+	if off := in.Delay.Seconds() - in.StartSec; off != 0 {
+		args = append(args, "-itsoffset", strconv.FormatFloat(off, 'f', 6, 64))
+	}
+	args = append(args, "-i", in.Src)
 
-	args = append(args, "-map", "0:V")
+	chapters := "-1"
+	if i == 0 {
+		chapters = "0"
+		args = append(args, "-map", "0:V")
+	}
+	var tracks []MuxTrack
 	for _, t := range spec.Tracks {
-		args = append(args, "-map", fmt.Sprintf("%d:%s:%d", t.Input, t.Kind.spec(), t.Index))
+		if t.Input == i {
+			tracks = append(tracks, t)
+			args = append(args, "-map", fmt.Sprintf("0:%s:%d", t.Kind.spec(), t.Index))
+		}
 	}
-	for _, i := range spec.Attachments {
-		args = append(args, "-map", fmt.Sprintf("%d:t?", i))
+	if slices.Contains(spec.Attachments, i) {
+		args = append(args, "-map", "0:t?")
 	}
-	args = append(args, "-map_metadata", "0", "-map_chapters", "0", "-c", "copy")
+	args = append(args, "-map_chapters", chapters, "-c", "copy")
+	if len(spec.Inputs) > 1 {
+		// The last ffmpeg moves all tracks together when one starts before 0;
+		// each on its own would leave them out of step.
+		args = append(args, "-avoid_negative_ts", "disabled")
+	}
 
 	var count [2]int
-	for _, t := range spec.Tracks {
+	for _, t := range tracks {
 		out := fmt.Sprintf(":%s:%d", t.Kind.spec(), count[t.Kind])
 		count[t.Kind]++
 		if t.Kind == MuxSubtitle {
@@ -151,8 +322,12 @@ func buildMuxArgs(spec MuxSpec, dstPath string) []string {
 				flag = "+default"
 			}
 			args = append(args, "-disposition"+out, flag)
+		} else if len(spec.Inputs) > 1 {
+			// Changes nothing, but keeps ffmpeg from giving the first track of
+			// each source the default flag when none of them has it.
+			args = append(args, "-disposition"+out, "+0")
 		}
-		if spec.Inputs[t.Input].Delay < 0 {
+		if in.Delay < 0 {
 			// Moved earlier, the track's first packets can fall before 0.
 			// Matroska has no room there, so ffmpeg would push everything
 			// else later instead, chapters excepted.
@@ -162,7 +337,6 @@ func buildMuxArgs(spec MuxSpec, dstPath string) []string {
 	return append(args,
 		"-max_muxing_queue_size", "1024",
 		"-f", "matroska",
-		dstPath,
 	)
 }
 

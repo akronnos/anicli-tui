@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -19,8 +20,8 @@ import (
 	"anicli-tui/internal/anitsu"
 )
 
-func TestBuildMuxArgs(t *testing.T) {
-	args := buildMuxArgs(MuxSpec{
+func TestMuxSourceArgs(t *testing.T) {
+	spec := MuxSpec{
 		Inputs: []MuxInput{
 			{Src: "/v.mkv"},
 			{Src: "http://127.0.0.1:1/a.ts", Delay: 200 * time.Millisecond, StartSec: 1.4},
@@ -32,23 +33,22 @@ func TestBuildMuxArgs(t *testing.T) {
 			{Kind: MuxSubtitle, Input: 2, Index: 1, Codec: "MOV_TEXT"},
 		},
 		Attachments: []int{2},
-	}, "/out.part")
-	got := strings.Join(args, " ")
-	for _, want := range []string{
-		"-copyts -i /v.mkv", // no -reconnect for a local file: ffmpeg refuses it
-		"-reconnect 1 -reconnect_delay_max 7 -itsoffset -1.200000 -i http://127.0.0.1:1/a.ts",
-		"-itsoffset -0.500000 -i /s.mp4",
-		"-map 0:V -map 1:a:2 -map 0:a:0 -map 2:s:1 -map 2:t? -map_metadata 0 -map_chapters 0 -c copy",
-		"-metadata:s:a:0 language=jpn -disposition:a:0 +default -disposition:a:1 -default",
-		"-c:s:0 subrip -bsf:s:0 noise=drop=",
-		"-f matroska /out.part",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("missing %q in\n%s", want, got)
-		}
 	}
-	if strings.Contains(got, "-bsf:a") {
-		t.Errorf("only tracks moved earlier need a filter: %s", got)
+	for i, wants := range [][]string{
+		// no -reconnect for a local file: ffmpeg refuses it
+		{"-copyts -i /v.mkv -map 0:V -map 0:a:0 -map_chapters 0 -c copy", "-disposition:a:0 -default"},
+		{"-reconnect 1 -reconnect_delay_max 7 -itsoffset -1.200000 -i http://127.0.0.1:1/a.ts -map 0:a:2 -map_chapters -1", "-metadata:s:a:0 language=jpn -disposition:a:0 +default"},
+		{"-itsoffset -0.500000 -i /s.mp4 -map 0:s:1 -map 0:t? -map_chapters -1", "-c:s:0 subrip", "-bsf:s:0 noise=drop="},
+	} {
+		got := strings.Join(muxSourceArgs(spec, i), " ")
+		for _, want := range wants {
+			if !strings.Contains(got, want) {
+				t.Errorf("missing %q in\n%s", want, got)
+			}
+		}
+		if strings.Contains(got, "-bsf:a") {
+			t.Errorf("only tracks moved earlier need a filter: %s", got)
+		}
 	}
 }
 
@@ -111,6 +111,71 @@ func TestMuxFileKeepsTracksInTime(t *testing.T) {
 		if got := firstPacket(t, out, stream); got < want-0.03 || got > want+0.11 {
 			t.Errorf("%s starts at %.3f, want %.3f", stream, got, want)
 		}
+	}
+}
+
+// What joining rewrites must not cost the tracks anything.
+func TestMuxFileKeepsWhatTheSourcesSay(t *testing.T) {
+	dir := t.TempDir()
+	sub, font := filepath.Join(dir, "s.ass"), filepath.Join(dir, "f.ttf")
+	if err := os.WriteFile(sub, []byte("[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,F,20\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,um\nDialogue: 0,0:00:07.00,0:00:08.00,Default,,0,0,0,,dois\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(font, bytes.Repeat([]byte("fonte"), 60000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	meta := filepath.Join(dir, "meta")
+	if err := os.WriteFile(meta, []byte(";FFMETADATA1\ntitle=Arquivo\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=5000\ntitle=Abertura\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	video, other := filepath.Join(dir, "v.mkv"), filepath.Join(dir, "o.mkv")
+	gen := func(out, title string) {
+		ffmpegGen(t, "-f", "lavfi", "-i", "testsrc2=s=160x90:r=24:d=10", "-f", "lavfi", "-i", "sine=d=10", "-i", sub, "-i", meta,
+			"-map", "0", "-map", "1", "-map", "1", "-map", "2", "-map", "2", "-map_metadata", "3", "-map_chapters", "3",
+			"-c:v", "libx264", "-preset", "ultrafast", "-bf", "2", "-c:a", "flac", "-c:s", "ass", "-disposition:a", "0", "-disposition:s:0", "0", "-disposition:s:1", "forced",
+			"-metadata:s:a:0", "title="+title, "-metadata:s:a:0", "BPS=1234", "-metadata:s:s:1", "language=por",
+			"-attach", font, "-metadata:s:t", "mimetype=font/ttf", "-metadata:s:t", "filename="+title+".ttf", out)
+	}
+	gen(video, "Um")
+	gen(other, "Outro")
+	out := filepath.Join(dir, "out.mkv")
+	err := MuxFile(context.Background(), "", MuxSpec{
+		Inputs: []MuxInput{{Src: video}, {Src: other}},
+		Tracks: []MuxTrack{
+			{Kind: MuxAudio, Input: 1}, {Kind: MuxAudio, Input: 1, Index: 1}, {Kind: MuxAudio},
+			{Kind: MuxSubtitle, Index: 1}, {Kind: MuxSubtitle, Input: 1}, {Kind: MuxSubtitle, Input: 1, Index: 1},
+		},
+		Attachments: []int{0, 1},
+		DurationSec: 10,
+	}, out, nil, "out.mkv", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := func(args ...string) string {
+		t.Helper()
+		b, err := exec.Command("ffprobe", append([]string{"-v", "error", "-of", "csv=p=0"}, args...)...).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(b))
+	}
+	// Every track, with all its packets, is as in its source.
+	for to, from := range map[string][2]string{"v:0": {video, "v:0"}, "a:0": {other, "a:0"}, "a:1": {other, "a:1"}, "a:2": {video, "a:0"},
+		"s:0": {video, "s:1"}, "s:1": {other, "s:0"}, "s:2": {other, "s:1"}, "t:0": {video, "t:0"}, "t:1": {other, "t:0"}} {
+		for _, show := range []string{"packet=pts,duration,size,flags,data_hash", "stream=codec_name,avg_frame_rate,extradata_size,extradata_hash:stream_disposition=forced:stream_tags=title,language,BPS,filename,mimetype"} {
+			got, want := probe("-show_data_hash", "md5", "-select_streams", to, "-show_entries", show, out), probe("-show_data_hash", "md5", "-select_streams", from[1], "-show_entries", show, from[0])
+			if got != want {
+				t.Errorf("%s (%s):\n%.300s\nwant\n%.300s", to, show, got, want)
+			}
+		}
+	}
+	// No track had the default flag: like any muxer, ffmpeg gives it to the
+	// first of each kind, not to the first from each source.
+	if got := strings.Fields(probe("-select_streams", "a", "-show_entries", "stream_disposition=default", out)); !slices.Equal(got, []string{"1", "0", "0"}) {
+		t.Errorf("audio default flags = %v", got)
+	}
+	if got := probe("-show_entries", "format_tags=title:chapter=start_time,end_time:chapter_tags=title", out); got != "0.000000,5.000000,Abertura\nArquivo" {
+		t.Errorf("chapters and title = %q", got)
 	}
 }
 

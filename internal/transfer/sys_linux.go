@@ -47,6 +47,18 @@ func systemTotalRAMBytes() uint64 {
 	return uint64(si.Totalram) * uint64(si.Unit)
 }
 
+// growPipe makes the buffer of a pipe large enough for a few video frames, so
+// the processes at its ends take turns less often.
+func growPipe(p any) {
+	f, ok := p.(syscall.Conn)
+	if !ok {
+		return
+	}
+	if c, err := f.SyscallConn(); err == nil { // Fd would make the pipe blocking
+		_ = c.Control(func(fd uintptr) { _, _ = unix.FcntlInt(fd, unix.F_SETPIPE_SZ, 1<<20) })
+	}
+}
+
 // lowerProcessPriority lowers CPU niceness (+19) and I/O priority (Idle/BE-7)
 // on all OS threads belonging to pid so heavy transcoding never starves UI/desktop interactivity.
 func lowerProcessPriority(pid int) {

@@ -823,43 +823,51 @@ type ffmpegRun struct {
 	tracker     *Tracker
 	label       string // the file's name for progress and errors
 
-	// merge lists the sources of a merge (src is unused then). A source that
-	// breaks off leaves the output at its full length, only with that
-	// source's tracks cut short, so any failed read fails the whole run.
-	merge []mergeSource
+	stdin *os.File // what ffmpeg reads as pipe:0; run closes it
+
+	// mergeName, when set, says src is a source of a merge, and what to call
+	// it. A source that breaks off leaves the output at its full length, only
+	// with that source's tracks cut short, so any failed read fails the merge.
+	mergeName string
 	// onProgress, when set, gets the share [0..1) done so far.
 	onProgress func(frac float64)
 }
 
-// mergeSource is one input of a merge: what ffmpeg opens, and its name for
-// error messages.
-type mergeSource struct {
-	src  string
-	name string
-}
-
-// readFailed returns what a stderr line says went wrong reading an input, or
+// readFailed returns what a stderr line says went wrong reading the input, or
 // "" when it says nothing of the kind.
 func (r ffmpegRun) readFailed(line string) string {
-	if len(r.merge) == 0 {
-		if inputReadFailed(line, r.src) {
-			return cleanFFmpegLine(line)
-		}
+	if !inputReadFailed(line, r.src) {
 		return ""
 	}
-	for i, m := range r.merge {
-		if strings.HasPrefix(line, fmt.Sprintf("[in#%d/", i)) && inputReadFailed(line, m.src) || strings.HasPrefix(line, m.src+": ") {
-			_, cause, _ := strings.Cut(line, "Error during demuxing: ")
-			if cause == "" {
-				cause = strings.TrimPrefix(line, m.src+": ")
-			}
-			return m.name + ": " + cleanFFmpegLine(cause)
-		}
-	}
-	if inputReadFailed(line, r.merge[0].src) {
+	if r.mergeName == "" {
 		return cleanFFmpegLine(line)
 	}
-	return ""
+	_, cause, _ := strings.Cut(line, "Error during demuxing: ")
+	if cause == "" {
+		cause = strings.TrimPrefix(line, r.src+": ")
+	}
+	return r.mergeName + ": " + cleanFFmpegLine(cause)
+}
+
+// watchStderr reads ffmpeg's stderr to its end, keeping in log what an error
+// message needs, and returns what it says went wrong reading the input.
+func (r ffmpegRun) watchStderr(stderr io.Reader, log *ffmpegStderr) (inputErr string) {
+	sc := bufio.NewScanner(stderr)
+	sc.Buffer(make([]byte, 4096), 256*1024)
+	for sc.Scan() {
+		ln := strings.TrimSpace(sc.Text())
+		if ln == "" {
+			continue
+		}
+		if inputErr == "" {
+			inputErr = r.readFailed(ln)
+		}
+		log.add(ln)
+	}
+	// Keep draining if the scanner gave up (over-long line) so ffmpeg can
+	// never block on a full stderr pipe.
+	_, _ = io.Copy(io.Discard, stderr)
+	return inputErr
 }
 
 func (r ffmpegRun) notify(msg string) {
@@ -874,6 +882,10 @@ func (r ffmpegRun) notify(msg string) {
 func (r ffmpegRun) run(ctx context.Context, args []string, dstPath, tag string) error {
 	ffmpegBin, durationSec, tracker, actBase := r.bin, r.durationSec, r.tracker, r.label
 	cmd := exec.CommandContext(ctx, ffmpegBin, args...)
+	if r.stdin != nil {
+		defer r.stdin.Close()
+		cmd.Stdin = r.stdin
+	}
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -891,27 +903,13 @@ func (r ffmpegRun) run(ctx context.Context, args []string, dstPath, tag string) 
 		lowerProcessPriority(cmd.Process.Pid)
 	}
 
+	if r.stdin != nil {
+		_ = r.stdin.Close() // ffmpeg has it now: whoever writes to it must see it exit
+	}
+
 	var inputErr string // the line where ffmpeg reports reading the input failed
 	var stderrWG sync.WaitGroup
-	stderrWG.Add(1)
-	go func() {
-		defer stderrWG.Done()
-		sc := bufio.NewScanner(stderrPipe)
-		sc.Buffer(make([]byte, 4096), 256*1024)
-		for sc.Scan() {
-			ln := strings.TrimSpace(sc.Text())
-			if ln == "" {
-				continue
-			}
-			if inputErr == "" {
-				inputErr = r.readFailed(ln)
-			}
-			stderrLog.add(ln)
-		}
-		// Keep draining if the scanner gave up (over-long line) so ffmpeg can
-		// never block on a full stderr pipe.
-		_, _ = io.Copy(io.Discard, stderrPipe)
-	}()
+	stderrWG.Go(func() { inputErr = r.watchStderr(stderrPipe, &stderrLog) })
 
 	var (
 		outUS      int64
@@ -1024,9 +1022,9 @@ func (r ffmpegRun) run(ctx context.Context, args []string, dstPath, tag string) 
 	// When reading the input fails partway, ffmpeg stops reading, finishes the
 	// output with what it has and still exits 0: a half episode that would
 	// otherwise be kept (and skipped on reruns) as done.
-	if inputErr != "" && len(r.merge) > 0 {
+	if inputErr != "" && r.mergeName != "" {
 		_ = os.Remove(dstPath)
-		return fmt.Errorf("ffmpeg (%s): %w; arquivo incompleto descartado (%s)", actBase, ErrMergeSource, inputErr)
+		return mergeSourceError(actBase, inputErr)
 	}
 	if inputErr != "" && encodeEndedEarly(outUS, durationSec) {
 		_ = os.Remove(dstPath)
