@@ -30,7 +30,7 @@ import (
 // download, stream, or local upload.
 type ReencodeOptions struct {
 	Enabled              bool
-	ForceSameCodec       bool     // when true (--force-reencode), never skip any video codec
+	ForceSameCodec       bool     // when true (--force-reencode), never skip any video codec, and keep re-encodes that are no smaller
 	DisableSkipSameCodec bool     // when true, do not automatically skip videos already matching VideoCodec
 	SkipCodecs           []string // extra codec families/names to skip (e.g. "AV1", "AV2", "H.266")
 	TempDir              string   // optional explicit scratch directory override
@@ -54,6 +54,7 @@ type ReencodeOptions struct {
 type inputFacts struct {
 	known       bool     // a probe of the input filled these in
 	durationSec float64  // how long it plays; 0 when unknown
+	sizeBytes   int64    // how big it is; 0 when unknown
 	subCodecs   []string // each subtitle stream's codec as inspect names it, in stream order
 }
 
@@ -64,7 +65,7 @@ func inputFactsFromProbe(info inspect.VideoInfo, err error) inputFacts {
 	if err != nil || len(info.Video)+len(info.Audio)+len(info.Subtitles) == 0 {
 		return inputFacts{}
 	}
-	f := inputFacts{known: true, durationSec: info.DurationSec}
+	f := inputFacts{known: true, durationSec: info.DurationSec, sizeBytes: info.FileSize}
 	for _, sub := range info.Subtitles {
 		f.subCodecs = append(f.subCodecs, sub.Codec)
 	}
@@ -461,6 +462,12 @@ func ReencodeOutputLocalPath(destPath string) string {
 
 // ReencodeFile transcodes srcPath into dstPath (as Matroska .mkv preserving all
 // video, audio, subtitle, and font attachment streams) and reports progress to tracker.
+//
+// A re-encode is lossy, so one that does not make the file meaningfully
+// smaller only makes the video worse: sources already encoded at a low
+// bitrate can even come out larger. Unless opts.ForceSameCodec is set,
+// dstPath then gets the source's video stream copied as it is instead,
+// with audio and subtitles handled as configured.
 func ReencodeFile(
 	ctx context.Context,
 	srcPath, dstPath string,
@@ -479,14 +486,138 @@ func ReencodeFile(
 
 	// The input's duration gives the progress its percentage and tells a
 	// finished encode from one whose input broke off; its subtitle codecs say
-	// which subtitles Matroska needs converted. The decision's probe usually
-	// found both already.
+	// which subtitles Matroska needs converted, and its size whether the
+	// re-encode paid off. The decision's probe usually found them already.
 	if !opts.input.known {
 		opts.input = probeInput(ctx, srcPath, opts.Bin)
 	}
-	durationSec := opts.input.durationSec
+	run := ffmpegRun{
+		bin:         ffmpegBin,
+		src:         srcPath,
+		durationSec: opts.input.durationSec,
+		tracker:     tracker,
+		label:       paths.SafeName(path.Base(strings.ReplaceAll(label, "\\", "/"))),
+	}
+	if run.label == "" {
+		run.label = filepath.Base(srcPath)
+	}
+	if err := run.run(ctx, buildFFmpegArgs(srcPath, dstPath, opts), dstPath, "ffmpeg"); err != nil {
+		return err
+	}
+	if opts.ForceSameCodec || strings.EqualFold(strings.TrimSpace(opts.VideoCodec), "copy") {
+		return nil
+	}
+	return run.keepSourceVideoUnlessSmaller(ctx, dstPath, opts)
+}
 
-	args := buildFFmpegArgs(srcPath, dstPath, opts)
+// reencodeMinSavingPct is how much smaller than its source, in percent, a
+// re-encode must come out to be kept. Saving less is not worth a generation
+// of quality loss.
+const reencodeMinSavingPct = 5
+
+// reencodeSavesEnough reports whether a re-encode of outSize bytes from a
+// source of srcSize bytes saves enough to keep. With either size unknown it
+// keeps the re-encode, as before this check existed.
+func reencodeSavesEnough(srcSize, outSize int64) bool {
+	if srcSize <= 0 || outSize <= 0 {
+		return true
+	}
+	return outSize*100 <= srcSize*(100-reencodeMinSavingPct)
+}
+
+// sourceSize returns the size of a re-encode's input: a local file's from
+// the disk, an HTTP input's from the probe. 0 when unknown.
+func sourceSize(src string, in inputFacts) int64 {
+	if isHTTPInput(src) {
+		return in.sizeBytes
+	}
+	if st, err := os.Stat(src); err == nil {
+		return st.Size()
+	}
+	return in.sizeBytes
+}
+
+// keepSourceVideoUnlessSmaller replaces the re-encode at dstPath with a
+// copy of the source whose video stream is copied as it is, when the
+// re-encode saved too little. If that copy fails (a source gone or a full
+// disk) the re-encode stays: it is a valid video, only a larger one.
+func (r ffmpegRun) keepSourceVideoUnlessSmaller(ctx context.Context, dstPath string, opts ReencodeOptions) error {
+	srcSize := sourceSize(r.src, opts.input)
+	var outSize int64
+	if st, err := os.Stat(dstPath); err == nil {
+		outSize = st.Size()
+	}
+	if reencodeSavesEnough(srcSize, outSize) {
+		return nil
+	}
+	copyOpts := opts
+	copyOpts.VideoCodec = "copy"
+	copyOpts.ExtraArgs = withoutVideoFilters(opts.ExtraArgs)
+	tmp := dstPath + ".copy"
+	err := r.run(ctx, buildFFmpegArgs(r.src, tmp, copyOpts), tmp, "ffmpeg (cópia)")
+	if err == nil {
+		// With audio converted too, the source's size says little about
+		// what the video alone saved: converting the audio may have grown
+		// or shrunk the file by itself. The copy carries the same audio, so
+		// it settles which to keep.
+		if st, serr := os.Stat(tmp); serr == nil && reencodeSavesEnough(st.Size(), outSize) {
+			_ = os.Remove(tmp)
+			return nil
+		}
+		err = os.Rename(tmp, dstPath)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		if ctx.Err() != nil {
+			// Stopped: like any stopped encode, this one is not done.
+			_ = os.Remove(dstPath)
+			return ctx.Err()
+		}
+		r.notify(fmt.Sprintf("ffmpeg: o re-encode de %s não ficou menor (%s → %s), mas copiar o vídeo original falhou; mantido o re-encode (%v)",
+			r.label, FormatBytes(srcSize), FormatBytes(outSize), err))
+		return nil
+	}
+	r.notify(fmt.Sprintf("ffmpeg: o re-encode de %s não ficou menor (%s → %s); mantido o vídeo original",
+		r.label, FormatBytes(srcSize), FormatBytes(outSize)))
+	return nil
+}
+
+// withoutVideoFilters drops the video filter options (and their values)
+// from ffmpeg arguments: ffmpeg refuses to filter a stream it copies.
+func withoutVideoFilters(args []string) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "-vf" || a == "-filter_complex" || a == "-lavfi" ||
+			strings.HasPrefix(a, "-vf:") || strings.HasPrefix(a, "-filter:v") || strings.HasPrefix(a, "-filter:V") {
+			i++ // its value
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// ffmpegRun runs ffmpeg passes over one input, reporting their progress.
+type ffmpegRun struct {
+	bin         string
+	src         string  // the input: a local path or an HTTP input URL
+	durationSec float64 // how long the input plays; 0 when unknown
+	tracker     *Tracker
+	label       string // the file's name for progress and errors
+}
+
+func (r ffmpegRun) notify(msg string) {
+	if r.tracker != nil {
+		r.tracker.SetActivity(msg)
+	}
+}
+
+// run runs ffmpeg with args, which write dstPath, showing progress under
+// tag. A pass that fails, or whose input broke off partway, leaves no
+// dstPath behind.
+func (r ffmpegRun) run(ctx context.Context, args []string, dstPath, tag string) error {
+	ffmpegBin, srcPath, durationSec, tracker, actBase := r.bin, r.src, r.durationSec, r.tracker, r.label
 	cmd := exec.CommandContext(ctx, ffmpegBin, args...)
 
 	stdout, err := cmd.StdoutPipe()
@@ -536,10 +667,6 @@ func ReencodeFile(
 		lastPrioAt time.Time
 		prioChecks int
 	)
-	actBase := paths.SafeName(path.Base(strings.ReplaceAll(label, "\\", "/")))
-	if actBase == "" {
-		actBase = filepath.Base(srcPath)
-	}
 	sc := bufio.NewScanner(stdout)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
@@ -581,7 +708,7 @@ func ReencodeFile(
 				var parts []string
 				if durationSec > 0 && outSecs >= 0 {
 					fileFrac = math.Min(0.995, float64(outSecs)/durationSec)
-					parts = append(parts, fmt.Sprintf("ffmpeg %2.0f%%", fileFrac*100))
+					parts = append(parts, fmt.Sprintf("%s %2.0f%%", tag, fileFrac*100))
 					if outTimeStr != "" {
 						parts = append(parts, outTimeStr+"/"+formatMediaClock(int64(durationSec)))
 					}
@@ -590,7 +717,7 @@ func ReencodeFile(
 						epTotalSec = durationSec / speedMult
 					}
 				} else {
-					parts = append(parts, "ffmpeg")
+					parts = append(parts, tag)
 					if outTimeStr != "" {
 						parts = append(parts, outTimeStr)
 					}

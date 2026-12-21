@@ -697,7 +697,7 @@ func TestRestoreWithFFmpegHTTPReencodeAndSkip(t *testing.T) {
 	inMP4 := filepath.Join(tmp, "ep01.mp4")
 	buildCmd := exec.Command(ffmpegBin,
 		"-y", "-hide_banner", "-loglevel", "error",
-		"-f", "lavfi", "-i", "color=c=purple:s=160x120:d=1",
+		"-f", "lavfi", "-i", "testsrc2=s=160x120:d=1",
 		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
 		inMP4,
 	)
@@ -800,7 +800,7 @@ func TestRestoreRerunSkipsVideosTheCodecRulesKept(t *testing.T) {
 	for _, name := range []string{"ep01.mp4", "ep02.mkv"} {
 		p := filepath.Join(tmp, name)
 		out, cerr := exec.Command(ffmpegBin, "-y", "-hide_banner", "-loglevel", "error",
-			"-f", "lavfi", "-i", "color=c=teal:s=160x120:d=1",
+			"-f", "lavfi", "-i", "testsrc2=s=160x120:d=1",
 			"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", p).CombinedOutput()
 		if cerr != nil {
 			t.Skipf("unable to create H.264 input %s: %v (%s)", name, cerr, out)

@@ -765,7 +765,7 @@ func makeSyntheticTestVideo(t *testing.T, outPath, vcodec string) {
 	}
 	args := []string{
 		"-y", "-hide_banner", "-loglevel", "error",
-		"-f", "lavfi", "-i", "color=c=blue:s=160x90:d=1",
+		"-f", "lavfi", "-i", "testsrc2=s=160x90:d=1",
 		"-f", "lavfi", "-i", "sine=frequency=440:duration=1",
 		"-c:v", vcodec,
 	}
@@ -1218,7 +1218,7 @@ func TestReencodeFileSkipsAttachedPicAndSurfacesENOSPC(t *testing.T) {
 	// Build an H.264 MP4 containing an odd-resolution (301x451) attached_pic MJPEG cover.
 	buildCmd := exec.Command(ffmpegBin,
 		"-y", "-hide_banner", "-loglevel", "error",
-		"-f", "lavfi", "-i", "color=c=blue:s=320x240:d=1",
+		"-f", "lavfi", "-i", "testsrc2=s=320x240:d=1",
 		"-f", "lavfi", "-i", "color=c=red:s=301x451:d=0.1",
 		"-map", "0:v", "-map", "1:v",
 		"-c:v:0", "libx264", "-preset", "ultrafast",
@@ -1407,7 +1407,7 @@ func TestHTTPInputAndRcloneTempRemoteStagingFFmpeg(t *testing.T) {
 	inMP4 := filepath.Join(tmp, "src.mp4")
 	buildCmd := exec.Command(ffmpegBin,
 		"-y", "-hide_banner", "-loglevel", "error",
-		"-f", "lavfi", "-i", "color=c=green:s=160x120:d=1",
+		"-f", "lavfi", "-i", "testsrc2=s=160x120:d=1",
 		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
 		inMP4,
 	)

@@ -749,3 +749,235 @@ func TestReencodeFileErrorNamesTheCause(t *testing.T) {
 		t.Errorf("error keeps ffmpeg's memory addresses: %v", err)
 	}
 }
+
+// makeLowBitrateVideo writes a 6 s MP4 (H.264 at 60 kb/s, AAC) that any
+// high-quality re-encode makes larger, as happens with sources already
+// encoded at a low bitrate.
+func makeLowBitrateVideo(t *testing.T) string {
+	t.Helper()
+	ffmpegBin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe not available")
+	}
+	src := filepath.Join(t.TempDir(), "low.mp4")
+	cmd := exec.Command(ffmpegBin, "-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+		"-t", "6", "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "60k",
+		"-c:a", "aac", "-b:a", "32k", src)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Skipf("unable to create test video: %v (%s)", err, out)
+	}
+	return src
+}
+
+// videoStreamHash returns the size and MD5 of the packets of p's first
+// video stream: the same for a stream copy, different for a re-encode.
+func videoStreamHash(t *testing.T, p string) string {
+	t.Helper()
+	out, err := exec.Command("ffmpeg", "-v", "error", "-i", p, "-map", "0:v:0", "-c", "copy",
+		"-f", "streamhash", "-hash", "md5", "-").Output()
+	if err != nil {
+		t.Fatalf("hash video of %s: %v", p, err)
+	}
+	for _, ln := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(ln, "0,") {
+			return strings.Join(strings.Fields(ln), " ")
+		}
+	}
+	t.Fatalf("no video stream hash for %s in %q", p, out)
+	return ""
+}
+
+func fileSize(t *testing.T, p string) int64 {
+	t.Helper()
+	st, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st.Size()
+}
+
+// A re-encode is lossy: one that comes out no smaller than its source (here
+// 3.6 times larger) only makes the video worse. The source's video stream
+// is then copied as it is, however ReencodeFile reads the source; audio
+// keeps its own setting, and a video filter, which ffmpeg cannot apply to a
+// copied stream, is left out. --force-reencode keeps the re-encode, and so
+// does a copy that fails.
+func TestReencodeFileKeepsTheSourceVideoWhenTheReencodeIsNoSmaller(t *testing.T) {
+	src := makeLowBitrateVideo(t)
+	srcHash := videoStreamHash(t, src)
+	srcSize := fileSize(t, src)
+	inflate := ReencodeOptions{Enabled: true, VideoCodec: "libx264", Preset: "ultrafast", CRF: 10, AudioCodec: "copy"}
+
+	encode := func(t *testing.T, input string, opts ReencodeOptions, prepare func(dst string)) (string, *Tracker) {
+		t.Helper()
+		dst := filepath.Join(t.TempDir(), "out.mkv")
+		if prepare != nil {
+			prepare(dst)
+		}
+		tr := NewTracker("test", nil)
+		if err := ReencodeFile(context.Background(), input, dst, opts, tr, "ep01.mkv"); err != nil {
+			t.Fatalf("ReencodeFile: %v", err)
+		}
+		if _, err := os.Stat(dst + ".copy"); err == nil {
+			if st, _ := os.Stat(dst + ".copy"); !st.IsDir() {
+				t.Error("the copy's temporary file was left behind")
+			}
+		}
+		return dst, tr
+	}
+	expectCopy := func(t *testing.T, dst string, tr *Tracker) {
+		t.Helper()
+		if got := videoStreamHash(t, dst); got != srcHash {
+			t.Errorf("video was not copied from the source:\n got %s\nwant %s", got, srcHash)
+		}
+		if act := tr.Snapshot().Activity; !strings.Contains(act, "mantido o vídeo original") {
+			t.Errorf("activity does not say the original was kept: %q", act)
+		}
+	}
+	expectReencode := func(t *testing.T, dst string) {
+		t.Helper()
+		if videoStreamHash(t, dst) == srcHash {
+			t.Error("the re-encode was replaced by the source's video")
+		}
+		if sz := fileSize(t, dst); sz < srcSize*2 {
+			t.Errorf("output is %d bytes, want the re-encode (over %d)", sz, srcSize*2)
+		}
+	}
+
+	t.Run("local file", func(t *testing.T) {
+		dst, tr := encode(t, src, inflate, nil)
+		expectCopy(t, dst, tr)
+		if sz := fileSize(t, dst); sz > srcSize*11/10 {
+			t.Errorf("output is %d bytes, source %d", sz, srcSize)
+		}
+		info, err := inspect.InspectLocalWithFFprobe(context.Background(), dst, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(info.Audio) != 1 {
+			t.Errorf("output has %d audio streams, want 1", len(info.Audio))
+		}
+	})
+	t.Run("HTTP input", func(t *testing.T) {
+		url, _ := serveBreakingInput(t, src, 0)
+		dst, tr := encode(t, url, inflate, nil)
+		expectCopy(t, dst, tr)
+	})
+	t.Run("audio still converted", func(t *testing.T) {
+		opts := inflate
+		opts.AudioCodec = "libopus"
+		dst, tr := encode(t, src, opts, nil)
+		expectCopy(t, dst, tr)
+		info, err := inspect.InspectLocalWithFFprobe(context.Background(), dst, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(info.Audio) != 1 || !strings.EqualFold(info.Audio[0].Codec, "opus") {
+			t.Errorf("audio = %+v, want one Opus stream", info.Audio)
+		}
+	})
+	t.Run("video filter left out", func(t *testing.T) {
+		opts := inflate
+		opts.ExtraArgs = []string{"-vf", "scale=320:-2"}
+		dst, tr := encode(t, src, opts, nil)
+		expectCopy(t, dst, tr)
+	})
+	t.Run("force-reencode keeps the re-encode", func(t *testing.T) {
+		opts := inflate
+		opts.ForceSameCodec = true
+		dst, _ := encode(t, src, opts, nil)
+		expectReencode(t, dst)
+	})
+	t.Run("a failed copy keeps the re-encode", func(t *testing.T) {
+		dst, tr := encode(t, src, inflate, func(dst string) {
+			// ffmpeg cannot write its copy over a directory.
+			if err := os.MkdirAll(filepath.Join(dst+".copy", "x"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		})
+		expectReencode(t, dst)
+		if act := tr.Snapshot().Activity; !strings.Contains(act, "falhou") {
+			t.Errorf("activity does not say the copy failed: %q", act)
+		}
+	})
+}
+
+// Converting the audio can grow a file by itself. When it hides what the
+// video re-encode saved, the copy, which carries the same converted audio,
+// is the larger one, and the re-encode stays.
+func TestReencodeFileComparesWithTheCopyWhenAudioIsConverted(t *testing.T) {
+	ffmpegBin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe not available")
+	}
+	src := filepath.Join(t.TempDir(), "src.mkv")
+	cmd := exec.Command(ffmpegBin, "-y", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24",
+		"-f", "lavfi", "-i", "anoisesrc=sample_rate=48000",
+		"-t", "6", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
+		"-c:a", "aac", "-b:a", "32k", src)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Skipf("unable to create test video: %v (%s)", err, out)
+	}
+	dst := filepath.Join(t.TempDir(), "out.mkv")
+	opts := ReencodeOptions{Enabled: true, VideoCodec: "libx264", Preset: "ultrafast", CRF: 40, AudioCodec: "flac"}
+	if err := ReencodeFile(context.Background(), src, dst, opts, nil, "ep01.mkv"); err != nil {
+		t.Fatal(err)
+	}
+	if s, d := fileSize(t, src), fileSize(t, dst); d*100 <= s*95 {
+		t.Fatalf("output %d bytes, source %d: the test needs FLAC to outweigh what the video saved", d, s)
+	}
+	if videoStreamHash(t, dst) == videoStreamHash(t, src) {
+		t.Error("the re-encode was replaced by a larger copy of the source's video")
+	}
+}
+
+// A re-encode that saves enough is kept.
+func TestReencodeFileKeepsAReencodeThatSavesEnough(t *testing.T) {
+	src := makeReencodeInput(t) // H.264 at CRF 30
+	dst := filepath.Join(t.TempDir(), "out.mkv")
+	if err := ReencodeFile(context.Background(), src, dst, fastReencodeOpts(), nil, "ep01.mkv"); err != nil {
+		t.Fatal(err)
+	}
+	if videoStreamHash(t, dst) == videoStreamHash(t, src) {
+		t.Error("a re-encode that saved enough was replaced by the source's video")
+	}
+	if s, d := fileSize(t, src), fileSize(t, dst); d >= s {
+		t.Errorf("re-encode is %d bytes, source %d: the test needs one that shrinks", d, s)
+	}
+}
+
+func TestReencodeSavesEnough(t *testing.T) {
+	for _, c := range []struct {
+		src, out int64
+		want     bool
+	}{
+		{1000, 500, true},
+		{1000, 950, true},  // 5% saved
+		{1000, 951, false}, // just under 5%
+		{1000, 1000, false},
+		{1000, 3600, false},
+		{0, 500, true}, // source size unknown: keep, as before
+		{1000, 0, true},
+	} {
+		if got := reencodeSavesEnough(c.src, c.out); got != c.want {
+			t.Errorf("reencodeSavesEnough(%d, %d) = %v, want %v", c.src, c.out, got, c.want)
+		}
+	}
+}
+
+func TestWithoutVideoFilters(t *testing.T) {
+	in := []string{"-tune", "animation", "-vf", "scale=-2:720", "-b:a", "96k", "-filter:v:0", "fps=24", "-filter:V", "yadif", "-filter_complex", "[0:v]null", "-af", "volume=2", "-map_metadata", "0"}
+	want := []string{"-tune", "animation", "-b:a", "96k", "-af", "volume=2", "-map_metadata", "0"}
+	if got := withoutVideoFilters(in); !slices.Equal(got, want) {
+		t.Errorf("withoutVideoFilters:\n got %q\nwant %q", got, want)
+	}
+}
