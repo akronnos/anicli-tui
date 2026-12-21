@@ -101,6 +101,16 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 		}},
 		{"mux", func(m *Model) { m.openMux(ModalNone, []string{anime}, false) }},
 		{"play", func(m *Model) { m.modal = ModalPlay }},
+		{"library off", func(m *Model) { m.openLibrary() }},
+		{"library error", func(m *Model) {
+			m.openLibrary()
+			m.library.err = "a porta 8730 já está em uso: a biblioteca está ligada em outra janela do anicli, ou outro programa usa essa porta (library_port muda)"
+		}},
+		{"library on", func(m *Model) {
+			testLibrary(t, m)
+			m.openLibrary()
+			m.startLibrary()
+		}},
 		{"inspect loading", func(m *Model) { m.modal, m.inspectLoading, m.inspectTarget = ModalInspect, true, "Ano/01.mkv" }},
 		{"size loading", func(m *Model) { m.modal, m.sizeLoading = ModalSize, true }},
 		{"cover", func(m *Model) { m.modal = ModalCover }},

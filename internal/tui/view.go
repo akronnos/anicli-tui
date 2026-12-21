@@ -1020,6 +1020,9 @@ func (m *Model) viewModal(w, h int) string {
 	case ModalMux:
 		return m.viewMuxModal(w, h, boxW, innerW)
 
+	case ModalLibrary:
+		return m.viewLibraryModal(w, h, boxW, innerW)
+
 	case ModalCover:
 		return m.viewCoverModal(w, h)
 

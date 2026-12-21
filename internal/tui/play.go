@@ -600,6 +600,10 @@ func (m *Model) useShareAddr(addrs []player.ShareAddr, i int) {
 	if p := &m.play; p.sess != nil && p.sess.SetShareIP(a.IP) {
 		p.shareAddrs = addrs
 	}
+	inLibrary := false
+	if l := &m.library; l.srv != nil && l.srv.SetShareIP(a.IP) {
+		l.addrs, inLibrary = addrs, true
+	}
 	msg := "IP do link: " + a.String()
 	if i == 0 {
 		m.settings.PlayerShareIP, m.settings.PlayerShareIface = "", ""
@@ -607,7 +611,9 @@ func (m *Model) useShareAddr(addrs []player.ShareAddr, i int) {
 	} else {
 		m.settings.PlayerShareIP, m.settings.PlayerShareIface = a.IP, a.Iface
 	}
-	if m.settings.PlayerBind == "" {
+	if inLibrary && m.modal == ModalLibrary {
+		msg += " · troque também no app"
+	} else if m.settings.PlayerBind == "" && !inLibrary {
 		msg += " (vale no modo rede local)"
 	} else if m.play.sess != nil {
 		msg += " · y copia"

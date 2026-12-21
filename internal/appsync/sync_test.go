@@ -490,3 +490,16 @@ func TestMuxPresetsAreSynced(t *testing.T) {
 		t.Errorf("after an older version synced: %+v, %q", after.MuxPresets, after.MuxPreset)
 	}
 }
+
+// The library's port, password and switch belong to one device's network.
+func TestLibrarySettingsStayOnTheDevice(t *testing.T) {
+	raw, err := appsync.ToPortableSettings(config.Settings{LibraryEnabled: true, LibraryPort: 9999, LibraryPassword: "abcd-efgh"}.Clamped()).MarshalCanonical()
+	if err != nil || strings.Contains(string(raw), "library") || strings.Contains(string(raw), "abcd-efgh") {
+		t.Errorf("synced: %v\n%s", err, raw)
+	}
+	here := config.Settings{LibraryEnabled: true, LibraryPort: 9999, LibraryPassword: "abcd-efgh"}.Clamped()
+	got := appsync.ApplyPortableSettings(here, appsync.ToPortableSettings(config.DefaultSettings()))
+	if !got.LibraryEnabled || got.LibraryPort != 9999 || got.LibraryPassword != "abcd-efgh" {
+		t.Errorf("a sync changed them: %v %d %q", got.LibraryEnabled, got.LibraryPort, got.LibraryPassword)
+	}
+}

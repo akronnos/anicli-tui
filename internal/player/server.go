@@ -175,9 +175,8 @@ type Session struct {
 	shared    bool
 	wildcard  bool   // listens on every interface: SetShareIP can switch shareHost
 	port      string // the port actually listened on
-	onBytes   func(int64)
 	started   time.Time
-	cache     *playCache // recently served bytes of remote items (nil = off)
+	streams   *Streams
 
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -186,8 +185,6 @@ type Session struct {
 
 	requests atomic.Int64
 	plReqs   atomic.Int64 // playlist GETs
-	active   atomic.Int64
-	served   atomic.Int64
 	lastItem atomic.Int64 // 1-based; 0 = none
 	lastAt   atomic.Int64 // unix nanos
 }
@@ -205,28 +202,10 @@ func Serve(ctx context.Context, lib *Library, opts ServeOptions) (*Session, erro
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	listenHost, wildcard, explicit := parseBind(opts.Bind)
-	port := opts.Port
-	if port < 0 || port > 65535 {
-		port = 0
-	}
-	ln, err := net.Listen("tcp", net.JoinHostPort(listenHost, strconv.Itoa(port)))
+	ln, err := Listen(opts.Bind, opts.Port, opts.ShareIP)
 	if err != nil {
 		lib.Close()
-		return nil, fmt.Errorf("iniciar servidor do player em %s: %w", net.JoinHostPort(listenHost, strconv.Itoa(port)), err)
-	}
-	actualPort := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
-
-	localIP, shareIP := listenHost, listenHost
-	shared := explicit
-	if wildcard {
-		localIP, shareIP = "127.0.0.1", "127.0.0.1"
-		shared = true
-		if ip := shareIPLiteral(opts.ShareIP); ip != "" {
-			shareIP = ip
-		} else if ip := lanIPv4(); ip != "" {
-			shareIP = ip
-		}
+		return nil, fmt.Errorf("iniciar servidor do player: %w", err)
 	}
 
 	var tok [16]byte
@@ -251,22 +230,20 @@ func Serve(ctx context.Context, lib *Library, opts ServeOptions) (*Session, erro
 		items:     items,
 		token:     hex.EncodeToString(tok[:]),
 		ln:        ln,
-		localHost: net.JoinHostPort(localIP, actualPort),
-		shared:    shared,
-		wildcard:  wildcard,
-		port:      actualPort,
-		onBytes:   opts.OnBytes,
+		localHost: ln.LocalHost,
+		shared:    ln.Shared,
+		wildcard:  ln.Wildcard,
+		port:      ln.Port,
 		started:   time.Now(),
-		cache:     newPlayCache(cacheBudget(opts.CacheBytes)),
+		streams:   NewStreams(opts.CacheBytes, opts.OnBytes),
 		ctx:       sctx,
 		cancel:    cancel,
 		closed:    make(chan struct{}),
 	}
-	if s.cache != nil {
-		s.cache.head = opts.CacheHeadBytes
+	if s.streams.cache != nil {
+		s.streams.cache.head = opts.CacheHeadBytes
 	}
-	shareHost := net.JoinHostPort(shareIP, actualPort)
-	s.shareHost.Store(&shareHost)
+	s.shareHost.Store(&ln.ShareHost)
 	s.srv = &http.Server{
 		Handler:           s,
 		ReadHeaderTimeout: 15 * time.Second,
@@ -494,8 +471,8 @@ func (s *Session) WatchPlaylist(ctx context.Context, mark LaunchMark, grace, max
 func (s *Session) Stats() Stats {
 	st := Stats{
 		Requests:    s.requests.Load(),
-		Active:      s.active.Load(),
-		BytesServed: s.served.Load(),
+		Active:      s.streams.Active(),
+		BytesServed: s.streams.Served(),
 		LastItem:    int(s.lastItem.Load()) - 1,
 		Uptime:      time.Since(s.started),
 		Source:      s.lib.Status(),
@@ -513,21 +490,9 @@ func (s *Session) Close() {
 		s.cancel()
 		_ = s.srv.Close()
 		s.lib.Close()
-		if s.cache != nil {
-			s.cache.clear()
-		}
+		s.streams.Clear()
 		close(s.closed)
 	})
-}
-
-func (s *Session) addBytes(n int64) {
-	if n <= 0 {
-		return
-	}
-	s.served.Add(n)
-	if s.onBytes != nil {
-		s.onBytes(n)
-	}
 }
 
 func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -568,57 +533,7 @@ func (s *Session) serveItem(w http.ResponseWriter, r *http.Request, i int) {
 	s.lastItem.Store(int64(i + 1))
 	s.lastAt.Store(time.Now().UnixNano())
 
-	h := w.Header()
-	h.Set("Accept-Ranges", "bytes")
-	h.Set("Content-Type", MIMEType(it.Name))
-	h.Set("Content-Disposition", "inline; filename*=UTF-8''"+strings.ReplaceAll(url.QueryEscape(it.Name), "+", "%20"))
-
-	if r.Method == http.MethodHead {
-		// Answer size/range probes without touching the source (no
-		// upstream request, no torrent piece interest).
-		http.ServeContent(w, r, it.Name, time.Time{}, io.NewSectionReader(zeroReaderAt{}, 0, it.Size))
-		return
-	}
-
-	s.active.Add(1)
-	defer s.active.Add(-1)
-	rs, err := s.openItem(r.Context(), i)
-	if err != nil {
-		if r.Context().Err() == nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-		}
-		return
-	}
-	defer rs.Close()
-	http.ServeContent(&countingWriter{ResponseWriter: w, add: s.addBytes}, r, it.Name, time.Time{}, rs)
-}
-
-func (s *Session) openItem(ctx context.Context, i int) (io.ReadSeekCloser, error) {
-	it := s.items[i]
-	if it.OpenSeeker != nil {
-		rs, err := it.OpenSeeker(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if rs == nil {
-			return nil, errors.New("leitor vazio")
-		}
-		return rs, nil
-	}
-	if it.OpenAt == nil {
-		return nil, errors.New("fonte sem leitor")
-	}
-	open := resumingOpener(it.OpenAt, it.Size)
-	if s.cache == nil {
-		return transfer.NewSeekableStreamReader(ctx, it.Size, 256<<10, open), nil
-	}
-	open = s.cache.teeOpener(i, open)
-	return &cachedReadSeeker{
-		cache: s.cache,
-		item:  i,
-		size:  it.Size,
-		newUp: func() io.ReadSeekCloser { return transfer.NewSeekableStreamReader(ctx, it.Size, 256<<10, open) },
-	}, nil
+	s.streams.Serve(w, r, i, it.Name, it.Size, time.Time{}, func(context.Context) (Item, error) { return it, nil })
 }
 
 // maxResumeFails bounds consecutive reopen attempts that deliver no bytes.

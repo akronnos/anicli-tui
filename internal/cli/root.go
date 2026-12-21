@@ -26,6 +26,7 @@ import (
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/inspect"
+	"anicli-tui/internal/library"
 	"anicli-tui/internal/lists"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/paths"
@@ -63,6 +64,7 @@ func NewRootCmd(launchTUI TUILauncher) *cobra.Command {
 		newCatalogCmd(),
 		newInspectCmd(),
 		newPlayCmd(),
+		newLibraryCmd(),
 		newSizeCmd(),
 		newMALCmd(),
 		newDownloadCmd(),
@@ -2097,6 +2099,13 @@ func newConfigCmd() *cobra.Command {
 				}
 				fmt.Printf("player_port      = %s\n", playerPort)
 				fmt.Printf("player_share_ip  = %s\n", nonEmpty(player.ShareAddr{IP: s.PlayerShareIP, Iface: s.PlayerShareIface}.String(), "auto (rota padrão)"))
+				libPort := library.DefaultPort
+				if s.LibraryPort > 0 {
+					libPort = s.LibraryPort
+				}
+				fmt.Printf("library_enabled  = %v\n", s.LibraryEnabled)
+				fmt.Printf("library_port     = %d\n", libPort)
+				fmt.Printf("library_password = %s\n", nonEmpty(s.LibraryPassword, "(criada ao ligar a biblioteca)"))
 				return nil
 			},
 		},
@@ -2265,6 +2274,25 @@ func newConfigCmd() *cobra.Command {
 						return fmt.Errorf("porta inválida %q (0 = aleatória, 1–65535)", val)
 					}
 					s.PlayerPort = n
+				case "library_enabled", "library":
+					b, err := strconv.ParseBool(val)
+					if err != nil {
+						return fmt.Errorf("valor booleano inválido: %w", err)
+					}
+					s.LibraryEnabled = b
+				case "library_port":
+					n, err := strconv.Atoi(strings.TrimSpace(val))
+					if err != nil || n < 0 || n > 65535 {
+						return fmt.Errorf("porta inválida %q (0 = %d, 1–65535)", val, library.DefaultPort)
+					}
+					s.LibraryPort = n
+				case "library_password":
+					if v := strings.TrimSpace(val); v != "" {
+						if err := library.CheckPassword(v); err != nil {
+							return fmt.Errorf("library_password: %w", err)
+						}
+					}
+					s.LibraryPassword = val
 				case "player_share_ip", "share_ip", "ip":
 					v := strings.TrimSpace(val)
 					if v == "" || strings.EqualFold(v, "auto") {

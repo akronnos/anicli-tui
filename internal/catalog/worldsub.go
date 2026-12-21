@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/paths"
 )
@@ -80,6 +81,59 @@ func LoadOrFetchWorldsubFrom(ctx context.Context, siteBase string, forceRefresh 
 		return nil, err
 	}
 	return nil, errors.New("catálogo World Cloud vazio")
+}
+
+// WorldsubListing is a World Cloud folder made from the catalog, for those the
+// cloud itself does not list: its top one always, others now and then.
+func WorldsubListing(entries []Entry, targetPath string) *anitsu.DirectoryListing {
+	norm := paths.NormalizeWorldsubTarget(targetPath)
+	driveRoot := paths.WorldsubTargetPrefix + "/0:"
+	prefix := ""
+	if norm == "" || norm == paths.WorldsubTargetPrefix || norm == driveRoot {
+		norm = driveRoot
+	} else {
+		prefix = norm + "/"
+	}
+	seen := make(map[string]struct{})
+	files := make([]anitsu.FileInfo, 0, len(entries))
+	for _, e := range entries {
+		folder := paths.NormalizeWorldsubTarget(e.Folder())
+		if folder == "" {
+			continue
+		}
+		var name string
+		if prefix == "" {
+			name = strings.TrimPrefix(folder, driveRoot+"/")
+			if name == folder || name == "" {
+				continue
+			}
+		} else {
+			if len(folder) <= len(prefix) || !strings.EqualFold(folder[:len(prefix)], prefix) {
+				continue
+			}
+			rest := folder[len(prefix):]
+			if rest == "" {
+				continue
+			}
+			if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+				rest = rest[:slash]
+			}
+			name = rest
+		}
+		key := strings.ToLower(name)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		files = append(files, anitsu.FileInfo{
+			Name:        name,
+			IsDirectory: true,
+		})
+	}
+	return &anitsu.DirectoryListing{
+		Path:  norm,
+		Files: files,
+	}
 }
 
 // FetchWorldsubFrom scrapes all public WordPress series pages at siteBase to

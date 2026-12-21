@@ -25,6 +25,7 @@ import (
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/inspect"
+	"anicli-tui/internal/library"
 	"anicli-tui/internal/lists"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/mux"
@@ -77,6 +78,7 @@ const (
 	ModalPlay
 	ModalCover
 	ModalMux
+	ModalLibrary
 )
 
 type TransferJob struct {
@@ -566,6 +568,11 @@ type Model struct {
 	clipOut       io.Writer                 // OSC 52 destination (nil = termOut)
 	termOut       io.Writer                 // the program's terminal output (nil = stdout)
 
+	// The library for phones and TVs (B)
+	library        libraryState
+	librarySources atomic.Pointer[library.Sources] // see shareLibrarySources
+	libraryBind    string                          // "" = the local network (tests stay on this device)
+
 	// Merging the tracks of different sources (M)
 	mux        muxState
 	muxWG      sync.WaitGroup                                                 // checks and the plans they leave open (shutdown waits)
@@ -745,6 +752,9 @@ func NewModel(ctx context.Context) *Model {
 }
 
 func (m *Model) Init() tea.Cmd {
+	if m.settings.LibraryEnabled && !m.startLibrary() {
+		m.setToast("Biblioteca: "+m.library.err, true)
+	}
 	return tea.Batch(
 		m.cmdInitAuth(),
 		m.cmdInitMAL(),
@@ -766,57 +776,6 @@ func (m *Model) allCatalogEntries() []catalog.Entry {
 
 func (m *Model) isPublicOnlyMode() bool {
 	return m.client == nil || m.client.IsPublicOnly()
-}
-
-func worldsubVirtualListingFrom(entries []catalog.Entry, targetPath string) *anitsu.DirectoryListing {
-	norm := paths.NormalizeWorldsubTarget(targetPath)
-	driveRoot := paths.WorldsubTargetPrefix + "/0:"
-	prefix := ""
-	if norm == "" || norm == paths.WorldsubTargetPrefix || norm == driveRoot {
-		norm = driveRoot
-	} else {
-		prefix = norm + "/"
-	}
-	seen := make(map[string]struct{})
-	files := make([]anitsu.FileInfo, 0, len(entries))
-	for _, e := range entries {
-		folder := paths.NormalizeWorldsubTarget(e.Folder())
-		if folder == "" {
-			continue
-		}
-		var name string
-		if prefix == "" {
-			name = strings.TrimPrefix(folder, driveRoot+"/")
-			if name == folder || name == "" {
-				continue
-			}
-		} else {
-			if len(folder) <= len(prefix) || !strings.EqualFold(folder[:len(prefix)], prefix) {
-				continue
-			}
-			rest := folder[len(prefix):]
-			if rest == "" {
-				continue
-			}
-			if slash := strings.IndexByte(rest, '/'); slash >= 0 {
-				rest = rest[:slash]
-			}
-			name = rest
-		}
-		key := strings.ToLower(name)
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-		files = append(files, anitsu.FileInfo{
-			Name:        name,
-			IsDirectory: true,
-		})
-	}
-	return &anitsu.DirectoryListing{
-		Path:  norm,
-		Files: files,
-	}
 }
 
 func (m *Model) cmdInitAuth() tea.Cmd {
@@ -875,7 +834,7 @@ func (m *Model) cmdLoadDir(path string) tea.Cmd {
 				return msgDirLoaded{
 					seq:     seq,
 					path:    paths.WorldsubTargetPrefix + "/0:",
-					listing: worldsubVirtualListingFrom(wsSnap, paths.WorldsubTargetPrefix+"/0:"),
+					listing: catalog.WorldsubListing(wsSnap, paths.WorldsubTargetPrefix+"/0:"),
 				}
 			}
 			entries, err := catalog.LoadOrFetchWorldsub(ctx, false, nil)
@@ -885,7 +844,7 @@ func (m *Model) cmdLoadDir(path string) tea.Cmd {
 			return msgDirLoaded{
 				seq:       seq,
 				path:      paths.WorldsubTargetPrefix + "/0:",
-				listing:   worldsubVirtualListingFrom(entries, paths.WorldsubTargetPrefix+"/0:"),
+				listing:   catalog.WorldsubListing(entries, paths.WorldsubTargetPrefix+"/0:"),
 				wsEntries: entries,
 				wsLoaded:  true,
 			}
@@ -1219,6 +1178,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if c := m.syncRemotePrefetch(); c != nil {
 		cmd = tea.Batch(cmd, c)
 	}
+	if m.library.srv != nil {
+		m.shareLibrarySources()
+	}
 	if _, isTick := msg.(msgTick); !isTick && !m.tickFast && m.isAnimating() {
 		cmd = tea.Batch(cmd, m.scheduleTick())
 	}
@@ -1369,7 +1331,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.err != nil {
 			if paths.IsWorldsubTarget(msg.path) && len(m.wsAll) > 0 {
-				if vlist := worldsubVirtualListingFrom(m.wsAll, msg.path); vlist != nil && len(vlist.Files) > 0 {
+				if vlist := catalog.WorldsubListing(m.wsAll, msg.path); vlist != nil && len(vlist.Files) > 0 {
 					m.browserFallback = ""
 					m.applyListing(vlist)
 					return m, nil
@@ -1457,7 +1419,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.curPath == paths.WorldsubTargetPrefix+"/0:" || m.curPath == paths.WorldsubTargetPrefix {
 			m.dirLoading = false
-			m.applyListing(worldsubVirtualListingFrom(m.wsAll, paths.WorldsubTargetPrefix+"/0:"))
+			m.applyListing(catalog.WorldsubListing(m.wsAll, paths.WorldsubTargetPrefix+"/0:"))
 		}
 		return m, nil
 
@@ -2052,7 +2014,8 @@ func (m *Model) activeSearchTargets() []string {
 // quitting cancels them (a 50 GB upload should not die to a stray 'q').
 func (m *Model) quitCmd() tea.Cmd {
 	active, _ := m.activeTransferSummary()
-	if active == 0 {
+	watching := m.library.srv != nil && m.library.srv.Stats().Active > 0
+	if active == 0 && !watching {
 		m.cancelAllJobs()
 		return tea.Quit
 	}
@@ -2066,6 +2029,9 @@ func (m *Model) quitCmd() tea.Cmd {
 	}
 	if playing > 0 {
 		lines = append(lines, "A reprodução ▶ em andamento será encerrada (o player perde a conexão).")
+	}
+	if watching {
+		lines = append(lines, "Alguém está assistindo pela biblioteca: o vídeo vai parar.")
 	}
 	m.openConfirm(confirmState{
 		title: "Sair do aniCLI?",
@@ -2313,6 +2279,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "M":
 		hand, marked := m.muxHand()
 		m.openMux(ModalNone, hand, marked)
+		return m, nil
+	case "B":
+		m.openLibrary()
 		return m, nil
 	case "N":
 		return m, m.openNyaaSearch()
@@ -3022,6 +2991,9 @@ var settingDocs = map[string]string{
 	"player_bind":            "Quem acessa o servidor de reprodução: só este dispositivo (padrão) ou a rede local, para assistir na TV/celular pela URL ou playlist.",
 	"player_share_ip":        "IP deste dispositivo posto nas URLs que y/Y copiam no modo rede local. Troque quando a TV/celular chega por outra rede que a da rota padrão (Tailscale, Wi-Fi com VPN ligada, ponte do WSL ou Docker). Enter alterna entre os IPs; i faz o mesmo na janela ▶. auto = IP da rota padrão.",
 	"player_port":            "Porta fixa do servidor de reprodução (0 = aleatória). Útil para favoritar a playlist na TV ou liberar no firewall.",
+	"library":                "Mostra o acervo, o backup, as listas e os baixados como uma pasta de rede (SMB ou WebDAV) no celular ou na TV, num endereço que não muda. Enter abre a janela com o endereço e a senha (também com B).",
+	"library_enabled":        "Liga a biblioteca sempre que o aniCLI abre. Ela desliga quando ele fecha; para deixá-la ligada sem a TUI, use anicli library.",
+	"library_port":           "Porta da biblioteca. Se mudar, mude também no app.",
 	"logout":                 "Encerra a sessão Anitsu neste dispositivo.",
 }
 
@@ -3034,6 +3006,7 @@ var settingSections = map[string]string{
 	"mal_account":      "MyAnimeList",
 	"nyaa_base_url":    "Nyaa / torrent",
 	"player_cmd":       "Player (assistir)",
+	"library":          "Biblioteca (celular/TV)",
 	"logout":           "Conta",
 }
 
@@ -3065,6 +3038,10 @@ func (m *Model) configRows() []cfgRow {
 	reencStr := "Não"
 	if m.settings.FFmpegReencode {
 		reencStr = "Sim"
+	}
+	libEnabledStr := "Não"
+	if m.settings.LibraryEnabled {
+		libEnabledStr = "Sim"
 	}
 	httpInputStr := "Não"
 	if m.settings.FFmpegHTTPInput {
@@ -3112,6 +3089,9 @@ func (m *Model) configRows() []cfgRow {
 		{"player_bind", "Acesso ao player", playerBindLabel(m.settings.PlayerBind), "", ""},
 		{"player_share_ip", "IP do link (rede local)", shareIPSettingLabel(m.settings.PlayerShareIP, m.settings.PlayerShareIface), "", ""},
 		{"player_port", "Porta do player", playerPortLabel(m.settings.PlayerPort), "", ""},
+		{"library", "Biblioteca de rede (B)", m.librarySettingValue(), "", ""},
+		{"library_enabled", "Ligar junto com o aniCLI", libEnabledStr, "", ""},
+		{"library_port", "Porta da biblioteca", libraryPortLabel(m.settings.LibraryPort), "", ""},
 		{"ffmpeg_reencode", "Re-encodar vídeo (FFmpeg)", reencStr, "", ""},
 		{"ffmpeg_http_input", "FFmpeg entrada HTTP direto", httpInputStr, "", ""},
 		{"ffmpeg_skip_same_codec", "Pular mesmo codec alvo", skipSameStr, "", ""},
@@ -3196,6 +3176,10 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 			m.saveSettings("Acesso ao player: " + playerBindLabel(m.settings.PlayerBind) + " (vale para o próximo P)")
 		case "player_share_ip":
 			m.cycleShareIPSetting()
+		case "library":
+			m.openLibrary()
+		case "library_enabled":
+			m.toggleLibraryEnabled()
 		case "app_sync":
 			m.openAppSyncModal(false)
 		case "nyaa_category":
@@ -3295,6 +3279,9 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 			case "player_port":
 				m.editSettingIn.SetValue(strconv.Itoa(m.settings.PlayerPort))
 				m.editSettingIn.Placeholder = "0 = aleatória (1–65535)"
+			case "library_port":
+				m.editSettingIn.SetValue(row.value)
+				m.editSettingIn.Placeholder = "vazio = " + strconv.Itoa(library.DefaultPort)
 			case "torrent_seed_ratio":
 				m.editSettingIn.SetValue(strconv.FormatFloat(m.settings.TorrentSeedRatio, 'f', -1, 64))
 				m.editSettingIn.Placeholder = "0 = parar ao concluir, >0 = ratio, -1 = contínuo"
@@ -3320,6 +3307,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handlePlayModalKey(msg)
 	case ModalMux:
 		return m.handleMuxKey(msg)
+	case ModalLibrary:
+		return m.handleLibraryKey(msg)
 	case ModalCover:
 		if key == "esc" {
 			m.modal = ModalNone
@@ -3842,6 +3831,10 @@ func (m *Model) applySettingEdit(key, val string) error {
 			return fmt.Errorf("porta inválida %q (0 = aleatória, 1–65535)", val)
 		}
 		m.settings.PlayerPort = n
+	case "library_port":
+		if err := m.setLibraryPort(val); err != nil {
+			return err
+		}
 	}
 	m.settings = m.settings.Clamped()
 	return nil
@@ -4356,6 +4349,7 @@ func (m *Model) cancelAllJobs() {
 // queue goroutine so embedded BitTorrent/rclone sessions close sockets cleanly.
 func (m *Model) shutdown(timeout time.Duration) {
 	m.cancelAllJobs()
+	m.stopLibrary()
 	archive.CloseWarmServes()
 	if timeout <= 0 {
 		timeout = 2 * time.Second
@@ -4398,7 +4392,7 @@ func (m *Model) enterWorldsubPublicMode() tea.Cmd {
 	m.curPath = paths.WorldsubTargetPrefix + "/0:"
 	if m.wsLoaded && len(m.wsAll) > 0 {
 		m.dirLoading = false
-		m.applyListing(worldsubVirtualListingFrom(m.wsAll, m.curPath))
+		m.applyListing(catalog.WorldsubListing(m.wsAll, m.curPath))
 		return nil
 	}
 	m.dirLoading = true

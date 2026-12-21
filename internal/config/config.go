@@ -82,6 +82,13 @@ type Settings struct {
 	// (DHCP). Both describe this device's network, so they are never synced.
 	PlayerShareIP    string `json:"player_share_ip,omitempty"`
 	PlayerShareIface string `json:"player_share_iface,omitempty"`
+	// LibraryEnabled turns the library for phones and TVs (package library)
+	// on with the TUI. LibraryPort is its port (0 = the usual one) and
+	// LibraryPassword what apps sign in with, made when it is first turned
+	// on. They belong to this device's network, so they are never synced.
+	LibraryEnabled  bool   `json:"library_enabled,omitempty"`
+	LibraryPort     int    `json:"library_port,omitempty"`
+	LibraryPassword string `json:"library_password,omitempty"`
 	// MuxPresets are the saved ways of choosing tracks for a merge, and
 	// MuxPreset the one the TUI's mux window starts with ("" = none).
 	MuxPresets []MuxPreset `json:"mux_presets,omitempty"`
@@ -245,6 +252,10 @@ func (s Settings) Clamped() Settings {
 	if s.PlayerPort < 0 || s.PlayerPort > 65535 {
 		s.PlayerPort = 0
 	}
+	if s.LibraryPort < 0 || s.LibraryPort > 65535 {
+		s.LibraryPort = 0
+	}
+	s.LibraryPassword = strings.TrimSpace(s.LibraryPassword)
 	s.MuxPresets = cleanMuxPresets(s.MuxPresets)
 	s.MuxPreset = strings.TrimSpace(s.MuxPreset)
 	s.MuxTag = strings.TrimSpace(strings.Trim(strings.TrimSpace(s.MuxTag), "[]"))

@@ -5,6 +5,7 @@
 package player
 
 import (
+	"mime"
 	"path"
 	"strings"
 )
@@ -72,6 +73,9 @@ func MIMEType(name string) string {
 		return t
 	}
 	if t, ok := audioTypes[ext]; ok {
+		return t
+	}
+	if t := mime.TypeByExtension(ext); strings.HasPrefix(t, "image/") {
 		return t
 	}
 	return "application/octet-stream"

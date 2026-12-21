@@ -212,9 +212,9 @@ func TestCachedServingMatchesTheSource(t *testing.T) {
 			t.Fatalf("request %d (item %d, %d+%d): bytes differ from the source", i, item, off, n)
 		}
 	}
-	sess.cache.mu.Lock()
-	kept := len(sess.cache.chunks)
-	sess.cache.mu.Unlock()
+	sess.streams.cache.mu.Lock()
+	kept := len(sess.streams.cache.chunks)
+	sess.streams.cache.mu.Unlock()
 	if kept > 3 {
 		t.Fatalf("cache holds %d chunks, budget is 3", kept)
 	}

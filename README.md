@@ -14,6 +14,8 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
 - **Assistir em players externos (`anicli play` / tecla `P`)**:
   - Servidor HTTP local com token aleatório nas URLs, **busca (HTTP Range)** e **playlist M3U** que entrega vídeos de **todas as fontes** — Anitsu Cloud, World Cloud, arquivos locais, remotos `rclone`, entradas de contêineres `.tar.enc` (descriptografia AES sob demanda com busca instantânea) e torrents do Nyaa (download sob demanda priorizando o trecho que o player pede) — para **mpv, VLC, IINA, Celluloid, MX Player, mpv-android, Just Player** etc.
   - Detecta o player automaticamente (no Termux abre o app de vídeo do Android via intent, com a playlist dos próximos episódios), aceita comando próprio (`player_cmd`, com `{url}`, `{mime}`, `{title}`) e libera a rede local com `--lan` / `player_bind lan` para assistir na TV/celular. Nada é gravado em disco, exceto o cache temporário de torrents, apagado ao parar; o trecho recém-servido fica em RAM, para trocas de legenda/áudio sem travar.
+- **Biblioteca no celular e na TV (`anicli library` / tecla `B`)**:
+  - Pasta de rede (**SMB** e **WebDAV**) só de leitura, com senha e endereço fixo: apps como mpvRex, Kodi, Infuse ou nPlayer navegam no Anitsu, no World Cloud, no **backup** (cada `.tar.enc` aparece como uma pasta comum), nas listas e nos baixados, e tocam direto da fonte, um episódio atrás do outro (veja [Biblioteca no celular e na TV](#biblioteca-no-celular-e-na-tv)).
 - **Upload local (`anicli upload` / `[7] Local`) e Fontes Mistas com posicionamento (`=> destino`)**:
   - Envia pastas/arquivos locais diretamente para `.tar.enc` (`anicli upload` ou `U`/`7`), ou combina itens **Anitsu**, **Locais**, **Remoto** (`remote:<arq.tar.enc>|<subcaminho>`) **Nyaa** (`nyaa:<fonte>|<subcaminho>`) e **AnimeTosho** (`tosho:<id>|<subcaminho>`) no mesmo lote/lista.
 - **Personalização completa de layout de contêiner/pastas**:
@@ -114,6 +116,11 @@ GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
 ./anicli play --ip tailscale0 "Animes/Letra F/Frieren"          # URLs com o IP do Tailscale (IP ou interface; implica --lan)
 ./anicli config set player_share_ip tailscale0                  # fixa o IP das URLs na rede (auto = rota padrão)
 ./anicli config set player_cmd "mpv --fs"                       # auto | none | android | comando com {url}
+
+# Biblioteca (SMB e WebDAV) para o celular/TV: acervo, backup (.tar.enc abertos), listas e baixados
+./anicli library                                                # mostra endereço, porta, usuário e senha para o app
+./anicli library --ip tailscale0                                # endereço do Tailscale (IP ou interface)
+./anicli config set library_enabled true                        # liga junto com a TUI
 
 # Calcular tamanho total de vídeos/pastas/listas na nuvem (sem baixar arquivos)
 ./anicli size "Animes/Letra R/Re-Zero"
@@ -221,6 +228,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `p` / `i` / `r` / `v` / `O` / `g` *(Remoto)* | Espiar `.tar.enc` / inspecionar / restaurar (c/ capas & OST) / baixar capa / baixar capa+OST / trocar pasta |
 | `P` | **Assistir** no player externo: no episódio em foco toca dele em diante (com os próximos da pasta); também pastas, seleção, listas, Catálogo, MAL, Nyaa, Remoto e Peek (`.tar.enc`/torrent). Na janela ▶: `Enter` toca daqui, `o` só este, `y`/`Y` copia URL/playlist, `I` todas as URLs, `x` para, `Esc` deixa em segundo plano |
 | `p` / `x` / `u` / `c` / `Enter` *(Transf.)* | Pausar-retomar / cancelar (ou parar a reprodução ▶) / priorizar fila / limpar concluídas / reabrir a janela ▶ |
+| `B` | **Biblioteca** no celular/TV (SMB ou WebDAV): `Enter` liga/desliga, `y` copia a URL, `i` troca o IP, `n` troca a senha, `a` liga junto com o aniCLI (veja [abaixo](#biblioteca-no-celular-e-na-tv)) |
 | `M` | **Juntar faixas** (`mux`): vídeo de um item, áudio e legendas de outros. `M` abre a janela com o item em foco (ou os marcados, inclusive no Peek) em mãos e `Enter` dá um papel a ele; as fontes ficam guardadas enquanto você busca a próxima em outra aba, e a predefinição (`←→` na primeira linha) escolhe as faixas (veja [abaixo](#juntar-faixas-de-arquivos-diferentes-mux)) |
 | `Ctrl+P` / `:` | Paleta de comandos: busca difusa (sem acentos) por qualquer ação da aba atual, global ou troca de aba |
 | `?` / `Esc` / `q` | Ajuda completa (gerada dos atalhos, aba atual primeiro) / limpar filtro ou fechar modal / sair (pede confirmação se houver transferência ativa) |
@@ -236,6 +244,30 @@ Ações destrutivas — sair com transferência ativa, sair da conta, excluir li
 - **TV/celular na rede**: `--lan` ou `player_bind lan` (alterna com `Enter` em `9 Config.`) abre o servidor na rede local e mostra as URLs com o IP do dispositivo, mais uma página simples (`/<token>/`) para navegadores de TV. Fora desse modo, só o próprio dispositivo acessa.
 - **Qual IP vai no link**: por padrão, o da rota padrão. Quando a TV/celular chega por outra rede (Tailscale, Wi-Fi com VPN ligada, ponte do WSL ou Docker), `i` na janela ▶ alterna entre os IPs deste dispositivo e `y`/`Y` passam a copiar a URL/playlist com o escolhido; `I` lista todos. A escolha fica salva (`player_share_ip`, também em `9 Config.` › IP do link) e vale para as próximas sessões; se o IP mudar (DHCP), segue a mesma interface. No CLI: `--ip <IP|interface>`. Não é sincronizada entre dispositivos.
 - **Termux**: para sessões longas com o app de vídeo em primeiro plano, rode `termux-wake-lock` antes, para o Android não suspender o Termux.
+
+## Biblioteca no celular e na TV
+
+`P` manda um vídeo para o player; a biblioteca faz o contrário: o app do celular ou da TV escolhe. Ligue com `B` na TUI (ou `anicli library`) e adicione uma conexão no app uma vez só: o endereço, a porta e a senha não mudam.
+
+No mpvRex: **Rede** › **Adicionar conexão**, protocolo **SMB**, e copie os campos da janela:
+
+| Campo | Valor |
+| --- | --- |
+| Endereço host/IP | o IP mostrado (`i` troca, ex.: para o do Tailscale) |
+| Porta | `8730` (no lugar da `445` que o app sugere) |
+| Caminho | `anicli` |
+| Nome de usuário | `anicli` |
+| Senha | a mostrada na janela |
+
+Deixe **Acesso anônimo** desmarcado.
+
+- **SMB ou WebDAV**: os dois funcionam na mesma porta, com o mesmo caminho, usuário e senha. No mpvRex, use **SMB**: é só nele que o app põe os outros episódios da pasta na fila, com próximo, anterior e o seguinte começando sozinho (no WebDAV ele toca um arquivo e volta para a lista). O WebDAV serve para os apps sem SMB, ou que não deixam mudar a porta dele.
+- **O que aparece**: `Anitsu` (com login), `World Cloud`, `Backup` (o `default_remote`), `Listas` e `Baixados`. Um `.tar.enc` aparece como uma pasta, com todas as [partes](#contêineres-em-partes) juntas, e só os trechos pedidos são baixados e decifrados. Torrents das listas ficam de fora: para eles, use `P`.
+- **Duas senhas**: a que o app pede (`library_password`) é criada na primeira vez, só com letras e números fáceis de digitar. A dos contêineres continua sendo a de sempre (`default_password`, `ANICLI_PASSWORD` ou `--ask-password`), fica no aniCLI e nunca vai para o app.
+- **Segurança**: só leitura (nada pode ser apagado ou enviado por ela), sempre com senha. A conexão não é criptografada, então use em redes suas: Wi-Fi de casa ou Tailscale.
+- **Nomes**: `#`, `?`, `%`, `+` e `\` aparecem como `＃`, `？`, `％`, `＋` e `＼`, porque alguns apps não conseguem abrir endereços com eles. Os arquivos não são renomeados.
+- **Pastas atualizadas**: a nuvem é relida a cada 10 min, o backup a cada 1 min, e listas e baixados na hora. Se uma pasta não abrir, a janela da biblioteca mostra o motivo; se ela demorar demais e o app desistir, abra de novo: a leitura continua em segundo plano. A primeira abertura do `World Cloud` leva uns 10 s.
+- **Ficar ligada**: a da TUI desliga quando ela fecha. Para mantê-la ligada, deixe `anicli library` rodando (`tmux`, serviço…). Só uma por porta; `library_port` muda a porta. Nada disso é sincronizado entre dispositivos.
 
 ## Juntar faixas de arquivos diferentes (`mux`)
 
