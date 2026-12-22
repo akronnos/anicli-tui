@@ -15,6 +15,7 @@ import (
 
 	"anicli-tui/internal/appsync"
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/backup"
 	"anicli-tui/internal/compare"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/mux"
@@ -176,16 +177,45 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 		{"remotes, one over its limit", func(m *Model) {
 			m.settings.DefaultRemote, m.settings.ExtraRemotes = "gdrive:Animes", []string{"dropbox:Animes"}
 			m.openRemotes()
-			m.remotes.room = map[string]string{"gdrive:Animes": roomLabel(archive.Space{Free: 14 << 30, Total: 15 << 30, Used: 1 << 30, Trashed: 2 << 20}, nil), "dropbox:Animes": roomLabel(archive.Space{Total: 15 << 30, Used: 1772 << 30, Trashed: 620 << 30}, nil)}
+			m.remotes.room = map[string]remoteRoom{"gdrive:Animes": roomOf(archive.Space{Free: 14 << 30, Total: 15 << 30, Used: 1 << 30, Trashed: 2 << 20}, nil), "dropbox:Animes": roomOf(archive.Space{Total: 15 << 30, Used: 1772 << 30, Trashed: 620 << 30}, nil)}
 		}},
 		{"inspect torrent", func(m *Model) { m.modal, m.inspectLoading, m.inspectTarget = ModalInspect, true, "nyaa:12" }},
 		{"play", func(m *Model) { m.modal = ModalPlay }},
 		{"remotes", func(m *Model) {
 			m.settings.DefaultRemote, m.settings.ExtraRemotes = "gdrive:Animes", []string{"gdrive-da-outra-conta:Animes"}
 			m.openRemotes()
-			m.remotes.room = map[string]string{"gdrive:Animes": "1,20 GiB livres de 15,00 GiB", "gdrive-da-outra-conta:Animes": "espaço livre desconhecido"}
+			m.remotes.room = map[string]remoteRoom{"gdrive:Animes": {said: "1,20 GiB livres de 15,00 GiB"}, "gdrive-da-outra-conta:Animes": {said: "espaço livre desconhecido"}}
 		}},
 		{"remotes adding", func(m *Model) { m.openRemotes() }},
+		{"trash", func(m *Model) { trashScreen(m) }},
+		{"trash, all told", func(m *Model) { trashScreen(m); m.trash.found.stage = trashTold }},
+		{"trash, before the backup", func(m *Model) {
+			trashScreen(m)
+			m.trash.found.stage = trashWaits
+			m.backup.done, m.backup.total = 3, 34
+			m.backup.inv = &backup.Inventory{Containers: []backup.Container{{Name: "The_Eminence_in_Shadow_2nd.tar.enc", Found: 120}}}
+		}},
+		{"trash, not compared", func(m *Model) {
+			trashScreen(m)
+			f := m.trash.found
+			f.stage, f.unread, f.trash.Crypt, f.trash.Whole = trashTold, "Não sei se o backup tem o que há nestes contêineres. Não deu para ler o backup: tempo esgotado", true, false
+			f.fates.Store(nil)
+		}},
+		{"trash, asked again", func(m *Model) { trashScreen(m); m.askEmptyTrash() }},
+		{"trash being emptied", func(m *Model) { trashScreen(m); m.trash.going = true }},
+		{"trash that changed", func(m *Model) {
+			trashScreen(m)
+			m.trash.failed = "Não deu para esvaziar: " + archive.ErrChanged.Error()
+		}},
+		{"trash, not there", func(m *Model) { trashScreen(m); m.trash.found = &trashFound{err: archive.ErrNoTrash} }},
+		{"trash, empty", func(m *Model) { trashScreen(m); m.trash.found = new(trashFound) }},
+		{"trash, being listed", func(m *Model) { trashScreen(m); m.trash.found = nil }},
+		{"remotes, one just emptied", func(m *Model) {
+			m.settings.DefaultRemote = "gdrive:Animes"
+			m.openRemotes()
+			m.remotes.room = map[string]remoteRoom{"gdrive:Animes": roomOf(archive.Space{Total: 15 << 30, Used: 1772 << 30, Trashed: 620 << 30}, nil)}
+			m.remotes.emptied = map[string]time.Time{"gdrive:Animes": time.Now()}
+		}},
 		{"watching", func(m *Model) {
 			m.watch = watch.New(filepath.Join(t.TempDir(), "watch.json"), nil)
 			m.watch.Put(watch.Episode{Anime: "Kage no Jitsuryokusha ni Naritakute! 2nd Season", Rel: "S2/ep05.mkv", Season: 2, Number: "5", Watched: true})
@@ -276,6 +306,32 @@ func deleteScreen(m *Model, trash, mixed bool) {
 			glyphArchive + " Outro.tar.enc · 1.0 GiB", "  ? Mudou depois que foi lido, então não sei o que há nele. D lê de novo."}},
 		{name: "SG.tar.enc", where: "gdrive:Animes/Letra S", err: errors.New("está em uso: ↓ Steins;Gate")},
 	}}}
+}
+
+// trashScreen has a trash with something of each kind.
+func trashScreen(m *Model) {
+	m.settings.DefaultRemote = "gdrive-da-outra-conta:Animes"
+	m.modal = ModalTrash
+	f := &trashFound{stage: trashReads, trash: archive.Trash{Root: "gdrive-da-outra-conta:", Whole: true, Files: make([]archive.RemoteEntry, 107)}, hidden: 3 << 30,
+		missing: []string{"gdrive-da-outra-conta:Animes/Letra K/[Shadow_Garden]_Kage_no_Jitsuryokusha_ni_Naritakute!.tar.enc"},
+		ours:    []trashPlace{{"Animes/", 15, 384 << 20}}, rest: []trashPlace{{"Uploads/", 68, 213 << 30}, {"Uma apresentação da faculdade com um nome bem comprido.pptx", 1, 5 << 30}}}
+	in := []string{"gdrive-da-outra-conta:Animes/Letra K/Kage_no_Jitsuryokusha_ni_Naritakute!_2nd_Season.tar.enc"}
+	g := &backup.Group{Title: "Kage no Jitsuryokusha ni Naritakute! 2nd season"}
+	read := backup.Container{Read: true}
+	fates := []backup.Fate{
+		{Container: read, Seasons: []backup.SeasonFate{{Group: g, Has: 1, Lost: []string{"1"}}}, Extras: 20, Other: 4 << 30},
+		{Container: backup.Container{Err: "outra senha, ou o arquivo está incompleto"}},
+		{Container: read, Kept: 20, KeptIn: in, Other: 4 << 30},
+		{Container: read, Seasons: []backup.SeasonFate{{Group: g, Has: 1, In: in, Other: &backup.Share{Episodes: []string{"1"}, Size: 10 << 30, Release: "[Emmid & Ot4co] [BD 1080p]"}}}},
+		{Container: read, Seasons: []backup.SeasonFate{{Group: g, Has: 1, In: in}}},
+		{Container: read, Seasons: []backup.SeasonFate{{Group: g, Has: 1, In: in}}},
+		{},
+	}
+	for range fates {
+		f.containers = append(f.containers, archive.RemoteEntry{Name: "[Shadow_Garden]_Kage_no_Jitsuryokusha_ni_Naritakute!_2nd_Season_[BDRip_1080p_HEVC_FLAC].tar.enc", RelPath: "Animes/Letra K/X.tar.enc", Size: 45 << 30, ModTime: time.Now()})
+	}
+	f.fates.Store(&backup.TrashFates{Fates: fates, Read: 6, Doubt: in, Slow: backup.Slow([]backup.Container{{Name: "The_Eminence_in_Shadow_2nd.tar.enc", Found: 120}})})
+	m.trash = trashState{remote: "gdrive-da-outra-conta:Animes", stop: func() {}, found: f}
 }
 
 func TestTransferCardsShowWholeMessages(t *testing.T) {

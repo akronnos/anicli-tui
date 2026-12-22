@@ -603,6 +603,7 @@ func (m *Model) isAnimating() bool {
 		(m.modal == ModalCompare && (m.compare.searching || m.compare.reading() > 0)) ||
 		(m.modal == ModalBackup && (m.backup.feed != nil || m.backup.finding)) ||
 		(m.modal == ModalDelete && (m.del.found == nil || m.del.total > 0)) ||
+		(m.modal == ModalTrash && (m.trash.found == nil || m.trash.going || m.trash.found.stage != trashTold)) ||
 		(m.modal == ModalCover && len(m.cover.loading) > 0) // viewer spinner
 }
 

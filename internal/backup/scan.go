@@ -200,7 +200,7 @@ func Scan(ctx context.Context, opts Options) (cs []Container, warning string, er
 				return
 			}
 			last := time.Now()
-			files, err := read(ctx, target, size, opts, func(found int) {
+			files, err := read(ctx, target, size, false, opts, func(found int) {
 				if time.Since(last) < tellSlow {
 					return
 				}
@@ -233,12 +233,12 @@ func Scan(ctx context.Context, opts Options) (cs []Container, warning string, er
 	return cs, warning, nil
 }
 
-// read lists the videos inside a container.
-func read(ctx context.Context, target string, size int64, opts Options, onFound func(files int)) ([]File, error) {
+// read lists the videos inside a container, or alone in just that file of it.
+func read(ctx context.Context, target string, size int64, alone bool, opts Options, onFound func(files int)) ([]File, error) {
 	if opts.Password == "" {
 		return nil, errors.New("falta a senha")
 	}
-	idx, err := archive.Peek(ctx, target, archive.PeekOptions{Password: opts.Password, RcloneBin: opts.RcloneBin, RcloneFlags: opts.RcloneFlags, KnownSize: size, Once: true,
+	idx, err := archive.Peek(ctx, target, archive.PeekOptions{Password: opts.Password, RcloneBin: opts.RcloneBin, RcloneFlags: opts.RcloneFlags, KnownSize: size, Once: true, Alone: alone,
 		OnEntry: func(n int, _ crypto.TarEntryMeta) { onFound(n) }})
 	switch {
 	case errors.Is(err, crypto.ErrInvalidPadding), errors.Is(err, crypto.ErrInvalidHeader):

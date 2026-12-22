@@ -213,6 +213,9 @@ func entryKey(p string) string {
 // per entry instead of the whole archive. Parts added to the container are
 // listed with it.
 func Peek(ctx context.Context, target string, opts PeekOptions) (*ArchiveIndex, error) {
+	if opts.Alone {
+		return peekFile(ctx, target, opts)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	return peekWithParts(ctx, target, opts, partsLater(ctx, target, opts.RcloneBin, opts.RcloneFlags))

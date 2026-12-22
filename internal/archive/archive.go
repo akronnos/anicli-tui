@@ -59,6 +59,8 @@ type PeekOptions struct {
 	// Once is for going through many containers: no rclone is left running
 	// for the folder of each.
 	Once bool
+	// Alone reads just this file, without looking for the container's parts.
+	Alone bool
 }
 
 // peekFile reads the index of one container file.

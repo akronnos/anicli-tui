@@ -292,7 +292,7 @@ func (m *Model) handleBackup(msg msgBackup) tea.Cmd {
 	if msg.catalogs != b.catalogs {
 		cmds = append(cmds, m.cmdSortBackup(false))
 	}
-	return tea.Batch(cmds...)
+	return tea.Batch(append(cmds, m.judgeTrash())...)
 }
 
 // askSeasons asks AniList about what is known of the backup, unless it was

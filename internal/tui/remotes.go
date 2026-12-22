@@ -20,13 +20,21 @@ type remotesState struct {
 	cur    int
 	adding bool
 	in     textinput.Model
-	room   map[string]string // what each one says of its space
+	room   map[string]remoteRoom
 	seq    int
+
+	emptied map[string]time.Time // remotes whose trash was emptied, and when
+}
+
+// remoteRoom is what a remote says of its space.
+type remoteRoom struct {
+	said  string
+	trash int64 // in the trash
 }
 
 type msgRemoteRoom struct {
 	seq  int
-	room map[string]string
+	room map[string]remoteRoom
 }
 
 func (m *Model) openRemotes() tea.Cmd {
@@ -57,23 +65,17 @@ func (m *Model) addRemoteInput() {
 func (m *Model) cmdRemoteRoom() tea.Cmd {
 	m.remotes.seq++
 	seq, remotes := m.remotes.seq, m.settings.Remotes()
-	ctx, bin, flags := m.ctx, m.settings.RcloneBin, slices.Clone(m.settings.RcloneFlags)
-	ask := m.remoteSpaceFn
-	if ask == nil {
-		ask = func(ctx context.Context, remote string) (archive.Space, error) {
-			return archive.RemoteSpace(ctx, remote, bin, flags)
-		}
-	}
+	ctx, ask := m.ctx, m.spaceFn()
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		said := make([]string, len(remotes))
+		said := make([]remoteRoom, len(remotes))
 		var wg sync.WaitGroup
 		for i, r := range remotes {
-			wg.Go(func() { said[i] = roomLabel(ask(ctx, r)) })
+			wg.Go(func() { said[i] = roomOf(ask(ctx, r)) })
 		}
 		wg.Wait()
-		room := make(map[string]string)
+		room := make(map[string]remoteRoom)
 		for i, r := range remotes {
 			room[r] = said[i]
 		}
@@ -81,14 +83,25 @@ func (m *Model) cmdRemoteRoom() tea.Cmd {
 	}
 }
 
-func roomLabel(s archive.Space, err error) string {
+// spaceFn asks a remote for its space.
+func (m *Model) spaceFn() func(ctx context.Context, remote string) (archive.Space, error) {
+	if m.remoteSpaceFn != nil {
+		return m.remoteSpaceFn
+	}
+	bin, flags := m.settings.RcloneBin, slices.Clone(m.settings.RcloneFlags)
+	return func(ctx context.Context, remote string) (archive.Space, error) {
+		return archive.RemoteSpace(ctx, remote, bin, flags)
+	}
+}
+
+func roomOf(s archive.Space, err error) remoteRoom {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		return "não respondeu"
+		return remoteRoom{said: "não respondeu"}
 	case err != nil:
-		return "espaço livre desconhecido"
+		return remoteRoom{said: "espaço livre desconhecido"}
 	}
-	return s.String()
+	return remoteRoom{s.String(), s.Trashed}
 }
 
 // changeRemotes saves a change to the remotes and has the browser start over.
@@ -163,6 +176,10 @@ func (m *Model) handleRemotesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		} else if r.cur > 0 && m.changeRemotes((*config.Settings).SetDefaultRemote, focused, "Os animes novos vão para "+focused) {
 			r.cur = 0
 		}
+	case "e", "E":
+		if focused != "" {
+			return m, m.openTrash(focused)
+		}
 	case "x", "delete":
 		if focused == "" {
 			break
@@ -205,12 +222,15 @@ func (m *Model) viewRemotesModal(w, h, boxW, innerW int) string {
 			star = "★ "
 		}
 		row(i, star+remote)
-		if room := r.room[remote]; room != "" {
-			lines = append(lines, styleDim.Render("    "+room))
-		} else {
-			lines = append(lines, styleDim.Render("    vendo o espaço…"))
+		room := r.room[remote]
+		lines = append(lines, styleDim.Render("    "+nonEmptyStr(room.said, "vendo o espaço…")))
+		if at, ok := r.emptied[remote]; ok && room.trash > 0 {
+			lines = append(lines, styleDim.Render("    lixeira esvaziada às "+at.Format("15:04")+": o Google libera o espaço aos poucos"))
 		}
 		if !r.adding && r.cur == i {
+			if room.trash > 0 {
+				lines = append(lines, "    "+styleKey.Render("e")+styleMuted.Render(" Ver e esvaziar a lixeira"))
+			}
 			keep.last = len(lines) - 1
 		}
 	}

@@ -80,11 +80,16 @@ func (d Deletion) Size() (n int64) {
 	return n
 }
 
+// signOf changes whenever a file does.
+func signOf(f RemoteEntry) string {
+	return fmt.Sprintf("%s|%d|%d", f.RemotePath, f.Size, f.ModTime.Unix())
+}
+
 func (d Deletion) same(o Deletion) bool {
 	files := func(d Deletion) []string {
 		var out []string
 		for _, f := range d.Files() {
-			out = append(out, fmt.Sprintf("%s|%d|%d", f.RemotePath, f.Size, f.ModTime.Unix()))
+			out = append(out, signOf(f))
 		}
 		slices.Sort(out)
 		return out
@@ -266,61 +271,87 @@ func atOnce(n int, f func(i int)) {
 	wg.Wait()
 }
 
-var remoteTypes sync.Map // name of a remote, with the flags -> [2]string: its type, and the remote it is over
+var remoteConfigs sync.Map // name of a remote, with the flags -> remoteConfig
+
+// remoteConfig is what matters here of a remote's configuration.
+type remoteConfig struct {
+	kind   string
+	over   string // the remote that it is over
+	shared bool   // it is a shared drive
+}
 
 // HasTrash reports whether what is deleted from target can be brought back
 // for a while: whether it is on Google Drive, maybe under another remote that
 // encrypts it or renames it. Other services have their own rules, which
 // rclone can't be told to go by.
 func HasTrash(ctx context.Context, target, rcloneBin string, rcloneFlags []string) bool {
-	for range 5 { // a remote may be over itself
-		spec, _, ok := splitRcloneRemoteSpec(target)
-		if !ok || strings.Contains(spec, "use_trash=false") {
-			return false
-		}
-		name, _, _ := strings.Cut(strings.Trim(spec, ":"), ",")
-		kind := name
-		if !strings.HasPrefix(spec, ":") {
-			kind, target = remoteType(ctx, name, rcloneBin, rcloneFlags)
-		}
-		switch kind {
-		case "drive":
-			return true
-		case "crypt", "alias", "chunker", "compress", "hasher", "cache":
-			if strings.HasPrefix(spec, ":") {
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return false
+	_, ok := driveOf(ctx, target, rcloneBin, rcloneFlags)
+	return ok
 }
 
-func remoteType(ctx context.Context, name, rcloneBin string, rcloneFlags []string) (kind, over string) {
+// onDrive is where on Google Drive something is.
+type onDrive struct {
+	target string
+	shared bool // in a shared drive, which isn't of an account
+	crypt  bool // under names that rclone encrypted
+}
+
+// driveOf finds where on Google Drive target is: itself, or what the remote
+// it is on is over.
+func driveOf(ctx context.Context, target, rcloneBin string, rcloneFlags []string) (at onDrive, ok bool) {
+	for range 5 { // a remote may be over itself
+		spec, _, isRemote := splitRcloneRemoteSpec(target)
+		if !isRemote || strings.Contains(spec, "use_trash=false") {
+			return at, false
+		}
+		name, _, _ := strings.Cut(strings.Trim(spec, ":"), ",")
+		c := remoteConfig{kind: name}
+		if !strings.HasPrefix(spec, ":") {
+			c = configOf(ctx, name, rcloneBin, rcloneFlags)
+		}
+		switch c.kind {
+		case "drive":
+			at.target = target
+			at.shared = c.shared || strings.Contains(spec, "team_drive") || hasRcloneFlagPrefix(rcloneFlags, "--drive-team-drive")
+			return at, true
+		case "crypt", "alias", "chunker", "compress", "hasher", "cache":
+			if strings.HasPrefix(spec, ":") {
+				return at, false
+			}
+			target, at.crypt = c.over, at.crypt || c.kind == "crypt"
+		default:
+			return at, false
+		}
+	}
+	return at, false
+}
+
+func configOf(ctx context.Context, name, rcloneBin string, rcloneFlags []string) (c remoteConfig) {
 	flags := filterReadFlags(rcloneFlags)
 	key := name + "\x00" + strings.Join(flags, "\x00")
-	if t, ok := remoteTypes.Load(key); ok {
-		t := t.([2]string)
-		return t[0], t[1]
+	if known, ok := remoteConfigs.Load(key); ok {
+		return known.(remoteConfig)
 	}
 	bin, err := resolveRcloneBin(rcloneBin)
 	if err != nil {
-		return "", ""
+		return c
 	}
 	// Without the passwords and tokens, which nobody asked for.
 	out, err := childproc.Output(exec.CommandContext(ctx, bin, append([]string{"config", "redacted", name}, flags...)...))
 	if err != nil {
-		return "", ""
+		return c
 	}
 	for line := range strings.Lines(string(out)) {
-		switch k, v, _ := strings.Cut(line, "="); strings.TrimSpace(k) {
+		k, v, _ := strings.Cut(line, "=")
+		switch v = strings.TrimSpace(v); strings.TrimSpace(k) {
 		case "type":
-			kind = strings.TrimSpace(v)
+			c.kind = v
 		case "remote":
-			over = strings.TrimSpace(v)
+			c.over = v
+		case "team_drive":
+			c.shared = v != "" // it is said to be there, not what it is
 		}
 	}
-	remoteTypes.Store(key, [2]string{kind, over})
-	return kind, over
+	remoteConfigs.Store(key, c)
+	return c
 }

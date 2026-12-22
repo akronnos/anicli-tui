@@ -283,7 +283,9 @@ func parseRcloneTime(raw string) time.Time {
 	return time.Time{}
 }
 
-func isInternalSyncEntry(rel string) bool {
+// IsOwnFile reports whether a path is of a file, or in a folder, that aniCLI
+// makes for itself: the sync, temporary files, those of a benchmark.
+func IsOwnFile(rel string) bool {
 	parts := strings.Split(strings.Trim(strings.ReplaceAll(rel, "\\", "/"), "/"), "/")
 	for _, p := range parts {
 		if strings.HasPrefix(strings.ToLower(p), ".anicli") {
@@ -406,7 +408,7 @@ func listedEntries(remoteDir string, items []rcloneLSJSONItem, opts ListOptions)
 		}
 		isArch := !it.IsDir && IsArchiveName(name)
 		if !opts.IncludeAll {
-			if isInternalSyncEntry(rel) {
+			if IsOwnFile(rel) {
 				continue
 			}
 			if it.IsDir && opts.Recursive {

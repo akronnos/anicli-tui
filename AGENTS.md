@@ -15,6 +15,7 @@
 - `compare` (`F` in the TUI) reads one episode per source, torrents included, tells editions apart by episode length and suggests what to merge
 - `backup` (`D` in the TUI) compares the containers' contents with the MAL list: what is missing, incomplete, stored twice or in two releases; what is backed up gets a ☁ in the lists (`internal/backup`)
 - delete (`x` in the Remoto and Local tabs and on what the backup has twice): asks first, says what is nowhere else, uses Google Drive's trash unless told otherwise
+- emptying that trash (`e` in the remotes window, `o`): compares what is in it with the backup first (`internal/backup/trash.go`) and asks twice, as it is the whole account's
 - season folders get their own cover and episode count from AniList (`internal/seasons`); the catalog has one entry per anime
 - remote backup directory mirrors Anitsu's structure (`0-9`, `Letra A`..`Letra Z`)
 - option to download/stream OST into `<Anime>/OST/*` alongside episodes (`<Anime>/<Season>/OST/*` for multi-season anime, matched by season number or year)

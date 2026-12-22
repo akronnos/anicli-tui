@@ -90,6 +90,7 @@ const (
 	ModalBackup
 	ModalQueuePass
 	ModalDelete
+	ModalTrash
 )
 
 type TransferJob struct {
@@ -498,6 +499,7 @@ type Model struct {
 	compare            compareState
 	backup             backupState
 	del                deleteState
+	trash              trashState
 	deleting           int                                                             // deletions going on, in the window or not
 	remoteSpaceFn      func(ctx context.Context, remote string) (archive.Space, error) // nil: archive.RemoteSpace (tests swap it)
 	remoteEntries      []archive.RemoteEntry
@@ -1675,6 +1677,16 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case msgDeleted:
 		return m, m.handleDeleted(msg)
+
+	case msgTrashFound:
+		return m, m.handleTrashFound(msg)
+
+	case msgTrashRead:
+		m.handleTrashRead(msg)
+		return m, nil
+
+	case msgTrashEmptied:
+		return m, m.handleTrashEmptied(msg)
 
 	case msgCompareFound:
 		m.handleCompareFound(msg)
@@ -3464,6 +3476,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleQueuePassKey(msg)
 	case ModalDelete:
 		return m.handleDeleteKey(msg)
+	case ModalTrash:
+		return m.handleTrashKey(msg)
 	case ModalCover:
 		if key == "esc" {
 			m.modal = ModalNone

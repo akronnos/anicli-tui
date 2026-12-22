@@ -250,7 +250,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `d` / `s` / `S` / `v` / `w` | Baixar (abre opções de capa/OST/FFmpeg) / Stream `.tar.enc` (`S` opções) / baixar capas / salvar lista |
 | `Y` / `y` *(Listas/Login)* | Sync criptografado do aplicativo (listas, configurações e sessões via rclone) |
 | `W` *(Login)* / `Enter` | Entrar no World Cloud (público, sem login) / Entrar com Discord OAuth |
-| `o` *(Remoto)* | Remotos do backup: ver o espaço livre e o que está na lixeira, adicionar, tirar e escolher o padrão |
+| `o` *(Remoto)* | Remotos do backup: ver o espaço livre, adicionar, tirar, escolher o padrão e [esvaziar a lixeira](#esvaziar-a-lixeira) (`e`) |
 | `p` / `i` / `r` / `v` / `O` / `g` *(Remoto)* | Espiar `.tar.enc` / inspecionar / restaurar (c/ capas & OST) / baixar capa / baixar capa+OST / trocar pasta |
 | `P` | **Assistir** no player externo: no episódio em foco toca dele em diante (com os próximos da pasta); também pastas, seleção, listas, Catálogo, MAL, Nyaa, Remoto e Peek (`.tar.enc`/torrent). Na janela ▶: `Enter` toca daqui, `o` só este, `y`/`Y` copia URL/playlist, `I` todas as URLs, `x` para, `Esc` deixa em segundo plano |
 | `p` / `x` / `u` / `c` / `Enter` *(Transf.)* | Pausar-retomar / cancelar (ou parar a reprodução ▶) / priorizar fila / limpar concluídas / reabrir a janela ▶ |
@@ -397,6 +397,15 @@ Letra F/Frieren.part2.tar.enc    ← o que foi adicionado depois
 - **O que ele não apaga**: a pasta do backup, a pasta de downloads, a sua pasta pessoal, as pastas do próprio aniCLI, discos montados e qualquer pasta que tenha uma delas dentro. Também não apaga o que uma transferência ou o player está usando, nem o que mudou depois que a janela abriu.
 - **O que ele avisa**: que a biblioteca abriu aquilo há pouco (alguém pode estar assistindo no celular), que a fila de transferências ainda precisa dele e, no aparelho, que ele fica fora da pasta de downloads.
 
+### Esvaziar a lixeira
+
+O que vai para a lixeira do Google Drive continua ocupando espaço por 30 dias. Para liberar antes, abra `o` na aba Remoto e tecle `e` no remoto.
+
+- **Antes de perguntar**, a janela lê os contêineres que estão na lixeira e compara com o backup: `✗` são os que têm episódios que não estão no backup, `✓` os que são iguais ao que está nele, ou outra versão. O que não é do aniCLI aparece à parte. Um contêiner antigo, sem índice, pode levar minutos para ser lido, só na primeira vez.
+- **Vale para a conta toda**: vai embora também o que você apagou pelo site ou por outro programa. Num drive compartilhado, só o que foi apagado da pasta do backup.
+- **Não tem volta**, por isso pergunta duas vezes. Para ficar com alguma coisa, restaure antes em drive.google.com, na Lixeira. Se algo novo chegar lá com a janela aberta, nada é apagado, e ela pede para conferir de novo.
+- **O espaço** é liberado aos poucos pelo Google, de minutos a alguns dias.
+
 ## Backup em vários remotos
 
 Quando o espaço de um remoto acaba, ponha outro no backup, com `anicli remotes add gdrive2:Animes`, com `o` na aba Remoto ou em `9 Config.` › *Outros remotos do backup*. Ele precisa existir no `rclone` (`rclone config`), e a pasta é criada no primeiro envio. Com um remoto só, nada muda.
@@ -404,7 +413,7 @@ Quando o espaço de um remoto acaba, ponha outro no backup, com `anicli remotes 
 - **Juntos na leitura**: a aba Remoto, a biblioteca, `remote ls`, `peek`, `restore` e `play` mostram as pastas de todos como se fossem uma. Na aba Remoto, o que não está só no padrão traz o nome do remoto (`g2`, `gdrive+g2`). `remote ls gdrive2:Animes`, ou com `--remote`, lista só aquele.
 - **Para onde vai um envio**: um anime novo vai para o remoto padrão (★). O que falta de um anime que já está no backup vai para onde ele recebeu a última parte. `--remote`, ou `←→` no destino da janela de envio, escolhe outro só para aquele envio.
 - **Anime dividido**: as [partes](#contêineres-em-partes) de um contêiner podem ficar em remotos diferentes e abrem como um só. Se dois remotos já tinham o mesmo contêiner, os dois também contam como um. `--if-exists replace` deixa só o novo e apaga as partes antigas em todos os remotos.
-- **Espaço**: com mais de um remoto, o envio que não cabe para antes de começar e diz em quais ele cabe (com re-encode ligado, ou num serviço que não informa o espaço, não dá para saber antes). Um remoto acima do limite, como uma conta que perdeu o plano pago, não aceita envio nenhum: a lista de remotos diz isso, e quanto dele está na lixeira.
+- **Espaço**: com mais de um remoto, o envio que não cabe para antes de começar e diz em quais ele cabe (com re-encode ligado, ou num serviço que não informa o espaço, não dá para saber antes). Um remoto acima do limite, como uma conta que perdeu o plano pago, não aceita envio nenhum: a lista de remotos diz isso, e quanto dele está na lixeira (`e` [esvazia](#esvaziar-a-lixeira)).
 - **Remoto fora do ar**: os outros continuam aparecendo e abrindo, com um aviso. Enviar, não: sem ver todos, não dá para saber o que já está no backup. Se ele não volta mais, tire-o com `anicli remotes rm`.
 - **Renomear** mantém cada arquivo no remoto em que está.
 - **Sync**: a lista de remotos é sincronizada; o acesso a eles (`rclone config`) não, e precisa ser feito em cada dispositivo. Trocar o padrão não muda o sync de lugar.
