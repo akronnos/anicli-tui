@@ -174,6 +174,27 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 			m.del.over = true
 			m.del.found.items[0].gone, m.del.found.items[1].err = true, errors.New("rclone deletefile falhou: exit status 1 (googleapi: Error 403: The user does not have sufficient permissions for this file., insufficientFilePermissions)")
 		}},
+		{"move, looking", func(m *Model) { m.modal, m.move.stop = ModalMove, func() {} }},
+		{"move", func(m *Model) { moveScreen(m, bigSpace, someSpace, noSpace) }},
+		{"move, not all of it", func(m *Model) { moveScreen(m, bigSpace, someSpace); m.move.cur = 1 }},
+		{"move, no room", func(m *Model) { moveScreen(m, bigSpace, someSpace, noSpace); m.move.cur = 2 }},
+		{"move, room unknown", func(m *Model) { moveScreen(m, oddSpace); m.move.found.to[0].late = true }},
+		{"move for good", func(m *Model) { moveScreen(m, bigSpace); m.move.forever = true }},
+		{"move, nowhere to", func(m *Model) { moveScreen(m) }},
+		{"moving", func(m *Model) {
+			m.tab = TabTransfers
+			j, _ := m.addJobAt(-1, "move", "SG → g2", &queue.Job{}, "", "")
+			j.Tracker.InitFiles([]string{"Elfen_Lied.tar.enc"}, []int64{4 << 30})
+			j.Tracker.SetStage(transfer.StageMoving, "Movendo Elfen_Lied.tar.enc para gdrive:Animes")
+			j.Tracker.SetActivity("Passando por aqui: gdrive não vê a pasta do backup de gdrive-da-outra-conta")
+			j.Tracker.SetFileBytes("Elfen_Lied.tar.enc", 1<<30, 4<<30)
+		}},
+		{"moved", func(m *Model) {
+			m.tab = TabTransfers
+			j, _ := m.addJobAt(-1, "move", "Mover SG → g2", &queue.Job{}, "", "")
+			j.Done = true
+			j.Tracker.SetStage(transfer.StageDone, "3 arquivo(s) movido(s) para gdrive-da-outra-conta:Animes; os originais estão na lixeira de gdrive:Animes")
+		}},
 		{"remotes, one over its limit", func(m *Model) {
 			m.settings.DefaultRemote, m.settings.ExtraRemotes = "gdrive:Animes", []string{"dropbox:Animes"}
 			m.openRemotes()
@@ -480,6 +501,22 @@ func TestFocusedRowIsWholeOnScreen(t *testing.T) {
 		tall := ansi.Strip(m.renderListModal(w, h, w-2, "T", append(slices.Clone(body), "› alta", strings.Repeat("palavra ", 400), "fim"), "Esc", inView{first: len(body), last: len(body) + 2}))
 		if !strings.Contains(tall, "› alta") {
 			t.Fatalf("%d rows: the start of a tall row isn't on screen:\n%s", h, tall)
+		}
+	}
+}
+
+func TestTimeLeftStaysInOnePiece(t *testing.T) {
+	if got := etaText(5 * time.Second); got != " · ETA\u00a000:05" {
+		t.Errorf("5s: %q", got)
+	}
+	if got := etaText(0); got != "" {
+		t.Errorf("unknown: %q", got)
+	}
+	for w := 24; w < 60; w++ {
+		for _, l := range cardLines(styleMuted, "0/1 arq · 25.0 MiB/114.4 MiB"+etaText(12*time.Hour+7*time.Second), w, 6) {
+			if l = ansi.Strip(l); strings.Contains(l, "ETA") != strings.Contains(l, "12h00m07s") {
+				t.Errorf("%d columns: %q", w, l)
+			}
 		}
 	}
 }

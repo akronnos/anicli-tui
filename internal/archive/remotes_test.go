@@ -17,9 +17,10 @@ import (
 
 // spread is a backup on several remotes, each a local folder.
 type spread struct {
-	t    *testing.T
-	dirs []string // on disk
-	opts transfer.StreamOptions
+	t       *testing.T
+	dirs    []string // on disk
+	remotes []string
+	opts    transfer.StreamOptions
 }
 
 func newSpread(t *testing.T, n int) spread {
@@ -29,23 +30,74 @@ func newSpread(t *testing.T, n int) spread {
 	}
 	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
 	s := spread{t: t}
-	var remotes []string
 	for i := range n {
 		dir := filepath.Join(t.TempDir(), fmt.Sprintf("conta%d", i+1))
 		if err := os.Mkdir(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		s.dirs, remotes = append(s.dirs, dir), append(remotes, ":local:"+dir)
+		s.dirs, s.remotes = append(s.dirs, dir), append(s.remotes, ":local:"+dir)
 	}
-	archive.SetBackupRemotes(remotes)
+	archive.SetBackupRemotes(s.remotes)
 	t.Cleanup(func() { archive.SetBackupRemotes(nil) })
-	s.opts = transfer.StreamOptions{RemoteDir: remotes[0], Password: partsPass, DriveChunkSize: "8M"}
+	s.opts = transfer.StreamOptions{RemoteDir: s.remotes[0], Password: partsPass, DriveChunkSize: "8M"}
 	return s
+}
+
+// newAccounts is newSpread with a remote of rclone for each folder, as
+// different accounts have: conta1:, conta2: and so on.
+func newAccounts(t *testing.T, n int) spread {
+	t.Helper()
+	s := newSpread(t, n)
+	conf := ""
+	for i, dir := range s.dirs {
+		conf += fmt.Sprintf("[conta%d]\ntype = alias\nremote = %s\n", i+1, filepath.Dir(dir))
+		s.remotes[i] = fmt.Sprintf("conta%d:%s", i+1, filepath.Base(dir))
+	}
+	useConfig(t, conf)
+	archive.SetBackupRemotes(nil)
+	archive.SetBackupRemotes(s.remotes)
+	s.opts.RemoteDir = s.remotes[0]
+	return s
+}
+
+// rename gives the remotes of s, which are whole folders then, other names,
+// with conf after them in the configuration.
+func (s spread) rename(conf string, names ...string) {
+	s.t.Helper()
+	for i, name := range names {
+		conf = fmt.Sprintf("[%s]\ntype = alias\nremote = %s\n", name, s.dirs[i]) + conf
+		s.remotes[i] = name + ":"
+	}
+	useConfig(s.t, conf)
+	archive.SetBackupRemotes(nil)
+	archive.SetBackupRemotes(s.remotes)
+}
+
+// useConfig has rclone use conf as its configuration.
+func useConfig(t *testing.T, conf string) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "rclone.conf")
+	if err := os.WriteFile(p, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RCLONE_CONFIG", p)
+}
+
+// put writes a file on remote i.
+func (s spread) put(i int, rel, data string) {
+	s.t.Helper()
+	p := filepath.Join(s.dirs[i], filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		s.t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
+		s.t.Fatal(err)
+	}
 }
 
 // on is s with uploads that are sent to remote i.
 func (s spread) on(i int) spread {
-	s.opts.RemoteDir, s.opts.RemoteChosen = ":local:"+s.dirs[i], true
+	s.opts.RemoteDir, s.opts.RemoteChosen = s.remotes[i], true
 	return s
 }
 

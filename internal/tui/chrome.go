@@ -604,6 +604,7 @@ func (m *Model) isAnimating() bool {
 		(m.modal == ModalBackup && (m.backup.feed != nil || m.backup.finding)) ||
 		(m.modal == ModalDelete && (m.del.found == nil || m.del.total > 0)) ||
 		(m.modal == ModalTrash && (m.trash.found == nil || m.trash.going || m.trash.found.stage != trashTold)) ||
+		(m.modal == ModalMove && m.move.found == nil) ||
 		(m.modal == ModalCover && len(m.cover.loading) > 0) // viewer spinner
 }
 
@@ -896,6 +897,7 @@ func (m *Model) renderPinnedModal(w, h, boxW int, title string, body, end []stri
 	}
 	room := max(1, avail-len(end)-1)
 	m.modalScroll = max(0, min(m.modalScroll, len(body)-room))
+	m.modalMore = len(body) > room
 	badge := scrollBadge(m.modalScroll, room, len(body))
 	lines := append(slices.Clone(body[m.modalScroll:min(len(body), m.modalScroll+room)]), "")
 	return m.renderModalBox(w, h, boxW, title, badge, append(lines, end...), hint)

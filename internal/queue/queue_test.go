@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -110,6 +112,9 @@ func TestRetries(t *testing.T) {
 		{errors.New("rclone rcat falhou: exit status 1 (googleapi: Error 503: Backend Error, backendError)"), true},
 		{errors.New("rclone rcat falhou: exit status 1 (googleapi: Error 403: The user's Drive storage quota has been exceeded., storageQuotaExceeded)"), false},
 		{errors.New("não cabe em g:A: o envio tem 3 GiB e há 1 GiB livres"), false},
+		{errors.New("o Google só aceita uns 750 GiB de envios por dia em cada conta, e a de g:A chegou lá: continue amanhã (googleapi: Error 403: User rate limit exceeded., userRateLimitExceeded)"), false},
+		{errors.New("copiar ep.tar.enc para g:A: exit status 1 (googleapi: Error 500: Internal Error, internalError)"), true},
+		{fmt.Errorf("não dá para mover sem ver todos os remotos do backup: %w", &archive.PartialError{}), true},
 		{&archive.PartialError{}, true},
 		{errors.New("nenhum arquivo encontrado"), false},
 	} {
@@ -160,5 +165,56 @@ func TestRunAgain(t *testing.T) {
 	tr := transfer.NewTracker("?", nil)
 	if err := Run(context.Background(), Job{Kind: "mux"}, Env{}, tr); err == nil || tr.Snapshot().Stage != transfer.StageError {
 		t.Errorf("an unknown kind ran: %v", err)
+	}
+}
+
+// A move runs with the user's settings, and again when it was already done.
+func TestRunMove(t *testing.T) {
+	if _, err := exec.LookPath("rclone"); err != nil {
+		t.Skip("rclone indisponível")
+	}
+	t.Setenv("RCLONE_CONFIG", filepath.Join(t.TempDir(), "rclone.conf")) // never the user's remotes
+	one, two := t.TempDir(), t.TempDir()
+	archive.SetBackupRemotes([]string{":local:" + one, ":local:" + two})
+	t.Cleanup(func() { archive.SetBackupRemotes(nil) })
+	for _, rel := range []string{"Letra S/Show.tar.enc", "tmp/x.tar.enc"} {
+		p := filepath.Join(one, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("conteúdo"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := filepath.Join(t.TempDir(), "log")
+	bin := filepath.Join(filepath.Dir(log), "rclone")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n[ $1 = moveto ] && echo \"$*\" >> '"+log+"'\nexec rclone \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := Env{Settings: config.Settings{TempRemote: ":local:" + one + "/tmp", RcloneBin: bin}}
+	j := Job{Kind: Move, Label: "Mover Show", Targets: []string{":local:" + one + "/Letra S/Show.tar.enc"}, RemoteDir: ":local:" + two, Forever: true}
+	for i, want := range []string{"1 arquivo(s) movido(s)", "já está em"} {
+		tr := transfer.NewTracker(j.Label, nil)
+		if err := Run(t.Context(), j, env, tr); err != nil || !strings.Contains(tr.Snapshot().Message, want) {
+			t.Fatalf("run %d: %v, %s", i+1, err, tr.Snapshot().Message)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(two, "Letra S", "Show.tar.enc")); err != nil || string(b) != "conteúdo" {
+		t.Errorf("moved %q, %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(one, "Letra S", "Show.tar.enc")); !os.IsNotExist(err) {
+		t.Errorf("still there: %v", err)
+	}
+	if did, _ := os.ReadFile(log); !strings.Contains(string(did), "--drive-use-trash=false") {
+		t.Errorf("not for good: %s", did)
+	}
+	// The user's temporary folder isn't to be moved.
+	j.Targets = []string{":local:" + one + "/tmp"}
+	if err := Run(t.Context(), j, env, transfer.NewTracker("", nil)); err == nil {
+		t.Error("moved the temporary folder")
+	}
+	j.Targets = nil
+	if err := Run(t.Context(), j, env, transfer.NewTracker("", nil)); err == nil {
+		t.Error("moved nothing")
 	}
 }

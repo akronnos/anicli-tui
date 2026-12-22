@@ -360,7 +360,10 @@ func openContainer(ctx context.Context, target string, opts containerOptions) (*
 	}
 	open := func(idx *ArchiveIndex) (*container, error) {
 		c := &container{Index: idx, rcloneBin: opts.RcloneBin, rcloneFlags: opts.RcloneFlags, files: make([]openFile, 1+len(idx.Parts))}
-		_, err := c.source(ctx, 0)
+		src, err := c.source(ctx, 0)
+		if err == nil && src.Target() != idx.Target { // it moved: idx has the old path
+			err = errContainerChanged
+		}
 		return c, err
 	}
 	c, err := open(idx)

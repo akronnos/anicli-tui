@@ -16,6 +16,7 @@
 - `backup` (`D` in the TUI) compares the containers' contents with the MAL list: what is missing, incomplete, stored twice or in two releases; what is backed up gets a ☁ in the lists (`internal/backup`)
 - delete (`x` in the Remoto and Local tabs and on what the backup has twice): asks first, says what is nowhere else, uses Google Drive's trash unless told otherwise
 - emptying that trash (`e` in the remotes window, `o`): compares what is in it with the backup first (`internal/backup/trash.go`) and asks twice, as it is the whole account's
+- move (`m` in the Remoto tab, `remote move`): takes containers with their parts, or folders, to another remote of the backup; each file is copied, checked and only then deleted (`internal/archive/move.go`), and whatever is reading them goes on from the new place (`moved.go`)
 - season folders get their own cover and episode count from AniList (`internal/seasons`); the catalog has one entry per anime
 - remote backup directory mirrors Anitsu's structure (`0-9`, `Letra A`..`Letra Z`)
 - option to download/stream OST into `<Anime>/OST/*` alongside episodes (`<Anime>/<Season>/OST/*` for multi-season anime, matched by season number or year)

@@ -95,9 +95,23 @@ func (m *Model) ensureRemoteLoaded() tea.Cmd {
 		m.remoteDir = strings.TrimSpace(m.settings.DefaultRemote)
 	}
 	if m.remoteDir == "" || m.remoteLoading || m.remoteLoaded {
-		return nil
+		return m.relistRemote()
 	}
 	return m.loadRemoteDir(m.remoteDir)
+}
+
+// relistRemote lists the folder in view again after a transfer changed what is
+// on the remotes: an upload that ended, or something that was moved.
+func (m *Model) relistRemote() tea.Cmd {
+	if m.remoteUploads == m.uploadsDone.Load() || m.tab != TabRemote || m.modal != ModalNone ||
+		!m.remoteLoaded || m.remoteLoading || m.remoteFilter != "" {
+		return nil
+	}
+	name := ""
+	if m.remoteCur < len(m.remoteVis) {
+		name = m.remoteVis[m.remoteCur].Name
+	}
+	return m.openRemoteDir(m.remoteDir, name, true)
 }
 
 func (m *Model) loadRemoteDir(dir string) tea.Cmd {
@@ -120,6 +134,7 @@ func (m *Model) openRemoteDir(dir, focusName string, relist bool) tea.Cmd {
 	}
 	m.remoteSeq++
 	seq := m.remoteSeq
+	m.remoteUploads = m.uploadsDone.Load()
 	m.remoteDir = dir
 	m.remoteLoading = true
 	m.remoteErr = ""
@@ -802,6 +817,8 @@ func (m *Model) handleRemoteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.setToast("Seleção limpa", false)
 	case "x", "delete":
 		return m, m.deleteFromRemote()
+	case "m":
+		return m, m.openMove()
 	case "P":
 		return m, m.playFromRemote()
 	case "d", "s", "w", "z", "v", "O":

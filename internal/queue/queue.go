@@ -29,6 +29,7 @@ const (
 	Restore  = "restore"
 	Covers   = "covers"
 	Extras   = "extras"
+	Move     = "move"
 )
 
 // Job is a transfer as it is kept: what it takes to run it again.
@@ -44,7 +45,7 @@ type Job struct {
 	OST      bool                     `json:"ost,omitempty"`
 	Reencode transfer.ReencodeOptions `json:"reencode"`
 
-	// A stream's.
+	// A stream's. RemoteDir is also the remote that a move goes to.
 	RemoteDir    string           `json:"remote_dir,omitempty"`
 	RemoteChosen bool             `json:"remote_chosen,omitempty"`
 	Container    string           `json:"container,omitempty"`
@@ -56,6 +57,9 @@ type Job struct {
 	Size   int64    `json:"size,omitempty"`
 	Select []string `json:"select,omitempty"`
 	Force  bool     `json:"force,omitempty"`
+
+	// A move's, of Targets[0]: the originals don't go to a trash.
+	Forever bool `json:"forever,omitempty"`
 
 	// Password says the job was queued with the containers' password, and
 	// Typed that it was typed for it: neither ANICLI_PASSWORD nor the

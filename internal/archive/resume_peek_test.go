@@ -48,7 +48,7 @@ func TestPeekGoesOnWhereItStopped(t *testing.T) {
 	}
 	kept := func() []string {
 		t.Helper()
-		out, _ := filepath.Glob(filepath.Join(cache, "peek", "*.part"))
+		out, _ := filepath.Glob(filepath.Join(cache, "indexes", "*.part"))
 		return out
 	}
 
@@ -93,7 +93,7 @@ func TestPeekGoesOnWhereItStopped(t *testing.T) {
 	}
 
 	// What was kept and doesn't fit is thrown away.
-	if err := os.RemoveAll(filepath.Join(cache, "peek")); err != nil {
+	if err := os.RemoveAll(filepath.Join(cache, "indexes")); err != nil {
 		t.Fatal(err)
 	}
 	_, _, _ = peek(t.Context(), "senha", 4)
@@ -104,5 +104,69 @@ func TestPeekGoesOnWhereItStopped(t *testing.T) {
 	}
 	if idx, _, err := peek(t.Context(), "senha", 0); err != nil || len(idx.Entries) != len(order) || len(kept()) != 0 {
 		t.Fatalf("not from the beginning again: %v, kept %q", err, kept())
+	}
+}
+
+// Without an index of its own, reading a container again can take minutes:
+// one that was renamed or moved is still known, and so are those that earlier
+// versions kept by path.
+func TestAKnownContainerElsewhere(t *testing.T) {
+	cache, dir := t.TempDir(), t.TempDir()
+	t.Setenv("ANICLI_CACHE_DIR", cache)
+	first := filepath.Join(dir, "Velho.tar.enc")
+	buildTestArchiveFile(t, first, "senha", map[string][]byte{"Velho/01.mkv": makePattern(5000, 1)}, []string{"Velho/01.mkv"})
+	name := func(target string) string {
+		t.Helper()
+		idx, err := archive.Peek(t.Context(), target, archive.PeekOptions{Password: "senha"})
+		if err != nil || len(idx.Entries) != 1 {
+			t.Fatalf("%s: %v", target, err)
+		}
+		if idx.Target != target {
+			t.Errorf("says that %s is %s", target, idx.Target)
+		}
+		return idx.Entries[0].Path
+	}
+	name(first)
+	kept, _ := filepath.Glob(filepath.Join(cache, "indexes", "*.json"))
+	if len(kept) != 1 {
+		t.Fatalf("kept %q", kept)
+	}
+	raw, err := os.ReadFile(kept[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked := bytes.Replace(raw, []byte("Velho/01.mkv"), []byte("Velho/marca"), 1) // shows that it is what is used
+	if err := os.WriteFile(kept[0], marked, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	second := filepath.Join(t.TempDir(), "Novo.tar.enc")
+	if err := os.Rename(first, second); err != nil {
+		t.Fatal(err)
+	}
+	if got := name(second); got != "Velho/marca" {
+		t.Errorf("read again: %s", got)
+	}
+
+	// As it was kept before: by a sum of the path, with the path in it.
+	old := filepath.Join(cache, "peek")
+	if err := os.Mkdir(old, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	was := append([]byte(`{"target":"gdrive:Animes/Letra V/Velho.tar.enc",`), bytes.Replace(marked, []byte("marca"), []byte("antes"), 1)[1:]...)
+	for file, data := range map[string][]byte{"40f036a05f8ff9fca3a85fab7c5d8ff1.json": was, "vazio.json": nil, "outro.json": []byte(`{"salt_hex":"../../x","cipher_size":1}`)} {
+		if err := os.WriteFile(filepath.Join(old, file), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(kept[0]); err != nil {
+		t.Fatal(err)
+	}
+	archive.AdoptOldIndexes()
+	if got := name(second); got != "Velho/antes" {
+		t.Errorf("not taken from an earlier version: %s", got)
+	}
+	left, _ := filepath.Glob(filepath.Join(cache, "*", "*"))
+	if _, err := os.Stat(old); !os.IsNotExist(err) || len(left) != 1 {
+		t.Errorf("left %q, %v", left, err)
 	}
 }

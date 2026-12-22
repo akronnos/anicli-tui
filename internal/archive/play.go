@@ -81,7 +81,22 @@ func (p *Playback) Close() error {
 
 // StatRemotePath reports metadata for a remote (or local) file or folder.
 // Unlike StatRemote, folders come back with IsDir set instead of an error.
+// What isn't at target any more may be on another of the backup's remotes:
+// the entry has the path of now.
 func StatRemotePath(ctx context.Context, rcloneBin string, rcloneFlags []string, target string) (RemoteEntry, error) {
+	e, err := statRemotePath(ctx, rcloneBin, rcloneFlags, target)
+	if err == nil || !isNotFound(err) && !errors.Is(err, os.ErrNotExist) {
+		return e, err
+	}
+	for _, other := range onEachRemote(strings.TrimSpace(target)) {
+		if moved, merr := statRemotePath(ctx, rcloneBin, rcloneFlags, other); merr == nil {
+			return moved, nil
+		}
+	}
+	return e, err
+}
+
+func statRemotePath(ctx context.Context, rcloneBin string, rcloneFlags []string, target string) (RemoteEntry, error) {
 	target = strings.TrimSpace(target)
 	if target == "" {
 		return RemoteEntry{}, errors.New("caminho vazio")

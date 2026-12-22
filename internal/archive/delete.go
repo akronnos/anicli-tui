@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"os/exec"
 	"path"
 	"slices"
@@ -28,16 +29,16 @@ type DeleteOptions struct {
 	Keep        []string // what can't go, besides the folder of the backup
 }
 
-// Deletion is something to delete from a remote with all that goes with it,
-// as it was when it was looked up.
-type Deletion struct {
+// Found is something on a remote with all that goes with it, as it was when it
+// was looked up to be deleted or moved.
+type Found struct {
 	Entry  RemoteEntry   // a container has its parts
 	Inside []RemoteEntry // everything in a folder, on every remote of the backup
-	Err    error         // why it can't be deleted
+	Err    error         // why it can't go
 }
 
 // Folders are where a folder is: the same one may be on several remotes.
-func (d Deletion) Folders() []string {
+func (d Found) Folders() []string {
 	if !d.Entry.IsDir {
 		return nil
 	}
@@ -45,7 +46,7 @@ func (d Deletion) Folders() []string {
 }
 
 // Containers are the containers that go, each with its parts.
-func (d Deletion) Containers() (out []RemoteEntry) {
+func (d Found) Containers() (out []RemoteEntry) {
 	for _, e := range append([]RemoteEntry{d.Entry}, d.Inside...) {
 		if e.IsArchive {
 			out = append(out, e)
@@ -55,7 +56,7 @@ func (d Deletion) Containers() (out []RemoteEntry) {
 }
 
 // Files are all the files that go.
-func (d Deletion) Files() (out []RemoteEntry) {
+func (d Found) Files() (out []RemoteEntry) {
 	for _, e := range append([]RemoteEntry{d.Entry}, d.Inside...) {
 		if !e.IsDir {
 			out = append(append(out, e), e.Parts...)
@@ -65,7 +66,7 @@ func (d Deletion) Files() (out []RemoteEntry) {
 }
 
 // Has reports whether something on a remote goes too.
-func (d Deletion) Has(target string) bool {
+func (d Found) Has(target string) bool {
 	return slices.ContainsFunc(d.Files(), func(f RemoteEntry) bool { return f.RemotePath == target }) ||
 		slices.ContainsFunc(d.Folders(), func(dir string) bool {
 			return target == dir || strings.HasPrefix(target, strings.TrimSuffix(dir, "/")+"/")
@@ -73,7 +74,7 @@ func (d Deletion) Has(target string) bool {
 }
 
 // Size is the space they take.
-func (d Deletion) Size() (n int64) {
+func (d Found) Size() (n int64) {
 	for _, f := range d.Files() {
 		n += f.Size
 	}
@@ -85,8 +86,8 @@ func signOf(f RemoteEntry) string {
 	return fmt.Sprintf("%s|%d|%d", f.RemotePath, f.Size, f.ModTime.Unix())
 }
 
-func (d Deletion) same(o Deletion) bool {
-	files := func(d Deletion) []string {
+func (d Found) same(o Found) bool {
+	files := func(d Found) []string {
 		var out []string
 		for _, f := range d.Files() {
 			out = append(out, signOf(f))
@@ -101,16 +102,31 @@ func (d Deletion) same(o Deletion) bool {
 var ErrChanged = errors.New("mudou depois que você abriu esta janela, então nada foi apagado: confira de novo")
 
 // FindDeletions looks up what goes with each of targets.
-func FindDeletions(ctx context.Context, targets []string, opts DeleteOptions) []Deletion {
+func FindDeletions(ctx context.Context, targets []string, opts DeleteOptions) []Found {
 	return findDeletions(ctx, targets, opts, false)
 }
 
 // findDeletions with fresh doesn't trust the listing daemon's memory.
-func findDeletions(ctx context.Context, targets []string, opts DeleteOptions, fresh bool) []Deletion {
+func findDeletions(ctx context.Context, targets []string, opts DeleteOptions, fresh bool) []Found {
+	return find(ctx, targets, opts, toDelete, fresh)
+}
+
+// purpose is what something is looked up for.
+type purpose struct {
+	verb, order string // as the errors say it: "apagar", "apague"
+	anywhere    bool   // it may be on another of the backup's remotes by now
+}
+
+var (
+	toDelete = purpose{verb: "apagar", order: "apague"}
+	toMove   = purpose{verb: "mover", order: "mova", anywhere: true}
+)
+
+func find(ctx context.Context, targets []string, opts DeleteOptions, to purpose, fresh bool) []Found {
 	list := func(dir string, inside bool) ([]RemoteEntry, error) {
 		entries, err := ListRemote(ctx, ListOptions{RemoteDir: dir, Recursive: inside, IncludeAll: true, RcloneBin: opts.RcloneBin, RcloneFlags: opts.RcloneFlags, Fresh: fresh})
 		if p := (*PartialError)(nil); errors.As(err, &p) { // it may have parts of a container
-			return nil, fmt.Errorf("não dá para apagar sem ver todos os remotos do backup: %w", p)
+			return nil, fmt.Errorf("não dá para %s sem ver todos os remotos do backup: %w", to.verb, p)
 		}
 		return entries, err
 	}
@@ -126,13 +142,13 @@ func findDeletions(ctx context.Context, targets []string, opts DeleteOptions, fr
 			parents[dir] = &listing{}
 		}
 	}
-	out := make([]Deletion, len(targets))
+	out := make([]Found, len(targets))
 	atOnce(len(targets), func(i int) {
 		dir, name := SplitRemoteParent(targets[i])
 		d := &out[i]
 		d.Entry = RemoteEntry{Name: name, RemotePath: targets[i]}
 		if name == "" {
-			d.Err = errProtected
+			d.Err = protectedError(to.order)
 			return
 		}
 		l := parents[dir]
@@ -141,25 +157,37 @@ func findDeletions(ctx context.Context, targets []string, opts DeleteOptions, fr
 			d.Err = l.err
 			return
 		}
+		places := []string{targets[i]}
+		if to.anywhere {
+			places = append(places, onEachRemote(targets[i])...)
+		}
+		is := func(p string) bool { return slices.Contains(places, p) }
 		at := slices.IndexFunc(l.entries, func(e RemoteEntry) bool {
-			return e.RemotePath == targets[i] || slices.Contains(e.Twins, targets[i]) || slices.ContainsFunc(e.Parts, func(p RemoteEntry) bool { return p.RemotePath == targets[i] })
+			return is(e.RemotePath) || slices.ContainsFunc(e.Twins, is) || slices.ContainsFunc(e.Parts, func(p RemoteEntry) bool { return is(p.RemotePath) })
 		})
 		if at < 0 {
 			d.Err = fmt.Errorf("%s não está mais lá", name)
 			return
 		}
 		d.Entry = l.entries[at]
-		if d.Err = opts.protect(*d); d.Err == nil && d.Entry.IsDir {
+		if opts.protects(*d) {
+			d.Err = protectedError(to.order)
+		} else if d.Entry.IsDir {
 			d.Inside, d.Err = list(d.Entry.RemotePath, true)
 		}
 	})
 	return out
 }
 
-var errProtected = errors.New("é a pasta do backup, ou algo de que o aniCLI precisa está dentro dela: apague o que há nela, e não ela")
+// protectedError says that a folder must stay.
+type protectedError string
 
-// protect returns an error if a folder has inside it what can't go.
-func (opts DeleteOptions) protect(d Deletion) error {
+func (order protectedError) Error() string {
+	return "é a pasta do backup, ou algo de que o aniCLI precisa está dentro dela: " + string(order) + " o que há nela, e não ela"
+}
+
+// protects reports whether a folder has inside it what can't go.
+func (opts DeleteOptions) protects(d Found) bool {
 	plain := func(p string) string { // "gdrive:/x/" is "gdrive:x"
 		spec, rest, _ := splitRcloneRemoteSpec(strings.TrimSpace(p))
 		return spec + "/" + strings.Trim(rest, "/")
@@ -168,17 +196,17 @@ func (opts DeleteOptions) protect(d Deletion) error {
 		dir = plain(dir)
 		for _, keep := range append(slices.Clone(opts.Keep), BackupRemotes()...) {
 			if keep = strings.TrimSpace(keep); keep != "" && (plain(keep) == dir || strings.HasPrefix(plain(keep), strings.TrimSuffix(dir, "/")+"/")) {
-				return errProtected
+				return true
 			}
 		}
 	}
-	return nil
+	return false
 }
 
 // DeleteRemote deletes ds, a few at a time, and tells done how each went, one
 // call at a time. It looks them up again first, and leaves alone what isn't
 // as it was. What is on Google Drive goes to its trash, unless opts.Forever.
-func DeleteRemote(ctx context.Context, ds []Deletion, opts DeleteOptions, done func(i int, err error)) {
+func DeleteRemote(ctx context.Context, ds []Found, opts DeleteOptions, done func(i int, err error)) {
 	targets := make([]string, len(ds))
 	for i, d := range ds {
 		targets[i] = d.Entry.RemotePath
@@ -200,21 +228,12 @@ func DeleteRemote(ctx context.Context, ds []Deletion, opts DeleteOptions, done f
 	})
 }
 
-func remove(ctx context.Context, d Deletion, opts DeleteOptions) error {
-	for _, c := range d.Containers() {
-		unlock, free := tryLockContainer(c.RemotePath)
-		if !free {
-			return fmt.Errorf("há um envio para %s em andamento", c.Name)
-		}
-		defer unlock()
-		// An upload locks the place where the container would be created now.
-		if bucket := paths.AnitsuBucketForName(c.Name); path.Base(path.Dir(c.RemotePath)) != bucket {
-			if unlock, free = tryLockContainer(besideBucket(c, bucket)); !free {
-				return fmt.Errorf("há um envio para %s em andamento", c.Name)
-			}
-			defer unlock()
-		}
+func remove(ctx context.Context, d Found, opts DeleteOptions) error {
+	unlock, err := d.lockNow()
+	if err != nil {
+		return err
 	}
+	defer unlock()
 	partly := func(err error) error {
 		if err != nil && len(d.Files()) > 1 {
 			return fmt.Errorf("%w; uma parte pode ter sido apagada", err)
@@ -243,6 +262,47 @@ func remove(ctx context.Context, d Deletion, opts DeleteOptions) error {
 		return partly(err)
 	}
 	return partly(run("deletefile", []string{d.Entry.RemotePath}))
+}
+
+// locks are where an upload to a container of d locks it, each once and with
+// its name: where it is, and where it would be created now.
+func (d Found) locks() iter.Seq2[string, string] {
+	return func(yield func(place, name string) bool) {
+		seen := make(map[string]bool)
+		for _, c := range d.Containers() {
+			places := []string{c.RemotePath}
+			if bucket := paths.AnitsuBucketForName(c.Name); path.Base(path.Dir(c.RemotePath)) != bucket {
+				places = append(places, besideBucket(c, bucket))
+			}
+			for _, p := range places {
+				if key := onEachRemote(p)[0]; !seen[key] { // the same on every remote
+					seen[key] = true
+					if !yield(p, c.Name) {
+						return
+					}
+				}
+			}
+		}
+	}
+}
+
+// lockNow locks the containers of d, or says which one is busy.
+func (d Found) lockNow() (unlock func(), err error) {
+	var held []func()
+	unlock = func() {
+		for _, free := range held {
+			free()
+		}
+	}
+	for place, name := range d.locks() {
+		free, ok := tryLockContainer(place)
+		if !ok {
+			unlock()
+			return nil, fmt.Errorf("%s está sendo enviado ou movido agora", name)
+		}
+		held = append(held, free)
+	}
+	return unlock, nil
 }
 
 // besideBucket is where a container that isn't in the folder of its letter
@@ -291,9 +351,10 @@ func HasTrash(ctx context.Context, target, rcloneBin string, rcloneFlags []strin
 
 // onDrive is where on Google Drive something is.
 type onDrive struct {
-	target string
-	shared bool // in a shared drive, which isn't of an account
-	crypt  bool // under names that rclone encrypted
+	target  string
+	shared  bool // in a shared drive, which isn't of an account
+	crypt   bool // under names that rclone encrypted
+	wrapped bool // under a remote that changes what is stored
 }
 
 // driveOf finds where on Google Drive target is: itself, or what the remote
@@ -318,7 +379,7 @@ func driveOf(ctx context.Context, target, rcloneBin string, rcloneFlags []string
 			if strings.HasPrefix(spec, ":") {
 				return at, false
 			}
-			target, at.crypt = c.over, at.crypt || c.kind == "crypt"
+			target, at.crypt, at.wrapped = c.over, at.crypt || c.kind == "crypt", at.wrapped || c.kind != "alias"
 		default:
 			return at, false
 		}

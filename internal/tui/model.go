@@ -91,11 +91,12 @@ const (
 	ModalQueuePass
 	ModalDelete
 	ModalTrash
+	ModalMove
 )
 
 type TransferJob struct {
 	ID      int
-	Kind    string // "download", "stream", "upload", "restore", "covers", "mux", "play"
+	Kind    string // "download", "stream", "upload", "restore", "covers", "mux", "move", "play"
 	Label   string
 	Tracker *transfer.Tracker
 	Cancel  context.CancelFunc
@@ -320,7 +321,7 @@ type Model struct {
 	// Transferências
 	jobsMu       sync.Mutex
 	jobsFinished atomic.Int64 // transfer jobs finished so far
-	uploadsDone  atomic.Int64 // of them, those that sent something to a remote
+	uploadsDone  atomic.Int64 // of them, those that changed what is on a remote
 	jobs         []*TransferJob
 	jobQueue     []*queuedTransferJob
 	queueRunning bool
@@ -335,6 +336,7 @@ type Model struct {
 
 	// Modal scroll, Video Inspector & Size Analyzer
 	modalScroll        int
+	modalMore          bool // a window with a pinned end has more than it shows
 	inspectSeq         int
 	inspectReturnModal ModalKind
 	inspectLoading     bool
@@ -500,9 +502,11 @@ type Model struct {
 	backup             backupState
 	del                deleteState
 	trash              trashState
+	move               moveState
 	deleting           int                                                             // deletions going on, in the window or not
 	remoteSpaceFn      func(ctx context.Context, remote string) (archive.Space, error) // nil: archive.RemoteSpace (tests swap it)
 	remoteEntries      []archive.RemoteEntry
+	remoteUploads      int64 // uploadsDone when they were listed
 	remoteVis          []archive.RemoteEntry
 	remoteFilter       string
 	remoteCur          int
@@ -1270,7 +1274,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusUntil = time.Time{}
 		}
 		m.queueTick(msg.t)
-		return m, tea.Batch(m.backupTick(), m.scheduleTick())
+		return m, tea.Batch(m.backupTick(), m.relistRemote(), m.scheduleTick())
 
 	case msgToast:
 		m.setToast(msg.text, msg.isErr)
@@ -1677,6 +1681,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case msgDeleted:
 		return m, m.handleDeleted(msg)
+
+	case msgMoveFound:
+		m.handleMoveFound(msg)
+		return m, nil
 
 	case msgTrashFound:
 		return m, m.handleTrashFound(msg)
@@ -3478,6 +3486,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleDeleteKey(msg)
 	case ModalTrash:
 		return m.handleTrashKey(msg)
+	case ModalMove:
+		return m.handleMoveKey(msg)
 	case ModalCover:
 		if key == "esc" {
 			m.modal = ModalNone
@@ -4245,7 +4255,8 @@ func (m *Model) runJobQueue(done chan struct{}) {
 		item.job.Done = !waits
 		m.jobsMu.Unlock()
 		m.jobsFinished.Add(1)
-		if k := item.job.Kind; !waits && item.job.err == nil && (k == "stream" || k == "upload" || k == "mux") {
+		k := item.job.Kind
+		if !waits && (k == queue.Move || item.job.err == nil && (k == "stream" || k == "upload" || k == "mux")) { // what failed may have moved a part
 			m.uploadsDone.Add(1)
 		}
 	}

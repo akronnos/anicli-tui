@@ -25,7 +25,8 @@ func newRemotesCmd() *cobra.Command {
 			"  - Um anime novo vai para o remoto padrão.\n" +
 			"  - O que falta de um anime que já está no backup vai para onde ele está.\n" +
 			"  - --remote (ou o destino na janela de envio) escolhe outro só para aquele envio;\n" +
-			"    as partes de um anime podem ficar em remotos diferentes e abrem como uma só.\n\n" +
+			"    as partes de um anime podem ficar em remotos diferentes e abrem como uma só.\n" +
+			"  - `anicli remote move` leva um anime que já está no backup para outro remoto.\n\n" +
 			"Os remotos precisam existir no rclone (`rclone config`).",
 		Example: "  anicli remotes\n" +
 			"  anicli remotes add gdrive2:Animes\n" +

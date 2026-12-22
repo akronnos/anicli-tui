@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -127,6 +128,17 @@ func run(ctx context.Context, j Job, env Env, tracker *transfer.Tracker) error {
 		})
 		return err
 
+	case Move:
+		if len(j.Targets) != 1 {
+			return errors.New("nada a mover")
+		}
+		return archive.Move(ctx, j.Targets[0], archive.MoveOptions{
+			DeleteOptions:  DeleteOptions(s, j.Forever),
+			To:             j.RemoteDir,
+			DriveChunkSize: s.DriveChunkSize,
+			Tracker:        tracker,
+		})
+
 	case Covers:
 		cat := catalogFor()
 		if len(cat) == 0 {
@@ -163,6 +175,17 @@ func run(ctx context.Context, j Job, env Env, tracker *transfer.Tracker) error {
 		return nil
 	}
 	return fmt.Errorf("tipo de transferência desconhecido: %q", j.Kind)
+}
+
+// DeleteOptions is how to delete, or move, what is on a remote, with the user's
+// settings.
+func DeleteOptions(s config.Settings, forever bool) archive.DeleteOptions {
+	return archive.DeleteOptions{
+		RcloneBin:   s.RcloneBin,
+		RcloneFlags: slices.Clone(s.RcloneFlags),
+		Forever:     forever,
+		Keep:        []string{s.SyncRemote, s.TempRemote},
+	}
 }
 
 // OSTClient returns a client that can list OST folders: World Cloud's

@@ -17,6 +17,7 @@ const (
 	StageTranscoding Stage = "Re-encod."
 	StageRunning     Stage = "Transferindo"
 	StageStreaming   Stage = "Transmitindo"
+	StageMoving      Stage = "Movendo"
 	StagePaused      Stage = "Pausado"
 	StageDone        Stage = "Concluído"
 	StageCancelled   Stage = "Cancelado"
@@ -75,6 +76,8 @@ type Tracker struct {
 	prePause      Stage
 	message       string
 	activity      string
+	notice        string // shown over activity until more than noticeAt is done
+	noticeAt      int64
 	warnings      []string
 	err           error
 	startedAt     time.Time
@@ -157,10 +160,11 @@ func (t *Tracker) SetStage(st Stage, msg string) {
 	t.mu.Lock()
 	now := t.nowLocked()
 	t.stage = st
+	t.notice = ""
 	if msg != "" {
 		t.message = msg
 	}
-	if (st == StageRunning || st == StageStreaming) && t.transferAt.IsZero() {
+	if (st == StageRunning || st == StageStreaming || st == StageMoving) && t.transferAt.IsZero() {
 		t.transferAt = now
 		t.samples = []speedSample{{at: now, done: t.doneBytes.Load()}}
 	}
@@ -186,8 +190,17 @@ func (t *Tracker) SetStage(st Stage, msg string) {
 	t.EmitForce()
 }
 
+// SetNotice shows what rclone says, over the activity. It explains a wait, so
+// it is over when the transfer goes on.
+func (t *Tracker) SetNotice(text string) {
+	t.mu.Lock()
+	t.notice, t.noticeAt = text, t.doneBytes.Load()
+	t.mu.Unlock()
+	t.EmitThrottled()
+}
+
 // SetActivity sets a live status notice shown alongside transfer progress
-// (e.g. Google Drive chunk uploads, retry notices, or live rclone stderr).
+// (e.g. Google Drive chunk uploads or retry notices).
 func (t *Tracker) SetActivity(act string) {
 	t.mu.Lock()
 	if t.activity == act {
@@ -210,11 +223,15 @@ func (t *Tracker) Warn(warnings ...string) {
 	t.mu.Unlock()
 }
 
-// ClearActivity clears the live activity notice only if it still matches expected.
+// ClearActivity clears the live activity or notice only if it still matches
+// expected.
 func (t *Tracker) ClearActivity(expected string) {
 	t.mu.Lock()
 	if expected == "" || t.activity == expected {
 		t.activity = ""
+	}
+	if expected == "" || t.notice == expected {
+		t.notice = ""
 	}
 	t.mu.Unlock()
 	t.EmitThrottled()
@@ -227,7 +244,7 @@ func (t *Tracker) SetError(err error) {
 	if err != nil {
 		t.stage = StageError
 		t.message = err.Error()
-		t.activity = ""
+		t.activity, t.notice = "", ""
 		if t.finishedAt.IsZero() {
 			t.finishedAt = now
 		}
@@ -294,7 +311,7 @@ func (t *Tracker) ResetTransferPhase(names []string, sizes []int64, totalBytes i
 	t.encSpeedMult = 0
 	t.encRemainSec = 0
 	t.encEpTotalSec = 0
-	t.activity = ""
+	t.activity, t.notice = "", ""
 	t.samples = []speedSample{{at: now, done: 0}}
 	if len(names) > 0 {
 		t.files = make([]FileProgress, len(names))
@@ -331,6 +348,24 @@ func (t *Tracker) AddBytes(delta int64) {
 	}
 	t.mu.Unlock()
 	t.EmitThrottled()
+}
+
+// SetFileBytes sets how much of a file was transferred: less than before, when
+// what failed starts over.
+func (t *Tracker) SetFileBytes(name string, done, total int64) {
+	t.mu.Lock()
+	var before int64
+	if i, ok := t.fileIdx[name]; ok {
+		before = t.files[i].Done
+	}
+	if done < before {
+		all := t.doneBytes.Add(done - before)
+		t.samples = []speedSample{{at: t.nowLocked(), done: all}}
+		t.noticeAt = min(t.noticeAt, all)
+	}
+	t.mu.Unlock()
+	t.UpdateFile(name, done, total, "baixando", "")
+	t.AddBytes(done - before)
 }
 
 func (t *Tracker) pruneSamplesLocked(now time.Time) {
@@ -447,7 +482,7 @@ func (t *Tracker) Pause() {
 	t.paused.Store(true)
 	t.mu.Lock()
 	now := t.nowLocked()
-	if t.stage == StageRunning || t.stage == StageStreaming || t.stage == StageTranscoding {
+	if t.stage == StageRunning || t.stage == StageStreaming || t.stage == StageMoving || t.stage == StageTranscoding {
 		t.prePause = t.stage
 		t.stage = StagePaused
 		if t.pausedAt.IsZero() {
@@ -621,6 +656,10 @@ func (t *Tracker) Snapshot() Snapshot {
 
 	filesCopy := make([]FileProgress, len(t.files))
 	copy(filesCopy, t.files)
+	activity := t.activity
+	if t.notice != "" && done <= t.noticeAt {
+		activity = t.notice
+	}
 
 	return Snapshot{
 		Label:         t.label,
@@ -642,7 +681,7 @@ func (t *Tracker) Snapshot() Snapshot {
 		ActiveWorkers: int(t.activeWrk.Load()),
 		Files:         filesCopy,
 		Message:       t.message,
-		Activity:      t.activity,
+		Activity:      activity,
 		Warnings:      slices.Clone(t.warnings),
 		Err:           t.err,
 	}

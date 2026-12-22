@@ -199,6 +199,10 @@ ANICLI_PASSWORD="sua-senha" ./anicli stream "Animes/Letra R/Re-Zero"
 ./anicli remotes default gdrive2:Animes           # os animes novos passam a ir para este
 ./anicli remotes rm gdrive2:Animes                # sai do backup; os arquivos continuam lá
 
+# Mover um anime (com todas as partes) ou uma pasta para outro remoto do backup
+./anicli remote move Frieren.tar.enc --to gdrive2
+./anicli remote move "Letra S" --to gdrive2:Animes --no-trash   # apaga os originais de vez, depois de conferir a cópia
+
 # Listar, espiar (peek), baixar capas/OST e restaurar arquivos .tar.enc do remoto
 ./anicli remote ls
 ./anicli remote peek Re-Zero.tar.enc
@@ -245,6 +249,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `L` / `Tab` *(Seleção)* · `Ctrl+L` *(D/S)* | Editor em árvore de layout (`n` nova pasta, `r` renomear, `m` mover, `u` subir nível, `W` agrupar, `R` restaurar) |
 | `n` / `R` *(Local/Remoto)* | Criar nova pasta / renomear arquivo ou pasta no disco local ou remoto rclone |
 | `x` *(Local/Remoto)* | Apagar os marcados, ou o que está em foco: mostra antes o que se perde e pergunta (veja [abaixo](#apagar)) |
+| `m` *(Remoto)* | Mover os marcados, ou o que está em foco, para outro remoto do backup (veja [abaixo](#mover-para-outro-remoto)) |
 | `m` | Editar entrada no MAL ou mover/renomear destino (`=>`) na Seleção (`Tab`/`↑↓` sugere) |
 | `a`/`p`/`C`/`h`/`x`/`t` *(MAL)* | Filtrar lista MAL (Assistindo, Planejado, Completo, Em pausa, Dropado, Todos) · `S` ordena · `E` exporta |
 | `d` / `s` / `S` / `v` / `w` | Baixar (abre opções de capa/OST/FFmpeg) / Stream `.tar.enc` (`S` opções) / baixar capas / salvar lista |
@@ -310,7 +315,7 @@ O aniCLI anota o que você assiste: com `P` na TUI, com `anicli play` e pela [bi
 
 ## Fila que sobrevive ao fechar
 
-Cada download, stream, restauração e envio de capas/OST fica guardado até terminar. As junções do `mux` são a exceção: essas param ao fechar.
+Cada download, stream, restauração, mudança de remoto e envio de capas/OST fica guardado até terminar. As junções do `mux` são a exceção: essas param ao fechar.
 
 - **Ao abrir de novo**: se ficou alguma transferência pela metade, o aniCLI pergunta se quer retomá-las. **Retomar** põe todas na fila, na mesma ordem. **Depois** deixa elas na aba `8 Transf.`, onde `r` retoma uma e `x` descarta. Nada começa a usar a rede sem você pedir.
 - **De onde para**: o que já foi feito é pulado. Os arquivos baixados inteiros ficam, os pela metade continuam do ponto em que pararam, e um stream manda só o que o contêiner ainda não tem (veja [contêineres em partes](#contêineres-em-partes)).
@@ -415,8 +420,20 @@ Quando o espaço de um remoto acaba, ponha outro no backup, com `anicli remotes 
 - **Anime dividido**: as [partes](#contêineres-em-partes) de um contêiner podem ficar em remotos diferentes e abrem como um só. Se dois remotos já tinham o mesmo contêiner, os dois também contam como um. `--if-exists replace` deixa só o novo e apaga as partes antigas em todos os remotos.
 - **Espaço**: com mais de um remoto, o envio que não cabe para antes de começar e diz em quais ele cabe (com re-encode ligado, ou num serviço que não informa o espaço, não dá para saber antes). Um remoto acima do limite, como uma conta que perdeu o plano pago, não aceita envio nenhum: a lista de remotos diz isso, e quanto dele está na lixeira (`e` [esvazia](#esvaziar-a-lixeira)).
 - **Remoto fora do ar**: os outros continuam aparecendo e abrindo, com um aviso. Enviar, não: sem ver todos, não dá para saber o que já está no backup. Se ele não volta mais, tire-o com `anicli remotes rm`.
-- **Renomear** mantém cada arquivo no remoto em que está.
+- **Renomear** mantém cada arquivo no remoto em que está. Para levar um anime de um para outro, [mova](#mover-para-outro-remoto).
 - **Sync**: a lista de remotos é sincronizada; o acesso a eles (`rclone config`) não, e precisa ser feito em cada dispositivo. Trocar o padrão não muda o sync de lugar.
+
+### Mover para outro remoto
+
+`m` na aba Remoto, ou `anicli remote move`, leva contêineres (com todas as partes) ou pastas para o mesmo lugar em outro remoto do backup. Serve para abrir espaço numa conta cheia, e para juntar as partes de um anime dividido.
+
+- **Antes de começar**, a janela mostra quanto vai, quanto espaço livre cada remoto tem e se cabe. `←→` escolhe o remoto.
+- **Nada fica faltando no caminho**: cada arquivo é copiado, a cópia é conferida, e só então o original é apagado. Se a rede cair ou você cancelar, o anime continua inteiro e abre como antes, mesmo que as partes tenham ficado em remotos diferentes. Ao tentar de novo, os arquivos que já foram não vão outra vez; o que estava no meio recomeça.
+- **Os originais** vão para a lixeira do Google Drive, que continua ocupando espaço até ser [esvaziada](#esvaziar-a-lixeira). `t` (`--no-trash` na CLI) apaga de vez, sempre depois de conferir a cópia.
+- **A internet que gasta**: entre duas contas, os dados passam pelo aparelho em que o aniCLI roda. 20 GiB são 20 baixados e 20 enviados. Se as duas são do Google Drive e a de destino pode ver a pasta do backup (compartilhe-a no drive.google.com, como leitor), o Google copia direto. Durante a mudança, a transferência diz por qual dos dois caminhos está indo. Entre pastas da mesma conta, é na hora.
+- **Enquanto move**, dá para assistir: o que está tocando passa a ser lido do novo lugar. Um envio para o mesmo anime espera a vez, e apagar ou renomear fica para depois.
+- **Não precisa da senha**: os arquivos vão como estão, criptografados.
+- **Limite do Google**: cada conta aceita uns 750 GiB de envios por dia. Quando ela chega lá, a transferência para e diz isso. No dia seguinte, `r` na aba `8 Transf.` continua.
 
 ## Benchmarks
 

@@ -1075,3 +1075,45 @@ func TestResolveFolderOnSeveralRemotes(t *testing.T) {
 		}
 	}
 }
+
+// What the player keeps of a container that was moved is where it is now.
+func TestResolveMovedContainer(t *testing.T) {
+	if _, err := exec.LookPath("rclone"); err != nil {
+		t.Skip("rclone indisponível")
+	}
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	one, two := t.TempDir(), t.TempDir()
+	archive.SetBackupRemotes([]string{":local:" + one, ":local:" + two})
+	defer archive.SetBackupRemotes(nil)
+	ep := pattern(300_000, 3)
+	buildArchive(t, filepath.Join(one, "Show.tar.enc"), "pw", []string{"Show/ep01.mkv"}, map[string][]byte{"Show/ep01.mkv": ep})
+	old, now := ":local:"+one+"/Show.tar.enc", ":local:"+two+"/Show.tar.enc"
+	indexes := map[string]*archive.ArchiveIndex{}
+	resolve := func(target, want string) *Library {
+		t.Helper()
+		lib, err := Resolve(t.Context(), []string{target}, ResolveOptions{Password: "pw", IndexCache: indexes, OnIndex: func(at string, idx *archive.ArchiveIndex) { indexes[at] = idx }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { lib.Close() })
+		if want = "remote:" + want + "|Show/ep01.mkv"; len(lib.Items) != 1 || lib.Items[0].Origin != want {
+			t.Fatalf("got %+v, want %s", lib.Items, want)
+		}
+		return lib
+	}
+	resolve(old, old)
+	if err := os.Rename(filepath.Join(one, "Show.tar.enc"), filepath.Join(two, "Show.tar.enc")); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{old, "remote:" + old + "|Show/ep01.mkv"} {
+		lib := resolve(target, now)
+		sess, err := Serve(t.Context(), lib, ServeOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp, body := get(t, http.MethodGet, sess.ItemURL(0), "bytes=1000-200000"); resp.StatusCode != http.StatusPartialContent || !bytes.Equal(body, ep[1000:200001]) {
+			t.Errorf("%s: %d, %d bytes", target, resp.StatusCode, len(body))
+		}
+		sess.Close()
+	}
+}

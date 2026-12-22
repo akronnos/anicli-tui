@@ -14,7 +14,7 @@ import (
 	"anicli-tui/internal/transfer"
 )
 
-func (s spread) find(targets ...string) []archive.Deletion {
+func (s spread) find(targets ...string) []archive.Found {
 	s.t.Helper()
 	return archive.FindDeletions(context.Background(), targets, archive.DeleteOptions{RcloneBin: s.opts.RcloneBin})
 }
@@ -33,14 +33,14 @@ func (s spread) remove(opts archive.DeleteOptions, targets ...string) (errs []er
 // had a chance to answer.
 func (s *spread) calls(script string) func() []string {
 	log := filepath.Join(s.t.TempDir(), "calls")
-	s.opts.RcloneBin = fakeRclone(s.t, `case "$1" in deletefile|purge) echo "$all" >> '`+log+`';; esac`+"\n"+script)
+	s.opts.RcloneBin = fakeRclone(s.t, `case "$1" in deletefile|purge|copyto|moveto|rmdirs) echo "$all" >> '`+log+`';; esac`+"\n"+script)
 	return func() []string {
 		raw, _ := os.ReadFile(log)
 		return strings.Split(strings.TrimSpace(string(raw)), "\n")
 	}
 }
 
-func (s spread) at(i int, rel string) string { return ":local:" + s.dirs[i] + "/" + rel }
+func (s spread) at(i int, rel string) string { return s.remotes[i] + "/" + rel }
 
 func TestDeleteContainer(t *testing.T) {
 	s := newSpread(t, 2)
@@ -136,7 +136,7 @@ func TestDeleteWhileUploading(t *testing.T) {
 		t.Fatal("locked already")
 	}
 	for _, target := range []string{s.at(0, "Letra S/Show.tar.enc"), s.at(0, "Letra S")} {
-		if err := s.remove(archive.DeleteOptions{}, target)[0]; err == nil || !strings.Contains(err.Error(), "envio") {
+		if err := s.remove(archive.DeleteOptions{}, target)[0]; err == nil || !strings.Contains(err.Error(), "enviado") {
 			t.Errorf("%s: %v", target, err)
 		}
 	}
@@ -209,7 +209,7 @@ func TestDeleteProtects(t *testing.T) {
 				t.Errorf("%s can be deleted", target)
 			}
 			d.Err = nil // whoever asks
-			archive.DeleteRemote(context.Background(), []archive.Deletion{d}, opts, func(_ int, err error) {
+			archive.DeleteRemote(context.Background(), []archive.Found{d}, opts, func(_ int, err error) {
 				if err == nil {
 					t.Errorf("%s was deleted", target)
 				}

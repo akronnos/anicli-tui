@@ -512,7 +512,7 @@ func resolveArchive(ctx context.Context, lib *Library, arch string, selectors []
 			Title:  titles[i],
 			Size:   e.Size,
 			Badge:  "[Rem]",
-			Origin: paths.FormatRemotePartialTarget(arch, e.Path),
+			Origin: paths.FormatRemotePartialTarget(pb.Index.Target, e.Path), // where it is now
 			Source: SourceArchive,
 			Path:   e.Path,
 			Rel:    e.Path,

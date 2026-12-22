@@ -515,6 +515,83 @@ func TestTrackerSlidingWindowDoesNotCollapseDuringDriveChunkUpload(t *testing.T)
 	}
 }
 
+// What rclone says of a file goes back when it starts over, and the total with
+// it; the speed isn't that of what was lost.
+// What explains a wait is over when the transfer goes on.
+func TestTrackerNotice(t *testing.T) {
+	tr := transfer.NewTracker("", nil)
+	tr.InitFiles([]string{"a"}, []int64{100})
+	want := func(when, text string) {
+		t.Helper()
+		if got := tr.Snapshot().Activity; got != text {
+			t.Errorf("%s: %q, want %q", when, got, text)
+		}
+	}
+	tr.SetActivity("copiando")
+	tr.SetFileBytes("a", 50, 100)
+	tr.SetNotice("rclone: espere")
+	want("said", "rclone: espere")
+	tr.SetActivity("ainda copiando")
+	want("over the activity", "rclone: espere")
+	tr.SetFileBytes("a", 0, 100)
+	want("starts over", "rclone: espere")
+	tr.SetFileBytes("a", 1, 100)
+	want("goes on", "ainda copiando")
+
+	for _, over := range []struct {
+		name string
+		do   func()
+		left string
+	}{
+		{"another stage", func() { tr.SetStage(transfer.StageRunning, "") }, "ainda copiando"},
+		{"cleared", func() { tr.ClearActivity("rclone: de novo") }, "ainda copiando"},
+		{"another cleared", func() { tr.ClearActivity("rclone: outra") }, "rclone: de novo"},
+		{"all cleared", func() { tr.ClearActivity("") }, ""},
+		{"another phase", func() { tr.ResetTransferPhase([]string{"a"}, []int64{100}, 100) }, ""},
+		{"failed", func() { tr.SetError(errors.New("caiu")) }, ""},
+	} {
+		tr.SetNotice("rclone: de novo")
+		over.do()
+		want(over.name, over.left)
+	}
+}
+
+func TestTrackerSetFileBytes(t *testing.T) {
+	now := time.Date(2026, 12, 22, 15, 0, 0, 0, time.UTC)
+	tracker := transfer.NewTracker("Show", nil)
+	tracker.SetClock(func() time.Time { return now })
+	tracker.ResetTransferPhase([]string{"a", "b"}, []int64{100 << 20, 50 << 20}, 150<<20)
+	tracker.SetStage(transfer.StageRunning, "")
+	want := func(when string, a, b int64, speed float64) {
+		t.Helper()
+		s := tracker.Snapshot()
+		if s.Files[0].Done != a<<20 || s.Files[1].Done != b<<20 || s.DoneBytes != (a+b)<<20 {
+			t.Errorf("%s: %d and %d, %d in all", when, s.Files[0].Done>>20, s.Files[1].Done>>20, s.DoneBytes>>20)
+		}
+		if got := s.SpeedBPS / (1 << 20); got < speed*0.8 || got > speed*1.2 {
+			t.Errorf("%s: %.1f MiB/s, want about %.0f", when, got, speed)
+		}
+	}
+	tracker.SetFileBytes("a", 0, 100<<20)
+	for i := range int64(8) {
+		now = now.Add(time.Second)
+		tracker.SetFileBytes("a", (i+1)*10<<20, 100<<20)
+	}
+	want("going", 80, 0, 10)
+	tracker.SetFileBytes("a", 80<<20, 100<<20) // said again
+	want("said twice", 80, 0, 10)
+	tracker.SetFileBytes("a", 0, 100<<20)
+	for i := range int64(5) {
+		now = now.Add(time.Second)
+		tracker.SetFileBytes("a", (i+1)*4<<20, 100<<20)
+	}
+	want("started over", 20, 0, 4)
+	tracker.SetFileBytes("b", 50<<20, 50<<20)
+	if s := tracker.Snapshot(); s.DoneBytes != 70<<20 {
+		t.Errorf("both: %d", s.DoneBytes>>20)
+	}
+}
+
 func TestTrackerResetTransferPhaseClearsFinishedAtAndPreservesPhaseSpeed(t *testing.T) {
 	now := time.Unix(1700001000, 0)
 	tracker := transfer.NewTracker("MixedStream", nil)

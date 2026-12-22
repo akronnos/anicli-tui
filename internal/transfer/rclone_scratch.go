@@ -167,8 +167,11 @@ func collectRcloneStderr(r io.Reader, tracker *Tracker) string {
 			lines = lines[len(lines)-16:]
 		}
 		if tracker != nil {
-			tracker.SetActivity("rclone: " + line)
+			tracker.SetNotice("rclone: " + line)
 		}
+	}
+	if tracker != nil && len(lines) > 0 {
+		tracker.ClearActivity("rclone: " + lines[len(lines)-1])
 	}
 	return strings.Join(lines, " | ")
 }

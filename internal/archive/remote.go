@@ -3,6 +3,7 @@ package archive
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -467,7 +468,7 @@ func runRcloneSimple(ctx context.Context, rcloneBin string, rcloneFlags []string
 	return nil
 }
 
-var reLogHead = regexp.MustCompile(`^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d [A-Z]+\s*: (?:Failed to \w+(?: with \d+ errors)?: )?(?:last error was: )?`)
+var reLogHead = regexp.MustCompile(`^(?:\d{4}/\d\d/\d\d \d\d:\d\d:\d\d [A-Z]+\s*: )?(?:Failed to \w+(?: with \d+ errors)?: )?(?:last error was: )?`)
 
 // lastReason is why rclone failed: it logs each try, and the last line sums
 // it up.
@@ -580,6 +581,13 @@ type RemoteSource struct {
 	headCache []byte
 	tailOff   int64
 	tailCache []byte
+
+	// Where the file is read from once it isn't at target any more (moved.go).
+	next   atomic.Pointer[RemoteSource]
+	failed atomic.Int32 // reads that failed in a row
+	moving sync.Mutex   // for what follows
+	looked time.Time    // when it was last looked for in vain
+	closed bool
 }
 
 type openMode int
@@ -773,6 +781,12 @@ func openRemoteSourceWithProbe(ctx context.Context, target, rcloneBin string, rc
 	}
 	// Best-effort fast loopback serve http; silently falls back to resumable `rclone cat` on failure.
 	src.tryStartLoopbackServe(ctx, mode, probeBytes)
+	if src.serveURL == "" && ctx.Err() == nil {
+		if at, ok := movedTo(ctx, target, src.size, bin, flags); ok {
+			_ = src.Close()
+			return openRemoteSourceWithProbe(ctx, at.RemotePath, rcloneBin, rcloneFlags, at.Size, mode, probeBytes)
+		}
+	}
 	if src.size <= 0 {
 		if err := ctx.Err(); err != nil {
 			_ = src.Close()
@@ -793,7 +807,7 @@ func openRemoteSourceWithProbe(ctx context.Context, target, rcloneBin string, rc
 
 func (s *RemoteSource) Size() int64     { return s.size }
 func (s *RemoteSource) Name() string    { return s.name }
-func (s *RemoteSource) Target() string  { return s.target }
+func (s *RemoteSource) Target() string  { return s.live().target }
 func (s *RemoteSource) FastServe() bool { return s.serveURL != "" }
 
 // ParseServeBaseURL extracts a valid "http://127.0.0.1:<port>" base URL from a
@@ -1495,7 +1509,8 @@ const (
 // chunk-sized pieces, the same bytes take a round trip or two. Best effort:
 // what it cannot fetch is read later the ordinary way.
 func (s *RemoteSource) FetchHead(ctx context.Context, n int64) {
-	if s.localFile != nil || s.serveURL == "" || s.httpCli == nil {
+	from := s.live()
+	if from.localFile != nil || from.serveURL == "" || from.httpCli == nil {
 		return
 	}
 	n = min(n, s.size, headCacheMaxBytes)
@@ -1523,7 +1538,7 @@ func (s *RemoteSource) FetchHead(ctx context.Context, n int64) {
 			defer func() { <-sem }()
 			pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			defer cancel()
-			if body, ok := probeRangeSlice(pctx, s.httpCli, s.serveURL, start, end); ok {
+			if body, ok := probeRangeSlice(pctx, from.httpCli, from.serveURL, start, end); ok {
 				pieces[i] = body
 			}
 		}()
@@ -1600,6 +1615,9 @@ func (s *RemoteSource) ReadAtContext(ctx context.Context, p []byte, off int64) (
 	}
 	s.cacheMu.RUnlock()
 
+	if n := s.next.Load(); n != nil {
+		return n.ReadAtContext(ctx, p, off)
+	}
 	if s.serveURL != "" && s.httpCli != nil {
 		n, err := s.readAtHTTP(ctx, p[:want], off)
 		if err == nil {
@@ -1635,6 +1653,9 @@ func (s *RemoteSource) readAtHTTP(parentCtx context.Context, p []byte, off int64
 			return 0, parentCtx.Err()
 		}
 		if attempt > 0 {
+			if s.follow(parentCtx, lastErr) {
+				return s.live().ReadAtContext(parentCtx, p, off)
+			}
 			sleepTimer := time.NewTimer(time.Duration(250*(1<<attempt)) * time.Millisecond)
 			select {
 			case <-parentCtx.Done():
@@ -1663,7 +1684,7 @@ func (s *RemoteSource) readAtHTTP(parentCtx context.Context, p []byte, off int64
 			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
 			cancel()
-			lastErr = fmt.Errorf("rclone serve HTTP %d", resp.StatusCode)
+			lastErr = serveStatus(resp.StatusCode)
 			continue
 		}
 		n, rerr := io.ReadFull(resp.Body, p)
@@ -1672,6 +1693,7 @@ func (s *RemoteSource) readAtHTTP(parentCtx context.Context, p []byte, off int64
 		_ = resp.Body.Close()
 		cancel()
 		if rerr == nil {
+			s.failed.Store(0)
 			return n, nil
 		}
 		if parentCtx.Err() != nil {
@@ -1692,6 +1714,9 @@ func (s *RemoteSource) readAtRcloneCat(parentCtx context.Context, p []byte, off 
 			return 0, parentCtx.Err()
 		}
 		if attempt > 0 {
+			if s.follow(parentCtx, lastErr) {
+				return s.live().ReadAtContext(parentCtx, p, off)
+			}
 			sleepTimer := time.NewTimer(time.Duration(300*(1<<attempt)) * time.Millisecond)
 			select {
 			case <-parentCtx.Done():
@@ -1730,6 +1755,7 @@ func (s *RemoteSource) readAtRcloneCat(parentCtx context.Context, p []byte, off 
 			continue
 		}
 		copy(p, out[:len(p)])
+		s.failed.Store(0)
 		return len(p), nil
 	}
 	return 0, lastErr
@@ -1781,44 +1807,58 @@ func (s *RemoteSource) OpenBufferedRangeStream(ctx context.Context, off, length 
 
 	if s.serveURL != "" && s.httpCli != nil && threads > 1 && length > chunkSize {
 		fetcher := func(reqCtx context.Context, relStart, relEnd int64, dst []byte) error {
-			absStart := off + relStart
-			absEnd := off + relEnd
-			fetchCtx, fetchCancel := context.WithCancel(reqCtx)
-			defer fetchCancel()
-
-			req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, s.serveURL, nil)
-			if err != nil {
-				return transfer.FatalRangeError{Err: err}
+			from := s.live()
+			err := from.fetchRange(reqCtx, off+relStart, off+relEnd, dst)
+			var fatal transfer.FatalRangeError
+			if err != nil && reqCtx.Err() == nil && !errors.As(err, &fatal) && from.follow(reqCtx, err) {
+				err = s.live().fetchRange(reqCtx, off+relStart, off+relEnd, dst)
 			}
-			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", absStart, absEnd))
-			resp, err := s.httpCli.Do(req)
-			if err != nil {
-				return err
-			}
-			if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
-				_, _ = io.Copy(io.Discard, resp.Body)
-				_ = resp.Body.Close()
-				return transfer.FatalRangeError{Err: fmt.Errorf("rclone serve HTTP %d (%d-%d)", resp.StatusCode, absStart, absEnd)}
-			}
-			if resp.StatusCode != http.StatusPartialContent && !(absStart == 0 && resp.StatusCode == http.StatusOK && int64(len(dst)) == s.size) {
-				_, _ = io.Copy(io.Discard, resp.Body)
-				_ = resp.Body.Close()
-				return fmt.Errorf("rclone serve HTTP %d", resp.StatusCode)
-			}
-			_, rerr := transfer.ReadFullWithIdleTimeout(fetchCtx, resp.Body, fetchCancel, dst, transfer.GetReadIdleTimeout())
-			if rerr == nil {
-				_, _ = io.CopyN(io.Discard, resp.Body, 1)
-			}
-			_ = resp.Body.Close()
-			if errors.Is(rerr, transfer.ErrReadIdleTimeout) && s.httpCli != nil {
-				s.httpCli.CloseIdleConnections()
-			}
-			return rerr
+			return err
 		}
 		return transfer.NewFuncOrderedRangeReader(ctx, length, threads, chunkSize, ramBudget, opts.Tracker, fetcher), nil
 	}
 
 	return s.openSingleResumedRangeStream(ctx, off, length, opts)
+}
+
+// fetchRange reads the bytes from start to end into dst, with one request.
+func (s *RemoteSource) fetchRange(ctx context.Context, start, end int64, dst []byte) error {
+	if s.serveURL == "" || s.httpCli == nil {
+		_, err := s.readAtRcloneCat(ctx, dst, start)
+		return err
+	}
+	fetchCtx, fetchCancel := context.WithCancel(ctx)
+	defer fetchCancel()
+
+	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, s.serveURL, nil)
+	if err != nil {
+		return transfer.FatalRangeError{Err: err}
+	}
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+	resp, err := s.httpCli.Do(req)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		return transfer.FatalRangeError{Err: fmt.Errorf("rclone serve HTTP %d (%d-%d)", resp.StatusCode, start, end)}
+	}
+	if resp.StatusCode != http.StatusPartialContent && !(start == 0 && resp.StatusCode == http.StatusOK && int64(len(dst)) == s.size) {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		return serveStatus(resp.StatusCode)
+	}
+	_, rerr := transfer.ReadFullWithIdleTimeout(fetchCtx, resp.Body, fetchCancel, dst, transfer.GetReadIdleTimeout())
+	if rerr == nil {
+		_, _ = io.CopyN(io.Discard, resp.Body, 1)
+		s.failed.Store(0)
+	}
+	_ = resp.Body.Close()
+	if errors.Is(rerr, transfer.ErrReadIdleTimeout) {
+		s.httpCli.CloseIdleConnections()
+	}
+	return rerr
 }
 
 // OpenBufferedFullStream opens a high-speed buffered stream for the entire archive file.
@@ -1854,57 +1894,53 @@ func (s *RemoteSource) openSingleResumedRangeStream(ctx context.Context, off, le
 		return &limitReadCloser{r: io.LimitReader(f, length), c: f}, nil
 	}
 
-	var openFn func(reqCtx context.Context, curOff, rem int64) (io.ReadCloser, context.CancelFunc, error)
-	var onIdleReset func()
-	if s.serveURL != "" && s.httpCli != nil {
-		openFn = func(reqCtx context.Context, curOff, rem int64) (io.ReadCloser, context.CancelFunc, error) {
-			fetchCtx, fetchCancel := context.WithCancel(reqCtx)
-			req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, s.serveURL, nil)
-			if err != nil {
-				fetchCancel()
-				return nil, nil, transfer.FatalRangeError{Err: err}
-			}
-			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", curOff, curOff+rem-1))
-			resp, err := s.httpCli.Do(req)
-			if err != nil {
-				fetchCancel()
-				return nil, nil, err
-			}
-			if resp.StatusCode != http.StatusPartialContent && !(curOff == 0 && resp.StatusCode == http.StatusOK && rem == s.size) {
-				_, _ = io.Copy(io.Discard, resp.Body)
-				_ = resp.Body.Close()
-				fetchCancel()
-				return nil, nil, fmt.Errorf("rclone serve HTTP %d", resp.StatusCode)
-			}
-			return resp.Body, fetchCancel, nil
-		}
-		onIdleReset = func() {
-			if s.httpCli != nil {
-				s.httpCli.CloseIdleConnections()
-			}
-		}
-	} else {
-		openFn = func(reqCtx context.Context, curOff, rem int64) (io.ReadCloser, context.CancelFunc, error) {
-			// Give each `rclone cat` its own context so the idle watchdog can
+	openFn := func(reqCtx context.Context, curOff, rem int64) (io.ReadCloser, context.CancelFunc, error) {
+		from := s.live()
+		fetchCtx, fetchCancel := context.WithCancel(reqCtx)
+		if from.serveURL == "" || from.httpCli == nil {
+			// Each `rclone cat` has its own context so the idle watchdog can
 			// kill a stalled one: closing its pipe alone waits for rclone to
 			// write or exit.
-			catCtx, catCancel := context.WithCancel(reqCtx)
-			rc, err := s.openRcloneCatStream(catCtx, curOff, rem, opts.OnStderr)
+			rc, err := from.openRcloneCatStream(fetchCtx, curOff, rem, opts.OnStderr)
 			if err != nil {
-				catCancel()
+				fetchCancel()
 				return nil, nil, err
 			}
-			return rc, catCancel, nil
+			return rc, fetchCancel, nil
 		}
+		req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, from.serveURL, nil)
+		if err != nil {
+			fetchCancel()
+			return nil, nil, transfer.FatalRangeError{Err: err}
+		}
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", curOff, curOff+rem-1))
+		resp, err := from.httpCli.Do(req)
+		if err != nil {
+			fetchCancel()
+			return nil, nil, err
+		}
+		if resp.StatusCode != http.StatusPartialContent && !(curOff == 0 && resp.StatusCode == http.StatusOK && rem == s.size) {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			fetchCancel()
+			return nil, nil, serveStatus(resp.StatusCode)
+		}
+		return resp.Body, fetchCancel, nil
 	}
 
 	return &resumableRangeReader{
-		ctx:         ctx,
-		baseOff:     off,
-		total:       length,
-		openStream:  openFn,
-		onIdleReset: onIdleReset,
-		tracker:     opts.Tracker,
+		ctx:        ctx,
+		baseOff:    off,
+		total:      length,
+		openStream: openFn,
+		onIdleReset: func() {
+			if from := s.live(); from.httpCli != nil {
+				from.httpCli.CloseIdleConnections()
+			}
+		},
+		onRead:  func() { s.live().failed.Store(0) },
+		follow:  func(err error) bool { return s.live().follow(ctx, err) },
+		tracker: opts.Tracker,
 	}, nil
 }
 
@@ -1915,6 +1951,8 @@ type resumableRangeReader struct {
 	readSoFar   int64
 	openStream  func(ctx context.Context, off, remaining int64) (io.ReadCloser, context.CancelFunc, error)
 	onIdleReset func()
+	onRead      func()
+	follow      func(err error) bool // whether what is read moved, and is there to be read on
 	tracker     *transfer.Tracker
 	cur         io.ReadCloser
 	curCancel   context.CancelFunc
@@ -1967,6 +2005,9 @@ func (r *resumableRangeReader) Read(p []byte) (int, error) {
 				if errors.As(err, &fatal) {
 					return 0, fatal.Unwrap()
 				}
+				if r.follow(err) {
+					continue
+				}
 				r.errCount++
 				if r.errCount >= maxErrs {
 					return 0, err
@@ -1990,6 +2031,7 @@ func (r *resumableRangeReader) Read(p []byte) (int, error) {
 		if n > 0 {
 			r.readSoFar += int64(n)
 			r.errCount = 0
+			r.onRead()
 			if r.tracker != nil && r.retryMsg != "" {
 				r.tracker.ClearActivity(r.retryMsg)
 				r.retryMsg = ""
@@ -2002,15 +2044,22 @@ func (r *resumableRangeReader) Read(p []byte) (int, error) {
 			return n, nil
 		}
 
+		why := err
+		if errors.Is(err, io.EOF) { // an `rclone cat` that ended tells why
+			why = cmp.Or(r.cur.Close(), err)
+		}
 		r.closeCur()
 		if r.ctx.Err() != nil {
 			return 0, r.ctx.Err()
 		}
-		if errors.Is(err, transfer.ErrReadIdleTimeout) && r.onIdleReset != nil {
+		if errors.Is(err, transfer.ErrReadIdleTimeout) {
 			r.onIdleReset()
 		}
 		if r.readSoFar >= r.total {
 			return 0, io.EOF
+		}
+		if r.follow(why) {
+			continue
 		}
 		r.errCount++
 		if r.errCount >= maxErrs {
@@ -2090,6 +2139,12 @@ func (s *RemoteSource) openRcloneCatStream(ctx context.Context, off, length int6
 func (s *RemoteSource) Close() error {
 	var firstErr error
 	s.closeOnce.Do(func() {
+		s.moving.Lock()
+		s.closed = true
+		s.moving.Unlock()
+		if n := s.next.Load(); n != nil {
+			_ = n.Close()
+		}
 		if s.localFile != nil {
 			firstErr = s.localFile.Close()
 		}

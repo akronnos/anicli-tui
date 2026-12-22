@@ -1,3 +1,6 @@
 package archive
 
-var TryLockContainer = tryLockContainer
+var (
+	TryLockContainer = tryLockContainer
+	AdoptOldIndexes  = adoptOldIndexes
+)

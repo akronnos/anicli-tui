@@ -218,7 +218,7 @@ func TestDeleteFolderInTheRemoteTab(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(d.dirs[1], "Animes", "Letra S", "capa.jpg"), []byte("jpg"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := whereOf(archive.Deletion{Entry: archive.RemoteEntry{RemotePath: "um:Animes/Letra S/SG.tar.enc", IsArchive: true, Parts: []archive.RemoteEntry{{RemotePath: "um:Animes/Letra S/SG.part2.tar.enc"}, {RemotePath: "dois:Animes/Letra S/SG.part3.tar.enc"}}}}); got != "um:Animes/Letra S e dois:Animes/Letra S" {
+	if got := whereOf(archive.Found{Entry: archive.RemoteEntry{RemotePath: "um:Animes/Letra S/SG.tar.enc", IsArchive: true, Parts: []archive.RemoteEntry{{RemotePath: "um:Animes/Letra S/SG.part2.tar.enc"}, {RemotePath: "dois:Animes/Letra S/SG.part3.tar.enc"}}}}); got != "um:Animes/Letra S e dois:Animes/Letra S" {
 		t.Errorf("a container in parts is in %q", got)
 	}
 	d.openDir("um:Animes")
@@ -297,7 +297,7 @@ func TestDeleteWhatIsInUse(t *testing.T) {
 	for target, want := range map[string]bool{"um:Animes/Letra S/SG.tar.enc": true, "um:Animes/Letra S/SG2.tar.enc": false, "local:/um:Animes/Letra S/SG.tar.enc": false} {
 		for _, e := range []archive.RemoteEntry{{RemotePath: "um:Animes/Letra S/SG.tar.enc", IsArchive: true}, {RemotePath: "um:Animes/Letra S", IsDir: true}} {
 			want := want || e.IsDir && strings.HasPrefix(target, "um:")
-			if busy, notes := d.useOf([]string{target}, inRemote(archive.Deletion{Entry: e})); busy != nil || (len(notes) == 1) != want {
+			if busy, notes := d.useOf([]string{target}, inRemote(archive.Found{Entry: e})); busy != nil || (len(notes) == 1) != want {
 				t.Errorf("%s open, deleting %s: %v %q", target, e.RemotePath, busy, notes)
 			}
 		}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -18,6 +19,7 @@ import (
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/paths"
+	"anicli-tui/internal/queue"
 	"anicli-tui/internal/transfer"
 )
 
@@ -25,13 +27,14 @@ func newRemoteCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "remote",
 		Aliases: []string{"backups", "archives"},
-		Short:   "Lista, inspeciona (peek), baixa extras e restaura total/parcialmente arquivos .tar.enc do remoto rclone",
+		Short:   "Lista, inspeciona (peek), restaura (tudo ou em parte), baixa extras e move arquivos .tar.enc do remoto rclone",
 	}
 	cmd.AddCommand(
 		newRemoteLsCmd(),
 		newRemotePeekCmd(),
 		newRemoteRestoreCmd(),
 		newRemoteExtrasCmd(),
+		newRemoteMoveCmd(),
 	)
 	return cmd
 }
@@ -499,4 +502,90 @@ func newRemoteExtrasCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&refresh, "refresh", false, "Atualizar catálogo antes de buscar capas")
 	extras.register(cmd)
 	return cmd
+}
+
+func newRemoteMoveCmd() *cobra.Command {
+	var (
+		to      string
+		noTrash bool
+	)
+	cmd := &cobra.Command{
+		Use:     "move <arquivo.tar.enc|pasta>... --to <remoto>",
+		Aliases: []string{"mv"},
+		Short:   "Move contêineres (com todas as partes) ou pastas para outro remoto do backup",
+		Long: "Leva um contêiner inteiro, ou uma pasta, para o mesmo lugar em outro dos remotos do\n" +
+			"backup (`anicli remotes`). Não precisa da senha: os arquivos vão como estão.\n\n" +
+			"Cada arquivo é copiado, conferido e só então apagado de onde estava, então nada fica\n" +
+			"faltando no meio do caminho. Se parar, o mesmo comando continua: os arquivos que já\n" +
+			"foram não vão de novo (o que estava indo recomeça).\n\n" +
+			"No Google Drive os originais vão para a lixeira, que ainda ocupa espaço até ser\n" +
+			"esvaziada (na TUI: o, depois e); com --no-trash são apagados de vez.",
+		Example: "  anicli remote move Frieren.tar.enc --to gdrive2:Animes\n" +
+			"  anicli remote move \"Letra F/Frieren.tar.enc\" \"Letra S\" --to gdrive2",
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			settings, err := config.Load()
+			if err != nil {
+				return err
+			}
+			archive.SetBackupRemotes(settings.Remotes())
+			dest, err := backupRemote(to)
+			if err != nil {
+				return err
+			}
+			failed := 0
+			for _, a := range args {
+				target := archive.ResolveRemoteArchiveTarget(ctx, settings.DefaultRemote, a, settings.RcloneBin, settings.RcloneFlags)
+				pr := NewProgressRenderer(cmd.ErrOrStderr())
+				tracker := transfer.NewTracker(path.Base(target), pr.Update)
+				err := archive.Move(ctx, target, archive.MoveOptions{
+					DeleteOptions:  queue.DeleteOptions(settings, noTrash),
+					To:             dest,
+					DriveChunkSize: settings.DriveChunkSize,
+					Tracker:        tracker,
+				})
+				snap := tracker.Snapshot()
+				pr.Finish(snap)
+				switch {
+				case ctx.Err() != nil:
+					return ctx.Err()
+				case err != nil:
+					failed++
+					fmt.Fprintf(cmd.ErrOrStderr(), "✗ %s: %v\n", a, err)
+				default:
+					fmt.Fprintf(cmd.OutOrStdout(), "✓ %s: %s\n", a, snap.Message)
+				}
+			}
+			if failed > 0 {
+				return fmt.Errorf("%d de %d não foram movidos", failed, len(args))
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&to, "to", "", "Remoto do backup para onde vai (o começo do nome basta)")
+	cmd.Flags().BoolVar(&noTrash, "no-trash", false, "Apagar os originais de vez, sem passar pela lixeira do Google Drive")
+	_ = cmd.MarkFlagRequired("to")
+	return cmd
+}
+
+// backupRemote finds the remote of the backup that name is, or starts: gdrive2
+// is gdrive2:Animes.
+func backupRemote(name string) (string, error) {
+	all := archive.BackupRemotes()
+	if len(all) < 2 {
+		return "", errors.New("o backup está em um remoto só: adicione outro com `anicli remotes add gdrive2:Animes`")
+	}
+	if name = strings.TrimSpace(name); name != "" {
+		for _, is := range []func(string) bool{
+			func(r string) bool { return strings.TrimSuffix(r, "/") == strings.TrimSuffix(name, "/") },
+			func(r string) bool { return strings.HasPrefix(r, name+":") },
+			func(r string) bool { return strings.HasPrefix(r, name) },
+		} {
+			if i := slices.IndexFunc(all, is); i >= 0 && !slices.ContainsFunc(all[i+1:], is) {
+				return all[i], nil
+			}
+		}
+	}
+	return "", fmt.Errorf("%q não é um dos remotos do backup: %s", name, strings.Join(all, ", "))
 }

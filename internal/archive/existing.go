@@ -364,6 +364,13 @@ func RenameRemote(ctx context.Context, srcTarget, dstTarget, rcloneBin string, r
 	if src == "" || dst == "" {
 		return errors.New("caminho de origem/destino inválido")
 	}
+	if IsArchiveName(src) {
+		unlock, err := Found{Entry: RemoteEntry{Name: path.Base(src), RemotePath: src, IsArchive: true}}.lockNow()
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
 	parts, err := ContainerParts(ctx, src, rcloneBin, rcloneFlags)
 	if err != nil {
 		return fmt.Errorf("não deu para ver as partes de %s: %w", path.Base(src), err)
@@ -435,7 +442,7 @@ func foldersAmong(ctx context.Context, targets []string, rcloneBin string, rclon
 	var wg sync.WaitGroup
 	for i, t := range targets {
 		wg.Go(func() {
-			st, err := StatRemotePath(ctx, rcloneBin, rcloneFlags, t)
+			st, err := statRemotePath(ctx, rcloneBin, rcloneFlags, t)
 			isDir[i], errs[i] = st.IsDir, err
 		})
 	}

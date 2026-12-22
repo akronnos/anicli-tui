@@ -107,7 +107,7 @@ func peekFromSource(
 		embeddedIndex bool
 		fromCache     bool
 	)
-	if cached, ok := loadPeekDiskCache(src.Target(), src.Size(), plainSize, km.Salt); ok {
+	if cached, ok := loadPeekDiskCache(src.Size(), plainSize, km.Salt); ok {
 		entries = cached
 		fromCache = true
 		if onEntry != nil {
@@ -122,7 +122,7 @@ func peekFromSource(
 	} else {
 		// Without an embedded index each file costs a trip to the remote,
 		// which can take many minutes: what is found is kept on the way.
-		walk := peekWalk{target: src.Target(), cipherSize: src.Size(), plainSize: plainSize, salt: km.Salt}
+		walk := peekWalk{cipherSize: src.Size(), plainSize: plainSize, salt: km.Salt}
 		walk.load()
 		if len(walk.entries) == 0 {
 			fetchEmbeddedIndex(ctx, src, dec)
@@ -518,7 +518,7 @@ func restoreFull(
 		RAMBufferBytes: int64(opts.RAMBufferMB) * 1024 * 1024,
 		Tracker:        tracker,
 		OnStderr: func(line string) {
-			tracker.SetActivity("rclone: " + line)
+			tracker.SetNotice("rclone: " + line)
 		},
 	}
 	stream, err := src.OpenBufferedFullStream(ctx, streamOpts)

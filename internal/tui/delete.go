@@ -19,6 +19,7 @@ import (
 	"anicli-tui/internal/backup"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/paths"
+	"anicli-tui/internal/queue"
 	"anicli-tui/internal/transfer"
 )
 
@@ -58,7 +59,7 @@ type deleteItem struct {
 	err               error // why it can't go, or didn't
 	gone              bool
 
-	remote archive.Deletion
+	remote archive.Found
 	path   string // on this device
 }
 
@@ -101,23 +102,14 @@ func (m *Model) handleDeleteFound(msg msgDeleteFound) {
 // deleteFromRemote asks about the marked containers, or else what is under
 // the cursor.
 func (m *Model) deleteFromRemote() tea.Cmd {
-	var targets []string
-	for _, t := range m.selectedList() {
-		if pt := paths.ParseTarget(t); pt.Kind == paths.TargetRemotePartial && pt.InnerPath == "" {
-			targets = append(targets, pt.RemoteArchive)
-		}
-	}
-	if len(targets) == 0 && m.remoteCur < len(m.remoteVis) {
-		targets = append(targets, m.remoteVis[m.remoteCur].RemotePath)
-	}
-	return m.deleteRemote(targets)
+	return m.deleteRemote(m.remoteTargets())
 }
 
 func (m *Model) deleteRemote(targets []string) tea.Cmd {
 	if len(targets) == 0 {
 		return nil
 	}
-	opts := archive.DeleteOptions{RcloneBin: m.settings.RcloneBin, RcloneFlags: slices.Clone(m.settings.RcloneFlags), Keep: []string{m.settings.SyncRemote, m.settings.TempRemote}}
+	opts := queue.DeleteOptions(m.settings, false)
 	inv, open := m.backup.inv, m.openInLibrary()
 	if inv == nil {
 		inv = &backup.Inventory{}
@@ -150,7 +142,7 @@ func (m *Model) deleteRemote(targets []string) tea.Cmd {
 
 // whereOf names every folder that something goes from: the same one, or the
 // parts of a container, may be on several remotes.
-func whereOf(d archive.Deletion) string {
+func whereOf(d archive.Found) string {
 	all := d.Folders()
 	if !d.Entry.IsDir {
 		for _, f := range d.Files() {
@@ -181,32 +173,8 @@ func lookRemote(ctx context.Context, opts archive.DeleteOptions) backup.Look {
 
 func (it *deleteItem) tellRemote(fates []backup.Fate) {
 	d := it.remote
-	containers := d.Containers()
-	if files := d.Files(); !d.Entry.IsDir {
-		if len(files) > 1 {
-			it.what = fmt.Sprintf("em %d partes", len(files))
-		}
-	} else {
-		inside := make([]string, 0, 2)
-		others := len(files)
-		for _, c := range containers {
-			others -= 1 + len(c.Parts)
-		}
-		switch n := len(containers); {
-		case n == 1:
-			inside = append(inside, "1 contêiner")
-		case n > 1:
-			inside = append(inside, fmt.Sprintf("%d contêineres", n))
-		}
-		switch {
-		case others == 1:
-			inside = append(inside, "1 outro arquivo")
-		case others > 1:
-			inside = append(inside, fmt.Sprintf("%d outros arquivos", others))
-		}
-		it.what = nonEmptyStr(strings.Join(inside, " e "), "pasta vazia")
-	}
-	for i, c := range containers {
+	it.what = whatIn(d)
+	for i, c := range d.Containers() {
 		lines := fates[i].Lines()
 		if _, _, ok := archive.BackupRemoteOf(c.RemotePath); !ok {
 			lines = []string{"? Fica fora do backup, então não sei o que há nele."}
@@ -221,6 +189,36 @@ func (it *deleteItem) tellRemote(fates []backup.Fate) {
 		}
 		it.lines = append(it.lines, lines...)
 	}
+}
+
+// whatIn says in how many parts a container is, or what a folder has.
+func whatIn(d archive.Found) string {
+	files := d.Files()
+	if !d.Entry.IsDir {
+		if len(files) > 1 {
+			return fmt.Sprintf("em %d partes", len(files))
+		}
+		return ""
+	}
+	containers := d.Containers()
+	inside := make([]string, 0, 2)
+	others := len(files)
+	for _, c := range containers {
+		others -= 1 + len(c.Parts)
+	}
+	switch n := len(containers); {
+	case n == 1:
+		inside = append(inside, "1 contêiner")
+	case n > 1:
+		inside = append(inside, fmt.Sprintf("%d contêineres", n))
+	}
+	switch {
+	case others == 1:
+		inside = append(inside, "1 outro arquivo")
+	case others > 1:
+		inside = append(inside, fmt.Sprintf("%d outros arquivos", others))
+	}
+	return nonEmptyStr(strings.Join(inside, " e "), "pasta vazia")
 }
 
 // trashOf tells whether some of the items go to a trash, and some don't.
@@ -253,7 +251,7 @@ func trashOf(ctx context.Context, items []deleteItem, opts archive.DeleteOptions
 
 // inRemote tells of a target whether it goes with d. The player and the
 // library name a container as rclone does, without "remote:".
-func inRemote(d archive.Deletion) func(paths.ParsedTarget) bool {
+func inRemote(d archive.Found) func(paths.ParsedTarget) bool {
 	return func(t paths.ParsedTarget) bool {
 		return t.Kind == paths.TargetRemotePartial && d.Has(t.RemoteArchive) || t.Kind == paths.TargetAnitsu && d.Has(t.Raw)
 	}
@@ -635,7 +633,7 @@ func (f *deleteFound) remove(ctx context.Context, which []int, forever bool, don
 	}
 	opts := f.opts
 	opts.Forever = forever
-	ds := make([]archive.Deletion, len(which))
+	ds := make([]archive.Found, len(which))
 	for at, i := range which {
 		ds[at] = f.items[i].remote
 	}

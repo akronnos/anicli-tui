@@ -616,10 +616,10 @@ func (m *Model) transferCard(j *TransferJob, focused bool, w int, compact bool, 
 			return append(card, cardLines(styleGreen, fmt.Sprintf("%d/%d · %s · %s",
 				snap.DoneFiles, snap.TotalFiles, transfer.FormatBytes(snap.DoneBytes), elapsed), w, most)...)
 		}
-		return append(card, cardLines(styleMuted, fmt.Sprintf("%d/%d · %s/%s · %s ETA %s",
+		return append(card, cardLines(styleMuted, fmt.Sprintf("%d/%d · %s/%s · %s%s",
 			snap.DoneFiles, snap.TotalFiles,
 			transfer.FormatBytes(snap.DoneBytes), transfer.FormatBytes(snap.TotalBytes),
-			elapsed, transfer.FormatDuration(snap.ETA)), w, most)...)
+			elapsed, etaText(snap.ETA)), w, most)...)
 	}
 
 	if isIdle {
@@ -634,7 +634,7 @@ func (m *Model) transferCard(j *TransferJob, focused bool, w int, compact bool, 
 
 	stats := fmt.Sprintf("%d/%d arq · %s", snap.DoneFiles, snap.TotalFiles, transfer.FormatBytes(snap.DoneBytes))
 	if !isDone {
-		stats += fmt.Sprintf("/%s · ETA %s", transfer.FormatBytes(snap.TotalBytes), transfer.FormatDuration(snap.ETA))
+		stats += "/" + transfer.FormatBytes(snap.TotalBytes) + etaText(snap.ETA)
 	}
 	timing := fmt.Sprintf("Tempo %s · Méd %s", elapsed, transfer.FormatSpeed(snap.AvgSpeedBPS))
 	if ansi.StringWidth(stats)+ansi.StringWidth(timing)+6 <= w {
@@ -670,6 +670,15 @@ func (m *Model) transferCard(j *TransferJob, focused bool, w int, compact bool, 
 	return append(card, "")
 }
 
+// etaText is the time left, which no line break splits, or nothing while it
+// can't be told.
+func etaText(d time.Duration) string {
+	if d <= 0 {
+		return ""
+	}
+	return " · ETA\u00a0" + transfer.FormatDuration(d)
+}
+
 func compactStageBadge(st transfer.Stage) string {
 	switch st {
 	case transfer.StageIdle:
@@ -684,6 +693,8 @@ func compactStageBadge(st transfer.Stage) string {
 		return "Baix"
 	case transfer.StageStreaming:
 		return "Transm"
+	case transfer.StageMoving:
+		return "Move"
 	case transfer.StagePaused:
 		return "Pausa"
 	case transfer.StageDone:
@@ -1065,6 +1076,9 @@ func (m *Model) viewModal(w, h int) string {
 
 	case ModalTrash:
 		return m.viewTrashModal(w, h, boxW, innerW)
+
+	case ModalMove:
+		return m.viewMoveModal(w, h, boxW, innerW)
 
 	case ModalCover:
 		return m.viewCoverModal(w, h)

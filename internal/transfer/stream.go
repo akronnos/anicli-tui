@@ -796,7 +796,7 @@ func streamSourceToRemote(ctx context.Context, client *anitsu.Client, plan paths
 				stderrLines = stderrLines[len(stderrLines)-32:]
 			}
 			stderrMu.Unlock()
-			tracker.SetActivity("rclone: " + line)
+			tracker.SetNotice("rclone: " + line)
 		}
 		// Keep draining if the scanner gave up (over-long line) so rclone can
 		// never block on a full stderr pipe.
