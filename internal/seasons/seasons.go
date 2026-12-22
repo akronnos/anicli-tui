@@ -139,7 +139,7 @@ func query(anime catalog.Entry, folder string) (title string, year int, ok bool)
 		}
 		return title, year, true
 	}
-	if year == 0 && !sharesWord(t.words, anime) {
+	if year == 0 && !sharesWord(t.words, anime) && !isNameOf(anime, t.base) {
 		return "", 0, false
 	}
 	if m := reLeadSeason.FindStringSubmatch(name); m != nil { // "Season 02 Show": titles have it last
@@ -197,7 +197,8 @@ type title struct {
 	base         string // letters and digits only
 	words        []string
 	season, part int
-	marked       bool // the season or part was written
+	marked       bool   // the season or part was written
+	before       string // what base has before that
 }
 
 func (t title) key() string { return fmt.Sprintf("%s|%d|%d", t.base, t.season, t.part) }
@@ -221,7 +222,12 @@ func parse(name string) title {
 		}
 		return n
 	}
-	mark := func(to *int, n int) { *to, t.marked = n, true }
+	mark := func(to *int, n int) {
+		if !t.marked {
+			t.before = strings.Join(t.words, "")
+		}
+		*to, t.marked = n, true
+	}
 	for i := 0; i < len(words); i++ {
 		w := words[i]
 		next := ""
@@ -269,6 +275,12 @@ func wordsOf(s string) []string {
 		}
 	}
 	return out
+}
+
+// isNameOf reports whether base is one of the anime's names, however they are
+// divided into words: "You-jitsu" is "Youjitsu".
+func isNameOf(anime catalog.Entry, base string) bool {
+	return base != "" && slices.ContainsFunc(anime.AllTitles(), func(t string) bool { return parse(t).base == base })
 }
 
 func sharesWord(words []string, anime catalog.Entry) bool {
@@ -332,9 +344,6 @@ type relations struct {
 // another season's cover.
 func pick(anime catalog.Entry, name string, year int, found []media) int {
 	want := parse(name)
-	isOwn := func(base string) bool {
-		return slices.ContainsFunc(anime.AllTitles(), func(t string) bool { return parse(t).base == base })
-	}
 	// What tells it from the rest of its family: "Show OVA Tomoyo-hen" is
 	// "Show: Tomoyo-hen", while "Show OVA" could be any.
 	own := make(map[string]bool)
@@ -354,7 +363,7 @@ func pick(anime catalog.Entry, name string, year int, found []media) int {
 			continue
 		}
 		score := 0
-		for _, t := range append([]string{m.Title.Romaji, m.Title.English}, m.Synonyms...) {
+		for _, t := range m.titles() {
 			p := parse(t)
 			if t == "" {
 				continue
@@ -362,7 +371,7 @@ func pick(anime catalog.Entry, name string, year int, found []media) int {
 			if p.season != want.season || p.part != want.part {
 				// "Show Gou [Season 4]" is just "Show Gou": the number is the
 				// folder's, for a season that has a name of its own.
-				if want.marked && !p.marked && p.base == want.base && (year == 0 || year == got) && !isOwn(p.base) {
+				if want.marked && !p.marked && p.base == want.base && (year == 0 || year == got) && !isNameOf(anime, p.base) {
 					score = max(score, 90)
 				}
 				// Some call "2nd Season" what others call "Part 2".
@@ -393,12 +402,37 @@ func pick(anime catalog.Entry, name string, year int, found []media) int {
 	if bestScore <= 11 && told > 1 {
 		best = -1 // it could be any of them
 	}
-	if want.marked && want.part == 1 && (want.base == "" || isOwn(want.base)) && (best < 0 || want.season == 1) {
+	if want.marked && want.part == 1 && (want.base == "" || isNameOf(anime, want.base)) && (best < 0 || want.season == 1) {
+		if at := numbered(anime, want.season, year, found); best < 0 && at >= 0 {
+			return at
+		}
 		if at := nth(anime, want.season, year, found); at >= 0 {
 			return at
 		}
 	}
 	return best
+}
+
+// numbered is the series whose title has the number right after the anime's
+// name, whatever it says next ("Show 4th Season: Second Year"). It gives -1
+// when there is none, or more than one.
+func numbered(anime catalog.Entry, season, year int, found []media) int {
+	at := -1
+	for i, m := range found {
+		if got := m.StartDate.Year; m.Format != "TV" || year > 0 && got > 0 && (got < year-1 || got > year+1) {
+			continue
+		}
+		if slices.ContainsFunc(m.titles(), func(t string) bool {
+			p := parse(t)
+			return p.marked && p.season == season && p.part == 1 && isNameOf(anime, p.before)
+		}) {
+			if at >= 0 {
+				return -1
+			}
+			at = i
+		}
+	}
+	return at
 }
 
 // nth is the season of that number of an anime whose seasons aren't numbered
@@ -407,14 +441,13 @@ func pick(anime catalog.Entry, name string, year int, found []media) int {
 func nth(anime catalog.Entry, season, year int, found []media) int {
 	var series []int
 	for i, m := range found {
-		titles := append([]string{m.Title.Romaji, m.Title.English}, m.Synonyms...)
 		if m.Format != "TV" || m.StartDate.Year == 0 {
 			continue
 		}
 		if p := parse(m.Title.Romaji); p.season > 1 || p.part > 1 {
 			return -1
 		}
-		if slices.ContainsFunc(titles, func(t string) bool {
+		if slices.ContainsFunc(m.titles(), func(t string) bool {
 			p := parse(t)
 			return slices.ContainsFunc(anime.AllTitles(), func(own string) bool {
 				o := parse(own).base
@@ -435,6 +468,10 @@ func nth(anime catalog.Entry, season, year int, found []media) int {
 		return -1
 	}
 	return series[season-1]
+}
+
+func (m media) titles() []string {
+	return append([]string{m.Title.Romaji, m.Title.English}, m.Synonyms...)
 }
 
 func (m media) season() Season {

@@ -247,3 +247,36 @@ func TestPickPrefersNone(t *testing.T) {
 		}
 	}
 }
+
+// The names of an anime are the same however they are divided, and a season
+// may have a name of its own after its number.
+func TestAmongByNumber(t *testing.T) {
+	const name = "Youkoso Jitsuryoku Shijou Shugi no Kyoushitsu e"
+	anime := entry(35507, name, "Classroom of the Elite", 2017, "You-jitsu", "You-zitsu")
+	known := []Known{
+		{Titles: []string{name}, Year: 2017, Series: true},
+		{Titles: []string{name + " 2nd Season", "Youjitsu 2"}, Year: 2022, Series: true},
+		{Titles: []string{name + " 4th Season: 2-nensei-hen 1 Gakki", "Youjitsu"}, Year: 2026, Series: true},
+		{Titles: []string{name + " Bangai-hen 3rd Season"}, Year: 2024, Series: true}, // a spin-off's
+		{Titles: []string{name + " 6th Season: Tokubetsu-hen"}, Year: 2027},
+	}
+	for folder, want := range map[string]int{
+		"[Anitsu] Youjitsu 2nd Season [BD 1080p x265 Opus] [DUAL]": 1,
+		"[Anitsu] Youjitsu 4th Season [1080p HEVC 10Bit DUAL]":     2,
+		"[2026] Classroom of the Elite S4":                         2,
+		"Season 4":                                                 2,
+		"[2019] Youjitsu 4th Season":                               -1,
+		"Youjitsu 4th Season Part 2":                               -1,
+		"Youjitsu 3rd Season":                                      -1,
+		"Youjitsu 6th Season":                                      -1, // not a series
+		"Outro 4th Season":                                         -1,
+	} {
+		if got := Among(anime, folder, known); got != want {
+			t.Errorf("Among(%q) = %d, want %d", folder, got, want)
+		}
+	}
+	known = append(known, Known{Titles: []string{name + " 4th Season: 2-nensei-hen 2 Gakki"}, Year: 2026, Series: true})
+	if got := Among(anime, "Youjitsu 4th Season", known); got != -1 {
+		t.Errorf("it could be either, and took %d", got)
+	}
+}
