@@ -287,3 +287,98 @@ func TestReleaseNames(t *testing.T) {
 		t.Errorf("release of nothing = %q", got)
 	}
 }
+
+// Openings, menus and such: the very same ones, the same ones encoded again,
+// and some that nothing else has.
+func TestExtrasThatStay(t *testing.T) {
+	const dn = "Death Note/Death Note [Azul]/"
+	extra := func(size int64, names ...string) (fs []File) {
+		for _, n := range names {
+			fs = append(fs, File{dn + n, size})
+		}
+		return fs
+	}
+	cs := []Container{
+		box("Tudo.tar.enc", episodes(dn+"Death Note - %02d.mkv", 1, 13), extra(9, "Extras/NCOP.mkv", "Extras/[Azul] Menu [01].mkv")),
+		box("Extras.tar.enc", []File{{"Extras/NCOP.mkv", 9}, {"Extras/[Azul] Menu [01].mkv", 9}}),
+		box("Original.tar.enc", episodes(dn+"Death Note - %02d.mkv", 1, 13), extra(70, "Extras/NCOP.mp4", "Extras/[Azul] Menu [01].mkv", "Extras/[Azul] Menu [02].mkv")),
+		box("De_outro.tar.enc", []File{{"Steins;Gate/Extras/NCOP.mkv", 50}, {"Steins;Gate/Extras/NCED.mkv", 50}}),
+	}
+	for i := range cs[2].Files { // another version
+		cs[2].Files[i].Size += 500
+	}
+	var now []archive.RemoteEntry
+	for i := range cs {
+		now = append(now, entryOf(&cs[i]))
+	}
+	inv := inventory(t, cs)
+	const at = "gdrive:Animes/"
+	for _, tc := range []struct {
+		gone  []int
+		there []int
+		want  string
+		doubt []string
+	}{
+		{[]int{1}, []int{0, 2, 3}, "Extras:\n✓ Também em " + at + "Tudo: 2 extras (aberturas, especiais, menus)", nil},
+		// The one that has them went meanwhile.
+		{[]int{1}, []int{2, 3}, "Extras:\n! Você perde 2 extras (aberturas, especiais, menus)", []string{at + "Tudo.tar.enc"}},
+		{[]int{1, 0}, []int{2, 3}, "Extras:\n! Você perde 2 extras (aberturas, especiais, menus)\nTudo:\n✓ Death Note (13 ep): fica outra versão em " + at + "Original: 13 ep + 3 extras · 21.4 KiB · [Azul]", nil},
+		// The tags tell the second menu from the first.
+		{[]int{2}, []int{0, 1, 3}, "Original:\n! Você perde 1 extra (aberturas, especiais, menus)\n✓ Death Note (13 ep): fica outra versão em " + at + "Tudo: 13 ep + 2 extras · 13.4 KiB · [Azul]", nil},
+		// An opening by the same name, of another anime, isn't the same.
+		{[]int{3}, []int{0, 1, 2}, "De_outro:\n! Você perde 2 extras (aberturas, especiais, menus)", nil},
+	} {
+		var gone []archive.RemoteEntry
+		for _, i := range tc.gone {
+			gone = append(gone, now[i])
+		}
+		got, doubt := inv.Fates(gone, func(targets []string) map[string]archive.RemoteEntry {
+			out := make(map[string]archive.RemoteEntry)
+			for _, i := range tc.there {
+				if slices.Contains(targets, now[i].RemotePath) {
+					out[now[i].RemotePath] = now[i]
+				}
+			}
+			return out
+		})
+		if text := fates(got); text != tc.want || !slices.Equal(doubt, tc.doubt) {
+			t.Errorf("without %d:\n%s\nwant\n%s\ndoubt %q, want %q", tc.gone, text, tc.want, doubt, tc.doubt)
+		}
+	}
+	if got := fates(inv.After([]string{at + "Nada.tar.enc"}, nil)); !strings.Contains(got, "Ainda não foi lido") {
+		t.Errorf("one that isn't known: %s", got)
+	}
+	empty := box("Vazio.tar.enc")
+	if got := fates(inventory(t, []Container{empty}).After([]string{empty.Target}, nil)); got != "Vazio:\n? Nenhum vídeo nele." {
+		t.Errorf("one without videos: %s", got)
+	}
+}
+
+// AniList doesn't have every season. Those it doesn't go by what their
+// folders call them.
+func TestSeasonsNobodyKnows(t *testing.T) {
+	const dn = "Death Note/"
+	cs := []Container{
+		box("A.tar.enc", episodes(dn+"[OZR] Death_Note_-_Shin_Henshuu-ban_[BD 1080p]/[OZR] Death_Note_-_Shin_Henshuu-ban_%02d.mkv", 1, 13)),
+		box("B.tar.enc", episodes(dn+"[2019] Death Note Shin Henshuu-ban/[Eu] Death Note - Director's Cut - %02d.mkv", 1, 13)),
+		box("C.tar.enc", episodes(dn+"[2006] Death Note Relight/Death Note Relight - %02d.mkv", 1, 2)),
+		box("D.tar.enc", episodes(dn+"[2019] Death Note Relight/Death Note Relight - %02d.mkv", 1, 2)),       // a remake
+		box("E.tar.enc", episodes(dn+"[Verde] Death Note Relight [BD]/Death Note Relight - %02d.mkv", 1, 2)), // of which?
+		box("F.tar.enc", episodes(dn+"[Verde] Death Note Outra Coisa/Death Note - %02d.mkv", 1, 2)),
+	}
+	inv := inventory(t, cs)
+	var got []string
+	for _, g := range inv.Groups {
+		var in []string
+		for _, c := range g.Containers {
+			in = append(in, strings.TrimSuffix(path.Base(c), ".tar.enc"))
+		}
+		got = append(got, strings.Join(in, "+"))
+	}
+	if want := []string{"A+B", "C", "D", "E", "F"}; !slices.Equal(got, want) {
+		t.Errorf("the same season: %q, want %q", got, want)
+	}
+	if f := inv.After([]string{cs[1].Target}, nil)[0]; f.Loses() {
+		t.Errorf("the other release doesn't count: %s", fates([]Fate{f}))
+	}
+}

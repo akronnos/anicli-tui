@@ -229,6 +229,9 @@ func (f Fate) Lines() []string {
 	for _, in := range places {
 		out = append(out, "✓ Igual em "+in+": "+and(same[in]))
 	}
+	if len(f.Seasons) == 0 && f.Kept > 0 {
+		out = append(out, "✓ Também em "+ShortTargets(f.KeptIn)+": "+count(f.Kept, "extra", "extras")+" (aberturas, especiais, menus)")
+	}
 	if out = append(out, stay...); len(out) == 0 {
 		out = []string{"? Nenhum vídeo nele."}
 	}

@@ -19,6 +19,7 @@ type confirmState struct {
 	focusYes  bool
 	onYes     func() tea.Cmd
 	returnTo  ModalKind
+	scroll    int  // where that one was
 	forceQuit bool // a second Ctrl+C while this prompt is open quits immediately
 }
 
@@ -30,7 +31,7 @@ func (m *Model) openConfirm(c confirmState) {
 		c.noLabel = "Voltar"
 	}
 	c.focusYes = !c.danger
-	c.returnTo = m.modal
+	c.returnTo, c.scroll = m.modal, m.modalScroll
 	if c.returnTo == ModalConfirm {
 		c.returnTo = ModalNone
 	}
@@ -42,7 +43,7 @@ func (m *Model) openConfirm(c confirmState) {
 func (m *Model) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	c := m.confirm
 	accept := func() (tea.Model, tea.Cmd) {
-		m.modal = c.returnTo
+		m.modal, m.modalScroll = c.returnTo, c.scroll
 		m.confirm = confirmState{}
 		if c.onYes != nil {
 			return m, c.onYes()
@@ -50,8 +51,11 @@ func (m *Model) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	decline := func() (tea.Model, tea.Cmd) {
-		m.modal = c.returnTo
+		m.modal, m.modalScroll = c.returnTo, c.scroll
 		m.confirm = confirmState{}
+		return m, nil
+	}
+	if m.scrollModal(msg.String()) {
 		return m, nil
 	}
 	switch msg.String() {
@@ -72,18 +76,13 @@ func (m *Model) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *Model) viewConfirmModal(w, h, boxW, innerW int) string {
 	c := m.confirm
-	var lines []string
-	lines = append(lines, "")
-	for _, raw := range c.lines {
-		for _, ln := range strings.Split(wrapWords(raw, innerW), "\n") {
-			lines = append(lines, styleRowNormal.Render(ln))
-		}
+	lines := make([]string, len(c.lines))
+	for i, l := range c.lines {
+		lines[i] = styleRowNormal.Render(l)
 	}
-	lines = append(lines, "")
-
 	// "S"im / "N"ão (PT-BR); y also accepted for muscle memory.
-	lines = append(lines, buttonRow([]button{{"S · " + c.yesLabel, c.focusYes, c.danger}, {"N · " + c.noLabel, !c.focusYes, false}}, innerW)...)
-	return m.renderScrollableModal(w, h, min(boxW, 60), c.title, lines, "←→ Escolher · Enter · Esc", -1)
+	end := buttonRow([]button{{"S · " + c.yesLabel, c.focusYes, c.danger}, {"N · " + c.noLabel, !c.focusYes, false}}, innerW)
+	return m.renderPinnedModal(w, h, min(boxW, 60), c.title, lines, end, "←→ Escolher · Enter · Esc")
 }
 
 type button struct {

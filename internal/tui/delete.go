@@ -13,6 +13,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/backup"
@@ -92,9 +93,8 @@ func (m *Model) openDelete(look func(ctx context.Context) *deleteFound) tea.Cmd 
 }
 
 func (m *Model) handleDeleteFound(msg msgDeleteFound) {
-	if d := &m.del; msg.seq == d.seq && m.modal == ModalDelete {
+	if d := &m.del; msg.seq == d.seq { // the user may be asked about something else over it
 		d.found = msg.found
-		m.modalScroll = 0
 	}
 }
 
@@ -528,18 +528,7 @@ func lookLocal(ctx context.Context, p string, keep []string) (it deleteItem, vid
 func (m *Model) handleDeleteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	d := &m.del
 	key := msg.String()
-	switch key {
-	case "up", "k":
-		m.modalScroll = max(0, m.modalScroll-1)
-		return m, nil
-	case "down", "j":
-		m.modalScroll++
-		return m, nil
-	case "pgup", "ctrl+b":
-		m.modalScroll = max(0, m.modalScroll-8)
-		return m, nil
-	case "pgdown", "ctrl+f":
-		m.modalScroll += 8
+	if m.scrollModal(key) {
 		return m, nil
 	}
 	leave := func() {
@@ -572,6 +561,28 @@ func (m *Model) handleDeleteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+// scrollModal moves what a window that asks has to say, if key does that.
+func (m *Model) scrollModal(key string) bool {
+	switch key {
+	case "up", "k":
+		m.modalScroll--
+	case "down", "j":
+		m.modalScroll++
+	case "pgup", "ctrl+b":
+		m.modalScroll -= 8
+	case "pgdown", "ctrl+f":
+		m.modalScroll += 8
+	case "home", "g":
+		m.modalScroll = 0
+	case "end", "G":
+		m.modalScroll = 1 << 20
+	default:
+		return false
+	}
+	m.modalScroll = max(0, m.modalScroll) // drawing it knows how far it goes
+	return true
 }
 
 // can is how many of the items can be deleted.
@@ -776,6 +787,21 @@ func (m *Model) localDeleted(gone []deleteItem) {
 
 // --- Drawing ---
 
+// fateStyle is for a line that says what goes, by the sign it starts with.
+func fateStyle(line string) lipgloss.Style {
+	switch t := strings.TrimSpace(line); {
+	case strings.HasPrefix(t, "✗"):
+		return styleRed
+	case strings.HasPrefix(t, "!"), strings.HasPrefix(t, "?"):
+		return styleAmber
+	case strings.HasPrefix(t, "✓"):
+		return styleGreen
+	case strings.HasPrefix(t, glyphArchive):
+		return styleRowNormal
+	}
+	return styleMuted
+}
+
 func (m *Model) viewDeleteModal(w, h, boxW, innerW int) string {
 	d := &m.del
 	f := d.found
@@ -837,18 +863,7 @@ func (m *Model) viewDeleteModal(w, h, boxW, innerW int) string {
 			continue
 		}
 		for _, l := range it.lines {
-			st := styleMuted
-			switch t := strings.TrimSpace(l); {
-			case strings.HasPrefix(t, "✗"):
-				st = styleRed
-			case strings.HasPrefix(t, "!"), strings.HasPrefix(t, "?"):
-				st = styleAmber
-			case strings.HasPrefix(t, "✓"):
-				st = styleGreen
-			case strings.HasPrefix(t, glyphArchive):
-				st = styleRowNormal
-			}
-			add(st.Render, "  "+l)
+			add(fateStyle(l).Render, "  "+l)
 		}
 	}
 	if len(f.doubt) > 0 && !d.over {

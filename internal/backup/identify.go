@@ -100,14 +100,33 @@ func Identify(ctx context.Context, cs []Container, entries []catalog.Entry, offl
 	all := inv.Groups
 	inv.Groups = nil
 	groups = make(map[string]*Group)
+	years := make(map[string][]int)
+	for _, g := range all {
+		if name, year := g.called(); year > 0 && !slices.Contains(years[name], year) {
+			years[name] = append(years[name], year)
+		}
+	}
 	for _, g := range all {
 		key := ""
-		if g.MALID > 0 {
+		if name, year := g.called(); g.MALID > 0 {
 			key = strconv.FormatInt(g.MALID, 10)
+		} else if key = name; len(years[name]) > 1 { // remakes
+			key += "\x00" + strconv.Itoa(year)
 		}
 		inv.merge(groups, g, key)
 	}
 	return inv
+}
+
+// called is what the folder of a season that isn't known calls it, and the
+// year, or "" when that tells nothing. AniList doesn't have them all: a
+// director's cut may be missing.
+func (g *Group) called() (name string, year int) {
+	if g.MALID > 0 || len(g.hints) == 0 || g.hints[0] != g.Folder || !seasons.Asks(g.Entry, g.Folder) {
+		return "", 0
+	}
+	name, year = seasons.Title(g.Folder)
+	return strings.ToLower(g.Anime) + "\x00" + catalog.Normalize(name), year
 }
 
 // merge adds g to the group of the same thing, if there is one.

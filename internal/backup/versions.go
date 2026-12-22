@@ -159,6 +159,12 @@ type video struct {
 
 func (f File) video() video { return video{strings.ToLower(path.Base(f.Path)), f.Size} }
 
+// stem is its name without the extension. The tags stay: they may be all that
+// tells an extra from another.
+func (f File) stem() string {
+	return strings.ToLower(strings.TrimSuffix(path.Base(f.Path), path.Ext(f.Path)))
+}
+
 // versions finds what is there in more than one release.
 func (inv *Inventory) versions() []Versions {
 	by := inv.byTarget()
@@ -208,8 +214,10 @@ type Fate struct {
 	Container Container // not Read when what is in it isn't known
 	Changed   bool      // since it was read, that is why
 	Seasons   []SeasonFate
-	Extras    int   // openings, specials and such that are nowhere else
-	Other     int64 // the size of what isn't video, such as music
+	Extras    int      // openings, specials and such that are nowhere else
+	Kept      int      // those of them that aren't lost
+	KeptIn    []string // the containers that have them
+	Other     int64    // the size of what isn't video, such as music
 }
 
 // SeasonFate is what becomes of a season, or a film.
@@ -291,7 +299,8 @@ func (inv *Inventory) After(gone, doubt []string) []Fate {
 				continue
 			}
 			s := g.Shares[at]
-			rest := make(map[string][]string) // episode -> the containers that still have it
+			rest := make(map[string][]string)   // episode -> the containers that still have it
+			extras := make(map[string][]string) // the same of extras, by name: encoded again, they keep it
 			var other *Share
 			for _, o := range g.Shares {
 				if !stays(o.Container) {
@@ -304,17 +313,26 @@ func (inv *Inventory) After(gone, doubt []string) []Fate {
 					rest[e] = append(rest[e], o.Container)
 				}
 				for _, x := range o.extras {
+					extras[x.stem()] = append(extras[x.stem()], o.Container)
 					if e := o.as(x); e != "" {
 						rest[e] = append(rest[e], o.Container)
 					}
 				}
 			}
 			for _, x := range s.extras {
-				if len(left(x)) == 0 {
+				ts := left(x)
+				if len(ts) == 0 {
 					copied = false
-					if e := s.as(x); e == "" || len(rest[e]) == 0 {
-						f.Extras++
+					ts = extras[x.stem()]
+					if e := s.as(x); len(ts) == 0 && e != "" {
+						ts = rest[e]
 					}
+				}
+				if len(ts) == 0 {
+					f.Extras++
+				} else {
+					f.Kept++
+					f.KeptIn = add(f.KeptIn, ts...)
 				}
 			}
 			if len(s.Episodes) == 0 {
@@ -396,6 +414,7 @@ func (inv *Inventory) Fates(gone []archive.RemoteEntry, look Look) (fates []Fate
 			for _, s := range f.Seasons {
 				in = append(in, s.In...)
 			}
+			in = append(in, f.KeptIn...)
 		}
 		return in
 	})

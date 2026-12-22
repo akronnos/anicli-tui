@@ -648,3 +648,20 @@ func TestDeleteWindowKeepsItsButtons(t *testing.T) {
 		t.Error("took the answer of another window")
 	}
 }
+
+// What is there is told even if the answer comes while a question is open
+// over the window.
+func TestDeleteFoundUnderAQuestion(t *testing.T) {
+	d := newDeleteTest(t, "", map[string][]string{"um:Letra S/Oito": oito()})
+	d.openDir("um:Animes/Letra S")
+	_, look := d.Update(keyMsgFromString("x"))
+	d.openConfirm(confirmState{title: "Sair do aniCLI?", danger: true})
+	follow(d.Model, look)
+	if d.modal != ModalConfirm {
+		t.Fatalf("modal %v", d.modal)
+	}
+	d.press("n")
+	d.shows("Apagar do remoto?", "Oito.tar.enc", "✗ Você perde: 86 (11 ep)")
+	d.press("enter")
+	d.wantLeft("um:Letra S/Oito")
+}
