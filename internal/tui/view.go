@@ -1046,6 +1046,9 @@ func (m *Model) viewModal(w, h int) string {
 	case ModalWatch:
 		return m.viewWatchModal(w, h, boxW, innerW)
 
+	case ModalCompare:
+		return m.viewCompareModal(w, h, boxW, innerW)
+
 	case ModalQueuePass:
 		return m.viewQueuePassModal(w, h, boxW, innerW)
 
@@ -1063,6 +1066,10 @@ func (m *Model) viewModal(w, h int) string {
 				styleMuted.Render(truncLeft(m.inspectTarget, innerW)),
 				"",
 				styleDim.Render("Lendo apenas cabeçalho (sem baixar vídeo)."),
+			}
+			if paths.ParseTarget(m.inspectTarget).Kind == paths.TargetNyaa {
+				lines[0] = styleCyan.Render("Lendo um episódio do torrent…")
+				lines[3] = styleDim.Render("Só os pedaços de que o cabeçalho precisa; achar quem os tem pode demorar.")
 			}
 		} else if m.inspectErr != "" {
 			lines = append(lines, styleRed.Render("Falha na inspeção:"))

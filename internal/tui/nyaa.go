@@ -378,7 +378,12 @@ func (m *Model) handleNyaaListKey(key string) (tea.Model, tea.Cmd) {
 	case "c":
 		m.clearSelection()
 		m.setToast("Seleção limpa", false)
-	case "enter", "p", "i", "l", "right":
+	case "i":
+		if len(m.nyaaItems) > 0 && m.nyaaCur < len(m.nyaaItems) {
+			it := m.nyaaItems[m.nyaaCur]
+			return m, m.openInspectModal(torrentItemTarget(it))
+		}
+	case "enter", "p", "l", "right":
 		if len(m.nyaaItems) > 0 && m.nyaaCur < len(m.nyaaItems) {
 			it := m.nyaaItems[m.nyaaCur]
 			target := torrentItemTarget(it)

@@ -23,6 +23,7 @@ import (
 	"anicli-tui/internal/bench"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/childproc"
+	"anicli-tui/internal/compare"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/inspect"
@@ -74,6 +75,7 @@ func NewRootCmd(launchTUI TUILauncher) *cobra.Command {
 		newRemoteCmd(),
 		newRemotesCmd(),
 		newContinueCmd(),
+		newCompareCmd(),
 		newQueueCmd(),
 		newSyncCmd(),
 		newNyaaCmd(),
@@ -691,7 +693,7 @@ func newInspectCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "inspect <caminho-remoto-ou-local>",
-		Short: "Inspeciona vídeo (Anitsu, local, remote:.tar.enc|arq ou rclone:) e calcula nota sem baixar tudo",
+		Short: "Inspeciona vídeo (Anitsu, local, remote:.tar.enc|arq, rclone: ou torrent nyaa:/tosho:/magnet) e calcula nota sem baixar tudo",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -705,6 +707,19 @@ func newInspectCmd() *cobra.Command {
 			switch {
 			case pt.Kind == paths.TargetLocal:
 				info, err = inspect.InspectLocal(ctx, pt.LocalPath)
+			case pt.Kind == paths.TargetNyaa:
+				settings, _ := config.Load()
+				opts, oerr := compareOptions(ctx, settings, []string{raw}, askPassword, passwordStdin)
+				if oerr != nil {
+					return oerr
+				}
+				fmt.Fprintln(os.Stderr, "Lendo um episódio do torrent (só os pedaços de que o cabeçalho precisa)...")
+				s := compare.Read(ctx, raw, opts)
+				if s.Err != "" {
+					return errors.New(s.Err)
+				}
+				fmt.Fprintf(os.Stderr, "Lançamento: %s · %d vídeo(s), %d episódio(s) · %s\n", s.Label, s.Videos, s.Episodes, transfer.FormatBytes(s.Size))
+				info = s.Info
 			case pt.Kind == paths.TargetRemotePartial:
 				settings, _ := config.Load()
 				pass, perr := config.ResolvePassword(settings, config.PasswordOptions{

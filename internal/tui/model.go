@@ -24,6 +24,7 @@ import (
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/auth"
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/compare"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/library"
@@ -84,6 +85,7 @@ const (
 	ModalLibrary
 	ModalRemotes
 	ModalWatch
+	ModalCompare
 	ModalQueuePass
 )
 
@@ -488,6 +490,7 @@ type Model struct {
 	runSaved           func(context.Context, queue.Job, queue.Env, *transfer.Tracker) error // queue.Run (tests fake it)
 	queuePass          queuePassState
 	watchUI            watchState
+	compare            compareState
 	remoteSpaceFn      func(ctx context.Context, remote string) (archive.Space, error) // nil: archive.RemoteSpace (tests swap it)
 	remoteEntries      []archive.RemoteEntry
 	remoteVis          []archive.RemoteEntry
@@ -603,6 +606,9 @@ type Model struct {
 	mux        muxState
 	muxWG      sync.WaitGroup                                                 // checks and the plans they leave open (shutdown waits)
 	muxPrepare func(ctx context.Context, opts mux.Options) (*mux.Plan, error) // nil = mux.Prepare
+
+	compareRead   func(ctx context.Context, target string, opts compare.Options) compare.Source                                             // nil = compare.Read
+	compareSearch func(ctx context.Context, query string, opts compare.SearchOptions) (found []compare.Found, warnings []string, err error) // nil = compare.Search
 
 	// Cover art of the focused anime (details panel, narrow card, V viewer)
 	cover      coverState
@@ -775,6 +781,7 @@ func NewModel(ctx context.Context) *Model {
 		frame:             newFrameInfo(),
 		cover:             newCoverState(),
 		mux:               newMuxState(settings.MuxUpload),
+		compare:           newCompareState(),
 		coverFetch:        fetchCoverData,
 	}
 }
@@ -950,6 +957,9 @@ func (m *Model) cmdInspectVideo(seq int, target string) tea.Cmd {
 	client := m.client
 	ctx := m.ctx
 	pt := paths.ParseTarget(target)
+	if pt.Kind == paths.TargetNyaa {
+		return m.cmdInspectTorrent(seq, target)
+	}
 	settings := m.settings
 	remPass := m.effectiveRemotePassword("")
 	var (
@@ -1627,6 +1637,20 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case msgWatchMAL:
 		m.handleWatchMAL(msg)
+		return m, nil
+
+	case msgCompareRead:
+		m.handleCompareRead(msg)
+		return m, nil
+
+	case msgCompareWant:
+		if msg.seq == m.compare.seq {
+			m.compare.want = msg.episodes
+		}
+		return m, nil
+
+	case msgCompareFound:
+		m.handleCompareFound(msg)
 		return m, nil
 
 	case msgRemoteRoom:
@@ -2334,6 +2358,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "W":
 		m.openWatch()
 		return m, nil
+	case "F":
+		hand, _ := m.muxHand()
+		return m, m.openCompare(hand)
 	case "N":
 		return m, m.openNyaaSearch()
 	case "A":
@@ -3396,6 +3423,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleRemotesKey(msg)
 	case ModalWatch:
 		return m.handleWatchKey(msg)
+	case ModalCompare:
+		return m.handleCompareKey(msg)
 	case ModalQueuePass:
 		return m.handleQueuePassKey(msg)
 	case ModalCover:

@@ -14,6 +14,7 @@ import (
 
 	"anicli-tui/internal/appsync"
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/compare"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/mux"
 	"anicli-tui/internal/queue"
@@ -120,6 +121,28 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 				notes:  []string{"a sincronia de [TV] Kage no Jitsuryokusha ni Naritakute! - 02 (1080p).mkv muda entre 09:27 e 10:37 (de −1,25 s para +1,25 s): os cortes são diferentes, e muda de novo depois"},
 			}, {job: &mux.Job{}, name: "Kage/[Eu] K 01.mkv", ep: "S01E01", off: true}}}
 		}},
+		{"compare", func(m *Model) {
+			long := compareSource("nyaa:12", "[Judas] Kage no Jitsuryokusha ni Naritakute! (Season 02) [1080p][HEVC x265 10bit][Dual-Audio]", 12, 25, 87, "jpn por eng spa", "por por eng spa fre ger")
+			short := compareSource(anime, "Ano", 10, 20, 70, "jpn por", "por")
+			c := &m.compare
+			c.rows = []compareRow{{target: "nyaa:12", src: long}, {target: anime, src: short}, {target: "tosho:3", reading: true},
+				{target: "nyaa:4", src: compare.Source{Target: "nyaa:4", Label: "Bo", Err: "demorou demais (torrent sem peers?)"}}}
+			c.rows[0].src.Info.DurationSec, c.rows[1].src.Info.DurationSec = 50*60, 24*60
+			c.want, c.query = 12, "Kage"
+			c.in.SetValue("Kage no Jitsuryokusha ni Naritakute! 2nd Season")
+			c.found = []compare.Found{{Target: "nyaa:5", Title: "[A] Kage S2", Site: "Nyaa", Size: 23 << 30, Seeders: 139, SeaDex: true}, {Target: "nyaa:6", Title: "[S] Kage S2 - 05", Site: "AnimeTosho", Size: 1 << 30, Seeders: 545, Loose: 12}}
+			c.warnings = []string{"AnimeTosho: o site não respondeu: tempo esgotado (tente de novo em instantes)"}
+			c.suggest()
+			m.modal = ModalCompare
+		}},
+		{"compare, nothing to merge", func(m *Model) {
+			m.compare.rows = []compareRow{{target: "nyaa:12", src: compareSource("nyaa:12", "Ano", 12, 25, 87, "por", "por")}, {target: anime, src: compareSource(anime, "Ano", 12, 20, 70, "por", "por")}}
+			m.compare.cur = 2
+			m.compare.searchErr = "o site não respondeu: tempo esgotado (tente de novo em instantes)"
+			m.modal = ModalCompare
+		}},
+		{"compare, typing", func(m *Model) { m.openCompare(nil) }},
+		{"inspect torrent", func(m *Model) { m.modal, m.inspectLoading, m.inspectTarget = ModalInspect, true, "nyaa:12" }},
 		{"play", func(m *Model) { m.modal = ModalPlay }},
 		{"remotes", func(m *Model) {
 			m.settings.DefaultRemote, m.settings.ExtraRemotes = "gdrive:Animes", []string{"gdrive-da-outra-conta:Animes"}

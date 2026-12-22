@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"anicli-tui/internal/seasons"
 )
 
 // Models keep what they do in the data folder (the queue, what was
@@ -17,6 +19,7 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("ANICLI_DATA_DIR", filepath.Join(dir, "data"))
 	os.Setenv("ANICLI_CONFIG_DIR", filepath.Join(dir, "config"))
+	seasons.APIURL = "http://127.0.0.1:1" // tests that look seasons up serve them
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)

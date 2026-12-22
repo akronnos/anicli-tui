@@ -1,0 +1,241 @@
+package tui
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/compare"
+	"anicli-tui/internal/inspect"
+	"anicli-tui/internal/nyaa"
+)
+
+// source is what a read target offers.
+func compareSource(target, label string, episodes, picture, total int, audio, subs string) compare.Source {
+	s := compare.Source{Target: target, Label: label, Badge: "[Nyaa]", Episodes: episodes, Videos: episodes, Size: int64(episodes) << 30, Sample: label + " - 01.mkv"}
+	s.Info.Video = []inspect.VideoStream{{Codec: "hevc", Height: 1080, BitDepth: 10}}
+	for _, l := range strings.Fields(audio) {
+		s.Info.Audio = append(s.Info.Audio, inspect.AudioStream{Codec: "opus", Language: l, Channels: 2})
+	}
+	for _, l := range strings.Fields(subs) {
+		s.Info.Subtitles = append(s.Info.Subtitles, inspect.SubtitleStream{Language: l})
+	}
+	s.Info.Score.Total, s.Info.Score.Grade, s.Info.Score.Breakdown.Resolution = total, "A", picture
+	return s
+}
+
+// compareModel answers reads from srcs and searches from found.
+func compareModel(t *testing.T, srcs []compare.Source, found []compare.Found) (m *Model, reads func() []string, searches *[]string) {
+	t.Helper()
+	m = muxTestModel(t, 42, 60)
+	var (
+		mu   sync.Mutex
+		done []string
+	)
+	m.compareRead = func(_ context.Context, target string, _ compare.Options) compare.Source {
+		mu.Lock()
+		done = append(done, target)
+		mu.Unlock()
+		for _, s := range srcs {
+			if s.Target == target {
+				return s
+			}
+		}
+		return compare.Source{Target: target, Label: "?", Err: "demorou demais (torrent sem peers?)"}
+	}
+	searches = new([]string)
+	m.compareSearch = func(_ context.Context, q string, _ compare.SearchOptions) ([]compare.Found, []string, error) {
+		*searches = append(*searches, q)
+		return found, nil, nil
+	}
+	return m, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(done)
+	}, searches
+}
+
+// settle runs cmd and hands the model everything it brings.
+func settle(m *Model, cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, c := range batch {
+			settle(m, c)
+		}
+		return
+	}
+	if msg != nil {
+		m.Update(msg)
+	}
+}
+
+func TestCompareFromTheAcervoToMux(t *testing.T) {
+	const anime = "Animes/Letra F/Frieren"
+	bd, dub := "nyaa:https://nyaa.si/view/1", "tosho:2"
+	eps := int64(28)
+	m, reads, searches := compareModel(t, []compare.Source{
+		compareSource(anime, "Frieren", 24, 20, 70, "jpn por", "por"),
+		compareSource(bd, "[K] Frieren BD", 28, 25, 80, "jpn", "eng"),
+	}, []compare.Found{
+		{Target: bd, Title: "[K] Frieren BD", Site: "Nyaa", Size: 20 << 30, Seeders: 139, SeaDex: true},
+		{Target: dub, Title: "[D] Frieren Dual", Site: "AnimeTosho", Seeders: 5},
+	})
+	m.catAll = []catalog.Entry{{Name: "Frieren", Path: "Animes/Letra F", Episodes: &eps}}
+	m.tab = TabBrowser
+	m.applyListing(&anitsu.DirectoryListing{Path: "Animes/Letra F", Files: []anitsu.FileInfo{{Name: "Frieren", IsDirectory: true}}})
+
+	// One anime alone is also looked up.
+	settle(m, keys(m, "F"))
+	view := screen(m)
+	if m.modal != ModalCompare || !slices.Equal(*searches, []string{"Frieren"}) {
+		t.Fatalf("modal %d, searched %q", m.modal, *searches)
+	}
+	for _, want := range []string{"1. [Nyaa] Frieren", "70/100 (A) · 24 de 28 ep", "HEVC 1080p 10-bit · 1.0 GiB/ep", "Áudio: jpn Opus 2.0 · por Opus", "Leg.: por", "[K] Frieren BD", "139 seeders", "↵ Mux · v/a/l Faixas"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("no %q in\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "Mux:") {
+		t.Errorf("a merge of one source was suggested:\n%s", view)
+	}
+
+	// Adding a release reads it and suggests the merge.
+	keys(m, "down", "down")
+	if m.compare.focusTarget() != bd {
+		t.Fatalf("focus on %q", m.compare.focusTarget())
+	}
+	settle(m, keys(m, "enter"))
+	if m.compare.focusTarget() != dub { // stays on the releases
+		t.Fatalf("focus went to %q", m.compare.focusTarget())
+	}
+	view = screen(m)
+	if !strings.Contains(view, "✓ Mux: vídeo daqui") || !strings.Contains(view, "✓ Mux: áudio, legendas daqui") || !strings.Contains(view, "80/100 (A) ★") {
+		t.Fatalf("no suggestion:\n%s", view)
+	}
+
+	// Enter on a source opens the merge window filled.
+	keys(m, "g", "enter")
+	s := &m.mux
+	if m.modal != ModalMux || !slices.Equal(s.src[muxVideo], []string{bd}) || !slices.Equal(s.src[muxAudio], []string{anime}) || !slices.Equal(s.src[muxSubs], []string{anime}) {
+		t.Fatalf("modal %d, sources %q", m.modal, s.src)
+	}
+	if s.in[mfAudioLang].Value() != "por" || s.in[mfSubsLang].Value() != "por" || !s.keep[muxAudio] || s.focus != mfCheck {
+		t.Fatalf("langs %q %q, keep %v, focus %d", s.in[mfAudioLang].Value(), s.in[mfSubsLang].Value(), s.keep, s.focus)
+	}
+	if view := screen(m); !strings.Contains(view, "Fontes escolhidas na comparação") || strings.Contains(view, "Abra com M") {
+		t.Fatalf("mux window:\n%s", view)
+	}
+	keys(m, "esc")
+	if m.modal != ModalCompare {
+		t.Fatalf("Esc went to %d instead of back", m.modal)
+	}
+
+	// F on something already compared shows it again, without reading twice.
+	keys(m, "esc")
+	if m.modal != ModalNone {
+		t.Fatalf("modal %d", m.modal)
+	}
+	settle(m, keys(m, "F"))
+	if n := len(m.compare.rows); m.modal != ModalCompare || n != 2 || len(reads()) != 2 || len(*searches) != 1 {
+		t.Fatalf("%d sources, read %q, searched %q", n, reads(), *searches)
+	}
+}
+
+func TestCompareMarkedSources(t *testing.T) {
+	a, b, c := "Animes/Letra A/Ano", "nyaa:https://nyaa.si/view/7", "tosho:9"
+	m, reads, searches := compareModel(t, []compare.Source{
+		compareSource(a, "Ano", 12, 20, 70, "jpn por", "por"),
+		compareSource(b, "[B] Ano", 12, 25, 80, "jpn", "por"),
+	}, nil)
+	for _, x := range []string{a, b, c} {
+		m.selected[x] = true
+	}
+	settle(m, keys(m, "F"))
+	view := screen(m)
+	if len(m.compare.rows) != 3 || len(*searches) != 0 || !strings.Contains(view, "demorou demais") {
+		t.Fatalf("%d sources, searched %q:\n%s", len(m.compare.rows), *searches, view)
+	}
+	if m.compare.role != [muxRoles]string{b, a, ""} {
+		t.Fatalf("suggested %q", m.compare.role)
+	}
+
+	// Picks by hand stand, and a source that failed can't be one.
+	keys(m, "l") // Ano's subtitles
+	if m.compare.role != [muxRoles]string{b, a, a} {
+		t.Fatalf("after l: %q", m.compare.role)
+	}
+	for i, r := range m.compare.rows {
+		if r.src.Err != "" {
+			m.compare.cur = i
+		}
+	}
+	keys(m, "v")
+	if m.compare.role[muxVideo] != b || !m.statusIsErr {
+		t.Fatalf("an unread source was picked: %q", m.compare.role)
+	}
+	settle(m, keys(m, "r"))
+	if n := len(reads()); n != 4 || m.compare.role != [muxRoles]string{b, a, a} {
+		t.Fatalf("read %d times, picks %q", n, m.compare.role)
+	}
+	keys(m, "x")
+	if len(m.compare.rows) != 2 {
+		t.Fatalf("%d sources left", len(m.compare.rows))
+	}
+
+	// The same source for everything is not a merge.
+	m.compare.role = [muxRoles]string{b, b, ""}
+	keys(m, "g", "enter")
+	if m.modal != ModalCompare || !m.statusIsErr {
+		t.Fatalf("modal %d", m.modal)
+	}
+
+	// d and s take the source in focus.
+	m.compare.cur = 1
+	keys(m, "s")
+	if m.modal != ModalStream || !slices.Equal(m.streamTargets, []string{m.compare.rows[1].target}) {
+		t.Fatalf("modal %d, %q", m.modal, m.streamTargets)
+	}
+}
+
+func TestCompareSearchByHand(t *testing.T) {
+	m, _, searches := compareModel(t, nil, []compare.Found{{Target: "tosho:3", Title: "[X] Bocchi", Site: "AnimeTosho"}})
+	m.tab = TabCatalog
+	keys(m, "F") // nothing in focus: asks for a name
+	if m.modal != ModalCompare || !m.compare.typing {
+		t.Fatalf("modal %d, typing %v", m.modal, m.compare.typing)
+	}
+	keys(m, strings.Split("qF", "")...) // letters, not commands
+	settle(m, keys(m, "enter"))
+	if !slices.Equal(*searches, []string{"qF"}) || !strings.Contains(screen(m), "[X] Bocchi") {
+		t.Fatalf("searched %q:\n%s", *searches, screen(m))
+	}
+	// An older search's answer is dropped.
+	m.Update(msgCompareFound{seq: m.compare.searchSeq - 1, found: []compare.Found{{Title: "velho"}}})
+	if strings.Contains(screen(m), "velho") {
+		t.Fatal("an old answer was shown")
+	}
+}
+
+func TestInspectTorrentFromSearch(t *testing.T) {
+	it := nyaa.TorrentItem{ID: "7", Title: "[B] Ano", ViewURL: "https://nyaa.si/view/7"}
+	target := torrentItemTarget(it)
+	m, reads, _ := compareModel(t, []compare.Source{compareSource(target, "[B] Ano", 12, 25, 80, "jpn", "por")}, nil)
+	m.tab, m.searchSource, m.nyaaItems = TabSearch, searchNyaa, []nyaa.TorrentItem{it}
+	cmd := keys(m, "i")
+	if m.modal != ModalInspect || !strings.Contains(screen(m), "Lendo um episódio do torrent…") {
+		t.Fatalf("modal %d:\n%s", m.modal, screen(m))
+	}
+	settle(m, cmd)
+	if view := screen(m); !slices.Equal(reads(), []string{target}) || !strings.Contains(view, "80/100") {
+		t.Fatalf("read %q:\n%s", reads(), view)
+	}
+}

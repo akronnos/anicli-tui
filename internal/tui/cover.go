@@ -23,6 +23,7 @@ import (
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
+	"anicli-tui/internal/seasons"
 	"anicli-tui/internal/termimg"
 )
 
@@ -76,6 +77,7 @@ type coverRef struct {
 	key      string        // cache identity ("" = the item has no cover source)
 	title    string        // caption
 	entry    catalog.Entry // catalog entry with Image (Anitsu / World Cloud)
+	seasons  []string      // season folders of entry to look up: the first is the item's, then others worth asking for along with it
 	url      string        // artwork URL without catalog entry (MAL main_picture)
 	urlLarge string        // bigger rendition of url, when known
 	file     string        // local image file
@@ -376,6 +378,22 @@ func entryCoverRef(e catalog.Entry) coverRef {
 	return coverRef{key: "url:" + e.Image, title: nonEmptyStr(e.Title, e.Name), entry: e, likely: true}
 }
 
+// pathCoverRef is the artwork of a folder or file of the clouds: its
+// season's, when it is in the folder of another season than the catalog's own
+// entry, else its anime's.
+func (m *Model) pathCoverRef(p string) (coverRef, bool) {
+	e, ok := m.coverEntryForPath(p)
+	if !ok {
+		return coverRef{}, false
+	}
+	ref := entryCoverRef(e)
+	if f := seasons.Folder(e, p); f != "" && seasons.Asks(e, f) {
+		ref.key = "season:" + strings.ToLower(e.Folder()+"/"+f)
+		ref.seasons = []string{f}
+	}
+	return ref, true
+}
+
 func hintCoverRef(title string, hints ...string) coverRef {
 	return coverRef{key: "hint:" + strings.ToLower(strings.Join(hints, "|")), title: title, hints: hints}
 }
@@ -393,8 +411,8 @@ func (m *Model) focusedCoverRef() coverRef {
 		if f.Name == paths.WorldsubTargetPrefix+"/0:" {
 			break
 		}
-		if e, ok := m.coverEntryForPath(paths.JoinRemote(m.curPath, f.Name)); ok {
-			return entryCoverRef(e)
+		if ref, ok := m.pathCoverRef(paths.JoinRemote(m.curPath, f.Name)); ok {
+			return ref
 		}
 
 	case TabSearch:
@@ -418,8 +436,8 @@ func (m *Model) focusedCoverRef() coverRef {
 			break
 		}
 		h := m.gSearchHits[m.gSearchCur]
-		if e, ok := m.coverEntryForPath(h.Path); ok {
-			return entryCoverRef(e)
+		if ref, ok := m.pathCoverRef(h.Path); ok {
+			return ref
 		}
 		if e, ok := m.coverEntryForMAL(h.MALID); ok {
 			return entryCoverRef(e)
@@ -554,6 +572,13 @@ func (m *Model) onCoverDebounce(msg msgCoverDebounce) tea.Cmd {
 	ctx := m.ctx
 	sources := [][]catalog.Entry{m.catAll, m.wsAll}
 	ref.large = m.coverProtocol() != termimg.ProtoNone
+	if len(ref.seasons) > 0 && m.tab == TabBrowser && strings.EqualFold(strings.Trim(m.curPath, "/"), strings.Trim(ref.entry.Folder(), "/")) {
+		for _, f := range m.visFiles { // the other seasons on the list, in the same request
+			if f.IsDirectory && f.Name != ref.seasons[0] {
+				ref.seasons = append(ref.seasons, f.Name)
+			}
+		}
+	}
 	return func() tea.Msg {
 		data, title, err := fetch(ctx, ref, sources)
 		if err != nil {
@@ -592,22 +617,23 @@ func fetchCoverData(ctx context.Context, ref coverRef, sources [][]catalog.Entry
 	case ref.file != "":
 		data, err = readLocalImage(ref.file)
 		return data, "", err
+	case len(ref.seasons) > 0:
+		if data, title, ok := fetchSeasonCover(ctx, ref.entry, ref.seasons, ref.large); ok {
+			return data, title, nil
+		}
+		data, _, err = fetchEntry(ctx, ref.entry)
+		return data, "", err
 	case strings.TrimSpace(ref.entry.Image) != "":
 		data, _, err = fetchEntry(ctx, ref.entry)
 		return data, "", err
 	case ref.url != "":
-		if ref.large {
-			big := ref.urlLarge
-			if big == "" || big == ref.url {
-				big, _ = catalog.LargeImageURL(ref.url)
+		if ref.large && ref.urlLarge != "" && ref.urlLarge != ref.url {
+			if data, err := catalog.FetchImageURL(ctx, ref.urlLarge); err == nil {
+				return data, "", nil
 			}
-			if big != "" && big != ref.url {
-				if data, err := catalog.FetchImageURL(ctx, big); err == nil {
-					return data, "", nil
-				}
-			}
+			ref.large = false
 		}
-		data, err = catalog.FetchImageURL(ctx, ref.url)
+		data, _, err = catalog.FetchCoverURL(ctx, ref.url, ref.large)
 		return data, "", err
 	}
 	for _, dir := range ref.dirs {
@@ -621,12 +647,30 @@ func fetchCoverData(ctx context.Context, ref coverRef, sources [][]catalog.Entry
 	for _, h := range ref.hints {
 		for _, entries := range sources {
 			if e, ok := catalog.MatchByHints([]string{h}, entries); ok && strings.TrimSpace(e.Image) != "" {
+				if s := seasons.Named(ref.hints); s != "" {
+					if data, title, ok := fetchSeasonCover(ctx, e, []string{s}, ref.large); ok {
+						return data, title, nil
+					}
+				}
 				data, _, err = fetchEntry(ctx, e)
 				return data, nonEmptyStr(e.Title, e.Name), err
 			}
 		}
 	}
 	return nil, "", errNoCover
+}
+
+// fetchSeasonCover gets the cover of the first of the season folders of e.
+// Without one (not a season of its own, unknown or offline), ok is false: the
+// anime's cover will do.
+func fetchSeasonCover(ctx context.Context, e catalog.Entry, folders []string, large bool) (data []byte, title string, ok bool) {
+	known, _ := seasons.Lookup(ctx, e, folders)
+	s := known[folders[0]]
+	if s.Image == "" {
+		return nil, "", false
+	}
+	data, _, err := catalog.FetchCoverURL(ctx, s.Image, large)
+	return data, s.Title, err == nil
 }
 
 // findLocalCover returns the artwork file of dir (case-insensitive), if any.

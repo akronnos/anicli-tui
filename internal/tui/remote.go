@@ -1032,7 +1032,9 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.muxFromPeek()
 	case "i":
 		if m.peekIsTorrent {
-			m.setToast("Inspeção de vídeo de torrent requer baixar/transmitir", true)
+			if m.peekIndex != nil && m.peekCur < len(m.peekRows) {
+				return m, m.openInspectModalFrom(ModalRemotePeek, m.nyaaPeekTargets([]string{m.peekRows[m.peekCur].Path})[0])
+			}
 			return m, nil
 		}
 		if m.peekIndex != nil && len(m.peekRows) > 0 && m.peekCur < len(m.peekRows) {

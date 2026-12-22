@@ -468,8 +468,11 @@ func (m *Model) openMux(ret ModalKind, hand []string, marked bool) {
 func (m *Model) closeMux() {
 	s := &m.mux
 	m.modal = ModalNone
-	if s.ret == ModalRemotePeek && m.peekIndex != nil {
+	switch {
+	case s.ret == ModalRemotePeek && m.peekIndex != nil:
 		m.modal = ModalRemotePeek
+	case s.ret == ModalCompare && len(m.compare.rows) > 0:
+		m.modal = ModalCompare
 	}
 	switch {
 	case s.phase == muxChecking:
@@ -1579,6 +1582,8 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 	case len(hand) > 1:
 		lines = append(lines, styleCyan.Render(fmt.Sprintf("Em mãos: %d marcados", len(hand))),
 			styleDim.Render("←→ escolhe um só"))
+	case s.ret == ModalCompare:
+		lines = append(lines, wrapped(styleDim, "Fontes escolhidas na comparação. Esc volta a ela.", innerW, 0)...)
 	default:
 		lines = append(lines, wrapped(styleDim, "Abra com M sobre um item de outra aba para usá-lo como fonte, ou digite uma com +.", innerW, 0)...)
 		if s.empty() && len(s.last[muxVideo]) > 0 {

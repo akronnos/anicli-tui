@@ -379,3 +379,7 @@ func isPortuguese(lang, title string) bool {
 	}
 	return false
 }
+
+// IsPortuguese reports whether a track's language tag or title says
+// Portuguese.
+func IsPortuguese(lang, title string) bool { return isPortuguese(lang, title) }

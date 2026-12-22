@@ -500,6 +500,23 @@ func FetchImageURL(ctx context.Context, imageURL string) ([]byte, error) {
 	return fetchImageCached(ctx, imageURL, filepath.Join(config.CoversCacheDir(), name))
 }
 
+// FetchCoverURL is FetchImageURL for a cover, in its bigger rendition when
+// large is set and there is one. It also gives the file name to save it as.
+func FetchCoverURL(ctx context.Context, imageURL string, large bool) (data []byte, filename string, err error) {
+	if large {
+		if big, ok := LargeImageURL(imageURL); ok {
+			if data, err := FetchImageURL(ctx, big); err == nil {
+				return data, CoverFilename(big), nil
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, "", err
+			}
+		}
+	}
+	data, err = FetchImageURL(ctx, imageURL)
+	return data, CoverFilename(imageURL), err
+}
+
 // imageClient downloads artwork (shared, so covers reuse connections).
 var imageClient = &http.Client{Timeout: 20 * time.Second}
 

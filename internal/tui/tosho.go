@@ -247,7 +247,11 @@ func (m *Model) handleToshoListKey(key string) (tea.Model, tea.Cmd) {
 	case "c":
 		m.clearSelection()
 		m.setToast("Seleção limpa", false)
-	case "enter", "p", "i", "l", "right":
+	case "i":
+		if it, ok := m.focusedToshoItem(); ok {
+			return m, m.openInspectModal(toshoItemTarget(it))
+		}
+	case "enter", "p", "l", "right":
 		if it, ok := m.focusedToshoItem(); ok {
 			target := toshoItemTarget(it)
 			m.cacheNyaaTitle(target, it.Title)

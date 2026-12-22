@@ -21,6 +21,8 @@ const (
 	// once the player streams linearly so the swarm stays ahead of it.
 	playMinReadahead int64 = 4 << 20
 	playMaxReadahead int64 = 64 << 20
+	// headerReadahead covers what ffprobe reads of a file to describe it.
+	headerReadahead int64 = 2 << 20
 )
 
 // PlaybackOptions configures an on-demand BitTorrent session that serves
@@ -33,6 +35,9 @@ type PlaybackOptions struct {
 	ExtraPeers      []torrent.PeerInfo // direct peers (tests)
 	DisableNet      bool               // disables DHT/trackers (tests)
 	Tracker         *transfer.Tracker  // optional stage messages while fetching metadata
+	// HeadersOnly fetches just what is read, plus a little ahead, instead of
+	// the rest of the open file: for looking at files that won't be played.
+	HeadersOnly bool
 }
 
 // PlaybackFile is one selected torrent file that can be read with seeking.
@@ -62,7 +67,11 @@ func (pf *PlaybackFile) Open(ctx context.Context) (io.ReadSeekCloser, error) {
 	// ends with that error instead of stalling the player forever.
 	r := pf.sess.newSessionReader(ctx, pf.f)
 	r.SetResponsive()
-	r.SetReadaheadFunc(playbackReadahead)
+	if pf.pb != nil && pf.pb.headersOnly {
+		r.SetReadaheadFunc(func(torrent.ReadaheadContext) int64 { return headerReadahead })
+	} else {
+		r.SetReadaheadFunc(playbackReadahead)
+	}
 	r.onClose = pf.releaseReader
 	return r, nil
 }
@@ -144,6 +153,9 @@ func (pf *PlaybackFile) dropData() {
 }
 
 func (pf *PlaybackFile) startFetch() {
+	if pf.pb != nil && pf.pb.headersOnly {
+		return
+	}
 	if pf.started.CompareAndSwap(false, true) {
 		pf.f.SetPriority(torrent.PiecePriorityNormal)
 	}
@@ -187,6 +199,8 @@ type Playback struct {
 	torrents  []*torrent.Torrent
 	closeOnce sync.Once
 
+	headersOnly bool
+
 	mu      sync.Mutex
 	current *PlaybackFile // the file a player opened last
 	closed  bool
@@ -215,7 +229,7 @@ func OpenPlayback(ctx context.Context, groups []GroupedTarget, opts PlaybackOpti
 	if err != nil {
 		return nil, err // stage dir already removed
 	}
-	pb := &Playback{sess: sess}
+	pb := &Playback{sess: sess, headersOnly: opts.HeadersOnly}
 	for _, sel := range selections {
 		pb.torrents = append(pb.torrents, sel.torrent)
 		for _, f := range sel.selectedFiles {

@@ -51,6 +51,7 @@ type ResolveOptions struct {
 
 	TorrentPeers      []torrent.PeerInfo // direct peers (tests)
 	DisableTorrentNet bool               // no DHT/trackers (tests)
+	HeadersOnly       bool               // the files are only looked at: torrents fetch just what is read
 }
 
 func (o ResolveOptions) status(s string) {
@@ -661,6 +662,7 @@ func resolveNyaa(ctx context.Context, lib *Library, targets []string, opts Resol
 		ExtraPeers:      opts.TorrentPeers,
 		DisableNet:      opts.DisableTorrentNet,
 		Tracker:         opts.Tracker,
+		HeadersOnly:     opts.HeadersOnly,
 	})
 	if err != nil {
 		return nil, err

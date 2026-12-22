@@ -1,0 +1,274 @@
+package compare
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+
+	"anicli-tui/internal/inspect"
+	"anicli-tui/internal/transfer"
+)
+
+// Summary says where a release is and how big: "Nyaa · 22.9 GiB · 139
+// seeders · SeaDex".
+func (f Found) Summary() string {
+	parts := []string{f.Site}
+	if f.Size > 0 {
+		parts = append(parts, transfer.FormatBytes(f.Size))
+	}
+	parts = append(parts, fmt.Sprintf("%d seeders", f.Seeders))
+	if f.SeaDex {
+		parts = append(parts, "SeaDex")
+	}
+	switch {
+	case f.Loose == 1:
+		parts = append(parts, "1 episódio solto")
+	case f.Loose > 1:
+		parts = append(parts, fmt.Sprintf("%d episódios soltos, este é um", f.Loose))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// VideoLine describes the video in short: "HEVC 1080p 10-bit".
+func (s Source) VideoLine() string {
+	if len(s.Info.Video) == 0 {
+		return "—"
+	}
+	v := s.Info.Video[0]
+	parts := []string{inspect.NormalizeVideoCodec(v.Codec)}
+	if v.Height > 0 {
+		parts = append(parts, fmt.Sprintf("%dp", v.Height))
+	}
+	if v.BitDepth > 8 {
+		parts = append(parts, fmt.Sprintf("%d-bit", v.BitDepth))
+	}
+	if v.HDR {
+		parts = append(parts, "HDR")
+	}
+	return strings.Join(parts, " ")
+}
+
+// AudioLine lists the audio tracks: "jpn Opus 2.0 · por AAC 2.0".
+func (s Source) AudioLine() string {
+	var parts []string
+	for _, a := range s.Info.Audio {
+		p := lang(a.Language) + " " + inspect.NormalizeAudioCodec(a.Codec)
+		if ch := channels(a.Channels); ch != "" {
+			p += " " + ch
+		}
+		parts = append(parts, p)
+	}
+	return joinCounted(parts)
+}
+
+// SubsLine lists the subtitle languages, with how many tracks each:
+// "por ×2 · eng".
+func (s Source) SubsLine() string {
+	var parts []string
+	for _, t := range s.Info.Subtitles {
+		parts = append(parts, lang(t.Language))
+	}
+	return joinCounted(parts)
+}
+
+// Portuguese reports whether the release has Portuguese audio and subtitles.
+func (s Source) Portuguese() (audio, subs bool) {
+	for _, a := range s.Info.Audio {
+		audio = audio || inspect.IsPortuguese(a.Language, a.Title)
+	}
+	for _, t := range s.Info.Subtitles {
+		subs = subs || inspect.IsPortuguese(t.Language, t.Title)
+	}
+	return audio, subs
+}
+
+// videoScore is the part of the score about the picture alone.
+func (s Source) videoScore() int {
+	b := s.Info.Score.Breakdown
+	return b.Resolution + b.CodecAndDepth + b.Bitrate
+}
+
+// OK reports whether the source was read.
+func (s Source) OK() bool { return s.Err == "" && len(s.Info.Video) > 0 }
+
+func lang(l string) string {
+	if l = strings.TrimSpace(l); l == "" {
+		return "und"
+	}
+	return l
+}
+
+func channels(n int) string {
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		return "1.0"
+	case 2:
+		return "2.0"
+	case 6:
+		return "5.1"
+	case 8:
+		return "7.1"
+	}
+	return fmt.Sprintf("%dch", n)
+}
+
+// joinCounted joins parts in order, a repeated one once with its count.
+func joinCounted(parts []string) string {
+	if len(parts) == 0 {
+		return "—"
+	}
+	var order []string
+	count := make(map[string]int)
+	for _, p := range parts {
+		if count[p] == 0 {
+			order = append(order, p)
+		}
+		count[p]++
+	}
+	for i, p := range order {
+		if n := count[p]; n > 1 {
+			order[i] = fmt.Sprintf("%s ×%d", p, n)
+		}
+	}
+	return strings.Join(order, " · ")
+}
+
+// Minutes is how long the episode read lasts, rounded; 0 when unknown.
+func (s Source) Minutes() int { return int(math.Round(s.Info.DurationSec / 60)) }
+
+// sameCut reports whether two sources may be the same edition, by how long
+// their episodes last. Discs and streams of one edition differ by seconds, or
+// by a preview or a sponsor card. A director's cut that joins episodes, or a
+// recap film, is far off.
+func sameCut(a, b Source) bool {
+	x, y := a.Info.DurationSec, b.Info.DurationSec
+	return x <= 0 || y <= 0 || math.Abs(x-y) <= max(90, 0.12*max(x, y))
+}
+
+// Reference is the source the others are compared with, the first one read:
+// what the comparison was opened on. It is -1 when none was.
+func Reference(sources []Source) int { return slices.IndexFunc(sources, Source.OK) }
+
+// OtherEdition reports whether sources[i] is another edition than the
+// reference: its episodes don't line up with it, so nothing merges.
+func OtherEdition(sources []Source, i int) bool {
+	ref := Reference(sources)
+	return ref >= 0 && sources[i].OK() && !sameCut(sources[ref], sources[i])
+}
+
+// EditionNote says how sources[i] differs from the reference, "" when it is
+// the same edition.
+func EditionNote(sources []Source, i int) string {
+	if !OtherEdition(sources, i) {
+		return ""
+	}
+	ref := Reference(sources)
+	return fmt.Sprintf("Outra edição: episódios de %d min, os da %d têm %d", sources[i].Minutes(), ref+1, sources[ref].Minutes())
+}
+
+// Best is the source with the highest score among those of the reference's
+// edition, -1 with fewer than two of them.
+func Best(sources []Source) int {
+	best, read := -1, 0
+	for i, s := range sources {
+		if !s.OK() || OtherEdition(sources, i) {
+			continue
+		}
+		read++
+		if best < 0 || s.Info.Score.Total > sources[best].Info.Score.Total {
+			best = i
+		}
+	}
+	if read < 2 {
+		return -1
+	}
+	return best
+}
+
+// Pick says which source a merge would take each thing from, by index; -1
+// is none: the video's source keeps its own.
+type Pick struct {
+	Video int `json:"video"`
+	Audio int `json:"audio"`
+	Subs  int `json:"subs"`
+}
+
+var noPick = Pick{-1, -1, -1}
+
+// Suggest picks the best picture, then Portuguese audio and subtitles from
+// another source when the picture's source lacks them, the best scored first.
+// Only sources of one edition go together: the reference's, or another one
+// when nothing else is of the reference's. All are -1 when there is nothing
+// to merge.
+func Suggest(sources []Source) Pick {
+	for _, group := range editions(sources) {
+		if len(group) > 1 {
+			return suggest(sources, group)
+		}
+	}
+	return noPick
+}
+
+// Nothing says why Suggest found nothing to merge, "" when it did or when
+// there is nothing to compare yet.
+func Nothing(sources []Source) string {
+	groups := editions(sources)
+	switch {
+	case Suggest(sources) != noPick:
+		return ""
+	case slices.ContainsFunc(groups, func(g []int) bool { return len(g) > 1 }):
+		return "Nada a juntar: a de melhor vídeo já tem áudio e legendas em português, ou nenhuma outra da mesma edição os tem."
+	case len(groups) > 1:
+		return "Nada a juntar: cada fonte é de uma edição diferente."
+	}
+	return ""
+}
+
+// editions groups the sources read by edition, in order.
+func editions(sources []Source) [][]int {
+	var groups [][]int
+	for i, s := range sources {
+		if !s.OK() {
+			continue
+		}
+		g := slices.IndexFunc(groups, func(g []int) bool { return sameCut(sources[g[0]], s) })
+		if g < 0 {
+			groups = append(groups, []int{i})
+		} else {
+			groups[g] = append(groups[g], i)
+		}
+	}
+	return groups
+}
+
+func suggest(sources []Source, group []int) Pick {
+	p := noPick
+	for _, i := range group {
+		s := sources[i]
+		if p.Video < 0 || s.videoScore() > sources[p.Video].videoScore() ||
+			(s.videoScore() == sources[p.Video].videoScore() && s.Info.Score.Total > sources[p.Video].Info.Score.Total) {
+			p.Video = i
+		}
+	}
+	audio, subs := sources[p.Video].Portuguese()
+	for _, i := range group {
+		if i == p.Video {
+			continue
+		}
+		s := sources[i]
+		a, l := s.Portuguese()
+		if !audio && a && (p.Audio < 0 || s.Info.Score.Total > sources[p.Audio].Info.Score.Total) {
+			p.Audio = i
+		}
+		if !subs && l && (p.Subs < 0 || s.Info.Score.Total > sources[p.Subs].Info.Score.Total) {
+			p.Subs = i
+		}
+	}
+	if p.Audio < 0 && p.Subs < 0 {
+		return noPick // the best one has it all: nothing to merge
+	}
+	return p
+}

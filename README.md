@@ -45,6 +45,7 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
   - `mux download` salva em qualquer pasta (`-o`); `mux stream` envia direto para o Drive como `.tar.enc`. Episódios são casados por temporada e número, e o que não tem par é listado em vez de adivinhado.
   - **Sincronia automática**: o atraso de cada episódio é medido comparando o áudio das fontes com o do vídeo (até uma dublagem contra o original), e episódios de cortes diferentes ficam de fora, com o minuto em que a sincronia muda.
   - **Predefinições** guardam quais faixas tirar de cada fonte; `dual` já vem pronta (áudio japonês do vídeo, português da outra fonte e as legendas das duas), e na TUI só resta escolher os dois itens.
+- **Comparar fontes (`anicli compare` / tecla `F`)**: mostra o que cada versão de um anime oferece (vídeo, áudios, legendas, episódios, tamanho e nota), lendo um episódio de cada uma, inclusive de torrents. Também acha outras versões no Nyaa e no AnimeTosho e sugere o que juntar com o `mux`. [Como funciona](#comparar-fontes).
 - **Integração MyAnimeList (`anicli mal` / aba `[4] MAL`)**:
   - OAuth2 PKCE + cruzamento multi-camada entre sua lista MAL, títulos alternativos e relações de franquia Jikan (continuações, filmes, OVAs, especiais) e o índice de pastas na nuvem (`cloud_folders.json`); inclui filtros por status (`a`/`p`/`C`/`h`/`x`/`t`), ordenação (`S`), filtro Anitsu/Local (`o`/`O`), exportação (`E`) e edição direta (`m` / `anicli mal update`).
 - **Inspeção e Tamanho (`anicli inspect` / `anicli size`)**:
@@ -54,6 +55,7 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
   - **Capas como foto**: em terminais que desenham imagens, a capa aparece como imagem de verdade, na resolução da tela, a partir do pôster grande (MAL 424×600 e AniList 460×647, o dobro do normal; outras origens como estão). Ao abrir, o aniCLI pergunta ao terminal o que ele suporta (leva milissegundos) e escolhe Kitty (kitty, Ghostty), iTerm2 (iTerm2, WezTerm, Termux com suporte a imagens) ou Sixel (foot, Konsole, Windows Terminal, xterm `-ti vt340`); sem suporte, as capas continuam em blocos. Enquanto a imagem é preparada (~30–130 ms), a capa aparece em blocos. A imagem só é redesenhada nas linhas que a tela reescreve (ex.: ao rolar a lista ao lado), junto com elas, numa atualização sincronizada nos terminais que a suportam. Em `9 Config.` › *Capas como foto* (`cover_graphics`): Automático, Desligado (sempre blocos) ou forçar `sixel`/`iterm2`/`kitty`.
   - **Termux**: o suporte a imagens (Sixel e iTerm2) entrou no código do Termux depois da 0.118.3 ([termux-app#2973](https://github.com/termux/termux-app/pull/2973)) e ainda não saiu numa versão do F-Droid/GitHub Releases; até lá o Termux mostra as capas em blocos. Com um build que tenha o recurso, a detecção é automática. Dentro do tmux/screen as capas ficam em blocos: eles não repassam imagens ao terminal.
   - **Origem da capa**: imagem do catálogo (Acervo, Buscar, Catálogo), `main_picture` do MAL, `cover`/`folder`/`poster`/`capa` `.jpg`/`.png` na pasta local (até dois níveis acima do episódio) ou, para `.tar.enc`/pastas do Remoto, torrents do Nyaa e pastas locais sem capa, o nome casado com o catálogo (o painel mostra qual anime foi reconhecido).
+  - **Capa de cada temporada**: o catálogo só tem a capa do anime (a da primeira temporada). Para as pastas das outras (no Acervo, em Local e no Remoto) e os lançamentos `S2`, `3rd Season`… do Nyaa e do AnimeTosho, o aniCLI pergunta à API pública do AniList, sem login: um só pedido por pasta de anime, só com os títulos, guardado por 14 dias. O que o AniList não conhece (extras, algumas edições especiais) continua com a capa do anime, e o `cover.jpg` salvo na pasta do anime também é a dele.
   - **Fonte do Termux**: o Termux desenha os blocos com a própria fonte (`~/.termux/font.ttf`), e fontes de entrelinha grande (ex.: MesloLGL) os desenham mais baixos que a linha: cada célula fica com uma faixa em cima e outra embaixo que só mostram a cor de fundo — capas listradas e borradas. O aniCLI mede a fonte (métricas e o contorno de `█`) e a altura real da célula, e escolhe blocos e cores sabendo dessas faixas. A fonte padrão do Termux não tem o problema; fontes cujos blocos ocupam a linha inteira continuam dando o melhor resultado.
   - Carrega em segundo plano só quando o cursor para (~90 ms), reaproveita o cache em disco do `cover.jpg` e guarda 32 capas em memória. Desligue em `9 Config.` › *Exibir capas na tela* (`show_covers`).
 - **Sync criptografado do aplicativo (`anicli sync` / `Y` em `5Listas`)**:
@@ -107,6 +109,12 @@ GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
 ./anicli inspect "Animes/Letra R/Re-Zero"
 ./anicli inspect "Animes/Letra R/Re-Zero/ep01.mkv" --json
 ./anicli inspect "remote:gdrive:Animes/Letra N/NGNL.tar.enc|Extras/NCOP.mkv"
+./anicli inspect nyaa:1234567                                   # torrent: só os pedaços do cabeçalho de um episódio
+
+# Comparar versões de um anime e escolher o que juntar
+./anicli compare "Animes/Letra F/Frieren" nyaa:1234567 tosho:686871
+./anicli compare "Animes/Letra F/Frieren" --search              # compara também os melhores do Nyaa/AnimeTosho
+./anicli compare --query "Sousou no Frieren" --top 0            # só lista os lançamentos achados
 
 # Assistir no player externo (mpv/VLC/IINA; no Termux, app de vídeo do Android) com busca e playlist
 ./anicli play "Animes/Letra F/Frieren"                          # pasta vira playlist (ordem natural)
@@ -243,6 +251,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `B` | **Biblioteca** no celular/TV (SMB ou WebDAV): `Enter` liga/desliga, `y` copia a URL, `i` troca o IP, `n` troca a senha, `a` liga junto com o aniCLI (veja [abaixo](#biblioteca-no-celular-e-na-tv)) |
 | `W` | **Continuar assistindo**: o que você está vendo, aqui ou no celular. `Enter` toca o próximo episódio (ou continua o que parou), `m` atualiza o MAL com o que você terminou, `n` deixa o MAL como está, `x` tira o anime da lista (veja [abaixo](#continuar-assistindo)) |
 | `M` | **Juntar faixas** (`mux`): vídeo de um item, áudio e legendas de outros. `M` abre a janela com o item em foco (ou os marcados, inclusive no Peek) em mãos e `Enter` dá um papel a ele; as fontes ficam guardadas enquanto você busca a próxima em outra aba, e a predefinição (`←→` na primeira linha) escolhe as faixas (veja [abaixo](#juntar-faixas-de-arquivos-diferentes-mux)) |
+| `F` | **Comparar fontes**: vídeo, áudio, legendas, tamanho e nota dos itens marcados, ou do item em foco com o que há no Nyaa e no AnimeTosho; `Enter` leva a escolha ao `mux` (veja [abaixo](#comparar-fontes)) |
 | `Ctrl+P` / `:` | Paleta de comandos: busca difusa (sem acentos) por qualquer ação da aba atual, global ou troca de aba |
 | `?` / `Esc` / `q` | Ajuda completa (gerada dos atalhos, aba atual primeiro) / limpar filtro ou fechar modal / sair (pede confirmação se houver transferência ativa) |
 
@@ -301,6 +310,18 @@ Cada download, stream, restauração e envio de capas/OST fica guardado até ter
 - **Senhas**: nunca são guardadas. Ao retomar, vale a de sempre (`ANICLI_PASSWORD` ou `default_password`). Se a transferência foi enviada com uma senha digitada na hora, o aniCLI pede ela de novo.
 - **Sem a TUI**: `anicli fila` lista o que ficou, e `anicli fila run` roda tudo num terminal comum (tmux, Termux, um servidor), com as mesmas novas tentativas. `anicli fila rm 2` tira uma, e `rm all` tira todas. Cada transferência só roda em um aniCLI por vez: as de uma TUI aberta ficam com ela.
 - **Onde fica**: em `queue.json`, na pasta de dados do aniCLI. Não é sincronizado entre dispositivos.
+
+## Comparar fontes
+
+`F` na TUI, ou `anicli compare` com duas ou mais fontes, mostra lado a lado o que cada versão tem. De cada uma é lido o cabeçalho de **um episódio** (um do meio: o primeiro e o último costumam ter duração dobrada); num torrent, só os pedaços de que ele precisa são baixados, e nada fica no disco.
+
+- **O que aparece**: nota do `inspect` (★ na maior), quantos episódios e de quantos minutos (`10 de 12 ep, 24 min` quando faltam e o total da temporada é conhecido), codec, resolução e bits do vídeo, tamanho médio por vídeo, e os idiomas de áudio e legendas (`por ×2` são duas faixas).
+- **O que comparar (TUI)**: os itens marcados, de qualquer aba, inclusive torrents. Com um item só, o `F` também procura o anime no Nyaa e no AnimeTosho, e `Enter` põe um lançamento achado na comparação. `f` muda a busca. Primeiro vêm os marcados no SeaDex, depois os completos, depois os episódios soltos (um só por lançamento), com mais seeders antes.
+- **Edições diferentes**: se a duração dos episódios não bate com a da primeira fonte (uma Director's Cut junta dois episódios em um, por exemplo), a fonte aparece com `≠ Outra edição`, fica sem a ★ e não entra na sugestão. A ★ e o `mux` sugerido valem só entre fontes da mesma edição.
+- **Do resultado ao `mux`**: o aniCLI já marca o melhor vídeo e, quando faltam nele, o áudio e as legendas em português de outra fonte. `v`, `a` e `l` mudam isso, e `Enter` abre a janela do `mux` preenchida. `d` e `s` baixam ou transmitem só a fonte em foco, `i` mostra a inspeção completa, `x` tira uma e `r` relê a que falhou.
+- **Ao fundo**: `Esc` fecha a janela sem parar a leitura, e `F` no mesmo item a mostra de novo. O que já foi lido não é lido outra vez na mesma sessão. Um torrent sem quem o envie desiste em 3 minutos.
+- **Na CLI**: em terminais de 120 colunas ou mais sai uma tabela, com uma fonte por linha; nos mais estreitos, um bloco por fonte. No fim vem o comando `anicli mux` sugerido. `--search` procura pelo nome da primeira fonte, `--query` pelo texto dado, `--top` diz quantos achados comparar, e `--json` serve para scripts.
+- **Inspecionar um torrent**: `i` no Nyaa, no AnimeTosho ou num arquivo do Peek, e `anicli inspect nyaa:…`/`tosho:…`/magnet.
 
 ## Juntar faixas de arquivos diferentes (`mux`)
 

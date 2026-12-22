@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -282,6 +283,53 @@ func TestSeedingEndsWithJobDone(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	if later := tracker.Snapshot().Elapsed; later != snap.Elapsed {
 		t.Errorf("elapsed still running after seeding: %v -> %v", snap.Elapsed, later)
+	}
+}
+
+// Playing a file fetches the rest of it in the background. Looking at its
+// header must not: on a phone that would be paid data.
+func TestPlaybackHeadersOnlyFetchesWhatIsRead(t *testing.T) {
+	data := make([]byte, 24<<20)
+	rand.New(rand.NewSource(1)).Read(data)
+	for _, headers := range []bool{false, true} {
+		sw := newLoopbackSwarm(t, loopbackRelName, map[string][]byte{"ep01.mkv": data})
+		pb, err := nyaa.OpenPlayback(t.Context(), []nyaa.GroupedTarget{{Source: sw.torrentFile}},
+			nyaa.PlaybackOptions{ExtraPeers: sw.peers, DisableNet: true, TempDir: t.TempDir(), HeadersOnly: headers})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pf := pb.Files[0]
+		r, err := pf.Open(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make([]byte, 100)
+		if _, err := io.ReadFull(r, got); err != nil || !bytes.Equal(got, data[:100]) {
+			t.Fatalf("headers %v: %v", headers, err)
+		}
+		if headers {
+			time.Sleep(1500 * time.Millisecond) // several times what the whole file takes
+			if n := pf.BytesCompleted(); n > 4<<20 {
+				t.Errorf("%d MiB of 24 fetched for a header", n>>20)
+			}
+			if _, err := r.Seek(-100, io.SeekEnd); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.ReadFull(r, got); err != nil || !bytes.Equal(got, data[len(data)-100:]) {
+				t.Fatalf("the end can't be read: %v", err)
+			}
+		} else {
+			start := time.Now()
+			for pf.BytesCompleted() < pf.Size && time.Since(start) < 20*time.Second {
+				time.Sleep(20 * time.Millisecond)
+			}
+			if pf.BytesCompleted() < pf.Size {
+				t.Errorf("only %d of %d bytes fetched for playback", pf.BytesCompleted(), pf.Size)
+			}
+			t.Logf("the whole file took %v", time.Since(start))
+		}
+		_ = r.Close()
+		pb.Close()
 	}
 }
 

@@ -497,6 +497,8 @@ func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "M":
 		m.openMux(ModalNone, muxSources(items), true)
 		return m, nil
+	case "F":
+		return m, m.openCompare(muxSources(items))
 	case "z":
 		if len(items) > 0 {
 			return m, m.openSizeModal(items)
