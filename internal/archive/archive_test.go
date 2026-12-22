@@ -848,8 +848,8 @@ func TestRestoreRerunSkipsVideosTheCodecRulesKept(t *testing.T) {
 			if err != nil {
 				t.Fatalf("rerun: %v", err)
 			}
-			if second.Files != 0 || second.Skipped != 2 {
-				t.Fatalf("rerun: files=%d skipped=%d, want both videos skipped instead of downloaded again", second.Files, second.Skipped)
+			if second.Files != 0 || second.Bytes != 0 || second.Skipped != 2 {
+				t.Fatalf("rerun: files=%d (%d bytes) skipped=%d, want both videos skipped instead of downloaded again", second.Files, second.Bytes, second.Skipped)
 			}
 		})
 	}
@@ -1222,13 +1222,13 @@ func TestStreamMixedZeroDiskRemoteArchiveAndDestOverride(t *testing.T) {
 	}
 }
 
-func TestRemoteSourceParallelServeFlagsAndRangeRecovery(t *testing.T) {
+func TestRemoteSourceServeFlagsAndRangeRecovery(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh unavailable")
 	}
 
 	tmp := t.TempDir()
-	const payloadLen = 1024*1024 + 12345 // >4 chunks of 256 KiB
+	const payloadLen = 1024*1024 + 12345
 	payload := bytes.Repeat([]byte("RCLONE-SERVE-HTTP-PARALLEL-CHUNK-"), payloadLen/33+1)[:payloadLen]
 
 	var (
@@ -1305,58 +1305,45 @@ exit 1
 	}
 	_ = peekSrc.Close()
 
-	// OpenRemoteStreamSource (openModeStream) must pass --buffer-size 0 and 8M fixed VFS chunk flags.
+	// Without an rclone rcd, a stream comes from a server of the folder, with
+	// chunks that grow: each is a request.
 	streamSrc, err := archive.OpenRemoteStreamSource(context.Background(), "gdrive:Bucket/movie.mkv", fakeRclone, nil, int64(len(payload)))
 	if err != nil {
 		t.Fatalf("OpenRemoteStreamSource failed: %v", err)
 	}
 	defer streamSrc.Close()
 
-	// Exercise parallel OpenBufferedRangeStream across transient 503 + premature EOF chunk drop.
-	rc, err := streamSrc.OpenBufferedRangeStream(context.Background(), 0, int64(len(payload)), archive.RemoteStreamOptions{
-		Threads:        3,
-		ChunkSizeBytes: 256 * 1024,
-		RAMBufferBytes: 2 * 1024 * 1024,
-	})
-	if err != nil {
-		t.Fatalf("OpenBufferedRangeStream failed: %v", err)
+	// The first request gets a 503, and the one from 1000 on is cut halfway.
+	for _, r := range [][2]int64{{0, payloadLen}, {1000, 128 * 1024}} {
+		rc, err := streamSrc.OpenRangeStream(context.Background(), r[0], r[1], nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil || !bytes.Equal(got, payload[r[0]:r[0]+r[1]]) {
+			t.Fatalf("read %d of %d bytes from %d on, %v", len(got), r[1], r[0], err)
+		}
 	}
-	got, rerr := io.ReadAll(rc)
-	_ = rc.Close()
-	if rerr != nil {
-		t.Fatalf("ReadAll parallel RemoteSource failed: %v", rerr)
+	mu.Lock()
+	if rangeReqs != 4 || failFirstChunk || truncSecond {
+		t.Errorf("%d requests, want each of the two once more", rangeReqs)
 	}
-	if !bytes.Equal(got, payload) {
-		t.Fatalf("parallel RemoteSource mismatch: len=%d want=%d", len(got), len(payload))
-	}
-
-	// Exercise single-chunk resumed path (Threads=1) over the middle subrange.
-	subRC, err := streamSrc.OpenBufferedRangeStream(context.Background(), 1000, 128*1024, archive.RemoteStreamOptions{
-		Threads:        1,
-		ChunkSizeBytes: 256 * 1024,
-	})
-	if err != nil {
-		t.Fatalf("OpenBufferedRangeStream single failed: %v", err)
-	}
-	subGot, serr := io.ReadAll(subRC)
-	_ = subRC.Close()
-	if serr != nil || !bytes.Equal(subGot, payload[1000:1000+128*1024]) {
-		t.Fatalf("single resumed subrange mismatch: len=%d err=%v", len(subGot), serr)
-	}
+	mu.Unlock()
 
 	logged, err := os.ReadFile(argsLog)
 	if err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(logged)), "\n")
-	if len(lines) < 2 {
-		t.Fatalf("expected 2 rclone serve calls in log, got %q", string(logged))
+	if len(lines) != 3 || !strings.HasPrefix(lines[1], "rcd ") {
+		t.Fatalf("expected a server for peek, then for the stream an rcd and a server, got %q", string(logged))
 	}
 	if !strings.Contains(lines[0], "--vfs-read-chunk-size 64K") || !strings.Contains(lines[0], "--vfs-read-chunk-size-limit 64K") {
 		t.Fatalf("expected peek mode to pass 64K VFS chunk flags, got %q", lines[0])
 	}
-	if !strings.Contains(lines[1], "--buffer-size 0") || !strings.Contains(lines[1], "--vfs-read-chunk-size 8M") || !strings.Contains(lines[1], "--vfs-read-chunk-size-limit 8M") {
-		t.Fatalf("expected stream mode to pass 8M fixed VFS chunk flags, got %q", lines[1])
+	if !strings.Contains(lines[2], "--buffer-size 0") || !strings.Contains(lines[2], "--vfs-read-chunk-size 8M") || !strings.Contains(lines[2], "--vfs-read-chunk-size-limit off") {
+		t.Fatalf("expected stream mode to pass doubling VFS chunk flags, got %q", lines[2])
 	}
 }
 

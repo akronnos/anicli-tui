@@ -592,6 +592,38 @@ func TestTrackerSetFileBytes(t *testing.T) {
 	}
 }
 
+// What was there already is done, but says nothing of the speed nor of how
+// long the rest takes.
+func TestTrackerPresentBytesHaveNoSpeed(t *testing.T) {
+	now := time.Date(2026, 12, 22, 18, 0, 0, 0, time.UTC)
+	tracker := transfer.NewTracker("Show", nil)
+	tracker.SetClock(func() time.Time { return now })
+	tracker.ResetTransferPhase([]string{"a", "b", "c"}, []int64{900 << 20, 50 << 20, 50 << 20}, 1000<<20)
+	tracker.SetStage(transfer.StageRunning, "")
+	want := func(when string, done int64, speed float64, eta time.Duration) {
+		t.Helper()
+		s := tracker.Snapshot()
+		if got := s.SpeedBPS / (1 << 20); s.DoneBytes != done<<20 || got != speed || s.AvgSpeedBPS != s.SpeedBPS || s.ETA != eta {
+			t.Errorf("%s: %d MiB done at %.1f MiB/s, %.1f on average, %s left", when, s.DoneBytes>>20, got, s.AvgSpeedBPS/(1<<20), s.ETA)
+		}
+	}
+	tracker.AddPresent(900 << 20)
+	now = now.Add(time.Second)
+	want("nothing yet", 900, 0, 0)
+	now = now.Add(-time.Second)
+	for range 5 {
+		now = now.Add(time.Second)
+		tracker.AddBytes(5 << 20)
+	}
+	want("one file", 925, 5, 15*time.Second)
+	tracker.AddPresent(50 << 20) // found while the other comes
+	want("another there", 975, 5, 5*time.Second)
+	now = now.Add(5 * time.Second)
+	tracker.AddBytes(25 << 20)
+	tracker.SetStage(transfer.StageDone, "")
+	want("done", 1000, 5, 0)
+}
+
 func TestTrackerResetTransferPhaseClearsFinishedAtAndPreservesPhaseSpeed(t *testing.T) {
 	now := time.Unix(1700001000, 0)
 	tracker := transfer.NewTracker("MixedStream", nil)

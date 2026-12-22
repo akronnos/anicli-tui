@@ -25,8 +25,9 @@ import (
 type wanDirServer struct {
 	files       map[string][]byte // "Backups/Letra A/Anime.tar.enc" -> bytes
 	ttfb        time.Duration
-	bytesPerSec float64 // per connection
-	linkPerSec  float64 // whole link, shared by all connections (0 = no limit)
+	headTTFB    time.Duration // of a HEAD, if not the same
+	bytesPerSec float64       // per connection
+	linkPerSec  float64       // whole link, shared by all connections (0 = no limit)
 
 	linkMu   sync.Mutex
 	linkFree time.Time
@@ -39,6 +40,8 @@ type wanDirServer struct {
 	start    time.Time
 }
 
+const linkSlack = 50 * time.Millisecond
+
 func (s *wanDirServer) record(r *http.Request) {
 	s.reqs.Add(1)
 	s.mu.Lock()
@@ -50,8 +53,12 @@ func (s *wanDirServer) record(r *http.Request) {
 
 func (s *wanDirServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.record(r)
+	wait := s.ttfb
+	if r.Method == http.MethodHead && s.headTTFB > 0 {
+		wait = s.headTTFB
+	}
 	select {
-	case <-time.After(s.ttfb):
+	case <-time.After(wait):
 	case <-r.Context().Done():
 		return
 	}
@@ -107,9 +114,10 @@ func (s *wanDirServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		due := began.Add(time.Duration(float64(sent) / s.bytesPerSec * float64(time.Second)))
 		if s.linkPerSec > 0 {
 			s.linkMu.Lock()
-			now := time.Now()
-			if s.linkFree.Before(now) {
-				s.linkFree = now
+			// A sleep that ends late is made up for: only a pause longer
+			// than that is lost to the link.
+			if idle := time.Now().Add(-linkSlack); s.linkFree.Before(idle) {
+				s.linkFree = idle
 			}
 			s.linkFree = s.linkFree.Add(time.Duration(float64(k) / s.linkPerSec * float64(time.Second)))
 			if s.linkFree.After(due) {

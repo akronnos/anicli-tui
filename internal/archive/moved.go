@@ -2,8 +2,10 @@ package archive
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"time"
@@ -20,15 +22,35 @@ const (
 	movedAgain = 30 * time.Second // before it is looked for again
 )
 
-// serveStatus is an HTTP answer of `rclone serve` that isn't what was asked.
-type serveStatus int
+// serveError is an HTTP answer of an rclone that isn't what was asked.
+type serveError struct {
+	status int
+	reason string // `rclone rcd` may give one
+}
 
-func (s serveStatus) Error() string { return fmt.Sprintf("rclone serve HTTP %d", int(s)) }
+func (e serveError) Error() string {
+	if e.reason != "" {
+		return "rclone: " + cleanStderrLine(e.reason)
+	}
+	return fmt.Sprintf("rclone serve HTTP %d", e.status)
+}
+
+func answerError(resp *http.Response) serveError {
+	e := serveError{status: resp.StatusCode}
+	var said struct {
+		Error string `json:"error"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&said) == nil {
+		e.reason = said.Error
+	}
+	_, _ = io.CopyN(io.Discard, resp.Body, 64<<10) // the connection is used again
+	return e
+}
 
 // isGone reports whether err says that a file isn't there.
 func isGone(err error) bool {
-	var st serveStatus
-	return errors.As(err, &st) && st == http.StatusNotFound || isNotFound(err)
+	var st serveError
+	return errors.As(err, &st) && st.status == http.StatusNotFound || isNotFound(err)
 }
 
 // movedTo returns the file that was at target, if it isn't there any more and

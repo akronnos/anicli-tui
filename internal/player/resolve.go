@@ -596,7 +596,7 @@ func resolveRclone(ctx context.Context, lib *Library, target string, opts Resolv
 }
 
 // lazySource opens an rclone stream source on the first request and keeps
-// it (and its loopback `rclone serve http`) for later seeks. A failed open
+// it (and the rclone that serves it) for later seeks. A failed open
 // is retried on the next request.
 type lazySource struct {
 	target string
@@ -633,7 +633,7 @@ func (l *lazySource) openAt(ctx context.Context, off int64) (io.ReadCloser, erro
 	if err != nil {
 		return nil, err
 	}
-	return src.OpenRangeStream(ctx, off, l.size-off)
+	return src.OpenRangeStream(ctx, off, l.size-off, nil)
 }
 
 func (l *lazySource) close() {

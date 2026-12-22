@@ -52,7 +52,7 @@ tail -c +$((off + 1)) %[2]q | head -c "$cnt"
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	src := &RemoteSource{target: "gdrive:Animes/Show.tar.enc", size: int64(len(payload)), rcloneBin: fake}
-	rc, err := src.openSingleResumedRangeStream(ctx, 0, src.size, RemoteStreamOptions{})
+	rc, err := src.OpenRangeStream(ctx, 0, src.size, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

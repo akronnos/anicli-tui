@@ -89,6 +89,7 @@ type Tracker struct {
 	lastProgAt    time.Time
 	totalBytes    atomic.Int64
 	doneBytes     atomic.Int64
+	present       int64 // of doneBytes, what was there already
 	totalFiles    atomic.Int64
 	doneFiles     atomic.Int64
 	activeWrk     atomic.Int64
@@ -301,6 +302,7 @@ func (t *Tracker) ResetTransferPhase(names []string, sizes []int64, totalBytes i
 	t.pausedAt = time.Time{}
 	t.pausedTotal = 0
 	t.lastProgAt = time.Time{}
+	t.present = 0
 	t.err = nil
 	t.currentFile = ""
 	t.currentStatus = ""
@@ -345,6 +347,22 @@ func (t *Tracker) AddBytes(delta int64) {
 	if len(t.samples) == 0 || now.Sub(t.samples[len(t.samples)-1].at) >= 1*time.Second {
 		t.samples = append(t.samples, speedSample{at: now, done: done})
 		t.pruneSamplesLocked(now)
+	}
+	t.mu.Unlock()
+	t.EmitThrottled()
+}
+
+// AddPresent counts delta bytes as done that were there already, so they say
+// nothing of the speed.
+func (t *Tracker) AddPresent(delta int64) {
+	if delta <= 0 {
+		return
+	}
+	t.mu.Lock()
+	t.present += delta
+	t.doneBytes.Add(delta)
+	for i := range t.samples {
+		t.samples[i].done += delta
 	}
 	t.mu.Unlock()
 	t.EmitThrottled()
@@ -537,11 +555,11 @@ func (t *Tracker) WaitIfPaused(doneCh <-chan struct{}) bool {
 }
 
 func (t *Tracker) Snapshot() Snapshot {
-	done := t.doneBytes.Load()
-	total := t.totalBytes.Load()
-
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
+	done := t.doneBytes.Load()
+	total := t.totalBytes.Load()
 
 	now := t.nowLocked()
 	refNow := now
@@ -571,8 +589,8 @@ func (t *Tracker) Snapshot() Snapshot {
 	}
 
 	var avgSpeed float64
-	if done > 0 && activeElapsed.Seconds() >= 0.05 {
-		avgSpeed = float64(done) / activeElapsed.Seconds()
+	if moved := done - t.present; moved > 0 && activeElapsed.Seconds() >= 0.05 {
+		avgSpeed = float64(moved) / activeElapsed.Seconds()
 	}
 
 	var speed float64

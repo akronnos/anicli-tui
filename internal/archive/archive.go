@@ -79,15 +79,22 @@ func peekFile(ctx context.Context, target string, opts PeekOptions) (*ArchiveInd
 	}
 	defer src.Close()
 
-	return peekFromSource(ctx, src, opts.Password, started, opts.OnEntry)
+	return peekFromSource(ctx, src, opts.Password, started, opts.OnEntry, nil)
 }
 
+// errNoIndex is of a container without an index of its own or in the cache.
+var errNoIndex = errors.New("o contêiner não tem índice")
+
+// peekFromSource reads the index of the container behind src. If that means
+// going through its files, a request for each, worthWalking (if not nil) is
+// asked first, with the path of the first of them; its no is errNoIndex.
 func peekFromSource(
 	ctx context.Context,
 	src *RemoteSource,
 	password string,
 	started time.Time,
 	onEntry func(count int, entry crypto.TarEntryMeta),
+	worthWalking func(first string) bool,
 ) (*ArchiveIndex, error) {
 	// Fetch head (0..64 KiB, containing OpenSSL header + PAX TOC) and tail (PKCS#7 block)
 	// in a single parallel HTTP round-trip before decrypting.
@@ -124,8 +131,9 @@ func peekFromSource(
 		// which can take many minutes: what is found is kept on the way.
 		walk := peekWalk{cipherSize: src.Size(), plainSize: plainSize, salt: km.Salt}
 		walk.load()
-		if len(walk.entries) == 0 {
-			fetchEmbeddedIndex(ctx, src, dec)
+		embedded := len(walk.entries) == 0 && fetchEmbeddedIndex(ctx, src, dec)
+		if !embedded && worthWalking != nil && !worthWalking(firstPath(dec)) {
+			return nil, errNoIndex
 		}
 		count := 0
 		tell := func(m crypto.TarEntryMeta) {
@@ -187,21 +195,37 @@ func peekFromSource(
 	return idx, nil
 }
 
+// firstPath is the path of the first file of a container, "" if it can't be
+// read.
+func firstPath(dec *crypto.RandomAccessDecryptor) string {
+	tr := tar.NewReader(io.NewSectionReader(dec, 0, dec.PlainSize()))
+	for {
+		hdr, err := tr.Next()
+		if err != nil {
+			return ""
+		}
+		if hdr.Typeflag != tar.TypeXGlobalHeader {
+			return hdr.Name
+		}
+	}
+}
+
 // fetchEmbeddedIndex fetches, in one parallel round, the ciphertext holding
 // the archive's leading PAX global header (the embedded index) when it runs
 // past the prefetched head window. Read the ordinary way, through 8 KiB
-// windows over a Peek daemon, every 64 KiB of it cost two round trips.
-func fetchEmbeddedIndex(ctx context.Context, src *RemoteSource, dec *crypto.RandomAccessDecryptor) {
+// windows over a Peek daemon, every 64 KiB of it cost two round trips. It
+// reports whether there is such a header.
+func fetchEmbeddedIndex(ctx context.Context, src *RemoteSource, dec *crypto.RandomAccessDecryptor) bool {
 	var hdr [512]byte
 	if n, err := dec.ReadAt(hdr[:], 0); n != len(hdr) || (err != nil && !errors.Is(err, io.EOF)) {
-		return
+		return false
 	}
 	if hdr[156] != tar.TypeXGlobalHeader {
-		return
+		return false
 	}
 	size, err := strconv.ParseInt(strings.Trim(string(hdr[124:136]), " \x00"), 8, 64)
 	if err != nil || size <= 0 {
-		return
+		return false
 	}
 	// The tar reader reads through 8 KiB windows, the last of which runs
 	// past the index.
@@ -209,9 +233,10 @@ func fetchEmbeddedIndex(ctx context.Context, src *RemoteSource, dec *crypto.Rand
 	plainEnd := min(int64(len(hdr))+size+readerWindow, dec.PlainSize())
 	cr, err := crypto.CipherRangeForPlain(0, plainEnd)
 	if err != nil {
-		return
+		return false
 	}
 	src.FetchHead(ctx, cr.Offset+cr.Length)
+	return true
 }
 
 // FilterEntries returns all regular-file entries matching any selector.
@@ -312,8 +337,7 @@ type RestoreOptions struct {
 	KnownSize         int64
 	Force             bool
 	SuppressDoneStage bool // when true (e.g. intermediate StreamMixed staging), report activity without marking parent tracker Done
-	Threads           int
-	RAMBufferMB       int
+	Threads           int  // of the covers and OST
 	RcloneBin         string
 	RcloneFlags       []string
 	Reencode          transfer.ReencodeOptions
@@ -336,9 +360,11 @@ type RestoreResult struct {
 	ExtractedPaths []string
 }
 
-// Restore downloads and decrypts either an entire .tar.enc archive (single
-// linear full-speed stream) or only the selected files/folders/globs using
-// random-access AES-256-CBC range jumping with adjacent-range coalescing.
+// Restore downloads and decrypts either an entire .tar.enc archive or only the
+// selected files/folders/globs, using random-access AES-256-CBC range jumping:
+// files that follow each other come in a single stream, which for an entire
+// archive is all of it. Files that the destination has already are skipped
+// unless Force is set.
 func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreResult, error) {
 	started := time.Now()
 	if opts.Password == "" {
@@ -425,25 +451,19 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 		name = c.Index.Name
 		res, err = restorePartial(ctx, c, absDest, innerOpts, tracker, started, fail)
 	} else {
-		src, serr := openRemoteSource(ctx, target, opts.RcloneBin, opts.RcloneFlags, opts.KnownSize, openModeStream)
+		src, idx, serr := openWhole(ctx, target, absDest, innerOpts, tracker, started)
 		if serr != nil {
 			return fail(serr)
 		}
-		if idx := innerOpts.Index; idx.usable() && (len(idx.Parts) > 0 || !indexMatchesSource(ctx, src, idx)) {
-			// The container changed since it was peeked (uploaded again under
-			// the same name): neither its index nor its size holds.
-			_ = src.Close()
-			if ctx.Err() != nil {
-				return fail(ctx.Err())
-			}
-			innerOpts.Index = nil
-			if src, serr = openRemoteSource(ctx, target, opts.RcloneBin, opts.RcloneFlags, 0, openModeStream); serr != nil {
-				return fail(serr)
-			}
-		}
 		defer src.Close()
 		name = src.Name()
-		res, err = restoreFull(ctx, src, absDest, innerOpts, tracker, started, fail)
+		if idx != nil {
+			c := &container{Index: idx, rcloneBin: opts.RcloneBin, rcloneFlags: opts.RcloneFlags, files: make([]openFile, 1)}
+			c.files[0].src = src
+			res, err = restorePartial(ctx, c, absDest, innerOpts, tracker, started, fail)
+		} else {
+			res, err = restoreStreamed(ctx, src, absDest, innerOpts, tracker, started, fail)
+		}
 	}
 	if err != nil {
 		return res, err
@@ -489,7 +509,59 @@ func indexMatchesSource(ctx context.Context, src *RemoteSource, idx *ArchiveInde
 	return crypto.VerifyMagic(hdr[:]) && bytes.Equal(hdr[len(crypto.OpenSSLHeaderMagic):], idx.KeyMat.Salt)
 }
 
-func restoreFull(
+// openWhole opens the container at target, a single file, for restoring all of
+// it. idx is nil if it would take a request for each file, and nothing at the
+// destination may spare any of them: the files are then found on the way.
+func openWhole(ctx context.Context, target, absDest string, opts RestoreOptions, tracker *transfer.Tracker, started time.Time) (src *RemoteSource, idx *ArchiveIndex, err error) {
+	open := func(size int64) (err error) {
+		src, err = openRemoteSourceForMode(ctx, target, opts.RcloneBin, opts.RcloneFlags, size, openModeStream, 0)
+		return err
+	}
+	if err := open(opts.KnownSize); err != nil {
+		return nil, nil, err
+	}
+	if idx = opts.Index; idx.usable() {
+		if len(idx.Parts) == 0 && indexMatchesSource(ctx, src, idx) {
+			here := *idx
+			here.Target = src.Target() // it may have moved
+			return src, &here, nil
+		}
+		// The container changed since it was peeked (uploaded again under
+		// the same name): neither its index nor its size holds.
+		_ = src.Close()
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		if err := open(0); err != nil {
+			return nil, nil, err
+		}
+	}
+	idx, err = peekFromSource(ctx, src, opts.Password, started, func(count int, _ crypto.TarEntryMeta) {
+		tracker.SetActivity(fmt.Sprintf("Lendo índice: %d arquivo(s)…", count))
+	}, func(first string) bool {
+		if src.localFile != nil {
+			return true
+		}
+		if root, _, _ := strings.Cut(strings.TrimPrefix(first, "./"), "/"); root != "" && !opts.Force {
+			if p, err := crypto.SafeJoinExtract(absDest, root); err == nil {
+				if _, err := os.Stat(p); err == nil {
+					tracker.SetStage(transfer.StageScanning, fmt.Sprintf("Lendo índice de %s…", src.Name()))
+					return true
+				}
+			}
+		}
+		return false
+	})
+	tracker.SetActivity("")
+	if err != nil && !errors.Is(err, errNoIndex) {
+		_ = src.Close()
+		return nil, nil, err
+	}
+	return src, idx, nil
+}
+
+// restoreStreamed restores all of a container as it comes.
+func restoreStreamed(
 	ctx context.Context,
 	src *RemoteSource,
 	absDest string,
@@ -499,29 +571,9 @@ func restoreFull(
 	fail func(error) (RestoreResult, error),
 ) (RestoreResult, error) {
 	tracker.SetTotalBytes(src.Size())
-	if opts.Index != nil && opts.Index.TotalFiles > 0 {
-		names := make([]string, 0, opts.Index.TotalFiles)
-		sizes := make([]int64, 0, opts.Index.TotalFiles)
-		for _, e := range opts.Index.Entries {
-			if !e.IsDir {
-				names = append(names, e.Path)
-				sizes = append(sizes, e.Size)
-			}
-		}
-		tracker.InitFiles(names, sizes)
-		tracker.SetTotalBytes(src.Size())
-	}
 	tracker.SetStage(transfer.StageRunning, fmt.Sprintf("Restaurando %s -> %s", src.Name(), absDest))
 
-	streamOpts := RemoteStreamOptions{
-		Threads:        opts.Threads,
-		RAMBufferBytes: int64(opts.RAMBufferMB) * 1024 * 1024,
-		Tracker:        tracker,
-		OnStderr: func(line string) {
-			tracker.SetNotice("rclone: " + line)
-		},
-	}
-	stream, err := src.OpenBufferedFullStream(ctx, streamOpts)
+	stream, err := src.OpenRangeStream(ctx, 0, src.Size(), tracker)
 	if err != nil {
 		return fail(err)
 	}
@@ -559,11 +611,6 @@ func restoreFull(
 	} else {
 		tracker.SetStage(transfer.StageDone, doneMsg)
 	}
-	if roots.Len() == 0 && opts.Index != nil {
-		for _, e := range opts.Index.Entries {
-			roots.AddRel(e.Path)
-		}
-	}
 	return RestoreResult{
 		Target:         src.Target(),
 		DestDir:        absDest,
@@ -576,7 +623,10 @@ func restoreFull(
 	}, nil
 }
 
-const coalesceGapMax int64 = 256 * 1024 // coalesce adjacent files separated by <= 256 KiB (tar headers)
+// coalesceGapMax is how much between two files is read and thrown away rather
+// than have the second in a stream of its own, which takes a second or more to
+// start from Drive.
+const coalesceGapMax int64 = 4 << 20
 
 func restorePartial(
 	ctx context.Context,
@@ -589,7 +639,7 @@ func restorePartial(
 ) (RestoreResult, error) {
 	idx := c.Index
 	selected := FilterEntries(idx.Entries, opts.SelectPaths)
-	if len(selected) == 0 {
+	if len(selected) == 0 && len(opts.SelectPaths) > 0 {
 		return fail(errors.New("nenhum arquivo no contêiner corresponde à seleção informada"))
 	}
 
@@ -622,6 +672,18 @@ func restorePartial(
 
 	// Read order, so range coalescing & remote reads proceed monotonically forward.
 	slices.SortFunc(selected, compareReadOrder)
+	last := make(map[string]int, len(selected)) // of a file that is there twice the last counts
+	for i, e := range selected {
+		last[e.Path] = i
+	}
+	n := 0
+	for i, e := range selected {
+		if last[e.Path] == i {
+			selected[n] = e
+			n++
+		}
+	}
+	selected = selected[:n]
 
 	names := make([]string, len(selected))
 	sizes := make([]int64, len(selected))
@@ -678,8 +740,7 @@ func restorePartial(
 			if isReencVid {
 				if info, serr := os.Stat(finalDest); serr == nil && !info.IsDir() && info.Size() > 0 && info.Size() != e.Size {
 					skippedCount++
-					restoredBytes += info.Size()
-					tracker.AddBytes(e.Size)
+					tracker.AddPresent(e.Size)
 					tracker.UpdateFile(outRel, e.Size, e.Size, "pulado", "")
 					tracker.IncDoneFiles()
 					continue
@@ -690,16 +751,14 @@ func restorePartial(
 				if info, serr := os.Stat(dest); serr == nil && !info.IsDir() && info.Size() == e.Size &&
 					transfer.DecideLocalReencode(ctx, dest, opts.Reencode).SkipAll {
 					skippedCount++
-					restoredBytes += e.Size
-					tracker.AddBytes(e.Size)
+					tracker.AddPresent(e.Size)
 					tracker.UpdateFile(outRel, e.Size, e.Size, "pulado", "")
 					tracker.IncDoneFiles()
 					continue
 				}
 			} else if info, serr := os.Stat(dest); serr == nil && !info.IsDir() && info.Size() == e.Size {
 				skippedCount++
-				restoredBytes += e.Size
-				tracker.AddBytes(e.Size)
+				tracker.AddPresent(e.Size)
 				tracker.UpdateFile(outRel, e.Size, e.Size, "pulado", "")
 				tracker.IncDoneFiles()
 				continue
@@ -716,11 +775,6 @@ func restorePartial(
 	}
 
 	if len(httpReencJobs) > 0 {
-		streamOpts := RemoteStreamOptions{
-			Threads:        opts.Threads,
-			RAMBufferBytes: int64(opts.RAMBufferMB) * 1024 * 1024,
-			Tracker:        tracker,
-		}
 		ffprobeBin := transfer.ResolveFFprobe(opts.Reencode.Bin)
 		for _, e := range httpReencJobs {
 			if ctx.Err() != nil {
@@ -741,7 +795,7 @@ func restorePartial(
 				if off >= entry.Size {
 					return io.NopCloser(strings.NewReader("")), nil
 				}
-				return c.openEntry(reqCtx, entry, off, streamOpts)
+				return c.openEntry(reqCtx, entry, off, tracker)
 			})
 			if herr != nil {
 				// Fall back to temp .src extraction if loopback listener cannot start.
@@ -840,11 +894,7 @@ func restorePartial(
 		if err != nil {
 			return fail(err)
 		}
-		rawStream, err := src.OpenBufferedRangeStream(ctx, cr.Offset, cr.Length, RemoteStreamOptions{
-			Threads:        opts.Threads,
-			RAMBufferBytes: int64(opts.RAMBufferMB) * 1024 * 1024,
-			Tracker:        tracker,
-		})
+		rawStream, err := src.OpenRangeStream(ctx, cr.Offset, cr.Length, tracker)
 		if err != nil {
 			return fail(err)
 		}
@@ -1443,7 +1493,7 @@ func openArchiveEntryReader(
 	src *RemoteSource,
 	km crypto.KeyMaterial,
 	dataOffset, size int64,
-	streamOpts RemoteStreamOptions,
+	tracker *transfer.Tracker,
 ) (io.ReadCloser, error) {
 	if size <= 0 {
 		return io.NopCloser(strings.NewReader("")), nil
@@ -1452,7 +1502,7 @@ func openArchiveEntryReader(
 	if err != nil {
 		return nil, err
 	}
-	rawStream, err := src.OpenBufferedRangeStream(ctx, cr.Offset, cr.Length, streamOpts)
+	rawStream, err := src.OpenRangeStream(ctx, cr.Offset, cr.Length, tracker)
 	if err != nil {
 		return nil, err
 	}

@@ -68,7 +68,7 @@ func (p *Playback) OpenEntryAt(ctx context.Context, e crypto.TarEntryMeta, off i
 	if off < 0 || off > e.Size {
 		return nil, fmt.Errorf("offset %d fora do arquivo %q (%d bytes)", off, e.Path, e.Size)
 	}
-	return p.c.openEntry(ctx, e, off, RemoteStreamOptions{Threads: 1})
+	return p.c.openEntry(ctx, e, off, nil)
 }
 
 // Close releases the underlying files or rclone serve sessions.

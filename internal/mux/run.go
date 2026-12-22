@@ -459,7 +459,7 @@ func (p *Plan) merge(ctx context.Context, j *Job, dst string, tracker *transfer.
 func (p *Plan) finish(j *Job, tracker *transfer.Tracker, status, errMsg string) {
 	size := j.Size()
 	if status == "pulado" {
-		tracker.AddBytes(size)
+		tracker.AddPresent(size)
 	}
 	tracker.UpdateFile(j.Rel, size, size, status, errMsg)
 	tracker.IncDoneFiles()

@@ -632,7 +632,7 @@ func (m *Model) transferCard(j *TransferJob, focused bool, w int, compact bool, 
 		return append(card, "")
 	}
 
-	stats := fmt.Sprintf("%d/%d arq · %s", snap.DoneFiles, snap.TotalFiles, transfer.FormatBytes(snap.DoneBytes))
+	stats := filesText(snap) + " · " + transfer.FormatBytes(snap.DoneBytes)
 	if !isDone {
 		stats += "/" + transfer.FormatBytes(snap.TotalBytes) + etaText(snap.ETA)
 	}
@@ -668,6 +668,15 @@ func (m *Model) transferCard(j *TransferJob, focused bool, w int, compact bool, 
 		card = append(card, cardLines(styleAmber, "⚠ "+warn, w, most)...)
 	}
 	return append(card, "")
+}
+
+// filesText is how many files are done, of how many if that is known: those of
+// a container without an index are found on the way.
+func filesText(snap transfer.Snapshot) string {
+	if snap.TotalFiles == 0 && snap.DoneFiles > 0 {
+		return fmt.Sprintf("%d arq", snap.DoneFiles)
+	}
+	return fmt.Sprintf("%d/%d arq", snap.DoneFiles, snap.TotalFiles)
 }
 
 // etaText is the time left, which no line break splits, or nothing while it
@@ -900,8 +909,8 @@ func (m *Model) focusedItemDetails() (title, meta, fullPath string) {
 		m.jobsMu.Unlock()
 		if jobCopy != nil {
 			snap := jobCopy.Tracker.Snapshot()
-			meta := fmt.Sprintf("%d/%d arq · %s/%s · Tempo %s · Méd %s",
-				snap.DoneFiles, snap.TotalFiles,
+			meta := fmt.Sprintf("%s · %s/%s · Tempo %s · Méd %s",
+				filesText(snap),
 				transfer.FormatBytes(snap.DoneBytes), transfer.FormatBytes(snap.TotalBytes),
 				transfer.FormatElapsed(snap.Elapsed), transfer.FormatSpeed(snap.AvgSpeedBPS),
 			)

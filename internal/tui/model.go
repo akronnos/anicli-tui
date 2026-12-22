@@ -3049,9 +3049,13 @@ func (m *Model) handleTransfersKey(key string) (tea.Model, tea.Cmd) {
 		if running != nil {
 			snap := running.Tracker.Snapshot()
 			pct, _ := snapshotDisplayProgress(snap)
+			lost := "o progresso será perdido"
+			if running.Kind == queue.Restore {
+				lost = "o que já está completo fica"
+			}
 			m.openConfirm(confirmState{
 				title:    "Cancelar transferência?",
-				lines:    []string{running.Label, fmt.Sprintf("%.0f%% concluído — o progresso será perdido.", pct)},
+				lines:    []string{running.Label, fmt.Sprintf("%.0f%% concluído — %s.", pct, lost)},
 				yesLabel: "Cancelar",
 				noLabel:  "Continuar",
 				danger:   true,

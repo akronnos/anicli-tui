@@ -11,18 +11,20 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"anicli-tui/internal/childproc"
 )
 
-// Folder listings through one long-lived `rclone rcd` daemon.
+// One long-lived `rclone rcd` lists folders and serves the files that are read
+// in long stretches: by a restore, by a player, by an upload that takes files
+// from a container (openModeStream).
 //
 // An `rclone lsjson` process per folder costs a process start (~0.1 s), and
 // on Drive a fresh process also resolves the folder's path one component at
@@ -30,24 +32,28 @@ import (
 // its remotes, with their directory caches, between listings, so a listing
 // is a single API call.
 //
+// For a read it asks the remote for exactly the bytes wanted, in one request.
+// `rclone serve http` reads in chunks, and Drive takes a second or so to
+// answer each request: chunks of 8 MiB came at 8 MB/s one after another and
+// at 17-19 MB/s four at once, on a link that one long request fills (55-60
+// MB/s). Without chunks it would ask for all the rest of the file whenever
+// something seeks, which some remotes count against a download quota.
+//
 // The daemon's API can change anything on the user's remotes, so it listens
 // on a unix socket in a private (0700) temporary folder and also requires
 // random credentials, which it gets through its environment rather than its
 // command line (readable by every local user).
 
-var (
-	rcListEnabled atomic.Bool
-	rcList        = &rcLister{}
-)
+var rcListEnabled atomic.Bool
 
 // EnableRemoteListDaemon lets ListRemote list folders through the daemon,
-// which starts on first use and stops after rcListIdleTTL unused, on
+// which starts on first use and stops after rcdIdleTTL unused, on
 // CloseWarmServes or when disabled. It is meant for an interactive browser:
 // a one-shot command lists once and gains nothing.
 func EnableRemoteListDaemon(enabled bool) {
 	rcListEnabled.Store(enabled)
 	if !enabled {
-		rcList.close()
+		CloseWarmServes()
 	}
 }
 
@@ -55,28 +61,18 @@ func EnableRemoteListDaemon(enabled bool) {
 // and their directory caches, so the next listings see folders that were
 // renamed, moved or deleted since, by this program or another.
 func RefreshRemoteListings(ctx context.Context) {
-	_ = rcList.callIfRunning(ctx, "fscache/clear", map[string]any{}, nil)
+	for _, e := range warmPool.running(openModeStream) {
+		_ = e.rc(ctx, "fscache/clear", map[string]any{}, nil)
+		warmPool.release(e)
+	}
 }
 
 const (
-	rcListIdleTTL    = 10 * time.Minute
-	rcListStartWait  = 10 * time.Second
-	rcListRetryAfter = time.Minute
-	rcListCallWait   = 2 * time.Minute
+	rcdIdleTTL    = 10 * time.Minute
+	rcdStartWait  = 10 * time.Second
+	rcdRetryAfter = time.Minute
+	rcCallWait    = 2 * time.Minute
 )
-
-type rcLister struct {
-	mu         sync.Mutex
-	key        string // binary and flags of the daemon, or of the start that last failed
-	cmd        *exec.Cmd
-	waitDone   chan struct{}
-	dir        string // private folder holding the socket
-	user, pass string
-	cli        *http.Client
-	users      int
-	idle       *time.Timer
-	failedAt   time.Time
-}
 
 // listViaDaemon lists remoteDir like `rclone lsjson [--recursive]`. ok is
 // false when the daemon is off or could not answer, for whatever reason:
@@ -98,7 +94,12 @@ func listViaDaemon(ctx context.Context, bin string, flags []string, remoteDir st
 	var out struct {
 		List []rcloneLSJSONItem `json:"list"`
 	}
-	if err := rcList.call(ctx, bin, flags, "operations/list", in, &out); errors.Is(err, errRemoteNotFound) {
+	e, ok := warmPool.acquire(ctx, "", bin, flags, openModeStream, true)
+	if !ok {
+		return nil, false, nil
+	}
+	defer warmPool.release(e)
+	if err := e.rc(ctx, "operations/list", in, &out); errors.Is(err, errRemoteNotFound) {
 		return nil, true, fmt.Errorf("%s: %w", remoteDir, errRemoteNotFound)
 	} else if err != nil {
 		return nil, false, nil
@@ -131,58 +132,43 @@ func splitRcFs(dir string) (fsName, remote string, ok bool) {
 	return prefix, strings.Trim(rest, "/"), true
 }
 
-// call runs an rc method on the daemon, starting it when needed.
-func (l *rcLister) call(ctx context.Context, bin string, flags []string, method string, in, out any) error {
-	cli, user, pass, err := l.acquire(ctx, bin, flags)
-	if err != nil {
-		return err
-	}
-	defer l.release()
-	return l.post(ctx, cli, user, pass, method, in, out)
+// rcdServes reports whether the daemon serves target's remote: it refuses
+// those with parameters in their name ("gdrive,shared_with_me:").
+func rcdServes(target string) bool {
+	fsName, _, ok := splitRcFs(target)
+	return ok && !strings.Contains(fsName, ",")
 }
 
-// callIfRunning runs an rc method only on a daemon already running.
-func (l *rcLister) callIfRunning(ctx context.Context, method string, in, out any) error {
-	l.mu.Lock()
-	if l.cmd == nil || l.exited() {
-		l.mu.Unlock()
-		return errors.New("rclone rcd não está em execução")
-	}
-	cli, user, pass := l.cli, l.user, l.pass
-	l.users++
-	l.stopIdleLocked()
-	l.mu.Unlock()
-	defer l.release()
-	return l.post(ctx, cli, user, pass, method, in, out)
+// rcdPath is where the daemon serves target.
+func rcdPath(target string) string {
+	fsName, file, _ := splitRcFs(target)
+	return (&url.URL{Path: "/[" + fsName + "]/" + file}).EscapedPath()
 }
 
-func (l *rcLister) post(ctx context.Context, cli *http.Client, user, pass, method string, in, out any) error {
+// rc runs a method of the API of p, an `rclone rcd`.
+func (p *serveProc) rc(ctx context.Context, method string, in, out any) error {
 	body, err := json.Marshal(in)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, rcListCallWait)
+	ctx, cancel := context.WithTimeout(ctx, rcCallWait)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://rclone/"+method, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/"+method, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.SetBasicAuth(user, pass)
-	resp, err := cli.Do(req)
+	resp, err := p.rcCli.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		var rcErr struct {
-			Error string `json:"error"`
-		}
-		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rcErr)
-		if resp.StatusCode == http.StatusNotFound && strings.HasSuffix(rcErr.Error, "directory not found") {
+		e := answerError(resp)
+		if resp.StatusCode == http.StatusNotFound && strings.HasSuffix(e.reason, "directory not found") {
 			return errRemoteNotFound
 		}
-		return fmt.Errorf("rclone rc %s: HTTP %d: %s", method, resp.StatusCode, rcErr.Error)
+		return fmt.Errorf("rclone rc %s: %w", method, e)
 	}
 	if out == nil {
 		_, _ = io.Copy(io.Discard, resp.Body)
@@ -191,151 +177,87 @@ func (l *rcLister) post(ctx context.Context, cli *http.Client, user, pass, metho
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
-// acquire returns a client for the running daemon, starting it when none
-// runs with bin and flags. Every successful acquire needs a release.
-func (l *rcLister) acquire(ctx context.Context, bin string, flags []string) (*http.Client, string, string, error) {
-	key := bin + "\x00" + strings.Join(flags, "\x01")
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.cmd != nil && (l.key != key || l.exited()) {
-		l.stopLocked()
-	}
-	if l.cmd == nil {
-		if l.key == key && !l.failedAt.IsZero() && time.Since(l.failedAt) < rcListRetryAfter {
-			return nil, "", "", errors.New("rclone rcd falhou ao iniciar há pouco")
-		}
-		l.key = key
-		if err := l.startLocked(ctx, bin, flags); err != nil {
-			l.failedAt = time.Now()
-			return nil, "", "", err
-		}
-		l.failedAt = time.Time{}
-	}
-	l.users++
-	l.stopIdleLocked()
-	return l.cli, l.user, l.pass, nil
-}
-
-func (l *rcLister) release() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.users > 0 {
-		l.users--
-	}
-	if l.users == 0 && l.cmd != nil {
-		cmd := l.cmd
-		l.idle = time.AfterFunc(rcListIdleTTL, func() {
-			l.mu.Lock()
-			defer l.mu.Unlock()
-			if l.cmd == cmd && l.users == 0 {
-				l.stopLocked()
-			}
-		})
-	}
-}
-
-func (l *rcLister) stopIdleLocked() {
-	if l.idle != nil {
-		l.idle.Stop()
-		l.idle = nil
-	}
-}
-
-func (l *rcLister) exited() bool {
-	select {
-	case <-l.waitDone:
-		return true
-	default:
-		return false
-	}
-}
-
-func (l *rcLister) startLocked(ctx context.Context, bin string, flags []string) error {
+// startRcd starts the daemon.
+func startRcd(ctx context.Context, bin string, flags []string) (*serveProc, error) {
 	dir, err := os.MkdirTemp("", "anicli-rc-")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	sock := filepath.Join(dir, "rc.sock")
 	user, pass := randomHex(16), randomHex(16)
 	if user == "" || pass == "" {
 		_ = os.RemoveAll(dir)
-		return errors.New("sem aleatoriedade para as credenciais do rclone rcd")
+		return nil, errors.New("sem aleatoriedade para as credenciais do rclone rcd")
 	}
-	args := append([]string{"rcd", "--rc-addr", "unix://" + sock}, flags...)
+	// By default an answer is cut after an hour: a film lasts longer, and so
+	// does a big container on a slow link.
+	args := append([]string{"rcd", "--rc-serve", "--rc-server-write-timeout", "0", "--rc-addr", "unix://" + sock}, flags...)
 	cmd := exec.Command(bin, args...)
 	cmd.Env = append(os.Environ(), "RCLONE_RC_USER="+user, "RCLONE_RC_PASS="+pass)
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	if err := childproc.Start(cmd); err != nil {
 		_ = os.RemoveAll(dir)
-		return err
+		return nil, err
 	}
-	waitDone := make(chan struct{})
+	dialer := &net.Dialer{Timeout: time.Second}
+	client := func(answerWait time.Duration) *http.Client {
+		return &http.Client{Transport: signedTransport{user: user, pass: pass, Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return dialer.DialContext(ctx, "unix", sock)
+			},
+			MaxIdleConnsPerHost:   16,
+			IdleConnTimeout:       time.Minute,
+			ResponseHeaderTimeout: answerWait,
+			DisableCompression:    true,
+		}}}
+	}
+	p := &serveProc{
+		cmd:     cmd,
+		done:    make(chan struct{}),
+		baseURL: "http://rclone",
+		httpCli: client(serveAnswerWait),
+		rcCli:   client(0), // a long listing answers when it is done
+		dir:     dir,
+	}
 	go func() {
 		_ = cmd.Wait()
-		close(waitDone)
+		close(p.done)
 	}()
-	fail := func(err error) error {
-		_ = cmd.Process.Kill()
-		<-waitDone
-		_ = os.RemoveAll(dir)
-		return err
-	}
 
 	// Ready once the socket accepts connections.
-	dialer := &net.Dialer{Timeout: time.Second}
-	deadline := time.Now().Add(rcListStartWait)
+	deadline := time.Now().Add(rcdStartWait)
 	for {
 		if conn, err := dialer.DialContext(ctx, "unix", sock); err == nil {
 			_ = conn.Close()
-			break
+			return p, nil
 		}
 		select {
-		case <-waitDone:
-			_ = os.RemoveAll(dir)
-			return errors.New("rclone rcd encerrou ao iniciar")
+		case <-p.done:
+			p.stop()
+			return nil, errors.New("rclone rcd encerrou ao iniciar")
 		case <-ctx.Done():
-			return fail(ctx.Err())
+			p.stop()
+			return nil, ctx.Err()
 		case <-time.After(25 * time.Millisecond):
 		}
 		if time.Now().After(deadline) {
-			return fail(errors.New("timeout aguardando rclone rcd"))
+			p.stop()
+			return nil, errors.New("timeout aguardando rclone rcd")
 		}
 	}
-
-	l.cmd, l.waitDone, l.dir, l.user, l.pass = cmd, waitDone, dir, user, pass
-	l.cli = &http.Client{Transport: &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dialer.DialContext(ctx, "unix", sock)
-		},
-		MaxIdleConnsPerHost: 4,
-		IdleConnTimeout:     time.Minute,
-		DisableCompression:  true,
-	}}
-	return nil
 }
 
-// stopLocked stops the daemon and removes its folder.
-func (l *rcLister) stopLocked() {
-	l.stopIdleLocked()
-	if l.cli != nil {
-		l.cli.CloseIdleConnections()
-	}
-	if l.cmd != nil && l.cmd.Process != nil {
-		_ = l.cmd.Process.Kill()
-		<-l.waitDone
-	}
-	if l.dir != "" {
-		_ = os.RemoveAll(l.dir)
-	}
-	l.cmd, l.waitDone, l.dir, l.user, l.pass, l.cli = nil, nil, "", "", "", nil
+// signedTransport sends the daemon's credentials with each request.
+type signedTransport struct {
+	*http.Transport
+	user, pass string
 }
 
-func (l *rcLister) close() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.stopLocked()
-	l.failedAt = time.Time{}
+func (t signedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.SetBasicAuth(t.user, t.pass)
+	return t.Transport.RoundTrip(r)
 }
 
 func randomHex(n int) string {

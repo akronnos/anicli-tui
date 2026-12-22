@@ -218,7 +218,7 @@ func downloadSingleItem(
 		// Skip already completed file unless Force is set.
 		if !opts.Force && total > 0 {
 			if info, err := os.Stat(dest); err == nil && info.Size() == total {
-				tracker.AddBytes(total)
+				tracker.AddPresent(total)
 				tracker.UpdateFile(item.RelPath, total, total, "pulado", "")
 				return nil
 			}
@@ -241,7 +241,7 @@ func downloadSingleItem(
 	// Skip if an already re-encoded output exists cleanly (unless --force).
 	if !opts.Force && hasSrc != nil && hasSrcPart != nil {
 		if info, err := os.Stat(finalDest); err == nil && info.Size() > 0 && (total <= 0 || info.Size() != total) {
-			tracker.AddBytes(total)
+			tracker.AddPresent(total)
 			tracker.UpdateFile(item.RelPath, total, total, "pulado", "")
 			return nil
 		}
@@ -398,7 +398,7 @@ func consolidateLocalSingleItem(
 	reencodeVideo := opts.Reencode.Enabled && IsVideoFile(dest)
 	if !reencodeVideo {
 		if sameSrcDst || (!opts.Force && total > 0 && sameSizeFile(dest, total)) {
-			tracker.AddBytes(total)
+			tracker.AddPresent(total)
 			tracker.UpdateFile(item.RelPath, total, total, "pulado", "")
 			return nil
 		}
@@ -417,7 +417,7 @@ func consolidateLocalSingleItem(
 		codecTag := FormatSkippedCodecsSummary([]string{dec.DetectedCodec}, opts.Reencode)
 		tracker.SetActivity(fmt.Sprintf("ffmpeg: pulado (%s em %s)", paths.SafeName(filepath.Base(dest)), codecTag))
 		if sameSrcDst || (!opts.Force && total > 0 && sameSizeFile(dest, total)) {
-			tracker.AddBytes(total)
+			tracker.AddPresent(total)
 			tracker.UpdateFile(item.RelPath, total, total, "pulado", "")
 			return nil
 		}
@@ -430,7 +430,7 @@ func consolidateLocalSingleItem(
 	}
 
 	if !opts.Force && !pathsAreSameFile(item.LocalPath, finalDest) && sameNonZeroDifferentSize(finalDest, total) {
-		tracker.AddBytes(total)
+		tracker.AddPresent(total)
 		tracker.UpdateFile(item.RelPath, total, total, "pulado", "")
 		return nil
 	}
@@ -592,7 +592,7 @@ func downloadSequential(
 	if info, err := os.Stat(partPath); err == nil {
 		existing = info.Size()
 		if total > 0 && existing == total {
-			tracker.AddBytes(total)
+			tracker.AddPresent(total)
 			return os.Rename(partPath, dest)
 		}
 		if total > 0 && existing > total {
@@ -646,7 +646,7 @@ func downloadSequential(
 		if resumedOK {
 			f, err = os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 			if err == nil && !countedExisting && existing > 0 {
-				tracker.AddBytes(existing)
+				tracker.AddPresent(existing)
 				countedExisting = true
 			}
 		} else {
@@ -799,7 +799,7 @@ func downloadParallelWriteAt(
 		state.Segments[i].claimed = seg.Done
 		if seg.Done > 0 {
 			fileDone.Add(seg.Done)
-			tracker.AddBytes(seg.Done)
+			tracker.AddPresent(seg.Done)
 		}
 	}
 	tracker.SetCurrentFile(relPath, fileDone.Load(), total)

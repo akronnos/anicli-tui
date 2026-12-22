@@ -237,11 +237,6 @@ func buildZeroDiskRemoteStreamItems(
 		}
 		slices.SortFunc(matched, compareReadOrder)
 
-		sOpts := RemoteStreamOptions{
-			Threads:        opts.Threads,
-			RAMBufferBytes: int64(opts.RAMBufferMB) * 1024 * 1024,
-			Tracker:        tracker,
-		}
 		for _, e := range matched {
 			safeRel, serr := sanitizeArchiveRelPath(e.Path)
 			if serr != nil {
@@ -268,7 +263,7 @@ func buildZeroDiskRemoteStreamItems(
 				Size:            entry.Size,
 				OpenStream: func(streamCtx context.Context) (io.ReadCloser, error) {
 					return transfer.NewSeekableStreamReader(streamCtx, entry.Size, 256*1024, func(reqCtx context.Context, off int64) (io.ReadCloser, error) {
-						return c.openEntry(reqCtx, entry, off, sOpts)
+						return c.openEntry(reqCtx, entry, off, tracker)
 					}), nil
 				},
 			})
@@ -709,7 +704,6 @@ func stageRemoteArchiveGroups(
 	force bool,
 	finalStep bool,
 	threads int,
-	ramBufferMB int,
 	rcloneBin string,
 	rcloneFlags []string,
 	reenc transfer.ReencodeOptions,
@@ -781,7 +775,6 @@ func stageRemoteArchiveGroups(
 			Force:             force,
 			SuppressDoneStage: !finalStep || gi < len(groups)-1,
 			Threads:           threads,
-			RAMBufferMB:       ramBufferMB,
 			RcloneBin:         rcloneBin,
 			RcloneFlags:       rcloneFlags,
 			Reencode:          reenc,
@@ -922,7 +915,7 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 	// writes directly to DestDir without duplicate local temporary copies.
 	wantsExtras := opts.IncludeCovers || opts.IncludeOST
 	if len(anitsuPaths) == 0 && len(localPaths) == 0 && len(nyaaTargets) == 0 && len(groups) > 0 {
-		remoteRoots, remoteHints, remotePaths, err := stageRemoteArchiveGroups(ctx, destDir, groups, opts.RemotePassword, opts.IndexCache, opts.Force, !wantsExtras, opts.Threads, 64, opts.RcloneBin, opts.RcloneFlags, opts.Reencode, tracker)
+		remoteRoots, remoteHints, remotePaths, err := stageRemoteArchiveGroups(ctx, destDir, groups, opts.RemotePassword, opts.IndexCache, opts.Force, !wantsExtras, opts.Threads, opts.RcloneBin, opts.RcloneFlags, opts.Reencode, tracker)
 		if err != nil {
 			return err
 		}
@@ -970,7 +963,7 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 	if len(groups) > 0 {
 		isFinalRemote := len(anitsuPlan.Items) == 0 && len(localPlan.Items) == 0 && len(nyaaTargets) == 0
 		var rerr error
-		remoteRoots, remoteHints, remotePaths, rerr = stageRemoteArchiveGroups(ctx, destDir, groups, opts.RemotePassword, opts.IndexCache, opts.Force, isFinalRemote && !wantsExtras, opts.Threads, 64, opts.RcloneBin, opts.RcloneFlags, opts.Reencode, tracker)
+		remoteRoots, remoteHints, remotePaths, rerr = stageRemoteArchiveGroups(ctx, destDir, groups, opts.RemotePassword, opts.IndexCache, opts.Force, isFinalRemote && !wantsExtras, opts.Threads, opts.RcloneBin, opts.RcloneFlags, opts.Reencode, tracker)
 		if rerr != nil {
 			return rerr
 		}
@@ -1197,7 +1190,7 @@ func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string
 					tracker.SetError(derr)
 					return transfer.StreamResult{}, derr
 				}
-				if _, _, _, err := stageRemoteArchiveGroups(ctx, defaultStage, defaultGroups, srcPass, opts.IndexCache, true, false, opts.Threads, opts.RAMBufferMB, opts.RcloneBin, opts.RcloneFlags, transfer.ReencodeOptions{}, tracker); err != nil {
+				if _, _, _, err := stageRemoteArchiveGroups(ctx, defaultStage, defaultGroups, srcPass, opts.IndexCache, true, false, opts.Threads, opts.RcloneBin, opts.RcloneFlags, transfer.ReencodeOptions{}, tracker); err != nil {
 					return transfer.StreamResult{}, err
 				}
 				staged, werr := walkStagedDirItems(defaultStage)
@@ -1218,7 +1211,7 @@ func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string
 					Archive:     grp.Archive,
 					FullArchive: grp.FullArchive,
 					SelectPaths: grp.SelectPaths,
-				}}, srcPass, opts.IndexCache, true, false, opts.Threads, opts.RAMBufferMB, opts.RcloneBin, opts.RcloneFlags, transfer.ReencodeOptions{}, tracker); err != nil {
+				}}, srcPass, opts.IndexCache, true, false, opts.Threads, opts.RcloneBin, opts.RcloneFlags, transfer.ReencodeOptions{}, tracker); err != nil {
 					return transfer.StreamResult{}, err
 				}
 				staged, werr := walkStagedDirItems(subStage)

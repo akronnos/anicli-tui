@@ -426,7 +426,7 @@ func (c *container) source(ctx context.Context, part int) (*RemoteSource, error)
 }
 
 // openEntry reads entry e, decrypted, from byte off on.
-func (c *container) openEntry(ctx context.Context, e crypto.TarEntryMeta, off int64, opts RemoteStreamOptions) (io.ReadCloser, error) {
+func (c *container) openEntry(ctx context.Context, e crypto.TarEntryMeta, off int64, tracker *transfer.Tracker) (io.ReadCloser, error) {
 	if off >= e.Size {
 		return io.NopCloser(strings.NewReader("")), nil
 	}
@@ -434,7 +434,7 @@ func (c *container) openEntry(ctx context.Context, e crypto.TarEntryMeta, off in
 	if err != nil {
 		return nil, err
 	}
-	return openArchiveEntryReader(ctx, src, c.Index.file(e.Part).KeyMat, e.DataOffset+off, e.Size-off, opts)
+	return openArchiveEntryReader(ctx, src, c.Index.file(e.Part).KeyMat, e.DataOffset+off, e.Size-off, tracker)
 }
 
 func (c *container) Close() error {

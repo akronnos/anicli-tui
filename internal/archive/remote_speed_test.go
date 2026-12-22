@@ -57,13 +57,13 @@ func TestProbeRangeSuffixLearnsSizeAndTail(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	body, start, total, ok := probeRangeSuffix(context.Background(), srv.Client(), srv.URL+"/f", 32)
-	if !ok || total != int64(len(data)) || start != total-32 || !bytes.Equal(body, data[len(data)-32:]) {
-		t.Fatalf("suffix probe: ok=%v start=%d total=%d body=%q", ok, start, total, body)
+	body, start, total, err := probeRangeSuffix(context.Background(), srv.Client(), srv.URL+"/f", 32)
+	if err != nil || total != int64(len(data)) || start != total-32 || !bytes.Equal(body, data[len(data)-32:]) {
+		t.Fatalf("suffix probe: %v start=%d total=%d body=%q", err, start, total, body)
 	}
-	body, start, total, ok = probeRangeSuffix(context.Background(), srv.Client(), srv.URL+"/short", 32)
-	if !ok || total != 10 || start != 0 || !bytes.Equal(body, data[:10]) {
-		t.Fatalf("suffix probe of a short file: ok=%v start=%d total=%d body=%q", ok, start, total, body)
+	body, start, total, err = probeRangeSuffix(context.Background(), srv.Client(), srv.URL+"/short", 32)
+	if err != nil || total != 10 || start != 0 || !bytes.Equal(body, data[:10]) {
+		t.Fatalf("suffix probe of a short file: %v start=%d total=%d body=%q", err, start, total, body)
 	}
 }
 
@@ -262,7 +262,7 @@ func TestPeekFetchesLongEmbeddedIndexInParallel(t *testing.T) {
 		serveURL: srv.URL + "/A.tar.enc",
 		httpCli:  srv.Client(),
 	}
-	idx, err := peekFromSource(context.Background(), src, password, time.Now(), nil)
+	idx, err := peekFromSource(context.Background(), src, password, time.Now(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,28 +371,33 @@ func TestListRemoteThroughDaemonMatchesLsjson(t *testing.T) {
 		}
 	}
 
-	rcList.mu.Lock()
-	cmd, dir, cli, user, pass := rcList.cmd, rcList.dir, rcList.cli, rcList.user, rcList.pass
-	rcList.mu.Unlock()
-	if cmd == nil {
-		t.Fatal("the listings did not go through the daemon")
+	running := warmPool.running(openModeStream)
+	if len(running) != 1 {
+		t.Fatalf("%d daemons listed, want one", len(running))
 	}
-	if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o700 {
-		t.Fatalf("socket folder %s: %v, want mode 0700", dir, err)
+	daemon := running[0].serveProc
+	warmPool.release(running[0])
+	if st, err := os.Stat(daemon.dir); err != nil || st.Mode().Perm() != 0o700 {
+		t.Fatalf("socket folder %s: %v, want mode 0700", daemon.dir, err)
 	}
-	if args := strings.Join(cmd.Args, " "); strings.Contains(args, user) || strings.Contains(args, pass) {
+	signed := daemon.httpCli.Transport.(signedTransport)
+	if args := strings.Join(daemon.cmd.Args, " "); strings.Contains(args, signed.user) || strings.Contains(args, signed.pass) {
 		t.Fatal("the daemon's credentials are on its command line")
 	}
-	req, _ := http.NewRequest(http.MethodPost, "http://rclone/core/version", strings.NewReader("{}"))
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := cli.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = io.Copy(io.Discard, resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("a call without the credentials got HTTP %d, want 401", resp.StatusCode)
+	for what, req := range map[string]*http.Request{
+		"call": httptest.NewRequest(http.MethodPost, "http://rclone/core/version", strings.NewReader("{}")),
+		"read": httptest.NewRequest(http.MethodGet, "http://rclone"+rcdPath(":local:"+root+"/Backups/notes.txt"), nil),
+	} {
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := signed.Transport.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("a %s without the credentials got HTTP %d, want 401", what, resp.StatusCode)
+		}
 	}
 
 	// A missing folder is an answer: no lsjson looks for it again.
@@ -401,10 +406,10 @@ func TestListRemoteThroughDaemonMatchesLsjson(t *testing.T) {
 	}
 
 	CloseWarmServes()
-	if cmd.ProcessState == nil {
+	if !daemon.ended() {
 		t.Fatal("the daemon still runs after CloseWarmServes")
 	}
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+	if _, err := os.Stat(daemon.dir); !os.IsNotExist(err) {
 		t.Fatalf("socket folder left behind: %v", err)
 	}
 }

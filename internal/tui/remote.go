@@ -1658,21 +1658,17 @@ func (m *Model) viewRemoteRestoreModal(w, h, boxW, innerW int) string {
 	}
 	lines = append(lines, lbl(1, "Senha .tar.enc:"), inputView(m.restorePassIn))
 
-	forceChk := "[ ] Pular arquivos já extraídos"
-	if m.restoreForce {
-		forceChk = "[✓] Sobrescrever arquivos existentes"
-	}
-	if m.restoreFocus == 2 {
-		focusLine = len(lines)
-	}
-	lines = append(lines, lbl(2, forceChk))
-
 	chk := func(b bool) string {
 		if b {
 			return "[✓]"
 		}
 		return "[ ]"
 	}
+	if m.restoreFocus == 2 {
+		focusLine = len(lines)
+	}
+	lines = append(lines, lbl(2, chk(m.restoreForce)+" Refazer já extraídos"))
+
 	ffHint := fmt.Sprintf("%s CRF %d", nonEmptyStr(m.settings.FFmpegCodec, "libx265"), m.settings.FFmpegCRF)
 	skipHint := config.FormatSkipSummary(m.restoreSkipSame, m.settings.FFmpegCodec, m.restoreSkipCodecs)
 

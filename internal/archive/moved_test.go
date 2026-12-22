@@ -3,11 +3,14 @@ package archive_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -18,16 +21,21 @@ import (
 // was kept with its old path still opens.
 func TestReadsFollowAMove(t *testing.T) {
 	ep := makePattern(20<<20, 5)
-	for _, how := range []string{"serve", "pool", "cat"} {
+	for _, how := range []string{"rcd", "pool", "serve", "cat"} {
 		t.Run(how, func(t *testing.T) {
 			s := newAccounts(t, 3)
 			s.upload(map[string]string{"ep1.mkv": string(ep), "ep2.mkv": "dois"}, archive.IfExistsAdd)
+			pids := filepath.Join(t.TempDir(), "pids")
 			switch how {
+			case "rcd":
+				s.opts.RcloneBin = fakeRclone(t, fmt.Sprintf(`[ "$1" = rcd ] && echo $$ >> %q`, pids))
 			case "pool":
 				archive.EnableWarmServePool(true)
 				t.Cleanup(func() { archive.EnableWarmServePool(false) })
+			case "serve":
+				s.opts.RcloneBin = fakeRclone(t, `[ "$1" = rcd ] && exit 1`)
 			case "cat":
-				s.opts.RcloneBin = fakeRclone(t, `[ "$1" = serve ] && exit 1`)
+				s.opts.RcloneBin = fakeRclone(t, `case "$1" in serve|rcd) exit 1;; esac`)
 			}
 			old, ctx := s.at(0, "Letra S/Show.tar.enc"), t.Context()
 			open := func(target string, idx *archive.ArchiveIndex) *archive.Playback {
@@ -63,7 +71,7 @@ func TestReadsFollowAMove(t *testing.T) {
 			}
 			defer src.Close()
 			whole, _ := os.ReadFile(filepath.Join(s.dirs[0], "Letra S", "Show.tar.enc"))
-			stream, err := src.OpenBufferedFullStream(ctx, archive.RemoteStreamOptions{ChunkSizeBytes: 256 << 10, RAMBufferBytes: 1 << 20})
+			stream, err := src.OpenRangeStream(ctx, 0, src.Size(), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -75,11 +83,20 @@ func TestReadsFollowAMove(t *testing.T) {
 			read(pb, 1000)
 
 			s.mustMove(old, 1)
-			if n, err := io.ReadFull(stream, got[1<<20:]); err != nil || !bytes.Equal(got, whole) {
-				t.Errorf("a stream in many requests: %d bytes, %v", n, err)
+			// What has the file open goes on reading it, until it has to ask
+			// for it again, as when its rclone is gone.
+			followed := how == "rcd"
+			if how == "rcd" {
+				raw, _ := os.ReadFile(pids)
+				for _, f := range strings.Fields(string(raw)) {
+					pid, _ := strconv.Atoi(f)
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+				}
 			}
-			// A single `rclone cat` has the file open, wherever it is.
-			if want := s.at(1, "Letra S/Show.tar.enc"); src.Target() != want && how != "cat" {
+			if n, err := io.ReadFull(stream, got[1<<20:]); err != nil || !bytes.Equal(got, whole) {
+				t.Errorf("a stream that was open: %d bytes, %v", n, err)
+			}
+			if want := s.at(1, "Letra S/Show.tar.enc"); followed && src.Target() != want {
 				t.Errorf("reads %s", src.Target())
 			}
 			read(pb, 5<<20)
@@ -96,6 +113,10 @@ func TestReadsFollowAMove(t *testing.T) {
 			read(pb, 9<<20)
 			if got := s.restored(old); got["Show/ep2.mkv"] != "dois" || len(got) != 2 {
 				t.Errorf("restored %d files by the old path", len(got))
+			}
+			res, err := archive.Restore(ctx, old, archive.RestoreOptions{DestDir: t.TempDir(), Password: partsPass, RcloneBin: s.opts.RcloneBin, Index: idx})
+			if want := s.at(2, "Letra S/Show.tar.enc"); err != nil || res.Files != 2 || res.Target != want {
+				t.Errorf("restored %+v, %v", res, err)
 			}
 		})
 	}

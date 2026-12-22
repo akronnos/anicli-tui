@@ -403,14 +403,12 @@ func TestFailedProbeRetryReleasesSharedWarmServeOnce(t *testing.T) {
 	close(ready)
 	key := servePoolKey(parent, bin, nil, openModePeek)
 	shared := &warmServeEntry{
-		pool:     warmPool,
-		key:      key,
-		cmd:      daemon,
-		waitDone: waitDone,
-		baseURL:  srv.URL,
-		httpCli:  srv.Client(),
-		ready:    ready,
-		refCount: 1, // held by another job
+		pool:      warmPool,
+		key:       key,
+		mode:      openModePeek,
+		serveProc: &serveProc{cmd: daemon, done: waitDone, baseURL: srv.URL, httpCli: srv.Client()},
+		ready:     ready,
+		refCount:  1, // held by another job
 	}
 	warmPool.mu.Lock()
 	warmPool.entries[key] = shared

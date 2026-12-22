@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -396,25 +397,29 @@ func DecryptAndExtractTar(
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return stats, err
 			}
-			f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+			// It gets its name when it is whole: one cut short looks like
+			// the file.
+			part := target + ".part"
+			f, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 			if err != nil {
 				return stats, err
 			}
 			bw := bufio.NewWriterSize(f, 256*1024)
-			n, cerr := io.CopyBuffer(bw, tr, copyBuf)
-			ferr := bw.Flush()
-			clerr := f.Close()
-			if cerr != nil {
-				return stats, fmt.Errorf("extrair %s: %w", hdr.Name, cerr)
+			n, err := io.CopyBuffer(bw, tr, copyBuf)
+			if err != nil {
+				err = fmt.Errorf("extrair %s: %w", hdr.Name, err)
 			}
-			if ferr != nil {
-				return stats, ferr
+			err = cmp.Or(err, bw.Flush())
+			err = cmp.Or(err, f.Close())
+			if err == nil {
+				if !hdr.ModTime.IsZero() {
+					_ = os.Chtimes(part, hdr.ModTime, hdr.ModTime)
+				}
+				err = os.Rename(part, target)
 			}
-			if clerr != nil {
-				return stats, clerr
-			}
-			if !hdr.ModTime.IsZero() {
-				_ = os.Chtimes(target, hdr.ModTime, hdr.ModTime)
+			if err != nil {
+				_ = os.Remove(part)
+				return stats, err
 			}
 			stats.Files++
 			stats.Bytes += n
