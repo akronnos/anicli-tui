@@ -310,6 +310,23 @@ func BuildClientConfig(stor storage.ClientImpl, opts SessionOptions) *torrent.Cl
 	return cfg
 }
 
+// heldCompletion remembers which pieces are complete, also after the storage
+// is closed. anacrolix lets go of the storage before it notes a piece that it
+// has just checked, and panics, which ends the program, if a session closed in
+// that moment has made it forget the others.
+type heldCompletion struct {
+	storage.PieceCompletion
+	storage.PieceCompletionGetRanger
+}
+
+func newHeldCompletion() heldCompletion {
+	m := storage.NewMapPieceCompletion()
+	return heldCompletion{m, m.(storage.PieceCompletionGetRanger)}
+}
+
+func (heldCompletion) Close() error     { return nil }
+func (heldCompletion) Persistent() bool { return false }
+
 func NewSession(stageDir string, opts SessionOptions) (*Session, error) {
 	if err := os.MkdirAll(stageDir, 0o755); err != nil {
 		return nil, fmt.Errorf("criar pasta temporária torrent: %w", err)
@@ -323,8 +340,9 @@ func NewSession(stageDir string, opts SessionOptions) (*Session, error) {
 		// Without this, anacrolix makes each finished file read-only (0444)
 		// when it renames it from its .part file, and the placed files keep
 		// that mode.
-		KeepFileModes: true,
-		Logger:        slogSilent,
+		KeepFileModes:   true,
+		PieceCompletion: newHeldCompletion(),
+		Logger:          slogSilent,
 		TorrentDirMaker: func(base string, info *metainfo.Info, ih metainfo.Hash) string {
 			return stage.torrentDir(ih)
 		},

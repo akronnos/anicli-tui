@@ -158,3 +158,31 @@ func TestPrepareFailsWhenStageDiskTooSmall(t *testing.T) {
 		}
 	}
 }
+
+// A session may close while a piece that was just checked is noted as
+// complete, for which anacrolix goes through the others of its file and
+// panics if it finds none.
+func TestStorageKnowsItsPiecesAfterItCloses(t *testing.T) {
+	sess, err := NewSession(t.TempDir(), SessionOptions{DisableTrackers: true, DisableDHT: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close(true)
+	const pieceSize = 16 << 10
+	info := &metainfo.Info{Name: "ep01.mkv", PieceLength: pieceSize, Length: 4 * pieceSize, Pieces: make([]byte, 4*metainfo.HashSize)}
+	tor, err := sess.Storage.OpenTorrent(t.Context(), info, metainfo.Hash{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := tor.Piece(info.Piece(0))
+	if _, err := first.WriteAt(make([]byte, pieceSize), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.MarkComplete(); err != nil {
+		t.Fatal(err)
+	}
+	_ = sess.Storage.Close()
+	if c := first.Completion(); !c.Ok || !c.Complete {
+		t.Errorf("after it closed, the piece is %+v", c)
+	}
+}
