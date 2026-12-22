@@ -34,9 +34,12 @@ func newMuxCmd() *cobra.Command {
 			"Pastas e torrents inteiros são casados por temporada e número do episódio. O que\n" +
 			"não tem par é listado em vez de adivinhado; use --dry-run para só conferir.\n" +
 			"Repita --audio e --subs para juntar faixas de várias fontes no mesmo episódio.\n" +
-			"Fontes de cortes diferentes (aberturas, comerciais) ficam fora de sincronia: o\n" +
-			"comando avisa quando as durações não batem, e --audio-delay/--subs-delay ajustam\n" +
-			"um atraso constante.",
+			"O atraso de cada episódio é medido comparando o áudio das outras fontes com o do\n" +
+			"vídeo (o japonês, se houver; uma dublagem também serve, pela música e efeitos).\n" +
+			"Legendas soltas (.ass/.srt) não têm áudio: entram sem atraso, ou com o informado.\n" +
+			"--audio-delay/--subs-delay usam um atraso fixo no lugar da medida (0: nenhum).\n" +
+			"Episódios de cortes diferentes, cuja sincronia muda no meio, ficam de fora: um\n" +
+			"atraso só não os acerta. --different-cuts os mescla com o atraso do começo.",
 	}
 	cmd.AddCommand(newMuxDownloadCmd(), newMuxStreamCmd(), newMuxPresetsCmd())
 	return cmd
@@ -45,7 +48,7 @@ func newMuxCmd() *cobra.Command {
 const muxExamples = `  # vídeo do Nyaa, dublagem do Anitsu e legendas do AnimeTosho
   anicli mux %[1]s --video nyaa:1234567 --audio "Animes/Letra F/Frieren" --audio-lang por \
     --subs tosho:686871 --subs-lang por%[2]s
-  # duas dublagens e legendas de dois grupos, a segunda 1,5 s mais tarde
+  # duas dublagens e legendas de dois grupos, a segunda 1,5 s mais tarde (atraso fixo)
   anicli mux %[1]s --video nyaa:1234567 --audio ~/Dub/PT --audio ~/Dub/EN \
     --subs nyaa:7654321 --subs ~/Legendas/Fansub --subs-delay 0,1500%[2]s
   # várias legendas da mesma fonte: --dry-run numera as faixas, --subs-track escolhe
@@ -74,6 +77,7 @@ type cliMuxFlags struct {
 	askPassword           bool
 	passwordStdin         bool
 	covers, noCovers      bool
+	differentCuts         bool
 }
 
 // keepAll is the value of --keep-audio and --keep-subs without languages.
@@ -102,8 +106,9 @@ func (f *cliMuxFlags) register(cmd *cobra.Command) {
 	fl.StringArrayVar(&f.subs, "subs", nil, "Fonte das legendas: vídeos ou .ass/.srt/.vtt/.sup (repita para somar fontes; sem ela, ficam as do vídeo)")
 	fl.StringArrayVar(&f.audioTracks, "audio-track", nil, "Só estas faixas de áudio, a primeira como padrão: número do --dry-run ou texto (idioma, nome); repetível")
 	fl.StringArrayVar(&f.subsTracks, "subs-track", nil, "Só estas legendas, a primeira como padrão: número do --dry-run ou texto (ex.: 1,3 ou \"por signs\"); repetível")
-	fl.IntSliceVar(&f.audioDelay, "audio-delay", nil, "Atraso do áudio de --audio em ms, um para todas as fontes ou um por fonte (negativo adianta)")
-	fl.IntSliceVar(&f.subsDelay, "subs-delay", nil, "Atraso das legendas de --subs em ms, um para todas as fontes ou um por fonte (negativo adianta)")
+	fl.IntSliceVar(&f.audioDelay, "audio-delay", nil, "Atraso fixo do áudio de --audio em ms, um para todas as fontes ou um por fonte (negativo adianta); sem ele, é medido pelo áudio")
+	fl.IntSliceVar(&f.subsDelay, "subs-delay", nil, "Atraso fixo das legendas de --subs em ms, um para todas as fontes ou um por fonte (negativo adianta); sem ele, é medido pelo áudio")
+	fl.BoolVar(&f.differentCuts, "different-cuts", false, "Mesclar também os episódios cuja sincronia muda no meio (cortes diferentes), com o atraso do começo")
 	fl.BoolVar(&f.dryRun, "dry-run", false, "Só mostrar os pares e as faixas, sem mesclar")
 	fl.StringVar(&f.tempDir, "temp-dir", "", "Pasta temporária (padrão: maior disco disponível)")
 	fl.BoolVar(&f.askPassword, "ask-password", false, "Perguntar a senha dos contêineres interativamente")
@@ -284,6 +289,7 @@ func (f *cliMuxFlags) prepare(ctx context.Context, cmd *cobra.Command, settings 
 		Catalog:       cat,
 		IncludeCovers: covers,
 		Tag:           tag,
+		Sync:          true,
 		OnStatus:      status.Set,
 	})
 	if err != nil {
@@ -324,6 +330,28 @@ func (f *cliMuxFlags) analyze(ctx context.Context, plan *mux.Plan, status *statu
 	}
 	if failed == len(plan.Jobs) || (failed > 0 && f.dryRun) {
 		return fmt.Errorf("%d de %d episódio(s) não podem ser mesclados", failed, len(plan.Jobs))
+	}
+	if f.differentCuts {
+		return nil
+	}
+	var keep []*mux.Job
+	var cut []int
+	for i, j := range plan.Jobs {
+		if j.Err == nil && j.DifferentCut() != "" {
+			cut = append(cut, i+1)
+		} else {
+			keep = append(keep, j)
+		}
+	}
+	if len(cut) == 0 {
+		return nil
+	}
+	fmt.Printf("De fora, cortes diferentes (%s): --different-cuts os mescla com o atraso do começo\n", formatRanges(cut))
+	if len(keep) == 0 {
+		return errors.New("nenhum episódio para mesclar: todos têm cortes diferentes")
+	}
+	if !f.dryRun {
+		plan.Jobs = keep
 	}
 	return nil
 }
@@ -408,6 +436,21 @@ func printMuxTracks(w io.Writer, plan *mux.Plan) {
 	}
 	for _, t := range order {
 		fmt.Fprintf(w, "  %s: %s\n", formatRanges(groups[t]), t)
+	}
+	order, groups = nil, make(map[string][]int)
+	for i, j := range plan.Jobs {
+		if s := j.Sync(); j.Err == nil && s != "" {
+			if _, ok := groups[s]; !ok {
+				order = append(order, s)
+			}
+			groups[s] = append(groups[s], i+1)
+		}
+	}
+	if len(order) > 0 {
+		fmt.Fprintln(w, "Sincronia (medida pelo áudio):")
+	}
+	for _, s := range order {
+		fmt.Fprintf(w, "  %s: %s\n", formatRanges(groups[s]), s)
 	}
 	if len(order) > 0 {
 		fmt.Fprintln(w, "Nomes ([CRC32] vira o checksum do arquivo pronto):")

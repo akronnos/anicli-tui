@@ -1,8 +1,6 @@
 package tui
 
 import (
-	"anicli-tui/internal/queue"
-	"anicli-tui/internal/watch"
 	"errors"
 	"fmt"
 	"os"
@@ -17,7 +15,10 @@ import (
 	"anicli-tui/internal/appsync"
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/mux"
+	"anicli-tui/internal/queue"
 	"anicli-tui/internal/transfer"
+	"anicli-tui/internal/watch"
 )
 
 // cutTexts returns the lines of a view where a text lost its end: they have
@@ -103,6 +104,22 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 			m.modal, m.peekName, m.peekLoading, m.nyaaPeekSource = ModalRemotePeek, "Ano", true, "nyaa:12"
 		}},
 		{"mux", func(m *Model) { m.openMux(ModalNone, []string{anime}, false) }},
+		{"mux delay", func(m *Model) {
+			m.openMux(ModalNone, []string{anime}, false)
+			m.mux.src[muxAudio] = []string{"local:/home/x/Dub", "local:/home/x/Dub2"}
+			m.mux.setFocus(mfAudioDelay)
+		}},
+		{"mux review, different cut", func(m *Model) {
+			m.openMux(ModalNone, []string{anime}, false)
+			m.mux.phase = muxReview
+			m.mux.review = muxPlanView{target: "/home/x/Animes", rows: []muxRow{{
+				job: &mux.Job{}, name: "Kage/[Eu] Kage no Jitsuryokusha ni Naritakute! - 02 [CRC32].mkv", ep: "S01E02", off: true,
+				from:   []string{"vídeo: [BD] Kage - 02.mkv", "áudio: [TV] Kage - 02.mkv"},
+				tracks: "vídeo HEVC 1080p · áudio jpn Opus (do vídeo) · áudio por AAC",
+				sync:   "áudio −1,25 s · legenda igual ao vídeo (até a mudança)",
+				notes:  []string{"a sincronia de [TV] Kage no Jitsuryokusha ni Naritakute! - 02 (1080p).mkv muda entre 09:27 e 10:37 (de −1,25 s para +1,25 s): os cortes são diferentes, e muda de novo depois"},
+			}, {job: &mux.Job{}, name: "Kage/[Eu] K 01.mkv", ep: "S01E01", off: true}}}
+		}},
 		{"play", func(m *Model) { m.modal = ModalPlay }},
 		{"remotes", func(m *Model) {
 			m.settings.DefaultRemote, m.settings.ExtraRemotes = "gdrive:Animes", []string{"gdrive-da-outra-conta:Animes"}

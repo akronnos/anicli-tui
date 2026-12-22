@@ -82,6 +82,11 @@ type Options struct {
 	Catalog       []catalog.Entry // names anime folders and finds covers
 	IncludeCovers bool
 
+	// Sync measures, by comparing their audio with the video's, how much
+	// later each episode's other sources must play, for the roles given no
+	// Delays.
+	Sync bool
+
 	OnStatus func(string)
 }
 
@@ -120,6 +125,8 @@ type Job struct {
 	spec   transfer.MuxSpec
 	tracks []foundTrack // the output's, in order
 	notes  []string
+	synced map[*file]measured // what comparing each source's audio with the video's found
+	cut    string             // why no single delay puts a source in step
 
 	languages int // how many the audio has
 }
@@ -627,7 +634,11 @@ func (p *Plan) Analyze(ctx context.Context) error {
 		done int
 		sem  = make(chan struct{}, analyzeParallel)
 	)
-	p.opts.status(fmt.Sprintf("Lendo as faixas de %d episódio(s)...", len(p.Jobs)))
+	what := "Lendo as faixas"
+	if p.opts.Sync {
+		what = "Lendo as faixas e medindo a sincronia"
+	}
+	p.opts.status(fmt.Sprintf("%s de %d episódio(s)...", what, len(p.Jobs)))
 	for _, j := range p.Jobs {
 		wg.Add(1)
 		go func() {
@@ -638,9 +649,12 @@ func (p *Plan) Analyze(ctx context.Context) error {
 				return
 			}
 			j.probe(ctx)
+			if j.read == nil {
+				j.measure(ctx, p.opts)
+			}
 			mu.Lock()
 			done++
-			p.opts.status(fmt.Sprintf("Lendo as faixas: %d/%d episódio(s)...", done, len(p.Jobs)))
+			p.opts.status(fmt.Sprintf("%s: %d/%d episódio(s)...", what, done, len(p.Jobs)))
 			mu.Unlock()
 		}()
 	}

@@ -89,11 +89,12 @@ func (j *Job) probe(ctx context.Context) {
 // foundTrack is a track a merge can take.
 type foundTrack struct {
 	track
-	kind transfer.MuxTrackKind
-	from *file
-	id   TrackID
-	note string // to show when the track is taken
-	sole bool   // nothing tells its language, but it is all the file has
+	kind   transfer.MuxTrackKind
+	from   *file
+	id     TrackID
+	note   string // to show when the track is taken
+	sole   bool   // nothing tells its language, but it is all the file has
+	synced bool   // its delay was measured from the audio
 }
 
 // sourcesOf returns the job's files for one kind of track, and what to take from
@@ -251,7 +252,7 @@ func (p *Plan) build() {
 }
 
 func (j *Job) build(opts Options, choice Choice) error {
-	j.notes, j.tracks, j.spec = slices.Clone(j.pair.notes), nil, transfer.MuxSpec{}
+	j.notes, j.tracks, j.spec, j.cut = slices.Clone(j.pair.notes), nil, transfer.MuxSpec{}, ""
 	vinfo := j.info[j.pair.video]
 	b := specBuilder{job: j, inputs: make(map[inputKey]int)}
 	b.spec.DurationSec = vinfo.DurationSec
@@ -336,11 +337,15 @@ func (b *specBuilder) add(kind transfer.MuxTrackKind, src TrackSource, chosen *k
 	def := defaultTrack(out, chosen, first)
 	compared := make(map[*file]bool)
 	for i, t := range out {
-		in := b.input(t.from, src.delay(t.id.Source))
+		delay, synced := j.syncDelay(t, src)
+		in := b.input(t.from, delay)
+		t.synced = synced
 		j.note(t.note)
 		if t.id.Source > 0 && !compared[t.from] {
 			compared[t.from] = true
-			b.compareDurations(kind, t.from)
+			if !b.checkSync(t.from) {
+				b.compareDurations(kind, t.from)
+			}
 		}
 		if kind == transfer.MuxSubtitle {
 			if t.from.standalone {

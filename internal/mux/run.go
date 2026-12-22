@@ -537,7 +537,7 @@ func (j *Job) Tracks() string {
 		if t.from == j.pair.video {
 			s += " (do vídeo)"
 		}
-		if i < len(j.spec.Tracks) {
+		if i < len(j.spec.Tracks) && !t.synced { // measured delays: see Sync
 			if d := j.spec.Inputs[j.spec.Tracks[i].Input].Delay; d != 0 {
 				s += fmt.Sprintf(" %+d ms", d.Milliseconds())
 			}

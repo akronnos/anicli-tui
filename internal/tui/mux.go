@@ -150,14 +150,14 @@ func newMuxState(stream bool) muxState {
 		nameIn: *field("nome", 40),
 		in: map[muxField]*textinput.Model{
 			mfAudioLang:  field("todos (por,jpn)", 80),
-			mfAudioDelay: field("0", 60),
+			mfAudioDelay: field(muxDelayAuto, 60),
 
 			mfAudioKeepLang: field("todos (jpn)", 80),
 			mfAudioDefault:  field("automático (jpn)", 20),
 			mfSubsKeepLang:  field("todos (por)", 80),
 			mfSubsDefault:   field("automático (por)", 20),
 			mfSubsLang:      field("todos (por,eng)", 80),
-			mfSubsDelay:     field("0", 60),
+			mfSubsDelay:     field(muxDelayAuto, 60),
 			mfDest:          field("Pasta de destino", 512),
 			mfTag:           field("(sem tag)", 40),
 			mfRemote:        field("gdrive:Animes", 256),
@@ -167,6 +167,10 @@ func newMuxState(stream bool) muxState {
 		},
 	}
 }
+
+// muxDelayAuto is what an empty delay field means: measured from the audio,
+// as the hint under it says.
+const muxDelayAuto = "auto"
 
 func (s *muxState) empty() bool {
 	return len(s.src[muxVideo])+len(s.src[muxAudio])+len(s.src[muxSubs]) == 0
@@ -598,6 +602,7 @@ func (m *Model) readMuxForm() (req muxRequest, ok bool) {
 			Catalog:       append([]catalog.Entry(nil), m.allCatalogEntries()...),
 			IncludeCovers: s.covers,
 			Tag:           strings.TrimSpace(s.in[mfTag].Value()),
+			Sync:          true,
 			Resolve: player.ResolveOptions{
 				Client:          m.client,
 				RcloneBin:       set.RcloneBin,
@@ -850,9 +855,10 @@ type muxRow struct {
 	reason string // why it is left out or can't be merged
 	from   []string
 	tracks string
+	sync   string // delays measured from the audio
 	notes  []string
 	exists bool // already saved by an earlier merge
-	off    bool // unmarked by the user
+	off    bool // unmarked by the user, or left out for a different cut
 }
 
 func (r *muxRow) usable() bool { return r.job != nil && r.reason == "" }
@@ -929,6 +935,14 @@ func (v *muxPlanView) setRows(plan *mux.Plan, req muxRequest) {
 	for _, r := range v.rows {
 		off[r.job] = r.off
 	}
+	// An episode whose sync changes partway starts unmarked: no delay fits
+	// all of it. The user's marks stay.
+	isOff := func(j *mux.Job) bool {
+		if was, ok := off[j]; ok {
+			return was
+		}
+		return j.DifferentCut() != ""
+	}
 	v.rows = nil
 	if req.stream {
 		v.target = plan.UploadTarget(req.upload) // may follow the tracks too
@@ -938,7 +952,7 @@ func (v *muxPlanView) setRows(plan *mux.Plan, req muxRequest) {
 	}
 	for i, p := range plan.Pairs() {
 		j := plan.Jobs[i]
-		r := muxRow{job: j, name: p.Rel, ep: p.Episode, tracks: j.Tracks(), notes: j.Notes(), off: off[j], from: []string{"vídeo: " + p.Video}}
+		r := muxRow{job: j, name: p.Rel, ep: p.Episode, tracks: j.Tracks(), sync: j.Sync(), notes: j.Notes(), off: isOff(j), from: []string{"vídeo: " + p.Video}}
 		for _, a := range p.Audio {
 			r.from = append(r.from, "áudio: "+a)
 		}
@@ -1703,12 +1717,15 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 				role = muxSubs
 			}
 			label := "  Atraso (ms): "
-			s.in[f].Placeholder = "0"
+			hint := "    Vazio: medido pelo áudio, por episódio. 0: nenhum"
 			if n := len(mux.Sources(s.src[role])); n > 1 {
 				label = "  Atrasos (ms): "
-				s.in[f].Placeholder = strings.TrimSuffix(strings.Repeat("0, ", n), ", ")
+				hint = fmt.Sprintf("    Vazio: medidos pelo áudio, por episódio. Ou 1 para todas, ou %d (1 por fonte); 0: nenhum", n)
 			}
 			inline(f, label)
+			if s.focus == f {
+				lines = append(lines, wrapStyled(styleDim.Render(hint), innerW)...)
+			}
 		case mfAudioKeep:
 			add(f, "  "+check(s.keep[muxAudio], "Manter o do vídeo"))
 		case mfSubsKeep:
@@ -1891,9 +1908,12 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 			block(styleRed, "  ", r.reason, 6)
 		} else {
 			block(styleRowNormal, "  ", "= "+r.tracks, 12)
+			if r.sync != "" {
+				block(styleRowFocusedMuted, "  ", "≈ sincronia pelo áudio: "+r.sync, 3)
+			}
 		}
 		for _, n := range r.notes {
-			block(styleAmber, "  ", "⚠ "+n, 4)
+			block(styleAmber, "  ", "⚠ "+n, 8)
 		}
 		if r.exists {
 			what := "já existe: será pulado"

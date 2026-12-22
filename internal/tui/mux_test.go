@@ -484,7 +484,7 @@ func TestMuxWindowSeveralSourcesAndTracks(t *testing.T) {
 	m.openMux(ModalNone, []string{"local:" + more}, false)
 	m.mux.setFocus(mfCheck) // the shortcuts work away from the sources too
 	keys(m, "l")
-	if len(m.mux.src[muxSubs]) != 2 || !strings.Contains(screen(m), "1. [Local]") || !strings.Contains(screen(m), "2. [Local]") || !strings.Contains(screen(m), "Atrasos (ms): 0, 0") {
+	if len(m.mux.src[muxSubs]) != 2 || !strings.Contains(screen(m), "1. [Local]") || !strings.Contains(screen(m), "2. [Local]") || !strings.Contains(screen(m), "Atrasos (ms): auto") {
 		t.Fatalf("subs = %q\n%s", m.mux.src[muxSubs], screen(m))
 	}
 	assertFits(t, m.View(), 36, 60, "two sources")
@@ -813,5 +813,59 @@ func TestMuxWindowJointSource(t *testing.T) {
 		if !slices.Equal(s.Targets, []string{"nyaa:3"}) || !slices.Equal(s.Delays, []time.Duration{-500 * time.Millisecond}) || !s.Optional {
 			t.Errorf("source = %+v", s)
 		}
+	}
+}
+
+// Sources out of step with the video are put in step by their audio, and an
+// episode cut differently starts unmarked, with the reason.
+func TestMuxReviewMeasuresTheSync(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg indisponível")
+	}
+	dir := t.TempDir()
+	videos, dubs := filepath.Join(dir, "BD"), filepath.Join(dir, "TV")
+	const soundtrack = "anoisesrc=d=80:c=pink:r=48000:a=0.5:s=7,volume='0.2+0.8*abs(sin(t*1.7)*sin(t*0.31))':eval=frame"
+	release := func(p, filter string) {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x36:r=5:d=80", "-f", "lavfi", "-i", soundtrack,
+			"-filter_complex", "[1:a]"+filter+"[a]", "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "flac",
+			"-metadata:s:a:0", "language=jpn", p).CombinedOutput(); err != nil {
+			t.Fatalf("ffmpeg: %v\n%s", err, out)
+		}
+	}
+	release(filepath.Join(videos, "Show - 01.mkv"), "anull")
+	release(filepath.Join(videos, "Show - 02.mkv"), "anull")
+	release(filepath.Join(dubs, "Dub - 01.mkv"), "atrim=0.75,asetpts=PTS-STARTPTS")
+	release(filepath.Join(dubs, "Dub - 02.mkv"), "atrim=0:40,asetpts=PTS-STARTPTS[x];[1:a]atrim=42,asetpts=PTS-STARTPTS[y];[x][y]concat=n=2:v=0:a=1")
+
+	m := muxTestModel(t, 42, 60)
+	m.openMux(ModalNone, []string{"local:" + videos}, false)
+	keys(m, "v")
+	m.openMux(ModalNone, []string{"local:" + dubs}, false)
+	keys(m, "a")
+	m.mux.setFocus(mfAudioDelay)
+	if view := screen(m); !strings.Contains(view, "Atraso (ms): auto") || !strings.Contains(view, "Vazio: medido pelo áudio") {
+		t.Fatalf("the delay field doesn't say it is measured:\n%s", view)
+	}
+	checked(t, m, m.checkMux())
+	v := &m.mux.review
+	if m.mux.phase != muxReview || len(v.rows) != 2 {
+		t.Fatalf("no review: %s\n%s", m.mux.err, screen(m))
+	}
+	one, two := v.rows[0], v.rows[1]
+	if one.off || one.sync != "+0,75 s" || !two.off || !strings.Contains(strings.Join(two.notes, " "), "os cortes são diferentes") {
+		t.Fatalf("rows: %+v\n%+v", one, two)
+	}
+	if view := screen(m); !strings.Contains(view, "≈ sincronia pelo áudio: +0,75 s") || !strings.Contains(view, "1 de 2 episódios") {
+		t.Errorf("review:\n%s", view)
+	}
+	keys(m, "down", " ")
+	if len(v.chosen()) != 2 {
+		t.Error("the episode cut differently can't be marked")
+	}
+	if view := screen(m); !strings.Contains(view, "muda entre 00:15 e 00:47") {
+		t.Errorf("the reason isn't shown:\n%s", view)
 	}
 }
