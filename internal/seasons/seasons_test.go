@@ -1,73 +1,36 @@
 package seasons
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/seasons/seasonstest"
 )
 
 func reZero() catalog.Entry {
 	year, eps := int64(2016), int64(25)
-	return catalog.Entry{Name: "Re-Zero kara Hajimeru Isekai Seikatsu", Path: "Animes/Letra R", Title: "Re:ZERO -Starting Life in Another World-",
+	return catalog.Entry{MALID: 31240, Name: "Re-Zero kara Hajimeru Isekai Seikatsu", Path: "Animes/Letra R", Title: "Re:ZERO -Starting Life in Another World-",
 		AltTitles: []string{"Re:Zero kara Hajimeru Isekai Seikatsu"}, Year: &year, Episodes: &eps}
 }
 
-// aniList answers like the real API did on 2026-12-21 for Re:Zero's folders.
-func aniList(t *testing.T) (requests *atomic.Int32, fail *atomic.Int32) {
+func aniList(t *testing.T) (requests, fail *atomic.Int32) {
 	t.Helper()
 	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
-	raw, err := os.ReadFile("testdata/rezero.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var known map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &known); err != nil {
-		t.Fatal(err)
-	}
-	requests, fail = new(atomic.Int32), new(atomic.Int32)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		if code := fail.Load(); code != 0 {
-			w.WriteHeader(int(code))
-			return
-		}
-		var q struct {
-			Variables map[string]string `json:"variables"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
-			t.Error(err)
-		}
-		data := make(map[string]any)
-		for k, title := range q.Variables {
-			media := known[title]
-			if media == nil {
-				media = json.RawMessage("[]")
-			}
-			data[k] = map[string]any{"media": media}
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
-	}))
-	old := APIURL
-	APIURL = srv.URL
-	t.Cleanup(func() { APIURL = old; srv.Close() })
-	return requests, fail
+	srv := seasonstest.Serve(t, &APIURL)
+	return &srv.Requests, &srv.Fail
 }
 
 func TestLookupReZero(t *testing.T) {
-	requests, fail := aniList(t)
+	requests, _ := aniList(t)
 	folders := map[string]struct {
 		title string // "" is not known
 		eps   int
 	}{
 		"[2016.1] Re Zero Kara Hajimeru Isekai Seikatsu":                     {}, // the catalog's own
 		"[2016.2] Re Zero kara Hajimeru Break Time":                          {"Re:Zero kara Hajimeru Kyuukei Jikan (Break Time)", 11},
-		"[2016.3] Re Zero Petit kara Hajimeru Isekai Seikatsu":               {},
+		"[2016.3] Re Zero Petit kara Hajimeru Isekai Seikatsu":               {"Re:Petit kara Hajimeru Isekai Seikatsu", 14},
 		"[2018] Re Zero kara Hajimeru Isekai Seikatsu - Memory Snow":         {"Re:Zero kara Hajimeru Isekai Seikatsu OVA", 2},
 		"[2019] Re Zero kara Hajimeru Isekai Seikatsu - Hyouketsu no Kizuna": {"Re:Zero kara Hajimeru Isekai Seikatsu OVA", 2},
 		"[2019] Re Zero kara Hajimeru Isekai Seikatsu Shin Henshuu-ban":      {}, // the director's cut
@@ -101,21 +64,99 @@ func TestLookupReZero(t *testing.T) {
 			}
 			images[s.Image] = f
 		}
-		if n := requests.Load(); n != 1 {
+		if n := requests.Load(); n > 3 || n == 0 {
 			t.Fatalf("round %d: %d requests", round, n)
 		}
 	}
 
-	// Down: what is known stays, and nothing is remembered as missing.
-	fail.Store(429)
-	got, err := Lookup(t.Context(), reZero(), append(names, "Season 3"))
-	if err == nil || len(got) != 9 {
-		t.Fatalf("%d known, err %v", len(got), err)
+	before := requests.Load()
+	got, err := Lookup(t.Context(), reZero(), []string{"Season 3", "Extras"}) // of an anime that is known
+	if err != nil || got["Season 3"].Episodes != 16 || len(got) != 1 || requests.Load() != before {
+		t.Fatalf("%v, err %v, %d requests", got, err, requests.Load()-before)
 	}
-	fail.Store(0)
-	got, err = Lookup(t.Context(), reZero(), []string{"Season 3"})
-	if err != nil || len(got) != 0 || requests.Load() != 3 { // the fixture has no "Re-Zero … 3rd Season"
-		t.Fatalf("%v, err %v, %d requests", got, err, requests.Load())
+}
+
+func entry(id int64, name, title string, year int64, alt ...string) catalog.Entry {
+	return catalog.Entry{MALID: id, Name: name, Path: "Animes", Title: title, AltTitles: alt, Year: &year}
+}
+
+// Folders as they are named in real backups, of anime whose seasons aren't
+// numbered in their titles too.
+func TestLookupAll(t *testing.T) {
+	requests, fail := aniList(t)
+	kon := entry(5680, "K-On", "K-ON!", 2009, "K-On!")
+	usagi := entry(29787, "Gochuumon wa Usagi Desu ka", "Is the Order a Rabbit??", 2015, "Gochuumon wa Usagi Desu ka??", "Gochuumon wa Usagi Desu ka? 2")
+	higu := entry(934, "Higurashi no Naku Koro Ni", "Higurashi: When They Cry", 2006, "Higurashi no Naku Koro ni")
+	clannad := entry(2167, "Clannad", "Clannad", 2007)
+	chuuni := entry(14741, "Chuunibyou demo Koi ga Shitai", "Love, Chunibyo & Other Delusions!", 2012, "Chuunibyou demo Koi ga Shitai!")
+	want := []struct {
+		Of
+		id int64
+	}{
+		{Of{kon, "[2010] K-On Season 2 + Keikaku"}, 7791},
+		{Of{kon, "[2011] K-On Movie"}, 9617},
+		{Of{kon, "Season 3"}, 0},
+		{Of{usagi, "05. [Season 03] Gochuumon wa Usagi Desu ka_ Bloom"}, 38337},
+		{Of{usagi, "03. [Filme] Gochuumon wa Usagi Desu ka___ Dear My Sister"}, 33280},
+		{Of{usagi, "01. [Season 01] Gochuumon wa Usagi Desu ka_"}, 21273},
+		{Of{usagi, "Season 1"}, 21273},
+		{Of{higu, "[2007.2] Higurashi no Naku Koro ni Kai [S2]"}, 1889},
+		{Of{higu, "[2020] Higurashi no Naku Koro ni Gou [S4]"}, 41006},
+		{Of{higu, "[2021] Higurashi no Naku Koro ni Sotsu [S5]"}, 48488},
+		{Of{clannad, "[2007] Clannad Movie"}, 1723},
+		{Of{clannad, "[2008] Clannad After Story"}, 4181},
+		{Of{clannad, "[2008] Clannad OVA Mou Hitotsu no Sekai, Tomoyo-hen"}, 4059},
+		{Of{chuuni, "Chuunibyou demo Koi ga Shitai! Ren"}, 18671},
+		{Of{chuuni, "2 Temporada"}, 18671},
+		{Of{chuuni, "Chuunibyou demo Koi ga Shitai! Movie - Take On Me"}, 35608},
+		{Of{chuuni, "Chuunibyou demo Koi ga Shitai! Movie"}, 0},
+	}
+	of := make([]Of, len(want))
+	for i, w := range want {
+		of[i] = w.Of
+	}
+
+	// Too many requests: known as such without wait, tried again with it, and
+	// nothing is remembered as missing.
+	fail.Store(1)
+	if got, err := LookupAll(t.Context(), of, false); err == nil || got[0].Title != "" {
+		t.Fatalf("no error: %+v", got[0])
+	}
+	fail.Store(2)
+	got, err := LookupAll(t.Context(), of, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, w := range want {
+		if got[i].MALID != w.id {
+			t.Errorf("%s: %+v, want %d", w.Folder, got[i], w.id)
+		}
+	}
+	if n := requests.Load(); n > 6 {
+		t.Errorf("%d requests", n)
+	}
+	// An answer cut short is used, but not kept.
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	unknown := entry(99999999, "Nada", "Nada", 2020)
+	if got, err := LookupAll(t.Context(), []Of{{unknown, "Season 2"}}, false); err != nil || got[0].Title != "" {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	n := requests.Load()
+	if _, err := LookupAll(t.Context(), []Of{{unknown, "Season 2"}}, false); err != nil || requests.Load() != n {
+		t.Error("asked again about an anime AniList doesn't know")
+	}
+}
+
+// The user's list can tell seasons apart by itself.
+func TestAmong(t *testing.T) {
+	known := []Known{{Titles: []string{"Re:Zero kara Hajimeru Isekai Seikatsu"}, Year: 2016, Series: true},
+		{Titles: []string{"Re:Zero kara Hajimeru Isekai Seikatsu 2nd Season Part 2"}, Year: 2021, Series: true},
+		{Titles: []string{"Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season"}, Year: 2024, Series: true}}
+	for folder, want := range map[string]int{"[2024] Re Zero kara Hajimeru Isekai Seikatsu 3rd Season": 2, "Season 3": 2, "Season 2": -1, "Season 1": -1, "Extras": -1,
+		"[2021] Re Zero kara Hajimeru Isekai Seikatsu 2nd Season Part 2": 1, "[2019] Re Zero kara Hajimeru Isekai Seikatsu Shin Henshuu-ban": -1} {
+		if got := Among(reZero(), folder, known); got != want {
+			t.Errorf("Among(%q) = %d, want %d", folder, got, want)
+		}
 	}
 }
 
@@ -195,9 +236,13 @@ func TestPickPrefersNone(t *testing.T) {
 		eps  int
 	}{
 		{"Show", 1999, 62}, {"Show", 2011, 148}, {"Show 2nd Season", 0, 12}, {"Show S2", 2013, 12}, {"Show Season 3", 0, 10},
-		{"Show 4th Season", 0, 0}, {"Show Last Mission", 2013, 1}, {"Show Last Mission", 0, 0}, {"Show Movie", 2013, 0}, {"Show 2nd Season", 2020, 0},
+		{"Show 4th Season", 0, 0}, {"Show Last Mission", 2013, 1}, {"Show Last Mission", 0, 1}, {"Show Mission", 0, 1}, {"Show Another Mission", 0, 0}, {"Show Movie", 2013, 0}, {"Show 2nd Season", 2020, 0},
 	} {
-		if s, _ := pick(c.name, c.year, found); s.Episodes != c.eps {
+		s := Season{}
+		if at := pick(catalog.Entry{Name: "Show"}, c.name, c.year, found); at >= 0 {
+			s = found[at].season()
+		}
+		if s.Episodes != c.eps {
 			t.Errorf("%s (%d): %+v, want %d episodes", c.name, c.year, s, c.eps)
 		}
 	}

@@ -600,6 +600,7 @@ func (m *Model) isAnimating() bool {
 		m.inspectLoading || m.sizeLoading || m.streamSizeLoading || m.nyaaLoading || m.tosho.loading ||
 		m.malLoading || m.syncLoading || m.mux.phase == muxChecking ||
 		(m.modal == ModalCompare && (m.compare.searching || m.compare.reading() > 0)) ||
+		(m.modal == ModalBackup && (m.backup.feed != nil || m.backup.finding)) ||
 		(m.modal == ModalCover && len(m.cover.loading) > 0) // viewer spinner
 }
 

@@ -59,14 +59,17 @@ func savePeekDiskCache(idx *ArchiveIndex) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return
 	}
-	payload := cachedPeekDisk{
+	writePeekCache(p, cachedPeekDisk{
 		Target:     idx.Target,
 		CipherSize: idx.CipherSize,
 		PlainSize:  idx.PlainSize,
 		SaltHex:    saltHex,
 		Entries:    idx.Entries,
 		SavedAt:    time.Now().UTC(),
-	}
+	})
+}
+
+func writePeekCache(p string, payload cachedPeekDisk) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return
@@ -76,4 +79,55 @@ func savePeekDiskCache(idx *ArchiveIndex) {
 		return
 	}
 	_ = os.Rename(tmp, p)
+}
+
+// peekWalk keeps the entries of an archive that is being walked, for the
+// next time to go on from there if this one doesn't get to the end.
+type peekWalk struct {
+	target                string
+	cipherSize, plainSize int64
+	salt                  []byte
+	entries               []crypto.TarEntryMeta
+	unsaved               int
+	saved                 time.Time
+}
+
+// peekWalkStep is how much of a walk may have to be done again.
+const peekWalkStep = 5 * time.Second
+
+func (w *peekWalk) path() string {
+	return peekCachePath(w.target, w.cipherSize, hex.EncodeToString(w.salt)) + ".part"
+}
+
+func (w *peekWalk) load() {
+	raw, err := os.ReadFile(w.path())
+	if err != nil {
+		return
+	}
+	var c cachedPeekDisk
+	if json.Unmarshal(raw, &c) == nil && c.Target == w.target && c.CipherSize == w.cipherSize && c.PlainSize == w.plainSize {
+		w.entries = c.Entries
+	}
+}
+
+func (w *peekWalk) add(m crypto.TarEntryMeta) {
+	w.entries = append(w.entries, m)
+	if w.unsaved++; w.saved.IsZero() {
+		w.saved = time.Now()
+	} else if time.Since(w.saved) > peekWalkStep {
+		w.save()
+	}
+}
+
+func (w *peekWalk) save() {
+	if w.unsaved == 0 || w.target == "" || os.MkdirAll(filepath.Dir(w.path()), 0o700) != nil {
+		return
+	}
+	w.unsaved, w.saved = 0, time.Now()
+	writePeekCache(w.path(), cachedPeekDisk{Target: w.target, CipherSize: w.cipherSize, PlainSize: w.plainSize, SaltHex: hex.EncodeToString(w.salt), Entries: w.entries, SavedAt: time.Now().UTC()})
+}
+
+func (w *peekWalk) forget() {
+	w.entries, w.unsaved = nil, 0
+	_ = os.Remove(w.path())
 }

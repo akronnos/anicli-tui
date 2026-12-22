@@ -13,6 +13,7 @@
 - option to merge video, audio and subtitles from different files/sources without re-encoding (`mux`, `M` in the TUI), saved locally or streamed encrypted
 - `mux` measures each episode's delay by comparing the sources' audio (`internal/avsync`), and leaves out episodes cut differently
 - `compare` (`F` in the TUI) reads one episode per source, torrents included, tells editions apart by episode length and suggests what to merge
+- `backup` (`D` in the TUI) compares the containers' contents with the MAL list: what is missing, incomplete or stored twice; what is backed up gets a ☁ in the lists (`internal/backup`)
 - season folders get their own cover and episode count from AniList (`internal/seasons`); the catalog has one entry per anime
 - remote backup directory mirrors Anitsu's structure (`0-9`, `Letra A`..`Letra Z`)
 - option to download/stream OST into `<Anime>/OST/*` alongside episodes (`<Anime>/<Season>/OST/*` for multi-season anime, matched by season number or year)

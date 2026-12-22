@@ -2,6 +2,8 @@ package tui
 
 import (
 	tea "github.com/charmbracelet/bubbletea"
+
+	"anicli-tui/internal/backup"
 )
 
 // keyBind describes one action reachable from the keyboard. The same table
@@ -257,6 +259,7 @@ func globalBinds() []keyBind {
 		kb("?", "?", "Ajuda", "Ajuda completa"),
 		kb("M", "M", "", "Juntar vídeo, áudio e legendas de fontes diferentes (mux)"),
 		kb("F", "F", "", "Comparar fontes: vídeo, áudio, legendas, tamanho e nota dos marcados, ou do item em foco com o que há no Nyaa/AnimeTosho"),
+		kb("D", "D", "", "Backup: o que falta da sua lista do MAL, o que está incompleto e o que está repetido"),
 		kb("B", "B", "", "Biblioteca: ver o acervo e o backup no celular/TV (SMB ou WebDAV)"),
 		kb("W", "W", "", "Continuar assistindo: o próximo episódio do que você está vendo, e o MAL"),
 		kb("N", "N", "", "Buscar torrents no Nyaa"),
@@ -310,6 +313,11 @@ func (m *Model) helpSections() []keySection {
 		{title: "Abas", binds: tabJumpBinds()},
 		{title: "Navegação", binds: navigationBinds()},
 		{title: "Mouse / Toque", binds: mouseBinds()},
+		{title: "Marcas", binds: []keyBind{
+			kb("", glyphChecked, "", "Marcado, para agir em vários de uma vez"),
+			kb("", backup.Whole.String(), "", "No backup (D)"),
+			kb("", backup.Part.String(), "", "No backup em parte: falta episódio, ou temporada que você já viu"),
+		}},
 	}
 }
 

@@ -302,6 +302,18 @@ func uniqueMatchedFolders(matched []mal.MatchedAnime) []string {
 	return out
 }
 
+// matchingEntries is what titles are recognised by: the catalog, and the
+// folders on Anitsu that aren't in it yet.
+func matchingEntries(ctx context.Context, forceRefresh bool) []catalog.Entry {
+	entries, _ := catalog.LoadOrFetch(ctx, forceRefresh, nil)
+	var listFn catalog.CloudListFunc
+	if client, _, err := requireClient(ctx); err == nil && client != nil {
+		listFn = anitsuCloudListFunc(client)
+	}
+	cloud, _ := catalog.FetchCloudFolders(ctx, forceRefresh, listFn)
+	return catalog.MergeEntries(entries, cloud)
+}
+
 func loadMatchedMAL(ctx context.Context, statusRaw, sortBy string, availableOnly, forceRefresh, resolveRelations bool) ([]mal.MatchedAnime, error) {
 	status, err := mal.ParseStatus(statusRaw)
 	if err != nil {
@@ -315,13 +327,7 @@ func loadMatchedMAL(ctx context.Context, statusRaw, sortBy string, availableOnly
 	if err != nil {
 		return nil, err
 	}
-	catEntries, _ := catalog.LoadOrFetch(ctx, forceRefresh, nil)
-	var listFn catalog.CloudListFunc
-	if anitsuClient, _, aerr := requireClient(ctx); aerr == nil && anitsuClient != nil {
-		listFn = anitsuCloudListFunc(anitsuClient)
-	}
-	cloudEntries, _ := catalog.FetchCloudFolders(ctx, forceRefresh, listFn)
-	allEntries := catalog.MergeEntries(catEntries, cloudEntries)
+	allEntries := matchingEntries(ctx, forceRefresh)
 
 	rels := mal.LoadRelationsCache()
 	matched := mal.MatchAgainstCatalogWithRelations(items, allEntries, rels)

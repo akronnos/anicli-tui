@@ -149,6 +149,12 @@ func (m *Model) handleModalWheel(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		} else {
 			m.compare.move(1)
 		}
+	case ModalBackup:
+		if up {
+			m.backup.move(-1)
+		} else {
+			m.backup.move(1)
+		}
 	case ModalMux:
 		if m.mux.phase == muxReview {
 			if up {

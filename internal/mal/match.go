@@ -2,7 +2,10 @@ package mal
 
 import (
 	"regexp"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode"
 
 	"golang.org/x/text/unicode/norm"
@@ -79,6 +82,7 @@ func MatchAgainstCatalogWithRelations(
 		}
 	}
 
+	known := titleKeys(entries)
 	for i := range entries {
 		e := &entries[i]
 		if e.MALID > 0 {
@@ -88,40 +92,28 @@ func MatchAgainstCatalogWithRelations(
 		}
 
 		seenWordKey := make(map[string]struct{}, 6)
-		for _, rawTitle := range e.AllTitles() {
-			for _, variant := range extractTitleVariants(rawTitle) {
-				if nk := catalog.Normalize(variant); nk != "" {
-					setPreferShorter(byExactNorm, nk, e)
-				}
-				if fk := foldRomaji(variant); fk != "" {
-					setPreferShorter(byExactFolded, fk, e)
-				}
+		for _, k := range known[i] {
+			setPreferShorter(byExactNorm, k.norm, e)
+			setPreferShorter(byExactFolded, k.folded, e)
 
-				nw := splitNormWords(variant)
-				nlen := joinedWordLen(nw)
-				if (len(nw) >= 2 && nlen >= 8) || (len(nw) == 1 && nlen >= 6) {
-					fw := foldWords(nw)
-					key := strings.Join(nw, " ")
-					if _, dup := seenWordKey[key]; !dup {
-						seenWordKey[key] = struct{}{}
-						wordIndex = append(wordIndex, wordEntry{
-							entry:       e,
-							normWords:   nw,
-							foldedWords: fw,
-							normLen:     nlen,
-							foldedLen:   joinedWordLen(fw),
-						})
-					}
+			nlen := joinedWordLen(k.words)
+			if (len(k.words) >= 2 && nlen >= 8) || (len(k.words) == 1 && nlen >= 6) {
+				key := strings.Join(k.words, " ")
+				if _, dup := seenWordKey[key]; !dup {
+					seenWordKey[key] = struct{}{}
+					wordIndex = append(wordIndex, wordEntry{
+						entry:       e,
+						normWords:   k.words,
+						foldedWords: k.foldedWords,
+						normLen:     nlen,
+						foldedLen:   joinedWordLen(k.foldedWords),
+					})
 				}
+			}
 
-				for _, base := range extractFranchiseBases(variant) {
-					if bk := catalog.Normalize(base); bk != "" {
-						setPreferShorter(byDerivedNorm, bk, e)
-					}
-					if bf := foldRomaji(base); bf != "" {
-						setPreferShorter(byDerivedFolded, bf, e)
-					}
-				}
+			for _, b := range k.bases {
+				setPreferShorter(byDerivedNorm, b[0], e)
+				setPreferShorter(byDerivedFolded, b[1], e)
 			}
 		}
 	}
@@ -199,6 +191,51 @@ func MatchAgainstCatalogWithRelations(
 			}
 		}
 	}
+	return out
+}
+
+// titleKey is what a title can be found by.
+type titleKey struct {
+	norm, folded       string
+	words, foldedWords []string
+	bases              [][2]string // of its franchise, the same two ways
+}
+
+// titleKeys works out the keys of every title of the entries, on all cores:
+// a whole catalog takes a while, and the TUI waits for it.
+func titleKeys(entries []catalog.Entry) [][]titleKey {
+	out := make([][]titleKey, len(entries))
+	keysOf := func(e *catalog.Entry) (keys []titleKey) {
+		for _, raw := range e.AllTitles() {
+			for _, v := range extractTitleVariants(raw) {
+				words := splitNormWords(v)
+				folded := foldWords(words)
+				k := titleKey{norm: catalog.Normalize(v), folded: strings.Join(folded, ""), words: words, foldedWords: folded}
+				for _, b := range extractFranchiseBases(v) {
+					k.bases = append(k.bases, [2]string{catalog.Normalize(b), foldRomaji(b)})
+				}
+				keys = append(keys, k)
+			}
+		}
+		return keys
+	}
+	const step = 64
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(runtime.GOMAXPROCS(0), len(entries)/step+1) {
+		wg.Go(func() {
+			for {
+				to := int(next.Add(step))
+				for i := to - step; i < min(to, len(entries)); i++ {
+					out[i] = keysOf(&entries[i])
+				}
+				if to >= len(entries) {
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
 	return out
 }
 
@@ -646,9 +683,43 @@ func isSafeSingleWordContinuation(rawTitle, catalogWord string, restWords []stri
 	return false
 }
 
+// markerEnds are the last words of what reTrailingSuffixes match, other than
+// numbers.
+var markerEnds = func() map[string]bool {
+	out := make(map[string]bool)
+	for _, w := range strings.Fields(`season cour part chapter chapters temporada movie gekijouban eiga film filme ova oad ona
+		special specials sp recap drama anime short shorts omake gaiden story off spinoff prologue epilogue edition cut
+		soushuuhen tokubetsuhen kanketsuhen zokuhen hen zoku zenpen kouhen kessen brotherhood shippuuden shippuden kan
+		r2 kai gou sotsu`) {
+		out[w] = true
+	}
+	return out
+}()
+
+// endsInMarker is a quick look at whether reTrailingSuffixes or
+// reTrailingDigit could match: the whole catalog goes through them, and most
+// titles have nothing for them.
+func endsInMarker(s string) bool {
+	if strings.ContainsAny(s, "\u017f\u212a") { // letters that (?i) takes for s and k
+		return true
+	}
+	at := len(s)
+	for at > 0 && (s[at-1] >= '0' && s[at-1] <= '9' || s[at-1]|0x20 >= 'a' && s[at-1]|0x20 <= 'z') {
+		at--
+	}
+	w := strings.ToLower(s[at:])
+	switch {
+	case w == "":
+		return false
+	case markerEnds[w], strings.Trim(w, "0123456789ivx") == "", strings.HasSuffix(w, "ki"), strings.Contains(w, "part"):
+		return true
+	}
+	return w[0] == 's' && strings.Trim(w[1:], "0123456789") == ""
+}
+
 func stripTrailingSeasonMarkers(s string) string {
 	cur := strings.TrimSpace(s)
-	for iter := 0; iter < 5; iter++ {
+	for iter := 0; iter < 5 && endsInMarker(cur); iter++ {
 		prev := cur
 		for idx, re := range reTrailingSuffixes {
 			minLen := 2

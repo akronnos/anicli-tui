@@ -56,6 +56,9 @@ type PeekOptions struct {
 	RcloneFlags []string
 	KnownSize   int64
 	OnEntry     func(count int, entry crypto.TarEntryMeta)
+	// Once is for going through many containers: no rclone is left running
+	// for the folder of each.
+	Once bool
 }
 
 // peekFile reads the index of one container file.
@@ -64,7 +67,11 @@ func peekFile(ctx context.Context, target string, opts PeekOptions) (*ArchiveInd
 		return nil, crypto.ErrEmptyPassword
 	}
 	started := time.Now()
-	src, err := openRemoteSourceForMode(ctx, target, opts.RcloneBin, opts.RcloneFlags, opts.KnownSize, openModePeek, 0)
+	mode := openModePeek
+	if opts.Once {
+		mode = openModePeekOnce
+	}
+	src, err := openRemoteSourceForMode(ctx, target, opts.RcloneBin, opts.RcloneFlags, opts.KnownSize, mode, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -111,20 +118,41 @@ func peekFromSource(
 			}
 		}
 	} else {
-		fetchEmbeddedIndex(ctx, src, dec)
+		// Without an embedded index each file costs a trip to the remote,
+		// which can take many minutes: what is found is kept on the way.
+		walk := peekWalk{target: src.Target(), cipherSize: src.Size(), plainSize: plainSize, salt: km.Salt}
+		walk.load()
+		if len(walk.entries) == 0 {
+			fetchEmbeddedIndex(ctx, src, dec)
+		}
 		count := 0
-		var perr error
-		entries, embeddedIndex, perr = crypto.PeekEncryptedTarWithDecryptorMeta(ctx, dec, func(m crypto.TarEntryMeta) {
+		tell := func(m crypto.TarEntryMeta) {
 			if !m.IsDir {
 				count++
 				if onEntry != nil {
 					onEntry(count, m)
 				}
 			}
-		})
+		}
+		for _, m := range walk.entries {
+			tell(m)
+		}
+		onNew := func(m crypto.TarEntryMeta) {
+			walk.add(m)
+			tell(m)
+		}
+		resumed := len(walk.entries) > 0
+		var perr error
+		entries, embeddedIndex, perr = crypto.ResumeEncryptedTarPeek(ctx, dec, walk.entries, onNew)
+		if resumed && errors.Is(perr, tar.ErrHeader) { // what was kept doesn't fit
+			walk.forget()
+			entries, embeddedIndex, perr = crypto.ResumeEncryptedTarPeek(ctx, dec, nil, onNew)
+		}
 		if perr != nil {
+			walk.save()
 			return nil, perr
 		}
+		walk.forget()
 	}
 
 	var (

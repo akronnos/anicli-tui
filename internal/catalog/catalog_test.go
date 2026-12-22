@@ -16,6 +16,13 @@ func TestNormalizeAndSearch(t *testing.T) {
 		t.Fatalf("Normalize(Ação & Aventura!) = %q", got)
 	}
 
+	// Plain text takes a shorter way to the same.
+	for _, title := range []string{"Re:Zero", "86 Eighty-Six!!", "K-ON!", "  ", "[A] b_C (2019)"} {
+		if short, long := Normalize(title), Normalize("é"+title); long != "e"+short {
+			t.Errorf("Normalize(%q) = %q, or %q", title, short, long)
+		}
+	}
+
 	entries := []Entry{
 		{ID: 1, Name: "Radiant", Title: "Radiant", Path: "Animes/Letra R"},
 		{ID: 2, Name: "Re-Kan", Title: "Re-Kan", Path: "Animes/Letra R"},

@@ -109,6 +109,9 @@ func (m *Model) viewBrowserList(w, h int) string {
 		} else if cs, ok := m.folderSizes[strings.Trim(rp, "/")]; ok && cs.Bytes > 0 {
 			tag = fmt.Sprintf("PASTA · %s (%d)", transfer.FormatBytes(cs.Bytes), cs.Files)
 		}
+		if f.IsDirectory {
+			tag = withMark(m.folderMark(f.Name), tag)
+		}
 		return dispName, tag, rp
 	})
 
@@ -155,6 +158,7 @@ func (m *Model) viewBrowserList(w, h int) string {
 				if cs, ok := m.folderSizes[strings.Trim(rp, "/")]; ok && cs.Bytes > 0 {
 					meta = fmt.Sprintf("%s · %d arq", transfer.FormatBytes(cs.Bytes), cs.Files)
 				}
+				meta = withMark(m.folderMark(f.Name), meta)
 			}
 			lb.add(i, renderListItem(w, m.isNarrow(), focused, checked, icon, dispName, meta)...)
 		}
@@ -274,7 +278,7 @@ func (m *Model) viewSearchList(w, h int) string {
 			if cs, ok := m.folderSizes[strings.Trim(hit.Path, "/")]; ok && cs.Bytes > 0 {
 				metaParts = append(metaParts, transfer.FormatBytes(cs.Bytes))
 			}
-			meta := strings.Join(metaParts, " · ")
+			meta := withMark(m.hitMark(hit), strings.Join(metaParts, " · "))
 			icon := glyphDir
 			if looksLikeFilePath(hit.Path) {
 				icon = fileIcon(hit.Path, false)
@@ -313,7 +317,7 @@ func (m *Model) viewCatalogList(w, h int) string {
 				}
 			}
 		}
-		return e.Title, meta, e.Folder()
+		return e.Title, withMark(m.animeMark(e.Folder(), e.MALID, e.Title, e.Year), meta), e.Folder()
 	})
 
 	availH := max(2, h-len(topLines)-previewH)
@@ -372,6 +376,7 @@ func (m *Model) viewCatalogList(w, h int) string {
 					meta = transfer.FormatBytes(cs.Bytes)
 				}
 			}
+			meta = withMark(m.animeMark(e.Folder(), e.MALID, e.Title, e.Year), meta)
 			lb.add(i, renderListItem(w, m.isNarrow(), focused, checked, glyphDir, e.Title, meta)...)
 		}
 	}
@@ -1048,6 +1053,9 @@ func (m *Model) viewModal(w, h int) string {
 
 	case ModalCompare:
 		return m.viewCompareModal(w, h, boxW, innerW)
+
+	case ModalBackup:
+		return m.viewBackupModal(w, h, boxW, innerW)
 
 	case ModalQueuePass:
 		return m.viewQueuePassModal(w, h, boxW, innerW)

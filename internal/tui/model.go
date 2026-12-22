@@ -23,6 +23,7 @@ import (
 	"anicli-tui/internal/appsync"
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/auth"
+	"anicli-tui/internal/backup"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/compare"
 	"anicli-tui/internal/config"
@@ -86,6 +87,7 @@ const (
 	ModalRemotes
 	ModalWatch
 	ModalCompare
+	ModalBackup
 	ModalQueuePass
 )
 
@@ -315,6 +317,7 @@ type Model struct {
 	// Transferências
 	jobsMu       sync.Mutex
 	jobsFinished atomic.Int64 // transfer jobs finished so far
+	uploadsDone  atomic.Int64 // of them, those that sent something to a remote
 	jobs         []*TransferJob
 	jobQueue     []*queuedTransferJob
 	queueRunning bool
@@ -491,6 +494,7 @@ type Model struct {
 	queuePass          queuePassState
 	watchUI            watchState
 	compare            compareState
+	backup             backupState
 	remoteSpaceFn      func(ctx context.Context, remote string) (archive.Space, error) // nil: archive.RemoteSpace (tests swap it)
 	remoteEntries      []archive.RemoteEntry
 	remoteVis          []archive.RemoteEntry
@@ -607,6 +611,8 @@ type Model struct {
 	muxWG      sync.WaitGroup                                                 // checks and the plans they leave open (shutdown waits)
 	muxPrepare func(ctx context.Context, opts mux.Options) (*mux.Plan, error) // nil = mux.Prepare
 
+	backupScan    func(ctx context.Context, opts backup.Options) ([]backup.Container, string, error)                                        // nil = backup.Scan
+	backupList    func(ctx context.Context, folder string) (dirs []string, err error)                                                       // nil = asks Anitsu
 	compareRead   func(ctx context.Context, target string, opts compare.Options) compare.Source                                             // nil = compare.Read
 	compareSearch func(ctx context.Context, query string, opts compare.SearchOptions) (found []compare.Found, warnings []string, err error) // nil = compare.Search
 
@@ -1258,7 +1264,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusUntil = time.Time{}
 		}
 		m.queueTick(msg.t)
-		return m, m.scheduleTick()
+		return m, tea.Batch(m.backupTick(), m.scheduleTick())
 
 	case msgToast:
 		m.setToast(msg.text, msg.isErr)
@@ -1397,8 +1403,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.cloudFolders = msg.entries
 			if len(m.malRaw) > 0 {
 				m.rematchMAL()
-				return m, m.cmdResolveMALRelations()
+				return m, tea.Batch(m.cmdResolveMALRelations(), m.catalogChanged())
 			}
+			return m, m.catalogChanged()
 		}
 		return m, nil
 
@@ -1438,7 +1445,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.gSearchQuery != "" {
 			m.rebuildGlobalSearch()
 		}
-		return m, nil
+		return m, m.catalogChanged()
 
 	case msgWorldsubCatalogLoaded:
 		m.wsLoading = false
@@ -1462,7 +1469,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.dirLoading = false
 			m.applyListing(catalog.WorldsubListing(m.wsAll, paths.WorldsubTargetPrefix+"/0:"))
 		}
-		return m, nil
+		return m, m.catalogChanged()
 
 	case msgMALInitDone:
 		m.malLoading = false
@@ -1648,6 +1655,15 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.compare.want = msg.episodes
 		}
 		return m, nil
+
+	case msgBackup:
+		return m, m.handleBackup(msg)
+
+	case msgSortBackup:
+		return m, m.handleSortBackup(msg)
+
+	case msgBackupFolders:
+		return m, m.handleBackupFolders(msg)
 
 	case msgCompareFound:
 		m.handleCompareFound(msg)
@@ -2361,6 +2377,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "F":
 		hand, _ := m.muxHand()
 		return m, m.openCompare(hand)
+	case "D":
+		return m, m.openBackup()
 	case "N":
 		return m, m.openNyaaSearch()
 	case "A":
@@ -2561,7 +2579,7 @@ func (m *Model) handleSearchKey(key string) (tea.Model, tea.Cmd) {
 		if len(m.gSearchHits) > 0 && m.gSearchCur < len(m.gSearchHits) {
 			return m, m.openPathLocation(m.gSearchHits[m.gSearchCur].Path)
 		}
-	case "d", "D", "s", "v", "w", "P":
+	case "d", "s", "v", "w", "P":
 		targets := m.activeSearchTargets()
 		if len(targets) > 0 {
 			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)
@@ -2694,7 +2712,7 @@ func (m *Model) handleBrowserKey(key string) (tea.Model, tea.Cmd) {
 		return m, m.cmdLoadDir(m.curPath)
 	case "P":
 		return m, m.playFromBrowser()
-	case "d", "D", "s", "v", "w":
+	case "d", "s", "v", "w":
 		targets := m.activeBrowserTargets()
 		if len(m.selected) == 0 && len(targets) == 1 && (targets[0] == paths.WorldsubTargetPrefix+"/0:" || targets[0] == paths.WorldsubTargetPrefix) {
 			m.setToast("Pressione Enter para abrir o World Cloud", false)
@@ -2779,7 +2797,7 @@ func (m *Model) handleCatalogKey(key string) (tea.Model, tea.Cmd) {
 		if len(m.catVis) > 0 && m.catCur < len(m.catVis) {
 			return m, m.openPathLocation(m.catVis[m.catCur].Folder())
 		}
-	case "d", "D", "s", "v", "w", "P":
+	case "d", "s", "v", "w", "P":
 		targets := m.activeCatalogTargets()
 		if len(targets) > 0 {
 			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)
@@ -2849,7 +2867,7 @@ func (m *Model) handleListsKey(key string) (tea.Model, tea.Cmd) {
 		}
 		m.openSaveListModal(targets)
 		m.saveListFromSelection = true
-	case "d", "D", "s", "v", "P":
+	case "d", "s", "v", "P":
 		if len(m.listPreview) > 0 {
 			cmd, _ := m.dispatchTargetAction(key, m.listPreview, true, false)
 			return m, cmd
@@ -3322,6 +3340,7 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 				m.malMatched = nil
 				m.malVis = nil
 				m.malIndex = mal.Index{}
+				m.refreshBackup()
 				m.setToast("Conta MyAnimeList desconectada", false)
 			} else {
 				m.openMALLoginModal()
@@ -3425,6 +3444,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleWatchKey(msg)
 	case ModalCompare:
 		return m.handleCompareKey(msg)
+	case ModalBackup:
+		return m.handleBackupKey(msg)
 	case ModalQueuePass:
 		return m.handleQueuePassKey(msg)
 	case ModalCover:
@@ -4194,6 +4215,9 @@ func (m *Model) runJobQueue(done chan struct{}) {
 		item.job.Done = !waits
 		m.jobsMu.Unlock()
 		m.jobsFinished.Add(1)
+		if k := item.job.Kind; !waits && item.job.err == nil && (k == "stream" || k == "upload" || k == "mux") {
+			m.uploadsDone.Add(1)
+		}
 	}
 }
 

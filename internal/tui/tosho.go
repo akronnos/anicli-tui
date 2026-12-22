@@ -261,7 +261,7 @@ func (m *Model) handleToshoListKey(key string) (tea.Model, tea.Cmd) {
 		if targets := m.activeToshoTargets(); len(targets) > 0 {
 			return m, m.openSizeModal(targets)
 		}
-	case "d", "D", "s", "w", "P":
+	case "d", "s", "w", "P":
 		if targets := m.activeToshoTargets(); len(targets) > 0 {
 			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)
 			return m, cmd

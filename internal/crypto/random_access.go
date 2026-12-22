@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 )
@@ -399,10 +400,27 @@ func PeekEncryptedTarWithDecryptorMeta(
 	dec *RandomAccessDecryptor,
 	onEntry func(TarEntryMeta),
 ) ([]TarEntryMeta, bool, error) {
+	return ResumeEncryptedTarPeek(ctx, dec, nil, onEntry)
+}
+
+// ResumeEncryptedTarPeek goes on after the entries that an earlier walk of the
+// same archive found. onEntry is only called for the new ones.
+func ResumeEncryptedTarPeek(
+	ctx context.Context,
+	dec *RandomAccessDecryptor,
+	found []TarEntryMeta,
+	onEntry func(TarEntryMeta),
+) ([]TarEntryMeta, bool, error) {
 	bs := newBufferedReadSeeker(ctx, dec, dec.PlainSize(), 8*1024)
+	entries := slices.Clone(found)
+	if n := len(entries); n > 0 {
+		last := entries[n-1]
+		if _, err := bs.Seek(last.DataOffset+(last.Size+511)/512*512, io.SeekStart); err != nil {
+			return nil, false, err
+		}
+	}
 	tr := tar.NewReader(bs)
 
-	var entries []TarEntryMeta
 	for {
 		if ctx.Err() != nil {
 			return nil, false, ctx.Err()

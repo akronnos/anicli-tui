@@ -399,7 +399,7 @@ func (m *Model) handleLocalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "P":
 		return m, m.playFromLocal()
-	case "d", "D", "s", "v", "w":
+	case "d", "s", "v", "w":
 		targets := m.activeLocalTargets()
 		if len(targets) > 0 {
 			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)

@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -454,5 +456,30 @@ func TestMatchSequelsSpecialsAndRelations(t *testing.T) {
 	}
 	if got := post[10].AnitsuFolder(); got != "" {
 		t.Errorf("expected Monster Musume to stay unmatched after relation check, got %q", got)
+	}
+}
+
+// Titles whose last word isn't among markerEnds skip the patterns, so every
+// ending they take has to be there.
+func TestEveryMarkerIsLookedAt(t *testing.T) {
+	for _, end := range []string{"the Final Season", "Final Chapters", "Final Part", "Final Season Part 2", "Final Season part iv", "Final Seasonpart2",
+		"2nd Season", "11th cour", "Second Part", "third chapter", "4th Chapters", "Season 2", "cour 02", "Part VIII", "Temporada 3", "Vol. 4", "volume ii",
+		"2ª Temporada", "3a temporada", "Dai 2-ki", "dai2ki", "2ki", "2-ki", "II-ki", "iiki", "S3", "s12", "The Movie", "Movie", "Gekijouban", "Eiga", "film", "Filme",
+		"OVA", "OAD", "ONA", "Special", "Specials", "SP", "Recap", "Picture Drama", "Mini Anime", "Short", "Shorts", "Omake", "Gaiden", "Side Story", "Spin-off", "Spinoff",
+		"After Story", "Another Story", "Prologue", "Epilogue", "Extra Edition", "Director's Cut", "Directors Cut", "Soushuuhen", "Tokubetsu-hen", "tokubetsuhen",
+		"Kanketsu-hen", "kanketsuhen", "Zoku-hen", "zokuhen", "Zoku", "Zenpen", "Kouhen", "Kessen", "Brotherhood", "Shippuuden", "Shippuden", "Kan", "Movie 2", "OVA III",
+		"viii", "VII", "vi", "IV", "iii", "II", "V", "R2", "Kai", "Gou", "Sotsu", "2", "0"} {
+		title := "Mahou no Hanashi " + end
+		if !reTrailingDigit.MatchString(title) && !slices.ContainsFunc(reTrailingSuffixes, func(re *regexp.Regexp) bool { return re.MatchString(title) }) {
+			t.Errorf("no pattern takes %q", title)
+		}
+		if got := stripTrailingSeasonMarkers(title); got != "Mahou no Hanashi" {
+			t.Errorf("%q gives %q", title, got)
+		}
+	}
+	for _, title := range []string{"Mahou no Hanashi", "Kimi no Na wa.", "Ação", "", "Show movie!?"} {
+		if endsInMarker(title) {
+			t.Errorf("%q goes through the patterns", title)
+		}
 	}
 }

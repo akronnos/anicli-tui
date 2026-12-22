@@ -3,7 +3,6 @@ package tui
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"image"
 	"image/color"
 	"net/http"
@@ -15,6 +14,7 @@ import (
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/compare"
 	"anicli-tui/internal/seasons"
+	"anicli-tui/internal/seasons/seasonstest"
 )
 
 const reZeroFolder = "Animes/Letra R/Re-Zero kara Hajimeru Isekai Seikatsu"
@@ -25,46 +25,34 @@ func reZeroEntry(image string) catalog.Entry {
 		AltTitles: []string{"Re:Zero kara Hajimeru Isekai Seikatsu"}, Year: &year, Episodes: &eps}
 }
 
-// serveSeasons answers for AniList, knowing only the third season, and serves
-// the covers: as many bytes as tell them apart.
-func serveSeasons(t *testing.T) (srv *httptest.Server, asked *[]string) {
+// serveSeasons answers for AniList, where only the third season has a cover
+// of its own, and serves the covers: as many bytes as tell them apart.
+func serveSeasons(t *testing.T) (covers *httptest.Server, aniList *seasonstest.Server) {
 	t.Helper()
 	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
-	asked = new([]string)
-	covers := map[string][]byte{
+	images := map[string][]byte{
 		"/anime.png":   testCoverPNG(t, 20, 30, color.RGBA{200, 0, 0, 255}),
 		"/season3.png": testCoverPNG(t, 40, 60, color.RGBA{0, 0, 200, 255}),
 	}
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if img, ok := covers[r.URL.Path]; ok {
+	covers = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if img, ok := images[r.URL.Path]; ok {
 			_, _ = w.Write(img)
 			return
 		}
-		var q struct {
-			Variables map[string]string `json:"variables"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&q)
-		data := map[string]any{}
-		for k, title := range q.Variables {
-			*asked = append(*asked, title)
-			media := []any{}
-			if strings.HasSuffix(title, "3rd Season") {
-				media = append(media, map[string]any{"title": map[string]any{"romaji": title}, "episodes": 16, "startDate": map[string]any{"year": 2024},
-					"coverImage": map[string]any{"large": "http://" + r.Host + "/season3.png"}})
-			}
-			data[k] = map[string]any{"media": media}
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+		http.NotFound(w, r)
 	}))
-	old := seasons.APIURL
-	seasons.APIURL = srv.URL + "/graphql"
-	t.Cleanup(func() { seasons.APIURL = old; srv.Close() })
-	return srv, asked
+	t.Cleanup(covers.Close)
+	return covers, seasonstest.Serve(t, &seasons.APIURL, func(id int64) string {
+		if id == 54857 {
+			return covers.URL + "/season3.png"
+		}
+		return ""
+	})
 }
 
 func TestSeasonFoldersHaveTheirOwnCover(t *testing.T) {
 	m, _ := newCoverTestModel(t, 120, 40)
-	srv, asked := serveSeasons(t)
+	srv, aniList := serveSeasons(t)
 	m.coverFetch = fetchCoverData
 	m.catAll = []catalog.Entry{reZeroEntry(srv.URL + "/anime.png")}
 	m.tab = TabBrowser
@@ -100,8 +88,8 @@ func TestSeasonFoldersHaveTheirOwnCover(t *testing.T) {
 			t.Errorf("%s has the cover %d wide, not the anime's", f, w)
 		}
 	}
-	if len(*asked) != 2 { // the two seasons that aren't the catalog's own, once
-		t.Errorf("asked about %q", *asked)
+	if n := aniList.Requests.Load(); n == 0 || n > 4 { // the family, once
+		t.Errorf("%d requests", n)
 	}
 	// Inside the season too.
 	m.applyListing(&anitsu.DirectoryListing{Path: reZeroFolder + "/[2024] Re Zero kara Hajimeru Isekai Seikatsu 3rd Season", Files: []anitsu.FileInfo{{Name: "ep01.mkv"}}})

@@ -141,6 +141,24 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 			m.compare.searchErr = "o site não respondeu: tempo esgotado (tente de novo em instantes)"
 			m.modal = ModalCompare
 		}},
+		{"backup, missing", func(m *Model) { openTestBackup(t, m, backupMissing) }},
+		{"backup, partial", func(m *Model) {
+			openTestBackup(t, m, backupPartial)
+			m.backup.feed, m.backup.done, m.backup.total = &backupFeed{}, 12, 37
+		}},
+		{"backup, whole", func(m *Model) {
+			openTestBackup(t, m, backupWhole)
+			m.backup.warning = "dropbox:Animes não respondeu (rclone: exit status 1). O que há nele não aparece aqui."
+		}},
+		{"backup, copies", func(m *Model) { openTestBackup(t, m, backupCopies) }},
+		{"backup, unread", func(m *Model) { openTestBackup(t, m, backupUnread) }},
+		{"backup, nothing set up", func(m *Model) { m.settings.DefaultRemote = ""; m.openBackup() }},
+		{"backup, no MAL", func(m *Model) {
+			openTestBackup(t, m, backupMissing)
+			m.malConnected = false
+			m.malMatched = nil
+			m.refreshBackup()
+		}},
 		{"compare, typing", func(m *Model) { m.openCompare(nil) }},
 		{"inspect torrent", func(m *Model) { m.modal, m.inspectLoading, m.inspectTarget = ModalInspect, true, "nyaa:12" }},
 		{"play", func(m *Model) { m.modal = ModalPlay }},

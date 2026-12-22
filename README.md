@@ -46,6 +46,7 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
   - **Sincronia automática**: o atraso de cada episódio é medido comparando o áudio das fontes com o do vídeo (até uma dublagem contra o original), e episódios de cortes diferentes ficam de fora, com o minuto em que a sincronia muda.
   - **Predefinições** guardam quais faixas tirar de cada fonte; `dual` já vem pronta (áudio japonês do vídeo, português da outra fonte e as legendas das duas), e na TUI só resta escolher os dois itens.
 - **Comparar fontes (`anicli compare` / tecla `F`)**: mostra o que cada versão de um anime oferece (vídeo, áudios, legendas, episódios, tamanho e nota), lendo um episódio de cada uma, inclusive de torrents. Também acha outras versões no Nyaa e no AnimeTosho e sugere o que juntar com o `mux`. [Como funciona](#comparar-fontes).
+- **Situação do backup (`anicli backup` / tecla `D`)**: compara o que há nos `.tar.enc` com a sua lista do MyAnimeList e mostra o que você completou e não guardou, as temporadas e os episódios que faltam, e o que está guardado duas vezes. O que já está no backup ganha um `☁` no Acervo, no Catálogo, na busca e na aba MAL. [Como funciona](#situação-do-backup).
 - **Integração MyAnimeList (`anicli mal` / aba `[4] MAL`)**:
   - OAuth2 PKCE + cruzamento multi-camada entre sua lista MAL, títulos alternativos e relações de franquia Jikan (continuações, filmes, OVAs, especiais) e o índice de pastas na nuvem (`cloud_folders.json`); inclui filtros por status (`a`/`p`/`C`/`h`/`x`/`t`), ordenação (`S`), filtro Anitsu/Local (`o`/`O`), exportação (`E`) e edição direta (`m` / `anicli mal update`).
 - **Inspeção e Tamanho (`anicli inspect` / `anicli size`)**:
@@ -55,7 +56,7 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
   - **Capas como foto**: em terminais que desenham imagens, a capa aparece como imagem de verdade, na resolução da tela, a partir do pôster grande (MAL 424×600 e AniList 460×647, o dobro do normal; outras origens como estão). Ao abrir, o aniCLI pergunta ao terminal o que ele suporta (leva milissegundos) e escolhe Kitty (kitty, Ghostty), iTerm2 (iTerm2, WezTerm, Termux com suporte a imagens) ou Sixel (foot, Konsole, Windows Terminal, xterm `-ti vt340`); sem suporte, as capas continuam em blocos. Enquanto a imagem é preparada (~30–130 ms), a capa aparece em blocos. A imagem só é redesenhada nas linhas que a tela reescreve (ex.: ao rolar a lista ao lado), junto com elas, numa atualização sincronizada nos terminais que a suportam. Em `9 Config.` › *Capas como foto* (`cover_graphics`): Automático, Desligado (sempre blocos) ou forçar `sixel`/`iterm2`/`kitty`.
   - **Termux**: o suporte a imagens (Sixel e iTerm2) entrou no código do Termux depois da 0.118.3 ([termux-app#2973](https://github.com/termux/termux-app/pull/2973)) e ainda não saiu numa versão do F-Droid/GitHub Releases; até lá o Termux mostra as capas em blocos. Com um build que tenha o recurso, a detecção é automática. Dentro do tmux/screen as capas ficam em blocos: eles não repassam imagens ao terminal.
   - **Origem da capa**: imagem do catálogo (Acervo, Buscar, Catálogo), `main_picture` do MAL, `cover`/`folder`/`poster`/`capa` `.jpg`/`.png` na pasta local (até dois níveis acima do episódio) ou, para `.tar.enc`/pastas do Remoto, torrents do Nyaa e pastas locais sem capa, o nome casado com o catálogo (o painel mostra qual anime foi reconhecido).
-  - **Capa de cada temporada**: o catálogo só tem a capa do anime (a da primeira temporada). Para as pastas das outras (no Acervo, em Local e no Remoto) e os lançamentos `S2`, `3rd Season`… do Nyaa e do AnimeTosho, o aniCLI pergunta à API pública do AniList, sem login: um só pedido por pasta de anime, só com os títulos, guardado por 14 dias. O que o AniList não conhece (extras, algumas edições especiais) continua com a capa do anime, e o `cover.jpg` salvo na pasta do anime também é a dele.
+  - **Capa de cada temporada**: o catálogo só tem a capa do anime (a da primeira temporada). Para as pastas das outras (no Acervo, em Local e no Remoto) e os lançamentos `S2`, `3rd Season`… do Nyaa e do AnimeTosho, o aniCLI pergunta à API pública do AniList, sem login, quais são as continuações daquele anime: vai só o número dele no MAL, um pedido vale para todas as temporadas, e a resposta fica guardada por 14 dias. O que o AniList não conhece (extras, algumas edições especiais) continua com a capa do anime, e o `cover.jpg` salvo na pasta do anime também é a dele.
   - **Fonte do Termux**: o Termux desenha os blocos com a própria fonte (`~/.termux/font.ttf`), e fontes de entrelinha grande (ex.: MesloLGL) os desenham mais baixos que a linha: cada célula fica com uma faixa em cima e outra embaixo que só mostram a cor de fundo — capas listradas e borradas. O aniCLI mede a fonte (métricas e o contorno de `█`) e a altura real da célula, e escolhe blocos e cores sabendo dessas faixas. A fonte padrão do Termux não tem o problema; fontes cujos blocos ocupam a linha inteira continuam dando o melhor resultado.
   - Carrega em segundo plano só quando o cursor para (~90 ms), reaproveita o cache em disco do `cover.jpg` e guarda 32 capas em memória. Desligue em `9 Config.` › *Exibir capas na tela* (`show_covers`).
 - **Sync criptografado do aplicativo (`anicli sync` / `Y` em `5Listas`)**:
@@ -115,6 +116,11 @@ GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
 ./anicli compare "Animes/Letra F/Frieren" nyaa:1234567 tosho:686871
 ./anicli compare "Animes/Letra F/Frieren" --search              # compara também os melhores do Nyaa/AnimeTosho
 ./anicli compare --query "Sousou no Frieren" --top 0            # só lista os lançamentos achados
+
+# Situação do backup: o que falta da lista do MAL, o que está incompleto, o que está repetido
+./anicli backup
+./anicli backup --missing --status watching
+./anicli backup --status all --json
 
 # Assistir no player externo (mpv/VLC/IINA; no Termux, app de vídeo do Android) com busca e playlist
 ./anicli play "Animes/Letra F/Frieren"                          # pasta vira playlist (ordem natural)
@@ -240,7 +246,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `n` / `R` *(Local/Remoto)* | Criar nova pasta / renomear arquivo ou pasta no disco local ou remoto rclone |
 | `m` | Editar entrada no MAL ou mover/renomear destino (`=>`) na Seleção (`Tab`/`↑↓` sugere) |
 | `a`/`p`/`C`/`h`/`x`/`t` *(MAL)* | Filtrar lista MAL (Assistindo, Planejado, Completo, Em pausa, Dropado, Todos) · `S` ordena · `E` exporta |
-| `d` / `D` / `s` / `S` / `v` / `w` | Baixar (abre opções de capa/OST/FFmpeg) / Stream `.tar.enc` (`S` opções) / baixar capas / salvar lista |
+| `d` / `s` / `S` / `v` / `w` | Baixar (abre opções de capa/OST/FFmpeg) / Stream `.tar.enc` (`S` opções) / baixar capas / salvar lista |
 | `Y` / `y` *(Listas/Login)* | Sync criptografado do aplicativo (listas, configurações e sessões via rclone) |
 | `W` *(Login)* / `Enter` | Entrar no World Cloud (público, sem login) / Entrar com Discord OAuth |
 | `o` *(Remoto)* | Remotos do backup: ver o espaço livre, adicionar, tirar e escolher o padrão |
@@ -252,6 +258,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `W` | **Continuar assistindo**: o que você está vendo, aqui ou no celular. `Enter` toca o próximo episódio (ou continua o que parou), `m` atualiza o MAL com o que você terminou, `n` deixa o MAL como está, `x` tira o anime da lista (veja [abaixo](#continuar-assistindo)) |
 | `M` | **Juntar faixas** (`mux`): vídeo de um item, áudio e legendas de outros. `M` abre a janela com o item em foco (ou os marcados, inclusive no Peek) em mãos e `Enter` dá um papel a ele; as fontes ficam guardadas enquanto você busca a próxima em outra aba, e a predefinição (`←→` na primeira linha) escolhe as faixas (veja [abaixo](#juntar-faixas-de-arquivos-diferentes-mux)) |
 | `F` | **Comparar fontes**: vídeo, áudio, legendas, tamanho e nota dos itens marcados, ou do item em foco com o que há no Nyaa e no AnimeTosho; `Enter` leva a escolha ao `mux` (veja [abaixo](#comparar-fontes)) |
+| `D` | **Backup**: o que falta da sua lista do MAL, o que está incompleto e o que está repetido. `←→` muda a seção, `Tab` o status do MAL, `Espaço` marca, `s` envia só o que falta, `d` baixa, `F` compara, `f` procura no Nyaa, `r` lê de novo (veja [abaixo](#situação-do-backup)) |
 | `Ctrl+P` / `:` | Paleta de comandos: busca difusa (sem acentos) por qualquer ação da aba atual, global ou troca de aba |
 | `?` / `Esc` / `q` | Ajuda completa (gerada dos atalhos, aba atual primeiro) / limpar filtro ou fechar modal / sair (pede confirmação se houver transferência ativa) |
 
@@ -322,6 +329,19 @@ Cada download, stream, restauração e envio de capas/OST fica guardado até ter
 - **Ao fundo**: `Esc` fecha a janela sem parar a leitura, e `F` no mesmo item a mostra de novo. O que já foi lido não é lido outra vez na mesma sessão. Um torrent sem quem o envie desiste em 3 minutos.
 - **Na CLI**: em terminais de 120 colunas ou mais sai uma tabela, com uma fonte por linha; nos mais estreitos, um bloco por fonte. No fim vem o comando `anicli mux` sugerido. `--search` procura pelo nome da primeira fonte, `--query` pelo texto dado, `--top` diz quantos achados comparar, e `--json` serve para scripts.
 - **Inspecionar um torrent**: `i` no Nyaa, no AnimeTosho ou num arquivo do Peek, e `anicli inspect nyaa:…`/`tosho:…`/magnet.
+
+## Situação do backup
+
+`D` na TUI (em qualquer aba), ou `anicli backup`, responde a três perguntas: o que você completou e não está no Drive, o que está lá pela metade e o que está lá duas vezes. Nada é alterado no remoto.
+
+- **Como ele sabe**: lê o índice de cada `.tar.enc` de todos os remotos do backup, sem baixar os vídeos, e reconhece o anime e a temporada pelas pastas e pelos arquivos de dentro. O nome do contêiner não importa (`TNK.tar.enc` serve). A sua lista vem do MyAnimeList.
+- **Seções** (`←→`): **Faltam** (pela sua nota, da maior para a menor), **Incompletos** (`✗` temporada que falta, `…` episódios que faltam, `?` pasta que não deu para reconhecer), **No backup**, **Repetidos** (onde está cada cópia e o espaço que ela ocupa) e **Não lidos** (outra senha, arquivo incompleto).
+- **De qual lista** (`Tab`): Completos, Vendo, Planejados ou Todos. Na CLI, `--status`.
+- **Buscar o que falta**: `s` envia e `d` baixa só as temporadas que faltam, quando o anime tem uma pasta para cada uma no Anitsu; com vários marcados (`Espaço`), todos de uma vez. Se parte do anime já está num contêiner só dele, a janela de envio já vem com esse contêiner e esse remoto. O que não está no Anitsu é procurado no Nyaa com `f`.
+- **As marcas**: `☁` é o que está no backup, e `☁½` o que está em parte: falta algum episódio, ou alguma temporada que você já viu ou começou. Dentro da pasta do anime, cada temporada tem a sua. No World Cloud, onde as pastas não têm o número do MAL, vale o título. As marcas aparecem ao abrir o aniCLI, com o que foi lido da última vez, e mudam depois de cada envio.
+- **Quanto demora**: na primeira vez, uns segundos por contêiner; depois, só os novos e os alterados são lidos. `Esc` fecha a janela e a leitura continua. Contêineres das primeiras versões, sem índice, são percorridos arquivo por arquivo e podem levar vários minutos na primeira vez; se você sair no meio, a leitura continua de onde parou. Enquanto um contêiner não é lido, o que há nele aparece como se faltasse, e a janela avisa; o resto já aparece reconhecido.
+- **Limites**: edições que não têm entrada própria no AniList (uma Director's Cut, por exemplo) aparecem como `?` em vez de contar como a temporada. Para o AniList só vai o número do anime.
+- **Na CLI**: `--missing` mostra só o que falta e o que está incompleto, `--refresh` lê todos os contêineres de novo e `--json` serve para scripts.
 
 ## Juntar faixas de arquivos diferentes (`mux`)
 

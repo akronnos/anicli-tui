@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"anicli-tui/internal/backup"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
@@ -25,6 +26,13 @@ func kindForFile(name string) string {
 		return "TEXTO / LEGENDA"
 	}
 	return "ARQUIVO"
+}
+
+// mark says how much of the item is in the backup.
+func (d *inspectorData) mark(k backup.Mark) {
+	if text := markText(k); text != "" {
+		d.fields = append(d.fields, [2]string{"Backup", text})
+	}
 }
 
 // inspectorInfo gathers what the details panel shows for the focused item of
@@ -57,6 +65,7 @@ func (m *Model) inspectorInfo() inspectorData {
 			} else {
 				d.fields = append(d.fields, [2]string{"Tamanho", "z para calcular"})
 			}
+			d.mark(m.folderMark(f.Name))
 		default:
 			d.kind = kindForFile(f.Name)
 			if d.kind == "VÍDEO" {
@@ -144,6 +153,7 @@ func (m *Model) inspectorInfo() inspectorData {
 				d.fields = append(d.fields, [2]string{"MAL", mal.FormatInlineBadge(mit)})
 			}
 		}
+		d.mark(m.hitMark(h))
 		if cs, ok := m.folderSizes[strings.Trim(h.Path, "/")]; ok && cs.Bytes > 0 {
 			d.fields = append(d.fields, [2]string{"Tamanho", transfer.FormatBytes(cs.Bytes)})
 		}
@@ -173,6 +183,7 @@ func (m *Model) inspectorInfo() inspectorData {
 				d.fields = append(d.fields, [2]string{"MAL", mal.FormatInlineBadge(mit)})
 			}
 		}
+		d.mark(m.animeMark(e.Folder(), e.MALID, e.Title, e.Year))
 		if cs, ok := m.folderSizes[strings.Trim(e.Folder(), "/")]; ok && cs.Bytes > 0 {
 			d.fields = append(d.fields, [2]string{"Tamanho", transfer.FormatBytes(cs.Bytes)})
 		}
@@ -192,6 +203,7 @@ func (m *Model) inspectorInfo() inspectorData {
 		d.title = it.Item.Node.Title
 		d.kind = strings.ToUpper(mal.StatusLabelPT(it.Item.ListStatus.Status))
 		d.fields = append(d.fields, [2]string{"Lista", formatMALItemMeta(it)})
+		d.mark(m.malMark(it.Item.Node.ID))
 		if f := it.AnitsuFolder(); f != "" {
 			d.kindColor = colorGreen
 			d.path = f

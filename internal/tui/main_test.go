@@ -19,6 +19,7 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("ANICLI_DATA_DIR", filepath.Join(dir, "data"))
 	os.Setenv("ANICLI_CONFIG_DIR", filepath.Join(dir, "config"))
+	os.Setenv("ANICLI_CACHE_DIR", filepath.Join(dir, "cache"))
 	seasons.APIURL = "http://127.0.0.1:1" // tests that look seasons up serve them
 	code := m.Run()
 	os.RemoveAll(dir)

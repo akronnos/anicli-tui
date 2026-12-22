@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -240,6 +241,9 @@ func FetchFrom(ctx context.Context, workerBase string, onProgress func(done, tot
 // lowercases, and keeps only letters and digits:
 // "Re:Zero" and "re zero" both become "rezero"; "Ação" becomes "acao".
 func Normalize(s string) string {
+	if out, ok := normalizeASCII(s); ok {
+		return out
+	}
 	decomposed := norm.NFKD.String(strings.ToLower(s))
 	var b strings.Builder
 	b.Grow(len(decomposed))
@@ -256,6 +260,23 @@ func Normalize(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// normalizeASCII is Normalize for the plain text that most titles are. The
+// whole catalog is gone through for each title looked for.
+func normalizeASCII(s string) (string, bool) {
+	out := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c >= utf8.RuneSelf:
+			return "", false
+		case 'A' <= c && c <= 'Z':
+			out = append(out, c+'a'-'A')
+		case 'a' <= c && c <= 'z', '0' <= c && c <= '9':
+			out = append(out, c)
+		}
+	}
+	return string(out), true
 }
 
 func Matches(text, query string) bool {

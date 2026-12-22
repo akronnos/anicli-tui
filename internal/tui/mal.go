@@ -251,6 +251,7 @@ func (m *Model) rematchMAL() {
 	m.malMatched = mal.MatchAgainstCatalogWithRelations(m.malRaw, entries, m.malRelations)
 	m.malIndex = mal.BuildIndex(m.malMatched)
 	m.filterMAL()
+	m.refreshBackup()
 }
 
 func (m *Model) malStatusCounts() map[string]int {
@@ -643,7 +644,7 @@ func (m *Model) handleMALKey(key string) (tea.Model, tea.Cmd) {
 			}
 			return m, m.openSearchWithQuery(it.Item.Node.Title)
 		}
-	case "d", "D", "s", "v", "w", "P":
+	case "d", "s", "v", "w", "P":
 		targets := m.activeMALTargets()
 		if len(targets) > 0 {
 			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)
@@ -884,7 +885,7 @@ func (m *Model) viewMALList(w, h int) string {
 			return "", "", ""
 		}
 		it := m.malVis[m.malCur]
-		tag := formatMALItemMeta(it)
+		tag := withMark(m.malMark(it.Item.Node.ID), formatMALItemMeta(it))
 		fp := it.AnitsuFolder()
 		if fp == "" {
 			fp = fmt.Sprintf("MAL #%d · não achado (O: buscar)", it.Item.Node.ID)
@@ -925,7 +926,7 @@ func (m *Model) viewMALList(w, h int) string {
 			if it.AvailableInAnitsu() {
 				icon = glyphOK
 			}
-			lb.add(i, renderListItem(w, m.isNarrow(), focused, checked, icon, it.Item.Node.Title, formatMALItemMeta(it))...)
+			lb.add(i, renderListItem(w, m.isNarrow(), focused, checked, icon, it.Item.Node.Title, withMark(m.malMark(it.Item.Node.ID), formatMALItemMeta(it)))...)
 		}
 	}
 	m.recordList(len(topLines), w, availH, &lb)

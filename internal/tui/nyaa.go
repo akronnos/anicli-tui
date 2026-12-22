@@ -395,7 +395,7 @@ func (m *Model) handleNyaaListKey(key string) (tea.Model, tea.Cmd) {
 		if len(targets) > 0 {
 			return m, m.openSizeModal(targets)
 		}
-	case "d", "D", "s", "w", "P":
+	case "d", "s", "w", "P":
 		targets := m.activeNyaaTargets()
 		if len(targets) > 0 {
 			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)

@@ -572,6 +572,9 @@ type openMode int
 const (
 	openModeStream openMode = iota
 	openModePeek
+	// openModePeekOnce is openModePeek for a file whose folder won't be
+	// opened again soon: a daemon started for it goes away with it.
+	openModePeekOnce
 	openModeInspect
 )
 
@@ -817,7 +820,7 @@ func buildServeHTTPArgs(parent string, flags []string, mode openMode) []string {
 		args = append(args, "--buffer-size", "0")
 	}
 	switch mode {
-	case openModePeek:
+	case openModePeek, openModePeekOnce:
 		// Critical for fast Peek: prevent 128 MiB VFS chunk reads so each
 		// tar header seek transfers ~16-64 KiB.
 		if !hasRcloneFlagPrefix(flags, "--vfs-read-chunk-size") {
@@ -1184,7 +1187,11 @@ func (s *RemoteSource) tryStartLoopbackServe(ctx context.Context, mode openMode,
 	)
 	if warmPoolEnabled.Load() {
 		var ok bool
-		warmEnt, ok = warmPool.acquire(ctx, parent, s.rcloneBin, s.rcloneFlags, mode, true)
+		poolMode, start := mode, true
+		if mode == openModePeekOnce {
+			poolMode, start = openModePeek, false
+		}
+		warmEnt, ok = warmPool.acquire(ctx, parent, s.rcloneBin, s.rcloneFlags, poolMode, start)
 		if ok && warmEnt != nil {
 			baseURL = warmEnt.baseURL
 			cli = warmEnt.httpCli

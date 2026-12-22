@@ -875,8 +875,8 @@ func TestSelectionClearedAfterListStreamAndDownload(t *testing.T) {
 		t.Fatalf("expected 2 saved items in minha-lista, got len=%d err=%v", len(items), err)
 	}
 
-	// 2. Both 'd' and 'D' open ModalDownload (prompting covers, OST, FFmpeg),
-	//    preserving selection on Esc and clearing on Enter submit.
+	// 2. 'd' opens ModalDownload (prompting covers, OST, FFmpeg), preserving
+	//    selection on Esc and clearing on Enter submit.
 	m.tab = TabBrowser
 	m.selected = map[string]bool{"Animes/Letra R/Re-Zero": true}
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
@@ -895,24 +895,6 @@ func TestSelectionClearedAfterListStreamAndDownload(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if m.modal != ModalNone || len(m.selected) != 0 || m.tab != TabTransfers {
 		t.Fatalf("expected submitting 'd' ModalDownload to clear selection and jump to TabTransfers, got modal=%d len=%d tab=%d",
-			m.modal, len(m.selected), m.tab)
-	}
-	waitQueueIdle()
-
-	m.tab = TabBrowser
-	m.selected = map[string]bool{"Animes/Letra R/Re-Zero": true}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'D'}})
-	if m.modal != ModalDownload {
-		t.Fatalf("expected 'D' to open ModalDownload, got %d", m.modal)
-	}
-	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if len(m.selected) != 1 {
-		t.Fatalf("expected Esc in ModalDownload to preserve selection, got %d", len(m.selected))
-	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'D'}})
-	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.modal != ModalNone || len(m.selected) != 0 || m.tab != TabTransfers {
-		t.Fatalf("expected submitting ModalDownload to clear selection and switch tab, got modal=%d len=%d tab=%d",
 			m.modal, len(m.selected), m.tab)
 	}
 	waitQueueIdle()

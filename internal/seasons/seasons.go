@@ -1,12 +1,14 @@
 // Package seasons finds what each season folder of an anime is. The catalog
 // knows one anime per folder, so "Re-Zero/[2024] … 3rd Season" would show the
-// first season's cover and episode count. AniList's public API tells them
-// apart: every folder of an anime goes in one request, and answers are kept
-// on disk. Only titles are sent.
+// first season's cover and episode count. AniList's public API has every
+// season, film and OVA related to an anime, which is what the folders are
+// told apart by. Answers are kept on disk. Only the anime's MyAnimeList ID is
+// sent.
 package seasons
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,7 +35,6 @@ var APIURL = "https://graphql.anilist.co"
 const (
 	foundTTL   = 14 * 24 * time.Hour // an airing season's episode count is filled in later
 	missingTTL = 7 * 24 * time.Hour
-	batchSize  = 12 // folders asked about in one request
 )
 
 // Season is what AniList says of one season.
@@ -41,6 +43,7 @@ type Season struct {
 	Image    string `json:"image,omitempty"`
 	Episodes int    `json:"episodes,omitempty"` // 0 when unknown
 	Year     int    `json:"year,omitempty"`
+	MALID    int64  `json:"mal_id,omitempty"`
 }
 
 // Folder is the folder of path right under the anime's own, the one a season
@@ -61,11 +64,33 @@ func IsAnime(anime catalog.Entry, folder string) bool {
 	return name == "" && year == 0 || isAnime(anime, name, year)
 }
 
+// IsRelease reports whether a folder's name only tells of a release
+// ("[Group] [BD 1080p]"), and nothing of which season it is.
+func IsRelease(folder string) bool {
+	name, year := clean(folder)
+	return name == "" && year == 0
+}
+
 func isAnime(anime catalog.Entry, name string, year int) bool {
 	if own := anime.Year; year > 0 && own != nil && (int64(year) < *own-1 || int64(year) > *own+1) {
 		return false // a remake under the same name
 	}
 	t := parse(name)
+	if t.marked && t.part == 1 {
+		// The catalog's entry may be the second season, as Gochuumon's is.
+		other := false
+		for _, own := range anime.AllTitles() {
+			if o := parse(own); o.marked && (t.base == "" || o.base == t.base) {
+				if o.season == t.season {
+					return true
+				}
+				other = true
+			}
+		}
+		if other {
+			return false
+		}
+	}
 	for _, own := range anime.AllTitles() {
 		if o := parse(own); o.key() == t.key() || t.base == "" && t.marked && t.season == o.season && t.part == o.part {
 			return true
@@ -117,6 +142,10 @@ func query(anime catalog.Entry, folder string) (title string, year int, ok bool)
 	if year == 0 && !sharesWord(t.words, anime) {
 		return "", 0, false
 	}
+	if m := reLeadSeason.FindStringSubmatch(name); m != nil { // "Season 02 Show": titles have it last
+		n, _ := strconv.Atoi(m[1])
+		return m[2] + " " + ordinal(max(1, n)) + " Season", year, true
+	}
 	return reShortSeason.ReplaceAllStringFunc(name, func(s string) string { // "S2" is not found
 		n, _ := strconv.Atoi(strings.TrimLeft(s, " Ss"))
 		if n < 1 {
@@ -130,20 +159,36 @@ var (
 	reFile        = regexp.MustCompile(`(?i)\.(?:mkv|mp4|avi|webm|m4v|mov|ts|m2ts|wmv|ass|srt)$`)
 	reContainer   = regexp.MustCompile(`(?i)(?:\.part\d+)?\.tar\.enc$`)
 	reShortSeason = regexp.MustCompile(`(?i)\sS\d{1,2}\b`)
+	reLeadSeason  = regexp.MustCompile(`(?i)^(?:season|temporada)\s+(\d{1,2})\s+(.+)$`)
 
-	reYear     = regexp.MustCompile(`^\s*[\[(](\d{4})(?:\.\d+)?[\])]`)
-	reBrackets = regexp.MustCompile(`\[[^\]]*\]`)
-	reTagged   = regexp.MustCompile(`(?i)\([^)]*(?:\d{3,4}p|\bBD\b|\bDVD\b|blu-?ray|\bWEB\b|HEVC|x26[45]|\bTV\b)[^)]*\)`)
+	reIndex     = regexp.MustCompile(`^\s*\d{1,2}\.\s+`)                         // "02. Show"
+	reTagSeason = regexp.MustCompile(`(?i)\[((?:season|temporada)\s*\d{1,2})\]`) // "[Season 02] Show"
+	reAlong     = regexp.MustCompile(`\s\+\s.*$`)                                // "Show + Especial"
+	reParenYear = regexp.MustCompile(`\(((?:19|20)\d{2})\)`)                     // "Show (2018)"
+	reYear      = regexp.MustCompile(`^\s*[\[(](\d{4})(?:\.\d+)?[\])]`)
+	reBrackets  = regexp.MustCompile(`\[[^\]]*\]`)
+	reTagged    = regexp.MustCompile(`(?i)\([^)]*(?:\d{3,4}p|\bBD\b|\bDVD\b|blu-?ray|\bWEB\b|HEVC|x26[45]|\bTV\b)[^)]*\)`)
 )
 
-// clean takes the year and the release tags off a folder's name.
+// Title is what a folder's name says it is of, and the year, 0 when it has
+// none: "3. Show 2nd Season (2018) [BD]" gives "Show 2nd Season".
+func Title(folder string) (name string, year int) { return clean(folder) }
+
+// clean takes the year, the release tags and what comes along ("+ Especial")
+// off a folder's name.
 func clean(folder string) (name string, year int) {
 	if m := reYear.FindStringSubmatch(folder); m != nil {
 		year, _ = strconv.Atoi(m[1])
+	} else if m := reParenYear.FindStringSubmatch(folder); m != nil {
+		year, _ = strconv.Atoi(m[1])
 	}
-	name = reBrackets.ReplaceAllString(folder, " ")
+	name = reIndex.ReplaceAllString(folder, "")
+	name = reTagSeason.ReplaceAllString(name, " $1 ")
+	name = reBrackets.ReplaceAllString(name, " ")
 	name = reYear.ReplaceAllString(name, " ")
 	name = reTagged.ReplaceAllString(name, " ")
+	name = reParenYear.ReplaceAllString(name, " ")
+	name = reAlong.ReplaceAllString(name, "")
 	return strings.Trim(strings.Join(strings.Fields(strings.ReplaceAll(name, "_", " ")), " "), " -–"), year
 }
 
@@ -165,7 +210,7 @@ var (
 
 func parse(name string) title {
 	t := title{season: 1, part: 1}
-	words := wordsOf(name)
+	words := wordsOf(reParenYear.ReplaceAllString(name, " "))
 	number := func(i int) int {
 		if i < 0 || i >= len(words) {
 			return 0
@@ -189,6 +234,9 @@ func parse(name string) title {
 			n, _ := strconv.Atoi(m[1])
 			mark(&t.season, n)
 			i++
+		case m != nil && i > 0 && i == len(words)-1: // "Show 2nd"
+			n, _ := strconv.Atoi(m[1])
+			mark(&t.season, max(1, n))
 		case number(i) > 0 && next == "temporada":
 			mark(&t.season, number(i))
 			i++
@@ -203,7 +251,7 @@ func parse(name string) title {
 			mark(&t.season, max(1, n))
 		case i > 0 && i == len(words)-1 && romans[w] > 0:
 			mark(&t.season, romans[w])
-		case i > 0 && i == len(words)-1 && number(i) > 1 && number(i) < 10:
+		case i > 0 && i == len(words)-1 && number(i) > 1 && number(i) < 10 && !kindWords[words[i-1]]: // "Movie 3" isn't a season
 			mark(&t.season, number(i))
 		default:
 			t.words = append(t.words, w)
@@ -252,10 +300,13 @@ func ordinal(n int) string {
 
 // media is one anime of an AniList answer.
 type media struct {
+	IDMal     int64  `json:"idMal"`
+	Type      string `json:"type,omitempty"`
 	Format    string `json:"format"`
 	Episodes  int    `json:"episodes"`
 	StartDate struct {
-		Year int `json:"year"`
+		Year  int `json:"year"`
+		Month int `json:"month"`
 	} `json:"startDate"`
 	Title struct {
 		Romaji  string `json:"romaji"`
@@ -265,14 +316,38 @@ type media struct {
 	CoverImage struct {
 		Large string `json:"large"`
 	} `json:"coverImage"`
+	Relations *relations `json:"relations,omitempty"`
 }
 
-// pick is the anime a name and year are about. A title has to be the same,
-// or hold every word of the name and be of the same year; the season has to
-// agree either way. Taking none is better than another season's cover.
-func pick(name string, year int, found []media) (Season, bool) {
+type relations struct {
+	Edges []struct {
+		RelationType string `json:"relationType"`
+		Node         media  `json:"node"`
+	} `json:"edges"`
+}
+
+// pick is the anime a name and year are about, among those found, or -1. A
+// title has to be the same, or hold every word of the name and be of the same
+// year; the season has to agree either way. Taking none is better than
+// another season's cover.
+func pick(anime catalog.Entry, name string, year int, found []media) int {
 	want := parse(name)
-	best, bestScore := -1, 0
+	isOwn := func(base string) bool {
+		return slices.ContainsFunc(anime.AllTitles(), func(t string) bool { return parse(t).base == base })
+	}
+	// What tells it from the rest of its family: "Show OVA Tomoyo-hen" is
+	// "Show: Tomoyo-hen", while "Show OVA" could be any.
+	own := make(map[string]bool)
+	for _, t := range anime.AllTitles() {
+		for _, w := range parse(t).words {
+			own[w] = true
+		}
+	}
+	telling := slices.DeleteFunc(slices.Clone(want.words), func(w string) bool { return kindWords[w] || own[w] })
+	if !slices.ContainsFunc(telling, func(w string) bool { return len([]rune(w)) >= 4 }) {
+		telling = nil
+	}
+	best, bestScore, told := -1, 0, 0
 	for i, m := range found {
 		got := m.StartDate.Year
 		if year > 0 && got > 0 && (got < year-1 || got > year+1) {
@@ -281,7 +356,19 @@ func pick(name string, year int, found []media) (Season, bool) {
 		score := 0
 		for _, t := range append([]string{m.Title.Romaji, m.Title.English}, m.Synonyms...) {
 			p := parse(t)
-			if t == "" || p.season != want.season || p.part != want.part {
+			if t == "" {
+				continue
+			}
+			if p.season != want.season || p.part != want.part {
+				// "Show Gou [Season 4]" is just "Show Gou": the number is the
+				// folder's, for a season that has a name of its own.
+				if want.marked && !p.marked && p.base == want.base && (year == 0 || year == got) && !isOwn(p.base) {
+					score = max(score, 90)
+				}
+				// Some call "2nd Season" what others call "Part 2".
+				if p.base == want.base && p.season == want.part && p.part == want.season && year == got {
+					score = max(score, 95)
+				}
 				continue
 			}
 			switch {
@@ -289,7 +376,12 @@ func pick(name string, year int, found []media) (Season, bool) {
 				score = max(score, 100)
 			case year > 0 && year == got && holds(p.words, want.words):
 				score = max(score, 50-(len(p.words)-len(want.words)))
+			case (year == 0 || year == got) && holds(p.words, telling):
+				score = max(score, 1)
 			}
+		}
+		if score == 1 {
+			told++
 		}
 		if score > 0 && year == got {
 			score += 10
@@ -298,11 +390,96 @@ func pick(name string, year int, found []media) (Season, bool) {
 			best, bestScore = i, score
 		}
 	}
-	if best < 0 {
-		return Season{}, false
+	if bestScore <= 11 && told > 1 {
+		best = -1 // it could be any of them
 	}
-	m := found[best]
-	return Season{Title: m.Title.Romaji, Image: m.CoverImage.Large, Episodes: m.Episodes, Year: m.StartDate.Year}, true
+	if want.marked && want.part == 1 && (want.base == "" || isOwn(want.base)) && (best < 0 || want.season == 1) {
+		if at := nth(anime, want.season, year, found); at >= 0 {
+			return at
+		}
+	}
+	return best
+}
+
+// nth is the season of that number of an anime whose seasons aren't numbered
+// in their titles ("K-On!", "K-On!!"): the series by when they came out. It
+// gives -1 when titles do have numbers.
+func nth(anime catalog.Entry, season, year int, found []media) int {
+	var series []int
+	for i, m := range found {
+		titles := append([]string{m.Title.Romaji, m.Title.English}, m.Synonyms...)
+		if m.Format != "TV" || m.StartDate.Year == 0 {
+			continue
+		}
+		if p := parse(m.Title.Romaji); p.season > 1 || p.part > 1 {
+			return -1
+		}
+		if slices.ContainsFunc(titles, func(t string) bool {
+			p := parse(t)
+			return slices.ContainsFunc(anime.AllTitles(), func(own string) bool {
+				o := parse(own).base
+				return len(o) > 2 && strings.HasPrefix(p.base, o)
+			})
+		}) {
+			series = append(series, i)
+		}
+	}
+	slices.SortStableFunc(series, func(a, b int) int {
+		x, y := found[a].StartDate, found[b].StartDate
+		return cmp.Or(cmp.Compare(x.Year, y.Year), cmp.Compare(x.Month, y.Month))
+	})
+	if len(series) < season {
+		return -1
+	}
+	if got := found[series[season-1]].StartDate.Year; year > 0 && got != year {
+		return -1
+	}
+	return series[season-1]
+}
+
+func (m media) season() Season {
+	return Season{Title: m.Title.Romaji, Image: m.CoverImage.Large, Episodes: m.Episodes, Year: m.StartDate.Year, MALID: m.IDMal}
+}
+
+// Known is an anime that a folder may turn out to be, such as an entry of
+// the user's MyAnimeList.
+type Known struct {
+	Titles []string
+	Year   int
+	Month  int
+	Series bool // not a film or an OVA
+}
+
+// Among is which of known a folder under the anime's is, or -1. It asks
+// nobody, and doesn't tell the catalog's own entry (IsAnime does).
+func Among(anime catalog.Entry, folder string, known []Known) int {
+	name, year, ok := query(anime, folder)
+	if !ok {
+		return -1
+	}
+	found := make([]media, len(known))
+	for i, k := range known {
+		m := &found[i]
+		m.StartDate.Year, m.StartDate.Month = k.Year, k.Month
+		if k.Series {
+			m.Format = "TV"
+		}
+		if len(k.Titles) > 0 {
+			m.Title.Romaji, m.Synonyms = k.Titles[0], k.Titles[1:]
+		}
+	}
+	return pick(anime, name, year, found)
+}
+
+var kindWords = map[string]bool{"ova": true, "oad": true, "ona": true, "movie": true, "film": true, "filme": true, "special": true, "especial": true, "gekijouban": true}
+
+// Stated is the season number a folder's name has, 0 when it has none.
+func Stated(folder string) int {
+	name, _ := clean(folder)
+	if t := parse(name); t.marked {
+		return t.season
+	}
+	return 0
 }
 
 func holds(words, all []string) bool {
@@ -320,71 +497,202 @@ func holds(words, all []string) bool {
 
 // --- Asking ---
 
-type asked struct {
-	folder, title string
-	year          int
-}
-
-func (a asked) key() string { return strings.ToLower(a.title) + "|" + strconv.Itoa(a.year) }
-
 // Lookup says what the folders under an anime's are, by folder name. Those
 // that are not seasons, or that AniList doesn't know, are left out. What is
 // known from before is returned along with an error.
 func Lookup(ctx context.Context, anime catalog.Entry, folders []string) (map[string]Season, error) {
+	of := make([]Of, len(folders))
+	for i, f := range folders {
+		of[i] = Of{anime, f}
+	}
+	found, err := LookupAll(ctx, of, false)
 	out := make(map[string]Season)
+	for i, f := range folders {
+		if found[i].Title != "" {
+			out[f] = found[i]
+		}
+	}
+	return out, err
+}
+
+// Of is a folder under an anime's.
+type Of struct {
+	Anime  catalog.Entry
+	Folder string
+}
+
+// LookupAll is Lookup for the folders of several anime, in as few requests.
+// What isn't known has no Title. AniList takes only so many requests a
+// minute: with wait, more are made when it says so.
+func LookupAll(ctx context.Context, folders []Of, wait bool) ([]Season, error) {
+	out := make([]Season, len(folders))
 	known := loadCache()
-	var ask []asked
-	seen := make(map[string]bool)
+	var ask []int64
 	for _, f := range folders {
-		t, y, ok := query(anime, f)
-		if !ok || seen[f] {
+		id := f.Anime.MALID
+		if _, _, ok := query(f.Anime, f.Folder); ok && id > 0 && known[id].expired() && !slices.Contains(ask, id) {
+			ask = append(ask, id)
+		}
+	}
+	var err error
+	if len(ask) > 0 {
+		var learned map[int64]family
+		learned, err = families(ctx, ask, wait)
+		if err == nil {
+			saveCache(learned)
+		}
+		for id, f := range learned {
+			if len(f.Members) > 0 || err == nil {
+				known[id] = f
+			}
+		}
+	}
+	for i, f := range folders {
+		name, year, ok := query(f.Anime, f.Folder)
+		if !ok {
 			continue
 		}
-		seen[f] = true
-		a := asked{folder: f, title: t, year: y}
-		if c, ok := known[a.key()]; ok && !c.expired() {
-			if c.Title != "" {
-				out[f] = c.Season
-			}
-			continue
+		members := known[f.Anime.MALID].Members
+		if at := pick(f.Anime, name, year, members); at >= 0 {
+			out[i] = members[at].season()
 		}
-		ask = append(ask, a)
 	}
-	for len(ask) > 0 {
-		batch := ask[:min(len(ask), batchSize)]
-		ask = ask[len(batch):]
-		answers, err := fetch(ctx, batch)
-		if err != nil {
-			return out, err
+	return out, err
+}
+
+const (
+	askAtOnce = 50  // anime in one request, as many as AniList gives in a page
+	maxFamily = 120 // of one anime
+	maxRounds = 6
+)
+
+// kin are the relations that lead to other seasons, films and OVAs, and not
+// to whatever shares a character.
+var kin = map[string]bool{"SEQUEL": true, "PREQUEL": true, "SIDE_STORY": true, "PARENT": true, "ALTERNATIVE": true, "SPIN_OFF": true, "SUMMARY": true, "COMPILATION": true, "CONTAINS": true}
+
+// families finds everything related to each of the anime ids, by their MAL
+// IDs. AniList counts what is looked up, not how much comes with it, so all
+// go together and bring the relations of their relations. With an error, it
+// returns what it had found until then.
+func families(ctx context.Context, ids []int64, wait bool) (map[int64]family, error) {
+	info := make(map[int64]media)
+	links := make(map[int64][]int64)
+	learn := func(m media) {
+		if _, dup := info[m.IDMal]; !dup {
+			bare := m
+			bare.Relations = nil
+			info[m.IDMal] = bare
 		}
-		learned := make(map[string]cached, len(batch))
-		for i, a := range batch {
-			s, ok := pick(a.title, a.year, answers[i])
-			if ok {
-				out[a.folder] = s
+		if m.Relations == nil || links[m.IDMal] != nil {
+			return
+		}
+		to := []int64{}
+		for _, e := range m.Relations.Edges {
+			if e.Node.Type == "ANIME" && e.Node.IDMal > 0 && kin[e.RelationType] {
+				to = append(to, e.Node.IDMal)
 			}
-			learned[a.key()] = cached{Season: s, At: time.Now().Unix()}
 		}
-		saveCache(learned)
+		links[m.IDMal] = to
 	}
-	return out, nil
+	// reach is an anime and what it leads to, nearest first.
+	reach := func(id int64) []int64 {
+		out := []int64{id}
+		seen := map[int64]bool{id: true}
+		for i := 0; i < len(out); i++ {
+			for _, to := range links[out[i]] {
+				if !seen[to] && len(out) < maxFamily {
+					seen[to] = true
+					out = append(out, to)
+				}
+			}
+		}
+		return out
+	}
+
+	asked := make(map[int64]bool)
+	todo := slices.Clone(ids)
+	var err error
+	for round := 0; round < maxRounds && len(todo) > 0 && err == nil; round++ {
+		for len(todo) > 0 && err == nil {
+			batch := todo[:min(len(todo), askAtOnce)]
+			todo = todo[len(batch):]
+			var found []media
+			if found, err = fetchPatiently(ctx, batch, wait); err != nil {
+				break
+			}
+			for _, id := range batch {
+				asked[id] = true
+			}
+			for _, m := range found {
+				learn(m)
+				if m.Relations != nil {
+					for _, e := range m.Relations.Edges {
+						if e.Node.Type == "ANIME" && e.Node.IDMal > 0 && kin[e.RelationType] {
+							learn(e.Node)
+							if e.Node.Relations != nil {
+								for _, f := range e.Node.Relations.Edges {
+									if f.Node.Type == "ANIME" && f.Node.IDMal > 0 && kin[f.RelationType] {
+										learn(f.Node)
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		todo = nil
+		for _, id := range ids {
+			for _, r := range reach(id) {
+				if links[r] == nil && !asked[r] && !slices.Contains(todo, r) {
+					todo = append(todo, r)
+				}
+			}
+		}
+	}
+	out := make(map[int64]family, len(ids))
+	for _, id := range ids {
+		f := family{At: time.Now().Unix(), V: cacheVersion}
+		for _, r := range reach(id) {
+			if m, ok := info[r]; ok {
+				f.Members = append(f.Members, m)
+			}
+		}
+		out[id] = f
+	}
+	return out, err
 }
 
 var client = &http.Client{Timeout: 15 * time.Second}
 
-// fetch searches for every title in one request.
-func fetch(ctx context.Context, batch []asked) ([][]media, error) {
-	var params, fields strings.Builder
-	vars := make(map[string]string, len(batch))
-	for i, a := range batch {
-		fmt.Fprintf(&params, "$s%d:String ", i)
-		fmt.Fprintf(&fields, "s%d:Page(perPage:8){media(search:$s%d,type:ANIME){...m}} ", i, i)
-		vars[fmt.Sprintf("s%d", i)] = a.title
+// errBusy is AniList's answer to too many requests.
+type errBusy struct{ after time.Duration }
+
+func (errBusy) Error() string { return "AniList: pedidos demais por agora" }
+
+// fetchPatiently is fetch that, with wait, asks again when AniList has had
+// too many requests.
+func fetchPatiently(ctx context.Context, ids []int64, wait bool) ([]media, error) {
+	for try := 0; ; try++ {
+		found, err := fetch(ctx, ids)
+		var busy errBusy
+		if !wait || try == 3 || !errors.As(err, &busy) {
+			return found, err
+		}
+		select {
+		case <-time.After(busy.after):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	body, err := json.Marshal(map[string]any{
-		"query":     "query(" + params.String() + "){" + fields.String() + "} fragment m on Media{format episodes startDate{year} title{romaji english} synonyms coverImage{large}}",
-		"variables": vars,
-	})
+}
+
+const relationsQuery = `query($ids:[Int]){Page(perPage:50){media(idMal_in:$ids,type:ANIME){...m relations{edges{relationType node{type ...m relations{edges{relationType node{type ...m}}}}}}}}} ` +
+	`fragment m on Media{idMal format episodes startDate{year month} title{romaji english} synonyms coverImage{large}}`
+
+// fetch gets the anime of the MAL IDs with their relations, two steps away.
+func fetch(ctx context.Context, ids []int64) ([]media, error) {
+	body, err := json.Marshal(map[string]any{"query": relationsQuery, "variables": map[string]any{"ids": ids}})
 	if err != nil {
 		return nil, err
 	}
@@ -399,80 +707,91 @@ func fetch(ctx context.Context, batch []asked) ([][]media, error) {
 		return nil, fmt.Errorf("AniList: %w", err)
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
 		return nil, fmt.Errorf("AniList: %w", err)
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		after, err := strconv.Atoi(resp.Header.Get("Retry-After"))
+		if err != nil {
+			after = 30
+		}
+		return nil, errBusy{time.Duration(min(max(after, 0), 65)) * time.Second}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("AniList: HTTP %d", resp.StatusCode)
 	}
 	var answer struct {
-		Data map[string]*struct {
-			Media []media `json:"media"`
+		Data struct {
+			Page *struct {
+				Media []media `json:"media"`
+			} `json:"Page"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &answer); err != nil {
 		return nil, fmt.Errorf("AniList: %w", err)
 	}
-	out := make([][]media, len(batch))
-	for i := range batch {
-		page := answer.Data[fmt.Sprintf("s%d", i)]
-		if page == nil {
-			return nil, errors.New("AniList: resposta incompleta")
-		}
-		out[i] = page.Media
+	if answer.Data.Page == nil {
+		return nil, errors.New("AniList: resposta incompleta")
 	}
-	return out, nil
+	return answer.Data.Page.Media, nil
 }
 
 // --- Cache ---
 
-// cached is an answer; without a title, AniList knows none.
-type cached struct {
-	Season
-	At int64 `json:"at"`
+// family is an anime with all that is related to it. Without members,
+// AniList doesn't know it.
+type family struct {
+	Members []media `json:"members,omitempty"`
+	At      int64   `json:"at"`
+	V       int     `json:"v,omitempty"`
 }
 
-func (c cached) expired() bool {
+const cacheVersion = 3
+
+func (f family) expired() bool {
+	if f.V != cacheVersion {
+		return true
+	}
 	ttl := foundTTL
-	if c.Title == "" {
+	if len(f.Members) == 0 {
 		ttl = missingTTL
 	}
-	return time.Since(time.Unix(c.At, 0)) > ttl
+	return time.Since(time.Unix(f.At, 0)) > ttl
 }
 
 var cacheMu sync.Mutex
 
 func cachePath() string { return filepath.Join(config.CacheDir(), "seasons.json") }
 
-func loadCache() map[string]cached {
+func loadCache() map[int64]family {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
 	return readCache()
 }
 
-func readCache() map[string]cached {
-	out := make(map[string]cached)
+func readCache() map[int64]family {
+	out := make(map[int64]family)
 	if raw, err := os.ReadFile(cachePath()); err == nil {
 		if json.Unmarshal(raw, &out) != nil {
-			return make(map[string]cached)
+			return make(map[int64]family)
 		}
 	}
 	return out
 }
 
 // saveCache adds what was learned; not being able to only costs asking again.
-func saveCache(learned map[string]cached) {
+func saveCache(learned map[int64]family) {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
 	all := readCache()
-	for k, c := range all {
-		if c.expired() {
+	for k, f := range all {
+		if f.expired() {
 			delete(all, k)
 		}
 	}
-	for k, c := range learned {
-		all[k] = c
+	for k, f := range learned {
+		all[k] = f
 	}
 	if raw, err := json.Marshal(all); err == nil {
 		_ = config.WriteFileSecure(cachePath(), raw)
