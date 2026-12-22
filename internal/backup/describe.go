@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"anicli-tui/internal/archive"
 	"anicli-tui/internal/transfer"
 )
 
@@ -131,4 +132,123 @@ func (c Copy) Summary() string {
 		return fmt.Sprintf("%s em %d cópias iguais", transfer.FormatBytes(c.Size), len(c.Containers))
 	}
 	return fmt.Sprintf("%s repetidos em %d contêineres", transfer.FormatBytes(c.Size), len(c.Containers))
+}
+
+// Summary is one line on a release.
+func (r Release) Summary() string { return r.describe() }
+
+func (s *Share) describe() string {
+	eps := strconv.Itoa(len(s.Episodes)) + " ep"
+	if n := len(s.extras); n > 0 {
+		eps += " + " + count(n, "extra", "extras")
+	}
+	parts := []string{eps, transfer.FormatBytes(s.Size)}
+	if s.Release != "" {
+		parts = append(parts, s.Release)
+	}
+	return strings.Join(parts, " · ")
+}
+
+// ShortTarget is a container's name with its folder in the backup, which
+// tells it from another of the same name.
+func ShortTarget(target string) string {
+	if _, rel, ok := archive.BackupRemoteOf(target); ok {
+		target = rel
+	}
+	return strings.TrimSuffix(target, ".tar.enc")
+}
+
+// ShortTargets is ShortTarget for a list of them.
+func ShortTargets(ts []string) string {
+	names := make([]string, len(ts))
+	for i, t := range ts {
+		names[i] = ShortTarget(t)
+	}
+	return and(names)
+}
+
+func and(names []string) string {
+	if n := len(names); n > 1 {
+		return strings.Join(names[:n-1], ", ") + " e " + names[n-1]
+	}
+	return strings.Join(names, "")
+}
+
+// name is the season with how much of it there is.
+func (s SeasonFate) name() string {
+	if s.Group.Want == 1 && s.Has == 1 { // a film
+		return s.Group.Name()
+	}
+	return fmt.Sprintf("%s (%d ep)", s.Group.Name(), s.Has)
+}
+
+// Lines say what becomes of what a container has, the losses first: ✗ is
+// nowhere else, ! may be missed, ✓ stays in the backup and ? isn't known.
+// They don't say "only here": it may be in another that goes too.
+func (f Fate) Lines() []string {
+	switch {
+	case f.Changed:
+		return []string{"? Mudou depois que foi lido, então não sei o que há nele. D lê de novo."}
+	case f.Container.Err != "":
+		return []string{"? Não deu para ler o que há nele: " + f.Container.Err}
+	case !f.Container.Read:
+		return []string{"? Ainda não foi lido, então não sei o que há nele. D lê o backup."}
+	}
+	var only, some, stay []string
+	same := make(map[string][]string) // where -> what
+	var places []string
+	for _, s := range f.Seasons {
+		switch {
+		case len(s.Lost) == s.Has:
+			only = append(only, s.name())
+		case len(s.Lost) > 5:
+			some = append(some, fmt.Sprintf("✗ %s: você perde %d deles", s.name(), len(s.Lost)))
+		case len(s.Lost) > 0:
+			some = append(some, fmt.Sprintf("✗ %s: você perde ep %s", s.name(), strings.Join(s.Lost, ", ")))
+		case s.Other == nil:
+			in := ShortTargets(s.In)
+			if same[in] == nil {
+				places = append(places, in)
+			}
+			same[in] = append(same[in], s.name())
+		default:
+			stay = append(stay, fmt.Sprintf("✓ %s: fica outra versão em %s: %s", s.name(), ShortTargets(s.In), s.Other.describe()))
+		}
+	}
+	var out []string
+	if len(only) > 0 {
+		out = append(out, "✗ Você perde: "+and(only))
+	}
+	out = append(out, some...)
+	if f.Extras > 0 {
+		out = append(out, "! Você perde "+count(f.Extras, "extra", "extras")+" (aberturas, especiais, menus)")
+	}
+	if f.Other > 0 {
+		out = append(out, "! "+transfer.FormatBytes(f.Other)+" não são vídeo (músicas, capas): isso não foi comparado")
+	}
+	for _, in := range places {
+		out = append(out, "✓ Igual em "+in+": "+and(same[in]))
+	}
+	if out = append(out, stay...); len(out) == 0 {
+		out = []string{"? Nenhum vídeo nele."}
+	}
+	return out
+}
+
+// Short is what goes for good with a container, in one line.
+func (f Fate) Short() string {
+	if !f.Container.Read {
+		return ""
+	}
+	var only []string
+	for _, s := range f.Seasons {
+		if n := len(s.Lost); n > 0 {
+			s.Has = n
+			only = append(only, s.name())
+		}
+	}
+	if len(only) == 0 {
+		return "✓ Os episódios dele também estão em outro"
+	}
+	return "✗ Sem ele, você perde " + and(only)
 }

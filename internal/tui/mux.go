@@ -1050,6 +1050,7 @@ func (m *Model) startMux() {
 	})
 	// A job taken off the queue never runs: its plan is closed here.
 	m.jobsMu.Lock()
+	job.uses = slices.Concat(s.src[:]...)
 	cancel := job.Cancel
 	job.Cancel = func() {
 		cancel()
@@ -1592,12 +1593,12 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 	}
 	lines = append(lines, "")
 
-	focusLine := -1
+	keep := inView{first: -1, top: s.focus == s.fields()[0]}
 	add := func(f muxField, text string) {
 		st, mark := styleMuted, "  "
 		if f == s.focus {
 			st, mark = styleAccent, "› "
-			focusLine = len(lines)
+			keep.first, keep.last = len(lines), len(lines)
 		}
 		lines = append(lines, st.Render(mark+text))
 	}
@@ -1618,9 +1619,6 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 		in.Width = max(12, innerW-3)
 		add(f, text)
 		lines = append(lines, "  "+inputView(*in))
-		if f == s.focus {
-			focusLine++
-		}
 	}
 	source := func(f muxField, name, none string) {
 		role, _ := f.role()
@@ -1663,7 +1661,7 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 		if f == s.focus && s.typing {
 			s.typeIn.Width = max(12, innerW-5)
 			lines = append(lines, styleAccent.Render("  + ")+inputView(s.typeIn))
-			focusLine = len(lines) - 1
+			keep.first = len(lines) - 1
 		}
 	}
 
@@ -1771,6 +1769,9 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 			lines = append(lines, "")
 			add(f, "▶ Conferir os pares")
 		}
+		if f == s.focus {
+			keep.last = len(lines) - 1
+		}
 	}
 
 	wide := innerW >= 56
@@ -1795,7 +1796,7 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 	case s.focus == mfOutput, s.focus == mfAudioKeep, s.focus == mfSubsKeep, s.focus == mfJoint, s.focus == mfForce, s.focus == mfIfExists, s.focus == mfCovers:
 		hint = "␣ Trocar · ↵ Conferir · Esc"
 	}
-	return m.renderScrollableModal(w, h, boxW, muxTitle, lines, hint, focusLine)
+	return m.renderListModal(w, h, boxW, muxTitle, lines, hint, keep)
 }
 
 func (m *Model) viewMuxChecking(w, h, boxW, innerW int) string {
@@ -1855,7 +1856,7 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 	}
 	lines = append(lines, "")
 
-	focusStart, focusEnd := -1, -1
+	keep := inView{first: -1, top: s.cur == 0}
 	rowW := max(10, innerW-2)
 	leftOut := false
 	for i := range v.rows {
@@ -1896,7 +1897,7 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 			continue
 		}
 
-		focusStart = len(lines)
+		keep.first = len(lines)
 		block := func(st lipgloss.Style, indent, text string, maxLines int) {
 			for li, l := range strings.Split(wrapWords(text, rowW-len(indent)), "\n") {
 				if maxLines > 0 && li >= maxLines {
@@ -1927,21 +1928,9 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 			}
 			block(styleAmber, "  ", what, 2)
 		}
-		focusEnd = len(lines) - 1
+		keep.last = len(lines) - 1
 	}
 
-	// Keep the whole focused block in view, as the playback window does.
-	if focusStart >= 0 {
-		avail := max(2, h-2-modalPadV(h)*2)
-		switch {
-		case s.cur == 0 && focusEnd < avail:
-			m.modalScroll = 0 // with the summary above it
-		case focusStart < m.modalScroll:
-			m.modalScroll = max(0, focusStart-1)
-		case focusEnd >= m.modalScroll+avail:
-			m.modalScroll = max(0, min(focusStart, focusEnd+1-avail))
-		}
-	}
 	verb := "Mesclar"
 	if s.req.stream {
 		verb = "Enviar"
@@ -1955,7 +1944,7 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 	} else if total > 0 {
 		hint = "t Faixas · Esc Voltar às fontes"
 	}
-	return m.renderScrollableModal(w, h, boxW, "Conferir pares", lines, hint, -1)
+	return m.renderListModal(w, h, boxW, "Conferir pares", lines, hint, keep)
 }
 
 // viewMuxPick lists every track the sources offer. A mark counts for all the
@@ -1970,7 +1959,7 @@ func (m *Model) viewMuxPick(w, h, boxW, innerW int) string {
 		}
 	}
 	lines := wrapped(styleDim, "Vale para todos os episódios. "+glyphStar+" é a faixa padrão.", innerW, 0)
-	focus := -1
+	keep := inView{first: -1, top: s.pickCur == 0}
 	for i, r := range rows {
 		if i == 0 || rows[i-1].kind != r.kind {
 			name := "Áudio"
@@ -2002,7 +1991,7 @@ func (m *Model) viewMuxPick(w, h, boxW, innerW int) string {
 			lines = append(lines, "    "+markSt.Render(mark)+" "+st.Render(truncW(name, max(8, innerW-6-ansi.StringWidth(tail))))+styleAmber.Render(tail))
 			continue
 		}
-		focus = len(lines)
+		keep.first = len(lines)
 		rowW := max(10, innerW-4)
 		for li, l := range strings.Split(wrapWords(mark+" "+name+tail, rowW), "\n") {
 			if li == 4 {
@@ -2010,15 +1999,13 @@ func (m *Model) viewMuxPick(w, h, boxW, innerW int) string {
 			}
 			lines = append(lines, styleAccent.Render("  ┃ ")+styleRowFocused.Width(rowW).Render(l))
 		}
-	}
-	if s.pickCur == 0 {
-		focus = 0 // with the explanation above it
+		keep.last = len(lines) - 1
 	}
 	hint := "␣ Trocar · d Padrão · Esc"
 	if innerW >= 56 {
 		hint = "Espaço Pôr/tirar · d Padrão · Enter/Esc Voltar aos pares"
 	}
-	return m.renderScrollableModal(w, h, boxW, "Escolher faixas", lines, hint, focus)
+	return m.renderListModal(w, h, boxW, "Escolher faixas", lines, hint, keep)
 }
 
 // muxTrackSource names the source of a track as the form does.

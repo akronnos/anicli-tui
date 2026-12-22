@@ -21,7 +21,7 @@ func wrapStyled(line string, w int) []string {
 	}
 	plain := []rune(ansi.Strip(line))
 	indent := 0
-	for indent < len(plain) && strings.ContainsRune(" >›»•↳⚠✗✓", plain[indent]) {
+	for indent < len(plain) && strings.ContainsRune(" >›»•↳⚠✗✓!?", plain[indent]) {
 		indent++
 	}
 	if rest := string(plain[indent:]); strings.HasPrefix(rest, "[ ] ") || strings.HasPrefix(rest, "[✓] ") {
@@ -67,16 +67,19 @@ func wrapStyled(line string, w int) []string {
 
 // wrapLines wraps the lines of a window and moves the pinned one along,
 // giving its first and last line.
-func wrapLines(lines []string, w, pin int) (out []string, first, last int) {
-	first, last = pin, pin
+func wrapLines(lines []string, w int, keep inView) ([]string, inView) {
+	var out []string
+	at := keep
 	for i, ln := range lines {
-		at := len(out)
+		if i == keep.first {
+			at.first = len(out)
+		}
 		out = append(out, wrapStyled(ln, w)...)
-		if i == pin {
-			first, last = at, len(out)-1
+		if i == keep.last {
+			at.last = len(out) - 1
 		}
 	}
-	return out, first, last
+	return out, at
 }
 
 // cardLines renders text under the title of a card, at most n lines of it.

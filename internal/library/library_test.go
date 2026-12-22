@@ -290,20 +290,14 @@ func TestContainerIsClosedWhenNobodyReadsIt(t *testing.T) {
 	remote := ":local:" + t.TempDir()
 	upload(t, remote, "Show", map[string][]byte{"ep01.mkv": ep})
 	l.from = Sources{RemoteDir: remote, Password: key}
-	open := func() (n int) {
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		for src := range l.opened {
-			src.mu.Lock()
-			if src.lib != nil {
-				n++
-			}
-			src.mu.Unlock()
-		}
-		return n
+	if got := l.Open(); len(got) != 0 {
+		t.Errorf("open before anyone asked: %q", got)
 	}
 	l.wantBytes("/Backup/Letra S/Show/ep01.mkv", ep)
-	for deadline := time.Now().Add(5 * time.Second); open() > 0; time.Sleep(10 * time.Millisecond) {
+	if got := l.Open(); len(got) > 1 || len(got) == 1 && got[0] != remote+"/Letra S/Show.tar.enc" {
+		t.Errorf("open: %q", got)
+	}
+	for deadline := time.Now().Add(5 * time.Second); len(l.Open()) > 0; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("still open")
 		}

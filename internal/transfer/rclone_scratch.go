@@ -147,7 +147,7 @@ func (s *RcloneScratchSession) Cleanup() {
 		defer cancel()
 		args := []string{"purge"}
 		args = append(args, s.rcloneFlags...)
-		args = append(args, s.scratchDir)
+		args = append(args, "--drive-use-trash=false", s.scratchDir) // the trash takes space too
 		_ = childproc.Run(exec.CommandContext(ctx, s.rcloneBin, args...))
 	})
 }

@@ -115,9 +115,11 @@ type Report struct {
 	Partial []Anime // in the backup, with something missing
 	Whole   []Anime
 	Copies  []Copy
-	Unread  []Container
-	Size    int64
-	Warning string
+	// Versions are seasons in more than one release.
+	Versions []Versions
+	Unread   []Container
+	Size     int64
+	Warning  string
 
 	items   map[int64]Item
 	folders map[string]*Anime
@@ -132,9 +134,8 @@ func (inv *Inventory) Report(matched []mal.MatchedAnime, want func(status string
 	r := &Report{Warning: inv.Warning, items: make(map[int64]Item), folders: make(map[string]*Anime), ids: make(map[int64]*Anime), titles: make(map[string][]titled), inv: inv}
 	taken := inv.assign(matched, r.items)
 
-	by := make(map[string]Container, len(inv.Containers))
+	by := inv.byTarget()
 	for _, c := range inv.Containers {
-		by[c.Target] = c
 		r.Size += c.Size
 		if !c.Read {
 			r.Unread = append(r.Unread, c)
@@ -213,7 +214,7 @@ func (inv *Inventory) Report(matched []mal.MatchedAnime, want func(status string
 	slices.SortStableFunc(r.Missing, func(a, b Anime) int { return cmp.Or(cmp.Compare(b.Score, a.Score), name(a, b)) })
 	slices.SortStableFunc(r.Partial, name)
 	slices.SortStableFunc(r.Whole, name)
-	r.Copies = copies(inv.Containers)
+	r.Copies, r.Versions = copies(inv.Containers), inv.versions()
 	return r
 }
 
@@ -381,15 +382,11 @@ func (inv *Inventory) assign(matched []mal.MatchedAnime, items map[int64]Item) m
 
 // copies finds the videos that are in more than one container.
 func copies(cs []Container) []Copy {
-	type video struct {
-		name string
-		size int64
-	}
 	in := make(map[video][]int)
 	var order []video
 	for i, c := range cs {
 		for _, f := range c.Files {
-			v := video{strings.ToLower(path.Base(f.Path)), f.Size}
+			v := f.video()
 			if at := in[v]; len(at) == 0 {
 				order = append(order, v)
 			} else if at[len(at)-1] == i {

@@ -1060,6 +1060,9 @@ func (m *Model) viewModal(w, h int) string {
 	case ModalQueuePass:
 		return m.viewQueuePassModal(w, h, boxW, innerW)
 
+	case ModalDelete:
+		return m.viewDeleteModal(w, h, boxW, innerW)
+
 	case ModalCover:
 		return m.viewCoverModal(w, h)
 

@@ -227,33 +227,50 @@ func remoteOf(p string) string {
 	return p
 }
 
-// Space is how much room a remote has, in bytes. What it doesn't tell is < 0.
-type Space struct{ Free, Total int64 }
+// Space is how much room a remote has, in bytes. What it doesn't tell is -1.
+// What is in the trash is part of what is used. One over its limit, which
+// happens when a paid plan ends, uses more than its total and has none free.
+type Space struct{ Free, Total, Used, Trashed int64 }
+
+// Over reports whether more is there than the remote has room for.
+func (s Space) Over() bool { return s.Total > 0 && s.Used > s.Total }
+
+func (s Space) String() string {
+	trash := ""
+	if s.Trashed >= 1<<30 { // enough to be worth emptying
+		trash = " · " + transfer.FormatBytes(s.Trashed) + " na lixeira"
+	}
+	switch {
+	case s.Over():
+		return fmt.Sprintf("acima do limite, não aceita envios: %s em uso de %s%s", transfer.FormatBytes(s.Used), transfer.FormatBytes(s.Total), trash)
+	case s.Free < 0:
+		return "espaço livre desconhecido"
+	case s.Total > 0:
+		return transfer.FormatBytes(s.Free) + " livres de " + transfer.FormatBytes(s.Total) + trash
+	}
+	return transfer.FormatBytes(s.Free) + " livres" + trash
+}
 
 // RemoteSpace asks a remote for its room. Not every one can tell.
 func RemoteSpace(ctx context.Context, remote, rcloneBin string, rcloneFlags []string) (Space, error) {
+	s := Space{-1, -1, -1, -1}
 	bin, err := resolveRcloneBin(rcloneBin)
 	if err != nil {
-		return Space{-1, -1}, err
+		return s, err
 	}
 	args := append([]string{"about", "--json"}, filterReadFlags(rcloneFlags)...)
 	out, err := childproc.Output(exec.CommandContext(ctx, bin, append(args, remote)...))
 	if err != nil {
-		return Space{-1, -1}, fmt.Errorf("rclone about: %w", err)
+		return s, fmt.Errorf("rclone about: %w", err)
 	}
-	about := struct {
-		Free  *int64 `json:"free"`
-		Total *int64 `json:"total"`
-	}{}
+	var about struct{ Free, Total, Used, Trashed *int64 }
 	if err := json.Unmarshal(out, &about); err != nil {
-		return Space{-1, -1}, fmt.Errorf("rclone about: %w", err)
+		return s, fmt.Errorf("rclone about: %w", err)
 	}
-	s := Space{-1, -1}
-	if about.Free != nil {
-		s.Free = *about.Free
-	}
-	if about.Total != nil {
-		s.Total = *about.Total
+	for to, from := range map[*int64]*int64{&s.Free: about.Free, &s.Total: about.Total, &s.Used: about.Used, &s.Trashed: about.Trashed} {
+		if from != nil {
+			*to = max(0, *from)
+		}
 	}
 	return s, nil
 }
@@ -267,12 +284,15 @@ const spaceWait = 20 * time.Second
 func checkSpace(ctx context.Context, target string, plan paths.Plan, opts transfer.StreamOptions) error {
 	remotes := BackupRemotes()
 	dest, _, ok := BackupRemoteOf(target)
-	if !ok || len(remotes) < 2 || opts.Reencode.Enabled { // sizes are only known once encoded
+	if !ok || len(remotes) < 2 {
 		return nil
 	}
 	var need int64
 	for _, it := range plan.Items {
 		need += max(0, it.Size)
+	}
+	if opts.Reencode.Enabled { // what it will take is only known once encoded
+		need = 1
 	}
 	ctx, cancel := context.WithTimeout(ctx, spaceWait)
 	defer cancel()
@@ -298,7 +318,14 @@ func checkSpace(ctx context.Context, target string, plan paths.Plan, opts transf
 	if len(others) > 0 {
 		hint = "escolha outro remoto para este envio: " + strings.Join(others, ", ")
 	}
-	return fmt.Errorf("não cabe em %s: o envio tem %s e há %s livres; %s", dest, transfer.FormatBytes(need), transfer.FormatBytes(s.Free), hint)
+	why := fmt.Sprintf("o envio tem %s e há %s livres", transfer.FormatBytes(need), transfer.FormatBytes(s.Free))
+	switch {
+	case s.Over():
+		why = fmt.Sprintf("ele está acima do limite (%s em uso de %s) e não aceita envios", transfer.FormatBytes(s.Used), transfer.FormatBytes(s.Total))
+	case opts.Reencode.Enabled:
+		why = "não há espaço livre"
+	}
+	return fmt.Errorf("não cabe em %s: %s; %s", dest, why, hint)
 }
 
 // additionDir is the folder that the next part of container goes to: on the

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"anicli-tui/internal/seasons"
@@ -20,6 +21,25 @@ func TestMain(m *testing.M) {
 	os.Setenv("ANICLI_DATA_DIR", filepath.Join(dir, "data"))
 	os.Setenv("ANICLI_CONFIG_DIR", filepath.Join(dir, "config"))
 	os.Setenv("ANICLI_CACHE_DIR", filepath.Join(dir, "cache"))
+	// Keys delete things: never on the user's remotes...
+	os.Setenv("RCLONE_CONFIG", filepath.Join(dir, "rclone.conf"))
+	if err := os.WriteFile(filepath.Join(dir, "rclone.conf"), nil, 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	// ...nor on this device, but for what a test put in its own folder.
+	tmp, err := filepath.EvalSymlinks(os.TempDir())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	removeAll = func(p string) error {
+		real, err := filepath.EvalSymlinks(filepath.Dir(p)) // no way out through a link either
+		if err != nil || filepath.Clean(p) != p || !strings.HasPrefix(real+"/", tmp+"/Test") {
+			panic("a test would delete " + p)
+		}
+		return os.RemoveAll(p)
+	}
 	seasons.APIURL = "http://127.0.0.1:1" // tests that look seasons up serve them
 	code := m.Run()
 	os.RemoveAll(dir)

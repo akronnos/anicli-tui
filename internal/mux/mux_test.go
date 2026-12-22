@@ -34,12 +34,16 @@ import (
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "anicli-test-cache-")
 	if err == nil {
-		_ = os.Setenv("ANICLI_CACHE_DIR", dir)
+		err = os.WriteFile(filepath.Join(dir, "rclone.conf"), nil, 0o600)
 	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Setenv("ANICLI_CACHE_DIR", dir)
+	os.Setenv("RCLONE_CONFIG", filepath.Join(dir, "rclone.conf")) // never the user's remotes
 	code := m.Run()
-	if err == nil {
-		_ = os.RemoveAll(dir)
-	}
+	os.RemoveAll(dir)
 	os.Exit(code)
 }
 

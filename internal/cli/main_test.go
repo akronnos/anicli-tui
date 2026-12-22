@@ -13,6 +13,10 @@ import (
 // TestMain keeps the commands away from the user's settings, account and
 // cache. A small catalog is there already, so that none is downloaded.
 func TestMain(m *testing.M) {
+	if os.Getenv("ANICLI_TESTS") != "" { // started by a test, whose folder it has
+		os.Exit(m.Run())
+	}
+	os.Setenv("ANICLI_TESTS", "1")
 	dir, err := os.MkdirTemp("", "anicli-cli-test-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -21,6 +25,11 @@ func TestMain(m *testing.M) {
 	os.Setenv("ANICLI_DATA_DIR", filepath.Join(dir, "data"))
 	os.Setenv("ANICLI_CONFIG_DIR", filepath.Join(dir, "config"))
 	os.Setenv("ANICLI_CACHE_DIR", filepath.Join(dir, "cache"))
+	os.Setenv("RCLONE_CONFIG", filepath.Join(dir, "rclone.conf")) // never the user's remotes
+	if err := os.WriteFile(filepath.Join(dir, "rclone.conf"), nil, 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	seasons.APIURL = "http://127.0.0.1:1" // tests that look seasons up serve them
 	code := 1
 	if err := catalog.SaveCache([]catalog.Entry{{ID: 1, Name: "Frieren", Path: "Animes/Letra F", Title: "Frieren"}}); err != nil {

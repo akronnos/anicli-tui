@@ -46,7 +46,7 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
   - **Sincronia automática**: o atraso de cada episódio é medido comparando o áudio das fontes com o do vídeo (até uma dublagem contra o original), e episódios de cortes diferentes ficam de fora, com o minuto em que a sincronia muda.
   - **Predefinições** guardam quais faixas tirar de cada fonte; `dual` já vem pronta (áudio japonês do vídeo, português da outra fonte e as legendas das duas), e na TUI só resta escolher os dois itens.
 - **Comparar fontes (`anicli compare` / tecla `F`)**: mostra o que cada versão de um anime oferece (vídeo, áudios, legendas, episódios, tamanho e nota), lendo um episódio de cada uma, inclusive de torrents. Também acha outras versões no Nyaa e no AnimeTosho e sugere o que juntar com o `mux`. [Como funciona](#comparar-fontes).
-- **Situação do backup (`anicli backup` / tecla `D`)**: compara o que há nos `.tar.enc` com a sua lista do MyAnimeList e mostra o que você completou e não guardou, as temporadas e os episódios que faltam, e o que está guardado duas vezes. O que já está no backup ganha um `☁` no Acervo, no Catálogo, na busca e na aba MAL. [Como funciona](#situação-do-backup).
+- **Situação do backup (`anicli backup` / tecla `D`)**: compara o que há nos `.tar.enc` com a sua lista do MyAnimeList e mostra o que você completou e não guardou, as temporadas e os episódios que faltam, e o que está guardado duas vezes, igual ou em outra versão. O que já está no backup ganha um `☁` no Acervo, no Catálogo, na busca e na aba MAL. [Como funciona](#situação-do-backup).
 - **Integração MyAnimeList (`anicli mal` / aba `[4] MAL`)**:
   - OAuth2 PKCE + cruzamento multi-camada entre sua lista MAL, títulos alternativos e relações de franquia Jikan (continuações, filmes, OVAs, especiais) e o índice de pastas na nuvem (`cloud_folders.json`); inclui filtros por status (`a`/`p`/`C`/`h`/`x`/`t`), ordenação (`S`), filtro Anitsu/Local (`o`/`O`), exportação (`E`) e edição direta (`m` / `anicli mal update`).
 - **Inspeção e Tamanho (`anicli inspect` / `anicli size`)**:
@@ -117,7 +117,7 @@ GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
 ./anicli compare "Animes/Letra F/Frieren" --search              # compara também os melhores do Nyaa/AnimeTosho
 ./anicli compare --query "Sousou no Frieren" --top 0            # só lista os lançamentos achados
 
-# Situação do backup: o que falta da lista do MAL, o que está incompleto, o que está repetido
+# Situação do backup: o que falta da lista do MAL, o que está incompleto, o que está repetido ou em duas versões
 ./anicli backup
 ./anicli backup --missing --status watching
 ./anicli backup --status all --json
@@ -244,12 +244,13 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `V` | Ver a capa do anime em foco ampliada (`↑↓`/roda do mouse: anterior/próximo; `Esc` ou `V` fecha) |
 | `L` / `Tab` *(Seleção)* · `Ctrl+L` *(D/S)* | Editor em árvore de layout (`n` nova pasta, `r` renomear, `m` mover, `u` subir nível, `W` agrupar, `R` restaurar) |
 | `n` / `R` *(Local/Remoto)* | Criar nova pasta / renomear arquivo ou pasta no disco local ou remoto rclone |
+| `x` *(Local/Remoto)* | Apagar os marcados, ou o que está em foco: mostra antes o que se perde e pergunta (veja [abaixo](#apagar)) |
 | `m` | Editar entrada no MAL ou mover/renomear destino (`=>`) na Seleção (`Tab`/`↑↓` sugere) |
 | `a`/`p`/`C`/`h`/`x`/`t` *(MAL)* | Filtrar lista MAL (Assistindo, Planejado, Completo, Em pausa, Dropado, Todos) · `S` ordena · `E` exporta |
 | `d` / `s` / `S` / `v` / `w` | Baixar (abre opções de capa/OST/FFmpeg) / Stream `.tar.enc` (`S` opções) / baixar capas / salvar lista |
 | `Y` / `y` *(Listas/Login)* | Sync criptografado do aplicativo (listas, configurações e sessões via rclone) |
 | `W` *(Login)* / `Enter` | Entrar no World Cloud (público, sem login) / Entrar com Discord OAuth |
-| `o` *(Remoto)* | Remotos do backup: ver o espaço livre, adicionar, tirar e escolher o padrão |
+| `o` *(Remoto)* | Remotos do backup: ver o espaço livre e o que está na lixeira, adicionar, tirar e escolher o padrão |
 | `p` / `i` / `r` / `v` / `O` / `g` *(Remoto)* | Espiar `.tar.enc` / inspecionar / restaurar (c/ capas & OST) / baixar capa / baixar capa+OST / trocar pasta |
 | `P` | **Assistir** no player externo: no episódio em foco toca dele em diante (com os próximos da pasta); também pastas, seleção, listas, Catálogo, MAL, Nyaa, Remoto e Peek (`.tar.enc`/torrent). Na janela ▶: `Enter` toca daqui, `o` só este, `y`/`Y` copia URL/playlist, `I` todas as URLs, `x` para, `Esc` deixa em segundo plano |
 | `p` / `x` / `u` / `c` / `Enter` *(Transf.)* | Pausar-retomar / cancelar (ou parar a reprodução ▶) / priorizar fila / limpar concluídas / reabrir a janela ▶ |
@@ -258,7 +259,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `W` | **Continuar assistindo**: o que você está vendo, aqui ou no celular. `Enter` toca o próximo episódio (ou continua o que parou), `m` atualiza o MAL com o que você terminou, `n` deixa o MAL como está, `x` tira o anime da lista (veja [abaixo](#continuar-assistindo)) |
 | `M` | **Juntar faixas** (`mux`): vídeo de um item, áudio e legendas de outros. `M` abre a janela com o item em foco (ou os marcados, inclusive no Peek) em mãos e `Enter` dá um papel a ele; as fontes ficam guardadas enquanto você busca a próxima em outra aba, e a predefinição (`←→` na primeira linha) escolhe as faixas (veja [abaixo](#juntar-faixas-de-arquivos-diferentes-mux)) |
 | `F` | **Comparar fontes**: vídeo, áudio, legendas, tamanho e nota dos itens marcados, ou do item em foco com o que há no Nyaa e no AnimeTosho; `Enter` leva a escolha ao `mux` (veja [abaixo](#comparar-fontes)) |
-| `D` | **Backup**: o que falta da sua lista do MAL, o que está incompleto e o que está repetido. `←→` muda a seção, `Tab` o status do MAL, `Espaço` marca, `s` envia só o que falta, `d` baixa, `F` compara, `f` procura no Nyaa, `r` lê de novo (veja [abaixo](#situação-do-backup)) |
+| `D` | **Backup**: o que falta da sua lista do MAL, o que está incompleto e o que está repetido. `←→` muda a seção, `Tab` o status do MAL, `Espaço` marca, `s` envia só o que falta, `d` baixa, `F` compara, `f` procura no Nyaa, `x` apaga um repetido, `r` lê de novo (veja [abaixo](#situação-do-backup)) |
 | `Ctrl+P` / `:` | Paleta de comandos: busca difusa (sem acentos) por qualquer ação da aba atual, global ou troca de aba |
 | `?` / `Esc` / `q` | Ajuda completa (gerada dos atalhos, aba atual primeiro) / limpar filtro ou fechar modal / sair (pede confirmação se houver transferência ativa) |
 
@@ -332,10 +333,11 @@ Cada download, stream, restauração e envio de capas/OST fica guardado até ter
 
 ## Situação do backup
 
-`D` na TUI (em qualquer aba), ou `anicli backup`, responde a três perguntas: o que você completou e não está no Drive, o que está lá pela metade e o que está lá duas vezes. Nada é alterado no remoto.
+`D` na TUI (em qualquer aba), ou `anicli backup`, responde a três perguntas: o que você completou e não está no Drive, o que está lá pela metade e o que está lá duas vezes. Olhar não altera nada no remoto; só `x` apaga, e pergunta antes.
 
 - **Como ele sabe**: lê o índice de cada `.tar.enc` de todos os remotos do backup, sem baixar os vídeos, e reconhece o anime e a temporada pelas pastas e pelos arquivos de dentro. O nome do contêiner não importa (`TNK.tar.enc` serve). A sua lista vem do MyAnimeList.
-- **Seções** (`←→`): **Faltam** (pela sua nota, da maior para a menor), **Incompletos** (`✗` temporada que falta, `…` episódios que faltam, `?` pasta que não deu para reconhecer), **No backup**, **Repetidos** (onde está cada cópia e o espaço que ela ocupa) e **Não lidos** (outra senha, arquivo incompleto).
+- **Seções** (`←→`): **Faltam** (pela sua nota, da maior para a menor), **Incompletos** (`✗` temporada que falta, `…` episódios que faltam, `?` pasta que não deu para reconhecer), **No backup**, **Repetidos** e **Não lidos** (outra senha, arquivo incompleto). Com pouca altura, como com o teclado do celular aberto, só a seção atual fica no topo, com o status do MAL ao lado, e `?` mostra as teclas.
+- **Repetidos** tem dois grupos: as cópias iguais, com o espaço que ocupam à toa, e as temporadas guardadas em versões diferentes, com os episódios, o tamanho e a release de cada uma. `F` compara as versões (vídeo, áudio, legendas e nota). `✗ Sem ele, você perde…` avisa quando um contêiner tem algo que não está em outro. `Espaço` marca o que você pensa em apagar, e os avisos passam a contar com isso. `x` apaga.
 - **De qual lista** (`Tab`): Completos, Vendo, Planejados ou Todos. Na CLI, `--status`.
 - **Buscar o que falta**: `s` envia e `d` baixa só as temporadas que faltam, quando o anime tem uma pasta para cada uma no Anitsu; com vários marcados (`Espaço`), todos de uma vez. Se parte do anime já está num contêiner só dele, a janela de envio já vem com esse contêiner e esse remoto. O que não está no Anitsu é procurado no Nyaa com `f`.
 - **As marcas**: `☁` é o que está no backup, e `☁½` o que está em parte: falta algum episódio, ou alguma temporada que você já viu ou começou. Dentro da pasta do anime, cada temporada tem a sua. No World Cloud, onde as pastas não têm o número do MAL, vale o título. As marcas aparecem ao abrir o aniCLI, com o que foi lido da última vez, e mudam depois de cada envio.
@@ -385,6 +387,16 @@ Letra F/Frieren.part2.tar.enc    ← o que foi adicionado depois
 - Se o Drive não responde à consulta, o envio para com erro, em vez de supor que o contêiner não existe.
 - Uma parte estragada é avisada e deixada de fora; o resto continua legível, e o que ela tinha volta a contar como faltando.
 
+## Apagar
+
+`x` apaga na aba Remoto (contêineres, com as suas partes, ou pastas inteiras), na aba Local e na seção Repetidos do `D`. Vale para os marcados ou, sem nenhum, para o que está em foco.
+
+- **Antes de perguntar**, a janela mostra o que vai embora e o que se perde. `✗` é o que não está em nenhum outro lugar do backup, `✓` é o que continua lá (e onde), e `!` é o que pode fazer falta, como aberturas e músicas. Com vários marcados, a conta é feita com todos juntos: duas cópias não garantem uma à outra. As cópias em que ela se apoia são conferidas no remoto naquele momento, porque outro aparelho pode ter apagado alguma.
+- **No Google Drive**, vai para a lixeira: dá para recuperar pelo site por 30 dias, mas até lá continua ocupando espaço. `t` muda para apagar de vez, que libera o espaço na hora. Outros serviços podem não ter lixeira, e a janela avisa. Remotos `crypt` e `alias` em cima do Drive também usam a lixeira dele.
+- **No aparelho** não há lixeira. A janela compara os vídeos com o backup, para você saber se já estão guardados.
+- **O que ele não apaga**: a pasta do backup, a pasta de downloads, a sua pasta pessoal, as pastas do próprio aniCLI, discos montados e qualquer pasta que tenha uma delas dentro. Também não apaga o que uma transferência ou o player está usando, nem o que mudou depois que a janela abriu.
+- **O que ele avisa**: que a biblioteca abriu aquilo há pouco (alguém pode estar assistindo no celular), que a fila de transferências ainda precisa dele e, no aparelho, que ele fica fora da pasta de downloads.
+
 ## Backup em vários remotos
 
 Quando o espaço de um remoto acaba, ponha outro no backup, com `anicli remotes add gdrive2:Animes`, com `o` na aba Remoto ou em `9 Config.` › *Outros remotos do backup*. Ele precisa existir no `rclone` (`rclone config`), e a pasta é criada no primeiro envio. Com um remoto só, nada muda.
@@ -392,7 +404,7 @@ Quando o espaço de um remoto acaba, ponha outro no backup, com `anicli remotes 
 - **Juntos na leitura**: a aba Remoto, a biblioteca, `remote ls`, `peek`, `restore` e `play` mostram as pastas de todos como se fossem uma. Na aba Remoto, o que não está só no padrão traz o nome do remoto (`g2`, `gdrive+g2`). `remote ls gdrive2:Animes`, ou com `--remote`, lista só aquele.
 - **Para onde vai um envio**: um anime novo vai para o remoto padrão (★). O que falta de um anime que já está no backup vai para onde ele recebeu a última parte. `--remote`, ou `←→` no destino da janela de envio, escolhe outro só para aquele envio.
 - **Anime dividido**: as [partes](#contêineres-em-partes) de um contêiner podem ficar em remotos diferentes e abrem como um só. Se dois remotos já tinham o mesmo contêiner, os dois também contam como um. `--if-exists replace` deixa só o novo e apaga as partes antigas em todos os remotos.
-- **Espaço**: com mais de um remoto, o envio que não cabe para antes de começar e diz em quais ele cabe (com re-encode ligado, ou num serviço que não informa o espaço, não dá para saber antes).
+- **Espaço**: com mais de um remoto, o envio que não cabe para antes de começar e diz em quais ele cabe (com re-encode ligado, ou num serviço que não informa o espaço, não dá para saber antes). Um remoto acima do limite, como uma conta que perdeu o plano pago, não aceita envio nenhum: a lista de remotos diz isso, e quanto dele está na lixeira.
 - **Remoto fora do ar**: os outros continuam aparecendo e abrindo, com um aviso. Enviar, não: sem ver todos, não dá para saber o que já está no backup. Se ele não volta mais, tire-o com `anicli remotes rm`.
 - **Renomear** mantém cada arquivo no remoto em que está.
 - **Sync**: a lista de remotos é sincronizada; o acesso a eles (`rclone config`) não, e precisa ser feito em cada dispositivo. Trocar o padrão não muda o sync de lugar.

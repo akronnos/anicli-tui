@@ -122,7 +122,7 @@ func (m *Model) startPlay(req playRequest) tea.Cmd {
 	}
 	job, jobCtx := m.addJob(jobKindPlay, "▶ "+label)
 	m.jobsMu.Lock()
-	job.Running = true
+	job.Running, job.uses = true, targets
 	m.jobsMu.Unlock()
 	job.Tracker.SetStage(transfer.StageScanning, "Preparando reprodução…")
 
@@ -739,7 +739,7 @@ func (m *Model) viewPlayModal(w, h, boxW, innerW int) string {
 	}
 	lines = append(lines, "")
 
-	focusStart, focusEnd := -1, -1
+	keep := inView{first: -1, top: p.cur == 0}
 	numW := len(fmt.Sprint(len(items)))
 	rowW := max(10, innerW-2)
 	for i, it := range items {
@@ -750,7 +750,7 @@ func (m *Model) viewPlayModal(w, h, boxW, innerW int) string {
 		sizeStr := transfer.FormatBytes(it.Size)
 		num := fmt.Sprintf("%0*d", numW, i+1)
 		if i == p.cur {
-			focusStart = len(lines)
+			keep.first = len(lines)
 			full := fmt.Sprintf("%s %s %s · %s", markRaw, num, it.Title, sizeStr)
 			for _, wl := range strings.Split(wrapHard(full, rowW), "\n") {
 				lines = append(lines, styleAccent.Render("┃ ")+styleRowFocused.Width(rowW).Render(wl))
@@ -761,7 +761,7 @@ func (m *Model) viewPlayModal(w, h, boxW, innerW int) string {
 				}
 				lines = append(lines, styleAccent.Render("┃ ")+styleRowFocusedMuted.Width(rowW).Render("  "+ul))
 			}
-			focusEnd = len(lines) - 1
+			keep.last = len(lines) - 1
 			continue
 		}
 		nameMax := max(8, innerW-len(sizeStr)-numW-9)
@@ -769,16 +769,6 @@ func (m *Model) viewPlayModal(w, h, boxW, innerW int) string {
 		lines = append(lines, "  "+mark+" "+styleRowNormal.Render(truncW(text, max(8, innerW-4))))
 	}
 
-	// Keep the whole focused block (wrapped title + URL) in view; the
-	// generic pin only guarantees its first line.
-	if focusStart >= 0 {
-		availBody := max(2, h-2-modalPadV(h)*2)
-		if focusStart < m.modalScroll {
-			m.modalScroll = max(0, focusStart-1)
-		} else if focusEnd >= m.modalScroll+availBody {
-			m.modalScroll = max(0, min(focusStart, focusEnd+1-availBody))
-		}
-	}
 	hint := "Ent:▶ o:Só y/Y:URL x:Parar Esc"
 	switch {
 	case innerW >= 64 && len(p.shareAddrs) > 1:
@@ -786,7 +776,7 @@ func (m *Model) viewPlayModal(w, h, boxW, innerW int) string {
 	case innerW >= 56:
 		hint = "Enter:▶ daqui · o:Só este · y/Y:URL/playlist · x:Parar · Esc"
 	}
-	return m.renderScrollableModal(w, h, boxW, title, lines, hint, -1)
+	return m.renderListModal(w, h, boxW, title, lines, hint, keep)
 }
 
 // playJobCard renders a Transferências card for a playback job (live server

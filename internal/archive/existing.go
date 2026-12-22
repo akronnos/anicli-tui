@@ -217,7 +217,7 @@ func Upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 		return fail(err)
 	}
 
-	unlock, err := lockContainer(ctx, onEachRemote(target)[0], func() {
+	unlock, err := lockContainer(ctx, target, func() {
 		tracker.SetStage(transfer.StageScanning, fmt.Sprintf("Esperando outro envio para %s terminar…", name))
 	})
 	if err != nil {
@@ -322,19 +322,9 @@ func (e RemoteEntry) nextPart() int {
 // unlock: two that look at the same time would both become the same part.
 // onWait is called when another one is running.
 func lockContainer(ctx context.Context, target string, onWait func()) (unlock func(), err error) {
-	dir := filepath.Join(config.CacheDir(), "uploads")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return func() {}, nil // better an unguarded upload than none
-	}
-	sum := sha256.Sum256([]byte(target))
-	file := filepath.Join(dir, fmt.Sprintf("%x.lock", sum[:16]))
 	for waited := false; ; waited = true {
-		lk, held, err := filelock.Try(file)
-		if err != nil {
-			return func() {}, nil
-		}
-		if held {
-			return lk.Remove, nil
+		if unlock, free := tryLockContainer(target); free {
+			return unlock, nil
 		}
 		if !waited {
 			onWait()
@@ -345,6 +335,24 @@ func lockContainer(ctx context.Context, target string, onWait func()) (unlock fu
 			return nil, ctx.Err()
 		}
 	}
+}
+
+// tryLockContainer is lockContainer without the wait: free is false while
+// something is sent to target.
+func tryLockContainer(target string) (unlock func(), free bool) {
+	dir := filepath.Join(config.CacheDir(), "uploads")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return func() {}, true // better an unguarded upload than none
+	}
+	sum := sha256.Sum256([]byte(onEachRemote(target)[0]))
+	lk, held, err := filelock.Try(filepath.Join(dir, fmt.Sprintf("%x.lock", sum[:16])))
+	switch {
+	case err != nil:
+		return func() {}, true
+	case !held:
+		return nil, false
+	}
+	return lk.Remove, true
 }
 
 // RenameRemote renames or moves a remote file or directory via `rclone

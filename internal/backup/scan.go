@@ -105,6 +105,23 @@ func save(cs []Container, before map[string]kept) {
 	}
 }
 
+// Forget drops containers that were deleted from what is kept between runs.
+func Forget(targets []string) {
+	known := load()
+	n := len(known)
+	for _, t := range targets {
+		delete(known, t)
+	}
+	if len(known) == n {
+		return
+	}
+	cacheMu.Lock()
+	defer cacheMu.Unlock()
+	if raw, err := json.Marshal(known); err == nil {
+		_ = config.WriteFileSecure(cachePath(), raw)
+	}
+}
+
 // Known is the backup as it was when last read, without asking anyone.
 func Known() []Container {
 	var out []Container

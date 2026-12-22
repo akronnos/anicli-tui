@@ -12,7 +12,6 @@ import (
 
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/config"
-	"anicli-tui/internal/transfer"
 )
 
 func newRemotesCmd() *cobra.Command {
@@ -112,12 +111,10 @@ func printRemotes(ctx context.Context, out io.Writer, s config.Settings) {
 			switch {
 			case errors.Is(err, context.DeadlineExceeded), ctx.Err() != nil:
 				room[i] = "não respondeu"
-			case err != nil, space.Free < 0:
-				room[i] = "espaço desconhecido"
-			case space.Total > 0:
-				room[i] = fmt.Sprintf("%s livres de %s", transfer.FormatBytes(space.Free), transfer.FormatBytes(space.Total))
+			case err != nil:
+				room[i] = "espaço livre desconhecido"
 			default:
-				room[i] = transfer.FormatBytes(space.Free) + " livres"
+				room[i] = space.String()
 			}
 		})
 	}

@@ -13,7 +13,6 @@ import (
 
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/config"
-	"anicli-tui/internal/transfer"
 )
 
 // remotesState is the window with the remotes the backup is spread over.
@@ -86,12 +85,10 @@ func roomLabel(s archive.Space, err error) string {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "não respondeu"
-	case err != nil, s.Free < 0:
+	case err != nil:
 		return "espaço livre desconhecido"
-	case s.Total > 0:
-		return transfer.FormatBytes(s.Free) + " livres de " + transfer.FormatBytes(s.Total)
 	}
-	return transfer.FormatBytes(s.Free) + " livres"
+	return s.String()
 }
 
 // changeRemotes saves a change to the remotes and has the browser start over.
@@ -193,10 +190,10 @@ func (m *Model) viewRemotesModal(w, h, boxW, innerW int) string {
 		styleMuted.Render("Os remotos em que o backup está. Mais de um soma o espaço, e eles aparecem juntos no Remoto e na biblioteca."),
 		"",
 	}
-	focusLine := -1
+	keep := inView{first: -1, top: r.cur == 0 && !r.adding}
 	row := func(i int, text string) {
 		if !r.adding && r.cur == i {
-			focusLine = len(lines)
+			keep.first, keep.last = len(lines), len(lines)
 			lines = append(lines, styleAccent.Render("› "+text))
 		} else {
 			lines = append(lines, styleRowNormal.Render("  "+text))
@@ -213,12 +210,15 @@ func (m *Model) viewRemotesModal(w, h, boxW, innerW int) string {
 		} else {
 			lines = append(lines, styleDim.Render("    vendo o espaço…"))
 		}
+		if !r.adding && r.cur == i {
+			keep.last = len(lines) - 1
+		}
 	}
 	hint := "↵ Padrão · a Novo · x Tirar · Esc"
 	if r.adding {
 		r.in.Width = max(12, innerW-3)
 		lines = append(lines, "", styleAccent.Render("› Novo remoto (remoto:pasta):"))
-		focusLine = len(lines)
+		keep.first, keep.last = len(lines), len(lines)+1
 		lines = append(lines, inputView(r.in), styleDim.Render("Ele precisa existir no rclone (rclone config). A pasta é criada no primeiro envio."))
 		hint = "↵ Adicionar · Esc Voltar"
 	} else {
@@ -227,7 +227,7 @@ func (m *Model) viewRemotesModal(w, h, boxW, innerW int) string {
 	if len(all) > 1 {
 		lines = append(lines, "", styleMuted.Render("★ recebe os animes novos. O que falta de um anime que já está no backup vai para onde ele está. Ao enviar, dá para escolher outro."))
 	}
-	return m.renderScrollableModal(w, h, boxW, "Remotos do backup", lines, hint, focusLine)
+	return m.renderListModal(w, h, boxW, "Remotos do backup", lines, hint, keep)
 }
 
 // --- The destination of an upload ---

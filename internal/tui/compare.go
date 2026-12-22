@@ -596,7 +596,8 @@ func (m *Model) muxFromCompare() {
 func (m *Model) viewCompareModal(w, h, boxW, innerW int) string {
 	c := &m.compare
 	var lines []string
-	focusLine := -1
+	keep := inView{first: -1, top: c.cur == 0 && !c.typing}
+	at := func() { keep.first, keep.last = len(lines), len(lines) }
 	srcs := c.sources()
 	best := compare.Best(srcs)
 	for i, r := range c.rows {
@@ -606,12 +607,15 @@ func (m *Model) viewCompareModal(w, h, boxW, innerW int) string {
 		}
 		label = fmt.Sprintf("%d. %s", i+1, label)
 		if i == c.cur { // whole: nothing else shows it
-			focusLine = len(lines)
+			at()
 			lines = append(lines, styleAccent.Render("› "+label))
 		} else {
 			lines = append(lines, styleRowNormal.Render("  "+truncW(label, innerW-2)))
 		}
 		lines = append(lines, m.compareCard(r, i == best, compare.EditionNote(srcs, i))...)
+		if i == c.cur && !c.typing {
+			keep.last = len(lines) - 1
+		}
 		lines = append(lines, "")
 	}
 	if why := compare.Nothing(srcs); why != "" && c.reading() == 0 && !c.picked {
@@ -624,10 +628,10 @@ func (m *Model) viewCompareModal(w, h, boxW, innerW int) string {
 	switch {
 	case c.typing:
 		c.in.Width = max(12, innerW-3)
-		focusLine = len(lines)
+		at()
 		lines = append(lines, styleAccent.Render("› "+strings.TrimSpace(head)), "  "+inputView(c.in))
 	case c.cur == len(c.rows):
-		focusLine = len(lines)
+		at()
 		lines = append(lines, styleAccent.Render("› "+head+c.in.Value()))
 	default:
 		lines = append(lines, styleCyan.Render("  "+head+c.in.Value()))
@@ -648,7 +652,8 @@ func (m *Model) viewCompareModal(w, h, boxW, innerW int) string {
 	}
 	for i, f := range others {
 		if c.cur == len(c.rows)+1+i {
-			focusLine = len(lines)
+			at()
+			keep.last++ // its summary
 			lines = append(lines, styleAccent.Render("› "+f.Title))
 		} else {
 			lines = append(lines, styleRowNormal.Render("  "+truncW(f.Title, innerW-2)))
@@ -669,7 +674,7 @@ func (m *Model) viewCompareModal(w, h, boxW, innerW int) string {
 			hint = "r Reler · x Tirar · f Busca · Esc"
 		}
 	}
-	return m.renderScrollableModal(w, h, boxW, compareTitle, lines, hint, focusLine)
+	return m.renderListModal(w, h, boxW, compareTitle, lines, hint, keep)
 }
 
 // compareCard describes one source under its name.

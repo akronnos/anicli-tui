@@ -397,6 +397,8 @@ func (m *Model) handleLocalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			cmd, _ := m.dispatchTargetAction("s", targets, false, len(m.selected) > 0)
 			return m, cmd
 		}
+	case "x", "delete":
+		return m, m.deleteFromLocal()
 	case "P":
 		return m, m.playFromLocal()
 	case "d", "s", "v", "w":

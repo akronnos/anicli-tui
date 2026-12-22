@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -40,6 +41,8 @@ type RemoteEntry struct {
 	// Parts are the files later added to this container, listed with it
 	// instead of on their own (see parts.go). Size is this file's alone.
 	Parts []RemoteEntry `json:"parts,omitempty"`
+	// Twins are the same folder on the backup's other remotes.
+	Twins []string `json:"-"`
 }
 
 type ListOptions struct {
@@ -382,6 +385,7 @@ func mergeFolders(entries []RemoteEntry) []RemoteEntry {
 			if e.ModTime.After(out[i].ModTime) {
 				out[i].ModTime = e.ModTime
 			}
+			out[i].Twins = append(out[i].Twins, e.RemotePath)
 			continue
 		}
 		if e.IsDir {
@@ -453,12 +457,21 @@ func runRcloneSimple(ctx context.Context, rcloneBin string, rcloneFlags []string
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+		if msg := lastReason(stderr.String()); msg != "" {
 			return fmt.Errorf("rclone %s falhou: %w (%s)", args[0], err, msg)
 		}
 		return fmt.Errorf("rclone %s falhou: %w", args[0], err)
 	}
 	return nil
+}
+
+var reLogHead = regexp.MustCompile(`^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d [A-Z]+\s*: (?:Failed to \w+(?: with \d+ errors)?: )?(?:last error was: )?`)
+
+// lastReason is why rclone failed: it logs each try, and the last line sums
+// it up.
+func lastReason(stderr string) string {
+	lines := strings.Split(strings.TrimSpace(stderr), "\n")
+	return strings.TrimSpace(reLogHead.ReplaceAllString(strings.TrimSpace(lines[len(lines)-1]), ""))
 }
 
 // MakeRemoteDir creates a directory on an rclone remote (or local path) via `rclone mkdir`.

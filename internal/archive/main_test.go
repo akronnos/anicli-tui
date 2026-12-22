@@ -1,20 +1,30 @@
 package archive
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
 // TestMain points the cache dir at a temporary folder: the indexes of the
 // containers that tests read are kept there, not in the user's.
 func TestMain(m *testing.M) {
+	if os.Getenv("ANICLI_TESTS") != "" { // started by a test, whose folder it has
+		os.Exit(m.Run())
+	}
+	os.Setenv("ANICLI_TESTS", "1")
 	dir, err := os.MkdirTemp("", "anicli-test-cache-")
 	if err == nil {
-		_ = os.Setenv("ANICLI_CACHE_DIR", dir)
+		err = os.WriteFile(filepath.Join(dir, "rclone.conf"), nil, 0o600)
 	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Setenv("ANICLI_CACHE_DIR", dir)
+	os.Setenv("RCLONE_CONFIG", filepath.Join(dir, "rclone.conf")) // never the user's remotes
 	code := m.Run()
-	if err == nil {
-		_ = os.RemoveAll(dir)
-	}
+	os.RemoveAll(dir)
 	os.Exit(code)
 }

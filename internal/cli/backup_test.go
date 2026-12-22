@@ -224,3 +224,42 @@ Não lidos: 1
 		}
 	}
 }
+
+// The same season in two releases, which aren't copies of each other.
+func TestPrintBackupVersions(t *testing.T) {
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	box := func(target string, size int64, files ...string) backup.Container {
+		c := backup.Container{Target: target, Name: target[strings.LastIndex(target, "/")+1:], Read: true}
+		for _, f := range files {
+			c.Files = append(c.Files, backup.File{Path: f, Size: size})
+			c.Size += size
+		}
+		return c
+	}
+	cs := []backup.Container{
+		box("gdrive:Animes/86.tar.enc", 1<<29, numbered("86 Eighty-Six/86 [Verde] [WEB 720p]/86 - %02d.mkv", 11)...),
+		box("dropbox:Animes/Oito.tar.enc", 2<<30, append(numbered("86 Eighty-Six/86 [Azul] [BD 1080p]/86 - %02d.mkv", 11), "86 Eighty-Six/86 [Azul] [BD 1080p]/NCOP 1.mkv")...),
+	}
+	rep := backup.Identify(t.Context(), cs, backupTestCatalog(), true).Report(nil, nil)
+	var out bytes.Buffer
+	printBackup(&out, rep, []string{"gdrive:Animes"}, "", false)
+	want := `
+Em versões diferentes: 1
+  86 Eighty-Six
+    11 ep + 1 extra · 24.0 GiB · [Azul] [BD 1080p]
+      dropbox:Animes/Oito.tar.enc
+    11 ep · 5.5 GiB · [Verde] [WEB 720p]
+      gdrive:Animes/86.tar.enc
+`
+	if !strings.HasSuffix(out.String(), want) || strings.Contains(out.String(), "Guardado mais de uma vez") {
+		t.Errorf("printed:\n%s\nwant at the end:\n%s", out.String(), want)
+	}
+	out.Reset()
+	if printBackup(&out, rep, []string{"gdrive:Animes"}, "", true); strings.Contains(out.String(), "versões") {
+		t.Errorf("--missing prints them too:\n%s", out.String())
+	}
+	raw, err := json.Marshal(backupJSON(rep, nil))
+	if want := `"versions":[{"anime":"86 Eighty-Six","title":"86 Eighty-Six","mal_id":41457,"releases":[{"release":"[Azul] [BD 1080p]","episodes":11,"size":25769803776,"containers":["dropbox:Animes/Oito.tar.enc"]},{"release":"[Verde] [WEB 720p]","episodes":11,"size":5905580032,"containers":["gdrive:Animes/86.tar.enc"]}]}]`; err != nil || !strings.Contains(string(raw), want) {
+		t.Errorf("%v: no %s in %s", err, want, raw)
+	}
+}

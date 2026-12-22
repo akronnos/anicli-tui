@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -160,6 +161,23 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 			m.refreshBackup()
 		}},
 		{"compare, typing", func(m *Model) { m.openCompare(nil) }},
+		{"delete, looking", func(m *Model) { m.modal, m.del.stop = ModalDelete, func() {} }},
+		{"delete", func(m *Model) { deleteScreen(m, true, false) }},
+		{"delete for good", func(m *Model) { deleteScreen(m, true, false); m.del.forever = true }},
+		{"delete, some without a trash", func(m *Model) { deleteScreen(m, true, true) }},
+		{"delete, no trash", func(m *Model) { deleteScreen(m, false, false) }},
+		{"delete, local", func(m *Model) { deleteScreen(m, false, false); m.del.found.local = true }},
+		{"deleting", func(m *Model) { deleteScreen(m, true, false); m.del.total, m.del.done = 3, new(atomic.Int32) }},
+		{"delete, failed", func(m *Model) {
+			deleteScreen(m, true, false)
+			m.del.over = true
+			m.del.found.items[0].gone, m.del.found.items[1].err = true, errors.New("rclone deletefile falhou: exit status 1 (googleapi: Error 403: The user does not have sufficient permissions for this file., insufficientFilePermissions)")
+		}},
+		{"remotes, one over its limit", func(m *Model) {
+			m.settings.DefaultRemote, m.settings.ExtraRemotes = "gdrive:Animes", []string{"dropbox:Animes"}
+			m.openRemotes()
+			m.remotes.room = map[string]string{"gdrive:Animes": roomLabel(archive.Space{Free: 14 << 30, Total: 15 << 30, Used: 1 << 30, Trashed: 2 << 20}, nil), "dropbox:Animes": roomLabel(archive.Space{Total: 15 << 30, Used: 1772 << 30, Trashed: 620 << 30}, nil)}
+		}},
 		{"inspect torrent", func(m *Model) { m.modal, m.inspectLoading, m.inspectTarget = ModalInspect, true, "nyaa:12" }},
 		{"play", func(m *Model) { m.modal = ModalPlay }},
 		{"remotes", func(m *Model) {
@@ -245,6 +263,19 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 			}
 		}
 	}
+}
+
+// deleteScreen asks about three things that have everything to say.
+func deleteScreen(m *Model, trash, mixed bool) {
+	m.modal = ModalDelete
+	m.del = deleteState{stop: func() {}, found: &deleteFound{trash: trash, mixed: mixed, doubt: []string{"dropbox:Animes/Letra W/When_They_Cry.tar.enc"}, items: []deleteItem{
+		{name: "[Shadow_Garden]_Kage_no_Jitsuryokusha_ni_Naritakute!_2nd_Season_[BDRip_1080p_HEVC_FLAC].tar.enc", where: "gdrive:Animes/0-9", what: "em 3 partes", size: 45 << 30, loses: true, lines: []string{
+			"✗ Você perde: Kage no Jitsuryokusha ni Naritakute! 2nd season (12 ep)", "! Você perde 20 extras (aberturas, especiais, menus)", "! 4.1 GiB não são vídeo (músicas, capas): isso não foi comparado"}},
+		{name: "Letra C", where: "gdrive:Animes", what: "2 contêineres e 1 outro arquivo", size: 25 << 30, lines: []string{
+			glyphArchive + " Charlotte.tar.enc · 14.1 GiB", "  ✓ Charlotte (13 ep): fica outra versão em Charlotte: 14 ep · 7.0 GiB · [Anitsu] [BD 1080p]",
+			glyphArchive + " Outro.tar.enc · 1.0 GiB", "  ? Mudou depois que foi lido, então não sei o que há nele. D lê de novo."}},
+		{name: "SG.tar.enc", where: "gdrive:Animes/Letra S", err: errors.New("está em uso: ↓ Steins;Gate")},
+	}}}
 }
 
 func TestTransferCardsShowWholeMessages(t *testing.T) {
@@ -361,4 +392,38 @@ func TestLongFieldsShowTheirValue(t *testing.T) {
 		t.Errorf("the field being edited doesn't show its end:\n%s", screen(m))
 	}
 	assertFits(t, m.View(), 36, 50, "stream")
+}
+
+// Of the row in focus everything is on screen, what is said under it too, and
+// the first one brings what the window has above it.
+func TestFocusedRowIsWholeOnScreen(t *testing.T) {
+	const w = 42
+	body := []string{"Cabeçalho", ""}
+	starts, ends := []int{}, []int{}
+	for i := range 9 {
+		starts = append(starts, len(body))
+		body = append(body, fmt.Sprintf("› linha %d", i), strings.Repeat("palavra ", 4+6*(i%3)), fmt.Sprintf("    fim %d", i))
+		ends = append(ends, len(body)-1)
+	}
+	for _, h := range []int{40, 18, 13} {
+		m := muxTestModel(t, w, h)
+		show := func(i int) string {
+			return ansi.Strip(m.renderListModal(w, h, w-2, "T", body, "Esc", inView{first: starts[i], last: ends[i], top: i == 0}))
+		}
+		down, up := []int{0, 1, 2, 3, 4, 5, 6, 7, 8}, []int{7, 6, 5, 4, 3, 2, 1, 0, 8, 0}
+		for _, i := range append(down, up...) {
+			view := show(i)
+			if !strings.Contains(view, fmt.Sprintf("linha %d", i)) || !strings.Contains(view, fmt.Sprintf("fim %d", i)) {
+				t.Fatalf("%d rows: row %d isn't whole:\n%s", h, i, view)
+			}
+			if i == 0 && !strings.Contains(view, "Cabeçalho") {
+				t.Fatalf("%d rows: the first row leaves the top out:\n%s", h, view)
+			}
+		}
+		// Without room for all of it, the start is what is seen.
+		tall := ansi.Strip(m.renderListModal(w, h, w-2, "T", append(slices.Clone(body), "› alta", strings.Repeat("palavra ", 400), "fim"), "Esc", inView{first: len(body), last: len(body) + 2}))
+		if !strings.Contains(tall, "› alta") {
+			t.Fatalf("%d rows: the start of a tall row isn't on screen:\n%s", h, tall)
+		}
+	}
 }

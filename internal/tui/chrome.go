@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -601,6 +602,7 @@ func (m *Model) isAnimating() bool {
 		m.malLoading || m.syncLoading || m.mux.phase == muxChecking ||
 		(m.modal == ModalCompare && (m.compare.searching || m.compare.reading() > 0)) ||
 		(m.modal == ModalBackup && (m.backup.feed != nil || m.backup.finding)) ||
+		(m.modal == ModalDelete && (m.del.found == nil || m.del.total > 0)) ||
 		(m.modal == ModalCover && len(m.cover.loading) > 0) // viewer spinner
 }
 
@@ -839,29 +841,63 @@ func (m *Model) renderModalBox(w, h, boxW int, title, badge string, lines []stri
 	return strings.Join(drawBox(boxW, title, badge, fitHint(hint, boxW-6), body, colorAccent, 1), "\n")
 }
 
+// inView is what a window that scrolls keeps on screen.
+type inView struct {
+	head        []string // above what scrolls
+	first, last int      // the lines of the row in focus, with what is said under it; first is negative when there is none
+	top         bool     // it is the first row: what the body has above comes with it
+	fill        bool     // the window takes all the height, so that it stays put whatever it shows
+}
+
 // renderScrollableModal renders any modal inside a height-safe rounded box
 // with title/hint embedded in the border and smooth scrolling — works even
 // when a phone keyboard leaves only 10–16 rows. pinLine (>=0) keeps a focused
 // input/row in view.
 func (m *Model) renderScrollableModal(w, h, boxW int, title string, bodyLines []string, footerHint string, pinLine int) string {
-	padV := modalPadV(h)
-	availBody := max(2, h-2-padV*2)
-	bodyLines, pinLine, pinLast := wrapLines(bodyLines, boxW-4, pinLine)
+	return m.renderListModal(w, h, boxW, title, bodyLines, footerHint, inView{first: pinLine, last: pinLine})
+}
 
-	maxScroll := max(0, len(bodyLines)-availBody)
-	if pinLine >= 0 {
-		if pinLine < m.modalScroll {
-			m.modalScroll = max(0, pinLine-1)
-		} else if pinLast+1 >= m.modalScroll+availBody {
-			m.modalScroll = min(maxScroll, pinLast+2-availBody)
-		}
+// renderListModal is renderScrollableModal for rows of several lines.
+func (m *Model) renderListModal(w, h, boxW int, title string, bodyLines []string, footerHint string, keep inView) string {
+	avail := max(2, h-2-modalPadV(h)*2)
+	head, _ := wrapLines(keep.head, boxW-4, inView{first: -1})
+	availBody := max(2, avail-len(head))
+	bodyLines, keep = wrapLines(bodyLines, boxW-4, keep)
+
+	switch {
+	case keep.first < 0:
+	case keep.top && keep.last < availBody:
+		m.modalScroll = 0
+	case keep.first < m.modalScroll:
+		m.modalScroll = keep.first - 1
+	case keep.last+1 >= m.modalScroll+availBody: // its start, if there is no room for all
+		m.modalScroll = min(keep.last+2-availBody, keep.first)
 	}
-	m.modalScroll = max(0, min(m.modalScroll, maxScroll))
+	m.modalScroll = max(0, min(m.modalScroll, len(bodyLines)-availBody))
 
 	end := min(len(bodyLines), m.modalScroll+availBody)
-	visible := bodyLines[m.modalScroll:end]
+	visible := append(head, bodyLines[m.modalScroll:end]...)
+	for keep.fill && len(visible) < avail {
+		visible = append(visible, "")
+	}
 	badge := scrollBadge(m.modalScroll, availBody, len(bodyLines))
 	return m.renderModalBox(w, h, boxW, title, badge, visible, footerHint)
+}
+
+// renderPinnedModal is renderScrollableModal with an end that stays on screen
+// while the rest scrolls, for what has to be read before it is answered.
+func (m *Model) renderPinnedModal(w, h, boxW int, title string, body, end []string, hint string) string {
+	avail := max(2, h-2-modalPadV(h)*2)
+	body, _ = wrapLines(body, boxW-4, inView{first: -1})
+	end, _ = wrapLines(end, boxW-4, inView{first: -1})
+	if most := max(1, avail-3); len(end) > most { // the buttons are at the end of it
+		end = end[len(end)-most:]
+	}
+	room := max(1, avail-len(end)-1)
+	m.modalScroll = max(0, min(m.modalScroll, len(body)-room))
+	badge := scrollBadge(m.modalScroll, room, len(body))
+	lines := append(slices.Clone(body[m.modalScroll:min(len(body), m.modalScroll+room)]), "")
+	return m.renderModalBox(w, h, boxW, title, badge, append(lines, end...), hint)
 }
 
 // ---------------------------------------------------------------------------

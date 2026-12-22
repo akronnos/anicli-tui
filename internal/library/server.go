@@ -20,11 +20,13 @@ import (
 	"html"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -309,6 +311,22 @@ func (s *Server) track(src *source) bool {
 	}
 	s.opened[src] = true
 	return true
+}
+
+// Open are the targets of what apps read now or did a few minutes ago: while
+// it is paused a player asks for nothing.
+func (s *Server) Open() (targets []string) {
+	s.mu.Lock()
+	srcs := slices.Collect(maps.Keys(s.opened))
+	s.mu.Unlock() // whoever opens a source has its lock first
+	for _, src := range srcs {
+		src.mu.Lock()
+		if src.lib != nil {
+			targets = append(targets, src.target)
+		}
+		src.mu.Unlock()
+	}
+	return targets
 }
 
 // at finds the entry of a URL path.

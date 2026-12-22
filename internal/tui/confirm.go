@@ -81,25 +81,33 @@ func (m *Model) viewConfirmModal(w, h, boxW, innerW int) string {
 	}
 	lines = append(lines, "")
 
-	btn := func(label string, focused, danger bool) string {
+	// "S"im / "N"ão (PT-BR); y also accepted for muscle memory.
+	lines = append(lines, buttonRow([]button{{"S · " + c.yesLabel, c.focusYes, c.danger}, {"N · " + c.noLabel, !c.focusYes, false}}, innerW)...)
+	return m.renderScrollableModal(w, h, min(boxW, 60), c.title, lines, "←→ Escolher · Enter · Esc", -1)
+}
+
+type button struct {
+	label           string
+	focused, danger bool
+}
+
+// buttonRow draws buttons side by side, or below each other if they don't
+// fit.
+func buttonRow(bs []button, innerW int) []string {
+	out := make([]string, len(bs))
+	for i, b := range bs {
 		st := lipgloss.NewStyle().Padding(0, 1).Foreground(colorMuted).Background(colorSurface2)
-		if focused {
+		if b.focused {
 			bg := colorAccent
-			if danger {
+			if b.danger {
 				bg = colorRed
 			}
 			st = st.Bold(true).Foreground(lipgloss.Color("#FFFFFF")).Background(bg)
 		}
-		return st.Render(label)
+		out[i] = st.Render(b.label)
 	}
-	// "S"im / "N"ão (PT-BR); y also accepted for muscle memory.
-	yes := btn("S · "+c.yesLabel, c.focusYes, c.danger)
-	no := btn("N · "+c.noLabel, !c.focusYes, false)
-	row := yes + "  " + no
-	if lipgloss.Width(row) > innerW {
-		lines = append(lines, yes, no)
-	} else {
-		lines = append(lines, row)
+	if row := strings.Join(out, "  "); lipgloss.Width(row) <= innerW {
+		return []string{row}
 	}
-	return m.renderScrollableModal(w, h, min(boxW, 60), c.title, lines, "←→ Escolher · Enter · Esc", -1)
+	return out
 }

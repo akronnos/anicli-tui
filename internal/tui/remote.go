@@ -800,6 +800,8 @@ func (m *Model) handleRemoteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "c":
 		m.clearSelection()
 		m.setToast("Seleção limpa", false)
+	case "x", "delete":
+		return m, m.deleteFromRemote()
 	case "P":
 		return m, m.playFromRemote()
 	case "d", "s", "w", "z", "v", "O":

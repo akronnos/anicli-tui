@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/backup"
@@ -143,7 +144,7 @@ func TestBackupWindow(t *testing.T) {
 	keys(m, "right")
 	wantOnScreen(t, m, "› No backup 1", "› 86 ★10 · 11 ep")
 	keys(m, "right")
-	wantOnScreen(t, m, "20.0 GiB ocupados à toa", "2 cópias iguais", "› gdrive:Animes/0-9/86.tar.enc", "gdrive:Animes/0-9/Oito.tar.enc")
+	wantOnScreen(t, m, "Cópias iguais: 20.0 GiB à toa", "2 cópias iguais", "› ○ gdrive:Animes/0-9/86.tar.enc", "○ gdrive:Animes/0-9/Oito.tar.enc")
 	keys(m, "right")
 	wantOnScreen(t, m, "Velho.tar.enc", "outra senha")
 
@@ -508,5 +509,115 @@ func TestDOpensTheBackupFromEveryTab(t *testing.T) {
 		if keys(m, "D"); m.modal != ModalBackup {
 			t.Errorf("tab %d: modal %d", tab, m.modal)
 		}
+	}
+}
+
+// From one section to another the eye has something to go by: which one it is
+// stays in the same place, with the window around it, even with a phone's
+// keyboard on.
+func TestBackupSectionsStayPut(t *testing.T) {
+	for _, dim := range [][2]int{{42, 60}, {42, 37}, {42, 30}, {42, 21}, {42, 16}, {36, 14}, {100, 14}, {120, 40}} {
+		w, h := dim[0], dim[1]
+		m := backupModel(t, w, h)
+		follow(m, keys(m, "D"))
+		at := map[string]int{} // what is seen -> its line
+		seen := func(what string) {
+			t.Helper()
+			line := slices.IndexFunc(strings.Split(screen(m), "\n"), func(l string) bool { return strings.Contains(l, what) })
+			key := what
+			if strings.Contains(what, "‹") {
+				key = "the section"
+			}
+			if was, ok := at[key]; line < 0 || ok && was != line {
+				t.Fatalf("%dx%d: %q is on line %d, and was on %d:\n%s", w, h, what, line, was, screen(m))
+			}
+			at[key] = line
+		}
+		for i := range 2 * int(backupSections) {
+			b := &m.backup
+			if b.feed = nil; i > 2 && i < 6 { // it is being read again
+				b.feed = &backupFeed{}
+			}
+			for _, move := range []string{"", "end", "home"} {
+				if move != "" {
+					keys(m, move)
+				}
+				assertFits(t, m.View(), w, h, "backup")
+				seen("╭─ Backup")
+				seen("Esc ─")
+				if b.short {
+					seen("‹ " + b.label(b.section) + " ›")
+				} else {
+					seen("Vendo Planejados")
+					for s := range backupSections {
+						seen(b.label(s))
+					}
+					wantOnScreen(t, m, "› "+b.label(b.section))
+				}
+				rows := strings.Join(strings.Split(screen(m), "\n")[at["╭─ Backup"]:], "\n")
+				if b.rows(b.section) > 0 && !strings.Contains(rows, "│ › ") {
+					t.Fatalf("%dx%d: no row in focus:\n%s", w, h, rows)
+				}
+			}
+			keys(m, "right")
+		}
+	}
+}
+
+// With little room the keys are a page of their own.
+func TestBackupKeysOnAShortScreen(t *testing.T) {
+	m := backupModel(t, 42, 21)
+	follow(m, keys(m, "D"))
+	m.View()
+	wantOnScreen(t, m, "s Enviar · d Baixar · ? Mais · Esc")
+	if strings.Contains(screen(m), "muda a seção") {
+		t.Errorf("the keys take the room of the rows:\n%s", screen(m))
+	}
+	keys(m, "?")
+	wantOnScreen(t, m, "s envia o que falta", "Espaço marca", "Enter abre a pasta", "←→ muda a seção", "Tab muda o status do MAL", "? Voltar à lista")
+	keys(m, "esc")
+	if m.modal != ModalBackup || strings.Contains(screen(m), "muda a seção") {
+		t.Fatalf("Esc goes back to the list:\n%s", screen(m))
+	}
+	keys(m, "?", "right") // a key does what it says there
+	wantOnScreen(t, m, "‹ Incompletos 1 ›", "✗ Re:Zero")
+	keys(m, "?")
+	m.height = 60 // the keyboard is gone: they are on screen anyway
+	wantOnScreen(t, m, "s envia o que falta", "› Incompletos 1", "✗ Re:Zero")
+	keys(m, "?")
+	m.height = 21
+	if wantOnScreen(t, m, "✗ Re:Zero"); m.backup.help {
+		t.Error("? did something with the keys on screen")
+	}
+	keys(m, "esc")
+	if m.modal != ModalNone {
+		t.Error("Esc closes the window")
+	}
+}
+
+// The row in focus stays on screen, whole, as the phone's keyboard comes and
+// goes.
+func TestBackupKeyboardComesAndGoes(t *testing.T) {
+	m := backupModel(t, 42, 37)
+	follow(m, keys(m, "D"))
+	for range backupSections {
+		b := &m.backup
+		for row := range b.rows(b.section) {
+			for _, h := range []int{21, 37, 14, 37} {
+				m.Update(tea.WindowSizeMsg{Width: 42, Height: h})
+				assertFits(t, m.View(), 42, h, "backup")
+				var lines []string
+				keep := m.backupRows(&lines, 36)
+				wrapped, keep := wrapLines(lines, 36, keep)
+				view := screen(m)
+				for i := keep.first; i <= keep.last && i < keep.first+max(1, h-12); i++ { // the start of what is taller than the window
+					if want := strings.TrimSpace(ansi.Strip(wrapped[i])); !strings.Contains(view, want) {
+						t.Fatalf("%s, row %d, %d lines: no %q in:\n%s", b.label(b.section), row, h, want, view)
+					}
+				}
+			}
+			keys(m, "down")
+		}
+		keys(m, "right")
 	}
 }

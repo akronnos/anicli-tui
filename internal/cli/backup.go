@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -172,6 +173,18 @@ func printBackup(w io.Writer, r *backup.Report, remotes []string, status string,
 			}
 		}
 	}
+	if len(r.Versions) > 0 && !missingOnly {
+		fmt.Fprintf(w, "\nEm versões diferentes: %d\n", len(r.Versions))
+		for _, v := range r.Versions {
+			fmt.Fprintf(w, "  %s\n", v.Group.Name())
+			for _, rel := range v.Releases {
+				fmt.Fprintf(w, "    %s\n", rel.Summary())
+				for _, b := range rel.Containers {
+					fmt.Fprintf(w, "      %s\n", b.Target)
+				}
+			}
+		}
+	}
 	if len(r.Unread) > 0 {
 		fmt.Fprintf(w, "\nNão lidos: %d\n", len(r.Unread))
 		for _, c := range r.Unread {
@@ -218,11 +231,23 @@ func backupJSON(r *backup.Report, remotes []string) any {
 		Size       int64    `json:"size"`
 		Whole      bool     `json:"whole"`
 	}
+	type releaseJSON struct {
+		Release    string   `json:"release,omitempty"`
+		Episodes   int      `json:"episodes"`
+		Size       int64    `json:"size"`
+		Containers []string `json:"containers"`
+	}
+	type versionsJSON struct {
+		Anime    string        `json:"anime"`
+		Title    string        `json:"title"`
+		MALID    int64         `json:"mal_id,omitempty"`
+		Releases []releaseJSON `json:"releases"`
+	}
 	type unreadJSON struct {
 		Container string `json:"container"`
 		Error     string `json:"error"`
 	}
-	copies, unread := []copyJSON{}, []unreadJSON{}
+	copies, versions, unread := []copyJSON{}, []versionsJSON{}, []unreadJSON{}
 	for _, c := range r.Copies {
 		j := copyJSON{Size: c.Size, Whole: c.Whole}
 		for _, b := range c.Containers {
@@ -230,16 +255,28 @@ func backupJSON(r *backup.Report, remotes []string) any {
 		}
 		copies = append(copies, j)
 	}
+	for _, v := range r.Versions {
+		j := versionsJSON{Anime: path.Base(v.Group.Anime), Title: v.Group.Name(), MALID: v.Group.MALID}
+		for _, rel := range v.Releases {
+			k := releaseJSON{Release: rel.Release, Episodes: len(rel.Episodes), Size: rel.Size}
+			for _, b := range rel.Containers {
+				k.Containers = append(k.Containers, b.Target)
+			}
+			j.Releases = append(j.Releases, k)
+		}
+		versions = append(versions, j)
+	}
 	for _, c := range r.Unread {
 		unread = append(unread, unreadJSON{c.Target, c.Err})
 	}
 	return struct {
-		Remotes []string          `json:"remotes"`
-		Size    int64             `json:"size"`
-		Missing []backupAnimeJSON `json:"missing"`
-		Partial []backupAnimeJSON `json:"partial"`
-		Whole   []backupAnimeJSON `json:"whole"`
-		Copies  []copyJSON        `json:"copies"`
-		Unread  []unreadJSON      `json:"unread"`
-	}{remotes, r.Size, conv(r.Missing), conv(r.Partial), conv(r.Whole), copies, unread}
+		Remotes  []string          `json:"remotes"`
+		Size     int64             `json:"size"`
+		Missing  []backupAnimeJSON `json:"missing"`
+		Partial  []backupAnimeJSON `json:"partial"`
+		Whole    []backupAnimeJSON `json:"whole"`
+		Copies   []copyJSON        `json:"copies"`
+		Versions []versionsJSON    `json:"versions"`
+		Unread   []unreadJSON      `json:"unread"`
+	}{remotes, r.Size, conv(r.Missing), conv(r.Partial), conv(r.Whole), copies, versions, unread}
 }

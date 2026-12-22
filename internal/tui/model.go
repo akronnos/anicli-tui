@@ -89,6 +89,7 @@ const (
 	ModalCompare
 	ModalBackup
 	ModalQueuePass
+	ModalDelete
 )
 
 type TransferJob struct {
@@ -103,6 +104,7 @@ type TransferJob struct {
 	// Kept in the queue file, so it survives closing (nil: not kept). The
 	// fields below change under jobsMu.
 	saved    *queue.Job
+	uses     []string  // the targets it reads, when saved doesn't have them
 	password string    // the containers' password it runs with; never kept
 	srcPass  string    // its sources' password
 	retryAt  time.Time // when it is tried again by itself (zero: not)
@@ -495,6 +497,8 @@ type Model struct {
 	watchUI            watchState
 	compare            compareState
 	backup             backupState
+	del                deleteState
+	deleting           int                                                             // deletions going on, in the window or not
 	remoteSpaceFn      func(ctx context.Context, remote string) (archive.Space, error) // nil: archive.RemoteSpace (tests swap it)
 	remoteEntries      []archive.RemoteEntry
 	remoteVis          []archive.RemoteEntry
@@ -1665,6 +1669,13 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case msgBackupFolders:
 		return m, m.handleBackupFolders(msg)
 
+	case msgDeleteFound:
+		m.handleDeleteFound(msg)
+		return m, nil
+
+	case msgDeleted:
+		return m, m.handleDeleted(msg)
+
 	case msgCompareFound:
 		m.handleCompareFound(msg)
 		return m, nil
@@ -2099,7 +2110,7 @@ func (m *Model) activeSearchTargets() []string {
 func (m *Model) quitCmd() tea.Cmd {
 	active, _ := m.activeTransferSummary()
 	watching := m.library.srv != nil && m.library.srv.Stats().Active > 0
-	if active == 0 && !watching {
+	if active == 0 && !watching && m.deleting == 0 {
 		m.cancelAllJobs()
 		return tea.Quit
 	}
@@ -2120,6 +2131,9 @@ func (m *Model) quitCmd() tea.Cmd {
 	}
 	if watching {
 		lines = append(lines, "Alguém está assistindo pela biblioteca: o vídeo vai parar.")
+	}
+	if m.deleting > 0 {
+		lines = append(lines, "Ainda está apagando o que você pediu: o que faltar fica.")
 	}
 	m.openConfirm(confirmState{
 		title: "Sair do aniCLI?",
@@ -3448,6 +3462,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleBackupKey(msg)
 	case ModalQueuePass:
 		return m.handleQueuePassKey(msg)
+	case ModalDelete:
+		return m.handleDeleteKey(msg)
 	case ModalCover:
 		if key == "esc" {
 			m.modal = ModalNone

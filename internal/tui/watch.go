@@ -227,11 +227,11 @@ func (m *Model) viewWatchModal(w, h, boxW, _ int) string {
 	now := time.Now()
 	lines := []string{styleMuted.Render("O que você está vendo, com P aqui ou pela biblioteca no celular (pasta Continuar assistindo)."), ""}
 	pendingAny := false
-	focusLine := -1
+	keep := inView{first: -1, top: ws.cur == 0}
 	for i, row := range ws.rows {
 		pendingAny = pendingAny || row.pending > 0
 		if i == ws.cur { // whole: nothing else shows the name
-			focusLine = len(lines)
+			keep.first = len(lines)
 			lines = append(lines, styleAccent.Render("› "+row.c.Anime))
 		} else {
 			lines = append(lines, styleRowNormal.Render("  "+row.c.Anime))
@@ -243,6 +243,9 @@ func (m *Model) viewWatchModal(w, h, boxW, _ int) string {
 		if row.pending > 0 && len(row.props) == 0 && m.malConnected {
 			lines = append(lines, styleDim.Render("  MAL: não sei a que entrada estes episódios são (n deixa como está)"))
 		}
+		if i == ws.cur {
+			keep.last = len(lines) - 1
+		}
 	}
 	if len(ws.rows) == 0 {
 		lines = append(lines, styleMuted.Render("Nada ainda. O que você assistir com P, ou pela biblioteca (B) no celular ou na TV, aparece aqui."))
@@ -251,5 +254,5 @@ func (m *Model) viewWatchModal(w, h, boxW, _ int) string {
 		lines = append(lines, "", styleMuted.Render("Conecte o MyAnimeList na aba 4 para atualizar o que você assistiu."))
 	}
 	hint := "↵ Assistir · m MAL · x Tirar · Esc"
-	return m.renderScrollableModal(w, h, boxW, "Continuar assistindo", lines, hint, focusLine)
+	return m.renderListModal(w, h, boxW, "Continuar assistindo", lines, hint, keep)
 }

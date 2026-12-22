@@ -30,6 +30,7 @@ type Group struct {
 	Extras     int      `json:"extras,omitempty"` // openings, menus, specials
 	Size       int64    `json:"size"`
 	Containers []string `json:"containers"`
+	Shares     []*Share `json:"-"` // what each of them has
 
 	hints []string // what to know it by: the folder, the title in its files
 	own   bool     // it is the catalog's own entry
@@ -59,6 +60,8 @@ type Inventory struct {
 	Groups     []*Group
 	// Warning says why some seasons may not be recognised.
 	Warning string
+
+	index
 }
 
 // Identify works out what the containers have. Seasons other than the
@@ -126,6 +129,13 @@ func (inv *Inventory) merge(groups map[string]*Group, g *Group, key string) {
 	for _, c := range g.Containers {
 		if !slices.Contains(old.Containers, c) {
 			old.Containers = append(old.Containers, c)
+		}
+	}
+	for _, s := range g.Shares {
+		if at := slices.IndexFunc(old.Shares, func(o *Share) bool { return o.Container == s.Container }); at >= 0 {
+			old.Shares[at].join(s)
+		} else {
+			old.Shares = append(old.Shares, s)
 		}
 	}
 	old.Extras += g.Extras
@@ -249,7 +259,6 @@ func sortOut(c Container, by map[string]catalog.Entry, entries []catalog.Entry) 
 	var out []*Group
 	for _, t := range order {
 		groups := make(map[string]*Group)
-		files := make(map[*Group][]File)
 		var ordered []*Group
 		films := make(map[string][]string) // folder -> titles of its videos without a number
 		numbered := make(map[string]bool)
@@ -287,7 +296,7 @@ func sortOut(c Container, by map[string]catalog.Entry, entries []catalog.Entry) 
 				}
 			}
 			if g == nil {
-				g = &Group{Anime: t.anime, Entry: t.entry, Folder: first, Containers: []string{c.Target}}
+				g = &Group{Anime: t.anime, Entry: t.entry, Folder: first, Containers: []string{c.Target}, Shares: []*Share{{Container: c.Target}}}
 				if first != "" && !trilogy {
 					g.hints = append(g.hints, first)
 				}
@@ -300,14 +309,17 @@ func sortOut(c Container, by map[string]catalog.Entry, entries []catalog.Entry) 
 				g.hints = append(g.hints, title)
 			}
 			g.Size += v.Size
-			if extra {
+			if s := g.Shares[0]; extra {
 				g.Extras++
+				s.extras = append(s.extras, v.File)
 			} else {
-				files[g] = append(files[g], v.File)
+				s.files = append(s.files, v.File)
 			}
 		}
 		for _, g := range ordered {
-			g.Episodes = numbers(files[g])
+			s := g.Shares[0]
+			s.Episodes, s.Size, s.Release = numbers(s.files), g.Size, release(s.files)
+			g.Episodes = slices.Clone(s.Episodes)
 		}
 		out = append(out, ordered...)
 	}

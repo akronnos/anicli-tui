@@ -503,7 +503,7 @@ func RunLive(ctx context.Context, opts LiveOptions) (LiveReport, error) {
 			// Delete with the flags the upload used: one such as --config
 			// decides which remote the target names.
 			delArgs := append([]string{"deletefile"}, extraFlags...)
-			_ = childproc.Run(exec.CommandContext(context.Background(), rcloneBin, append(delArgs, target)...))
+			_ = childproc.Run(exec.CommandContext(context.Background(), rcloneBin, append(delArgs, "--drive-use-trash=false", target)...))
 
 			if werr != nil {
 				return rep, werr

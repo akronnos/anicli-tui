@@ -2184,6 +2184,7 @@ func TestParallelDownloadResumesFromPartState(t *testing.T) {
 	if err != nil || !bytes.Equal(got, data) {
 		t.Fatalf("resumed file differs from source (err=%v)", err)
 	}
+	srv.Close() // the last bytes are counted a moment after they arrive
 	// Only the missing bytes may be asked for. The second connection may split
 	// them with the first (work stealing), and over loopback the first one's
 	// reply past the split is already sent by then, so the byte count can
