@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
@@ -260,6 +262,38 @@ func TestDownloadWindowTellsWhatFits(t *testing.T) {
 	}
 	if snap := waitJob(t, m, m.jobs[0]); snap.Stage != transfer.StageError || restored(dest) != 1 {
 		t.Errorf("ended with %q and %d files", snap.Message, restored(dest))
+	}
+}
+
+// A folder is remembered with all that is in it, and only if all of it was
+// added up.
+func TestSizesRememberedAreOfWholeFolders(t *testing.T) {
+	const world = "worldsub:/0:/Show [BD]"
+	for _, tc := range []struct {
+		targets []string
+		files   []string // each is 1 GiB
+		want    map[string]cachedFolderSize
+	}{
+		{[]string{"A/Show/ep1.mkv"}, []string{"A/Show/ep1.mkv"}, map[string]cachedFolderSize{"A/Show/ep1.mkv": {1 << 30, 1, 1}}},
+		{[]string{"A/Show"}, []string{"A/Show/ep1.mkv", "A/Show/OST/1.flac", "A/Show/S2/BD/ep1.mkv"}, map[string]cachedFolderSize{
+			"A/Show": {3 << 30, 3, 2}, "A/Show/OST": {1 << 30, 1, 0}, "A/Show/S2": {1 << 30, 1, 1}, "A/Show/S2/BD": {1 << 30, 1, 1},
+		}},
+		{[]string{"A/Show", "/B/Outro/", "local:/tmp/C"}, []string{"A/Show/S1/ep1.mkv", "B/Outro/ep1.mkv", "C/ep1.mkv"}, map[string]cachedFolderSize{
+			"A/Show": {1 << 30, 1, 1}, "A/Show/S1": {1 << 30, 1, 1}, "B/Outro": {1 << 30, 1, 1},
+		}},
+		{[]string{world}, []string{world + "/ep1.mkv", world + "/Extras/1.mkv"}, map[string]cachedFolderSize{
+			world: {2 << 30, 2, 2}, world + "/Extras": {1 << 30, 1, 1},
+		}},
+	} {
+		files := make([]anitsu.RemoteFile, len(tc.files))
+		for i, f := range tc.files {
+			files[i] = anitsu.RemoteFile{RemotePath: f, Size: 1 << 30}
+		}
+		m := &Model{}
+		m.cacheSizesFromSummary(inspect.SummarizeFiles(tc.targets, files))
+		if !maps.Equal(m.folderSizes, tc.want) {
+			t.Errorf("%q: remembers %v, want %v", tc.targets, m.folderSizes, tc.want)
+		}
 	}
 }
 

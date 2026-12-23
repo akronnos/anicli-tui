@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -1130,6 +1132,9 @@ func (m *Model) openSizeModal(targets []string) tea.Cmd {
 	return m.cmdComputeSize(m.sizeSeq, true, targets)
 }
 
+// cacheSizesFromSummary remembers the size of the folders that were added up
+// whole: those that were targets, and the ones inside them. The summary lists
+// each folder with only the files that are right in it.
 func (m *Model) cacheSizesFromSummary(sum inspect.SizeSummary) {
 	if m.folderSizes == nil {
 		m.folderSizes = make(map[string]cachedFolderSize)
@@ -1142,16 +1147,30 @@ func (m *Model) cacheSizesFromSummary(sum inspect.SizeSummary) {
 			Videos: sum.VideoFiles,
 		}
 	}
-	for _, sf := range sum.Subfolders {
-		k := strings.Trim(sf.Path, "/")
-		if k != "" {
-			m.folderSizes[k] = cachedFolderSize{
-				Bytes:  sf.TotalBytes,
-				Files:  sf.Files,
-				Videos: sf.Videos,
-			}
+	target := map[string]bool{}
+	for _, t := range sum.Targets {
+		if pt := paths.ParseTarget(t); pt.Kind == paths.TargetAnitsu {
+			target[strings.Trim(pt.AnitsuPath, "/")] = true
 		}
 	}
+	sizes := map[string]cachedFolderSize{}
+	for _, sf := range sum.Subfolders {
+		var up []string // the folder and those above it
+		whole := 0      // how many of them, from the folder on
+		for dir := strings.Trim(sf.Path, "/"); dir != "" && dir != "."; dir = path.Dir(dir) {
+			if up = append(up, dir); target[dir] {
+				whole = len(up)
+			}
+		}
+		for _, dir := range up[:whole] {
+			s := sizes[dir]
+			s.Bytes += sf.TotalBytes
+			s.Files += sf.Files
+			s.Videos += sf.Videos
+			sizes[dir] = s
+		}
+	}
+	maps.Copy(m.folderSizes, sizes)
 }
 
 func (m *Model) cmdLoadLists() tea.Cmd {
