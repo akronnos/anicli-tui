@@ -925,7 +925,7 @@ func waitStageChecks(ctx context.Context, sess *Session, selections []loadedTorr
 		for _, sel := range selections {
 			for _, run := range sel.torrent.PieceStateRuns() {
 				total += run.Length
-				if run.Hashing || run.QueuedForHash || run.Checking {
+				if run.Checking || run.Marking { // it counts only once it is marked
 					pending += run.Length
 				}
 			}
