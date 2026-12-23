@@ -33,13 +33,13 @@ func fold(s string) string {
 }
 
 // catalogIndex maps the folded names of the anime folders there are to the
-// names. Called with s.mu held.
+// folders. Called with s.mu held.
 func (s *Store) catalogIndex() map[string]string {
 	if s.known == nil || s.now().Sub(s.knownAt) > 10*time.Minute {
 		s.known = make(map[string]string)
-		for _, n := range s.names() {
-			if f := fold(n); f != "" {
-				s.known[f] = n
+		for _, dir := range s.folders() {
+			if f := fold(path.Base(dir)); f != "" {
+				s.known[f] = dir
 			}
 		}
 		s.knownAt = s.now()
@@ -72,8 +72,8 @@ func (s *Store) place(it player.Item) (anime, rel string) {
 		at = 0 // a container has its anime's folder at the top
 	case it.Source == player.SourceTorrent && it.Release != "":
 		anime = strings.TrimSpace(reTitleEnd.ReplaceAllString(strings.TrimSpace(reLeadingTags.ReplaceAllString(it.Release, "")), ""))
-		if name, ok := known[fold(anime)]; ok {
-			anime = name
+		if dir, ok := known[fold(anime)]; ok {
+			anime = path.Base(dir)
 		}
 	default:
 		for i, d := range dirs {

@@ -19,6 +19,7 @@ import (
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/filelock"
+	"anicli-tui/internal/paths"
 )
 
 // Episode is what is known of one episode file that was played, or marked as
@@ -82,10 +83,11 @@ type Event struct {
 // Store keeps the episodes played, in a file that other processes (the TUI,
 // `anicli library`, `anicli play`) may write too.
 type Store struct {
-	path  string
-	names func() []string // the anime folders there are (the catalog's)
-	now   func() time.Time
-	after func(time.Duration, func()) // runs a func later (time.AfterFunc)
+	path      string
+	folders   func() []string // of the anime there are (the catalog's)
+	downloads func() string   // the folder downloads go to (nil = none)
+	now       func() time.Time
+	after     func(time.Duration, func()) // runs a func later (time.AfterFunc)
 
 	flushMu sync.Mutex // one flush at a time
 
@@ -97,7 +99,7 @@ type Store struct {
 	dirty   bool
 	pending *time.Timer
 	views   map[string]*viewing // by target
-	known   map[string]string   // folded catalog name → name
+	known   map[string]string   // folded name of an anime on Anitsu → its folder
 	knownAt time.Time
 	changes chan Event
 }
@@ -109,27 +111,36 @@ const maxEpisodes = 5000
 // (the TUI, `anicli library`, `anicli play`) has one: what they write to it
 // is merged.
 func Open() *Store {
-	return New(filepath.Join(config.DataDir(), "watch.json"), catalogNames)
+	s := New(filepath.Join(config.DataDir(), "watch.json"), catalogFolders)
+	s.downloads = func() string {
+		set, err := config.Load()
+		if err != nil {
+			return ""
+		}
+		return paths.ExpandLocalPath(set.DownloadDir)
+	}
+	return s
 }
 
-func catalogNames() []string {
+func catalogFolders() []string {
 	entries, _ := catalog.LoadCache(0)
 	out := make([]string, len(entries))
 	for i, e := range entries {
-		out[i] = e.Name
+		out[i] = e.Folder()
 	}
 	return out
 }
 
-// New opens the store kept at file; names lists the anime folders there
-// are, to tell an episode's anime (nil = none).
-func New(file string, names func() []string) *Store {
-	if names == nil {
-		names = func() []string { return nil }
+// New opens the store kept at file; folders lists those of the anime there
+// are on Anitsu, by path or only by name, to tell an episode's anime (nil =
+// none).
+func New(file string, folders func() []string) *Store {
+	if folders == nil {
+		folders = func() []string { return nil }
 	}
 	return &Store{
 		path:    file,
-		names:   names,
+		folders: folders,
 		now:     time.Now,
 		after:   func(d time.Duration, f func()) { time.AfterFunc(d, f) },
 		eps:     make(map[string]*Episode),
@@ -172,15 +183,17 @@ func newestFirst(a, b Episode) int {
 // Continue is an anime being watched.
 type Continue struct {
 	Anime   string
-	Last    Episode // the episode played last
+	Last    Episode // the episode played last, where this device has it
 	Watched int     // episodes of it watched to the end
+	Away    bool    // this device doesn't have it: Last is where it was played
 }
 
 // Next reports whether what comes next is the episode after Last, which was
 // watched; else it is Last.
 func (c Continue) Next() bool { return c.Last.Watched }
 
-// Continuing lists the anime being watched, the one played last first.
+// Continuing lists the anime being watched, the one played last first, each
+// from where this device can go on.
 func (s *Store) Continuing() []Continue {
 	by := make(map[string]*Continue)
 	var order []string
@@ -206,6 +219,8 @@ func (s *Store) Continuing() []Continue {
 	out := make([]Continue, len(order))
 	for i, k := range order {
 		out[i] = *by[k]
+		last, found := s.here(out[i].Last)
+		out[i].Last, out[i].Away = last, !found
 	}
 	return out
 }
@@ -313,20 +328,7 @@ func (s *Store) Flush() error {
 	}
 	s.reload() // what the others wrote meanwhile
 	s.mu.Lock()
-	out := stored{Hidden: s.hidden}
-	for _, e := range s.eps {
-		out.Episodes = append(out.Episodes, *e)
-	}
-	slices.SortFunc(out.Episodes, func(a, b Episode) int {
-		return cmp.Or(b.stamp().Compare(a.stamp()), strings.Compare(a.key(), b.key()))
-	})
-	if len(out.Episodes) > maxEpisodes {
-		for _, e := range out.Episodes[maxEpisodes:] {
-			delete(s.eps, e.key())
-		}
-		out.Episodes = out.Episodes[:maxEpisodes]
-	}
-	data, err := json.MarshalIndent(out, "", " ")
+	data, err := s.encode()
 	s.mu.Unlock()
 	var written time.Time
 	if err == nil {
@@ -340,6 +342,25 @@ func (s *Store) Flush() error {
 	}
 	s.read = written
 	return nil
+}
+
+// encode gives what the file has: always the same for what is known. Called
+// with s.mu held.
+func (s *Store) encode() ([]byte, error) {
+	out := stored{Hidden: s.hidden}
+	for _, e := range s.eps {
+		out.Episodes = append(out.Episodes, *e)
+	}
+	slices.SortFunc(out.Episodes, func(a, b Episode) int {
+		return cmp.Or(b.stamp().Compare(a.stamp()), strings.Compare(a.key(), b.key()))
+	})
+	if len(out.Episodes) > maxEpisodes {
+		for _, e := range out.Episodes[maxEpisodes:] {
+			delete(s.eps, e.key())
+		}
+		out.Episodes = out.Episodes[:maxEpisodes]
+	}
+	return json.MarshalIndent(out, "", " ")
 }
 
 // writeFile replaces the file at p with data, and says when it was written.
@@ -392,6 +413,11 @@ func (s *Store) reload() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.read = fi.ModTime()
+	s.takeIn(in)
+}
+
+// takeIn adds what another process or device knows. Called with s.mu held.
+func (s *Store) takeIn(in stored) {
 	for _, e := range in.Episodes {
 		s.absorb(e)
 	}
@@ -416,8 +442,8 @@ func (s *Store) absorb(e Episode) {
 		return
 	}
 	merged := *cur
-	if e.stamp().After(cur.stamp()) {
-		merged = e
+	if cmp.Or(e.stamp().Compare(cur.stamp()), cmp.Compare(e.Seen, cur.Seen), cmp.Compare(e.Position, cur.Position), strings.Compare(e.Target, cur.Target)) > 0 {
+		merged = e // of two learned at once, both sides keep the same
 	}
 	merged.WatchedAt = latest(cur.WatchedAt, e.WatchedAt)
 	merged.UnwatchedAt = latest(cur.UnwatchedAt, e.UnwatchedAt)

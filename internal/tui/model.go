@@ -574,12 +574,13 @@ type Model struct {
 
 	// Encrypted rclone app-data sync modal (ModalAppSync)
 	syncSeq         int
-	syncFocus       int // 0=remote, 1=pass, 2=mode, 3=lists, 4=settings, 5=sessions, 6=conflict/force
+	syncFocus       int // 0=remote, 1=pass, 2=mode, 3=lists, 4=settings, 5=sessions, 6=watched, 7=conflict/force
 	syncModeIdx     int // 0=merge, 1=push, 2=pull, 3=status
 	syncConflictIdx int // 0=merge, 1=local, 2=remote, 3=keep-both
 	syncLists       bool
 	syncSettings    bool
 	syncSessions    bool
+	syncWatched     bool
 	syncForce       bool
 	syncLoading     bool
 	syncErr         string
@@ -801,6 +802,7 @@ func NewModel(ctx context.Context) *Model {
 		syncLists:         true,
 		syncSettings:      true,
 		syncSessions:      true,
+		syncWatched:       true,
 		lastClickRow:      -1,
 		paletteIn:         newPaletteInput(),
 		frame:             newFrameInfo(),

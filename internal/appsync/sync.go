@@ -22,6 +22,7 @@ import (
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/lists"
 	"anicli-tui/internal/paths"
+	"anicli-tui/internal/watch"
 )
 
 const (
@@ -53,7 +54,11 @@ const (
 	KindSettings ItemKind = "settings"
 	KindList     ItemKind = "list"
 	KindSession  ItemKind = "session"
+	KindWatched  ItemKind = "watched"
 )
+
+// watchedKey is what was watched: the store of package watch.
+const watchedKey = "watched/watch.json"
 
 type ActionKind string
 
@@ -75,6 +80,7 @@ type Options struct {
 	IncludeSettings bool
 	IncludeLists    bool
 	IncludeSessions bool
+	IncludeWatched  bool // what was watched: always added up, whatever Mode and Conflict say
 	Force           bool
 	DryRun          bool
 	RcloneBin       string
@@ -90,6 +96,7 @@ func DefaultOptions() Options {
 		IncludeSettings: true,
 		IncludeLists:    true,
 		IncludeSessions: true,
+		IncludeWatched:  true,
 	}
 }
 
@@ -146,6 +153,7 @@ type Bundle struct {
 	SettingsRaw []byte
 	Lists       map[string][]byte // keys: "lists/<name>.txt"
 	Sessions    map[string][]byte // keys: "sessions/session.json", "sessions/mal_session.json"
+	Watched     []byte            // watch.Store's file
 }
 
 type SyncState struct {
@@ -163,10 +171,11 @@ func (s *Options) normalize() {
 	if s.Conflict == "" {
 		s.Conflict = ConflictMerge
 	}
-	if !s.IncludeSettings && !s.IncludeLists && !s.IncludeSessions {
+	if !s.IncludeSettings && !s.IncludeLists && !s.IncludeSessions && !s.IncludeWatched {
 		s.IncludeSettings = true
 		s.IncludeLists = true
 		s.IncludeSessions = true
+		s.IncludeWatched = true
 	}
 }
 
@@ -248,6 +257,11 @@ func EncodeBundle(b Bundle, password string) ([]byte, error) {
 	sessKeys := sortedMapKeys(b.Sessions)
 	for _, k := range sessKeys {
 		if err := writeEntry(k, b.Sessions[k]); err != nil {
+			return nil, err
+		}
+	}
+	if len(b.Watched) > 0 {
+		if err := writeEntry(watchedKey, b.Watched); err != nil {
 			return nil, err
 		}
 	}
@@ -335,6 +349,8 @@ func DecodeBundle(ciphertext []byte, password string) (Bundle, error) {
 			}
 		case name == "sessions/session.json" || name == "sessions/mal_session.json":
 			out.Sessions[name] = data
+		case name == watchedKey:
+			out.Watched = data
 		}
 	}
 
@@ -498,6 +514,7 @@ type plannedExecution struct {
 	deletedLists    []string          // basenames or "lists/..." keys to delete locally
 	finalSessions   map[string][]byte
 	deletedSessions []string
+	finalWatched    []byte
 	uploadBundle    *Bundle
 }
 
@@ -660,6 +677,23 @@ func computeExecutionPlan(
 		}
 	}
 
+	// 4. What was watched
+	var theirs []byte
+	if remote != nil {
+		theirs = remote.Watched
+	}
+	execPlan.finalWatched = theirs
+	if opts.IncludeWatched && len(local.Watched)+len(theirs) > 0 {
+		item, both, err := planWatched(opts, local.Watched, theirs)
+		if err != nil {
+			return execPlan, err
+		}
+		execPlan.finalWatched = both
+		execPlan.localChanged = execPlan.localChanged || opts.Mode != ModePush && !bytes.Equal(both, local.Watched)
+		execPlan.remoteChanged = execPlan.remoteChanged || !bytes.Equal(both, theirs)
+		execPlan.reportItems = append(execPlan.reportItems, item)
+	}
+
 	// Prepare upload bundle payload.
 	host, _ := os.Hostname()
 	up := Bundle{
@@ -672,6 +706,7 @@ func computeExecutionPlan(
 		SettingsRaw: execPlan.finalSetRaw,
 		Lists:       execPlan.finalLists,
 		Sessions:    execPlan.finalSessions,
+		Watched:     execPlan.finalWatched,
 	}
 	if !opts.IncludeSettings && (remote == nil || len(remote.SettingsRaw) == 0) {
 		up.Settings = nil
@@ -709,6 +744,41 @@ func kindOrder(k ItemKind) int {
 	default:
 		return 3
 	}
+}
+
+// planWatched adds up what was watched on both sides. Neither loses anything,
+// so there is no conflict: a push gives this device's to the others, a pull
+// theirs to this one, and a merge does both.
+func planWatched(opts Options, ours, theirs []byte) (PlanItem, []byte, error) {
+	item := PlanItem{Key: "watched", Kind: KindWatched, Action: ActionSame}
+	both, err := watch.Merge(ours, theirs)
+	if err != nil && opts.Mode == ModePush && opts.Force {
+		both, err = watch.Merge(ours, nil) // theirs can't be read: replaced
+	}
+	if err != nil {
+		return item, nil, fmt.Errorf("%w (`anicli sync push --force` o substitui, `--no-watched` o deixa de fora)", err)
+	}
+	pull := opts.Mode != ModePush && !bytes.Equal(both, ours)
+	push := opts.Mode != ModePull && !bytes.Equal(both, theirs)
+	var news []string
+	if n := watch.News(ours, both); pull && n > 0 {
+		news = append(news, fmt.Sprintf("%d de outros dispositivos", n))
+	}
+	if n := watch.News(theirs, both); push && n > 0 {
+		news = append(news, fmt.Sprintf("%d deste", n))
+	}
+	switch {
+	case pull && push:
+		item.Action = ActionMerge
+	case pull:
+		item.Action = ActionPull
+	case push:
+		item.Action = ActionPush
+	}
+	if len(news) > 0 {
+		item.Detail = "episódios: " + strings.Join(news, ", ")
+	}
+	return item, both, nil
 }
 
 func planSettings(
@@ -1207,7 +1277,7 @@ func bundlesEqualForUpload(up Bundle, remote *Bundle) bool {
 	if !byteMapsEqual(up.Lists, remote.Lists) {
 		return false
 	}
-	return byteMapsEqual(up.Sessions, remote.Sessions)
+	return byteMapsEqual(up.Sessions, remote.Sessions) && bytes.Equal(up.Watched, remote.Watched)
 }
 
 func byteMapsEqual(a, b map[string][]byte) bool {
@@ -1262,6 +1332,9 @@ func collectLocalBundle(settings config.Settings) (Bundle, time.Time, error) {
 	if raw, err := os.ReadFile(config.MALSessionPath()); err == nil && len(bytes.TrimSpace(raw)) > 0 {
 		b.Sessions["sessions/mal_session.json"] = normalizeJSONOrRaw(raw)
 	}
+	if b.Watched, err = watch.Open().Export(); err != nil {
+		return Bundle{}, settingsMod, fmt.Errorf("ler o que foi assistido: %w", err)
+	}
 	return b, settingsMod, nil
 }
 
@@ -1315,6 +1388,12 @@ func applyLocalPlan(opts Options, currentSettings config.Settings, plan plannedE
 			if err := config.WriteFileSecure(p, data); err != nil {
 				return fmt.Errorf("gravar sessão sincronizada %s: %w", k, err)
 			}
+		}
+	}
+	if opts.IncludeWatched && len(plan.finalWatched) > 0 {
+		// Added to what is there by now: a player may have written meanwhile.
+		if err := watch.Open().Import(plan.finalWatched); err != nil {
+			return fmt.Errorf("gravar o que foi assistido: %w", err)
 		}
 	}
 	return nil

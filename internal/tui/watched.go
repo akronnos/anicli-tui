@@ -236,6 +236,10 @@ func (m *Model) watchedNext(c watch.Continue) tea.Cmd {
 		m.setToast("Ainda procurando o próximo de "+w.looking, false)
 		return nil
 	}
+	if c.Away {
+		m.sayAway()
+		return nil
+	}
 	if c.Last.Dir == "" {
 		m.setToast("Não sei em que pasta está o próximo de "+c.Anime, true)
 		return nil

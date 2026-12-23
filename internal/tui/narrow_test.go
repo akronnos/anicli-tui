@@ -302,6 +302,19 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 			m.openWatch()
 			m.watchedNext(m.watchUI.rows[0].c)
 		}},
+		{"watching, on another device", func(m *Model) {
+			m.watch = watch.New(filepath.Join(t.TempDir(), "watch.json"), nil)
+			m.watch.Put(watch.Episode{Anime: "Kage no Jitsuryokusha ni Naritakute! 2nd Season", Rel: "ep05.mkv", Number: "5", Target: "/home/other/Kage/ep05.mkv", Dir: "/home/other/Kage", Watched: true})
+			m.openWatch()
+			keys(m, "enter")
+		}},
+		{"sync", func(m *Model) { m.openAppSyncModal(false) }},
+		{"sync of nothing", func(m *Model) {
+			m.settings.SyncRemote, m.settings.DefaultPassword = "gdrive:AnitsuSync", "senha"
+			m.openAppSyncModal(false)
+			m.syncLists, m.syncSettings, m.syncSessions, m.syncWatched = false, false, false, false
+			keys(m, "enter")
+		}},
 		{"watching, nothing to take back", func(m *Model) {
 			m.watch = watch.New(filepath.Join(t.TempDir(), "watch.json"), nil)
 			m.watch.Put(watch.Episode{Anime: "Kage no Jitsuryokusha ni Naritakute! 2nd Season", Rel: "ep05.mkv", Number: "5", Duration: 1440, Position: 700})

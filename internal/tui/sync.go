@@ -94,6 +94,7 @@ func (m *Model) openAppSyncModal(preferPull bool) {
 	m.syncLists = true
 	m.syncSettings = true
 	m.syncSessions = true
+	m.syncWatched = true
 	m.syncForce = false
 	m.syncLoading = false
 	m.syncErr = ""
@@ -131,7 +132,7 @@ func (m *Model) syncAppSyncFocus() {
 
 func (m *Model) handleAppSyncModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
-	const maxFocus = 6
+	const maxFocus = 7
 
 	switch key {
 	case "tab", "down":
@@ -153,7 +154,7 @@ func (m *Model) handleAppSyncModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.syncModeIdx = (m.syncModeIdx + 3) % 4
 			return m, nil
 		}
-		if m.syncFocus == 6 && m.syncModeIdx == 0 {
+		if m.syncFocus == 7 && m.syncModeIdx == 0 {
 			m.syncConflictIdx = (m.syncConflictIdx + 3) % 4
 			return m, nil
 		}
@@ -162,7 +163,7 @@ func (m *Model) handleAppSyncModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.syncModeIdx = (m.syncModeIdx + 1) % 4
 			return m, nil
 		}
-		if m.syncFocus == 6 && m.syncModeIdx == 0 {
+		if m.syncFocus == 7 && m.syncModeIdx == 0 {
 			m.syncConflictIdx = (m.syncConflictIdx + 1) % 4
 			return m, nil
 		}
@@ -181,6 +182,9 @@ func (m *Model) handleAppSyncModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.syncSessions = !m.syncSessions
 			return m, nil
 		case 6:
+			m.syncWatched = !m.syncWatched
+			return m, nil
+		case 7:
 			if m.syncModeIdx == 0 {
 				m.syncConflictIdx = (m.syncConflictIdx + 1) % 4
 			} else if m.syncModeIdx == 1 || m.syncModeIdx == 2 {
@@ -206,8 +210,8 @@ func (m *Model) handleAppSyncModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.syncAppSyncFocus()
 			return m, nil
 		}
-		if !m.syncLists && !m.syncSettings && !m.syncSessions {
-			m.syncErr = "Marque ao menos um item (Listas, Config ou Sessões)"
+		if !m.syncLists && !m.syncSettings && !m.syncSessions && !m.syncWatched {
+			m.syncErr = "Marque ao menos um item (Listas, Config, Sessões ou Assistidos)"
 			m.syncFocus = 3
 			m.syncAppSyncFocus()
 			return m, nil
@@ -241,11 +245,13 @@ func (m *Model) startAppSyncCmd(remoteOverride, pass string) tea.Cmd {
 		IncludeLists:    m.syncLists,
 		IncludeSettings: m.syncSettings,
 		IncludeSessions: m.syncSessions,
+		IncludeWatched:  m.syncWatched,
 		Force:           m.syncForce && (mode == appsync.ModePush || mode == appsync.ModePull),
 		DryRun:          dryRun,
 	}
-	ctx := m.ctx
+	ctx, store := m.ctx, m.watch
 	return func() tea.Msg {
+		_ = store.Flush() // what is playing goes too
 		rep, err := appsync.Run(ctx, opts)
 		return msgAppSyncDone{seq: seq, report: &rep, err: err, dryRun: dryRun}
 	}
@@ -268,6 +274,7 @@ func (m *Model) handleAppSyncDone(msg msgAppSyncDone) tea.Cmd {
 		return nil
 	}
 	m.remoteLists.forget() // the sync may have changed remote folders
+	m.refreshWatch()       // and brought what was watched elsewhere
 
 	var cmds []tea.Cmd
 	if updatedSettings, err := config.Load(); err == nil {
@@ -325,42 +332,27 @@ func (m *Model) viewAppSyncModal(w, h, boxW, innerW int) string {
 		lbl(3, chk(m.syncLists)+" Listas salvas (Espaço)"),
 		lbl(4, chk(m.syncSettings)+" Config portáteis (Espaço)"),
 		lbl(5, chk(m.syncSessions)+" Sessões Anitsu & MAL (Espaço)"),
+		lbl(6, chk(m.syncWatched)+" O que você assistiu (Espaço)"),
 	}
 
 	switch m.syncModeIdx {
 	case 0:
-		lines = append(lines, lbl(6, "Conflitos: "+syncConflictLabel(m.syncConflictIdx)))
+		lines = append(lines, lbl(7, "Conflitos: "+syncConflictLabel(m.syncConflictIdx)))
 	case 1, 2:
-		lines = append(lines, lbl(6, chk(m.syncForce)+" Forçar sobrescrita (--force)"))
+		lines = append(lines, lbl(7, chk(m.syncForce)+" Forçar sobrescrita (--force)"))
 	default:
-		lines = append(lines, lbl(6, "Conflitos: somente visualização"))
+		lines = append(lines, lbl(7, "Conflitos: somente visualização"))
 	}
 
-	focusLine := 1
-	switch m.syncFocus {
-	case 0:
-		focusLine = 1
-	case 1:
-		focusLine = 3
-	case 2:
-		focusLine = 4
-	case 3:
-		focusLine = 5
-	case 4:
-		focusLine = 6
-	case 5:
-		focusLine = 7
-	case 6:
-		focusLine = 8
+	focusLine := m.syncFocus + 2 // the first two have a line of their own to type in
+	if m.syncFocus < 2 {
+		focusLine = 1 + 2*m.syncFocus
 	}
 
 	if m.syncLoading {
 		lines = append(lines, "", styleCyan.Render("Sincronizando .tar.enc via rclone..."))
 	} else if m.syncErr != "" {
-		lines = append(lines, "")
-		for _, ln := range strings.Split(wrapHard("Erro: "+m.syncErr, innerW), "\n") {
-			lines = append(lines, styleRed.Render(ln))
-		}
+		lines = append(append(lines, ""), wrapped(styleRed, "Erro: "+m.syncErr, innerW, 0)...)
 	} else if m.syncReport != nil {
 		lines = append(lines, "")
 		lines = append(lines, formatSyncReportLines(*m.syncReport, innerW)...)

@@ -49,7 +49,7 @@ const (
 )
 
 // beingWatched lists what goes in "Continuar assistindo". Torrents are left
-// out, as everywhere in the library.
+// out, as everywhere in the library, and so is what this device doesn't have.
 func (s *Server) beingWatched() []continuing {
 	if s.opts.Watch == nil {
 		return nil
@@ -59,7 +59,7 @@ func (s *Server) beingWatched() []continuing {
 		if len(out) == continueMax || time.Since(c.Last.At) > continueFor {
 			break
 		}
-		if kind, _, _, ok := player.Locate(c.Last.Target); !ok || kind == player.SourceTorrent || c.Last.Dir == "" {
+		if kind, _, _, ok := player.Locate(c.Last.Target); !ok || kind == player.SourceTorrent || c.Last.Dir == "" || c.Away {
 			continue
 		}
 		out = append(out, continuing{Anime: c.Anime, Dir: c.Last.Dir, From: c.Last.Name(), After: c.Next(), At: c.Last.At})

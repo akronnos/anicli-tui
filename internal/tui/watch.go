@@ -200,11 +200,19 @@ func (m *Model) handleWatchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // continueWatching plays on: the episode after the last one, or the last one
 // again.
 func (m *Model) continueWatching(c watch.Continue) tea.Cmd {
+	if c.Away {
+		m.sayAway()
+		return nil
+	}
 	targets := []string{c.Last.Dir}
 	if c.Last.Dir == "" {
 		targets = []string{c.Last.Target}
 	}
 	return m.startPlay(playRequest{targets: targets, focus: c.Last.Target, after: c.Next(), label: c.Anime, ret: ModalWatch})
+}
+
+func (m *Model) sayAway() {
+	m.setToast("Não está neste dispositivo nem no Anitsu. Abra de onde estiver (Remoto, Buscar) e use P", true)
 }
 
 func (m *Model) cmdWatchMAL(anime string, props []watch.Proposal) tea.Cmd {
@@ -281,7 +289,11 @@ func (m *Model) viewWatchModal(w, h, boxW, _ int) string {
 		if row.c.Anime == ws.looking {
 			status = "Procurando o próximo…"
 		}
-		lines = append(lines, styleDim.Render("  "+status+" · "+watch.Ago(row.c.Last.At, now)))
+		status += " · " + watch.Ago(row.c.Last.At, now)
+		if row.c.Away {
+			status += " · não está aqui"
+		}
+		lines = append(lines, styleDim.Render("  "+status))
 		for _, p := range row.props {
 			lines = append(lines, styleAmber.Render("  MAL: "+p.Describe()))
 		}

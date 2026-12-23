@@ -19,6 +19,7 @@ type syncCLIOpts struct {
 	noSettings    bool
 	noLists       bool
 	noSessions    bool
+	noWatched     bool
 	force         bool
 	dryRun        bool
 	jsonOut       bool
@@ -31,10 +32,13 @@ func newSyncCmd() *cobra.Command {
 	var flags syncCLIOpts
 	cmd := &cobra.Command{
 		Use:   "sync",
-		Short: "Sincroniza listas, configurações e sessões de forma criptografada (.tar.enc) via rclone",
+		Short: "Sincroniza listas, configurações, sessões e o que você assistiu, criptografados (.tar.enc), via rclone",
 		Long: "Sincroniza dados do aplicativo (listas, preferências portáteis em settings.json,\n" +
-			"sessão Anitsu e token MyAnimeList) usando um pacote AES-256-CBC (.tar.enc)\n" +
-			"no remoto configurado (`sync_remote` ou `<default_remote>/.anicli`).",
+			"sessão Anitsu, token MyAnimeList e o que você assistiu) usando um pacote\n" +
+			"AES-256-CBC (.tar.enc) no remoto configurado (`sync_remote` ou\n" +
+			"`<default_remote>/.anicli`).\n\n" +
+			"O que você assistiu nunca é sobrescrito, nem com --force: o de cada dispositivo é\n" +
+			"somado ao dos outros, e de cada episódio vale o que aconteceu por último.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runSyncCLI(cmd.Context(), appsync.ModeMerge, flags)
 		},
@@ -44,8 +48,8 @@ func newSyncCmd() *cobra.Command {
 	cmd.AddCommand(
 		newSyncSubCmd("status", []string{"diff", "check"}, "Mostra diferenças locais/remotas sem alterar arquivos", appsync.ModeStatus, false, false),
 		newSyncSubCmd("merge", []string{"run"}, "Sincronização bidirecional 3-vias (padrão)", appsync.ModeMerge, true, true),
-		newSyncSubCmd("push", nil, "Envia listas, configurações e sessões locais para o remoto", appsync.ModePush, false, true),
-		newSyncSubCmd("pull", nil, "Baixa listas, configurações e sessões criptografadas do remoto", appsync.ModePull, false, true),
+		newSyncSubCmd("push", nil, "Envia listas, configurações, sessões e o que você assistiu para o remoto", appsync.ModePush, false, true),
+		newSyncSubCmd("pull", nil, "Baixa listas, configurações, sessões e o que você assistiu do remoto", appsync.ModePull, false, true),
 	)
 	return cmd
 }
@@ -73,6 +77,7 @@ func bindSyncFlags(cmd *cobra.Command, f *syncCLIOpts, withConflict, withForce b
 	cmd.Flags().BoolVar(&f.noSettings, "no-settings", false, "Não sincronizar configurações")
 	cmd.Flags().BoolVar(&f.noLists, "no-lists", false, "Não sincronizar listas salvas")
 	cmd.Flags().BoolVar(&f.noSessions, "no-sessions", false, "Não sincronizar sessões (Anitsu / MAL)")
+	cmd.Flags().BoolVar(&f.noWatched, "no-watched", false, "Não sincronizar o que você assistiu")
 	if withForce {
 		cmd.Flags().BoolVar(&f.force, "force", false, "Sobrescrever destino ignorando aviso de divergência")
 	}
@@ -120,6 +125,7 @@ func runSyncCLI(ctx context.Context, mode appsync.Mode, f syncCLIOpts) error {
 		IncludeSettings: !f.noSettings,
 		IncludeLists:    !f.noLists,
 		IncludeSessions: !f.noSessions,
+		IncludeWatched:  !f.noWatched,
 		Force:           f.force,
 		DryRun:          f.dryRun || mode == appsync.ModeStatus,
 		RcloneFlags:     f.rcloneFlags,

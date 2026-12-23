@@ -41,7 +41,11 @@ func newContinueCmd() *cobra.Command {
 			}
 			now := time.Now()
 			for i, c := range list {
-				fmt.Fprintf(out, "%2d. %s\n    %s · %s\n", i+1, c.Anime, c.Status(), watch.Ago(c.Last.At, now))
+				away := ""
+				if c.Away {
+					away = " · não está neste dispositivo nem no Anitsu"
+				}
+				fmt.Fprintf(out, "%2d. %s\n    %s · %s%s\n", i+1, c.Anime, c.Status(), watch.Ago(c.Last.At, now), away)
 			}
 			if n := len(watch.Open().Pending()); n > 0 {
 				fmt.Fprintf(out, "\n%d episódio(s) terminado(s) que o MAL não sabe: anicli continuar mal\n", n)
@@ -74,6 +78,9 @@ func newContinueCmd() *cobra.Command {
 			c, err := pick(which)
 			if err != nil {
 				return err
+			}
+			if c.Away {
+				return fmt.Errorf("%s não está neste dispositivo nem no Anitsu (foi visto de %s): passe a `anicli play` de onde estiver", c.Anime, c.Last.Dir)
 			}
 			target := c.Last.Dir
 			if target == "" {
