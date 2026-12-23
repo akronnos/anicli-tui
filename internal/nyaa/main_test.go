@@ -11,6 +11,7 @@ import (
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "anicli-test-cache-")
 	if err == nil {
+		_ = os.Setenv("HOME", dir) // nothing goes to the user's folders
 		_ = os.Setenv("ANICLI_CACHE_DIR", dir)
 	}
 	code := m.Run()

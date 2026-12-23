@@ -16,6 +16,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	os.Setenv("HOME", dir) // nothing goes to the user's folders
 	os.Setenv("ANICLI_CACHE_DIR", dir)
 	os.Setenv("RCLONE_CONFIG", filepath.Join(dir, "rclone.conf")) // never the user's remotes
 	code := m.Run()

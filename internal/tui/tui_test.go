@@ -1431,6 +1431,7 @@ func TestMALSpecificListsNavigationAndRestoreReencodeModal(t *testing.T) {
 	}
 
 	// Verify ModalRemoteRestore shows FFmpeg + SkipCodecs + HTTP input options cleanly at 36x20!
+	m.settings.DownloadDir = "/home/x/Animes"
 	m.openRemoteRestoreModal(":local:/tmp/Show.tar.enc", "Show.tar.enc", 4096, nil, []string{"Show/ep01.mkv"}, false)
 	// Navigate to Re-enc toggle (idx 3) and toggle it on
 	m.Update(tea.KeyMsg{Type: tea.KeyTab})

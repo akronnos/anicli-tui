@@ -22,6 +22,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	os.Setenv("HOME", dir) // nothing goes to the user's folders
 	os.Setenv("ANICLI_DATA_DIR", filepath.Join(dir, "data"))
 	os.Setenv("ANICLI_CONFIG_DIR", filepath.Join(dir, "config"))
 	os.Setenv("ANICLI_CACHE_DIR", filepath.Join(dir, "cache"))
