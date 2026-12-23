@@ -7,6 +7,8 @@ import (
 	"math/rand/v2"
 	"sync/atomic"
 	"time"
+
+	"anicli-tui/internal/traffic"
 )
 
 // ErrReadIdleTimeout is returned when an HTTP response body produces zero bytes
@@ -44,7 +46,8 @@ func SetReadIdleTimeout(d time.Duration) func() {
 
 // ReadOnceWithIdleTimeout executes a single Read on body guarded by an idle
 // watchdog. If no bytes arrive within timeout, cancelReq is invoked and body is
-// closed to unblock Read immediately, returning ErrReadIdleTimeout.
+// closed to unblock Read immediately, returning ErrReadIdleTimeout. Before that,
+// a transfer waits for its turn if players need the network.
 func ReadOnceWithIdleTimeout(
 	ctx context.Context,
 	body io.ReadCloser,
@@ -55,6 +58,11 @@ func ReadOnceWithIdleTimeout(
 	if timeout <= 0 {
 		timeout = GetReadIdleTimeout()
 	}
+	may, came := traffic.Wait(ctx, len(p))
+	if may < len(p) && ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+	p = p[:may]
 	var timedOut atomic.Bool
 	timer := time.AfterFunc(timeout, func() {
 		timedOut.Store(true)
@@ -65,6 +73,7 @@ func ReadOnceWithIdleTimeout(
 	})
 	n, err := body.Read(p)
 	timer.Stop()
+	came(n)
 	if n > 0 && err == nil {
 		return n, nil
 	}

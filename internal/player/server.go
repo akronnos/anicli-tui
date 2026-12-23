@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/paths"
+	"anicli-tui/internal/traffic"
 	"anicli-tui/internal/transfer"
 )
 
@@ -270,6 +271,7 @@ func Serve(ctx context.Context, lib *Library, opts ServeOptions) (*Session, erro
 		ReadHeaderTimeout: 15 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		BaseContext:       func(net.Listener) context.Context { return sctx },
+		ConnContext:       traffic.ConnContext,
 	}
 	go func() { _ = s.srv.Serve(ln) }()
 	go func() {

@@ -83,6 +83,9 @@ type Settings struct {
 	// (DHCP). Both describe this device's network, so they are never synced.
 	PlayerShareIP    string `json:"player_share_ip,omitempty"`
 	PlayerShareIface string `json:"player_share_iface,omitempty"`
+	// PlayerFirst has transfers slow down while a player waits for data
+	// (package traffic); absent = on.
+	PlayerFirst bool `json:"player_first"`
 	// LibraryEnabled turns the library for phones and TVs (package library)
 	// on with the TUI. LibraryPort is its port (0 = the usual one) and
 	// LibraryPassword what apps sign in with, made when it is first turned
@@ -114,6 +117,7 @@ func DefaultSettings() Settings {
 		DefaultRemote:       "",
 		IncludeCovers:       true,
 		ShowCovers:          true,
+		PlayerFirst:         true,
 		IncludeOST:          false,
 		FFmpegBin:           "ffmpeg",
 		FFmpegReencode:      false,

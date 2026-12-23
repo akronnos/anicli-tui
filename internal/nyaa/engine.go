@@ -26,6 +26,7 @@ import (
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/paths"
+	"anicli-tui/internal/traffic"
 	"anicli-tui/internal/transfer"
 )
 
@@ -698,7 +699,42 @@ func startSessionAndOpenGroups(
 		sess.Abort()
 		return nil, nil, err
 	}
+	if traffic.IsTransfer(ctx) {
+		sess.standBack()
+	}
 	return sess, selections, nil
+}
+
+// standBack has the session go slowly whenever players need the network, until
+// it is closed. Its peers stay, and go on at once then.
+func (s *Session) standBack() {
+	const block = 16 << 10
+	down, up := rate.NewLimiter(rate.Inf, block/4), rate.NewLimiter(rate.Inf, block)
+	look := func() {
+		if traffic.StandingBack() {
+			down.SetLimit(rate.Limit(traffic.Little()))
+			up.SetLimit(block)
+		} else if down.Limit() != rate.Inf {
+			down.SetLimit(rate.Inf)
+			up.SetLimit(rate.Inf)
+		}
+	}
+	look()
+	for _, t := range s.Client.Torrents() {
+		t.SetRateLimiters(down, up)
+	}
+	go func() {
+		tick := time.NewTicker(200 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-s.Client.Closed():
+				return
+			case <-tick.C:
+				look()
+			}
+		}
+	}()
 }
 
 func openTorrentsForGroups(

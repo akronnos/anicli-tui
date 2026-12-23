@@ -7,6 +7,9 @@ import (
 	"syscall"
 )
 
+// CanSuspend tells whether running programs can be suspended here.
+const CanSuspend = true
+
 // Suspend stops a running program where it is, until Resume.
 func Suspend(cmd *exec.Cmd) error { return cmd.Process.Signal(syscall.SIGSTOP) }
 

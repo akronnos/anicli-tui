@@ -20,6 +20,7 @@ import (
 
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
+	"anicli-tui/internal/traffic"
 	"anicli-tui/internal/transfer"
 )
 
@@ -376,5 +377,45 @@ func TestPlaybackKeepsWhatIsOpenedAgain(t *testing.T) {
 	_ = b.Close()
 	if n := disk.taken("ep01"); n < p.Files[0].Size {
 		t.Errorf("it was deleted: %d bytes are left", n)
+	}
+}
+
+// A torrent that is downloaded stands back for players. Its peers stay, so that
+// it goes on at once.
+func TestTorrentDownloadsStandBack(t *testing.T) {
+	files := map[string][]byte{"ep01.mkv": episodes(1, 24*mib)["ep01.mkv"]}
+	for _, isTransfer := range []bool{true, false} {
+		sw := newLoopbackSwarm(t, loopbackRelName, files)
+		ctx, tracker, dir := t.Context(), transfer.NewTracker("", nil), t.TempDir()
+		if isTransfer {
+			ctx = traffic.Transfer(ctx)
+		}
+		goOn := traffic.Force(true)
+		ended := make(chan error, 1)
+		go func() {
+			prep, err := nyaa.PrepareDownload(ctx, []nyaa.GroupedTarget{{Source: sw.torrentFile}}, dir, nyaa.BuildOptions{ExtraPeers: sw.peers, DisableNet: true, Tracker: tracker})
+			if err == nil {
+				_ = prep.FinishAndCleanup(ctx, nil)
+			}
+			ended <- err
+		}()
+		stands, err := false, error(nil)
+		select {
+		case err = <-ended:
+		case <-time.After(3 * time.Second):
+			stands = true
+			if n := tracker.Snapshot().DoneBytes; n > 8*mib {
+				t.Errorf("%d bytes came while it stood back", n)
+			}
+		}
+		goOn()
+		if start := time.Now(); stands {
+			if err = <-ended; time.Since(start) > 5*time.Second {
+				t.Errorf("then it took %v", time.Since(start))
+			}
+		}
+		if err != nil || stands != isTransfer {
+			t.Errorf("a transfer: %v, but it stood back: %v (%v)", isTransfer, stands, err)
+		}
 	}
 }

@@ -47,4 +47,13 @@ func TestRemotesCommands(t *testing.T) {
 	saved(one, two+"/ainda não existe")
 	run("", "config", "set", "extra_remotes", two)
 	saved(one, two)
+
+	for _, on := range []string{"", "false", "true"} { // on unless it says otherwise
+		if on != "" {
+			run("", "config", "set", "player_first", on)
+		}
+		if s, err := config.Load(); err != nil || s.PlayerFirst != (on != "false") {
+			t.Errorf("player_first %q: %v, %v", on, s.PlayerFirst, err)
+		}
+	}
 }

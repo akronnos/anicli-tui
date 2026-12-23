@@ -39,6 +39,7 @@ import (
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/queue"
 	"anicli-tui/internal/termimg"
+	"anicli-tui/internal/traffic"
 	"anicli-tui/internal/transfer"
 	"anicli-tui/internal/watch"
 )
@@ -703,6 +704,7 @@ func NewModel(ctx context.Context) *Model {
 		ctx = context.Background()
 	}
 	settings, _ := config.Load()
+	traffic.SetOff(!settings.PlayerFirst)
 
 	loginIn := textinput.New()
 	loginIn.Placeholder = "Cole a URL (localhost:3000/auth/callback?code=...) ou código"
@@ -3197,6 +3199,7 @@ var settingDocs = map[string]string{
 	"player_cmd":             "Player da tecla P (assistir): auto detecta mpv/VLC/IINA (no Termux abre o app de vídeo do Android com a playlist dos episódios); none só mostra/copia a URL; ou um comando como \"mpv --fs\" ({url}, {mime}, {title}).",
 	"player_bind":            "Quem acessa o servidor de reprodução: só este dispositivo (padrão) ou a rede local, para assistir na TV/celular pela URL ou playlist.",
 	"player_share_ip":        "IP deste dispositivo posto nas URLs que y/Y copiam no modo rede local. Troque quando a TV/celular chega por outra rede que a da rota padrão (Tailscale, Wi-Fi com VPN ligada, ponte do WSL ou Docker). Enter alterna entre os IPs; i faz o mesmo na janela ▶. auto = IP da rota padrão.",
+	"player_first":           "Enquanto o player espera dados (ao começar, ao pular ou se a rede não dá conta dos dois), as transferências vão devagar. No resto do tempo, usam a rede toda. Vale para o que toca neste aniCLI: o P e a biblioteca de rede.",
 	"player_port":            "Porta fixa do servidor de reprodução (0 = aleatória). Útil para favoritar a playlist na TV ou liberar no firewall.",
 	"library":                "Mostra o acervo, o backup, as listas e os baixados como uma pasta de rede (SMB ou WebDAV) no celular ou na TV, num endereço que não muda. Enter abre a janela com o endereço e a senha (também com B).",
 	"library_enabled":        "Liga a biblioteca sempre que o aniCLI abre. Ela desliga quando ele fecha; para deixá-la ligada sem a TUI, use anicli library.",
@@ -3250,6 +3253,10 @@ func (m *Model) configRows() []cfgRow {
 	if m.settings.LibraryEnabled {
 		libEnabledStr = "Sim"
 	}
+	playerFirstStr := "Não"
+	if m.settings.PlayerFirst {
+		playerFirstStr = "Sim"
+	}
 	httpInputStr := "Não"
 	if m.settings.FFmpegHTTPInput {
 		httpInputStr = "Sim"
@@ -3297,6 +3304,7 @@ func (m *Model) configRows() []cfgRow {
 		{"player_bind", "Acesso ao player", playerBindLabel(m.settings.PlayerBind), "", ""},
 		{"player_share_ip", "IP do link (rede local)", shareIPSettingLabel(m.settings.PlayerShareIP, m.settings.PlayerShareIface), "", ""},
 		{"player_port", "Porta do player", playerPortLabel(m.settings.PlayerPort), "", ""},
+		{"player_first", "Player primeiro", playerFirstStr, "", ""},
 		{"library", "Biblioteca de rede (B)", m.librarySettingValue(), "", ""},
 		{"library_enabled", "Ligar junto com o aniCLI", libEnabledStr, "", ""},
 		{"library_port", "Porta da biblioteca", libraryPortLabel(m.settings.LibraryPort), "", ""},
@@ -3384,6 +3392,13 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 			m.saveSettings("Acesso ao player: " + playerBindLabel(m.settings.PlayerBind) + " (vale para o próximo P)")
 		case "player_share_ip":
 			m.cycleShareIPSetting()
+		case "player_first":
+			m.settings.PlayerFirst = !m.settings.PlayerFirst
+			msg := "Transferências não esperam mais pelo player"
+			if m.settings.PlayerFirst {
+				msg = "Transferências vão devagar enquanto o player espera dados"
+			}
+			m.saveSettings(msg)
 		case "library":
 			m.openLibrary()
 		case "extra_remotes":
@@ -4156,7 +4171,11 @@ func (m *Model) addJob(kind, label string) (*TransferJob, context.Context) {
 
 // addJobAt lists a job at position at of the list (-1: on top, focused).
 func (m *Model) addJobAt(at int, kind, label string, saved *queue.Job, pass, srcPass string) (*TransferJob, context.Context) {
-	jobCtx, cancel := context.WithCancel(m.ctx)
+	ctx := m.ctx
+	if kind != jobKindPlay {
+		ctx = traffic.Transfer(ctx)
+	}
+	jobCtx, cancel := context.WithCancel(ctx)
 	m.jobsMu.Lock()
 	m.nextJobID++
 	j := &TransferJob{
@@ -4548,6 +4567,7 @@ func (m *Model) setToast(text string, isErr bool) {
 // saveSettings persists settings and reports failures instead of silently
 // pretending the change was saved.
 func (m *Model) saveSettings(okMsg string) {
+	traffic.SetOff(!m.settings.PlayerFirst)
 	if err := config.Save(m.settings); err != nil {
 		m.setToast("Erro ao salvar configuração: "+err.Error(), true)
 		return

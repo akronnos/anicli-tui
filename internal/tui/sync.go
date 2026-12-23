@@ -10,6 +10,7 @@ import (
 
 	"anicli-tui/internal/appsync"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/traffic"
 )
 
 type msgAppSyncDone struct {
@@ -272,6 +273,7 @@ func (m *Model) handleAppSyncDone(msg msgAppSyncDone) tea.Cmd {
 	if updatedSettings, err := config.Load(); err == nil {
 		before := m.settings.Remotes()
 		m.settings = updatedSettings
+		traffic.SetOff(!m.settings.PlayerFirst)
 		if len(before) > 0 && !slices.Equal(before, updatedSettings.Remotes()) {
 			m.remotesChanged()
 		}

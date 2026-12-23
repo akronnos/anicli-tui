@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"anicli-tui/internal/traffic"
 	"anicli-tui/internal/transfer"
 )
 
@@ -97,7 +98,7 @@ func (s *Streams) Serve(w http.ResponseWriter, r *http.Request, key int, name st
 	it, err := open(r.Context())
 	var rs io.ReadSeekCloser
 	if err == nil {
-		rs, err = s.open(r.Context(), key, it, false)
+		rs, err = s.open(r.Context(), key, it, request{s, key, clientHost(r)})
 	}
 	if err != nil {
 		if r.Context().Err() == nil {
@@ -118,7 +119,7 @@ func (s *Streams) Serve(w http.ResponseWriter, r *http.Request, key int, name st
 // as one that is Active until closed.
 // Whoever opens it keeps it open while the app has the file open.
 func (s *Streams) Open(ctx context.Context, key int, it Item) (io.ReadSeekCloser, error) {
-	rs, err := s.open(ctx, key, it, true)
+	rs, err := s.open(ctx, key, it, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -143,17 +144,30 @@ func (r *countedReader) Close() error {
 	return r.ReadSeekCloser.Close()
 }
 
-func (s *Streams) open(ctx context.Context, key int, it Item, held bool) (io.ReadSeekCloser, error) {
+// request tells which requests are those of one player for one item.
+type request struct {
+	s    *Streams
+	item int
+	host string
+}
+
+func clientHost(r *http.Request) string {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	return host
+}
+
+// open opens it for a request, or for as long as the app has it open: then who
+// is nil.
+func (s *Streams) open(ctx context.Context, key int, it Item, who any) (io.ReadSeekCloser, error) {
 	rs, err := s.openSource(ctx, key, it)
 	if err != nil {
 		return nil, err
 	}
+	r := &heardReader{ReadSeekCloser: rs, stream: traffic.Play(who, traffic.Conn(ctx))}
 	if w := s.watch.Load(); w != nil {
-		if hook := (*w)(it, held); hook != nil {
-			return &heardReader{ReadSeekCloser: rs, hook: hook}, nil
-		}
+		r.hook = (*w)(it, who == nil)
 	}
-	return rs, nil
+	return r, nil
 }
 
 func (s *Streams) openSource(ctx context.Context, key int, it Item) (io.ReadSeekCloser, error) {
@@ -183,18 +197,23 @@ func (s *Streams) openSource(ctx context.Context, key int, it Item) (io.ReadSeek
 	}, nil
 }
 
-// heardReader tells a ReadHook what the player reads.
+// heardReader tells what the player reads, and when it waits.
 type heardReader struct {
 	io.ReadSeekCloser
-	hook ReadHook
-	off  int64
-	once sync.Once
+	stream *traffic.Stream
+	hook   ReadHook // or nil
+	off    int64
+	once   sync.Once
 }
 
 func (r *heardReader) Read(p []byte) (int, error) {
+	came := r.stream.Wait(r.off)
 	n, err := r.ReadSeekCloser.Read(p)
+	came(n)
 	if n > 0 {
-		r.hook.Read(r.off, p[:n])
+		if r.hook != nil {
+			r.hook.Read(r.off, p[:n])
+		}
 		r.off += int64(n)
 	}
 	return n, err
@@ -209,7 +228,12 @@ func (r *heardReader) Seek(off int64, whence int) (int64, error) {
 }
 
 func (r *heardReader) Close() error {
-	r.once.Do(r.hook.Close)
+	r.once.Do(func() {
+		r.stream.Close()
+		if r.hook != nil {
+			r.hook.Close()
+		}
+	})
 	return r.ReadSeekCloser.Close()
 }
 

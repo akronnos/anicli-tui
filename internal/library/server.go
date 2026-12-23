@@ -40,6 +40,7 @@ import (
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/library/smb"
 	"anicli-tui/internal/player"
+	"anicli-tui/internal/traffic"
 	"anicli-tui/internal/transfer"
 	"anicli-tui/internal/watch"
 )
@@ -148,6 +149,7 @@ func serve(ctx context.Context, ln *player.Listener, opts Options) *Server {
 		ReadHeaderTimeout: 15 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		BaseContext:       func(net.Listener) context.Context { return sctx },
+		ConnContext:       traffic.ConnContext,
 	}
 	go func() { _ = s.http.Serve(web) }()
 	go func() {

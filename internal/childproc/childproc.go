@@ -16,6 +16,7 @@ import (
 	"bytes"
 	"errors"
 	"os/exec"
+	"time"
 )
 
 // Start starts cmd, like cmd.Start.
@@ -29,6 +30,28 @@ func Run(cmd *exec.Cmd) error {
 		return err
 	}
 	return cmd.Wait()
+}
+
+// SuspendWhile suspends cmd, which runs, while stop says so. It asks a few
+// times a second, until ended is closed.
+func SuspendWhile(cmd *exec.Cmd, ended <-chan struct{}, stop func() bool) {
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for stopped := false; ; {
+		select {
+		case <-ended:
+			return
+		case <-tick.C:
+		}
+		switch stop := stop(); {
+		case stop && !stopped:
+			_ = Suspend(cmd)
+			stopped = true
+		case !stop && stopped:
+			_ = Resume(cmd)
+			stopped = false
+		}
+	}
 }
 
 // Output runs cmd and returns its standard output, like cmd.Output: when

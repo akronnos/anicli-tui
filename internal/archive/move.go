@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/childproc"
+	"anicli-tui/internal/traffic"
 	"anicli-tui/internal/transfer"
 )
 
@@ -447,7 +447,7 @@ func (m *mover) run(ctx context.Context, f moving, aloud bool, command, flag str
 		return "", fmt.Errorf("iniciar o rclone: %w", err)
 	}
 	ended := make(chan struct{})
-	go m.pauseWith(cmd, ended)
+	go m.pauseWith(ctx, cmd, ended)
 	reason = m.follow(f, aloud, stderr)
 	err = cmd.Wait()
 	close(ended)
@@ -488,28 +488,19 @@ func (m *mover) follow(f moving, aloud bool, log io.Reader) (last string) {
 	return last
 }
 
-// pauseWith stops cmd while the transfer is paused, which rclone can't do.
-func (m *mover) pauseWith(cmd *exec.Cmd, ended <-chan struct{}) {
+// pauseWith stops cmd while the transfer is paused, which rclone can't do, and
+// when players need the network.
+func (m *mover) pauseWith(ctx context.Context, cmd *exec.Cmd, ended <-chan struct{}) {
 	const cant = "Aqui a pausa vale depois do arquivo que está indo"
 	defer m.Tracker.ClearActivity(cant)
-	tick := time.NewTicker(200 * time.Millisecond)
-	defer tick.Stop()
-	for stopped := false; ; {
-		select {
-		case <-ended:
-			return
-		case <-tick.C:
-		}
-		switch paused := m.Tracker.IsPaused(); {
-		case paused && !stopped:
-			if err := childproc.Suspend(cmd); errors.Is(err, errors.ErrUnsupported) {
-				m.Tracker.SetActivity(cant)
-			}
-			stopped = true
-		case !paused && stopped:
-			_ = childproc.Resume(cmd)
+	var turns traffic.Turns
+	childproc.SuspendWhile(cmd, ended, func() bool {
+		paused := m.Tracker.IsPaused()
+		if paused && !childproc.CanSuspend {
+			m.Tracker.SetActivity(cant)
+		} else {
 			m.Tracker.ClearActivity(cant)
-			stopped = false
 		}
-	}
+		return paused || turns.Stop(ctx)
+	})
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/traffic"
 	"anicli-tui/internal/transfer"
 )
 
@@ -487,6 +488,32 @@ func TestMovePausesAndCancels(t *testing.T) {
 	}
 	if err := <-done; err != nil || tr.Snapshot().DoneBytes != size {
 		t.Errorf("resumed: %v, %d bytes", err, tr.Snapshot().DoneBytes)
+	}
+	s.want("2:Letra S/Show.tar.enc")
+}
+
+// A move stops for players that need the network, and says nothing of a pause.
+func TestMoveStandsBack(t *testing.T) {
+	s := newAccounts(t, 2)
+	const size = 8 << 20
+	s.put(0, "Letra S/Show.tar.enc", strings.Repeat("x", size))
+	tr, done := transfer.NewTracker("", nil), make(chan error, 1)
+	goOn := traffic.Force(true)
+	go func() {
+		done <- s.move(traffic.Transfer(t.Context()), s.at(0, "Letra S/Show.tar.enc"), 1, func(o *archive.MoveOptions) { o.Tracker, o.RcloneFlags = tr, []string{"--bwlimit", "8M"} })
+	}()
+	waitFor(t, func() bool { return tr.Snapshot().Stage == transfer.StageMoving })
+	select {
+	case err := <-done:
+		t.Errorf("it ended while it was to stand back: %v", err)
+	case <-time.After(3 * time.Second):
+	}
+	if now := tr.Snapshot(); now.DoneBytes > size/2 || now.Stage != transfer.StageMoving {
+		t.Errorf("%d bytes were moved meanwhile (%s)", now.DoneBytes, now.Stage)
+	}
+	goOn()
+	if err := <-done; err != nil {
+		t.Error(err)
 	}
 	s.want("2:Letra S/Show.tar.enc")
 }

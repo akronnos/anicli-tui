@@ -23,6 +23,7 @@ import (
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/paths"
+	"anicli-tui/internal/traffic"
 )
 
 type StreamOptions struct {
@@ -714,6 +715,18 @@ func reencodeRemotePlanItems(ctx context.Context, client *anitsu.Client, plan *p
 	return cleanupFn, nil
 }
 
+// standBack has cmd, which sends for the transfer of ctx, stop for players that
+// need the network: it would go on with what it has in memory. It returns what
+// to call once cmd ended.
+func standBack(ctx context.Context, cmd *exec.Cmd) (end func()) {
+	ended := make(chan struct{})
+	if traffic.IsTransfer(ctx) {
+		var turns traffic.Turns
+		go childproc.SuspendWhile(cmd, ended, func() bool { return turns.Stop(ctx) })
+	}
+	return func() { close(ended) }
+}
+
 func streamSourceToRemote(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts StreamOptions, started time.Time) (StreamResult, error) {
 	rcloneBin, tracker := opts.rclone(), opts.Tracker
 	container, remoteTarget := ResolveRemoteTarget(opts, plan)
@@ -761,6 +774,8 @@ func streamSourceToRemote(ctx context.Context, client *anitsu.Client, plan paths
 		_ = pw.Close()
 		return fail(fmt.Errorf("iniciar rclone rcat: %w", err))
 	}
+
+	defer standBack(ctx, cmd)()
 
 	names := make([]string, len(plan.Items))
 	sizes := make([]int64, len(plan.Items))

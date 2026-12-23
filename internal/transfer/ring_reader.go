@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/traffic"
 )
 
 const (
@@ -553,7 +554,12 @@ func (r *OrderedRangeReader) Read(p []byte) (int, error) {
 				activeGen = curGen
 				targetIdx := waitedIdx
 				targetGen := curGen
-				activeTimer = time.AfterFunc(GetRangeStragglerTimeout(), func() {
+				var recycle func()
+				recycle = func() {
+					if after := GetRangeStragglerTimeout(); traffic.Stood(after) { // it had to be slow
+						time.AfterFunc(after, recycle)
+						return
+					}
 					r.mu.Lock()
 					var cancelFn context.CancelFunc
 					if !r.closed && r.err == nil && r.nextEmit == targetIdx && r.ready[targetIdx] == nil &&
@@ -571,7 +577,8 @@ func (r *OrderedRangeReader) Read(p []byte) (int, error) {
 						}
 						cancelFn()
 					}
-				})
+				}
+				activeTimer = time.AfterFunc(GetRangeStragglerTimeout(), recycle)
 			}
 		} else if curGen == 0 || len(r.ready) < 2 {
 			stopTimer()

@@ -118,8 +118,11 @@ func (s *RcloneScratchSession) StageEncodedFile(
 	if err := childproc.Start(cmd); err != nil {
 		return 0, nil, fmt.Errorf("iniciar rclone temp_remote rcat: %w", err)
 	}
+	end := standBack(ctx, cmd)
 	stderrSummary := collectRcloneStderr(stderrPipe, s.tracker)
-	if werr := cmd.Wait(); werr != nil {
+	werr := cmd.Wait()
+	end()
+	if werr != nil {
 		if stderrSummary != "" {
 			return 0, nil, fmt.Errorf("temp_remote rcat %s: %w (%s)", remoteLeafName, werr, stderrSummary)
 		}

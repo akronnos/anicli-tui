@@ -15,6 +15,7 @@ import (
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/queue"
+	"anicli-tui/internal/traffic"
 	"anicli-tui/internal/transfer"
 )
 
@@ -284,10 +285,12 @@ func (m *Model) retryJob(old *TransferJob, manual bool) {
 	}
 }
 
-// jobNote says what an idle or failed kept job waits for. Called with
-// jobsMu held.
+// jobNote says what an idle or failed kept job waits for, and why one that runs
+// is slow. Called with jobsMu held.
 func (m *Model) jobNote(j *TransferJob, now time.Time) string {
 	switch {
+	case j.Running && !j.Done && !j.Tracker.IsPaused() && traffic.StandingBack():
+		return "Devagar: o player espera dados"
 	case j.saved == nil || j.Running:
 		return ""
 	case j.saved.NoRoom && (j.left || j.Done && j.Tracker.Snapshot().Stage == transfer.StageError):

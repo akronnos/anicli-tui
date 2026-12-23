@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/library/smb"
+	"anicli-tui/internal/traffic"
 )
 
 // split serves both protocols on one port: SMB clients are known by their
@@ -35,7 +36,7 @@ func split(ctx context.Context, ln net.Listener, files *smb.Server) net.Listener
 				pc.left = pc.first[:]
 				_ = c.SetReadDeadline(time.Time{})
 				if pc.first[0] == 0 {
-					files.ServeConn(ctx, pc)
+					files.ServeConn(traffic.ConnContext(ctx, pc), pc)
 					return
 				}
 				select {
@@ -76,6 +77,9 @@ type peekedConn struct {
 	first [1]byte
 	left  []byte
 }
+
+// NetConn returns the connection itself.
+func (c *peekedConn) NetConn() net.Conn { return c.Conn }
 
 func (c *peekedConn) Read(p []byte) (int, error) {
 	if len(c.left) > 0 {

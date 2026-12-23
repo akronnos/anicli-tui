@@ -88,6 +88,7 @@ func StartHTTPReadSeekerServer(
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx }, // what is read is a part of its transfer
 	}
 
 	var closeOnce sync.Once
