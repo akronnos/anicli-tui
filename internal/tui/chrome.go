@@ -206,20 +206,20 @@ func fitBlock(block string, w, h int) string {
 // ---------------------------------------------------------------------------
 
 func (m *Model) activeTransferSummary() (active int, speed float64) {
+	var running []*TransferJob
 	m.jobsMu.Lock()
-	jobs := append([]*TransferJob(nil), m.jobs...)
-	m.jobsMu.Unlock()
-	for _, j := range jobs {
-		m.jobsMu.Lock()
-		idle := j.idle()
-		m.jobsMu.Unlock()
-		if j.Done || idle {
+	for _, j := range m.jobs {
+		if j.Done || j.idle() {
 			continue
 		}
 		active++
 		if j.Running {
-			speed += j.Tracker.Snapshot().SpeedBPS
+			running = append(running, j)
 		}
+	}
+	m.jobsMu.Unlock()
+	for _, j := range running {
+		speed += j.Tracker.Snapshot().SpeedBPS
 	}
 	return active, speed
 }
