@@ -17,6 +17,7 @@
 - delete (`x` in the Remoto and Local tabs and on what the backup has twice): asks first, says what is nowhere else, uses Google Drive's trash unless told otherwise
 - emptying that trash (`e` in the remotes window, `o`): compares what is in it with the backup first (`internal/backup/trash.go`) and asks twice, as it is the whole account's
 - move (`m` in the Remoto tab, `remote move`): takes containers with their parts, or folders, to another remote of the backup; each file is copied, checked and only then deleted (`internal/archive/move.go`), and whatever is reading them goes on from the new place (`moved.go`)
+- join (`J` in the Remoto tab, `remote join`): makes one file of a container and its parts, on its remote or another of the backup; the new file is sent under another name, checked, and only then takes the place of the old ones (`internal/archive/join.go`), and whatever is reading them goes on in it (`parts.go`)
 - restores and players read each stretch in a single request, which is what fills the link on Google Drive, through one `rclone rcd --rc-serve` that also lists the folders (`internal/archive/remote_rc.go`); restoring again skips what the destination has
 - season folders get their own cover and episode count from AniList (`internal/seasons`); the catalog has one entry per anime
 - remote backup directory mirrors Anitsu's structure (`0-9`, `Letra A`..`Letra Z`)

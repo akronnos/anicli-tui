@@ -10,7 +10,7 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
 - **Upload stream criptografado para Google Drive via `rclone` (zero disco)**:
   - Pipeline otimizado: downloads HTTP/1.1 multi-conexão (ou arquivos locais / Nyaa / remoto reempacotados) em **buffer circular limitado em RAM** (`64 MiB` padrão) → `tar` sem compressão com **índice PAX embutido (`ANICLI-IDX-V1`)** → **OpenSSL AES-256-CBC/PBKDF2** (`.tar.enc`) → `rclone rcat --size <exato> --drive-chunk-size 64M`.
   - **Nomenclatura e organização no Drive**: por padrão gera o nome do contêiner a partir do **nome do anime/pasta sem espaços** (`_` no lugar de espaços, ex.: `No Game No Life` → `No_Game_No_Life.tar.enc`) dentro da estrutura do Anitsu (`0-9`, `Letra A`–`Letra Z`, ou `--flat`), preservando dentro do arquivo a pasta original do anime/temporadas. Compatível com `openssl enc -d -aes-256-cbc -pbkdf2` e `anicli decrypt`.
-  - **Completar um backup sem reenviar tudo**: se o contêiner já existe no Drive, só o que falta é enviado, num arquivo ao lado (`No_Game_No_Life.part2.tar.enc`), e nada do que já estava lá é tocado. Listar, espiar, tocar e restaurar tratam as partes como um contêiner só. `--if-exists replace` substitui tudo e `--if-exists skip` pula (veja [Contêineres em partes](#contêineres-em-partes)).
+  - **Completar um backup sem reenviar tudo**: se o contêiner já existe no Drive, só o que falta é enviado, num arquivo ao lado (`No_Game_No_Life.part2.tar.enc`), e nada do que já estava lá é tocado. Listar, espiar, tocar e restaurar tratam as partes como um contêiner só. `--if-exists replace` substitui tudo, `--if-exists skip` pula, e `J` [junta as partes](#juntar-em-um-arquivo-só) em um arquivo só (veja [Contêineres em partes](#contêineres-em-partes)).
 - **Assistir em players externos (`anicli play` / tecla `P`)**:
   - Servidor HTTP local com token aleatório nas URLs, **busca (HTTP Range)** e **playlist M3U** que entrega vídeos de **todas as fontes** — Anitsu Cloud, World Cloud, arquivos locais, remotos `rclone`, entradas de contêineres `.tar.enc` (descriptografia AES sob demanda com busca instantânea) e torrents do Nyaa (download sob demanda priorizando o trecho que o player pede) — para **mpv, VLC, IINA, Celluloid, MX Player, mpv-android, Just Player** etc.
   - Detecta o player automaticamente (no Termux abre o app de vídeo do Android via intent, com a playlist dos próximos episódios), aceita comando próprio (`player_cmd`, com `{url}`, `{mime}`, `{title}`) e libera a rede local com `--lan` / `player_bind lan` para assistir na TV/celular. Nada é gravado em disco, exceto o cache temporário de torrents, apagado ao parar; o trecho recém-servido fica em RAM, para trocas de legenda/áudio sem travar.
@@ -208,6 +208,10 @@ ANICLI_PASSWORD="sua-senha" ./anicli stream "Animes/Letra R/Re-Zero"
 ./anicli remote move Frieren.tar.enc --to gdrive2
 ./anicli remote move "Letra S" --to gdrive2:Animes --no-trash   # apaga os originais de vez, depois de conferir a cópia
 
+# Juntar em um arquivo só um contêiner que está em partes (precisa da senha)
+./anicli remote join Frieren.tar.enc
+./anicli remote join Frieren.tar.enc --to gdrive2 --no-trash    # deixa o arquivo novo em outro remoto e apaga os antigos de vez
+
 # Listar, espiar (peek), baixar capas/OST e restaurar arquivos .tar.enc do remoto
 ./anicli remote ls
 ./anicli remote peek Re-Zero.tar.enc
@@ -255,6 +259,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `n` / `R` *(Local/Remoto)* | Criar nova pasta / renomear arquivo ou pasta no disco local ou remoto rclone |
 | `x` *(Local/Remoto)* | Apagar os marcados, ou o que está em foco: mostra antes o que se perde e pergunta (veja [abaixo](#apagar)) |
 | `m` *(Remoto)* | Mover os marcados, ou o que está em foco, para outro remoto do backup (veja [abaixo](#mover-para-outro-remoto)) |
+| `J` *(Remoto)* | Juntar em um arquivo só cada contêiner que está em partes: os marcados, ou o que está em foco (veja [abaixo](#juntar-em-um-arquivo-só)) |
 | `m` | Editar entrada no MAL ou mover/renomear destino (`=>`) na Seleção (`Tab`/`↑↓` sugere) |
 | `a`/`p`/`C`/`h`/`x`/`t` *(MAL)* | Filtrar lista MAL (Assistindo, Planejado, Completo, Em pausa, Dropado, Todos) · `S` ordena · `E` exporta |
 | `d` / `s` / `S` / `v` / `w` | Baixar (abre opções de capa/OST/FFmpeg) / Stream `.tar.enc` (`S` opções) / baixar capas / salvar lista |
@@ -414,6 +419,17 @@ Letra F/Frieren.part2.tar.enc    ← o que foi adicionado depois
 - Se o Drive não responde à consulta, o envio para com erro, em vez de supor que o contêiner não existe.
 - Uma parte estragada é avisada e deixada de fora; o resto continua legível, e o que ela tinha volta a contar como faltando.
 
+### Juntar em um arquivo só
+
+`J` na aba Remoto, ou `anicli remote join`, faz das partes de um contêiner um arquivo só, com tudo o que elas têm. O que foi trocado por uma cópia mais nova não vai junto, então ele pode ficar menor. Não é preciso juntar para assistir ou restaurar: serve para arrumar a pasta e para livrar o espaço das cópias antigas.
+
+- **A internet que gasta**: o contêiner inteiro é baixado e enviado de novo pelo aparelho em que o aniCLI roda, sem usar o disco. A exceção é quando a parte mais nova já tem tudo: aí as outras são apagadas, e nada é enviado.
+- **O espaço**: o arquivo novo precisa caber ao lado dos antigos, que só são apagados no fim. Com mais de um remoto no backup, `←→` (`--to` na CLI) escolhe em qual ele fica; assim dá para juntar o que está numa conta cheia, e as partes podem estar em remotos diferentes.
+- **Nada se perde no caminho**: o arquivo novo é enviado com outro nome e conferido (tamanho, MD5 quando o serviço informa, e a lista de arquivos), e só então toma o lugar dos antigos. Se a rede cair ou você cancelar antes disso, o contêiner fica como estava. Se parar durante a troca, ele continua inteiro, e juntar de novo termina sem enviar outra vez.
+- **Os antigos** vão para a lixeira do Google Drive, que continua ocupando espaço até ser [esvaziada](#esvaziar-a-lixeira). `t` (`--no-trash` na CLI) apaga de vez, sempre depois de conferir o arquivo novo.
+- **Precisa da senha**, porque tudo é decifrado e cifrado de novo na memória. Uma parte que não abre com ela, ou incompleta, fica como está, e a transferência avisa.
+- **Enquanto junta**, dá para assistir: o que está tocando continua no arquivo novo, depois de uma pausa de alguns segundos na troca. Um envio para o mesmo anime espera a vez.
+
 ## Apagar
 
 `x` apaga na aba Remoto (contêineres, com as suas partes, ou pastas inteiras), na aba Local e na seção Repetidos do `D`. Vale para os marcados ou, sem nenhum, para o que está em foco.
@@ -447,7 +463,7 @@ Quando o espaço de um remoto acaba, ponha outro no backup, com `anicli remotes 
 
 ### Mover para outro remoto
 
-`m` na aba Remoto, ou `anicli remote move`, leva contêineres (com todas as partes) ou pastas para o mesmo lugar em outro remoto do backup. Serve para abrir espaço numa conta cheia, e para juntar as partes de um anime dividido.
+`m` na aba Remoto, ou `anicli remote move`, leva contêineres (com todas as partes) ou pastas para o mesmo lugar em outro remoto do backup. Serve para abrir espaço numa conta cheia, e para pôr no mesmo remoto as partes de um anime dividido (para fazer delas um arquivo só, [junte](#juntar-em-um-arquivo-só)).
 
 - **Antes de começar**, a janela mostra quanto vai, quanto espaço livre cada remoto tem e se cabe. `←→` escolhe o remoto.
 - **Nada fica faltando no caminho**: cada arquivo é copiado, a cópia é conferida, e só então o original é apagado. Se a rede cair ou você cancelar, o anime continua inteiro e abre como antes, mesmo que as partes tenham ficado em remotos diferentes. Ao tentar de novo, os arquivos que já foram não vão outra vez; o que estava no meio recomeça.

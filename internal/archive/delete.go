@@ -35,6 +35,8 @@ type Found struct {
 	Entry  RemoteEntry   // a container has its parts
 	Inside []RemoteEntry // everything in a folder, on every remote of the backup
 	Err    error         // why it can't go
+
+	unfinished []RemoteEntry // what a join of it that was killed left there
 }
 
 // Folders are where a folder is: the same one may be on several remotes.
@@ -115,11 +117,13 @@ func findDeletions(ctx context.Context, targets []string, opts DeleteOptions, fr
 type purpose struct {
 	verb, order string // as the errors say it: "apagar", "apague"
 	anywhere    bool   // it may be on another of the backup's remotes by now
+	left        bool   // what is left of a container stands for it
 }
 
 var (
 	toDelete = purpose{verb: "apagar", order: "apague"}
 	toMove   = purpose{verb: "mover", order: "mova", anywhere: true}
+	toJoin   = purpose{verb: "juntar", order: "junte", anywhere: true, left: true}
 )
 
 func find(ctx context.Context, targets []string, opts DeleteOptions, to purpose, fresh bool) []Found {
@@ -165,11 +169,26 @@ func find(ctx context.Context, targets []string, opts DeleteOptions, to purpose,
 		at := slices.IndexFunc(l.entries, func(e RemoteEntry) bool {
 			return is(e.RemotePath) || slices.ContainsFunc(e.Twins, is) || slices.ContainsFunc(e.Parts, func(p RemoteEntry) bool { return is(p.RemotePath) })
 		})
+		if at < 0 && to.left {
+			at = slices.IndexFunc(l.entries, func(e RemoteEntry) bool {
+				in, _ := SplitRemoteParent(e.RemotePath)
+				container, _ := paths.SplitContainerPart(e.Name)
+				return e.IsArchive && is(transfer.JoinRclonePath(in, container))
+			})
+		}
 		if at < 0 {
 			d.Err = fmt.Errorf("%s não está mais lá", name)
 			return
 		}
 		d.Entry = l.entries[at]
+		if to.left {
+			d.Entry = wholeOf(l.entries, at)
+			for _, e := range l.entries {
+				if e.Name == d.container()+joining {
+					d.unfinished = append(d.unfinished, e)
+				}
+			}
+		}
 		if opts.protects(*d) {
 			d.Err = protectedError(to.order)
 		} else if d.Entry.IsDir {
@@ -265,11 +284,15 @@ func remove(ctx context.Context, d Found, opts DeleteOptions) error {
 }
 
 // locks are where an upload to a container of d locks it, each once and with
-// its name: where it is, and where it would be created now.
+// its name: where it is, and where it would be created now. A part whose
+// container is gone stands for it.
 func (d Found) locks() iter.Seq2[string, string] {
 	return func(yield func(place, name string) bool) {
 		seen := make(map[string]bool)
 		for _, c := range d.Containers() {
+			dir, _ := SplitRemoteParent(c.RemotePath)
+			c.Name, _ = paths.SplitContainerPart(c.Name)
+			c.RemotePath = transfer.JoinRclonePath(dir, c.Name)
 			places := []string{c.RemotePath}
 			if bucket := paths.AnitsuBucketForName(c.Name); path.Base(path.Dir(c.RemotePath)) != bucket {
 				places = append(places, besideBucket(c, bucket))

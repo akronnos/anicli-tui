@@ -65,14 +65,32 @@ func (m *Model) enqueueSaved(j queue.Job, pass, srcPass string, indexed *archive
 	if pass != "" {
 		j.Password, j.Typed = true, m.typedPassword(pass)
 	}
-	if m.queue != nil {
-		if added, err := m.queue.Add(j); err != nil {
-			m.setToast("Fila: não deu para guardar "+j.Label+" para depois de fechar: "+err.Error(), true)
-		} else {
-			j = added
-		}
+	return m.queueSaved(-1, m.keep(j), pass, srcPass, indexed)
+}
+
+// keep puts j in the queue file.
+func (m *Model) keep(j queue.Job) queue.Job {
+	if m.queue == nil {
+		return j
 	}
-	return m.queueSaved(-1, j, pass, srcPass, indexed)
+	added, err := m.queue.Add(j)
+	if err != nil {
+		m.setToast("Fila: não deu para guardar "+j.Label+" para depois de fechar: "+err.Error(), true)
+		return j
+	}
+	return added
+}
+
+// shelve lists j, which waits for a password to be typed (openQueuePass).
+func (m *Model) shelve(j queue.Job) *TransferJob {
+	j.Password, j.Typed = true, true
+	j = m.keep(j)
+	tj, _ := m.addJobAt(-1, j.Kind, j.Label, &j, "", "")
+	m.jobsMu.Lock()
+	tj.left = true
+	m.jobsMu.Unlock()
+	tj.Tracker.SetStage(transfer.StageIdle, "Falta a senha")
+	return tj
 }
 
 // queueSaved queues a run of j, at position at of the list (-1: on top).
@@ -319,6 +337,7 @@ func soon(d time.Duration) string {
 // one typed for them, which is never kept.
 type queuePassState struct {
 	jobs []*TransferJob
+	why  string // when they are new ("": they are resumed)
 	in   textinput.Model
 }
 
@@ -362,16 +381,17 @@ func (m *Model) handleQueuePassKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *Model) viewQueuePassModal(w, h, boxW, innerW int) string {
 	q := &m.queuePass
-	lines := []string{
-		fmt.Sprintf("%d transferência(s) foram enviadas com uma senha digitada na hora, que o aniCLI não guarda. Digite-a de novo para retomar:", len(q.jobs)),
-		"",
+	title, why, does := "Senha para retomar", fmt.Sprintf("%d transferência(s) foram enviadas com uma senha digitada na hora, que o aniCLI não guarda. Digite-a de novo para retomar:", len(q.jobs)), "Retomar"
+	if q.why != "" {
+		title, why, does = "Senha dos contêineres", q.why, "Continuar"
 	}
+	lines := []string{why, ""}
 	for _, j := range q.jobs {
 		lines = append(lines, "• "+j.Label)
 	}
 	q.in.Width = max(8, innerW-4)
 	lines = append(lines, "", q.in.View())
-	return m.renderScrollableModal(w, h, boxW, "Senha para retomar", lines, "↵ Retomar · Esc Depois", -1)
+	return m.renderScrollableModal(w, h, boxW, title, lines, "↵ "+does+" · Esc Depois", -1)
 }
 
 // quitting counts the transfers that closing stops: the kept ones go on

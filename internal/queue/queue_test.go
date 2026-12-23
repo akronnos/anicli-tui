@@ -143,7 +143,7 @@ func TestRetries(t *testing.T) {
 // What doesn't fit is told apart, for it to be tried with what fits.
 func TestNoRoom(t *testing.T) {
 	full := fmt.Errorf("baixar: %w", &transfer.NoRoomError{Dir: "/d", Need: 9})
-	for kind, want := range map[string]bool{Download: true, Restore: true, Extras: true, Stream: false, Move: false} {
+	for kind, want := range map[string]bool{Download: true, Restore: true, Extras: true, Stream: false, Move: false, Join: false} {
 		j := Job{Kind: kind}
 		if Failure(&j, full); j.NoRoom != want || j.Retry {
 			t.Errorf("%s: %+v", kind, j)
@@ -207,6 +207,62 @@ func TestRunAgain(t *testing.T) {
 	tr := transfer.NewTracker("?", nil)
 	if err := Run(context.Background(), Job{Kind: "mux"}, Env{}, tr); err == nil || tr.Snapshot().Stage != transfer.StageError {
 		t.Errorf("an unknown kind ran: %v", err)
+	}
+}
+
+// A join runs with the user's settings and the password of the containers.
+func TestRunJoin(t *testing.T) {
+	if _, err := exec.LookPath("rclone"); err != nil {
+		t.Skip("rclone indisponível")
+	}
+	t.Setenv("RCLONE_CONFIG", filepath.Join(t.TempDir(), "rclone.conf")) // never the user's remotes
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	one, two := t.TempDir(), t.TempDir()
+	archive.SetBackupRemotes([]string{":local:" + one, ":local:" + two})
+	t.Cleanup(func() { archive.SetBackupRemotes(nil) })
+	for _, name := range []string{"ep1.mkv", "ep2.mkv"} {
+		src := filepath.Join(t.TempDir(), "Show")
+		if err := errors.Join(os.Mkdir(src, 0o755), os.WriteFile(filepath.Join(src, name), []byte(name), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := transfer.BuildLocalPlan([]string{src})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := archive.Upload(t.Context(), nil, plan, transfer.StreamOptions{RemoteDir: ":local:" + one, Password: "segredo"}, archive.IfExistsAdd); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := filepath.Join(t.TempDir(), "log")
+	bin := filepath.Join(filepath.Dir(log), "rclone")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho \"$*\" >> '"+log+"'\nexec rclone \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := Env{Settings: config.Settings{RcloneBin: bin, DriveChunkSize: "32M"}}
+	j := Job{Kind: Join, Label: "Juntar Show", Targets: []string{":local:" + one + "/Letra S/Show.tar.enc"}, RemoteDir: ":local:" + two, Forever: true}
+	if err := Run(t.Context(), j, env, transfer.NewTracker("", nil)); !errors.Is(err, crypto.ErrEmptyPassword) {
+		t.Errorf("without the password: %v", err)
+	}
+	env.Password = "segredo"
+	for i, want := range []string{"agora é um arquivo só", "já é um arquivo só"} {
+		tr := transfer.NewTracker(j.Label, nil)
+		if err := Run(t.Context(), j, env, tr); err != nil || !strings.Contains(tr.Snapshot().Message, want) {
+			t.Fatalf("run %d: %v, %s", i+1, err, tr.Snapshot().Message)
+		}
+	}
+	idx, err := archive.Peek(t.Context(), ":local:"+two+"/Letra S/Show.tar.enc", archive.PeekOptions{Password: "segredo"})
+	if err != nil || idx.TotalFiles != 2 || len(idx.Parts) != 0 {
+		t.Errorf("there is %+v, %v", idx, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(one, "Letra S", "*")); len(left) != 0 {
+		t.Errorf("still there: %q", left)
+	}
+	if did, _ := os.ReadFile(log); !strings.Contains(string(did), "--drive-use-trash=false") || !strings.Contains(string(did), "--drive-chunk-size 32M") {
+		t.Errorf("not with the settings: %s", did)
+	}
+	j.Targets = nil
+	if err := Run(t.Context(), j, env, transfer.NewTracker("", nil)); err == nil {
+		t.Error("joined nothing")
 	}
 }
 

@@ -429,9 +429,18 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 	var (
 		res  RestoreResult
 		name string
+		c    *container
 	)
+	// What isn't there any more is looked for again before it is an error.
+	try := func(err error) (RestoreResult, error) {
+		if isReplaced(err) {
+			return RestoreResult{}, err
+		}
+		return fail(err)
+	}
 	if throughIndex {
-		c, cerr := openContainer(ctx, target, containerOptions{
+		var cerr error
+		c, cerr = openContainer(ctx, target, containerOptions{
 			PeekOptions: PeekOptions{
 				Password:    opts.Password,
 				RcloneBin:   opts.RcloneBin,
@@ -454,21 +463,37 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 		tracker.SetActivity("")
 		tracker.Warn(c.Index.Warnings...)
 		name = c.Index.Name
-		res, err = restorePartial(ctx, c, absDest, innerOpts, tracker, started, fail)
+		res, err = restorePartial(ctx, c, absDest, innerOpts, tracker, started, try)
 	} else {
 		src, idx, serr := openWhole(ctx, target, absDest, innerOpts, tracker, started)
 		if serr != nil {
 			return fail(serr)
 		}
-		defer src.Close()
+		c = newContainer(target, idx, 1, PeekOptions{Password: opts.Password, RcloneBin: opts.RcloneBin, RcloneFlags: opts.RcloneFlags})
+		c.files[0].src = src
+		defer c.Close()
 		name = src.Name()
 		if idx != nil {
-			c := &container{Index: idx, rcloneBin: opts.RcloneBin, rcloneFlags: opts.RcloneFlags, files: make([]openFile, 1)}
-			c.files[0].src = src
-			res, err = restorePartial(ctx, c, absDest, innerOpts, tracker, started, fail)
+			res, err = restorePartial(ctx, c, absDest, innerOpts, tracker, started, try)
 		} else {
-			res, err = restoreStreamed(ctx, src, absDest, innerOpts, tracker, started, fail)
+			res, err = restoreStreamed(ctx, src, absDest, innerOpts, tracker, started, try)
 		}
+	}
+	for n := 0; isReplaced(err) && ctx.Err() == nil && n < renewals; n++ {
+		// Its parts were joined, or it was sent again. It goes on from what is
+		// there now, and what was restored is skipped.
+		tracker.SetActivity("O contêiner mudou: abrindo de novo…")
+		now, nerr := c.renewed(ctx)
+		if nerr != nil {
+			break
+		}
+		c = now
+		tracker.ResetTransferPhase(nil, nil, 0)
+		res, err = restorePartial(ctx, c, absDest, innerOpts, tracker, started, try)
+	}
+	if isReplaced(err) {
+		tracker.SetActivity("")
+		return fail(cmp.Or(ctx.Err(), err))
 	}
 	if err != nil {
 		var full *transfer.NoRoomError

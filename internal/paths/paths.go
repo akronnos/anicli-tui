@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -21,6 +22,7 @@ type PlannedItem struct {
 	RelPath         string                                           // slash-separated safe path starting at the anime folder (used in tar & local dest)
 	PreserveRelPath bool                                             // true when RelPath came from an explicit "=> dest" override
 	Size            int64
+	ModTime         time.Time // optional: the date that a container gives it, instead of that of the upload
 	IsCover         bool
 	IsDir           bool
 	CoverData       []byte

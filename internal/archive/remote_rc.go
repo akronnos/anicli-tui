@@ -59,11 +59,18 @@ func EnableRemoteListDaemon(enabled bool) {
 
 // RefreshRemoteListings makes the daemon, when running, forget its remotes
 // and their directory caches, so the next listings see folders that were
-// renamed, moved or deleted since, by this program or another.
+// renamed, moved or deleted since, by this program or another. Those that
+// serve a folder know its files as they were, and are replaced.
 func RefreshRemoteListings(ctx context.Context) {
 	for _, e := range warmPool.running(openModeStream) {
 		_ = e.rc(ctx, "fscache/clear", map[string]any{}, nil)
 		warmPool.release(e)
+	}
+	for _, mode := range []openMode{openModeStreamDir, openModePeek, openModeInspect} {
+		for _, e := range warmPool.running(mode) {
+			warmPool.invalidate(e)
+			warmPool.release(e)
+		}
 	}
 }
 

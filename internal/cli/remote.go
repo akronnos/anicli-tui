@@ -27,7 +27,7 @@ func newRemoteCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "remote",
 		Aliases: []string{"backups", "archives"},
-		Short:   "Lista, inspeciona (peek), restaura (tudo ou em parte), baixa extras e move arquivos .tar.enc do remoto rclone",
+		Short:   "Lista, inspeciona (peek), restaura (tudo ou em parte), baixa extras, move e junta arquivos .tar.enc do remoto rclone",
 	}
 	cmd.AddCommand(
 		newRemoteLsCmd(),
@@ -35,6 +35,7 @@ func newRemoteCmd() *cobra.Command {
 		newRemoteRestoreCmd(),
 		newRemoteExtrasCmd(),
 		newRemoteMoveCmd(),
+		newRemoteJoinCmd(),
 	)
 	return cmd
 }
@@ -537,38 +538,106 @@ func newRemoteMoveCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			failed := 0
-			for _, a := range args {
-				target := archive.ResolveRemoteArchiveTarget(ctx, settings.DefaultRemote, a, settings.RcloneBin, settings.RcloneFlags)
-				pr := NewProgressRenderer(cmd.ErrOrStderr())
-				tracker := transfer.NewTracker(path.Base(target), pr.Update)
-				err := archive.Move(ctx, target, archive.MoveOptions{
+			return eachContainer(cmd, args, settings, "movidos", func(target string, tracker *transfer.Tracker) error {
+				return archive.Move(ctx, target, archive.MoveOptions{
 					DeleteOptions:  queue.DeleteOptions(settings, noTrash),
 					To:             dest,
 					DriveChunkSize: settings.DriveChunkSize,
 					Tracker:        tracker,
 				})
-				snap := tracker.Snapshot()
-				pr.Finish(snap)
-				switch {
-				case ctx.Err() != nil:
-					return ctx.Err()
-				case err != nil:
-					failed++
-					fmt.Fprintf(cmd.ErrOrStderr(), "✗ %s: %v\n", a, err)
-				default:
-					fmt.Fprintf(cmd.OutOrStdout(), "✓ %s: %s\n", a, snap.Message)
-				}
-			}
-			if failed > 0 {
-				return fmt.Errorf("%d de %d não foram movidos", failed, len(args))
-			}
-			return nil
+			})
 		},
 	}
 	cmd.Flags().StringVar(&to, "to", "", "Remoto do backup para onde vai (o começo do nome basta)")
 	cmd.Flags().BoolVar(&noTrash, "no-trash", false, "Apagar os originais de vez, sem passar pela lixeira do Google Drive")
 	_ = cmd.MarkFlagRequired("to")
+	return cmd
+}
+
+// eachContainer runs do on each of the backup's containers in args, and tells how
+// it went. done is what those that failed weren't.
+func eachContainer(cmd *cobra.Command, args []string, settings config.Settings, done string, do func(target string, tracker *transfer.Tracker) error) error {
+	ctx, failed := cmd.Context(), 0
+	for _, a := range args {
+		target := archive.ResolveRemoteArchiveTarget(ctx, settings.DefaultRemote, a, settings.RcloneBin, settings.RcloneFlags)
+		pr := NewProgressRenderer(cmd.ErrOrStderr())
+		tracker := transfer.NewTracker(path.Base(target), pr.Update)
+		err := do(target, tracker)
+		snap := tracker.Snapshot()
+		pr.Finish(snap)
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case err != nil:
+			failed++
+			fmt.Fprintf(cmd.ErrOrStderr(), "✗ %s: %v\n", a, err)
+		default:
+			fmt.Fprintf(cmd.OutOrStdout(), "✓ %s: %s\n", a, snap.Message)
+		}
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d de %d não foram %s", failed, len(args), done)
+	}
+	return nil
+}
+
+func newRemoteJoinCmd() *cobra.Command {
+	var (
+		to            string
+		noTrash       bool
+		askPassword   bool
+		passwordStdin bool
+	)
+	cmd := &cobra.Command{
+		Use:     "join <arquivo.tar.enc>...",
+		Aliases: []string{"juntar", "compact"},
+		Short:   "Junta em um arquivo só um contêiner que está em partes",
+		Long: "O que é acrescentado a um contêiner fica em arquivos ao lado dele (Show.part2.tar.enc).\n" +
+			"Isto faz de todos um arquivo só, sem as cópias que foram trocadas por mais novas.\n\n" +
+			"Tudo passa por aqui: o contêiner inteiro é baixado e enviado. Precisa da senha, e de\n" +
+			"espaço livre no remoto para o arquivo novo. Ele só toma o lugar dos antigos depois de\n" +
+			"conferido. Se parar antes disso, o contêiner fica como estava; se parar depois, o mesmo\n" +
+			"comando termina sem enviar de novo.\n\n" +
+			"No Google Drive os antigos vão para a lixeira, que ainda ocupa espaço até ser\n" +
+			"esvaziada (na TUI: o, depois e); com --no-trash são apagados de vez.",
+		Example: "  anicli remote join Frieren.tar.enc\n" +
+			"  anicli remote join \"Letra F/Frieren.tar.enc\" --to gdrive2 --no-trash",
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			settings, err := config.Load()
+			if err != nil {
+				return err
+			}
+			archive.SetBackupRemotes(settings.Remotes())
+			if to != "" {
+				if to, err = backupRemote(to); err != nil {
+					return err
+				}
+			}
+			pass, err := config.ResolvePassword(settings, config.PasswordOptions{
+				AskInteractive: askPassword,
+				FromStdin:      passwordStdin,
+				PromptLabel:    "Senha dos contêineres .tar.enc",
+			})
+			if err != nil {
+				return err
+			}
+			return eachContainer(cmd, args, settings, "juntados", func(target string, tracker *transfer.Tracker) error {
+				return archive.Join(ctx, target, archive.JoinOptions{
+					DeleteOptions:  queue.DeleteOptions(settings, noTrash),
+					Password:       pass,
+					To:             to,
+					DriveChunkSize: settings.DriveChunkSize,
+					Tracker:        tracker,
+				})
+			})
+		},
+	}
+	cmd.Flags().StringVar(&to, "to", "", "Deixar o arquivo novo em outro remoto do backup (o começo do nome basta)")
+	cmd.Flags().BoolVar(&noTrash, "no-trash", false, "Apagar os antigos de vez, sem passar pela lixeira do Google Drive")
+	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha interativamente")
+	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
 	return cmd
 }
 

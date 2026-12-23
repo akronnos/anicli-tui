@@ -195,6 +195,7 @@ func (m *Model) contextBinds() []keyBind {
 			kb("R", "R", "", "Renomear arquivo/pasta"),
 			kb("x", "x", "Apagar", "Apagar os contêineres marcados, ou o que está em foco (pergunta antes)"),
 			kb("m", "m", "Mover", "Mover os contêineres marcados, ou o que está em foco, para outro remoto do backup"),
+			kb("J", "J", "Juntar", "Juntar em um arquivo só o contêiner que está em partes: os marcados, ou o que está em foco"),
 			kb("f", "f", "", "Filtrar"),
 			kb("u", "u", "", "Atualizar listagem"),
 			kb("z", "z", "", "Calcular tamanho"),

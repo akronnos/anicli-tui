@@ -99,7 +99,7 @@ const (
 
 type TransferJob struct {
 	ID      int
-	Kind    string // "download", "stream", "upload", "restore", "covers", "mux", "move", "play"
+	Kind    string // "download", "stream", "upload", "restore", "covers", "mux", "move", "join", "play"
 	Label   string
 	Tracker *transfer.Tracker
 	Cancel  context.CancelFunc
@@ -4323,7 +4323,7 @@ func (m *Model) runJobQueue(done chan struct{}) {
 		m.jobsMu.Unlock()
 		m.jobsFinished.Add(1)
 		k := item.job.Kind
-		if !waits && (k == queue.Move || item.job.err == nil && (k == "stream" || k == "upload" || k == "mux")) { // what failed may have moved a part
+		if !waits && (k == queue.Move || k == queue.Join || item.job.err == nil && (k == "stream" || k == "upload" || k == "mux")) { // what failed may have moved a part
 			m.uploadsDone.Add(1)
 		}
 	}

@@ -181,6 +181,22 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 		{"move, room unknown", func(m *Model) { moveScreen(m, oddSpace); m.move.found.to[0].late = true }},
 		{"move for good", func(m *Model) { moveScreen(m, bigSpace); m.move.forever = true }},
 		{"move, nowhere to", func(m *Model) { moveScreen(m) }},
+		{"join", func(m *Model) { moveScreen(m, bigSpace, someSpace, noSpace); m.move.join = true }},
+		{"join, no room", func(m *Model) { moveScreen(m, bigSpace, someSpace, noSpace); m.move.join, m.move.cur = true, 2 }},
+		{"join, one remote", func(m *Model) { moveScreen(m, bigSpace); m.move.join = true }},
+		{"join, nothing to do", func(m *Model) { moveScreen(m); m.move.join = true }},
+		{"join, a password to type", func(m *Model) {
+			moveScreen(m, bigSpace)
+			m.move.join, m.settings.DefaultPassword = true, ""
+			m.move.found.items = []archive.Found{{Entry: archive.RemoteEntry{Name: "SG.tar.enc", RemotePath: "gdrive:Animes/Letra S/SG.tar.enc", IsArchive: true}}}
+			m.startMove(m.move.found.to[0])
+		}},
+		{"joined", func(m *Model) {
+			m.tab = TabTransfers
+			j, _ := m.addJobAt(-1, "join", "Juntar SG → g2", &queue.Job{}, "", "")
+			j.Done = true
+			j.Tracker.SetStage(transfer.StageDone, "Elfen_Lied.tar.enc agora é um arquivo só, de 14.2 GiB, em gdrive-da-outra-conta:Animes; os antigos estão na lixeira de gdrive:Animes")
+		}},
 		{"moving", func(m *Model) {
 			m.tab = TabTransfers
 			j, _ := m.addJobAt(-1, "move", "SG → g2", &queue.Job{}, "", "")

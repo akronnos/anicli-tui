@@ -141,6 +141,18 @@ func run(ctx context.Context, j Job, env Env, tracker *transfer.Tracker) error {
 			Tracker:        tracker,
 		})
 
+	case Join:
+		if len(j.Targets) != 1 {
+			return errors.New("nada a juntar")
+		}
+		return archive.Join(ctx, j.Targets[0], archive.JoinOptions{
+			DeleteOptions:  DeleteOptions(s, j.Forever),
+			Password:       env.Password,
+			To:             j.RemoteDir,
+			DriveChunkSize: s.DriveChunkSize,
+			Tracker:        tracker,
+		})
+
 	case Covers:
 		cat := catalogFor()
 		if len(cat) == 0 {

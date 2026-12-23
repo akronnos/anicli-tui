@@ -18,8 +18,10 @@ import (
 )
 
 // moveState is the window that asks to which remote of the backup to move what
-// is in the Remoto tab (m).
+// is in the Remoto tab (m), or on which to make one file of each container that
+// is in parts (J).
 type moveState struct {
+	join    bool
 	seq     int
 	stop    context.CancelFunc // of the looking up
 	found   *moveFound         // nil while it is looked up
@@ -35,6 +37,7 @@ type moveFound struct {
 
 // moveTo is a remote that something would go to.
 type moveTo struct {
+	join    bool
 	remote  string
 	going   []archive.Going // of each item
 	errs    []error         // why an item can't go there
@@ -58,13 +61,20 @@ const moveSpaceWait = 12 * time.Second
 // --- Asking ---
 
 // openMove asks where to move the marked containers, or else what is under the
-// cursor.
-func (m *Model) openMove() tea.Cmd {
+// cursor. With join, it is to make one file of each.
+func (m *Model) openMove(join bool) tea.Cmd {
 	targets := m.remoteTargets()
+	if join {
+		targets = slices.DeleteFunc(targets, func(t string) bool { return !archive.IsArchiveName(t) })
+		if len(targets) == 0 {
+			m.setToast("Para juntar, marque contêineres que estão em partes, ou ponha o foco em um", true)
+			return nil
+		}
+	}
 	if len(targets) == 0 {
 		return nil
 	}
-	if !m.spread() {
+	if !join && !m.spread() {
 		m.setToast("O backup está em um remoto só: para mover, adicione outro (o, depois a)", true)
 		return nil
 	}
@@ -73,21 +83,33 @@ func (m *Model) openMove() tea.Cmd {
 		s.stop()
 	}
 	ctx, stop := context.WithCancel(m.ctx)
-	*s = moveState{seq: s.seq + 1, stop: stop}
+	*s = moveState{join: join, seq: s.seq + 1, stop: stop}
 	m.modal, m.modalScroll = ModalMove, 0
 	seq, ask, opts := s.seq, m.spaceFn(), queue.DeleteOptions(m.settings, false)
 	return func() tea.Msg {
 		defer stop()
-		return msgMoveFound{seq, findMoves(ctx, targets, ask, opts)}
+		return msgMoveFound{seq, findMoves(ctx, targets, join, ask, opts)}
 	}
 }
 
-func findMoves(ctx context.Context, targets []string, ask func(context.Context, string) (archive.Space, error), opts archive.DeleteOptions) *moveFound {
-	remotes := archive.BackupRemotes()
+func findMoves(ctx context.Context, targets []string, join bool, ask func(context.Context, string) (archive.Space, error), opts archive.DeleteOptions) *moveFound {
+	remotes, look, goes := archive.BackupRemotes(), archive.FindMoves, archive.Found.To
+	if join {
+		look = archive.FindJoins
+		goes = func(d archive.Found, remote string) (archive.Going, error) {
+			if home := homeOf(d.Entry.RemotePath); home != remote && !(inBackup(home) && inBackup(remote)) {
+				return archive.Going{}, errors.New("não está no mesmo lugar que os outros: junte à parte")
+			}
+			return d.Joined()
+		}
+		if out := slices.IndexFunc(targets, func(t string) bool { return !inBackup(t) }); out >= 0 {
+			remotes = []string{homeOf(targets[out])} // outside of the backup it stays where it is
+		}
+	}
 	to := make([]moveTo, len(remotes))
 	var wg sync.WaitGroup
 	for i, r := range remotes {
-		to[i].remote = r
+		to[i].remote, to[i].join = r, join
 		wg.Go(func() {
 			ctx, cancel := context.WithTimeout(ctx, moveSpaceWait)
 			defer cancel()
@@ -98,16 +120,25 @@ func findMoves(ctx context.Context, targets []string, ask func(context.Context, 
 			to[i].space, to[i].late = s, errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil
 		})
 	}
-	f := &moveFound{items: archive.FindMoves(ctx, targets, opts)}
+	f := &moveFound{items: look(ctx, targets, opts)}
 	wg.Wait()
+	if join { // first the one that they are on
+		if i := slices.IndexFunc(f.items, func(d archive.Found) bool { return d.Err == nil }); i >= 0 {
+			home := homeOf(f.items[i].Entry.RemotePath)
+			if at := slices.IndexFunc(to, func(t moveTo) bool { return t.remote == home }); at > 0 {
+				first := to[at]
+				to = slices.Insert(slices.Delete(to, at, at+1), 0, first)
+			}
+		}
+	}
 	for _, t := range to {
 		could := false
 		for _, it := range f.items {
 			var g archive.Going
 			err := it.Err
 			if err == nil {
-				g, err = it.To(t.remote)
-				could = could || err != nil || g.Files > 0
+				g, err = goes(it, t.remote)
+				could = could || err != nil && !join || g.Files > 0
 			}
 			t.going, t.errs = append(t.going, g), append(t.errs, err)
 			t.all.Files += g.Files
@@ -126,12 +157,26 @@ func findMoves(ctx context.Context, targets []string, ask func(context.Context, 
 		for _, r := range t.all.From {
 			has := archive.HasTrash(ctx, r, opts.RcloneBin, opts.RcloneFlags)
 			t.trash, gone = t.trash || has, gone || !has
-			t.byDrive = t.byDrive || archive.GoogleMayCopy(ctx, r, t.remote, opts.RcloneBin, opts.RcloneFlags)
+			t.byDrive = t.byDrive || !join && archive.GoogleMayCopy(ctx, r, t.remote, opts.RcloneBin, opts.RcloneFlags)
 		}
 		t.mixed = t.trash && gone
 		f.to = append(f.to, t)
 	}
 	return f
+}
+
+func inBackup(target string) bool {
+	_, _, ok := archive.BackupRemoteOf(target)
+	return ok
+}
+
+// homeOf is the remote of the backup that target is on, or else its folder.
+func homeOf(target string) string {
+	if r, _, ok := archive.BackupRemoteOf(target); ok {
+		return r
+	}
+	dir, _ := archive.SplitRemoteParent(target)
+	return dir
 }
 
 func (m *Model) handleMoveFound(msg msgMoveFound) {
@@ -198,7 +243,7 @@ func (m *Model) handleMoveKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case step != 0 && to != nil:
 		n := len(s.found.to)
 		s.cur = (s.cur + step + n) % n
-	case key == "esc", key == "q", key == "n", key == "N", key == "m":
+	case key == "esc", key == "q", key == "n", key == "N", key == "m" && !s.join, key == "J" && s.join:
 		s.stop()
 		m.modal, m.modalScroll = ModalNone, 0
 	case to == nil:
@@ -209,7 +254,11 @@ func (m *Model) handleMoveKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		s.forever = !s.forever
 	case key == "enter", key == "s", key == "S", key == "y", key == "Y":
 		if to.can() == 0 {
-			m.setToast("Não dá para mover para "+to.remote+": escolha outro remoto, ou Esc", true)
+			does := "mover para "
+			if s.join {
+				does = "juntar em "
+			}
+			m.setToast("Não dá para "+does+to.remote+": escolha outro remoto, ou Esc", true)
 			break
 		}
 		m.startMove(*to)
@@ -222,17 +271,34 @@ func (m *Model) handleMoveKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) startMove(to moveTo) {
 	s := &m.move
 	short := shortRemote(to.remote, m.settings.Remotes())
+	var ask []*TransferJob
 	for i, it := range s.found.items {
 		if to.errs[i] != nil || to.going[i].Files == 0 {
 			continue
 		}
-		m.enqueueSaved(queue.Job{
+		j := queue.Job{
 			Kind:      queue.Move,
 			Label:     "Mover " + strings.TrimSuffix(it.Entry.Name, ".tar.enc") + " → " + short,
 			Targets:   []string{it.Entry.RemotePath},
 			RemoteDir: to.remote,
 			Forever:   s.forever,
-		}, "", "", nil)
+		}
+		pass := ""
+		if s.join {
+			name, _ := paths.SplitContainerPart(it.Entry.Name)
+			j.Kind, j.Label = queue.Join, "Juntar "+strings.TrimSuffix(name, ".tar.enc")
+			if to.going[i].Bytes == 0 || homeOf(it.Entry.RemotePath) == to.remote {
+				j.RemoteDir = "" // it stays
+			} else {
+				j.Label += " → " + short
+			}
+			pass = m.effectiveRemotePassword("")
+		}
+		if s.join && pass == "" {
+			ask = append(ask, m.shelve(j))
+		} else {
+			m.enqueueSaved(j, pass, "", nil)
+		}
 		for t := range m.selected {
 			if pt := paths.ParseTarget(t); pt.Kind == paths.TargetRemotePartial && it.Has(pt.RemoteArchive) {
 				delete(m.selected, t) // it won't be there
@@ -241,6 +307,10 @@ func (m *Model) startMove(to moveTo) {
 	}
 	m.modal, m.modalScroll = ModalNone, 0
 	m.tab = TabTransfers
+	if len(ask) > 0 {
+		m.openQueuePass(ask)
+		m.queuePass.why = "Para juntar, os contêineres são abertos e cifrados de novo. Digite a senha deles:"
+	}
 }
 
 // --- Drawing ---
@@ -249,6 +319,9 @@ func (m *Model) startMove(to moveTo) {
 func (t moveTo) room() string {
 	g, free := t.all, transfer.FormatBytes(t.space.Free)
 	goes := "vão " + transfer.FormatBytes(g.Bytes)
+	if t.join { // without the copies that were replaced
+		goes = "vão até " + transfer.FormatBytes(g.Bytes)
+	}
 	empty := ""
 	if !t.fits() && t.space.Trashed >= 1<<30 {
 		empty = ". Na lixeira de lá há " + transfer.FormatBytes(t.space.Trashed) + ": o, depois e, esvazia"
@@ -256,6 +329,8 @@ func (t moveTo) room() string {
 	switch {
 	case g.Files == 0:
 		return "✗ Nada pode ir para lá"
+	case g.Bytes == 0 && t.join:
+		return "✓ Só muda de nome, sem baixar nem enviar"
 	case g.Bytes == 0:
 		return "✓ A cópia já está lá: falta apagar os originais"
 	case g.Room == 0:
@@ -286,8 +361,11 @@ func (t moveTo) free() string {
 }
 
 func (m *Model) viewMoveModal(w, h, boxW, innerW int) string {
-	const title = "Mover para outro remoto"
 	s := &m.move
+	title, does, start := "Mover para outro remoto", "mover", "Enter · Mover"
+	if s.join {
+		title, does, start = "Juntar em um arquivo só", "juntar", "Enter · Juntar"
+	}
 	f := s.found
 	if f == nil {
 		lines := []string{"", styleCyan.Render(m.spin()) + styleMuted.Render(" Vendo o que há ali e o espaço de cada remoto…"), ""}
@@ -315,7 +393,7 @@ func (m *Model) viewMoveModal(w, h, boxW, innerW int) string {
 		}
 		if it.Err != nil {
 			add(styleAccent.Render, it.Entry.Name)
-			add(styleRed.Render, "  "+glyphErr+" Não dá para mover: "+it.Err.Error())
+			add(styleRed.Render, "  "+glyphErr+" Não dá para "+does+": "+it.Err.Error())
 			continue
 		}
 		add(styleAccent.Render, it.Entry.Name+" · "+transfer.FormatBytes(it.Size()))
@@ -324,6 +402,21 @@ func (m *Model) viewMoveModal(w, h, boxW, innerW int) string {
 			where += " · " + what
 		}
 		add(styleDim.Render, "  "+where)
+		if s.join {
+			g, err := it.Joined()
+			if err == nil && to.remote != "" {
+				err = to.errs[i]
+			}
+			switch {
+			case err != nil:
+				add(styleRed.Render, "  "+glyphErr+" Não dá para juntar: "+err.Error())
+			case g.Files == 0:
+				add(styleGreen.Render, "  "+glyphOK+" Já é um arquivo só")
+			case g.Bytes == 0:
+				add(styleMuted.Render, "  Tem tudo, e só falta voltar a ter o nome do contêiner")
+			}
+			continue
+		}
 		switch {
 		case to.remote == "":
 			add(styleMuted.Render, "  Não há arquivos para mover")
@@ -341,6 +434,9 @@ func (m *Model) viewMoveModal(w, h, boxW, innerW int) string {
 	if to.all.Room > 0 {
 		body = append(body, "")
 		how := "Passa por aqui: baixa de um e envia para o outro."
+		if s.join {
+			how = "Passa por aqui: baixa tudo e envia de novo, sem as cópias que foram trocadas por mais novas."
+		}
 		if to.byDrive {
 			how = "Passa por aqui: baixa de uma conta e envia para a outra. Se a outra conta puder ver a pasta do backup (compartilhe-a no drive.google.com), o Google copia direto, sem gastar sua internet."
 		}
@@ -369,7 +465,7 @@ func (m *Model) viewMoveModal(w, h, boxW, innerW int) string {
 		end = append(end, "")
 	}
 	if to.can() > 0 {
-		buttons = buttonRow([]button{{"Enter · Mover", true, false}, {"Esc · Voltar", false, false}}, innerW)
+		buttons = buttonRow([]button{{start, true, false}, {"Esc · Voltar", false, false}}, innerW)
 	}
 	return m.renderPinnedModal(w, h, boxW, title, body, append(end, buttons...), hint)
 }
@@ -380,8 +476,11 @@ func (s *moveState) choice(cur, innerW int, short bool) []string {
 	to, n := s.found.to[cur], len(s.found.to)
 	var end []string
 	said := fateStyle(to.room()).Render("  " + to.room())
-	if short {
+	if short || n == 1 && s.join {
 		where := "Para " + to.remote
+		if s.join {
+			where = "Em " + to.remote
+		}
 		if n > 1 {
 			where += fmt.Sprintf(" (%d de %d)", cur+1, n)
 		}
@@ -389,6 +488,9 @@ func (s *moveState) choice(cur, innerW int, short bool) []string {
 	} else {
 		const most = 4
 		head := "Para onde?"
+		if s.join {
+			head = "Onde?"
+		}
 		if n > most {
 			head += fmt.Sprintf(" (%d de %d)", cur+1, n)
 		}
@@ -407,20 +509,24 @@ func (s *moveState) choice(cur, innerW int, short bool) []string {
 	}
 
 	if to.can() > 0 && len(to.all.From) > 0 {
-		long, brief := "Conferida a cópia, os originais são apagados.", "Os originais são apagados."
+		then, old := "Conferida a cópia, os ", "originais"
+		if s.join {
+			then, old = "Conferido o arquivo novo, os ", "antigos"
+		}
+		long, brief := " são apagados.", " são apagados."
 		st := styleMuted
 		switch {
 		case to.trash && s.forever:
-			long, brief, st = "Conferida a cópia, os originais são apagados de vez, e o espaço deles fica livre na hora. t manda para a lixeira.", "Os originais são apagados de vez.", styleAmber
+			long, brief, st = " são apagados de vez, e o espaço deles fica livre na hora. t manda para a lixeira.", " são apagados de vez.", styleAmber
 		case to.mixed:
-			long, brief = "Conferida a cópia, os originais do Google Drive vão para a lixeira dele, e os outros são apagados. t apaga todos de vez.", "Os originais do Google Drive vão para a lixeira; os outros são apagados."
+			long, brief = " do Google Drive vão para a lixeira dele, e os outros são apagados. t apaga todos de vez.", " do Google Drive vão para a lixeira; os outros são apagados."
 		case to.trash:
-			long, brief = "Conferida a cópia, os originais vão para a lixeira do Google Drive, e ainda ocupam espaço até ela ser esvaziada (o, depois e). t apaga de vez.", "Os originais vão para a lixeira do Google Drive."
+			long, brief = " vão para a lixeira do Google Drive, e ainda ocupam espaço até ela ser esvaziada (o, depois e). t apaga de vez.", " vão para a lixeira do Google Drive."
 		}
 		if short {
-			long = brief
+			then, long = "Os ", brief
 		}
-		end = append(end, st.Render(long))
+		end = append(end, st.Render(then+old+long))
 	}
 	return append(end, "")
 }

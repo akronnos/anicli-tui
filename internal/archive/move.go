@@ -198,7 +198,7 @@ func (m *mover) move(ctx context.Context, target string) error {
 		}
 	}
 	g, _ := d.To(m.To)
-	if err := m.checkRoom(ctx, g.Room); err != nil {
+	if err := hasRoom(ctx, m.To, g.Room, m.DeleteOptions); err != nil {
 		return err
 	}
 	t.ResetTransferPhase(names, sizes, total)
@@ -273,22 +273,23 @@ func account(target string) string {
 	return strings.TrimSuffix(spec, ":")
 }
 
-// checkRoom refuses a move of what doesn't fit. Remotes that don't tell are
-// trusted.
-func (m *mover) checkRoom(ctx context.Context, need int64) error {
+// hasRoom refuses what doesn't fit on the remote that target is on. Remotes
+// that don't tell are trusted.
+func hasRoom(ctx context.Context, target string, need int64, opts DeleteOptions) error {
 	if need == 0 {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, spaceWait)
 	defer cancel()
-	s, err := RemoteSpace(ctx, m.To, m.RcloneBin, m.RcloneFlags)
+	to := remoteOf(target)
+	s, err := RemoteSpace(ctx, to, opts.RcloneBin, opts.RcloneFlags)
 	switch {
 	case err != nil || s.Free < 0 || s.Free >= need:
 		return nil
 	case s.Over():
-		return fmt.Errorf("não cabe em %s: ele está acima do limite (%s em uso de %s) e não aceita envios", m.To, transfer.FormatBytes(s.Used), transfer.FormatBytes(s.Total))
+		return fmt.Errorf("não cabe em %s: ele está acima do limite (%s em uso de %s) e não aceita envios", to, transfer.FormatBytes(s.Used), transfer.FormatBytes(s.Total))
 	}
-	return fmt.Errorf("não cabe em %s: são %s e há %s livres", m.To, transfer.FormatBytes(need), transfer.FormatBytes(s.Free))
+	return fmt.Errorf("não cabe em %s: são %s e há %s livres", to, transfer.FormatBytes(need), transfer.FormatBytes(s.Free))
 }
 
 func (m *mover) file(ctx context.Context, f moving) error {
@@ -338,8 +339,8 @@ func (m *mover) file(ctx context.Context, f moving) error {
 	return nil
 }
 
-func (m *mover) rclone(ctx context.Context, flag string, args ...string) error {
-	return runRcloneSimple(ctx, m.RcloneBin, append(slices.Clone(m.RcloneFlags), flag), args...) // the last one counts
+func (opts DeleteOptions) rclone(ctx context.Context, flag string, args ...string) error {
+	return runRcloneSimple(ctx, opts.RcloneBin, append(slices.Clone(opts.RcloneFlags), flag), args...) // the last one counts
 }
 
 // stat looks at what was just copied, which some services take a moment to

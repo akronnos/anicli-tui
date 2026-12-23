@@ -3,6 +3,7 @@ package transfer
 import (
 	"archive/tar"
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -41,6 +42,11 @@ type StreamOptions struct {
 	RcloneFlags    []string // extra rclone flags
 	Reencode       ReencodeOptions
 	Tracker        *Tracker
+
+	// For an upload that is a step of something else.
+	Saying string                   // what it is, as the tracker shows it
+	Copy   io.Writer                // gets what is sent, too
+	Then   func(StreamResult) error // does what is left once all was sent, and tells that it is done
 }
 
 func (o StreamOptions) rclone() string {
@@ -105,7 +111,7 @@ func planTarLayout(items []paths.PlannedItem, modTime time.Time) (*tar.Header, i
 			metas = append(metas, crypto.TarEntryMeta{
 				Path:       cleanPath,
 				Size:       hdr.Size,
-				ModTime:    modTime,
+				ModTime:    hdr.ModTime,
 				IsDir:      it.IsDir,
 				DataOffset: relDataOffset,
 			})
@@ -134,6 +140,9 @@ func ComputeExactTarSize(items []paths.PlannedItem, modTime time.Time) (int64, e
 }
 
 func makeTarHeader(it paths.PlannedItem, modTime time.Time) *tar.Header {
+	if !it.ModTime.IsZero() {
+		modTime = it.ModTime.Truncate(time.Second)
+	}
 	if it.IsDir {
 		name := strings.Trim(strings.ReplaceAll(it.RelPath, "\\", "/"), "/")
 		if name == "" {
@@ -784,7 +793,7 @@ func streamSourceToRemote(ctx context.Context, client *anitsu.Client, plan paths
 		sizes[i] = it.Size
 	}
 	tracker.ResetTransferPhase(names, sizes, cipherSize)
-	tracker.SetStage(StageStreaming, fmt.Sprintf("Transmitindo %s -> %s", container, remoteTarget))
+	tracker.SetStage(StageStreaming, cmp.Or(opts.Saying, fmt.Sprintf("Transmitindo %s -> %s", container, remoteTarget)))
 
 	// Stream rclone stderr in real time so rate-limit/pacer retries and errors
 	// surface immediately in the UI instead of looking like a silent 0 B/s stall.
@@ -828,6 +837,9 @@ func streamSourceToRemote(ctx context.Context, client *anitsu.Client, plan paths
 		cw := &countingProgressWriter{
 			dst:     pw,
 			tracker: tracker,
+		}
+		if opts.Copy != nil {
+			cw.dst = io.MultiWriter(pw, opts.Copy)
 		}
 		bw := bufio.NewWriterSize(cw, 1024*1024) // 1 MiB pipe buffer
 		err := StreamPlanToWriter(streamCtx, client, plan, bw, modTime, opts, tracker)
@@ -875,15 +887,22 @@ func streamSourceToRemote(ctx context.Context, client *anitsu.Client, plan paths
 		return fail(fmt.Errorf("rclone rcat falhou: %w", cmdErr))
 	}
 
-	tracker.SetStage(StageDone, fmt.Sprintf("Upload criptografado concluído: %s", remoteTarget))
-	return StreamResult{
+	res := StreamResult{
 		RemoteTarget:  remoteTarget,
 		ContainerName: container,
 		PlainTarBytes: tarSize,
 		CipherBytes:   cipherSize,
 		FilesCount:    len(plan.Items),
 		Duration:      time.Since(started),
-	}, nil
+	}
+	if opts.Then != nil {
+		if err := opts.Then(res); err != nil {
+			return fail(err)
+		}
+		return res, nil
+	}
+	tracker.SetStage(StageDone, fmt.Sprintf("Upload criptografado concluído: %s", remoteTarget))
+	return res, nil
 }
 
 // StreamPlanToWriter writes the encrypted tar stream of plan directly to dst

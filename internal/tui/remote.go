@@ -832,7 +832,9 @@ func (m *Model) handleRemoteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "x", "delete":
 		return m, m.deleteFromRemote()
 	case "m":
-		return m, m.openMove()
+		return m, m.openMove(false)
+	case "J":
+		return m, m.openMove(true)
 	case "P":
 		return m, m.playFromRemote()
 	case "d", "s", "w", "z", "v", "O":

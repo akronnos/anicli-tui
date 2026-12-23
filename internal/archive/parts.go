@@ -304,10 +304,21 @@ func complete(idx *ArchiveIndex) bool {
 type container struct {
 	Index *ArchiveIndex
 
-	rcloneBin   string
-	rcloneFlags []string
-	files       []openFile // by entry Part
-	closed      atomic.Bool
+	target string
+	opts   PeekOptions // how it was opened
+	files  []openFile  // by entry Part
+	open   context.Context
+	close  context.CancelFunc
+
+	next     atomic.Pointer[container] // what took its place (renewed)
+	renewing sync.Mutex
+}
+
+func newContainer(target string, idx *ArchiveIndex, files int, opts PeekOptions) *container {
+	opts.OnEntry, opts.KnownSize = nil, 0
+	c := &container{Index: idx, target: target, opts: opts, files: make([]openFile, files)}
+	c.open, c.close = context.WithCancel(context.Background())
+	return c
 }
 
 // openFile is a file of a container, opened on first use.
@@ -359,7 +370,7 @@ func openContainer(ctx context.Context, target string, opts containerOptions) (*
 		}
 	}
 	open := func(idx *ArchiveIndex) (*container, error) {
-		c := &container{Index: idx, rcloneBin: opts.RcloneBin, rcloneFlags: opts.RcloneFlags, files: make([]openFile, 1+len(idx.Parts))}
+		c := newContainer(target, idx, 1+len(idx.Parts), opts.PeekOptions)
 		src, err := c.source(ctx, 0)
 		if err == nil && src.Target() != idx.Target { // it moved: idx has the old path
 			err = errContainerChanged
@@ -378,6 +389,7 @@ func openContainer(ctx context.Context, target string, opts containerOptions) (*
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		RefreshRemoteListings(ctx)
 		if idx, err = peek(0); err != nil { // the size known may be stale too
 			return nil, err
 		}
@@ -403,14 +415,14 @@ func (c *container) source(ctx context.Context, part int) (*RemoteSource, error)
 	f := &c.files[part]
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if c.closed.Load() {
+	if c.open.Err() != nil {
 		return nil, os.ErrClosed
 	}
 	if f.src != nil {
 		return f.src, nil
 	}
 	idx := c.Index.file(part)
-	src, err := openRemoteSource(ctx, idx.Target, c.rcloneBin, c.rcloneFlags, idx.CipherSize, openModeStream)
+	src, err := openRemoteSource(ctx, idx.Target, c.opts.RcloneBin, c.opts.RcloneFlags, idx.CipherSize, openModeStream)
 	if err != nil {
 		return nil, err
 	}
@@ -425,20 +437,139 @@ func (c *container) source(ctx context.Context, part int) (*RemoteSource, error)
 	return src, nil
 }
 
+// isReplaced reports whether err, from reading a file of a container, says that
+// it isn't what was opened any more, or isn't there.
+func isReplaced(err error) bool {
+	return errors.Is(err, errContainerChanged) || errors.Is(err, errReplaced) || isGone(err)
+}
+
+const (
+	renewTries = 6
+	renewals   = 3 // of one container, for one reader
+)
+
+// renewPause is between the tries.
+var renewPause = func() <-chan time.Time { return time.After(2 * time.Second) }
+
+// renewed opens the container again after isReplaced: its parts were joined
+// (join.go), or it was sent again. While that happens it isn't there for a
+// moment.
+func (c *container) renewed(ctx context.Context) (*container, error) {
+	c.renewing.Lock()
+	defer c.renewing.Unlock()
+	if n := c.next.Load(); n != nil { // for another reader
+		return n, nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(c.open, cancel)()
+	for try := 1; ; try++ {
+		RefreshRemoteListings(ctx)
+		n, err := openContainer(ctx, c.target, containerOptions{PeekOptions: c.opts})
+		if err == nil {
+			c.next.Store(n)
+			return n, nil
+		}
+		if try == renewTries || !isReplaced(err) || ctx.Err() != nil {
+			return nil, err
+		}
+		select {
+		case <-renewPause():
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// has returns the entry of c that is e in the container it took the place of.
+func (c *container) has(e crypto.TarEntryMeta) (crypto.TarEntryMeta, bool) {
+	i := slices.IndexFunc(c.Index.Entries, func(o crypto.TarEntryMeta) bool {
+		return !o.IsDir && o.Size == e.Size && entryKey(o.Path) == entryKey(e.Path)
+	})
+	if i < 0 {
+		return e, false
+	}
+	return c.Index.Entries[i], true
+}
+
 // openEntry reads entry e, decrypted, from byte off on.
 func (c *container) openEntry(ctx context.Context, e crypto.TarEntryMeta, off int64, tracker *transfer.Tracker) (io.ReadCloser, error) {
 	if off >= e.Size {
 		return io.NopCloser(strings.NewReader("")), nil
 	}
-	src, err := c.source(ctx, e.Part)
-	if err != nil {
+	r := &entryReader{ctx: ctx, c: c, e: e, off: off, tracker: tracker}
+	if err := r.open(nil); err != nil {
 		return nil, err
 	}
-	return openArchiveEntryReader(ctx, src, c.Index.file(e.Part).KeyMat, e.DataOffset+off, e.Size-off, tracker)
+	return r, nil
 }
 
+// entryReader reads an entry of a container, and goes on from what takes the
+// container's place meanwhile.
+type entryReader struct {
+	ctx     context.Context
+	c       *container
+	e       crypto.TarEntryMeta
+	off     int64
+	tracker *transfer.Tracker
+	cur     io.ReadCloser
+	renewed int // how often
+}
+
+// open opens the entry where r is, after a read failed with err unless that is
+// nil.
+func (r *entryReader) open(err error) error {
+	for {
+		if err != nil {
+			if !isReplaced(err) || r.renewed == renewals || r.ctx.Err() != nil {
+				return err
+			}
+			r.renewed++
+			if _, rerr := r.c.renewed(r.ctx); rerr != nil {
+				return err
+			}
+		}
+		for n := r.c.next.Load(); n != nil; n = r.c.next.Load() {
+			e, ok := n.has(r.e)
+			if !ok {
+				return fmt.Errorf("%s: %w", r.e.Path, errReplaced)
+			}
+			r.c, r.e = n, e
+		}
+		var src *RemoteSource
+		if src, err = r.c.source(r.ctx, r.e.Part); err == nil {
+			r.cur, err = openArchiveEntryReader(r.ctx, src, r.c.Index.file(r.e.Part).KeyMat, r.e.DataOffset+r.off, r.e.Size-r.off, r.tracker)
+		}
+		if err == nil {
+			return nil
+		}
+	}
+}
+
+func (r *entryReader) Read(p []byte) (int, error) {
+	for {
+		n, err := r.cur.Read(p)
+		r.off += int64(n)
+		if n > 0 || !isReplaced(err) {
+			return n, err
+		}
+		_ = r.cur.Close()
+		if err := r.open(err); err != nil {
+			return 0, err
+		}
+	}
+}
+
+func (r *entryReader) Close() error { return r.cur.Close() }
+
 func (c *container) Close() error {
-	c.closed.Store(true)
+	c.close()
+	c.renewing.Lock() // nothing takes its place any more
+	next := c.next.Load()
+	c.renewing.Unlock()
+	if next != nil {
+		_ = next.Close()
+	}
 	var errs []error
 	for i := range c.files {
 		f := &c.files[i]

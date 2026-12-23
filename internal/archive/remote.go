@@ -66,6 +66,9 @@ type rcloneLSJSONItem struct {
 	Size    int64  `json:"Size"`
 	ModTime string `json:"ModTime"`
 	IsDir   bool   `json:"IsDir"`
+	Hashes  struct {
+		MD5 string `json:"md5"` // only if asked for, and the service has it
+	} `json:"Hashes"`
 }
 
 func resolveRcloneBin(bin string) (string, error) {
@@ -151,10 +154,10 @@ func ResolveRemoteArchiveTarget(ctx context.Context, remoteDir, nameOrPath, rclo
 	if _, err := os.Stat(raw); err == nil {
 		return direct
 	}
-	places := []string{direct}
+	places, bucketed := []string{direct}, direct
 	if !strings.ContainsAny(raw, "/\\") {
-		bucket := paths.AnitsuBucketForName(raw)
-		if bucketed := transfer.JoinRclonePath(transfer.JoinRclonePath(remoteDir, bucket), raw); bucketed != direct {
+		bucketed = transfer.JoinRclonePath(transfer.JoinRclonePath(remoteDir, paths.AnitsuBucketForName(raw)), raw)
+		if bucketed != direct {
 			places = append(places, bucketed)
 		}
 	}
@@ -183,6 +186,11 @@ func ResolveRemoteArchiveTarget(ctx context.Context, remoteDir, nameOrPath, rclo
 	for i, p := range places {
 		if <-exist[i] {
 			return p
+		}
+	}
+	if bucketed != direct { // there may still be parts of it (Join)
+		if d := FindJoins(ctx, []string{bucketed}, DeleteOptions{RcloneBin: rcloneBin, RcloneFlags: rcloneFlags})[0]; d.Err == nil {
+			return bucketed
 		}
 	}
 	return direct
@@ -567,12 +575,14 @@ type RemoteSource struct {
 	mode        openMode
 
 	localFile *os.File
+	date      atomic.Pointer[string] // of the file, as its server says it
 
 	// The rclone the file is read through: one of the pool, held by
 	// warmEntry, or this source's own. nil if local or fallback mode.
 	proc      *serveProc
 	warmEntry *warmServeEntry
 	serveURL  string
+	byFolder  bool // by a `serve http`, which keeps saying the size and date that it first saw
 	httpCli   *http.Client
 	closeOnce sync.Once
 
@@ -1306,9 +1316,10 @@ func (s *RemoteSource) tryServe(ctx context.Context, mode openMode, probeBytes i
 			}
 			return err
 		}
-		body, err := probeRangeSlice(probeCtx, p.httpCli, fileURL, 0, min(probeBytes, s.size)-1)
+		body, date, err := rangeSlice(probeCtx, p.httpCli, fileURL, 0, min(probeBytes, s.size)-1)
 		if err == nil {
 			s.headCache = body
+			s.date.Store(&date)
 		}
 		return err
 	}
@@ -1360,6 +1371,7 @@ func (s *RemoteSource) acquireServe(ctx context.Context, mode openMode) (*warmSe
 // readThrough has s read through p, which is e's if it is of the pool.
 func (s *RemoteSource) readThrough(p *serveProc, e *warmServeEntry, mode openMode) {
 	s.proc, s.warmEntry, s.serveURL, s.httpCli = p, e, s.urlAt(p, mode), p.httpCli
+	s.byFolder = mode != openModeStream
 }
 
 // urlAt is where p, started in mode, serves the file of s.
@@ -1448,20 +1460,77 @@ func parseContentRange(v string) (first, last, size int64, ok bool) {
 }
 
 func probeRangeSlice(ctx context.Context, cli *http.Client, fileURL string, start, end int64) ([]byte, error) {
+	body, _, err := rangeSlice(ctx, cli, fileURL, start, end)
+	return body, err
+}
+
+// rangeSlice also returns the date that the server gives the file.
+func rangeSlice(ctx context.Context, cli *http.Client, fileURL string, start, end int64) (body []byte, date string, err error) {
 	resp, err := getRange(ctx, cli, fileURL, fmt.Sprintf("bytes=%d-%d", start, end))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusPartialContent && !(start == 0 && resp.StatusCode == http.StatusOK) {
-		return nil, answerError(resp)
+		return nil, "", answerError(resp)
 	}
-	body := make([]byte, end-start+1)
+	body = make([]byte, end-start+1)
 	if _, err := io.ReadFull(resp.Body, body); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	_, _ = io.CopyN(io.Discard, resp.Body, 1)
-	return body, nil
+	return body, resp.Header.Get("Last-Modified"), nil
+}
+
+var errReplaced = errors.New("o arquivo foi trocado por outro enquanto era lido: tente de novo")
+
+// stillThat makes sure that what is there now, with this size and date, is the
+// file that s was opened with, and not one that took its name since. That one
+// may have the same size, but hardly the same date. first reads the first n
+// bytes of what is there.
+func (s *RemoteSource) stillThat(size int64, date string, first func(n int64) ([]byte, error)) error {
+	if size != s.size {
+		return errReplaced
+	}
+	was := s.date.Load()
+	if was != nil && *was == date {
+		return nil
+	}
+	if was != nil { // some services give another date each time
+		if err := s.sameStart(first); err != nil {
+			return err
+		}
+	}
+	s.date.Store(&date)
+	return nil
+}
+
+// sameStart makes sure of the same by the first bytes alone.
+func (s *RemoteSource) sameStart(first func(n int64) ([]byte, error)) error {
+	s.cacheMu.RLock()
+	head := s.headCache[:min(len(s.headCache), int(serveProbeBytes))]
+	s.cacheMu.RUnlock()
+	if len(head) == 0 {
+		return nil
+	}
+	if now, err := first(int64(len(head))); err == nil && !bytes.Equal(now, head) {
+		return errReplaced
+	}
+	return nil
+}
+
+// isAbout is stillThat for an answer with a range of the file.
+func (s *RemoteSource) isAbout(ctx context.Context, resp *http.Response) error {
+	_, _, size, ok := parseContentRange(resp.Header.Get("Content-Range"))
+	if !ok {
+		return nil
+	}
+	return s.stillThat(size, resp.Header.Get("Last-Modified"), s.start(ctx))
+}
+
+// start reads the first bytes of what is there now.
+func (s *RemoteSource) start(ctx context.Context) func(n int64) ([]byte, error) {
+	return func(n int64) ([]byte, error) { return probeRangeSlice(ctx, s.httpCli, s.serveURL, 0, n-1) }
 }
 
 // PrefetchPeekWindow concurrently preloads up to the first 64 KiB (OpenSSL salt
@@ -1683,6 +1752,9 @@ func (s *RemoteSource) ReadAtContext(ctx context.Context, p []byte, off int64) (
 		if ctx != nil && ctx.Err() != nil {
 			return 0, ctx.Err()
 		}
+		if errors.Is(err, errReplaced) {
+			return 0, err
+		}
 		// Fall through to rclone cat if loopback serve had a transient issue.
 	}
 
@@ -1690,6 +1762,10 @@ func (s *RemoteSource) ReadAtContext(ctx context.Context, p []byte, off int64) (
 	if err != nil {
 		return n, err
 	}
+	if s.cacheMu.Lock(); off == 0 && len(s.headCache) == 0 { // they tell it from another file (stillThat)
+		s.headCache = slices.Clone(p[:min(n, int(serveProbeBytes))])
+	}
+	s.cacheMu.Unlock()
 	if hitEOF && n < len(p) {
 		return n, io.EOF
 	}
@@ -1739,6 +1815,11 @@ func (s *RemoteSource) readAtHTTP(parentCtx context.Context, p []byte, off int64
 			_ = resp.Body.Close()
 			cancel()
 			continue
+		}
+		if err := s.isAbout(ctx, resp); err != nil {
+			cancel()
+			_ = resp.Body.Close()
+			return 0, err
 		}
 		n, rerr := io.ReadFull(resp.Body, p)
 		// Drain trailing EOF so Go's http.Transport reuses the keep-alive TCP socket.
@@ -1850,6 +1931,20 @@ func (s *RemoteSource) OpenRangeStream(ctx context.Context, off, length int64, t
 		from := s.live()
 		fetchCtx, fetchCancel := context.WithCancel(reqCtx)
 		if !from.served() || failed >= catAfter {
+			// It reads whatever is there under that name.
+			if st, err := statRemotePath(fetchCtx, from.rcloneBin, from.rcloneFlags, from.target); err == nil && st.Size >= 0 {
+				if err := from.stillThat(st.Size, st.ModTime.UTC().Format(http.TimeFormat), func(n int64) ([]byte, error) {
+					rc, err := from.openRcloneCatStream(fetchCtx, 0, n, nil)
+					if err != nil {
+						return nil, err
+					}
+					defer rc.Close()
+					return io.ReadAll(rc)
+				}); err != nil {
+					fetchCancel()
+					return nil, nil, err
+				}
+			}
 			// Each `rclone cat` has its own context so the idle watchdog can
 			// kill a stalled one: closing its pipe alone waits for rclone to
 			// write or exit.
@@ -1869,6 +1964,15 @@ func (s *RemoteSource) OpenRangeStream(ctx context.Context, off, length int64, t
 			err := answerError(resp)
 			_ = resp.Body.Close()
 			fetchCancel()
+			return nil, nil, err
+		}
+		err = from.isAbout(fetchCtx, resp)
+		if err == nil && from.byFolder {
+			err = from.sameStart(from.start(fetchCtx))
+		}
+		if err != nil {
+			fetchCancel()
+			_ = resp.Body.Close()
 			return nil, nil, err
 		}
 		return resp.Body, fetchCancel, nil
@@ -1930,7 +2034,7 @@ func (r *resumableRangeReader) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	const maxErrs = 8
+	const maxErrs, goneErrs = 8, 4 // in a row
 	for r.readSoFar < r.total {
 		if r.ctx.Err() != nil {
 			r.closeCur()
@@ -1947,11 +2051,14 @@ func (r *resumableRangeReader) Read(p []byte) (int, error) {
 				if r.ctx.Err() != nil {
 					return 0, r.ctx.Err()
 				}
+				if errors.Is(err, errReplaced) {
+					return 0, err
+				}
 				if r.follow(err) {
 					continue
 				}
 				r.errCount++
-				if r.errCount >= maxErrs {
+				if r.errCount >= maxErrs || r.errCount >= goneErrs && isGone(err) {
 					return 0, err
 				}
 				if r.tracker != nil {
@@ -2004,7 +2111,7 @@ func (r *resumableRangeReader) Read(p []byte) (int, error) {
 			continue
 		}
 		r.errCount++
-		if r.errCount >= maxErrs {
+		if r.errCount >= maxErrs || r.errCount >= goneErrs && isGone(why) {
 			if why == nil || errors.Is(why, io.EOF) {
 				return 0, fmt.Errorf("stream remoto incompleto: %d/%d bytes", r.readSoFar, r.total)
 			}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 
 	"anicli-tui/internal/childproc"
@@ -96,6 +97,33 @@ func StatRemotePath(ctx context.Context, rcloneBin string, rcloneFlags []string,
 	return e, err
 }
 
+// lsjsonStat asks rclone about a single file or folder. args say what else to
+// tell about it.
+func lsjsonStat(ctx context.Context, rcloneBin string, rcloneFlags []string, target string, args ...string) (it rcloneLSJSONItem, err error) {
+	bin, err := resolveRcloneBin(rcloneBin)
+	if err != nil {
+		return it, err
+	}
+	args = slices.Concat([]string{"lsjson", "--stat"}, args, filterReadFlags(rcloneFlags), []string{target})
+	cmd := exec.CommandContext(ctx, bin, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := childproc.Run(cmd); err != nil {
+		if ctx.Err() != nil {
+			return it, ctx.Err()
+		}
+		if msg := lastReason(stderr.String()); msg != "" {
+			return it, fmt.Errorf("rclone lsjson --stat falhou: %w (%s)", err, msg)
+		}
+		return it, fmt.Errorf("rclone lsjson --stat falhou: %w", err)
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &it); err != nil {
+		return it, fmt.Errorf("decodificar stat do rclone: %w", err)
+	}
+	return it, nil
+}
+
 func statRemotePath(ctx context.Context, rcloneBin string, rcloneFlags []string, target string) (RemoteEntry, error) {
 	target = strings.TrimSpace(target)
 	if target == "" {
@@ -116,28 +144,9 @@ func statRemotePath(ctx context.Context, rcloneBin string, rcloneFlags []string,
 			IsArchive:  !info.IsDir() && IsArchiveName(info.Name()),
 		}, nil
 	}
-	bin, err := resolveRcloneBin(rcloneBin)
+	it, err := lsjsonStat(ctx, rcloneBin, rcloneFlags, target)
 	if err != nil {
 		return RemoteEntry{}, err
-	}
-	args := append([]string{"lsjson", "--stat"}, filterReadFlags(rcloneFlags)...)
-	args = append(args, target)
-	cmd := exec.CommandContext(ctx, bin, args...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := childproc.Run(cmd); err != nil {
-		if ctx.Err() != nil {
-			return RemoteEntry{}, ctx.Err()
-		}
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return RemoteEntry{}, fmt.Errorf("rclone lsjson --stat falhou: %w (%s)", err, msg)
-		}
-		return RemoteEntry{}, fmt.Errorf("rclone lsjson --stat falhou: %w", err)
-	}
-	var it rcloneLSJSONItem
-	if err := json.Unmarshal(stdout.Bytes(), &it); err != nil {
-		return RemoteEntry{}, fmt.Errorf("decodificar stat do rclone: %w", err)
 	}
 	name := it.Name
 	if name == "" {
