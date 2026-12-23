@@ -130,9 +130,9 @@ func TestTrashWindow(t *testing.T) {
 	x.put("Animes/.anicli/sync.tar.enc")
 
 	x.press("o")
-	x.shows("2.0 GiB na lixeira", "e Ver e esvaziar a lixeira")
+	x.shows("2.0 GiB na lixeira", "e Abrir a lixeira")
 	x.press("down")
-	if v := screen(x.Model); strings.Contains(v, "esvaziar a lixeira") {
+	if v := screen(x.Model); strings.Contains(v, "Abrir a lixeira") {
 		t.Errorf("offers to empty what has nothing:\n%s", v)
 	}
 	x.press("up", "e")
@@ -140,8 +140,8 @@ func TestTrashWindow(t *testing.T) {
 	x.shows("um · 6 arquivos · ", "É a lixeira da conta toda: tem também o que foi apagado fora do aniCLI.",
 		"✗ 1 contêiner tem episódios que não estão no backup", "✓ 1 contêiner é outra versão do que está no backup",
 		"! 3 arquivos de fora do aniCLI · 12 B", "✓ 1 arquivo do próprio aniCLI", "! A conta diz que há mais 2.0 GiB, que não aparecem aqui",
-		"Faltam no backup Para ficar com algum, restaure antes em drive.google.com, na Lixeira. 86.tar.enc · ", "Animes/0-9 · de ", "✗ Você perde: 86 (11 ep)",
-		"Em outra versão SG.tar.enc · ", "✓ Steins;Gate (24 ep): fica outra versão em Letra S/SG: 24 ep · 516 B · [Azul] [BD 1080p]",
+		"Faltam no backup Para ficar com algum, escolha com ↑↓ e restaure com R. ○ 86.tar.enc · ", "Animes/0-9 · de ", "✗ Você perde: 86 (11 ep)",
+		"Em outra versão ○ SG.tar.enc · ", "✓ Steins;Gate (24 ep): fica outra versão em Letra S/SG: 24 ep · 516 B · [Azul] [BD 1080p]",
 		"De fora do aniCLI Uploads/ · 2 arquivos · 8 B notas.txt · 4 B", "Esvaziar apaga de vez, sem volta.", "S · Esvaziar N · Voltar")
 
 	// Looking is all that Enter does, and one key alone empties nothing.
@@ -235,7 +235,7 @@ func TestTrashEmptiedMeanwhile(t *testing.T) {
 	if x.quitCmd(); x.modal != ModalConfirm {
 		t.Fatal("quits in the middle of it")
 	}
-	x.shows("Ainda está apagando o que você pediu")
+	x.shows("Ainda está apagando, ou restaurando, o que você pediu")
 	finish() // under the question
 	x.press("n")
 	x.wantModal(ModalRemotes) // there is nothing left to show in the window
@@ -312,7 +312,7 @@ func TestTrashWaitsForTheBackup(t *testing.T) {
 		return nil, "", errors.New("sem rede")
 	}
 	x.press("e")
-	x.shows("? Não sei se o backup tem o que há nestes contêineres. Não deu para ler o backup: sem rede", "? Não sei o que há em 1 contêiner", "Não deu para ver 86.tar.enc")
+	x.shows("? Não sei se o backup tem o que há nestes contêineres. Não deu para ler o backup: sem rede", "? Não sei o que há em 1 contêiner", "Não deu para ver ○ 86.tar.enc")
 
 	// Nor without the password.
 	x.press("esc")

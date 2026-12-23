@@ -603,7 +603,7 @@ func (m *Model) isAnimating() bool {
 		(m.modal == ModalCompare && (m.compare.searching || m.compare.reading() > 0)) ||
 		(m.modal == ModalBackup && (m.backup.feed != nil || m.backup.finding)) ||
 		(m.modal == ModalDelete && (m.del.found == nil || m.del.total > 0)) ||
-		(m.modal == ModalTrash && (m.trash.found == nil || m.trash.going || m.trash.found.stage != trashTold)) ||
+		(m.modal == ModalTrash && (m.trash.found == nil || m.trash.going != "" || m.trash.found.stage != trashTold)) ||
 		(m.modal == ModalMove && m.move.found == nil) ||
 		(m.modal == ModalCover && len(m.cover.loading) > 0) // viewer spinner
 }
@@ -889,18 +889,32 @@ func (m *Model) renderListModal(w, h, boxW int, title string, bodyLines []string
 // renderPinnedModal is renderScrollableModal with an end that stays on screen
 // while the rest scrolls, for what has to be read before it is answered.
 func (m *Model) renderPinnedModal(w, h, boxW int, title string, body, end []string, hint string) string {
+	out, _ := m.renderPinnedList(w, h, boxW, title, body, end, hint, inView{first: -1})
+	return out
+}
+
+// renderPinnedList is renderPinnedModal for a list, of which keep stays on
+// screen. room is how many lines of the body are.
+func (m *Model) renderPinnedList(w, h, boxW int, title string, body, end []string, hint string, keep inView) (out string, room int) {
 	avail := max(2, h-2-modalPadV(h)*2)
-	body, _ = wrapLines(body, boxW-4, inView{first: -1})
+	body, keep = wrapLines(body, boxW-4, keep)
 	end, _ = wrapLines(end, boxW-4, inView{first: -1})
 	if most := max(1, avail-3); len(end) > most { // the buttons are at the end of it
 		end = end[len(end)-most:]
 	}
-	room := max(1, avail-len(end)-1)
+	room = max(1, avail-len(end)-1)
+	switch {
+	case keep.first < 0:
+	case keep.first < m.modalScroll:
+		m.modalScroll = keep.first
+	case keep.last >= m.modalScroll+room: // its start, if there is no room for all
+		m.modalScroll = min(keep.last+1-room, keep.first)
+	}
 	m.modalScroll = max(0, min(m.modalScroll, len(body)-room))
 	m.modalMore = len(body) > room
 	badge := scrollBadge(m.modalScroll, room, len(body))
 	lines := append(slices.Clone(body[m.modalScroll:min(len(body), m.modalScroll+room)]), "")
-	return m.renderModalBox(w, h, boxW, title, badge, append(lines, end...), hint)
+	return m.renderModalBox(w, h, boxW, title, badge, append(lines, end...), hint), room
 }
 
 // ---------------------------------------------------------------------------

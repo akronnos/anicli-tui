@@ -1727,6 +1727,13 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.handleTrashRead(msg)
 		return m, nil
 
+	case msgUntrashFound:
+		m.handleUntrashFound(msg)
+		return m, nil
+
+	case msgTrashTaken:
+		return m, m.handleTrashTaken(msg)
+
 	case msgTrashEmptied:
 		return m, m.handleTrashEmptied(msg)
 
@@ -2196,7 +2203,7 @@ func (m *Model) quitCmd() tea.Cmd {
 		lines = append(lines, "Alguém está assistindo pela biblioteca: o vídeo vai parar.")
 	}
 	if m.deleting > 0 {
-		lines = append(lines, "Ainda está apagando o que você pediu: o que faltar fica.")
+		lines = append(lines, "Ainda está apagando, ou restaurando, o que você pediu: o que faltar fica como está.")
 	}
 	m.openConfirm(confirmState{
 		title: "Sair do aniCLI?",

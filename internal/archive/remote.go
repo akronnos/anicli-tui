@@ -44,6 +44,9 @@ type RemoteEntry struct {
 	Parts []RemoteEntry `json:"parts,omitempty"`
 	// Twins are the same folder on the backup's other remotes.
 	Twins []string `json:"-"`
+	// ID is what Google Drive knows it by, which several there may have the
+	// same path.
+	ID string `json:"-"`
 }
 
 type ListOptions struct {
@@ -66,6 +69,7 @@ type rcloneLSJSONItem struct {
 	Size    int64  `json:"Size"`
 	ModTime string `json:"ModTime"`
 	IsDir   bool   `json:"IsDir"`
+	ID      string `json:"ID"`
 	Hashes  struct {
 		MD5 string `json:"md5"` // only if asked for, and the service has it
 	} `json:"Hashes"`
@@ -435,6 +439,7 @@ func listedEntries(remoteDir string, items []rcloneLSJSONItem, opts ListOptions)
 			ModTime:    parseRcloneTime(it.ModTime),
 			IsDir:      it.IsDir,
 			IsArchive:  isArch,
+			ID:         it.ID,
 		})
 	}
 

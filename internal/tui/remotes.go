@@ -229,7 +229,7 @@ func (m *Model) viewRemotesModal(w, h, boxW, innerW int) string {
 		}
 		if !r.adding && r.cur == i {
 			if room.trash > 0 {
-				lines = append(lines, "    "+styleKey.Render("e")+styleMuted.Render(" Ver e esvaziar a lixeira"))
+				lines = append(lines, "    "+styleKey.Render("e")+styleMuted.Render(" Abrir a lixeira"))
 			}
 			keep.last = len(lines) - 1
 		}

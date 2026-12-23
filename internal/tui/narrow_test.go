@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -239,7 +240,33 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 			f.fates.Store(nil)
 		}},
 		{"trash, asked again", func(m *Model) { trashScreen(m); m.askEmptyTrash() }},
-		{"trash being emptied", func(m *Model) { trashScreen(m); m.trash.going = true }},
+		{"trash being emptied", func(m *Model) { trashScreen(m); m.trash.going = "Esvaziando…" }},
+		{"trash, one in focus", func(m *Model) { trashScreen(m); m.trash.cur, m.trash.follow = "c", true }},
+		{"trash, marked", func(m *Model) {
+			trashScreen(m)
+			_ = m.View()
+			m.markKept()
+			m.trash.cur, m.trash.follow, m.trash.button = "d", true, "x"
+		}},
+		{"trash, looking how to restore", func(m *Model) { trashScreen(m); m.trash.cur = "a"; m.askUntrash() }},
+		{"trash, asked to restore", func(m *Model) { untrashScreen(m) }},
+		{"trash, asked to restore, the end", func(m *Model) { untrashScreen(m); _ = m.View(); keys(m, "end") }},
+		{"trash, asked to delete some", func(m *Model) {
+			trashScreen(m)
+			m.trash.marked = map[string]bool{"a": true, "b": true, "e": true, "g": true}
+			m.askTrashDelete()
+		}},
+		{"trash, asked to delete some, the end", func(m *Model) {
+			trashScreen(m)
+			m.trash.marked = map[string]bool{"a": true, "b": true, "e": true, "g": true}
+			m.askTrashDelete()
+			_ = m.View()
+			keys(m, "end")
+		}},
+		{"trash, not all restored", func(m *Model) {
+			trashScreen(m)
+			m.trash.note = "Não deu para restaurar. " + m.trash.found.containers[0].Name + ": o Google respondeu: The user does not have sufficient permissions for this file"
+		}},
 		{"trash that changed", func(m *Model) {
 			trashScreen(m)
 			m.trash.failed = "Não deu para esvaziar: " + archive.ErrChanged.Error()
@@ -364,11 +391,26 @@ func trashScreen(m *Model) {
 		{Container: read, Seasons: []backup.SeasonFate{{Group: g, Has: 1, In: in}}},
 		{},
 	}
-	for range fates {
-		f.containers = append(f.containers, archive.RemoteEntry{Name: "[Shadow_Garden]_Kage_no_Jitsuryokusha_ni_Naritakute!_2nd_Season_[BDRip_1080p_HEVC_FLAC].tar.enc", RelPath: "Animes/Letra K/X.tar.enc", Size: 45 << 30, ModTime: time.Now()})
+	for i := range fates {
+		f.containers = append(f.containers, archive.RemoteEntry{ID: string(rune('a' + i)), Name: "[Shadow_Garden]_Kage_no_Jitsuryokusha_ni_Naritakute!_2nd_Season_[BDRip_1080p_HEVC_FLAC].tar.enc", RelPath: "Animes/Letra K/X.tar.enc", Size: 45 << 30, ModTime: time.Now()})
 	}
 	f.fates.Store(&backup.TrashFates{Fates: fates, Read: 6, Doubt: in, Slow: backup.Slow([]backup.Container{{Name: "The_Eminence_in_Shadow_2nd.tar.enc", Found: 120}})})
-	m.trash = trashState{remote: "gdrive-da-outra-conta:Animes", stop: func() {}, found: f}
+	m.trash = trashState{remote: "gdrive-da-outra-conta:Animes", ctx: context.Background(), stop: func() {}, found: f, marked: make(map[string]bool)}
+}
+
+// untrashScreen asks whether to bring back some of it, with everything there
+// is to say about that.
+func untrashScreen(m *Model) {
+	trashScreen(m)
+	f := m.trash.found
+	f.containers[1].Name, f.containers[1].RelPath = "X.part2.tar.enc", "Animes/Letra K/X.part2.tar.enc"
+	f.containers[2].RelPath = "Animes/Letra K/Y.tar.enc"
+	f.containers[6].RelPath = "Animes/Letra K/Z.tar.enc"
+	m.handleUntrashFound(msgUntrashFound{found: &archive.Untrash{
+		Files: []archive.RemoteEntry{f.containers[0], f.containers[2], f.containers[6]},
+		Errs:  []error{nil, nil, errors.New("a pasta em que estava, Animes/Letra K/[Shadow_Garden]_Kage_no_Jitsuryokusha_ni_Naritakute!, também está na lixeira, e já há outra no lugar dela: dá para restaurar pelo site, drive.google.com, e juntar as duas lá")},
+		Dirs:  []string{"Animes/Letra K/[Shadow_Garden]_Kage_no_Jitsuryokusha_ni_Naritakute!"}, Along: []archive.RemoteEntry{{ID: "x", Size: 3 << 30}},
+	}})
 }
 
 func TestTransferCardsShowWholeMessages(t *testing.T) {

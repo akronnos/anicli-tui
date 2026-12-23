@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/transfer"
@@ -34,15 +35,16 @@ func upload(t *testing.T, remote, password, show string, files ...string) {
 	}
 }
 
-// children are the rclone processes this one has running.
+// children are the rclone processes this one leaves running: those that were
+// told to end take a moment.
 func children(t *testing.T) int {
 	t.Helper()
-	out, _ := exec.Command("pgrep", "-c", "-P", strconv.Itoa(os.Getpid()), "rclone").Output()
-	n := 0
-	for _, r := range strings.TrimSpace(string(out)) {
-		n = n*10 + int(r-'0')
+	for from := time.Now(); ; time.Sleep(20 * time.Millisecond) {
+		out, _ := exec.Command("pgrep", "-c", "-P", strconv.Itoa(os.Getpid()), "rclone").Output()
+		if n, _ := strconv.Atoi(strings.TrimSpace(string(out))); n == 0 || time.Since(from) > 3*time.Second {
+			return n
+		}
 	}
-	return n
 }
 
 func TestScan(t *testing.T) {

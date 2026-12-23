@@ -267,7 +267,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `d` / `s` / `S` / `v` / `w` | Baixar (abre opções de capa/OST/FFmpeg) / Stream `.tar.enc` (`S` opções) / baixar capas / salvar lista |
 | `Y` / `y` *(Listas/Login)* | Sync criptografado do aplicativo (listas, configurações e sessões via rclone) |
 | `W` *(Login)* / `Enter` | Entrar no World Cloud (público, sem login) / Entrar com Discord OAuth |
-| `o` *(Remoto)* | Remotos do backup: ver o espaço livre, adicionar, tirar, escolher o padrão e [esvaziar a lixeira](#esvaziar-a-lixeira) (`e`) |
+| `o` *(Remoto)* | Remotos do backup: ver o espaço livre, adicionar, tirar, escolher o padrão e abrir a [lixeira](#lixeira) (`e`), para restaurar ou esvaziar |
 | `p` / `i` / `r` / `v` / `O` / `g` *(Remoto)* | Espiar `.tar.enc` / inspecionar / restaurar (c/ capas & OST) / baixar capa / baixar capa+OST / trocar pasta |
 | `P` | **Assistir** no player externo: no episódio em foco toca dele em diante (com os próximos da pasta); também pastas, seleção, listas, Catálogo, MAL, Nyaa, Remoto e Peek (`.tar.enc`/torrent). Na janela ▶: `Enter` toca daqui, `o` só este, `y`/`Y` copia URL/playlist, `I` todas as URLs, `x` para, `Esc` deixa em segundo plano |
 | `p` / `x` / `u` / `c` / `Enter` *(Transf.)* | Pausar-retomar / cancelar (ou parar a reprodução ▶) / priorizar fila / limpar concluídas / reabrir a janela ▶ |
@@ -428,7 +428,7 @@ Letra F/Frieren.part2.tar.enc    ← o que foi adicionado depois
 - **A internet que gasta**: o contêiner inteiro é baixado e enviado de novo pelo aparelho em que o aniCLI roda, sem usar o disco. A exceção é quando a parte mais nova já tem tudo: aí as outras são apagadas, e nada é enviado.
 - **O espaço**: o arquivo novo precisa caber ao lado dos antigos, que só são apagados no fim. Com mais de um remoto no backup, `←→` (`--to` na CLI) escolhe em qual ele fica; assim dá para juntar o que está numa conta cheia, e as partes podem estar em remotos diferentes.
 - **Nada se perde no caminho**: o arquivo novo é enviado com outro nome e conferido (tamanho, MD5 quando o serviço informa, e a lista de arquivos), e só então toma o lugar dos antigos. Se a rede cair ou você cancelar antes disso, o contêiner fica como estava. Se parar durante a troca, ele continua inteiro, e juntar de novo termina sem enviar outra vez.
-- **Os antigos** vão para a lixeira do Google Drive, que continua ocupando espaço até ser [esvaziada](#esvaziar-a-lixeira). `t` (`--no-trash` na CLI) apaga de vez, sempre depois de conferir o arquivo novo.
+- **Os antigos** vão para a lixeira do Google Drive, que continua ocupando espaço até ser [esvaziada](#lixeira). `t` (`--no-trash` na CLI) apaga de vez, sempre depois de conferir o arquivo novo.
 - **Precisa da senha**, porque tudo é decifrado e cifrado de novo na memória. Uma parte que não abre com ela, ou incompleta, fica como está, e a transferência avisa.
 - **Enquanto junta**, dá para assistir: o que está tocando continua no arquivo novo, depois de uma pausa de alguns segundos na troca. Um envio para o mesmo anime espera a vez.
 
@@ -437,18 +437,19 @@ Letra F/Frieren.part2.tar.enc    ← o que foi adicionado depois
 `x` apaga na aba Remoto (contêineres, com as suas partes, ou pastas inteiras), na aba Local e na seção Repetidos do `D`. Vale para os marcados ou, sem nenhum, para o que está em foco.
 
 - **Antes de perguntar**, a janela mostra o que vai embora e o que se perde. `✗` é o que não está em nenhum outro lugar do backup, `✓` é o que continua lá (e onde), e `!` é o que pode fazer falta, como aberturas e músicas. Com vários marcados, a conta é feita com todos juntos: duas cópias não garantem uma à outra. As cópias em que ela se apoia são conferidas no remoto naquele momento, porque outro aparelho pode ter apagado alguma.
-- **No Google Drive**, vai para a lixeira: dá para recuperar pelo site por 30 dias, mas até lá continua ocupando espaço. `t` muda para apagar de vez, que libera o espaço na hora. Outros serviços podem não ter lixeira, e a janela avisa. Remotos `crypt` e `alias` em cima do Drive também usam a lixeira dele.
+- **No Google Drive**, vai para a lixeira: por 30 dias dá para [restaurar](#lixeira), mas até lá continua ocupando espaço. `t` muda para apagar de vez, que libera o espaço na hora. Outros serviços podem não ter lixeira, e a janela avisa. Remotos `crypt` e `alias` em cima do Drive também usam a lixeira dele.
 - **No aparelho** não há lixeira. A janela compara os vídeos com o backup, para você saber se já estão guardados.
 - **O que ele não apaga**: a pasta do backup, a pasta de downloads, a sua pasta pessoal, as pastas do próprio aniCLI, discos montados e qualquer pasta que tenha uma delas dentro. Também não apaga o que uma transferência ou o player está usando, nem o que mudou depois que a janela abriu.
 - **O que ele avisa**: que a biblioteca abriu aquilo há pouco (alguém pode estar assistindo no celular), que a fila de transferências ainda precisa dele e, no aparelho, que ele fica fora da pasta de downloads.
 
-### Esvaziar a lixeira
+### Lixeira
 
-O que vai para a lixeira do Google Drive continua ocupando espaço por 30 dias. Para liberar antes, abra `o` na aba Remoto e tecle `e` no remoto.
+O que vai para a lixeira do Google Drive continua ocupando espaço por 30 dias. Para restaurar alguma coisa, ou liberar o espaço antes, abra `o` na aba Remoto e tecle `e` no remoto.
 
-- **Antes de perguntar**, a janela lê os contêineres que estão na lixeira e compara com o backup: `✗` são os que têm episódios que não estão no backup, `✓` os que são iguais ao que está nele, ou outra versão. O que não é do aniCLI aparece à parte. Um contêiner antigo, sem índice, pode levar minutos para ser lido, só na primeira vez.
-- **Vale para a conta toda**: vai embora também o que você apagou pelo site ou por outro programa. Num drive compartilhado, só o que foi apagado da pasta do backup.
-- **Não tem volta**, por isso pergunta duas vezes. Para ficar com alguma coisa, restaure antes em drive.google.com, na Lixeira. Se algo novo chegar lá com a janela aberta, nada é apagado, e ela pede para conferir de novo.
+- **O que há nela**: a janela lê os contêineres que estão na lixeira e compara com o backup: `✗` são os que têm episódios que não estão no backup, `✓` os que são iguais ao que está nele, ou outra versão. O que não é do aniCLI aparece à parte. Um contêiner antigo, sem índice, pode levar minutos para ser lido, só na primeira vez.
+- **Restaurar** (`R`): o contêiner em foco (`↑↓`), ou os que você marcou com `Espaço`, voltam para onde estavam. Antes, a janela avisa se outra parte do mesmo contêiner fica para trás, se já há outro arquivo no lugar, ou se a pasta foi apagada inteira: aí ela volta com tudo o que tinha.
+- **Apagar só alguns** (`X`): some de vez só o que você escolheu, e o resto da lixeira fica. `A` marca todos os `✓`, que o backup já tem.
+- **Esvaziar** (`S`) vale para a conta toda: vai embora também o que você apagou pelo site ou por outro programa. Num drive compartilhado, só o que foi apagado da pasta do backup. Não tem volta, por isso pergunta duas vezes. Se algo novo chegar lá com a janela aberta, nada é apagado, e ela pede para conferir de novo.
 - **O espaço** é liberado aos poucos pelo Google, de minutos a alguns dias.
 
 ## Backup em vários remotos
@@ -458,7 +459,7 @@ Quando o espaço de um remoto acaba, ponha outro no backup, com `anicli remotes 
 - **Juntos na leitura**: a aba Remoto, a biblioteca, `remote ls`, `peek`, `restore` e `play` mostram as pastas de todos como se fossem uma. Na aba Remoto, o que não está só no padrão traz o nome do remoto (`g2`, `gdrive+g2`). `remote ls gdrive2:Animes`, ou com `--remote`, lista só aquele.
 - **Para onde vai um envio**: um anime novo vai para o remoto padrão (★). O que falta de um anime que já está no backup vai para onde ele recebeu a última parte. `--remote`, ou `←→` no destino da janela de envio, escolhe outro só para aquele envio.
 - **Anime dividido**: as [partes](#contêineres-em-partes) de um contêiner podem ficar em remotos diferentes e abrem como um só. Se dois remotos já tinham o mesmo contêiner, os dois também contam como um. `--if-exists replace` deixa só o novo e apaga as partes antigas em todos os remotos.
-- **Espaço**: com mais de um remoto, o envio que não cabe para antes de começar e diz em quais ele cabe (com re-encode ligado, ou num serviço que não informa o espaço, não dá para saber antes). Um remoto acima do limite, como uma conta que perdeu o plano pago, não aceita envio nenhum: a lista de remotos diz isso, e quanto dele está na lixeira (`e` [esvazia](#esvaziar-a-lixeira)).
+- **Espaço**: com mais de um remoto, o envio que não cabe para antes de começar e diz em quais ele cabe (com re-encode ligado, ou num serviço que não informa o espaço, não dá para saber antes). Um remoto acima do limite, como uma conta que perdeu o plano pago, não aceita envio nenhum: a lista de remotos diz isso, e quanto dele está na [lixeira](#lixeira) (`e`).
 - **Remoto fora do ar**: os outros continuam aparecendo e abrindo, com um aviso. Enviar, não: sem ver todos, não dá para saber o que já está no backup. Se ele não volta mais, tire-o com `anicli remotes rm`.
 - **Renomear** mantém cada arquivo no remoto em que está. Para levar um anime de um para outro, [mova](#mover-para-outro-remoto).
 - **Sync**: a lista de remotos é sincronizada; o acesso a eles (`rclone config`) não, e precisa ser feito em cada dispositivo. Trocar o padrão não muda o sync de lugar.
@@ -469,7 +470,7 @@ Quando o espaço de um remoto acaba, ponha outro no backup, com `anicli remotes 
 
 - **Antes de começar**, a janela mostra quanto vai, quanto espaço livre cada remoto tem e se cabe. `←→` escolhe o remoto.
 - **Nada fica faltando no caminho**: cada arquivo é copiado, a cópia é conferida, e só então o original é apagado. Se a rede cair ou você cancelar, o anime continua inteiro e abre como antes, mesmo que as partes tenham ficado em remotos diferentes. Ao tentar de novo, os arquivos que já foram não vão outra vez; o que estava no meio recomeça.
-- **Os originais** vão para a lixeira do Google Drive, que continua ocupando espaço até ser [esvaziada](#esvaziar-a-lixeira). `t` (`--no-trash` na CLI) apaga de vez, sempre depois de conferir a cópia.
+- **Os originais** vão para a lixeira do Google Drive, que continua ocupando espaço até ser [esvaziada](#lixeira). `t` (`--no-trash` na CLI) apaga de vez, sempre depois de conferir a cópia.
 - **A internet que gasta**: entre duas contas, os dados passam pelo aparelho em que o aniCLI roda. 20 GiB são 20 baixados e 20 enviados. Se as duas são do Google Drive e a de destino pode ver a pasta do backup (compartilhe-a no drive.google.com, como leitor), o Google copia direto. Durante a mudança, a transferência diz por qual dos dois caminhos está indo. Entre pastas da mesma conta, é na hora.
 - **Enquanto move**, dá para assistir: o que está tocando passa a ser lido do novo lugar. Um envio para o mesmo anime espera a vez, e apagar ou renomear fica para depois.
 - **Não precisa da senha**: os arquivos vão como estão, criptografados.
