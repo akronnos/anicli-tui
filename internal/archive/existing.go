@@ -117,6 +117,7 @@ type Comparison struct {
 	Changed   int                 // how many of Missing it has in another size
 	Present   int                 // files it already has
 	Lost      []string            // files only it has, which a replacement would drop
+	Covers    int                 // covers it lacks, when that is all: they wait for something to go with
 }
 
 // New is the number of files the container lacks.
@@ -189,6 +190,9 @@ func compare(plan paths.Plan, container RemoteEntry, idx *ArchiveIndex, reencode
 		if !e.IsDir && !sent[entryKey(e.Path)] {
 			c.Lost = append(c.Lost, e.Path)
 		}
+	}
+	if !slices.ContainsFunc(c.Missing, func(it paths.PlannedItem) bool { return !it.IsCover }) { // they would make a part
+		c.Covers, c.Missing = len(c.Missing), nil
 	}
 	return c
 }
@@ -268,12 +272,17 @@ func Upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 	}
 	tracker.Warn(c.Index.Warnings...)
 	if len(c.Missing) == 0 {
-		tracker.SetStage(transfer.StageDone, fmt.Sprintf("Nada a enviar: %s já tem os %d arquivo(s)", container.Name, c.Present))
+		msg := fmt.Sprintf("Nada a enviar: %s já tem os %d arquivo(s)", container.Name, c.Present)
+		if c.Covers > 0 {
+			msg += fmt.Sprintf(", e %d capa(s) nova(s) vão quando houver mais o que enviar", c.Covers)
+		}
+		tracker.SetStage(transfer.StageDone, msg)
 		return transfer.StreamResult{
 			RemoteTarget:  container.RemotePath,
 			ContainerName: container.Name,
 			AddedTo:       container.RemotePath,
 			FilesPresent:  c.Present,
+			CoversLeft:    c.Covers,
 			Skipped:       true,
 			Duration:      time.Since(started),
 		}, nil

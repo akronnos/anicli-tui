@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"anicli-tui/internal/seasons"
 )
 
 // TestMain points the cache dir at a temporary folder: the indexes of the
@@ -25,6 +27,7 @@ func TestMain(m *testing.M) {
 	os.Setenv("HOME", dir) // nothing goes to the user's folders
 	os.Setenv("ANICLI_CACHE_DIR", dir)
 	os.Setenv("RCLONE_CONFIG", filepath.Join(dir, "rclone.conf")) // never the user's remotes
+	seasons.APIURL = "http://127.0.0.1:1"                         // tests that look seasons up serve them
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)

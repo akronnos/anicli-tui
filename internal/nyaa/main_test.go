@@ -3,6 +3,8 @@ package nyaa
 import (
 	"os"
 	"testing"
+
+	"anicli-tui/internal/seasons"
 )
 
 // TestMain points the cache dir at a temporary folder: the engine keeps
@@ -14,6 +16,7 @@ func TestMain(m *testing.M) {
 		_ = os.Setenv("HOME", dir) // nothing goes to the user's folders
 		_ = os.Setenv("ANICLI_CACHE_DIR", dir)
 	}
+	seasons.APIURL = "http://127.0.0.1:1" // tests that look seasons up serve them
 	code := m.Run()
 	if err == nil {
 		_ = os.RemoveAll(dir)

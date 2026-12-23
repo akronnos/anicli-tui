@@ -79,28 +79,8 @@ func AttachCatalogExtrasToPlan(
 		}
 	}
 
-	existingRel := make(map[string]struct{}, len(plan.Items))
-	for _, it := range plan.Items {
-		existingRel[strings.ToLower(it.RelPath)] = struct{}{}
-	}
-
-	if opts.IncludeCovers && matchedCatalog != nil && strings.TrimSpace(matchedCatalog.Image) != "" {
-		if opts.OnStatus != nil {
-			opts.OnStatus("Baixando capa de " + safeRoot + "...")
-		}
-		if data, fname, err := catalog.FetchCoverBytes(ctx, *matchedCatalog); err == nil && len(data) > 0 {
-			rel := safeRoot + "/" + paths.SafeName(fname)
-			if _, dup := existingRel[strings.ToLower(rel)]; !dup {
-				existingRel[strings.ToLower(rel)] = struct{}{}
-				plan.Items = append(plan.Items, paths.PlannedItem{
-					RemotePath: rel,
-					RelPath:    rel,
-					Size:       int64(len(data)),
-					IsCover:    true,
-					CoverData:  data,
-				})
-			}
-		}
+	if opts.IncludeCovers && matchedCatalog != nil {
+		plan = attachCovers(ctx, plan, []animeAt{{safeRoot, *matchedCatalog}}, opts)
 	}
 
 	if opts.IncludeOST && opts.Client != nil && !opts.Client.IsPublicOnly() {
@@ -147,7 +127,10 @@ func AttachExtrasForRoots(
 		opts.Catalog = cat
 	}
 	seenRoots := make(map[string]struct{}, len(roots))
-	var ostTargets []animeOSTTarget
+	var (
+		ostTargets []animeOSTTarget
+		covered    []animeAt
+	)
 	for _, root := range roots {
 		cleanRoot := cleanSlashRel(root)
 		if cleanRoot == "" {
@@ -174,10 +157,9 @@ func AttachExtrasForRoots(
 				matchedPtr = &copyE
 			}
 		}
-		rootOpts := opts
-		rootOpts.SearchHints = hints
-		rootOpts.IncludeOST = false
-		plan = AttachCatalogExtrasToPlan(ctx, plan, cleanRoot, matchedPtr, rootOpts)
+		if matchedPtr != nil {
+			covered = append(covered, animeAt{cleanRoot, *matchedPtr})
+		}
 
 		if opts.IncludeOST && opts.Client != nil && !opts.Client.IsPublicOnly() {
 			variants := buildTitleVariants(matchedPtr, nil, cleanRoot)
@@ -197,6 +179,10 @@ func AttachExtrasForRoots(
 			}
 		}
 	}
+	if opts.IncludeCovers {
+		plan = attachCovers(ctx, plan, covered, opts)
+	}
+	paths.SortPlanned(plan.Items)
 	if len(ostTargets) > 0 {
 		plan = attachMatchedOSTsForTargets(ctx, plan, ostTargets, opts)
 	}

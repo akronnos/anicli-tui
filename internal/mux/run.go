@@ -165,15 +165,12 @@ func (p *Plan) saveCovers(ctx context.Context, dir string) {
 	if !p.opts.IncludeCovers || ctx.Err() != nil {
 		return
 	}
-	for _, it := range p.withCovers(ctx, paths.Plan{}).Items {
+	for _, it := range p.withCovers(ctx, p.layout()).Items {
 		dst := paths.LocalPath(dir, it.RelPath)
-		if _, err := os.Stat(dst); err == nil {
+		if !it.IsCover || transfer.HasCover(filepath.Dir(dst)) {
 			continue
 		}
-		if _, err := os.Stat(filepath.Dir(dst)); err != nil {
-			continue // nothing was merged there
-		}
-		_ = os.WriteFile(dst, it.CoverData, 0o644)
+		_ = os.WriteFile(dst, it.CoverData, 0o644) // fails where nothing was merged: there is no folder
 	}
 }
 

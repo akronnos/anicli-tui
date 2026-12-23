@@ -1,18 +1,242 @@
 package transfer
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/paths"
+	"anicli-tui/internal/seasons"
 )
+
+// animeAt is an anime and the folder that it goes to.
+type animeAt struct {
+	dir   string
+	entry catalog.Entry
+}
+
+// animeOf finds the anime that files of the clouds are of.
+func animeOf(entries []catalog.Entry, files []string) []animeAt {
+	matched := catalog.MatchFolders(entries, files)
+	maps.Copy(matched, catalog.MatchCovers(entries, files)) // of two with one folder, the one with a cover
+	at := make([]animeAt, 0, len(matched))
+	for _, dir := range slices.Sorted(maps.Keys(matched)) {
+		at = append(at, animeAt{dir, matched[dir]})
+	}
+	return at
+}
+
+// artwork is a cover and the folder that it is for.
+type artwork struct {
+	dir, title string
+	entry      catalog.Entry // whose cover it is
+	url        string        // instead, when a season has its own
+}
+
+func (a artwork) fetch(ctx context.Context) (data []byte, err error) {
+	if a.url != "" {
+		data, _, err = catalog.FetchCoverURL(ctx, a.url, false)
+	} else {
+		data, _, err = catalog.FetchCoverBytes(ctx, a.entry)
+	}
+	return data, err
+}
+
+func (a artwork) path() string {
+	return paths.JoinRemote(a.dir, paths.SafeName(catalog.CoverFilename(cmp.Or(a.url, a.entry.Image))))
+}
+
+// seasonDir is the folder of a season other than the one that the catalog has.
+type seasonDir struct {
+	dir   string
+	of    seasons.Of
+	anime int
+}
+
+// seasonDirs finds the folders of seasons that files are in, inside those of
+// the anime of at. A folder of files ends in a slash. own are the folders of
+// each anime's own season, the one that the catalog has.
+func seasonDirs(at []animeAt, files []string) (dirs []seasonDir, own [][]string) {
+	own = make([][]string, len(at))
+	byDir := make(map[string]int, len(at))
+	for i, a := range at {
+		byDir[strings.ToLower(a.dir)] = i
+		if name := path.Base(a.dir); seasons.Named([]string{name}) != "" { // "Overlord II", by itself
+			dirs = append(dirs, seasonDir{a.dir, seasons.Of{Anime: a.entry, Folder: name}, i})
+		}
+	}
+	seen := make(map[string]bool)
+	for _, f := range files {
+		segs := paths.SplitRemote(f)
+		if !strings.HasSuffix(f, "/") {
+			segs = segs[:max(0, len(segs)-1)]
+		}
+		upTo := func(n int) string { return strings.Join(segs[:n], "/") }
+		if seen[upTo(len(segs))] {
+			continue
+		}
+		seen[upTo(len(segs))] = true
+		root, anime := len(segs), 0
+		for ; root > 0; root-- {
+			if i, ok := byDir[strings.ToLower(upTo(root))]; ok {
+				anime = i
+				break
+			}
+		}
+		if root == 0 {
+			continue
+		}
+		first := ""
+		for i := root; i < len(segs); i++ {
+			dir, e := upTo(i+1), at[anime].entry
+			if seasons.Asks(e, segs[i]) {
+				if !slices.ContainsFunc(dirs, func(d seasonDir) bool { return d.dir == dir }) {
+					dirs = append(dirs, seasonDir{dir, seasons.Of{Anime: e, Folder: segs[i]}, anime})
+				}
+				first = ""
+				break // what is in it is of that season
+			}
+			if seasons.IsAnime(e, segs[i]) && !seasons.IsRelease(segs[i]) {
+				first = dir
+			}
+		}
+		if first != "" && !slices.Contains(own[anime], first) {
+			own[anime] = append(own[anime], first)
+		}
+	}
+	return dirs, own
+}
+
+// artworkFor tells which cover goes where: that of each anime in its folder,
+// and in the folders of its seasons that files are in their own. The catalog
+// has one for the whole anime, which is that of its first season; AniList has
+// the others. A season that it doesn't know, or doesn't answer about, goes
+// without one: another's would mislead.
+func artworkFor(ctx context.Context, at []animeAt, files []string) []artwork {
+	dirs, own := seasonDirs(at, files)
+	ask := make([]seasons.Of, len(dirs))
+	for i, d := range dirs {
+		ask[i] = d.of
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	found, _ := seasons.LookupAll(ctx, ask, false) // what is known comes along with an error
+
+	var ofSeasons []artwork
+	covered, several := make([]bool, len(at)), make([]bool, len(at))
+	for i, d := range dirs {
+		if found[i].Image == "" {
+			continue
+		}
+		ofSeasons = append(ofSeasons, artwork{dir: d.dir, title: found[i].Title, url: found[i].Image})
+		if d.dir == at[d.anime].dir {
+			covered[d.anime] = true
+		} else {
+			several[d.anime] = true
+		}
+	}
+	var out []artwork
+	for i, a := range at {
+		if strings.TrimSpace(a.entry.Image) == "" {
+			continue
+		}
+		var into []string
+		if !covered[i] {
+			into = []string{a.dir}
+		}
+		if several[i] { // the first season is one of them
+			into = append(into, own[i]...)
+		}
+		for _, dir := range into {
+			out = append(out, artwork{dir: dir, title: cmp.Or(a.entry.Title, a.entry.Name), entry: a.entry})
+		}
+	}
+	return append(out, ofSeasons...)
+}
+
+func isCover(name string) bool {
+	ext := path.Ext(name)
+	return strings.EqualFold(strings.TrimSuffix(name, ext), "cover") &&
+		slices.Contains([]string{".jpg", ".jpeg", ".png", ".webp"}, strings.ToLower(ext))
+}
+
+// HasCover tells if a folder of this device has a cover, which may be the
+// user's own.
+func HasCover(dir string) bool {
+	entries, _ := os.ReadDir(dir)
+	return slices.ContainsFunc(entries, func(e os.DirEntry) bool { return isCover(e.Name()) })
+}
+
+// uncovered leaves out of arts those for a folder that has a cover already,
+// among files.
+func uncovered(arts []artwork, files []string) []artwork {
+	has := make(map[string]bool)
+	for _, f := range files {
+		if dir, name := path.Split(f); isCover(name) {
+			has[strings.ToLower(strings.Trim(dir, "/"))] = true
+		}
+	}
+	return slices.DeleteFunc(arts, func(a artwork) bool { return has[strings.ToLower(a.dir)] })
+}
+
+// fetchArtwork downloads arts as items of a plan. Those that fail are left out.
+func fetchArtwork(ctx context.Context, arts []artwork) []paths.PlannedItem {
+	got := make([][]byte, len(arts))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+	for i, art := range arts {
+		wg.Go(func() {
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			if data, err := art.fetch(ctx); err == nil {
+				got[i] = data
+			}
+		})
+	}
+	wg.Wait()
+	var out []paths.PlannedItem
+	for i, art := range arts {
+		if len(got[i]) > 0 {
+			out = append(out, paths.PlannedItem{RemotePath: art.path(), RelPath: art.path(), Size: int64(len(got[i])), IsCover: true, CoverData: got[i]})
+		}
+	}
+	return out
+}
+
+// attachCovers adds the covers of each anime of at, and of its seasons, to
+// plan. ItemPaths of opts are files that will be there too.
+func attachCovers(ctx context.Context, plan paths.Plan, at []animeAt, opts PlanExtrasOptions) paths.Plan {
+	files := slices.Clone(opts.ItemPaths)
+	for _, it := range plan.Items {
+		if it.IsDir {
+			files = append(files, it.RelPath+"/")
+		} else {
+			files = append(files, it.RelPath)
+		}
+	}
+	arts := uncovered(artworkFor(ctx, at, files), files)
+	if opts.OnStatus != nil && len(arts) == 1 {
+		opts.OnStatus("Baixando capa de " + arts[0].dir + "...")
+	} else if opts.OnStatus != nil && len(arts) > 1 {
+		opts.OnStatus(fmt.Sprintf("Baixando %d capa(s)...", len(arts)))
+	}
+	plan.Items = append(plan.Items, fetchArtwork(ctx, arts)...)
+	return plan
+}
 
 // BuildPlanWithCovers creates a paths.Plan from resolved remote files rooted at
 // each anime's directory and, when includeCovers is true, matches catalog entries
@@ -44,90 +268,20 @@ func BuildPlanWithCovers(
 		return basePlan
 	}
 
-	matched := catalog.MatchCovers(entries, remotePaths)
-	if len(matched) == 0 {
+	// Of an anime that has another inside, whose files these all are, only
+	// that one's folder is there.
+	arts := slices.DeleteFunc(artworkFor(ctx, animeOf(entries, remotePaths), remotePaths), func(a artwork) bool {
+		return isStrictAncestor(a.dir, basePlan.CommonDirPath)
+	})
+	arts = uncovered(arts, remotePaths)
+	if onStatus != nil && len(arts) > 0 {
+		onStatus(fmt.Sprintf("Baixando %d capa(s)...", len(arts)))
+	}
+	covers := fetchArtwork(ctx, arts)
+	if len(covers) == 0 {
 		return basePlan
 	}
-
-	if onStatus != nil {
-		onStatus(fmt.Sprintf("Baixando %d capa(s)...", len(matched)))
-	}
-
-	type coverJob struct {
-		folder string
-		entry  catalog.Entry
-	}
-	jobs := make([]coverJob, 0, len(matched))
-	for folder, e := range matched {
-		jobs = append(jobs, coverJob{folder: folder, entry: e})
-	}
-
-	var (
-		mu         sync.Mutex
-		coverItems []paths.PlannedItem
-		wg         sync.WaitGroup
-		sem        = make(chan struct{}, 4)
-	)
-
-	existingRel := make(map[string]struct{}, len(basePlan.Items))
-	for _, it := range basePlan.Items {
-		existingRel[strings.ToLower(it.RelPath)] = struct{}{}
-	}
-
-	for _, job := range jobs {
-		wg.Add(1)
-		go func(j coverJob) {
-			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				return
-			}
-			data, fname, err := catalog.FetchCoverBytes(ctx, j.entry)
-			if err != nil || len(data) == 0 {
-				return
-			}
-
-			// Keep the LCA directory unchanged when user selected a subfolder
-			// (e.g. Re-Zero/Season 1) inside the anime folder (Re-Zero).
-			targetFolder := j.folder
-			if basePlan.CommonDirPath != "" && isStrictAncestor(j.folder, basePlan.CommonDirPath) {
-				targetFolder = basePlan.CommonDirPath
-			}
-			coverRemote := paths.JoinRemote(targetFolder, fname)
-
-			mu.Lock()
-			coverItems = append(coverItems, paths.PlannedItem{
-				RemotePath: coverRemote,
-				Size:       int64(len(data)),
-				IsCover:    true,
-				CoverData:  data,
-			})
-			mu.Unlock()
-		}(job)
-	}
-	wg.Wait()
-
-	if len(coverItems) == 0 {
-		return basePlan
-	}
-
-	combined := append(items, coverItems...)
-	fullPlan := paths.BuildPlanWithFolders(combined, knownFolders)
-	// Deduplicate if remote folder already had an identically named cover file.
-	dedup := make([]paths.PlannedItem, 0, len(fullPlan.Items))
-	seen := make(map[string]struct{}, len(fullPlan.Items))
-	for _, it := range fullPlan.Items {
-		key := strings.ToLower(it.RelPath)
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		dedup = append(dedup, it)
-	}
-	fullPlan.Items = dedup
-	return fullPlan
+	return paths.BuildPlanWithFolders(append(items, covers...), knownFolders)
 }
 
 // DownloadCoversOnly fetches cover images standalone for the given remote paths
@@ -141,25 +295,28 @@ func DownloadCoversOnly(
 	onProgress func(done, total int, name string),
 ) (int, error) {
 	anitsuTargets, _, _ := paths.PartitionTargets(remoteTargets)
-	matched := catalog.MatchCovers(entries, anitsuTargets)
-
-	type coverTarget struct {
-		folder      string
-		exactRelDir string
-		entry       catalog.Entry
+	at := animeOf(entries, anitsuTargets)
+	var (
+		items          []paths.PlannedItem
+		folders        []string
+		coveredFolders = make(map[string]struct{}, len(at))
+	)
+	for _, a := range at {
+		if strings.TrimSpace(a.entry.Image) != "" {
+			coveredFolders[strings.ToLower(strings.Trim(a.dir, "/"))] = struct{}{}
+		}
+		folders = append(folders, a.dir)
 	}
-	list := make([]coverTarget, 0, len(matched))
-	var items []paths.PlannedItem
-	coveredFolders := make(map[string]struct{}, len(matched))
-
-	for folder, e := range matched {
-		fname := catalog.CoverFilename(e.Image)
-		coveredFolders[strings.ToLower(strings.Trim(folder, "/"))] = struct{}{}
-		list = append(list, coverTarget{folder: folder, entry: e})
-		items = append(items, paths.PlannedItem{
-			RemotePath: paths.JoinRemote(folder, fname),
-			IsCover:    true,
-		})
+	files := slices.Clone(anitsuTargets)
+	for i, f := range files {
+		if !isMediaOrArchiveName(path.Base(f)) {
+			files[i] = strings.TrimSuffix(f, "/") + "/" // a folder
+		}
+	}
+	list := artworkFor(ctx, at, files)
+	ofCloud := len(list) // the folders of the rest are where they go
+	for _, art := range list {
+		items = append(items, paths.PlannedItem{RemotePath: art.path(), IsCover: true})
 	}
 
 	// Fallback title/hint matching for remote .tar.enc, plain rclone dirs,
@@ -188,6 +345,7 @@ func DownloadCoversOnly(
 	if len(fallbackTargets) > 0 {
 		roots, hintsByRoot := ResolveExtraTargetsAndHints(fallbackTargets)
 		seenExtra := make(map[string]struct{})
+		var extra []animeAt
 		for _, root := range roots {
 			hints := append([]string{root, path.Base(root)}, hintsByRoot[root]...)
 			e, ok := catalog.MatchByHints(hints, entries)
@@ -199,15 +357,16 @@ func DownloadCoversOnly(
 				continue
 			}
 			seenExtra[rk] = struct{}{}
-			list = append(list, coverTarget{folder: root, exactRelDir: root, entry: e})
+			extra = append(extra, animeAt{root, e})
 		}
+		list = append(list, artworkFor(ctx, extra, nil)...)
 	}
 
 	if len(list) == 0 {
 		return 0, fmt.Errorf("nenhuma capa encontrada no catálogo para os caminhos informados")
 	}
 
-	plan := paths.BuildPlan(items)
+	plan := paths.BuildPlanWithFolders(items, folders)
 	relByRemote := make(map[string]string, len(plan.Items))
 	for _, it := range plan.Items {
 		relByRemote[it.RemotePath] = it.RelPath
@@ -221,9 +380,9 @@ func DownloadCoversOnly(
 		done  int
 	)
 	total := len(list)
-	for _, ct := range list {
+	for i, art := range list {
 		wg.Add(1)
-		go func(c coverTarget) {
+		go func() {
 			defer wg.Done()
 			select {
 			case sem <- struct{}{}:
@@ -231,25 +390,19 @@ func DownloadCoversOnly(
 			case <-ctx.Done():
 				return
 			}
-			data, fname, err := catalog.FetchCoverBytes(ctx, c.entry)
+			data, err := art.fetch(ctx)
 			if err != nil || len(data) == 0 {
 				mu.Lock()
 				done++
 				if onProgress != nil {
-					onProgress(done, total, c.entry.Title)
+					onProgress(done, total, art.title)
 				}
 				mu.Unlock()
 				return
 			}
-			var rel string
-			if c.exactRelDir != "" {
-				rel = paths.JoinRemote(c.exactRelDir, fname)
-			} else {
-				remoteKey := paths.JoinRemote(c.folder, fname)
-				rel = relByRemote[remoteKey]
-				if rel == "" {
-					rel = paths.SafeName(c.entry.Name) + "/" + fname
-				}
+			rel := art.path()
+			if i < ofCloud {
+				rel = relByRemote[rel]
 			}
 			dest := paths.LocalPath(destDir, rel)
 			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err == nil {
@@ -265,7 +418,7 @@ func DownloadCoversOnly(
 				onProgress(done, total, rel)
 			}
 			mu.Unlock()
-		}(ct)
+		}()
 	}
 	wg.Wait()
 	return saved, ctx.Err()

@@ -41,6 +41,9 @@ func printUpload(res transfer.StreamResult) {
 	switch {
 	case res.Skipped && res.AddedTo != "":
 		fmt.Printf("Nada a enviar: %s já tem os %d arquivo(s)\n", res.RemoteTarget, res.FilesPresent)
+		if res.CoversLeft > 0 {
+			fmt.Printf("%d capa(s) nova(s) vão quando houver mais o que enviar\n", res.CoversLeft)
+		}
 		return
 	case res.Skipped:
 		fmt.Printf("Pulado (já existe): %s\n", res.RemoteTarget)

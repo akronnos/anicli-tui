@@ -23,10 +23,13 @@ import (
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
+	anilist "anicli-tui/internal/seasons"
+	"anicli-tui/internal/seasons/seasonstest"
 	"anicli-tui/internal/transfer"
 )
 
@@ -43,6 +46,7 @@ func TestMain(m *testing.M) {
 	os.Setenv("HOME", dir) // nothing goes to the user's folders
 	os.Setenv("ANICLI_CACHE_DIR", dir)
 	os.Setenv("RCLONE_CONFIG", filepath.Join(dir, "rclone.conf")) // never the user's remotes
+	anilist.APIURL = "http://127.0.0.1:1"                         // tests that look seasons up serve them
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
@@ -790,4 +794,57 @@ func ffprobeStart(t *testing.T, file, stream string) string {
 		t.Skip("ffprobe indisponível")
 	}
 	return strings.Trim(strings.TrimSpace(string(out)), ",")
+}
+
+// Each season's folder gets its own cover, if something was merged there.
+func TestMergesGetTheirCovers(t *testing.T) {
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte(r.URL.Path))
+	}))
+	defer srv.Close()
+	seasonstest.Serve(t, &anilist.APIURL, func(id int64) string { return fmt.Sprintf("%s/%d.png", srv.URL, id) })
+	p := &Plan{
+		opts: Options{IncludeCovers: true, Catalog: []catalog.Entry{{ID: 2, MALID: 2167, Name: "CLANNAD", Path: "Animes/Letra C", Title: "Clannad", Image: srv.URL + "/clannad.jpg"}}},
+		Jobs: []*Job{{Rel: "CLANNAD/CLANNAD After Story/01.mkv"}, {Rel: "CLANNAD/CLANNAD After Story/02.mkv"}, {Rel: "CLANNAD/CLANNAD Movie/01.mkv"}, {Rel: "Outro/01.mkv"}, {Rel: "Outro/02.mkv"}},
+	}
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "CLANNAD", "CLANNAD After Story", "01.mkv"), "")
+	write(t, filepath.Join(dir, "Outro", "01.mkv"), "")                         // the 02 of each failed
+	for _, own := range []string{"", "CLANNAD/CLANNAD After Story/cover.jpg"} { // the second time, one of the user's own is there
+		if own != "" {
+			if err := os.Remove(filepath.Join(dir, "CLANNAD", "CLANNAD After Story", "cover.png")); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(dir, filepath.FromSlash(own)), "minha")
+		}
+		p.saveCovers(t.Context(), dir)
+		var got []string
+		_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() && d.Name() != "01.mkv" {
+				rel, _ := filepath.Rel(dir, path)
+				data, _ := os.ReadFile(path)
+				got = append(got, filepath.ToSlash(rel)+" "+string(data))
+			}
+			return err
+		})
+		want := []string{"CLANNAD/CLANNAD After Story/cover.png /4181.png", "CLANNAD/cover.jpg /clannad.jpg"}
+		if own != "" {
+			want[0] = own + " minha"
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("saved %q", got)
+		}
+	}
+
+	// An upload gets those of what is in it.
+	plan := p.withCovers(t.Context(), paths.Plan{Items: []paths.PlannedItem{{RelPath: "CLANNAD/CLANNAD Movie/01.mkv"}}})
+	var got []string
+	for _, it := range plan.Items {
+		got = append(got, it.RelPath)
+	}
+	if want := []string{"CLANNAD/cover.jpg", "CLANNAD/CLANNAD Movie/cover.png", "CLANNAD/CLANNAD Movie/01.mkv"}; !slices.Equal(got, want) {
+		t.Errorf("sends %q", got)
+	}
 }

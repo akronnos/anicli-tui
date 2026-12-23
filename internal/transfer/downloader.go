@@ -209,15 +209,22 @@ func downloadSingleItem(
 
 	// Cover image already fetched in memory.
 	if item.IsCover {
+		size := int64(len(item.CoverData))
+		if !opts.Force && HasCover(filepath.Dir(dest)) {
+			tracker.AddPresent(size)
+			tracker.UpdateFile(item.RelPath, size, size, "pulado", "")
+			return nil
+		}
 		if err := begin(dest, 0); err != nil {
 			return err
 		}
-		tracker.UpdateFile(item.RelPath, 0, int64(len(item.CoverData)), "baixando", "")
+		tracker.UpdateFile(item.RelPath, 0, size, "baixando", "")
 		if err := os.WriteFile(dest, item.CoverData, 0o644); err != nil {
+			_ = os.Remove(dest) // half a cover would stay for good
 			return err
 		}
-		tracker.AddBytes(int64(len(item.CoverData)))
-		tracker.UpdateFile(item.RelPath, int64(len(item.CoverData)), int64(len(item.CoverData)), "ok", "")
+		tracker.AddBytes(size)
+		tracker.UpdateFile(item.RelPath, size, size, "ok", "")
 		return nil
 	}
 

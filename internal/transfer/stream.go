@@ -80,6 +80,7 @@ type StreamResult struct {
 	Skipped       bool   // nothing was uploaded
 	AddedTo       string // the container RemoteTarget became a part of, if any
 	FilesPresent  int    // files left out because AddedTo had them
+	CoversLeft    int    // covers left out because nothing else was to be added
 	Duration      time.Duration
 }
 

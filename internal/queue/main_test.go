@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"testing"
+
+	"anicli-tui/internal/seasons"
 )
 
 // TestMain gives the jobs that tests run a home of their own: nothing goes to
@@ -15,6 +17,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	os.Setenv("HOME", dir)
+	seasons.APIURL = "http://127.0.0.1:1" // tests that look seasons up serve them
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)

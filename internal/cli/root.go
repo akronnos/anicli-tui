@@ -979,7 +979,7 @@ type cliExtrasFlags struct {
 }
 
 func (f *cliExtrasFlags) register(cmd *cobra.Command) {
-	cmd.Flags().BoolVar(&f.covers, "covers", true, "Incluir cover.jpg do catálogo junto aos animes")
+	cmd.Flags().BoolVar(&f.covers, "covers", true, "Incluir a capa (cover.jpg) do anime e a de cada temporada nas pastas deles")
 	cmd.Flags().BoolVar(&f.noCovers, "no-covers", false, "Não incluir capas junto aos arquivos")
 	cmd.Flags().BoolVar(&f.ost, "ost", false, "Baixar/incluir também a OST do anime quando disponível")
 	cmd.Flags().BoolVar(&f.noOST, "no-ost", false, "Não incluir OST junto ao anime")

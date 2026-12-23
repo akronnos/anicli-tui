@@ -225,6 +225,54 @@ func TestUploadAddsWhatAContainerLacks(t *testing.T) {
 	}
 }
 
+// Covers that a container lacks don't make a part of it by themselves.
+func TestCoversWaitForSomethingToGoWith(t *testing.T) {
+	r := newPartsRemote(t, "")
+	files := map[string]string{"Season 1/ep01.mkv": "um", "Season 2/ep01.mkv": "dois"}
+	r.mustUpload(t, files, archive.IfExistsAdd)
+	send := func(ifExists archive.IfExists) (transfer.StreamResult, transfer.Snapshot) {
+		t.Helper()
+		plan := planOf(t, files)
+		for _, p := range []string{"Show/cover.jpg", "Show/Season 2/cover.png"} {
+			plan.Items = append(plan.Items, paths.PlannedItem{RelPath: p, IsCover: true, CoverData: []byte(p), Size: int64(len(p))})
+		}
+		opts := r.opts
+		opts.Tracker = transfer.NewTracker("", nil)
+		res, err := archive.Upload(t.Context(), nil, plan, opts, ifExists)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, opts.Tracker.Snapshot()
+	}
+	res, snap := send(archive.IfExistsAdd)
+	if !res.Skipped || res.FilesPresent != 2 || res.CoversLeft != 2 || snap.Message != "Nada a enviar: Show.tar.enc já tem os 2 arquivo(s), e 2 capa(s) nova(s) vão quando houver mais o que enviar" {
+		t.Errorf("sent %+v: %s", res, snap.Message)
+	}
+	if got := r.files(t); !slices.Equal(got, []string{"Show.tar.enc"}) {
+		t.Errorf("remote has %q", got)
+	}
+
+	files["Season 2/ep02.mkv"] = "três"
+	if res, _ := send(archive.IfExistsAdd); res.FilesCount != 3 || res.FilesPresent != 2 {
+		t.Errorf("sent %+v", res)
+	}
+	want := []string{"Show/cover.jpg", "Show/Season 1/ep01.mkv", "Show/Season 2/cover.png", "Show/Season 2/ep01.mkv", "Show/Season 2/ep02.mkv"}
+	var got []string
+	for _, e := range r.peek(t).Entries {
+		if !e.IsDir {
+			got = append(got, e.Path)
+		}
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("container has %q", got)
+	}
+	if res, snap := send(archive.IfExistsAdd); !res.Skipped || res.CoversLeft != 0 || snap.Message != "Nada a enviar: Show.tar.enc já tem os 5 arquivo(s)" {
+		t.Errorf("sent %+v: %s", res, snap.Message)
+	}
+}
+
 func TestUploadReplacesOrSkipsAContainer(t *testing.T) {
 	r := newPartsRemote(t, "")
 	r.mustUpload(t, map[string]string{"ep01.mkv": "um"}, archive.IfExistsAdd)

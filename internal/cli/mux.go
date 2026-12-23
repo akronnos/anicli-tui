@@ -113,7 +113,7 @@ func (f *cliMuxFlags) register(cmd *cobra.Command) {
 	fl.StringVar(&f.tempDir, "temp-dir", "", "Pasta temporária (padrão: maior disco disponível)")
 	fl.BoolVar(&f.askPassword, "ask-password", false, "Perguntar a senha dos contêineres interativamente")
 	fl.BoolVar(&f.passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
-	fl.BoolVar(&f.covers, "covers", true, "Incluir cover.jpg do catálogo junto aos animes")
+	fl.BoolVar(&f.covers, "covers", true, "Incluir a capa (cover.jpg) do anime e a de cada temporada nas pastas deles")
 	fl.BoolVar(&f.noCovers, "no-covers", false, "Não incluir capas")
 	_ = cmd.MarkFlagRequired("video")
 }

@@ -19,7 +19,7 @@
 - move (`m` in the Remoto tab, `remote move`): takes containers with their parts, or folders, to another remote of the backup; each file is copied, checked and only then deleted (`internal/archive/move.go`), and whatever is reading them goes on from the new place (`moved.go`)
 - join (`J` in the Remoto tab, `remote join`): makes one file of a container and its parts, on its remote or another of the backup; the new file is sent under another name, checked, and only then takes the place of the old ones (`internal/archive/join.go`), and whatever is reading them goes on in it (`parts.go`)
 - restores and players read each stretch in a single request, which is what fills the link on Google Drive, through one `rclone rcd --rc-serve` that also lists the folders (`internal/archive/remote_rc.go`); restoring again skips what the destination has
-- season folders get their own cover and episode count from AniList (`internal/seasons`); the catalog has one entry per anime
+- season folders get their own cover and episode count from AniList (`internal/seasons`), on the screen and as `cover.jpg` in what is downloaded, sent, restored or merged (`internal/transfer/covers.go`); the catalog has one entry per anime. Covers alone are never added to a container that is there: they would make a part of it
 - remote backup directory mirrors Anitsu's structure (`0-9`, `Letra A`..`Letra Z`)
 - option to download/stream OST into `<Anime>/OST/*` alongside episodes (`<Anime>/<Season>/OST/*` for multi-season anime, matched by season number or year)
 - ENV var for non-interactive password
@@ -42,5 +42,5 @@
 - Download/upload optimization for maximum speed
 
 ## Downloaded files structure
-- files are bundled inside their anime directory (preserving nested release/season subfolders, optional `cover.jpg`, and `OST/*` directly under it, or under each season folder for multi-season anime)
+- files are bundled inside their anime directory (preserving nested release/season subfolders, optional `cover.jpg` in the anime's folder and in each season's, and `OST/*` directly under it, or under each season folder for multi-season anime)
 

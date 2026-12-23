@@ -3168,7 +3168,7 @@ var settingDocs = map[string]string{
 	"sync_remote":            "Onde o sync criptografado guarda listas, config e sessões. Vazio = <remoto padrão>/.anicli.",
 	"app_sync":               "Abre o sync criptografado (merge/push/pull) de listas, configurações e sessões.",
 	"default_password":       "Senha AES-256 usada nos .tar.enc quando nenhuma é informada. ANICLI_PASSWORD tem prioridade. Salva com permissão 0600.",
-	"include_covers":         "Inclui cover.jpg na pasta do anime em downloads e streams.",
+	"include_covers":         "Inclui a capa (cover.jpg) na pasta do anime, e a de cada temporada na pasta dela, em downloads e streams.",
 	"show_covers":            "Mostra a capa do anime em foco no painel Detalhes, na prévia de telas estreitas e ampliada (V). Precisa de terminal com 256 cores ou true color.",
 	"cover_half_blocks":      "Nítido desenha as capas com todos os blocos (quadrantes ▘▚ e oitavos ▂▅▎▊): contornos com precisão de 1/8 de célula. No Termux, a altura dos blocos na fonte é medida e compensada. Use Compatível (meios-blocos ▀) se a fonte do terminal não tiver esses blocos.",
 	"cover_graphics":         "Mostra as capas como imagem de verdade quando o terminal desenha gráficos: Kitty (kitty, Ghostty), iTerm2 (iTerm2, WezTerm, Termux com suporte a imagens — versões após a 0.118.3) ou Sixel (foot, Konsole, Windows Terminal, xterm). Automático pergunta ao terminal ao abrir o app; sem suporte, as capas seguem em blocos. Forçar um protocolo que o terminal não entende pode sujar a tela.",
