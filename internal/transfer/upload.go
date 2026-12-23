@@ -328,7 +328,7 @@ func ReencodeLocalPlanItems(ctx context.Context, plan *paths.Plan, opts StreamOp
 		return nil, serr
 	}
 
-	tmpDir, availBytes, derr := CreateReencodeTempDir(opts.Reencode, "anicli-local-reenc-")
+	tmpDir, _, derr := CreateReencodeTempDir(opts.Reencode, "anicli-local-reenc-")
 	if derr != nil {
 		if scratch != nil {
 			scratch.Cleanup()
@@ -343,9 +343,11 @@ func ReencodeLocalPlanItems(ctx context.Context, plan *paths.Plan, opts StreamOp
 			scratch.Cleanup()
 		}
 	}
-	if scratch == nil && availBytes > 0 && availBytes < 64<<20 && uint64(totalRawVideo) > availBytes {
-		cleanupFn()
-		return nil, fmt.Errorf("espaço em disco insuficiente em %s (%s livres)", tmpDir, FormatBytes(int64(availBytes)))
+	if scratch == nil {
+		if err := CheckRoom(tmpDir, min(totalRawVideo, 64<<20)); err != nil {
+			cleanupFn()
+			return nil, err
+		}
 	}
 
 	if tracker != nil {

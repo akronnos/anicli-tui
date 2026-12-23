@@ -1531,6 +1531,23 @@ func TestRemoteRestoreDownloadMixedAndStreamMixedWithCoversAndOST(t *testing.T) 
 		}
 	}
 
+	// An OST that doesn't fit is left out, but not the cover, and that is told.
+	small := t.TempDir()
+	smallDisk(t, small, 4096*int64((len(epData)+4095)/4096)) // the episode; covers aren't counted
+	tracker := transfer.NewTracker("t", nil)
+	if _, err := archive.Restore(context.Background(), ":local:"+srcArch, archive.RestoreOptions{
+		DestDir: small, Password: pass, RcloneBin: rcloneBin, IncludeCovers: true, IncludeOST: true, Client: client, Catalog: cat, Tracker: tracker,
+	}); err != nil {
+		t.Fatalf("Restore without room for the OST failed: %v", err)
+	}
+	if got := names(readTree(t, small)); got != "No Game No Life/cover.jpg No Game No Life/ep01.mkv" {
+		t.Errorf("without room for the OST: %s", got)
+	}
+	if w := tracker.Snapshot().Warnings; len(w) != 1 || !strings.HasPrefix(w[0], "Capa/OST parcial: não cabe") {
+		t.Errorf("warned of %q", w)
+	}
+	smallDisk(t, small, 1<<40)
+
 	// 2. DownloadMixed on remote:... target attaches cover.jpg + OST/01.flac on disk.
 	dlOut := filepath.Join(tmp, "downloaded")
 	rawTargets := []string{paths.FormatRemotePartialTarget(":local:"+srcArch, "")}

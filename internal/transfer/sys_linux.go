@@ -4,39 +4,12 @@ package transfer
 
 import (
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
 )
-
-const linuxTmpfsMagic uint64 = 0x01021994
-
-// fsSpaceInfo walks up from path to the nearest existing ancestor and reports
-// unprivileged available bytes plus whether that mount is Linux tmpfs.
-func fsSpaceInfo(path string) (availBytes uint64, isTmpfs bool, ok bool) {
-	cur := filepath.Clean(path)
-	for {
-		if _, err := os.Stat(cur); err == nil {
-			var st syscall.Statfs_t
-			if err := syscall.Statfs(cur, &st); err != nil {
-				return 0, false, false
-			}
-			if st.Bsize <= 0 {
-				return 0, false, false
-			}
-			avail := uint64(st.Bavail) * uint64(st.Bsize)
-			return avail, uint64(st.Type) == linuxTmpfsMagic, true
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return 0, false, false
-		}
-		cur = parent
-	}
-}
 
 // systemTotalRAMBytes returns total physical RAM in bytes on Linux, or 0 if unavailable.
 func systemTotalRAMBytes() uint64 {

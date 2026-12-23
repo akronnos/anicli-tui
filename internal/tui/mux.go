@@ -996,17 +996,21 @@ func (v *muxPlanView) trackRows() []muxTrackRow {
 	return out
 }
 
-// muxSpace checks the temporary space an upload of the marked episodes takes.
+// muxSpace tells whether what the marked episodes take fits: in the temporary
+// folder for an upload, or else where they go.
 func (m *Model) muxSpace() (warning string, err error) {
 	s := &m.mux
-	if !s.req.stream || s.hold == nil {
-		return "", nil
+	if s.hold == nil || m.room.seen == nil {
+		return "", nil // the job looks for itself
 	}
 	plan := s.hold.plan
 	all := plan.Jobs
 	plan.Jobs = s.review.chosen()
 	defer func() { plan.Jobs = all }()
-	return plan.CheckSpace(s.req.tempRemote, s.review.uploaded)
+	if !s.req.stream {
+		return plan.CheckDownload(m.room.seen.room, mux.DownloadOptions{DestDir: s.req.dest, Force: s.req.force})
+	}
+	return plan.CheckSpace(m.room.seen.room, s.req.tempRemote, s.review.uploaded)
 }
 
 // startMux queues the merge of the marked episodes and empties the form.

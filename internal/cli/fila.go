@@ -32,7 +32,8 @@ func newQueueCmd() *cobra.Command {
 			"  anicli fila run      roda as que nenhum aniCLI aberto está rodando\n" +
 			"  anicli fila rm 2     tira a 2ª (all: todas as que ninguém está rodando)\n\n" +
 			"As que falham pela rede ou pelo remoto são tentadas de novo depois de 1, 5 e\n" +
-			"15 min. Senhas nunca são guardadas: as digitadas na hora são pedidas de novo.",
+			"15 min. As que não cabem no disco nem começam: com --what-fits vem o que couber.\n" +
+			"Senhas nunca são guardadas: as digitadas na hora são pedidas de novo.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			q, err := queue.Open()
@@ -55,17 +56,18 @@ func newQueueCmd() *cobra.Command {
 			return nil
 		},
 	}
-	var askPassword, passwordStdin bool
+	var askPassword, passwordStdin, whatFits bool
 	run := &cobra.Command{
 		Use:   "run",
 		Short: "Roda as transferências que ficaram pela metade, uma de cada vez",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runQueue(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), askPassword, passwordStdin)
+			return runQueue(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), askPassword, passwordStdin, whatFits)
 		},
 	}
 	run.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha dos .tar.enc, mesmo com a padrão")
 	run.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha dos .tar.enc do stdin")
+	run.Flags().BoolVar(&whatFits, "what-fits", false, whatFitsUsage)
 	rm := &cobra.Command{
 		Use:   "rm <n|all>",
 		Short: "Tira transferências da fila",
@@ -116,6 +118,8 @@ func queueState(q *queue.Store, j queue.Job) string {
 		return "Rodando em outro aniCLI aberto"
 	case j.Failed() && j.Retry:
 		return fmt.Sprintf("Falhou %d vez(es): %s (anicli fila run tenta de novo)", j.Attempts, j.Error)
+	case j.NoRoom:
+		return "Falhou: " + j.Error + " (anicli fila run --what-fits traz o que couber)"
 	case j.Failed():
 		return "Falhou: " + j.Error
 	}
@@ -124,7 +128,7 @@ func queueState(q *queue.Store, j queue.Job) string {
 
 // runQueue runs the jobs no running aniCLI has, in their order, trying
 // again by itself those that fail from the network or a remote.
-func runQueue(ctx context.Context, out, errOut io.Writer, askPassword, passwordStdin bool) error {
+func runQueue(ctx context.Context, out, errOut io.Writer, askPassword, passwordStdin, whatFits bool) error {
 	q, err := queue.Open()
 	if err != nil {
 		return err
@@ -194,6 +198,7 @@ func runQueue(ctx context.Context, out, errOut io.Writer, askPassword, passwordS
 	pending := make([]item, len(jobs))
 	for i, j := range jobs {
 		j.Attempts = 0 // run by hand: its tries by itself start over
+		j.WhatFits = j.WhatFits || whatFits
 		pending[i] = item{job: j}
 	}
 	failed := 0
@@ -235,14 +240,20 @@ func runQueue(ctx context.Context, out, errOut io.Writer, askPassword, passwordS
 			continue
 		}
 		queue.Failure(&j, err)
-		_ = q.Update(j.ID, func(k *queue.Job) { k.Attempts, k.Error, k.Retry = j.Attempts, j.Error, j.Retry })
+		_ = q.Update(j.ID, func(k *queue.Job) {
+			k.Attempts, k.Error, k.Retry, k.NoRoom = j.Attempts, j.Error, j.Retry, j.NoRoom
+		})
 		if d, ok := queue.RetryIn(j); ok {
 			fmt.Fprintf(out, "✗ %s: %v · nova tentativa em %s (%d de %d)\n", j.Label, err, d, j.Attempts, len(queue.Delays))
 			pending = append(pending, item{job: j, after: time.Now().Add(d)})
 			continue
 		}
 		failed++
-		fmt.Fprintf(out, "✗ %s: %v (fica na fila)\n", j.Label, err)
+		hint := "fica na fila"
+		if j.NoRoom && !j.WhatFits {
+			hint += "; --what-fits traz o que couber"
+		}
+		fmt.Fprintf(out, "✗ %s: %v (%s)\n", j.Label, err, hint)
 	}
 	if failed > 0 {
 		return fmt.Errorf("%d transferência(s) falharam e ficaram na fila: %s", failed, "veja `anicli fila`")

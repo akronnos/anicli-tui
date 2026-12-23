@@ -550,7 +550,7 @@ func (m *Model) peekSelectedPathsAndBytes() (selectedPaths []string, totalBytes 
 func (m *Model) openRemoteRestoreModal(target, name string, knownSize int64, idx *archive.ArchiveIndex, selectPaths []string, fromPeek bool) {
 	m.restoreTarget = target
 	m.restoreName = name
-	m.restoreSize = knownSize
+	m.restoreSize, m.restoreTotal = knownSize, knownSize
 	m.restoreIndex = idx
 	m.restoreSelect = append([]string(nil), selectPaths...)
 	m.restorePartial = len(selectPaths) > 0
@@ -611,7 +611,7 @@ func (m *Model) syncRestoreFocus() {
 	}
 }
 
-func (m *Model) startRestoreJob(target, name string, knownSize int64, destDir, password string, selectPaths []string, idx *archive.ArchiveIndex, force, includeCovers, includeOST bool, reenc transfer.ReencodeOptions) {
+func (m *Model) startRestoreJob(target, name string, knownSize int64, destDir, password string, selectPaths []string, idx *archive.ArchiveIndex, force, includeCovers, includeOST bool, reenc transfer.ReencodeOptions, whatFits bool) {
 	prefix := "↓ Restaurar "
 	if len(selectPaths) > 0 {
 		prefix = fmt.Sprintf("↓ Parcial (%d) ", len(selectPaths))
@@ -629,7 +629,21 @@ func (m *Model) startRestoreJob(target, name string, knownSize int64, destDir, p
 		Covers:   includeCovers,
 		OST:      includeOST,
 		Reencode: reenc,
+		WhatFits: whatFits,
 	}, password, password, idx)
+}
+
+// restoreDest is where the restore window restores to.
+func (m *Model) restoreDest() string {
+	return nonEmptyStr(transfer.ExpandLocalPath(strings.TrimSpace(m.restoreDestIn.Value())), m.settings.DownloadDir)
+}
+
+// restoreChosen is what it restores: nil for all of the container.
+func (m *Model) restoreChosen() []string {
+	if m.restorePartial && len(m.restoreSelect) > 0 {
+		return m.restoreSelect
+	}
+	return nil
 }
 
 // --- Key handlers ---
@@ -912,6 +926,7 @@ func (m *Model) handleRemoteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					cachedIdx = m.peekCache[entry.RemotePath]
 				}
 				m.openRemoteRestoreModal(entry.RemotePath, entry.Name, entry.Size, cachedIdx, nil, false)
+				m.restoreTotal = entry.TotalSize()
 				return m, nil
 			}
 			m.setToast("Selecione um arquivo .tar.enc para restaurar", true)
@@ -1258,10 +1273,7 @@ func (m *Model) handleRemoteRestoreModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 		if toggleFocused() {
 			return m, nil
 		}
-		dest := strings.TrimSpace(m.restoreDestIn.Value())
-		if dest == "" {
-			dest = m.settings.DownloadDir
-		}
+		dest := m.restoreDest()
 		pass := m.effectiveRemotePassword(m.restorePassIn.Value())
 		if pass == "" {
 			m.setToast("Informe a senha do contêiner .tar.enc", true)
@@ -1270,18 +1282,22 @@ func (m *Model) handleRemoteRestoreModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 			return m, nil
 		}
 		m.remotePass = pass
-
-		var sel []string
-		if m.restorePartial && len(m.restoreSelect) > 0 {
-			sel = m.restoreSelect
+		whatFits, no := m.roomVerdict()
+		if no != "" {
+			m.setToast(no, true)
+			m.restoreFocus = 0
+			m.syncRestoreFocus()
+			return m, nil
 		}
+
+		sel := m.restoreChosen()
 		reenc := transfer.ReencodeOptionsFromSettings(m.settings)
 		reenc.Enabled = m.restoreReencode
 		reenc.DisableSkipSameCodec = !m.restoreSkipSame
 		reenc.SkipCodecs = append([]string(nil), m.restoreSkipCodecs...)
 		reenc.HTTPInput = m.restoreHTTPInput
 
-		m.startRestoreJob(m.restoreTarget, m.restoreName, m.restoreSize, dest, pass, sel, m.restoreIndex, m.restoreForce, m.restoreCovers, m.restoreOST, reenc)
+		m.startRestoreJob(m.restoreTarget, m.restoreName, m.restoreSize, dest, pass, sel, m.restoreIndex, m.restoreForce, m.restoreCovers, m.restoreOST, reenc, whatFits)
 
 		// Keep the peeked archive open after starting a partial restore so the
 		// user can continue browsing or queuing more files without re-peeking!
@@ -1642,11 +1658,12 @@ func (m *Model) viewRemoteRestoreModal(w, h, boxW, innerW int) string {
 		sz := ""
 		if idx := m.restoreIndex; idx != nil {
 			sz = " (" + transfer.FormatBytes(idx.TotalCipherSize()) + ")"
-		} else if m.restoreSize > 0 {
-			sz = " (" + transfer.FormatBytes(m.restoreSize) + ")"
+		} else if m.restoreTotal > 0 {
+			sz = " (" + transfer.FormatBytes(m.restoreTotal) + ")"
 		}
 		lines = append(lines, styleGreen.Render("Modo: COMPLETO"+sz))
 	}
+	lines = append(lines, m.roomLines(innerW)...)
 
 	if m.restoreFocus == 0 {
 		focusLine = len(lines) + 1

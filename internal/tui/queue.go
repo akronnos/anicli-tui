@@ -122,7 +122,9 @@ func (m *Model) settleSaved(j *TransferJob) (waits bool) {
 	}
 	m.jobsMu.Unlock()
 	if m.queue != nil && s.ID != "" {
-		_ = m.queue.Update(s.ID, func(q *queue.Job) { q.Attempts, q.Error, q.Retry = s.Attempts, s.Error, s.Retry })
+		_ = m.queue.Update(s.ID, func(q *queue.Job) {
+			q.Attempts, q.Error, q.Retry, q.NoRoom = s.Attempts, s.Error, s.Retry, s.NoRoom
+		})
 	}
 	return again
 }
@@ -263,7 +265,7 @@ func (m *Model) retryJob(old *TransferJob, manual bool) {
 	if manual {
 		spec.Attempts = 0
 		if m.queue != nil && spec.ID != "" {
-			_ = m.queue.Update(spec.ID, func(q *queue.Job) { q.Attempts = 0 })
+			_ = m.queue.Update(spec.ID, func(q *queue.Job) { q.Attempts, q.WhatFits = 0, spec.WhatFits })
 		}
 	}
 	m.jobsMu.Lock()
@@ -288,6 +290,8 @@ func (m *Model) jobNote(j *TransferJob, now time.Time) string {
 	switch {
 	case j.saved == nil || j.Running:
 		return ""
+	case j.saved.NoRoom && (j.left || j.Done && j.Tracker.Snapshot().Stage == transfer.StageError):
+		return "Fica guardada: r traz o que couber · x descarta"
 	case j.left:
 		return "Não começa sozinha: r retoma · x descarta"
 	case !j.Done && !j.retryAt.IsZero():

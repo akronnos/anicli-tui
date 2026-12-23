@@ -1,6 +1,7 @@
 package archive
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -41,6 +42,7 @@ type MixedDownloadOptions struct {
 	NyaaBaseURL      string
 	TorrentSeedRatio float64
 	Tracker          *transfer.Tracker
+	WhatFits         bool // get the files that fit when not all of them do, instead of none
 }
 
 // MixedStreamOptions configures streaming any combination of Anitsu items,
@@ -695,26 +697,24 @@ func moveMappedTempArchiveFiles(subStage, destDir string, grp archiveSelectGroup
 	return nil
 }
 
+// stageRemoteArchiveGroups restores the groups one after the other with opts,
+// which has what is common to all of them. Unless it sets SuppressDoneStage,
+// the last one tells the tracker that the job is done. With WhatFits, what
+// doesn't fit of one doesn't keep the others from being tried: as in Restore,
+// the results are then of what did fit.
 func stageRemoteArchiveGroups(
 	ctx context.Context,
-	destDir string,
 	groups []archiveSelectGroup,
-	password string,
 	cache map[string]*ArchiveIndex,
-	force bool,
-	finalStep bool,
-	threads int,
-	rcloneBin string,
-	rcloneFlags []string,
-	reenc transfer.ReencodeOptions,
-	tracker *transfer.Tracker,
+	opts RestoreOptions,
 ) ([]string, map[string][]string, []string, error) {
 	if len(groups) == 0 {
 		return nil, nil, nil, nil
 	}
-	if password == "" {
+	if opts.Password == "" {
 		return nil, nil, nil, crypto.ErrEmptyPassword
 	}
+	destDir, force := opts.DestDir, opts.Force
 	var (
 		allRoots    []string
 		allPaths    []string
@@ -751,41 +751,37 @@ func stageRemoteArchiveGroups(
 		}
 	}
 
-	for gi, grp := range groups {
-		var cachedIdx *ArchiveIndex
-		if cache != nil {
-			cachedIdx = cache[grp.Archive]
-		}
-		var knownSize int64
-		if cachedIdx != nil {
-			knownSize = cachedIdx.CipherSize
-		}
-		var sel []string
+	// Each has to leave room for those after it, as far as it is known what
+	// they take.
+	each := make([]RestoreOptions, len(groups))
+	for gi := len(groups) - 1; gi >= 0; gi-- {
+		grp, ropts := groups[gi], opts
 		if !grp.FullArchive {
-			sel = grp.SelectPaths
+			ropts.SelectPaths = grp.SelectPaths
+			if grp.DestOverride != "" {
+				ropts.MapRelPath = func(archPath string) string {
+					return paths.RebaseRelPathWithOverride(archPath, grp.Selector, grp.DestOverride)
+				}
+			}
 		}
+		if gi < len(groups)-1 {
+			ropts.SuppressDoneStage = true
+		}
+		if idx := cache[grp.Archive]; idx != nil {
+			ropts.Index, ropts.KnownSize = idx, idx.CipherSize
+			need, _, _ := idx.Fit(ropts, transfer.Room{Bytes: -1})
+			opts.Also += need
+		}
+		each[gi] = ropts
+	}
+
+	var full transfer.NoRoomError // of all of them, with WhatFits
+	for gi, grp := range groups {
+		ropts := each[gi]
+		ropts.SuppressDoneStage = ropts.SuppressDoneStage || full.Need > 0
 		_, archBase := SplitRemoteParent(grp.Archive)
 		cleanArch := catalog.ExtractCleanAnimeName(archBase)
-		ropts := RestoreOptions{
-			DestDir:           destDir,
-			Password:          password,
-			SelectPaths:       sel,
-			Index:             cachedIdx,
-			KnownSize:         knownSize,
-			Force:             force,
-			SuppressDoneStage: !finalStep || gi < len(groups)-1,
-			Threads:           threads,
-			RcloneBin:         rcloneBin,
-			RcloneFlags:       rcloneFlags,
-			Reencode:          reenc,
-			Tracker:           tracker,
-		}
-		if grp.DestOverride != "" && !grp.FullArchive {
-			g := grp
-			ropts.MapRelPath = func(archPath string) string {
-				return paths.RebaseRelPathWithOverride(archPath, g.Selector, g.DestOverride)
-			}
-		} else if grp.DestOverride != "" && grp.FullArchive {
+		if grp.DestOverride != "" && grp.FullArchive {
 			subStage, err := os.MkdirTemp(destDir, ".anicli-remote-stage-")
 			if err != nil {
 				return nil, nil, nil, fmt.Errorf("criar pasta temporária de restauração: %w", err)
@@ -793,14 +789,20 @@ func stageRemoteArchiveGroups(
 			ropts.DestDir = subStage
 			ropts.Force = true
 			res, rerr := Restore(ctx, grp.Archive, ropts)
-			if rerr != nil {
-				_ = os.RemoveAll(subStage)
-				return nil, nil, nil, rerr
+			var left *transfer.NoRoomError
+			if errors.As(rerr, &left) {
+				left.Dir = destDir
 			}
-			merr := moveMappedTempArchiveFiles(subStage, destDir, grp, force)
+			var merr error
+			if rerr == nil || left != nil && left.Begun { // what fits is there, whole
+				merr = moveMappedTempArchiveFiles(subStage, destDir, grp, force)
+			}
 			_ = os.RemoveAll(subStage)
-			if merr != nil {
-				return nil, nil, nil, merr
+			if opts.WhatFits && full.Adds(rerr) {
+				rerr = nil
+			}
+			if err := cmp.Or(rerr, merr); err != nil {
+				return nil, nil, nil, err
 			}
 			for _, ep := range res.ExtractedPaths {
 				addExtractedPath(paths.RebaseRelPathWithOverride(ep, grp.Selector, grp.DestOverride))
@@ -811,7 +813,7 @@ func stageRemoteArchiveGroups(
 			continue
 		}
 		res, err := Restore(ctx, grp.Archive, ropts)
-		if err != nil {
+		if err != nil && !(opts.WhatFits && full.Adds(err)) {
 			return nil, nil, nil, err
 		}
 		for _, ep := range res.ExtractedPaths {
@@ -833,6 +835,13 @@ func stageRemoteArchiveGroups(
 		} else if cleanArch != "" {
 			addRootHints(paths.SafeName(cleanArch), cleanArch, archBase)
 		}
+	}
+	if full.Need > 0 {
+		full.Begun = full.Begun || len(allPaths) > 0
+		if !opts.SuppressDoneStage {
+			opts.Tracker.SetError(&full)
+		}
+		return allRoots, hintsByRoot, allPaths, &full
 	}
 	return allRoots, hintsByRoot, allPaths, nil
 }
@@ -887,6 +896,8 @@ func createEmptyDirsLocal(destDir string, emptyDirs []string) error {
 	return nil
 }
 
+var prepareTorrents = nyaa.PrepareDownload // tests keep it off the network
+
 // DownloadMixed consolidates Anitsu remote items, remote .tar.enc partial
 // entries, local files, Nyaa torrents, and custom folders into opts.DestDir with optional covers/OST/FFmpeg.
 func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []string, opts MixedDownloadOptions) error {
@@ -911,16 +922,44 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 		tracker = transfer.NewTracker("Download", nil)
 	}
 
+	// With WhatFits, what doesn't fit of one step doesn't keep the next from
+	// being tried: the job tells of all that didn't at its end.
+	var full transfer.NoRoomError
+	goOn := func(err error) bool {
+		full.Begun = full.Begun || err == nil
+		return err == nil || opts.WhatFits && full.Adds(err)
+	}
+	noRoom := func() error {
+		full.Room = transfer.RoomAt(destDir)
+		tracker.SetError(&full)
+		return &full
+	}
+
 	// Fast path: pure remote archive restore (with or without FFmpeg HTTP re-encode)
 	// writes directly to DestDir without duplicate local temporary copies.
 	wantsExtras := opts.IncludeCovers || opts.IncludeOST
+	restore := RestoreOptions{
+		DestDir:           destDir,
+		Password:          opts.RemotePassword,
+		Force:             opts.Force,
+		SuppressDoneStage: wantsExtras,
+		Threads:           opts.Threads,
+		RcloneBin:         opts.RcloneBin,
+		RcloneFlags:       opts.RcloneFlags,
+		Reencode:          opts.Reencode,
+		Tracker:           tracker,
+		WhatFits:          opts.WhatFits,
+	}
 	if len(anitsuPaths) == 0 && len(localPaths) == 0 && len(nyaaTargets) == 0 && len(groups) > 0 {
-		remoteRoots, remoteHints, remotePaths, err := stageRemoteArchiveGroups(ctx, destDir, groups, opts.RemotePassword, opts.IndexCache, opts.Force, !wantsExtras, opts.Threads, opts.RcloneBin, opts.RcloneFlags, opts.Reencode, tracker)
-		if err != nil {
+		remoteRoots, remoteHints, remotePaths, err := stageRemoteArchiveGroups(ctx, groups, opts.IndexCache, restore)
+		if !goOn(err) {
 			return err
 		}
 		if err := createEmptyDirsLocal(destDir, emptyDirs); err != nil {
 			return err
+		}
+		if full.Need > 0 {
+			return noRoom()
 		}
 		if wantsExtras {
 			extraFiles, extraBytes := downloadPlanExtrasLocal(ctx, destDir, remoteRoots, remoteHints, remotePaths, client, opts.Catalog, opts.IncludeCovers, opts.IncludeOST, opts.Threads, tracker)
@@ -954,6 +993,18 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 		return err
 	}
 
+	direct := transfer.LocalDownloadOptions{
+		DestDir:     destDir,
+		Threads:     opts.Threads,
+		Concurrency: opts.Concurrency,
+		Force:       opts.Force,
+		Reencode:    opts.Reencode,
+		Tracker:     tracker,
+		WhatFits:    opts.WhatFits,
+	}
+	// What comes first has to leave room for it.
+	also := direct.Needs(MergeMixedPlans(anitsuPlan, nil, localPlan, ""))
+
 	var (
 		remoteItems []paths.PlannedItem
 		remoteRoots []string
@@ -963,13 +1014,18 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 	if len(groups) > 0 {
 		isFinalRemote := len(anitsuPlan.Items) == 0 && len(localPlan.Items) == 0 && len(nyaaTargets) == 0
 		var rerr error
-		remoteRoots, remoteHints, remotePaths, rerr = stageRemoteArchiveGroups(ctx, destDir, groups, opts.RemotePassword, opts.IndexCache, opts.Force, isFinalRemote && !wantsExtras, opts.Threads, opts.RcloneBin, opts.RcloneFlags, opts.Reencode, tracker)
-		if rerr != nil {
+		restore.SuppressDoneStage = wantsExtras || !isFinalRemote
+		restore.Also = also
+		remoteRoots, remoteHints, remotePaths, rerr = stageRemoteArchiveGroups(ctx, groups, opts.IndexCache, restore)
+		if !goOn(rerr) {
 			return rerr
 		}
 		if isFinalRemote {
 			if err := createEmptyDirsLocal(destDir, emptyDirs); err != nil {
 				return err
+			}
+			if full.Need > 0 {
+				return noRoom()
 			}
 			if wantsExtras {
 				extraFiles, extraBytes := downloadPlanExtrasLocal(ctx, destDir, remoteRoots, remoteHints, remotePaths, client, opts.Catalog, opts.IncludeCovers, opts.IncludeOST, opts.Threads, tracker)
@@ -998,7 +1054,7 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 		if singleAnime == "" && len(anitsuPlan.Items) == 0 {
 			singleAnime = commonTopAnimeSegment(remoteItems)
 		}
-		nyaaPrep, err = nyaa.PrepareDownload(ctx, nyaaGroups, filepath.Join(destDir, ".anicli-torrents"), nyaa.BuildOptions{
+		nyaaPrep, err = prepareTorrents(ctx, nyaaGroups, filepath.Join(destDir, ".anicli-torrents"), nyaa.BuildOptions{
 			Client:        client,
 			BaseURL:       baseURL,
 			Catalog:       opts.Catalog,
@@ -1009,10 +1065,18 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 			SeedRatio:     opts.TorrentSeedRatio,
 			Tracker:       tracker,
 			SkipFile:      skipTorrentFilesAt(destDir, singleAnime, opts.Force, opts.Reencode),
+			Also:          also,
+			WhatFits:      opts.WhatFits,
 		})
-		if err != nil {
+		if !goOn(err) {
 			tracker.SetError(err)
 			return err
+		}
+		if err != nil { // none of them fit
+			nyaaPrep = &nyaa.PreparedTorrentPlan{}
+		}
+		if nyaaPrep.LeftOut > 0 {
+			goOn(&transfer.NoRoomError{Dir: destDir, Need: nyaaPrep.LeftOut, Begun: true})
 		}
 		defer func() {
 			if !seedHandled && nyaaPrep.Session != nil {
@@ -1047,7 +1111,7 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 		}
 	}
 	appendEmptyDirsToPlan(&combined, emptyDirs)
-	if len(combined.Items) == 0 {
+	if len(combined.Items) == 0 && full.Need == 0 {
 		if nyaaPrep != nil && len(nyaaPrep.Skipped) > 0 {
 			seedHandled = true
 			if err := nyaaPrep.FinishAndCleanup(ctx, tracker); err != nil {
@@ -1061,9 +1125,13 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 		return err
 	}
 
-	// When Reencode is disabled, O(1)-move/link staged torrent data directly into DestDir
-	// instead of letting DownloadLocal perform an extra byte-for-byte disk copy.
-	if nyaaPrep != nil && !opts.Reencode.Enabled && len(nyaaPrep.MoveReadyPaths) > 0 {
+	// O(1)-move/link staged torrent data that isn't re-encoded directly into DestDir
+	// instead of letting DownloadLocal perform an extra byte-for-byte disk copy, which
+	// also takes the room twice.
+	staysAsIs := func(it paths.PlannedItem) bool {
+		return !opts.Reencode.Enabled || !transfer.IsVideoFile(it.RelPath) || transfer.DecideLocalReencode(ctx, it.LocalPath, opts.Reencode).SkipAll
+	}
+	if nyaaPrep != nil && len(nyaaPrep.MoveReadyPaths) > 0 {
 		movedSrcs := make(map[string]bool, len(nyaaPrep.MoveReadyPaths))
 		for _, diskPath := range nyaaPrep.MoveReadyPaths {
 			movedSrcs[diskPath] = true
@@ -1071,7 +1139,7 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 		var moveSubset []paths.PlannedItem
 		var remain []paths.PlannedItem
 		for _, it := range combined.Items {
-			if it.LocalPath != "" && movedSrcs[it.LocalPath] {
+			if it.LocalPath != "" && movedSrcs[it.LocalPath] && staysAsIs(it) {
 				moveSubset = append(moveSubset, it)
 				continue
 			}
@@ -1087,23 +1155,19 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 	}
 
 	if len(combined.Items) > 0 {
-		if err := transfer.DownloadLocal(ctx, client, combined, transfer.LocalDownloadOptions{
-			DestDir:     destDir,
-			Threads:     opts.Threads,
-			Concurrency: opts.Concurrency,
-			Force:       opts.Force,
-			Reencode:    opts.Reencode,
-			Tracker:     tracker,
-		}); err != nil {
+		if err := transfer.DownloadLocal(ctx, client, combined, direct); !goOn(err) {
 			return err
 		}
 	}
 
-	if nyaaPrep != nil {
+	if nyaaPrep != nil && nyaaPrep.LeftOut == 0 {
 		seedHandled = true
 		if err := nyaaPrep.FinishAndCleanup(ctx, tracker); err != nil {
 			return err
 		}
+	}
+	if full.Need > 0 {
+		return noRoom()
 	}
 	return nil
 }
@@ -1174,6 +1238,15 @@ func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string
 			}
 			defer os.RemoveAll(stageDir)
 
+			restore := RestoreOptions{
+				Password:          srcPass,
+				Force:             true,
+				SuppressDoneStage: true,
+				Threads:           opts.Threads,
+				RcloneBin:         opts.RcloneBin,
+				RcloneFlags:       opts.RcloneFlags,
+				Tracker:           tracker,
+			}
 			var defaultGroups []archiveSelectGroup
 			var overrideGroups []archiveSelectGroup
 			for _, grp := range groups {
@@ -1190,7 +1263,8 @@ func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string
 					tracker.SetError(derr)
 					return transfer.StreamResult{}, derr
 				}
-				if _, _, _, err := stageRemoteArchiveGroups(ctx, defaultStage, defaultGroups, srcPass, opts.IndexCache, true, false, opts.Threads, opts.RcloneBin, opts.RcloneFlags, transfer.ReencodeOptions{}, tracker); err != nil {
+				restore.DestDir = defaultStage
+				if _, _, _, err := stageRemoteArchiveGroups(ctx, defaultGroups, opts.IndexCache, restore); err != nil {
 					return transfer.StreamResult{}, err
 				}
 				staged, werr := walkStagedDirItems(defaultStage)
@@ -1207,11 +1281,12 @@ func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string
 					tracker.SetError(oerr)
 					return transfer.StreamResult{}, oerr
 				}
-				if _, _, _, err := stageRemoteArchiveGroups(ctx, subStage, []archiveSelectGroup{{
+				restore.DestDir = subStage
+				if _, _, _, err := stageRemoteArchiveGroups(ctx, []archiveSelectGroup{{
 					Archive:     grp.Archive,
 					FullArchive: grp.FullArchive,
 					SelectPaths: grp.SelectPaths,
-				}}, srcPass, opts.IndexCache, true, false, opts.Threads, opts.RcloneBin, opts.RcloneFlags, transfer.ReencodeOptions{}, tracker); err != nil {
+				}}, opts.IndexCache, restore); err != nil {
 					return transfer.StreamResult{}, err
 				}
 				staged, werr := walkStagedDirItems(subStage)

@@ -2,10 +2,10 @@
 
 package transfer
 
-// fsSpaceInfo returns unknown capacity on non-Linux platforms.
-func fsSpaceInfo(string) (availBytes uint64, isTmpfs bool, ok bool) {
-	return 0, false, false
-}
+// diskRoom doesn't know on other platforms.
+func diskRoom(string) (r Room, isTmpfs bool) { return Room{Bytes: -1}, false }
+
+func OnDisk(string) int64 { return 0 }
 
 // systemTotalRAMBytes returns 0 (unknown) on non-Linux platforms.
 func systemTotalRAMBytes() uint64 {

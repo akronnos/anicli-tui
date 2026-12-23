@@ -472,6 +472,7 @@ func newMALDownloadCmd() *cobra.Command {
 		threads     int
 		concurrency int
 		force       bool
+		whatFits    bool
 		extras      cliExtrasFlags
 		reencFlags  cliReencodeFlags
 	)
@@ -533,11 +534,12 @@ func newMALDownloadCmd() *cobra.Command {
 				Force:       force,
 				Reencode:    reenc,
 				Tracker:     tracker,
+				WhatFits:    whatFits,
 			})
 			snap := tracker.Snapshot()
 			renderer.Finish(snap)
 			if err != nil {
-				return err
+				return hintWhatFits(err, whatFits)
 			}
 			fmt.Printf("Download concluído: %d arquivo(s) (%s em %s • média %s) em %s\n",
 				snap.DoneFiles,
@@ -556,6 +558,7 @@ func newMALDownloadCmd() *cobra.Command {
 	cmd.Flags().IntVarP(&threads, "threads", "t", 0, "Threads HTTP Range por arquivo")
 	cmd.Flags().IntVarP(&concurrency, "concurrency", "c", 0, "Arquivos simultâneos")
 	cmd.Flags().BoolVar(&force, "force", false, "Sobrescrever existentes")
+	cmd.Flags().BoolVar(&whatFits, "what-fits", false, whatFitsUsage)
 	return cmd
 }
 

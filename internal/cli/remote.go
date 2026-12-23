@@ -300,6 +300,7 @@ func newRemoteRestoreCmd() *cobra.Command {
 		outDir        string
 		only          []string
 		force         bool
+		whatFits      bool
 		askPassword   bool
 		passwordStdin bool
 		reencFlags    cliReencodeFlags
@@ -364,11 +365,12 @@ func newRemoteRestoreCmd() *cobra.Command {
 				Client:        client,
 				Catalog:       catEntries,
 				Tracker:       tracker,
+				WhatFits:      whatFits,
 			})
 			snap := tracker.Snapshot()
 			pr.Finish(snap)
 			if err != nil {
-				return err
+				return hintWhatFits(err, whatFits)
 			}
 
 			mode := "completa"
@@ -394,6 +396,7 @@ func newRemoteRestoreCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&outDir, "out", "o", "", "Diretório de destino (padrão: download_dir configurado)")
 	cmd.Flags().StringArrayVar(&only, "only", nil, "Restaurar apenas caminhos, pastas ou globs específicos (repetível)")
 	cmd.Flags().BoolVar(&force, "force", false, "Sobrescrever arquivos já existentes com mesmo tamanho")
+	cmd.Flags().BoolVar(&whatFits, "what-fits", false, whatFitsUsage)
 	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha interativamente")
 	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
 	reencFlags.register(cmd)

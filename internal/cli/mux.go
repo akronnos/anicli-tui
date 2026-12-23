@@ -521,13 +521,18 @@ func newMuxDownloadCmd() *cobra.Command {
 				return err
 			}
 			defer plan.Close()
-			if err := flags.analyze(ctx, plan, status); err != nil || flags.dryRun {
+			if err := flags.analyze(ctx, plan, status); err != nil {
+				return err
+			}
+			opts := mux.DownloadOptions{DestDir: outDir, Force: force}
+			if err := warnOfSpace(plan.CheckDownload(transfer.RoomAt(outDir), opts)); err != nil || flags.dryRun {
 				return err
 			}
 
 			renderer := NewProgressRenderer(os.Stderr)
 			tracker := transfer.NewTracker("Mux", renderer.Update)
-			res, err := plan.Download(ctx, mux.DownloadOptions{DestDir: outDir, Force: force, Tracker: tracker})
+			opts.Tracker = tracker
+			res, err := plan.Download(ctx, opts)
 			renderer.Finish(tracker.Snapshot())
 			for _, s := range res.Skipped {
 				fmt.Printf("Já existe, pulado (--force refaz): %s\n", s)
@@ -553,6 +558,14 @@ func newMuxDownloadCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&outDir, "out", "o", "", "Pasta de destino (padrão: pasta de downloads)")
 	cmd.Flags().BoolVar(&force, "force", false, "Refazer arquivos já mesclados (as fontes nunca são sobrescritas)")
 	return cmd
+}
+
+// warnOfSpace prints the warning of a plan's check of the disk, if it has one.
+func warnOfSpace(warning string, err error) error {
+	if warning != "" {
+		fmt.Fprintf(os.Stderr, "Aviso: %s\n", warning)
+	}
+	return err
 }
 
 func newMuxStreamCmd() *cobra.Command {
@@ -656,12 +669,8 @@ func newMuxStreamCmd() *cobra.Command {
 					uploaded = c.Index
 				}
 			}
-			warn, err := plan.CheckSpace(tempRemote, uploaded)
-			if err != nil {
+			if err := warnOfSpace(plan.CheckSpace(transfer.RoomAt(plan.TempDir()), tempRemote, uploaded)); err != nil {
 				return err
-			}
-			if warn != "" {
-				fmt.Fprintf(os.Stderr, "Aviso: %s\n", warn)
 			}
 			if flags.dryRun {
 				return nil

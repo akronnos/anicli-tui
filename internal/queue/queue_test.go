@@ -117,6 +117,7 @@ func TestRetries(t *testing.T) {
 		{fmt.Errorf("não dá para mover sem ver todos os remotos do backup: %w", &archive.PartialError{}), true},
 		{&archive.PartialError{}, true},
 		{errors.New("nenhum arquivo encontrado"), false},
+		{&transfer.NoRoomError{Dir: "/tmp/timeout"}, false},
 	} {
 		if got := Retryable(c.err); got != c.want {
 			t.Errorf("Retryable(%v) = %v", c.err, got)
@@ -136,6 +137,47 @@ func TestRetries(t *testing.T) {
 	Failure(&j, errors.New("senha incorreta"))
 	if _, ok := RetryIn(j); ok {
 		t.Error("tried again after a wrong password")
+	}
+}
+
+// What doesn't fit is told apart, for it to be tried with what fits.
+func TestNoRoom(t *testing.T) {
+	full := fmt.Errorf("baixar: %w", &transfer.NoRoomError{Dir: "/d", Need: 9})
+	for kind, want := range map[string]bool{Download: true, Restore: true, Extras: true, Stream: false, Move: false} {
+		j := Job{Kind: kind}
+		if Failure(&j, full); j.NoRoom != want || j.Retry {
+			t.Errorf("%s: %+v", kind, j)
+		}
+		if Failure(&j, errors.New("i/o timeout")); j.NoRoom {
+			t.Errorf("%s after another error: %+v", kind, j)
+		}
+	}
+
+	src, dest := filepath.Join(t.TempDir(), "Show"), t.TempDir()
+	for _, n := range []string{"ep01.mkv", "ep02.mkv"} {
+		if err := errors.Join(os.MkdirAll(src, 0o755), os.WriteFile(filepath.Join(src, n), make([]byte, 8<<10), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := transfer.RoomAt
+	t.Cleanup(func() { transfer.RoomAt = old })
+	transfer.RoomAt = func(string) transfer.Room {
+		if left, _ := os.ReadDir(filepath.Join(dest, "Show")); len(left) > 0 {
+			return transfer.Room{}
+		}
+		return transfer.Room{Bytes: 10 << 10}
+	}
+	j := Job{Kind: Download, Targets: []string{paths.FormatLocalTarget(src)}, DestDir: dest}
+	for _, tc := range []struct {
+		whatFits bool
+		there    int
+	}{{false, 0}, {true, 1}} {
+		j.WhatFits = tc.whatFits
+		err := Run(t.Context(), j, Env{Settings: config.Settings{Threads: 1, Concurrency: 1}}, transfer.NewTracker("t", nil))
+		var e *transfer.NoRoomError
+		if left, _ := os.ReadDir(filepath.Join(dest, "Show")); !errors.As(err, &e) || len(left) != tc.there {
+			t.Errorf("what fits %t: %v with %d files", tc.whatFits, err, len(left))
+		}
 	}
 }
 

@@ -205,6 +205,7 @@ func newTorrentDownloadCmd(spec torrentSiteCLI) *cobra.Command {
 		selectPaths []string
 		seedRatio   float64
 		force       bool
+		whatFits    bool
 		extras      cliExtrasFlags
 		reencFlags  cliReencodeFlags
 	)
@@ -259,11 +260,12 @@ func newTorrentDownloadCmd(spec torrentSiteCLI) *cobra.Command {
 				NyaaBaseURL:      baseURL,
 				TorrentSeedRatio: seedRatio,
 				Tracker:          tracker,
+				WhatFits:         whatFits,
 			})
 			snap := tracker.Snapshot()
 			renderer.Finish(snap)
 			if err != nil {
-				return err
+				return hintWhatFits(err, whatFits)
 			}
 			fmt.Printf("%s download concluído (%s em %s) em %s\n",
 				spec.site,
@@ -281,6 +283,7 @@ func newTorrentDownloadCmd(spec torrentSiteCLI) *cobra.Command {
 	cmd.Flags().StringArrayVarP(&selectPaths, "select", "i", nil, "Subpasta ou arquivo específico dentro do torrent (repetível)")
 	cmd.Flags().Float64Var(&seedRatio, "seed-ratio", 0, "Seed ratio após concluir (0 = parar; -1 = contínuo)")
 	cmd.Flags().BoolVar(&force, "force", false, "Sobrescrever arquivos já existentes")
+	cmd.Flags().BoolVar(&whatFits, "what-fits", false, whatFitsUsage)
 	extras.register(cmd)
 	reencFlags.register(cmd)
 	return cmd

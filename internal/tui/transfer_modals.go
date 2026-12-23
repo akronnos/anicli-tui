@@ -51,6 +51,7 @@ func (m *Model) openDownloadModal(targets []string) tea.Cmd {
 		return nil
 	}
 	m.dlTargets = append([]string(nil), targets...)
+	m.dlBytes = m.knownBytes(targets)
 	m.dlFromSelection = false
 	m.dlHasRemote = targetsHaveRemoteArchive(targets)
 	m.dlCovers = m.settings.IncludeCovers
@@ -75,6 +76,11 @@ func (m *Model) openDownloadModal(targets []string) tea.Cmd {
 	m.syncDownloadFocus()
 	m.modal = ModalDownload
 	return nil
+}
+
+// downloadDest is where the download window downloads to.
+func (m *Model) downloadDest() string {
+	return nonEmptyStr(transfer.ExpandLocalPath(strings.TrimSpace(m.dlDestIn.Value())), m.settings.DownloadDir)
 }
 
 func (m *Model) syncDownloadFocus() {
@@ -137,12 +143,7 @@ func (m *Model) handleDownloadModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.openLayoutEditorFrom(ModalDownload, m.dlTargets)
 			return m, nil
 		}
-		dest := strings.TrimSpace(m.dlDestIn.Value())
-		if dest == "" {
-			dest = m.settings.DownloadDir
-		} else {
-			dest = transfer.ExpandLocalPath(dest)
-		}
+		dest := m.downloadDest()
 		remotePass := ""
 		if m.dlHasRemote {
 			remotePass = m.effectiveRemotePassword(m.dlPassIn.Value())
@@ -158,8 +159,9 @@ func (m *Model) handleDownloadModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		reenc.Enabled = m.dlReencode
 		reenc.DisableSkipSameCodec = !m.dlSkipSame
 		reenc.SkipCodecs = append([]string(nil), m.dlSkipCodecs...)
+		whatFits, _ := m.roomVerdict()
 		m.modal = ModalNone
-		m.startDownloadJobWithOpts(m.dlTargets, dest, remotePass, m.dlCovers, m.dlOST, reenc)
+		m.startDownloadJobWithOpts(m.dlTargets, dest, remotePass, m.dlCovers, m.dlOST, reenc, whatFits)
 		m.dlTargets = nil
 		if m.dlFromSelection {
 			m.clearSelection()
@@ -220,6 +222,7 @@ func (m *Model) viewDownloadModal(w, h, boxW, innerW int) string {
 			lines = append(lines, styleRowNormal.Render(ln))
 		}
 	}
+	lines = append(lines, m.roomLines(innerW)...)
 	lblStart := len(lines)
 	lines = append(lines,
 		lbl(0, "Pasta local de destino:"),

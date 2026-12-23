@@ -27,6 +27,9 @@ type LocalDownloadOptions struct {
 	Force       bool
 	Reencode    ReencodeOptions
 	Tracker     *Tracker
+	// WhatFits gets the files that fit when not all of them do. Without it,
+	// nothing is downloaded then.
+	WhatFits bool
 }
 
 type partSegment struct {
@@ -84,6 +87,13 @@ func DownloadLocal(ctx context.Context, client *anitsu.Client, plan paths.Plan, 
 		sizes[i] = it.Size
 	}
 	tracker.InitFiles(names, sizes)
+	if !opts.WhatFits {
+		if err := CheckRoom(opts.DestDir, opts.Needs(plan)); err != nil {
+			tracker.SetError(err)
+			return err
+		}
+	}
+	gate := roomGate{dir: opts.DestDir}
 	tracker.SetStage(StageRunning, fmt.Sprintf("Baixando %d arquivo(s) para %s", len(plan.Items), opts.DestDir))
 
 	type job struct {
@@ -117,7 +127,17 @@ func DownloadLocal(ctx context.Context, client *anitsu.Client, plan paths.Plan, 
 				if !tracker.WaitIfPaused(ctx.Done()) {
 					return
 				}
-				err := downloadSingleItem(ctx, client, j.item, opts, encodeSem, tracker)
+				begin := func(dest string, size int64) error {
+					if err := gate.enter(ctx, j.item.RelPath, Writing{Part: dest + ".part", Size: size}); err != nil {
+						return err
+					}
+					if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+						return fmt.Errorf("criar pasta %s: %w", filepath.Dir(dest), err)
+					}
+					return nil
+				}
+				err := downloadSingleItem(ctx, client, j.item, opts, begin, encodeSem, tracker)
+				gate.leave(j.item.RelPath)
 				if err != nil {
 					if errors.Is(err, context.Canceled) {
 						tracker.UpdateFile(j.item.RelPath, -1, j.item.Size, "cancelado", "")
@@ -148,6 +168,7 @@ sendLoop:
 	wg.Wait()
 
 	if firstErr != nil {
+		firstErr = noRoomFor(firstErr, tracker)
 		if errors.Is(firstErr, context.Canceled) {
 			tracker.SetStage(StageCancelled, "Download cancelado")
 		} else {
@@ -163,18 +184,19 @@ sendLoop:
 	return nil
 }
 
+// downloadSingleItem calls begin before it writes a file, with how large that
+// gets, or 0 if it isn't known: begin waits until there is room for it, and
+// makes its folder.
 func downloadSingleItem(
 	ctx context.Context,
 	client *anitsu.Client,
 	item paths.PlannedItem,
 	opts LocalDownloadOptions,
+	begin func(dest string, size int64) error,
 	encodeSem chan struct{},
 	tracker *Tracker,
 ) error {
 	dest := paths.LocalPath(opts.DestDir, item.RelPath)
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		return fmt.Errorf("criar pasta %s: %w", filepath.Dir(dest), err)
-	}
 
 	// Explicit empty directory created via custom layout / mkdir:.
 	if item.IsDir {
@@ -187,6 +209,9 @@ func downloadSingleItem(
 
 	// Cover image already fetched in memory.
 	if item.IsCover {
+		if err := begin(dest, 0); err != nil {
+			return err
+		}
 		tracker.UpdateFile(item.RelPath, 0, int64(len(item.CoverData)), "baixando", "")
 		if err := os.WriteFile(dest, item.CoverData, 0o644); err != nil {
 			return err
@@ -198,7 +223,7 @@ func downloadSingleItem(
 
 	// Local source item (e.g. consolidated alongside Anitsu/remote downloads).
 	if item.LocalPath != "" {
-		return consolidateLocalSingleItem(ctx, item, dest, opts, encodeSem, tracker)
+		return consolidateLocalSingleItem(ctx, item, dest, opts, begin, encodeSem, tracker)
 	}
 
 	// Determine exact size & Range capability if unknown.
@@ -224,6 +249,9 @@ func downloadSingleItem(
 			}
 		}
 
+		if err := begin(dest, total); err != nil {
+			return err
+		}
 		tracker.UpdateFile(item.RelPath, 0, total, "baixando", "")
 		if err := fetchRemoteFileToPath(ctx, client, item.RemotePath, item.RelPath, dest, total, partialOK, opts, tracker); err != nil {
 			return err
@@ -274,6 +302,9 @@ func downloadSingleItem(
 			}
 			if dec.SkipAll {
 				closeHTTP()
+				if err := begin(dest, total); err != nil {
+					return err
+				}
 				tracker.UpdateFile(item.RelPath, 0, total, "baixando", "")
 				if err := fetchRemoteFileToPath(ctx, client, item.RemotePath, item.RelPath, dest, total, partialOK, opts, tracker); err != nil {
 					return err
@@ -294,6 +325,11 @@ func downloadSingleItem(
 				<-encodeSem
 				closeHTTP()
 				return context.Canceled
+			}
+			if err := begin(finalDest, 0); err != nil {
+				<-encodeSem
+				closeHTTP()
+				return err
 			}
 
 			tracker.UpdateFile(item.RelPath, 0, total, "re-enc", "")
@@ -322,6 +358,9 @@ func downloadSingleItem(
 		if info, err := os.Stat(rawPath); err == nil && total > 0 && info.Size() == total {
 			tracker.AddBytes(total)
 		} else {
+			if err := begin(rawPath, total); err != nil {
+				return err
+			}
 			tracker.UpdateFile(item.RelPath, 0, total, "baixando", "")
 			if err := fetchRemoteFileToPath(ctx, client, item.RemotePath, item.RelPath, rawPath, total, partialOK, opts, tracker); err != nil {
 				return err
@@ -385,6 +424,7 @@ func consolidateLocalSingleItem(
 	item paths.PlannedItem,
 	dest string,
 	opts LocalDownloadOptions,
+	begin func(dest string, size int64) error,
 	encodeSem chan struct{},
 	tracker *Tracker,
 ) error {
@@ -401,6 +441,9 @@ func consolidateLocalSingleItem(
 			tracker.AddPresent(total)
 			tracker.UpdateFile(item.RelPath, total, total, "pulado", "")
 			return nil
+		}
+		if err := begin(dest, total); err != nil {
+			return err
 		}
 		tracker.UpdateFile(item.RelPath, 0, total, "copiando", "")
 		if err := copyFileAtomic(ctx, item.LocalPath, dest, tracker); err != nil {
@@ -420,6 +463,9 @@ func consolidateLocalSingleItem(
 			tracker.AddPresent(total)
 			tracker.UpdateFile(item.RelPath, total, total, "pulado", "")
 			return nil
+		}
+		if err := begin(dest, total); err != nil {
+			return err
 		}
 		tracker.UpdateFile(item.RelPath, 0, total, "copiando", "")
 		if err := copyFileAtomic(ctx, item.LocalPath, dest, tracker); err != nil {
@@ -443,6 +489,9 @@ func consolidateLocalSingleItem(
 	}
 	if !tracker.WaitIfPaused(ctx.Done()) {
 		return context.Canceled
+	}
+	if err := begin(finalDest, 0); err != nil {
+		return err
 	}
 
 	tracker.UpdateFile(item.RelPath, 0, total, "re-enc", "")

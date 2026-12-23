@@ -55,7 +55,7 @@ func (p *Plan) Download(ctx context.Context, opts DownloadOptions) (Result, erro
 			p.release(j)
 		}
 	}
-	for _, j := range jobs {
+	for i, j := range jobs {
 		if err := waitTurn(ctx, tracker); err != nil {
 			return res, stop(tracker, err)
 		}
@@ -65,6 +65,13 @@ func (p *Plan) Download(ctx context.Context, opts DownloadOptions) (Result, erro
 			p.finish(j, tracker, "pulado", "")
 			tracker.RenameFile(j.Rel, path.Join(path.Dir(j.Rel), filepath.Base(earlier)))
 			continue
+		}
+		if room := transfer.RoomAt(opts.DestDir); !room.Fits(j.pair.video.item.Size) {
+			left, _, _ := sizes(jobs[i:])
+			err := &transfer.NoRoomError{Dir: opts.DestDir, Need: left, Room: room, Begun: len(res.Files) > 0}
+			res.Failed = append(res.Failed, Failure{Name: j.Rel, Err: err})
+			p.finish(j, tracker, "erro", err.Error())
+			return res, stop(tracker, err)
 		}
 		part := dst + ".part"
 		err := p.merge(ctx, j, part, tracker)
@@ -233,29 +240,47 @@ func (j *Job) UploadedAs(idx *archive.ArchiveIndex) string {
 	return ""
 }
 
-// CheckSpace compares the free space for temporary files with what merging
-// every episode before the upload takes. The error is for a disk that
-// clearly can't hold them, the warning for one that might not. Episodes that
-// uploaded, the container they are to be added to, has already don't count.
-func (p *Plan) CheckSpace(tempRemote string, uploaded *archive.ArchiveIndex) (warning string, err error) {
-	avail, ok := transfer.AvailableSpace(p.tmpDir)
-	if !ok {
-		return "", nil
-	}
+// CheckSpace compares room, what fits in TempDir, with what merging every
+// episode before the upload takes. The error is for a disk that clearly can't
+// hold them, the warning for one that might not. Episodes that uploaded, the
+// container they are to be added to, has already don't count.
+func (p *Plan) CheckSpace(room transfer.Room, tempRemote string, uploaded *archive.ArchiveIndex) (warning string, err error) {
 	jobs := p.Jobs
 	if uploaded != nil {
 		jobs = slices.DeleteFunc(slices.Clone(jobs), func(j *Job) bool { return j.UploadedAs(uploaded) != "" })
 	}
-	return checkSpace(jobs, int64(avail), p.tmpDir, tempRemote != "")
+	return checkTemp(jobs, room, p.tmpDir, tempRemote != "")
 }
 
-func checkSpace(jobs []*Job, avail int64, dir string, onRemote bool) (warning string, err error) {
-	var all, largest, torrents int64
+func checkTemp(jobs []*Job, room transfer.Room, dir string, onRemote bool) (warning string, err error) {
+	need, largest, torrents := sizes(jobs)
+	hint := "; temp_remote (--temp-remote) guarda os episódios prontos no remoto, e temp_dir (--temp-dir) muda de disco"
+	if onRemote {
+		need = largest
+		hint = "; temp_dir (--temp-dir) muda de disco"
+	}
+	return checkSpace(need+torrents, room, "temporários em "+dir, hint)
+}
+
+// CheckDownload does the same for the episodes that Download has still to
+// merge. room is what fits in its DestDir.
+func (p *Plan) CheckDownload(room transfer.Room, opts DownloadOptions) (warning string, err error) {
+	need, _, torrents := sizes(slices.DeleteFunc(slices.Clone(p.Jobs), func(j *Job) bool {
+		_, earlier := j.destination(opts.DestDir)
+		return j.Err != nil || earlier != "" && !opts.Force
+	}))
+	return checkSpace(need+torrents, room, "em "+opts.DestDir, "")
+}
+
+// sizes tells about how large the merged episodes get, all of them and the
+// largest, and what the torrents of one take: a torrent is fetched to disk
+// before it can be read.
+func sizes(jobs []*Job) (all, largest, torrents int64) {
 	for _, j := range jobs {
 		size := j.pair.video.item.Size
 		all += size
 		largest = max(largest, size)
-		var staged int64 // a torrent is fetched to disk before it can be read
+		var staged int64
 		for _, f := range j.reads() {
 			if f.item.Source == player.SourceTorrent {
 				staged += f.item.Size
@@ -263,19 +288,16 @@ func checkSpace(jobs []*Job, avail int64, dir string, onRemote bool) (warning st
 		}
 		torrents = max(torrents, staged)
 	}
-	need := all
-	hint := "; temp_remote (--temp-remote) guarda os episódios prontos no remoto, e temp_dir (--temp-dir) muda de disco"
-	if onRemote {
-		need = largest
-		hint = "; temp_dir (--temp-dir) muda de disco"
-	}
-	need += torrents
-	msg := fmt.Sprintf("a mesclagem pede cerca de %s temporários e %s tem %s livres%s", transfer.FormatBytes(need), dir, transfer.FormatBytes(avail), hint)
+	return all, largest, torrents
+}
+
+func checkSpace(need int64, room transfer.Room, where, hint string) (warning string, err error) {
+	msg := fmt.Sprintf("a mesclagem pede cerca de %s %s e %s%s", transfer.FormatBytes(need), where, room, hint)
 	switch {
-	case avail < need/2: // dropped audio tracks can shrink an episode, not this much
-		return "", errors.New("espaço em disco insuficiente: " + msg)
-	case avail < need+need/20:
-		return "espaço em disco apertado: " + msg, nil
+	case !room.Fits(need / 2): // dropped audio tracks can shrink an episode, not this much
+		return "", errors.New("não cabe: " + msg)
+	case !room.Fits(need + need/20):
+		return "talvez não caiba: " + msg, nil
 	}
 	return "", nil
 }

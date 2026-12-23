@@ -66,7 +66,7 @@ func TestTransfersLeftWhenClosingAreOffered(t *testing.T) {
 
 	a := queueModel(t, file)
 	a.enqueueJob("mux", "↓ Mux Show", func(ctx context.Context, _ *TransferJob) { <-ctx.Done() }) // keeps the queue busy
-	a.startDownloadJobWithOpts([]string{paths.FormatLocalTarget(src)}, dest, "segredo", false, false, transfer.ReencodeOptions{})
+	a.startDownloadJobWithOpts([]string{paths.FormatLocalTarget(src)}, dest, "segredo", false, false, transfer.ReencodeOptions{}, false)
 	if saved, lost := a.quitting(); saved != 1 || lost != 1 {
 		t.Fatalf("quitting stops %d kept and %d lost", saved, lost)
 	}
@@ -116,7 +116,7 @@ func TestFailedTransfersAreTriedAgain(t *testing.T) {
 		return err
 	}
 	m.tab = TabTransfers
-	m.startDownloadJobWithOpts([]string{"Animes/Letra S/Show"}, t.TempDir(), "", false, false, transfer.ReencodeOptions{})
+	m.startDownloadJobWithOpts([]string{"Animes/Letra S/Show"}, t.TempDir(), "", false, false, transfer.ReencodeOptions{}, false)
 
 	waiting := func(attempts int) func() bool {
 		return func() bool {
@@ -173,7 +173,7 @@ func TestRunningTransferIsKeptWhenQuitting(t *testing.T) {
 		tr.SetError(ctx.Err())
 		return ctx.Err()
 	}
-	m.startDownloadJobWithOpts([]string{"Animes/Letra S/Show"}, t.TempDir(), "", false, false, transfer.ReencodeOptions{})
+	m.startDownloadJobWithOpts([]string{"Animes/Letra S/Show"}, t.TempDir(), "", false, false, transfer.ReencodeOptions{}, false)
 	<-started
 	if saved, lost := m.quitting(); saved != 1 || lost != 0 {
 		t.Fatalf("quitting stops %d kept, %d lost", saved, lost)

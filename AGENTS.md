@@ -26,6 +26,7 @@
 - Default remote cloud path
 - option to spread the backup over several remotes, shown together
 - watch progress (TUI, `play`, the phone library), "continue watching" and MAL updates that ask first
+- before a download, restore or merge to this device, it checks that it fits (under WSL, also on the Windows drive that holds Linux's disk) and brings nothing otherwise; `--what-fits`, the window's Enter, or `r` on a refused one bring the files that do (`internal/transfer/room.go`)
 - transfer queue that survives closing (resumed when asked, or with `anicli fila run`), with automatic retries of network errors
 
 ## Functionality

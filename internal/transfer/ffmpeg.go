@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"anicli-tui/internal/childproc"
@@ -114,14 +115,6 @@ func ReencodeOptionsFromSettings(s config.Settings) ReencodeOptions {
 // RAM-backed /tmp tmpfs mount.
 func CreateReencodeTempDir(opts ReencodeOptions, prefix string) (dir string, avail uint64, err error) {
 	return createReencodeTempDirWithRanker(opts, prefix, fsSpaceInfo)
-}
-
-// AvailableSpace reports the bytes an unprivileged process can still write on
-// the filesystem holding path (or its nearest existing parent). ok is false
-// when that is unknown, including on platforms other than Linux.
-func AvailableSpace(path string) (avail uint64, ok bool) {
-	avail, _, ok = fsSpaceInfo(path)
-	return avail, ok
 }
 
 type tempDirCandidate struct {
@@ -919,7 +912,10 @@ func (r ffmpegRun) run(ctx context.Context, args []string, dstPath, tag string) 
 		totalSize  int64
 		lastPrioAt time.Time
 		prioChecks int
+		looked     time.Time // at the disk
+		scarce     bool
 	)
+	outDir := filepath.Dir(dstPath)
 	sc := bufio.NewScanner(stdout)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
@@ -950,6 +946,12 @@ func (r ffmpegRun) run(ctx context.Context, args []string, dstPath, tag string) 
 				lowerProcessPriority(cmd.Process.Pid)
 				lastPrioAt = time.Now()
 				prioChecks++
+			}
+			if v != "end" && !scarce && time.Since(looked) > 5*time.Second {
+				looked = time.Now()
+				if scarce = RoomAt(outDir).Scarce(); scarce {
+					_ = cmd.Process.Kill()
+				}
 			}
 			if r.onProgress != nil && durationSec > 0 {
 				r.onProgress(math.Min(0.995, float64(outUS)/1e6/durationSec))
@@ -1007,12 +1009,11 @@ func (r ffmpegRun) run(ctx context.Context, args []string, dstPath, tag string) 
 	if waitErr != nil {
 		_ = os.Remove(dstPath)
 		msg := stderrLog.summary()
+		if scarce && ctx.Err() == nil {
+			return fmt.Errorf("ffmpeg (%s): sem espaço em disco em %s (%s): %w", actBase, outDir, RoomAt(outDir), syscall.ENOSPC)
+		}
 		if stderrLog.noSpace || isFFmpegNoSpaceError(waitErr, msg) {
-			outDir := filepath.Dir(dstPath)
-			if avail, _, ok := fsSpaceInfo(outDir); ok {
-				return fmt.Errorf("ffmpeg (%s): sem espaço em disco em %s (%s livres): %w (%s)", actBase, outDir, FormatBytes(int64(avail)), waitErr, msg)
-			}
-			return fmt.Errorf("ffmpeg (%s): sem espaço em disco em %s: %w (%s)", actBase, outDir, waitErr, msg)
+			return fmt.Errorf("ffmpeg (%s): sem espaço em disco em %s (%s): %w (%s)", actBase, outDir, RoomAt(outDir), waitErr, msg)
 		}
 		if msg != "" {
 			return fmt.Errorf("ffmpeg (%s): %w (%s)", actBase, waitErr, msg)

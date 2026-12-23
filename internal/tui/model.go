@@ -356,6 +356,7 @@ type Model struct {
 
 	// Download Options Modal (D)
 	dlTargets       []string
+	dlBytes         int64 // what they have in all, 0 if that isn't known
 	dlFromSelection bool
 	dlHasRemote     bool
 	dlDestIn        textinput.Model
@@ -503,6 +504,7 @@ type Model struct {
 	del                deleteState
 	trash              trashState
 	move               moveState
+	room               roomState
 	deleting           int                                                             // deletions going on, in the window or not
 	remoteSpaceFn      func(ctx context.Context, remote string) (archive.Space, error) // nil: archive.RemoteSpace (tests swap it)
 	remoteEntries      []archive.RemoteEntry
@@ -549,6 +551,7 @@ type Model struct {
 	restoreTarget     string
 	restoreName       string
 	restoreSize       int64
+	restoreTotal      int64 // with the container's other parts
 	restoreIndex      *archive.ArchiveIndex
 	restoreSelect     []string
 	restorePartial    bool
@@ -1234,6 +1237,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if c := m.syncRemotePrefetch(); c != nil {
 		cmd = tea.Batch(cmd, c)
 	}
+	// And see whether what the open window is about to bring fits.
+	if c := m.syncRoom(); c != nil {
+		cmd = tea.Batch(cmd, c)
+	}
 	if m.library.srv != nil {
 		m.shareLibrarySources()
 	}
@@ -1278,6 +1285,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case msgToast:
 		m.setToast(msg.text, msg.isErr)
+		return m, nil
+
+	case msgRoom:
+		m.onRoom(msg)
 		return m, nil
 
 	case msgPlayReady:
@@ -2994,6 +3005,9 @@ func (m *Model) handleTransfersKey(key string) (tea.Model, tea.Cmd) {
 			m.setToast("r tenta de novo uma transferência que falhou ou ficou da última vez", false)
 			return m, nil
 		}
+		m.jobsMu.Lock()
+		j.saved.WhatFits = j.saved.WhatFits || j.saved.NoRoom // as its note says
+		m.jobsMu.Unlock()
 		m.retry([]*TransferJob{j})
 	case "x":
 		m.jobsMu.Lock()
@@ -4274,10 +4288,11 @@ func (m *Model) startDownloadJob(targets []string) {
 		m.settings.IncludeCovers,
 		m.settings.IncludeOST,
 		transfer.ReencodeOptionsFromSettings(m.settings),
+		false,
 	)
 }
 
-func (m *Model) startDownloadJobWithOpts(targets []string, destDir, remotePass string, includeCovers, includeOST bool, reencode transfer.ReencodeOptions) {
+func (m *Model) startDownloadJobWithOpts(targets []string, destDir, remotePass string, includeCovers, includeOST bool, reencode transfer.ReencodeOptions, whatFits bool) {
 	label := fmt.Sprintf("Download (%d alvo(s))", len(targets))
 	if len(targets) == 1 {
 		_, nm, _ := paths.FormatTargetDisplay(targets[0])
@@ -4299,6 +4314,7 @@ func (m *Model) startDownloadJobWithOpts(targets []string, destDir, remotePass s
 		Covers:   includeCovers,
 		OST:      includeOST,
 		Reencode: reencode,
+		WhatFits: whatFits,
 	}, remotePass, remotePass, nil)
 }
 

@@ -360,6 +360,26 @@ func TestMuxWindowReviewsAndMerges(t *testing.T) {
 		t.Fatalf("prepared %d time(s), phase %d, target %q", prepared, m.mux.phase, m.mux.review.target)
 	}
 
+	// It doesn't start if they don't fit there.
+	old := transfer.RoomAt
+	t.Cleanup(func() { transfer.RoomAt = old })
+	look := func(room func(string) transfer.Room) string {
+		transfer.RoomAt = room
+		m.room = roomState{}
+		seeRoom(t, m)
+		return flat(m)
+	}
+	if v := look(func(string) transfer.Room { return transfer.Room{Bytes: 1 << 10} }); !strings.Contains(v, "não cabe: a mesclagem pede cerca de") || !strings.Contains(v, "e há 1.0 KiB livres") {
+		t.Errorf("without room:\n%s", screen(m))
+	}
+	if keys(m, "enter"); len(m.jobs) != 0 || m.modal != ModalMux {
+		t.Fatal("merged without room")
+	}
+	look(old)
+	if warn, err := m.muxSpace(); warn != "" || err != nil {
+		t.Errorf("with room again: %q, %v", warn, err)
+	}
+
 	// Leave episode 1 out and merge.
 	keys(m, "g", " ")
 	if !strings.Contains(screen(m), "1 de 2 episódios") {

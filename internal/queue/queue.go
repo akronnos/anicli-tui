@@ -58,6 +58,10 @@ type Job struct {
 	Select []string `json:"select,omitempty"`
 	Force  bool     `json:"force,omitempty"`
 
+	// WhatFits has a download or restore bring the files that fit when not
+	// all of them do. Without it, it brings none then.
+	WhatFits bool `json:"what_fits,omitempty"`
+
 	// A move's, of Targets[0]: the originals don't go to a trash.
 	Forever bool `json:"forever,omitempty"`
 
@@ -71,6 +75,7 @@ type Job struct {
 	Attempts int    `json:"attempts,omitempty"` // tries that failed in a row
 	Error    string `json:"error,omitempty"`    // why the last one failed
 	Retry    bool   `json:"retry,omitempty"`    // that error may go away by itself
+	NoRoom   bool   `json:"no_room,omitempty"`  // it was that not everything fits: WhatFits is worth a try
 }
 
 // Failed reports whether the last try of j failed.

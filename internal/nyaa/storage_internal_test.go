@@ -13,6 +13,8 @@ import (
 
 	"github.com/anacrolix/torrent/bencode"
 	"github.com/anacrolix/torrent/metainfo"
+
+	"anicli-tui/internal/transfer"
 )
 
 // writeTestTorrent saves a .torrent for a one-file release and returns its
@@ -136,15 +138,15 @@ func TestStorageFailureEndsBlockedReads(t *testing.T) {
 // session closes, so they stop before fetching anything when its disk is too
 // small.
 func TestPrepareFailsWhenStageDiskTooSmall(t *testing.T) {
-	old := stageAvailableSpace
-	stageAvailableSpace = func(string) (uint64, bool) { return 1000, true }
-	t.Cleanup(func() { stageAvailableSpace = old })
+	old := transfer.RoomAt
+	transfer.RoomAt = func(string) transfer.Room { return transfer.Room{Bytes: 1000} }
+	t.Cleanup(func() { transfer.RoomAt = old })
 	t.Setenv("ANICLI_TMP_DIR", t.TempDir())
 	groups := []GroupedTarget{{Source: writeTestTorrent(t, 40000)}}
 
 	stage := filepath.Join(t.TempDir(), "stage")
 	_, err := PrepareDownload(context.Background(), groups, "", BuildOptions{TempDir: stage, DisableNet: true})
-	if err == nil || !strings.Contains(err.Error(), "espaço insuficiente") {
+	if err == nil || !strings.Contains(err.Error(), "não cabe em") {
 		t.Fatalf("PrepareDownload error = %v, want insufficient space", err)
 	}
 	if _, serr := os.Stat(stage); !os.IsNotExist(serr) {
@@ -153,7 +155,7 @@ func TestPrepareFailsWhenStageDiskTooSmall(t *testing.T) {
 
 	for _, stageFirst := range []bool{false, true} {
 		_, err := PrepareStream(context.Background(), groups, BuildOptions{DisableNet: true, StageFirst: stageFirst})
-		if err == nil || !strings.Contains(err.Error(), "espaço insuficiente") {
+		if err == nil || !strings.Contains(err.Error(), "não cabe em") {
 			t.Fatalf("PrepareStream(stageFirst=%v) error = %v, want insufficient space", stageFirst, err)
 		}
 	}

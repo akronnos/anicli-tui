@@ -15,6 +15,7 @@ import (
 
 	"anicli-tui/internal/filelock"
 	"anicli-tui/internal/paths"
+	"anicli-tui/internal/transfer"
 )
 
 func layoutInfo(files ...[]string) *metainfo.Info {
@@ -345,9 +346,9 @@ func TestDirectStreamNeedsRoomForTwoFiles(t *testing.T) {
 	t.Setenv("ANICLI_TMP_DIR", t.TempDir())
 	const fileSize = 4 * 16 * 1024
 	src := writeMultiTorrent(t, map[string]int{"ep01.mkv": fileSize, "ep02.mkv": fileSize, "ep03.mkv": fileSize, "ep04.mkv": fileSize})
-	prev := stageAvailableSpace
-	stageAvailableSpace = func(string) (uint64, bool) { return 2*fileSize + 100, true }
-	defer func() { stageAvailableSpace = prev }()
+	prev := transfer.RoomAt
+	transfer.RoomAt = func(string) transfer.Room { return transfer.Room{Bytes: 2*fileSize + 100} }
+	defer func() { transfer.RoomAt = prev }()
 	groups := []GroupedTarget{{Source: src}}
 
 	prep, err := PrepareStream(context.Background(), groups, BuildOptions{DisableNet: true})
@@ -355,7 +356,7 @@ func TestDirectStreamNeedsRoomForTwoFiles(t *testing.T) {
 		t.Fatalf("direct PrepareStream with room for two files: %v", err)
 	}
 	_ = prep.FinishAndCleanup(context.Background(), nil)
-	if _, err := PrepareStream(context.Background(), groups, BuildOptions{DisableNet: true, StageFirst: true}); err == nil || !strings.Contains(err.Error(), "espaço insuficiente") {
+	if _, err := PrepareStream(context.Background(), groups, BuildOptions{DisableNet: true, StageFirst: true}); err == nil || !strings.Contains(err.Error(), "não cabe em") {
 		t.Fatalf("staged PrepareStream error = %v, want insufficient space", err)
 	}
 }

@@ -77,6 +77,7 @@ func run(ctx context.Context, j Job, env Env, tracker *transfer.Tracker) error {
 			NyaaBaseURL:      s.NyaaBaseURL,
 			TorrentSeedRatio: s.TorrentSeedRatio,
 			Tracker:          tracker,
+			WhatFits:         j.WhatFits,
 		})
 
 	case Stream:
@@ -125,6 +126,7 @@ func run(ctx context.Context, j Job, env Env, tracker *transfer.Tracker) error {
 			Client:        client,
 			Catalog:       catalogFor(),
 			Tracker:       tracker,
+			WhatFits:      j.WhatFits,
 		})
 		return err
 
@@ -167,6 +169,7 @@ func run(ctx context.Context, j Job, env Env, tracker *transfer.Tracker) error {
 			Threads:     s.Threads,
 			Concurrency: 3,
 			Tracker:     tracker,
+			WhatFits:    j.WhatFits,
 		})
 		if err != nil {
 			return err
@@ -231,6 +234,8 @@ func Failure(j *Job, err error) {
 	j.Attempts++
 	j.Error = err.Error()
 	j.Retry = Retryable(err)
+	var full *transfer.NoRoomError
+	j.NoRoom = errors.As(err, &full) && (j.Kind == Download || j.Kind == Restore || j.Kind == Extras)
 }
 
 // Retryable reports whether err may go away by itself: the network or a

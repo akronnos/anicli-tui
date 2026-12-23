@@ -1129,6 +1129,7 @@ func newDownloadCmd() *cobra.Command {
 		concurrency   int
 		seedRatio     float64
 		force         bool
+		whatFits      bool
 		askPassword   bool
 		passwordStdin bool
 		extras        cliExtrasFlags
@@ -1224,11 +1225,12 @@ func newDownloadCmd() *cobra.Command {
 					NyaaBaseURL:      settings.NyaaBaseURL,
 					TorrentSeedRatio: effSeedRatio,
 					Tracker:          tracker,
+					WhatFits:         whatFits,
 				})
 				snap := tracker.Snapshot()
 				renderer.Finish(snap)
 				if err != nil {
-					return err
+					return hintWhatFits(err, whatFits)
 				}
 				fmt.Printf("Download concluído: %d arquivo(s) (%s em %s • média %s) em %s\n",
 					snap.DoneFiles,
@@ -1278,11 +1280,12 @@ func newDownloadCmd() *cobra.Command {
 				Force:       force,
 				Reencode:    reenc,
 				Tracker:     tracker,
+				WhatFits:    whatFits,
 			})
 			snap := tracker.Snapshot()
 			renderer.Finish(snap)
 			if err != nil {
-				return err
+				return hintWhatFits(err, whatFits)
 			}
 			fmt.Printf("Download concluído: %d arquivo(s) (%s em %s • média %s) em %s\n",
 				snap.DoneFiles,
@@ -1302,10 +1305,23 @@ func newDownloadCmd() *cobra.Command {
 	cmd.Flags().IntVarP(&threads, "threads", "t", 0, "Conexões HTTP Range por arquivo")
 	cmd.Flags().IntVarP(&concurrency, "concurrency", "c", 0, "Arquivos simultâneos")
 	cmd.Flags().BoolVar(&force, "force", false, "Sobrescrever arquivos já existentes")
+	cmd.Flags().BoolVar(&whatFits, "what-fits", false, whatFitsUsage)
 	cmd.Flags().Float64Var(&seedRatio, "seed-ratio", 0, "Seed ratio para torrents (Nyaa/AnimeTosho; 0 = parar; -1 = contínuo)")
 	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar senha interativamente p/ itens remotos")
 	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler senha via stdin p/ itens remotos")
 	return cmd
+}
+
+const whatFitsUsage = "Se não couber tudo no disco, trazer os arquivos que couberem (sem isto, nenhum vem)"
+
+// hintWhatFits adds to err, if it is that not everything fits, what can be
+// done about it.
+func hintWhatFits(err error, given bool) error {
+	var full *transfer.NoRoomError
+	if errors.As(err, &full) && !given {
+		return fmt.Errorf("%w. Com --what-fits vem o que couber", err)
+	}
+	return err
 }
 
 // --- Stream command ---
@@ -1899,6 +1915,7 @@ func newDecryptCmd() *cobra.Command {
 		listOnly      bool
 		only          []string
 		force         bool
+		whatFits      bool
 		askPassword   bool
 		passwordStdin bool
 	)
@@ -1965,25 +1982,32 @@ func newDecryptCmd() *cobra.Command {
 				}
 				inParts = len(parts) > 0
 			}
-			if len(only) > 0 || inParts {
-				if outDir == "" {
-					outDir = "."
-				}
+			if outDir == "" {
+				outDir = "."
+			}
+			// What fits, or whether all does once it replaces what is there,
+			// takes knowing the files.
+			tight := false
+			if info, serr := os.Stat(inputPath); serr == nil && !toStdout {
+				tight = whatFits || !transfer.RoomAt(outDir).Fits(info.Size())
+			}
+			if len(only) > 0 || inParts || tight {
 				pr := NewProgressRenderer(os.Stderr)
 				tracker := transfer.NewTracker(filepath.Base(inputPath), pr.Update)
 				res, err := archive.Restore(ctx, inputPath, archive.RestoreOptions{
 					DestDir:     outDir,
 					Password:    pass,
 					SelectPaths: only,
-					Force:       force || len(only) == 0,
+					Force:       force || len(only) == 0 && !whatFits,
 					RcloneBin:   settings.RcloneBin,
 					RcloneFlags: settings.RcloneFlags,
 					Tracker:     tracker,
+					WhatFits:    whatFits,
 				})
 				snap := tracker.Snapshot()
 				pr.Finish(snap)
 				if err != nil {
-					return err
+					return hintWhatFits(err, whatFits)
 				}
 				kind := "Extração parcial concluída"
 				if len(only) == 0 {
@@ -2021,9 +2045,6 @@ func newDecryptCmd() *cobra.Command {
 				return nil
 			}
 
-			if outDir == "" {
-				outDir = "."
-			}
 			stats, err := crypto.DecryptAndExtractTar(ctx, src, pass, outDir, func(name string, size int64) {
 				fmt.Fprintf(os.Stderr, "  extraído: %s (%s)\n", name, transfer.FormatBytes(size))
 			})
@@ -2040,6 +2061,7 @@ func newDecryptCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&listOnly, "list", "l", false, "Listar conteúdo do .tar.enc sem extrair (acesso aleatório)")
 	cmd.Flags().StringArrayVar(&only, "only", nil, "Extrair/filtrar apenas caminhos, pastas ou globs específicos (repetível)")
 	cmd.Flags().BoolVar(&force, "force", false, "Sobrescrever arquivos já existentes (com --only)")
+	cmd.Flags().BoolVar(&whatFits, "what-fits", false, whatFitsUsage)
 	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha interativamente")
 	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
 	return cmd

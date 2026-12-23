@@ -453,11 +453,10 @@ func reencodeRemotePlanItems(ctx context.Context, client *anitsu.Client, plan *p
 			maxEpBytes = it.Size
 		}
 	}
-	if !opts.Reencode.HTTPInput && availBytes > 0 && maxEpBytes > 0 && availBytes < uint64(maxEpBytes)+32*1024*1024 {
-		return cleanupFn, fmt.Errorf(
-			"espaço em disco insuficiente em %s (%s livres; episódio requer %s)",
-			tmpDir, FormatBytes(int64(availBytes)), FormatBytes(maxEpBytes),
-		)
+	if !opts.Reencode.HTTPInput && maxEpBytes > 0 {
+		if err := CheckRoom(tmpDir, maxEpBytes+32<<20); err != nil {
+			return cleanupFn, err
+		}
 	}
 
 	tracker.InitFiles(names, sizes)

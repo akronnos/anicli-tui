@@ -1,14 +1,19 @@
 package cli
 
 import (
+	"archive/tar"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/queue"
+	"anicli-tui/internal/transfer"
 )
 
 func TestQueueCommands(t *testing.T) {
@@ -57,4 +62,115 @@ func TestQueueCommands(t *testing.T) {
 	run(false, "Tirada: ↓ Sumiu", "fila", "rm", "1")
 	run(false, "Tirada: ↓ Outro", "fila", "rm", "all")
 	run(false, "Nenhuma transferência na fila.", "fila")
+}
+
+// smallDisk makes dir a disk of size bytes.
+func smallDisk(t *testing.T, dir string, size int64) {
+	t.Helper()
+	old := transfer.RoomAt
+	t.Cleanup(func() { transfer.RoomAt = old })
+	transfer.RoomAt = func(string) transfer.Room {
+		left := size
+		_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				left -= transfer.OnDisk(p)
+			}
+			return nil
+		})
+		return transfer.Room{Bytes: max(0, left)}
+	}
+}
+
+// What doesn't fit isn't begun, and every command tells what to do about it.
+func TestCommandsWhenNotEverythingFits(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+	t.Setenv("ANICLI_PASSWORD", "senha")
+	src := filepath.Join(t.TempDir(), "Show")
+	box := filepath.Join(t.TempDir(), "Show.tar.enc")
+	f, err := os.Create(box)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ew, err := crypto.NewEncryptWriter(f, "senha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := tar.NewWriter(ew)
+	ep := make([]byte, 8<<10)
+	for _, n := range []string{"ep01.mkv", "ep02.mkv", "ep03.mkv"} {
+		err = errors.Join(err, os.MkdirAll(src, 0o755), os.WriteFile(filepath.Join(src, n), ep, 0o644),
+			tw.WriteHeader(&tar.Header{Name: "Show/" + n, Mode: 0o644, Size: int64(len(ep))}))
+		_, werr := tw.Write(ep)
+		err = errors.Join(err, werr)
+	}
+	if err := errors.Join(err, tw.Close(), ew.Close(), f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, error) {
+		t.Helper()
+		var out strings.Builder
+		root := NewRootCmd(nil)
+		root.SetArgs(args)
+		root.SetOut(&out)
+		root.SetErr(&out)
+		err := root.Execute()
+		return out.String(), err
+	}
+	for _, args := range [][]string{
+		{"download", paths.FormatLocalTarget(src), "--no-covers", "--no-ost"},
+		{"remote", "restore", box, "--no-covers", "--no-ost"},
+		{"decrypt", box},
+	} {
+		dest := t.TempDir()
+		args = append(args, "-o", dest)
+		count := func() int {
+			left, _ := os.ReadDir(filepath.Join(dest, "Show"))
+			return len(left)
+		}
+		smallDisk(t, dest, 5<<10)
+		if _, err := run(append(args, "--what-fits")...); err == nil || !strings.HasSuffix(err.Error(), "são 24.0 KiB e há 5.0 KiB livres") || count() != 0 {
+			t.Errorf("%q when nothing fits: %v with %d files", args, err, count())
+		}
+		smallDisk(t, dest, 20<<10)
+		if _, err := run(args...); err == nil || !strings.Contains(err.Error(), "são 24.0 KiB e há 20.0 KiB livres. Com --what-fits vem o que couber") || count() != 0 {
+			t.Errorf("%q: %v with %d files", args, err, count())
+		}
+		if _, err := run(append(args, "--what-fits")...); err == nil || !strings.Contains(err.Error(), "não cabe mais em "+dest+": faltam 8.0 KiB") || count() != 2 {
+			t.Errorf("%q with what fits: %v with %d files", args, err, count())
+		}
+		smallDisk(t, dest, 24<<10)
+		if _, err := run(append(args, "--what-fits")...); err != nil || count() != 3 {
+			t.Errorf("%q with more room: %v with %d files", args, err, count())
+		}
+		if _, err := run(args...); args[0] == "decrypt" && (err == nil || count() != 3) || args[0] != "decrypt" && err != nil {
+			t.Errorf("%q again: %v", args, err)
+		}
+	}
+
+	dest := t.TempDir()
+	smallDisk(t, dest, 20<<10)
+	q, err := queue.New(filepath.Join(config.DataDir(), "queue.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = q.Add(queue.Job{Kind: queue.Download, Label: "↓ Show", Targets: []string{paths.FormatLocalTarget(src)}, DestDir: dest})
+	q.Close()
+	for _, step := range []struct {
+		args []string
+		want string
+		fail bool
+	}{
+		{[]string{"fila", "run"}, "(fica na fila; --what-fits traz o que couber)", true},
+		{[]string{"fila"}, "(anicli fila run --what-fits traz o que couber)", false},
+		{[]string{"fila", "run", "--what-fits"}, "O que já está completo fica (fica na fila)", true},
+	} {
+		if out, err := run(step.args...); (err != nil) != step.fail || !strings.Contains(out, step.want) {
+			t.Errorf("anicli %q: %v, %q", step.args, err, out)
+		}
+	}
+	smallDisk(t, dest, 24<<10)
+	if out, err := run("fila", "run"); err != nil || !strings.Contains(out, "✓ ↓ Show") {
+		t.Errorf("with more room: %v, %q", err, out)
+	}
 }

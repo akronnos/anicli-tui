@@ -162,6 +162,9 @@ func (j *Job) reads() []*file {
 	})
 }
 
+// TempDir is where the episodes of an upload wait, and torrents are fetched.
+func (p *Plan) TempDir() string { return p.tmpDir }
+
 // Size is how many bytes the merge reads.
 func (j *Job) Size() int64 {
 	var n int64

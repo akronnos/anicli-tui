@@ -31,6 +31,7 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
   - O feed responde em ~5–30 s a buscas novas (o Cloudflare guarda cada resposta 30 s); buscas repetidas na mesma sessão vêm do cache em memória por 10 min (`r` refaz sem cache).
 - **Continuar assistindo (`anicli continuar` / tecla `W`)**: o aniCLI anota até onde você assistiu com `P`, com `anicli play` e pela biblioteca no celular ou na TV. Abre o próximo episódio com uma tecla, e uma pasta **Continuar assistindo** na biblioteca começa do episódio certo. Os episódios terminados podem ir para o MyAnimeList, sempre perguntando antes. [Como funciona](#continuar-assistindo).
 - **Fila que sobrevive ao fechar (`anicli fila`)**: downloads, streams, restaurações e capas/OST ficam guardados até terminar. Se você fecha o aniCLI antes, o próximo pergunta se quer retomá-los, e eles continuam de onde pararam. O que falha pela rede ou pelo remoto é tentado de novo sozinho. [Como funciona](#fila-que-sobrevive-ao-fechar).
+- **Só começa se couber**: downloads, restaurações e mesclagens conferem antes o espaço do disco de destino, inclusive o do Windows no WSL. Se só uma parte cabe, você pode trazer essa parte. [Como funciona](#quando-não-cabe-no-disco).
 - **Backup em vários remotos (`anicli remotes` / tecla `o` em `6Rem`)**: soma o espaço de outras contas ou serviços do `rclone`. Todos aparecem juntos, e cada envio vai para onde o anime já está. [Como funciona](#backup-em-vários-remotos).
 - **Remoto: Espiar (`peek`), Inspecionar (`i`) e Restaurar (`restore`)**:
   - Acesso aleatório AES-256-CBC em `.tar.enc` no remoto (HTTP Range em um `rclone` local, com fallback `rclone cat`): leitura instantânea ($O(1)$) via índice PAX embutido ou busca esparsa de cabeçalhos `tar`, cache local de índices em disco (sem gravar senhas), adição de entradas remotas à seleção (`+`/`s` no Peek) e extração seletiva por pasta/arquivo/glob (`--only`).
@@ -158,6 +159,7 @@ GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
 # Download local (preserva pasta base + cover.jpg; --ost inclui OST; --reencode converte com FFmpeg)
 ./anicli download "Animes/Letra R/Re-Zero"
 ./anicli download --ost --reencode "Animes/Letra R/Re-Zero"
+./anicli download --what-fits "Animes/Letra R/Re-Zero"   # se não couber tudo, traz os arquivos que couberem
 
 # Stream criptografado zero-disco para Google Drive (.tar.enc com Nome_do_Anime por padrão)
 ANICLI_PASSWORD="sua-senha" ./anicli stream "Animes/Letra R/Re-Zero"
@@ -321,10 +323,21 @@ Cada download, stream, restauração, mudança de remoto e envio de capas/OST fi
 
 - **Ao abrir de novo**: se ficou alguma transferência pela metade, o aniCLI pergunta se quer retomá-las. **Retomar** põe todas na fila, na mesma ordem. **Depois** deixa elas na aba `8 Transf.`, onde `r` retoma uma e `x` descarta. Nada começa a usar a rede sem você pedir.
 - **De onde para**: o que já foi feito é pulado. Os arquivos baixados inteiros ficam, os pela metade continuam do ponto em que pararam, e um stream manda só o que o contêiner ainda não tem (veja [contêineres em partes](#contêineres-em-partes)).
-- **Tentar de novo**: o que falha pela rede ou pelo remoto (conexão caída, tempo esgotado, Drive ou `rclone` com erro passageiro) é tentado de novo sozinho, depois de 1, 5 e 15 min. Senha errada, arquivo que não existe e disco ou Drive cheio não são. A aba `8 Transf.` mostra quando vem a próxima tentativa, e `r` tenta na hora. O que falhou fica na lista, e na fila depois de fechar, até você tentar de novo (`r`), descartar (`x`) ou limpar (`c`).
+- **Tentar de novo**: o que falha pela rede ou pelo remoto (conexão caída, tempo esgotado, Drive ou `rclone` com erro passageiro) é tentado de novo sozinho, depois de 1, 5 e 15 min. Senha errada, arquivo que não existe e disco ou Drive cheio não são (veja [o que fazer](#quando-não-cabe-no-disco)). A aba `8 Transf.` mostra quando vem a próxima tentativa, e `r` tenta na hora. O que falhou fica na lista, e na fila depois de fechar, até você tentar de novo (`r`), descartar (`x`) ou limpar (`c`).
 - **Senhas**: nunca são guardadas. Ao retomar, vale a de sempre (`ANICLI_PASSWORD` ou `default_password`). Se a transferência foi enviada com uma senha digitada na hora, o aniCLI pede ela de novo.
 - **Sem a TUI**: `anicli fila` lista o que ficou, e `anicli fila run` roda tudo num terminal comum (tmux, Termux, um servidor), com as mesmas novas tentativas. `anicli fila rm 2` tira uma, e `rm all` tira todas. Cada transferência só roda em um aniCLI por vez: as de uma TUI aberta ficam com ela.
 - **Onde fica**: em `queue.json`, na pasta de dados do aniCLI. Não é sincronizado entre dispositivos.
+
+## Quando não cabe no disco
+
+Antes de um download, de uma restauração ou de uma mesclagem salva em pasta, o aniCLI soma o que falta gravar e vê se cabe no disco de destino. O que já está lá não conta, nem a parte já baixada de um arquivo.
+
+- **Na TUI**, a janela diz se cabe antes de você confirmar. Se só uma parte cabe, ela diz quantos arquivos vêm, e `Enter` traz esses, inteiros e na ordem.
+- **Quando a janela não tem como saber** (um contêiner que ainda não foi aberto, um torrent por magnet), a transferência confere assim que lê a lista de arquivos. Se não couber, ela para sem gravar nada e fica na aba `8 Transf.`: `r` traz o que couber, e `x` descarta. Depois de abrir espaço, `r` de novo traz o resto.
+- **Na linha de comando**, sem espaço para tudo nada vem. `--what-fits` traz o que couber, em `download`, `remote restore`, `decrypt`, `nyaa download`, `tosho download`, `mal download` e `fila run`.
+- **Durante a transferência**, o disco é visto de novo de tempos em tempos. Se outro programa o encheu, ela para antes de lotá-lo. O que já está completo fica.
+- **No WSL**, o disco do Linux é um arquivo dentro do Windows, e o Linux diz que tem espaço mesmo com o `C:` cheio. O aniCLI olha os dois, e deixa uma reserva no Windows (2 GiB, ou menos se já há pouco), também quando você salva direto numa pasta desse `C:`: sem espaço nenhum, o Windows trava e o disco do Linux para. Esse arquivo cresce, mas não encolhe sozinho: o que você apaga no Linux volta a ser usado por ele, e só volta para o Windows se você compactar o disco.
+- **O que não dá para saber**: o tamanho de um vídeo depois do re-encode. Nesse caso só o original é contado, enquanto ele precisa ficar no disco. Os vídeos que as regras de codec deixam como estão contam inteiros, mas só na vez deles: a falta de espaço pode aparecer com a transferência já começada. No WSL, o re-encode e a mesclagem param quando sobra só a reserva do Windows.
 
 ## Comparar fontes
 

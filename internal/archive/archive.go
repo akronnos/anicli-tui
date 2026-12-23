@@ -346,6 +346,11 @@ type RestoreOptions struct {
 	Client            *anitsu.Client
 	Catalog           []catalog.Entry
 	Tracker           *transfer.Tracker
+	// Also is what the job brings to the same disk afterwards. If all of it
+	// doesn't fit, nothing is restored, or with WhatFits only the files that
+	// do: the result is then of those, and the error tells what the others take.
+	Also     int64
+	WhatFits bool
 }
 
 type RestoreResult struct {
@@ -466,6 +471,10 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 		}
 	}
 	if err != nil {
+		var full *transfer.NoRoomError
+		if errors.As(err, &full) && !opts.SuppressDoneStage {
+			tracker.SetError(full)
+		}
 		return res, err
 	}
 	if wantsExtras {
@@ -511,7 +520,8 @@ func indexMatchesSource(ctx context.Context, src *RemoteSource, idx *ArchiveInde
 
 // openWhole opens the container at target, a single file, for restoring all of
 // it. idx is nil if it would take a request for each file, and nothing at the
-// destination may spare any of them: the files are then found on the way.
+// destination may spare any of them, nor is there too little room for all: the
+// files are then found on the way.
 func openWhole(ctx context.Context, target, absDest string, opts RestoreOptions, tracker *transfer.Tracker, started time.Time) (src *RemoteSource, idx *ArchiveIndex, err error) {
 	open := func(size int64) (err error) {
 		src, err = openRemoteSourceForMode(ctx, target, opts.RcloneBin, opts.RcloneFlags, size, openModeStream, 0)
@@ -540,6 +550,11 @@ func openWhole(ctx context.Context, target, absDest string, opts RestoreOptions,
 		tracker.SetActivity(fmt.Sprintf("Lendo índice: %d arquivo(s)…", count))
 	}, func(first string) bool {
 		if src.localFile != nil {
+			return true
+		}
+		// Whether it fits after all, or what does, takes knowing the files.
+		if opts.WhatFits || !transfer.RoomAt(absDest).Fits(src.Size()+opts.Also) {
+			tracker.SetStage(transfer.StageScanning, fmt.Sprintf("Lendo índice de %s…", src.Name()))
 			return true
 		}
 		if root, _, _ := strings.Cut(strings.TrimPrefix(first, "./"), "/"); root != "" && !opts.Force {
@@ -585,7 +600,7 @@ func restoreStreamed(
 		tracker: tracker,
 	}
 	roots := newRelRootSet()
-	stats, extractErr := crypto.DecryptAndExtractTar(ctx, pr, opts.Password, absDest, func(name string, size int64) {
+	stats, extractErr := crypto.DecryptAndExtractTar(ctx, transfer.RoomReader(pr, absDest, src.Size()), opts.Password, absDest, func(name string, size int64) {
 		roots.AddRel(name)
 		tracker.SetCurrentFile(name, size, size)
 		tracker.IncDoneFiles()
@@ -595,6 +610,10 @@ func restoreStreamed(
 	if extractErr != nil {
 		if ctx.Err() != nil {
 			return fail(ctx.Err())
+		}
+		var full *transfer.NoRoomError
+		if errors.As(extractErr, &full) {
+			return fail(full)
 		}
 		if closeErr != nil && !errors.Is(extractErr, crypto.ErrInvalidPadding) && !errors.Is(extractErr, crypto.ErrInvalidHeader) {
 			return fail(fmt.Errorf("%w (%v)", extractErr, closeErr))
@@ -627,6 +646,58 @@ func restoreStreamed(
 // than have the second in a stream of its own, which takes a second or more to
 // start from Drive.
 const coalesceGapMax int64 = 4 << 20
+
+// newest sorts entries in the order they are read, and leaves only the last
+// of a file that is there more than once.
+func newest(entries []crypto.TarEntryMeta) []crypto.TarEntryMeta {
+	slices.SortFunc(entries, compareReadOrder)
+	last := make(map[string]int, len(entries))
+	for i, e := range entries {
+		last[e.Path] = i
+	}
+	n := 0
+	for i, e := range entries {
+		if last[e.Path] == i {
+			entries[n] = e
+			n++
+		}
+	}
+	return entries[:n]
+}
+
+// Fit tells what restoring from idx with opts takes, how many files it has
+// still to write, and how many of them fit in room.
+func (idx *ArchiveIndex) Fit(opts RestoreOptions, room transfer.Room) (need int64, files, fit int) {
+	var todo []crypto.TarEntryMeta
+	var n transfer.Needs
+	for _, e := range newest(FilterEntries(idx.Entries, opts.SelectPaths)) {
+		if w := opts.writing(e, opts.Force); w.Size > 0 {
+			n.Add(w)
+			todo = append(todo, e)
+		}
+	}
+	fits, _ := transfer.WhatFits(todo, room, func(e crypto.TarEntryMeta) transfer.Writing { return opts.writing(e, true) })
+	return n.Bytes(), len(todo), len(fits)
+}
+
+// writing tells what it takes to restore e.
+func (opts RestoreOptions) writing(e crypto.TarEntryMeta, force bool) transfer.Writing {
+	dest, err := crypto.SafeJoinExtract(opts.DestDir, opts.outRel(e.Path))
+	if err != nil {
+		return transfer.Writing{}
+	}
+	return transfer.WritingOf(dest, e.Size, force, opts.Reencode)
+}
+
+// outRel is where the file of the container goes in the destination.
+func (opts RestoreOptions) outRel(rel string) string {
+	if opts.MapRelPath != nil {
+		if mapped := strings.Trim(strings.ReplaceAll(opts.MapRelPath(rel), "\\", "/"), "/"); mapped != "" {
+			return mapped
+		}
+	}
+	return rel
+}
 
 func restorePartial(
 	ctx context.Context,
@@ -671,19 +742,7 @@ func restorePartial(
 	}
 
 	// Read order, so range coalescing & remote reads proceed monotonically forward.
-	slices.SortFunc(selected, compareReadOrder)
-	last := make(map[string]int, len(selected)) // of a file that is there twice the last counts
-	for i, e := range selected {
-		last[e.Path] = i
-	}
-	n := 0
-	for i, e := range selected {
-		if last[e.Path] == i {
-			selected[n] = e
-			n++
-		}
-	}
-	selected = selected[:n]
+	selected = newest(selected)
 
 	names := make([]string, len(selected))
 	sizes := make([]int64, len(selected))
@@ -704,14 +763,7 @@ func restorePartial(
 		restoredFiles int
 		restoredBytes int64
 	)
-	mapOutRel := func(rel string) string {
-		if opts.MapRelPath != nil {
-			if mapped := strings.Trim(strings.ReplaceAll(opts.MapRelPath(rel), "\\", "/"), "/"); mapped != "" {
-				return mapped
-			}
-		}
-		return rel
-	}
+	mapOutRel := opts.outRel
 	for _, ed := range emptyRestoreDirs {
 		if dest, err := crypto.SafeJoinExtract(absDest, mapOutRel(ed)); err == nil {
 			_ = os.MkdirAll(dest, 0o755)
@@ -772,6 +824,40 @@ func restorePartial(
 			}
 			todo = append(todo, e)
 		}
+	}
+
+	opts.DestDir = absDest
+	// writing tells what it takes to unpack e: videos to re-encode wait beside
+	// their place.
+	writing := func(e crypto.TarEntryMeta) transfer.Writing {
+		to := opts
+		_, to.Reencode.Enabled = rawReencMap[e.Path]
+		to.Reencode.HTTPInput = false
+		return to.writing(e, true)
+	}
+	noRoom := func(need int64) error {
+		return &transfer.NoRoomError{Dir: absDest, Need: need, Room: transfer.RoomAt(absDest), Begun: restoredFiles+skippedCount > 0}
+	}
+	// checkRoom refuses todo if not all of it fits, or cuts it to what does.
+	var leftOut int64
+	checkRoom := func() error {
+		room := transfer.RoomAt(absDest)
+		if opts.WhatFits {
+			fits, more := transfer.WhatFits(todo, room, writing)
+			todo, leftOut = fits, leftOut+more
+			return nil
+		}
+		var needs transfer.Needs
+		for _, e := range todo {
+			needs.Add(writing(e))
+		}
+		if need := needs.Bytes(); need > 0 && !room.Fits(need+opts.Also) {
+			return noRoom(need + opts.Also)
+		}
+		return nil
+	}
+	if err := checkRoom(); err != nil {
+		return fail(err)
 	}
 
 	if len(httpReencJobs) > 0 {
@@ -854,11 +940,22 @@ func restorePartial(
 			tracker.IncDoneFiles()
 		}
 		slices.SortFunc(todo, compareReadOrder)
+		// By now it is known which videos stay as they are, and what is left
+		// of the disk by the others.
+		if err := checkRoom(); err != nil {
+			return fail(err)
+		}
 	}
 
 	// Group contiguous/nearby entries into coalesced runs to minimize Range requests.
 	runs := coalesceRuns(todo, coalesceGapMax)
 	copyBuf := make([]byte, 256*1024)
+	left := leftOut
+	for _, e := range todo {
+		left += e.Size
+	}
+	step := transfer.RoomStep(left)
+	unseen := step // bytes since the last look at the disk
 
 	for _, run := range runs {
 		if ctx.Err() != nil {
@@ -923,6 +1020,15 @@ func restorePartial(
 				}
 				cursor += gap
 			}
+
+			if unseen += e.Size; unseen > step { // something else may be filling it
+				unseen = 0
+				if !transfer.RoomAt(absDest).Fits(writing(e).Left()) {
+					_ = rawStream.Close()
+					return fail(noRoom(left))
+				}
+			}
+			left -= e.Size
 
 			outRel := mapOutRel(e.Path)
 			dest, err := crypto.SafeJoinExtract(absDest, outRel)
@@ -1076,6 +1182,21 @@ func restorePartial(
 		}
 	}
 
+	res := RestoreResult{
+		Target:         idx.Target,
+		DestDir:        absDest,
+		Partial:        len(opts.SelectPaths) > 0,
+		Files:          restoredFiles,
+		Skipped:        skippedCount,
+		Bytes:          restoredBytes,
+		Duration:       time.Since(started),
+		ExtractedRoots: roots.List(),
+		ExtractedPaths: roots.Paths(),
+	}
+	if leftOut > 0 {
+		return res, noRoom(leftOut)
+	}
+
 	kindLabel := "completa"
 	if len(opts.SelectPaths) > 0 {
 		kindLabel = "parcial"
@@ -1089,17 +1210,7 @@ func restorePartial(
 	} else {
 		tracker.SetStage(transfer.StageDone, msg)
 	}
-	return RestoreResult{
-		Target:         idx.Target,
-		DestDir:        absDest,
-		Partial:        len(opts.SelectPaths) > 0,
-		Files:          restoredFiles,
-		Skipped:        skippedCount,
-		Bytes:          restoredBytes,
-		Duration:       time.Since(started),
-		ExtractedRoots: roots.List(),
-		ExtractedPaths: roots.Paths(),
-	}, nil
+	return res, nil
 }
 
 type relRootSet struct {
@@ -1267,8 +1378,9 @@ func downloadPlanExtrasLocal(
 		Threads:     threads,
 		Concurrency: 3,
 		Tracker:     dlTracker,
+		WhatFits:    true,
 	}); err != nil && ctx.Err() == nil && tracker != nil {
-		tracker.SetActivity("Capa/OST parcial: " + err.Error())
+		tracker.Warn("Capa/OST parcial: " + err.Error())
 	}
 
 	var extraFiles int

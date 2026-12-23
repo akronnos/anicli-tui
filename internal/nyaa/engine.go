@@ -180,6 +180,15 @@ func (s *Session) failStorage(err error) {
 	s.setFailure(err) // only the first error is kept
 }
 
+// roomDir is the folder to name when what the session stores doesn't fit: a
+// resumable stage is in the destination, on the same disk.
+func (s *Session) roomDir() string {
+	if s.stage != nil && s.stage.resumable {
+		return filepath.Dir(s.StageDir)
+	}
+	return s.StageDir
+}
+
 // StorageErr returns the first stage write error of the session, or nil.
 func (s *Session) StorageErr() error {
 	if s == nil || s.failCtx == nil || s.failCtx.Err() == nil {
@@ -239,25 +248,6 @@ func (s *Session) newSessionReader(ctx context.Context, f *torrent.File) *sessio
 	r := f.NewReader()
 	r.SetContext(rctx)
 	return &sessionReader{Reader: r, sess: s, stop: stop}
-}
-
-// stageAvailableSpace reports the free bytes on the filesystem holding a
-// stage dir (tests replace it).
-var stageAvailableSpace = transfer.AvailableSpace
-
-// checkStageSpace fails before any piece is fetched when the stage dir's disk
-// cannot hold the selected files: all of them stay in the stage until the
-// session closes, for downloads and for streams.
-func checkStageSpace(stageDir string, need int64) error {
-	if need <= 0 {
-		return nil
-	}
-	avail, ok := stageAvailableSpace(stageDir)
-	if !ok || uint64(need) <= avail {
-		return nil
-	}
-	return fmt.Errorf("espaço insuficiente em %s: o torrent precisa de %s e há %s livres",
-		stageDir, transfer.FormatBytes(need), transfer.FormatBytes(int64(avail)))
 }
 
 func selectedBytes(selections []loadedTorrentSelection) int64 {
@@ -549,6 +539,11 @@ type BuildOptions struct {
 	// its destination (its RelPath and Size are set). Such a file is neither
 	// downloaded nor placed. nil downloads every file (--force).
 	SkipFile func(item paths.PlannedItem) bool
+	// Also is what the job brings to the same disk besides the torrents, for
+	// downloads. If all of it doesn't fit, nothing is fetched, or with
+	// WhatFits only the files that do.
+	Also     int64
+	WhatFits bool
 }
 
 type PreparedTorrentPlan struct {
@@ -557,10 +552,11 @@ type PreparedTorrentPlan struct {
 	Session        *Session
 	Torrents       []*torrent.Torrent
 	SelectedBytes  int64
-	MoveReadyPaths map[string]string // item.RelPath -> local disk staged file for O(1) move when !Reencode
+	MoveReadyPaths map[string]string // item.RelPath -> local disk staged file for O(1) move when it isn't re-encoded
 	// Skipped lists the selected files left out because they are already at
 	// their destination (BuildOptions.SkipFile).
 	Skipped          []paths.PlannedItem
+	LeftOut          int64 // bytes of the files that didn't fit (BuildOptions.WhatFits)
 	waitSeedAndClose func(ctx context.Context) error
 }
 
@@ -864,9 +860,21 @@ func PrepareDownload(ctx context.Context, groups []GroupedTarget, baseDestOrTmp 
 		sess.Abort()
 		return nil, err
 	}
-	if err := checkStageSpace(sess.StageDir, bytesLeft(selections)); err != nil {
-		sess.Abort()
-		return nil, err
+	// All of them stay in the stage until the session closes.
+	var leftOut int64
+	need := bytesLeft(selections)
+	if !opts.WhatFits {
+		need += opts.Also
+	}
+	if err := transfer.CheckRoom(sess.roomDir(), need); err != nil {
+		some := false
+		if opts.WhatFits {
+			selections, leftOut, some = whatFits(selections, transfer.RoomAt(sess.roomDir()))
+		}
+		if !some {
+			sess.Abort()
+			return nil, err
+		}
 	}
 
 	if err := downloadSelectedSwarmFiles(ctx, sess, selections, skipped, opts.Tracker); err != nil {
@@ -874,7 +882,37 @@ func PrepareDownload(ctx context.Context, groups []GroupedTarget, baseDestOrTmp 
 		return nil, err
 	}
 
-	return assembleStagedPlan(ctx, sess, selections, skipped, opts, true)
+	plan, err := assembleStagedPlan(ctx, sess, selections, skipped, opts, true)
+	if plan != nil {
+		plan.LeftOut = leftOut
+	}
+	return plan, err
+}
+
+// whatFits keeps the files that fit in room, and tells what the others take
+// and whether there are any left.
+func whatFits(selections []loadedTorrentSelection, room transfer.Room) (kept []loadedTorrentSelection, leftOut int64, some bool) {
+	type file struct{ sel, i int }
+	var all []file
+	for s, sel := range selections {
+		sel.selectedFiles, sel.selectedEntries = nil, nil
+		kept = append(kept, sel)
+		for i := range selections[s].selectedFiles {
+			all = append(all, file{s, i})
+		}
+	}
+	fit, leftOut := transfer.WhatFits(all, room, func(f file) transfer.Writing {
+		tf := selections[f.sel].selectedFiles[f.i]
+		return transfer.Writing{Size: max(0, tf.Length()-tf.BytesCompleted())}
+	})
+	for _, f := range fit {
+		k, from := &kept[f.sel], selections[f.sel]
+		k.selectedFiles = append(k.selectedFiles, from.selectedFiles[f.i])
+		if f.i < len(from.selectedEntries) {
+			k.selectedEntries = append(k.selectedEntries, from.selectedEntries[f.i])
+		}
+	}
+	return kept, leftOut, len(fit) > 0
 }
 
 // skipExistingFiles drops the selected files that skip reports as already at
@@ -983,7 +1021,7 @@ func PrepareStream(ctx context.Context, groups []GroupedTarget, opts BuildOption
 	stageFirst := opts.StageFirst || (opts.Reencode.Enabled && !opts.Reencode.HTTPInput)
 	if stageFirst {
 		// Every file stays in the stage until the upload ends.
-		if err := checkStageSpace(sess.StageDir, selectedBytes(selections)); err != nil {
+		if err := transfer.CheckRoom(sess.StageDir, selectedBytes(selections)); err != nil {
 			sess.Abort()
 			return nil, err
 		}
@@ -1159,7 +1197,7 @@ func buildDirectOpenStreamPlan(
 		}
 		need = max(need, left)
 	}
-	if err := checkStageSpace(sess.StageDir, need); err != nil {
+	if err := transfer.CheckRoom(sess.StageDir, need); err != nil {
 		return nil, err
 	}
 
@@ -1430,6 +1468,9 @@ func attachExtrasForSelections(
 	return plan
 }
 
+// roomEvery is how often a download looks whether the rest still fits.
+var roomEvery = 10 * time.Second
+
 func downloadSelectedSwarmFiles(
 	ctx context.Context,
 	sess *Session,
@@ -1503,6 +1544,7 @@ func downloadSelectedSwarmFiles(
 	markedDone := make(map[*torrent.File]bool, len(allFiles))
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
+	looked := time.Now() // at the disk
 
 	for {
 		if ctx.Err() != nil {
@@ -1510,6 +1552,13 @@ func downloadSelectedSwarmFiles(
 		}
 		if err := sess.StorageErr(); err != nil {
 			return err
+		}
+		if time.Since(looked) > roomEvery { // it takes hours, and other things use the disk
+			looked = time.Now()
+			left := bytesLeft(selections)
+			if room := transfer.RoomAt(sess.roomDir()); !room.Fits(left - left/64) {
+				return &transfer.NoRoomError{Dir: sess.roomDir(), Need: left, Room: room, Begun: true}
+			}
 		}
 		if tracker != nil && tracker.IsPaused() {
 			pausePriorities()
@@ -1658,7 +1707,7 @@ func waitTorrentSeedRatio(
 }
 
 // PlaceDownloadedFiles moves or links staged torrent files cleanly to destDir
-// according to plan.Items (used when Reencode is disabled for 0-copy placement).
+// according to plan.Items (used for what isn't re-encoded, for 0-copy placement).
 func PlaceDownloadedFiles(destDir string, prep *PreparedTorrentPlan, keepSourceForSeed bool, tracker *transfer.Tracker) error {
 	if prep == nil {
 		return nil

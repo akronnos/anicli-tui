@@ -512,11 +512,65 @@ func TestCheckSpace(t *testing.T) {
 		{5 * gb, false, false, true},
 		{5 * gb, true, false, false}, // finished ones wait on the remote
 	} {
-		warn, err := checkSpace(jobs, tc.avail, "/tmp", tc.remote)
+		warn, err := checkTemp(jobs, transfer.Room{Bytes: tc.avail}, "/tmp", tc.remote)
 		if (warn != "") != tc.warn || (err != nil) != tc.fail {
 			t.Errorf("%d GiB, remote %v: %q, %v", tc.avail/gb, tc.remote, warn, err)
 		}
 	}
+}
+
+// Merging to this device checks the disk before, and before each episode.
+func TestDownloadThatDoesNotFit(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	for _, n := range []string{"01", "02", "03"} {
+		makeVideo(t, filepath.Join(dir, "Show", "Show - "+n+".mkv"), "30", "jpn")
+		write(t, filepath.Join(dir, "leg", "Show - "+n+".srt"), strings.ReplaceAll(srt, "%", "oi"))
+	}
+	st, err := os.Stat(filepath.Join(dir, "Show", "Show - 01.mkv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := st.Size()
+	p := prepared(t, ctx, Options{
+		Video:   []string{filepath.Join(dir, "Show")},
+		Subs:    TrackSource{Targets: []string{filepath.Join(dir, "leg")}, Langs: []string{"por"}},
+		Resolve: player.ResolveOptions{TempDir: t.TempDir()},
+	})
+	dest := t.TempDir()
+	opts := DownloadOptions{DestDir: dest}
+	check := func(room int64, warn, fail bool) {
+		t.Helper()
+		w, err := p.CheckDownload(transfer.Room{Bytes: room}, opts)
+		if (w != "") != warn || (err != nil) != fail {
+			t.Errorf("with room for %d of %d: %q, %v", room, size, w, err)
+		}
+	}
+	check(size, false, true)
+	check(2*size, true, false)
+	check(4*size, false, false)
+	check(-1, false, false)
+
+	old := transfer.RoomAt
+	t.Cleanup(func() { transfer.RoomAt = old })
+	transfer.RoomAt = func(string) transfer.Room {
+		if done, _ := os.ReadDir(filepath.Join(dest, "Show")); len(done) == 2 {
+			return transfer.Room{Bytes: size / 2}
+		}
+		return transfer.Room{Bytes: 2 * size}
+	}
+	tracker := transfer.NewTracker("t", nil)
+	opts.Tracker = tracker
+	res, err := p.Download(ctx, opts)
+	var full *transfer.NoRoomError
+	if !errors.As(err, &full) || !full.Begun || full.Dir != dest || full.Need < size*9/10 || full.Need > size*11/10 {
+		t.Errorf("got %v", err)
+	}
+	if left, _ := os.ReadDir(filepath.Join(dest, "Show")); len(left) != 2 || len(res.Files) != 2 || len(res.Failed) != 1 || tracker.Snapshot().Stage != transfer.StageError {
+		t.Errorf("%d files there, %+v", len(left), res)
+	}
+	check(size/3, false, true) // one is missing
+	check(size*3/4, true, false)
 }
 
 func TestPrepareRejectsIncompleteRequests(t *testing.T) {
