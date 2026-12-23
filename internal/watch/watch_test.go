@@ -363,6 +363,7 @@ func TestWatchedOverTwoDays(t *testing.T) {
 	clk.wait(24 * time.Hour)
 	s = New(file, names("Sousou no Frieren")) // the next day, the app opened again
 	s.now = clk.now
+	t.Cleanup(func() { _ = s.Flush() })
 	e := s.Continuing()[0].Last
 	if e.Watched || math.Abs(e.Position-720) > 60 {
 		t.Fatalf("the next day: %+v", e)
