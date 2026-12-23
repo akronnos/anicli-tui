@@ -197,15 +197,16 @@ func (c *conn) read(r *request, last *chained) (status, []byte) {
 	if n <= 0 {
 		return stEndOfFile, nil
 	}
+	least := int(min(le.Uint32(r.body[32:]), maxRead)) // the client can't use less
 	b := make([]byte, 16+n)
-	got, err := h.readAt(b[16:], off)
+	got, err := h.readAt(b[16:], off, least)
 	if got == 0 {
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		if errors.Is(err, io.EOF) {
 			return stEndOfFile, nil
 		}
 		return statusOf(err), nil
 	}
-	if got < int(le.Uint32(r.body[32:])) { // less than the client can use
+	if got < least {
 		return stEndOfFile, nil
 	}
 	le.PutUint16(b[0:], 17)
@@ -214,9 +215,10 @@ func (c *conn) read(r *request, last *chained) (status, []byte) {
 	return ok, b[:16+got]
 }
 
-// readAt reads in a turn. The source stays open between reads, so those that
-// follow one another are one stream.
-func (h *handle) readAt(p []byte, off int64) (int, error) {
+// readAt reads in a turn, less than p if that takes long, but not less than
+// least. The source stays open between reads, so those that follow one another
+// are one stream.
+func (h *handle) readAt(p []byte, off int64, least int) (int, error) {
 	if h.rs == nil {
 		rs, err := h.srv.fs.Open(h.ctx, h.name)
 		if err != nil {
@@ -230,9 +232,15 @@ func (h *handle) readAt(p []byte, off int64) (int, error) {
 		}
 		h.pos = off
 	}
-	n, err := io.ReadFull(h.rs, p)
+	n, began := 0, time.Now()
+	var err error
+	for n < len(p) && err == nil && (n < max(1, least) || time.Since(began) < readTime) {
+		var more int
+		more, err = h.rs.Read(p[n:])
+		n += more
+	}
 	h.pos += int64(n)
-	if err != nil { // start over next time
+	if n < len(p) && err != nil { // start over next time
 		_ = h.rs.Close()
 		h.rs = nil
 	}

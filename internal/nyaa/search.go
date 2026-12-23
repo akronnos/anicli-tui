@@ -531,6 +531,9 @@ func FetchTorrentMeta(ctx context.Context, rawSource string, opts MetaOptions) (
 		return TorrentMeta{}, fmt.Errorf("baixar .torrent (%s): %w", spec.TorrentURL, ferr)
 
 	case SourceMagnet:
+		if m, _, known := knownMagnet(spec, rawSource); known {
+			return m, nil
+		}
 		return fetchMagnetMetaViaSwarm(ctx, spec.Magnet, "", rawSource, opts.MagnetTimeout)
 
 	case SourceTosho:

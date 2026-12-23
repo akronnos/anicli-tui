@@ -11,6 +11,7 @@
 package library
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -63,6 +64,10 @@ type Sources struct {
 	Password    string         // opens the .tar.enc containers
 	RcloneBin   string
 	RcloneFlags []string
+
+	// Torrents, of the lists and of what is being watched.
+	NyaaBaseURL              string
+	TempDir, FallbackTempDir string // where what is played of them goes
 }
 
 type Options struct {
@@ -99,6 +104,10 @@ type Server struct {
 	mu      sync.Mutex
 	entries map[string]*entry // by what they are, see intern
 	opened  map[*source]bool
+
+	// Held while asking what a torrent has. A swarm that nobody is in any
+	// more is asked for long, and the other torrents don't wait for that.
+	askSite, askSwarm chan struct{}
 }
 
 // Start turns the library on until ctx ends or Close.
@@ -128,15 +137,17 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 func serve(ctx context.Context, ln *player.Listener, opts Options) *Server {
 	sctx, cancel := context.WithCancel(ctx)
 	s := &Server{
-		opts:    opts,
-		ln:      ln,
-		streams: player.NewStreams(0, opts.OnBytes),
-		started: time.Now(),
-		ctx:     sctx,
-		cancel:  cancel,
-		done:    make(chan struct{}),
-		entries: make(map[string]*entry),
-		opened:  make(map[*source]bool),
+		opts:     opts,
+		ln:       ln,
+		streams:  player.NewStreams(0, opts.OnBytes),
+		started:  time.Now(),
+		ctx:      sctx,
+		cancel:   cancel,
+		done:     make(chan struct{}),
+		entries:  make(map[string]*entry),
+		opened:   make(map[*source]bool),
+		askSite:  make(chan struct{}, 4),
+		askSwarm: make(chan struct{}, 4),
 	}
 	s.share.Store(&ln.ShareHost)
 	if opts.Watch != nil {
@@ -203,6 +214,7 @@ type Stats struct {
 	Active int64 // files being read
 	Served int64 // bytes sent
 	Last   string
+	Swarm  string // of the torrents being read
 	Err    string // what went wrong in the last few minutes, if anything
 	Uptime time.Duration
 }
@@ -215,6 +227,17 @@ func (s *Server) Stats() Stats {
 	if t := s.trouble.Load(); t != nil && time.Since(t.at) < 5*time.Minute {
 		st.Err = t.err
 	}
+	for _, src := range s.sources() {
+		src.mu.Lock()
+		if src.torrent && src.lib != nil && src.refs > 0 {
+			if st.Swarm != "" {
+				st.Swarm += " · "
+			}
+			st.Swarm += src.lib.Status()
+			st.Err = cmp.Or(src.lib.Trouble(), st.Err)
+		}
+		src.mu.Unlock()
+	}
 	return st
 }
 
@@ -224,13 +247,17 @@ func SourcesOf(s config.Settings, client *anitsu.Client, password string) Source
 	if client == nil {
 		client = publicClient()
 	}
+	work := transfer.ReencodeOptionsFromSettings(s)
 	return Sources{
-		Client:      client,
-		RemoteDir:   s.DefaultRemote,
-		LocalDir:    s.DownloadDir,
-		Password:    password,
-		RcloneBin:   s.RcloneBin,
-		RcloneFlags: s.RcloneFlags,
+		Client:          client,
+		RemoteDir:       s.DefaultRemote,
+		LocalDir:        s.DownloadDir,
+		Password:        password,
+		RcloneBin:       s.RcloneBin,
+		RcloneFlags:     s.RcloneFlags,
+		NyaaBaseURL:     s.NyaaBaseURL,
+		TempDir:         work.TempDir,
+		FallbackTempDir: work.FallbackTempDir,
 	}
 }
 
@@ -315,13 +342,18 @@ func (s *Server) track(src *source) bool {
 	return true
 }
 
+// sources are those that were opened. Whoever opens one has its lock first,
+// so they are looked at without that of s.
+func (s *Server) sources() []*source {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.SortedFunc(maps.Keys(s.opened), func(a, b *source) int { return cmp.Compare(a.target, b.target) })
+}
+
 // Open are the targets of what apps read now or did a few minutes ago: while
 // it is paused a player asks for nothing.
 func (s *Server) Open() (targets []string) {
-	s.mu.Lock()
-	srcs := slices.Collect(maps.Keys(s.opened))
-	s.mu.Unlock() // whoever opens a source has its lock first
-	for _, src := range srcs {
+	for _, src := range s.sources() {
 		src.mu.Lock()
 		if src.lib != nil {
 			targets = append(targets, src.target)

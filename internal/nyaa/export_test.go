@@ -36,6 +36,14 @@ func Stretch(least, behind, margin, ends int64) (restore func()) {
 	return func() { playStretch, playBehind, playMargin, playEnds, playStep = a, b, c, d, e }
 }
 
+// Browse changes how much has to be read of a file for it to be played, and
+// how long it is after its last reader closed.
+func Browse(wanted int64, linger time.Duration) (restore func()) {
+	a, b := playWanted, playLinger
+	playWanted, playLinger = wanted, linger
+	return func() { playWanted, playLinger = a, b }
+}
+
 // KeepAskingEvery changes how often it is looked at whether data comes.
 func KeepAskingEvery(d time.Duration) (restore func()) {
 	old := playAskEvery

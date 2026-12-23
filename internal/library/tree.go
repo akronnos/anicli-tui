@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"path"
 	"slices"
@@ -24,6 +25,7 @@ type entry struct {
 
 	// Folders.
 	ttl  time.Duration // how long a listing is good for (0 = always ask, < 0 = forever)
+	wait time.Duration // how long to wait for the first one, from when it began (0 = as long as the request may)
 	list func(ctx context.Context) ([]child, error)
 
 	inside *entry // for containers, the folder with their entries as they are
@@ -48,9 +50,12 @@ type child struct {
 }
 
 type listing struct {
-	done chan struct{}
-	err  error
+	began time.Time
+	done  chan struct{}
+	err   error
 }
+
+var errSlow = errors.New("está demorando: abra de novo daqui a pouco")
 
 const (
 	// listTimeout bounds one listing. It outlives the request that asked for
@@ -74,28 +79,37 @@ func (e *entry) children(ctx context.Context, fresh bool) ([]child, error) {
 	}
 	c := e.call
 	if c == nil {
-		c = &listing{done: make(chan struct{})}
+		c = &listing{began: time.Now(), done: make(chan struct{})}
 		e.call = c
 		go e.refresh(c)
 	}
-	var patience <-chan time.Time
-	if e.known {
-		t := time.NewTimer(staleWait)
+	wait := staleWait
+	if !e.known {
+		wait = time.Until(c.began.Add(e.wait))
+	}
+	var enough <-chan time.Time
+	if e.known || e.wait > 0 {
+		t := time.NewTimer(wait)
 		defer t.Stop()
-		patience = t.C
+		enough = t.C
 	}
 	e.mu.Unlock()
 
+	slow := false
 	select {
 	case <-c.done:
-	case <-patience:
+	case <-enough:
+		slow = true
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.known {
+	switch {
+	case e.known:
 		return e.kids, nil
+	case slow:
+		return nil, errSlow
 	}
 	return nil, c.err
 }

@@ -35,10 +35,10 @@ func newLibraryCmd() *cobra.Command {
 			"ou WebDAV (mpvRex, Kodi, Infuse, nPlayer...) navega nela:\n\n" +
 			"  Anitsu, World Cloud   as nuvens\n" +
 			"  Backup                o remoto padrão; cada .tar.enc aparece como uma pasta\n" +
-			"  Listas                as listas salvas (menos os torrents)\n" +
+			"  Listas                as listas salvas, com os torrents delas\n" +
 			"  Baixados              a pasta de downloads\n\n" +
-			"Os vídeos tocam direto da fonte, com busca, sem gravar nada em disco. Na TUI, a\n" +
-			"tecla B faz o mesmo.\n\n" +
+			"Os vídeos tocam direto da fonte, com busca, sem gravar nada em disco; só os de\n" +
+			"torrents passam pela pasta temporária. Na TUI, a tecla B faz o mesmo.\n\n" +
 			"Prefira SMB: no mpvRex, só nele há próximo e anterior e o episódio seguinte\n" +
 			"começa sozinho. A senha pedida pelo app é criada na primeira vez e não é a dos\n" +
 			"contêineres (essa vem de ANICLI_PASSWORD, default_password ou --ask-password).\n" +
@@ -141,7 +141,11 @@ func newLibraryCmd() *cobra.Command {
 					}
 					trouble = st.Err
 					if st.Served > 0 || st.Active > 0 {
-						status.Set(formatPlayStats(player.Stats{Active: st.Active, BytesServed: st.Served, Source: st.Last}, speed))
+						what := st.Last
+						if st.Swarm != "" {
+							what += " · " + st.Swarm
+						}
+						status.Set(formatPlayStats(player.Stats{Active: st.Active, BytesServed: st.Served, Source: what}, speed))
 					}
 				}
 			}

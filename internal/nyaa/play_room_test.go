@@ -579,3 +579,208 @@ func TestStreamFreesWhatItSent(t *testing.T) {
 		}
 	}
 }
+
+// browse opens a torrent for an app that looks into files: who reads 6 MiB of
+// one is playing it.
+func browse(t *testing.T, n, size int, dir string, linger time.Duration) *playTest {
+	t.Helper()
+	t.Cleanup(nyaa.LookAtTheDiskEvery(time.Hour)) // it doesn't take a look for a file to be fetched
+	t.Cleanup(nyaa.KeepAskingEvery(20 * time.Millisecond))
+	t.Cleanup(nyaa.Browse(6*mib, linger))
+	return openPlayback(t, episodes(n, size), dir, nyaa.PlaybackOptions{Browsed: true, MustFit: true})
+}
+
+// look reads n bytes of episode i, and has all come that an app that only
+// looks into it has fetched.
+func (p *playTest) look(i, n int) {
+	p.t.Helper()
+	r := p.open(i)
+	if _, err := io.ReadFull(r, make([]byte, n)); err != nil {
+		p.t.Fatal(err)
+	}
+	p.until("what is ahead is there", func() bool { return p.Files[i].BytesCompleted() >= int64(n)+4*mib-64<<10 })
+	_ = r.Close()
+}
+
+// little fails if more was fetched of episode i than an app that only looks
+// into it needs.
+func (p *playTest) little(i int) {
+	p.t.Helper()
+	time.Sleep(300 * time.Millisecond) // more would come at once
+	if n := p.Files[i].BytesCompleted(); n > 12*mib {
+		p.t.Errorf("%d MiB of episode %d were fetched", n/mib, i+1)
+	}
+}
+
+// Apps make thumbnails of the files in a folder. That doesn't fetch them, but
+// playing one does.
+func TestBrowsedFilesAreFetchedOncePlayed(t *testing.T) {
+	p := browse(t, 3, 40*mib, t.TempDir(), time.Minute)
+	r := p.open(0)
+	defer r.Close()
+	for _, off := range []int64{0, p.Files[0].Size - 1000, 20 * mib} { // what a thumbnail takes
+		if _, err := r.Seek(off, io.SeekStart); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(r, make([]byte, 1000)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.touch(1)
+	p.little(1)
+	p.little(0)
+
+	for off := 20*int64(mib) + 1000; off < 27*mib; off += mib / 2 { // it goes on from there
+		if _, err := io.ReadFull(r, make([]byte, mib/2)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	whole := func(i int) func() bool {
+		return func() bool { return p.Files[i].BytesCompleted() == p.Files[i].Size }
+	}
+	p.until("the one that is played is there whole", whole(0))
+	p.little(1)
+	if n := p.Files[2].BytesCompleted(); n > mib {
+		t.Errorf("%d MiB came of an episode that nobody opened", n/mib)
+	}
+	// Players open a file anew at each jump.
+	p.slow()
+	r2 := p.open(2)
+	if _, err := io.ReadFull(r2, make([]byte, 7*mib)); err != nil {
+		t.Fatal(err)
+	}
+	_ = r2.Close()
+	p.seed.SetRateLimiters(nil, nil)
+	p.touch(2)
+	p.until("the one that was played is there whole, too", whole(2))
+}
+
+// Nobody says that a file isn't played any more, so that is when nobody read
+// it for a while.
+func TestBrowsedFilesAreLeftAlone(t *testing.T) {
+	p := browse(t, 2, 40*mib, t.TempDir(), 600*time.Millisecond)
+	p.slow()
+	r := p.open(0)
+	if _, err := io.ReadFull(r, make([]byte, 7*mib)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(800 * time.Millisecond) // paused
+	if !p.Files[0].Started() {
+		t.Error("it was left with a reader open")
+	}
+	_ = r.Close()
+	time.Sleep(200 * time.Millisecond)
+	if !p.Files[0].Started() {
+		t.Error("it was left as soon as its reader closed")
+	}
+	p.until("it is left", func() bool { return !p.Files[0].Started() })
+	p.seed.SetRateLimiters(nil, nil)
+	time.Sleep(200 * time.Millisecond) // what was asked for comes
+	n := p.Files[0].BytesCompleted()
+	time.Sleep(400 * time.Millisecond)
+	if now := p.Files[0].BytesCompleted(); now != n || n > 36*mib {
+		t.Errorf("%d MiB were there, now %d MiB", n/mib, now/mib)
+	}
+	setRoom(t, func(string) transfer.Room { return transfer.Room{Bytes: 1000} })
+	if _, err := p.Files[0].Open(p.ctx); err == nil {
+		t.Error("it was opened again without looking whether it fits")
+	}
+	setRoom(t, func(string) transfer.Room { return transfer.Room{Bytes: -1} })
+	p.touch(0) // looking into it again doesn't make it one that is played
+	time.Sleep(300 * time.Millisecond)
+	if now := p.Files[0].BytesCompleted(); now == p.Files[0].Size {
+		t.Error("it was fetched whole")
+	}
+	p.play(0)
+	if n := p.Files[1].BytesCompleted(); n > mib {
+		t.Errorf("%d MiB came of the other one", n/mib)
+	}
+
+	// Players that are told what to play don't open files to look into them.
+	p = openPlayback(t, episodes(1, 20*mib), t.TempDir(), nyaa.PlaybackOptions{})
+	p.slow()
+	p.touch(0)
+	time.Sleep(time.Second)
+	p.seed.SetRateLimiters(nil, nil)
+	p.until("it is there whole", func() bool { return p.Files[0].BytesCompleted() == p.Files[0].Size })
+}
+
+// Thumbnails of a whole batch don't fill the disk: what came for them is
+// deleted, the oldest first, but not for them what is played.
+func TestBrowsingOnASmallDisk(t *testing.T) {
+	d := newSmallDisk(t, 44*mib)
+	t.Cleanup(nyaa.LeaveFree(2 * mib))
+	p := browse(t, 12, 20*mib, d.dir, time.Minute)
+	most := int64(0)
+	for i := range p.Files {
+		p.look(i, 100)
+		most = max(most, d.taken(""))
+	}
+	if most > 40*mib {
+		t.Errorf("looking into 12 episodes took %d MiB", most/mib)
+	}
+	r := p.open(3)
+	defer r.Close()
+	p.rest(r, 3, 0)
+	for i := 4; i < 12; i++ {
+		p.look(i, 100)
+		if n := p.Files[3].BytesCompleted(); n != p.Files[3].Size {
+			t.Fatalf("%d bytes are left of the one that is read", n)
+		}
+		if n := d.taken(""); n > 44*mib {
+			t.Errorf("it all takes %d MiB", n/mib)
+		}
+	}
+}
+
+// Looking into an episode takes its room besides the rest of the one that is
+// played.
+func TestBrowsingWhileAnotherComes(t *testing.T) {
+	d := newSmallDisk(t, 40*mib)
+	t.Cleanup(nyaa.LeaveFree(2 * mib))
+	p := browse(t, 4, 20*mib, d.dir, time.Minute)
+	for i := 1; i < 4; i++ {
+		p.look(i, 100)
+	}
+	p.slow()
+	r := p.open(0)
+	defer r.Close()
+	if _, err := io.ReadFull(r, make([]byte, 7*mib)); err != nil {
+		t.Fatal(err)
+	}
+	if n := p.Files[1].BytesCompleted(); n == 0 {
+		t.Fatal("the room of the first was needed already")
+	}
+	r1 := p.open(3)
+	defer r1.Close()
+	if n := p.Files[1].BytesCompleted(); n > 64<<10 { // the others keep the pieces they share with it
+		t.Errorf("%d bytes are left of the one that was left first", n)
+	}
+}
+
+// Whoever opens the episode that is played once more, as players do for each
+// jump, still plays it: that the disk fills up is noticed.
+func TestBrowsedFileOnADiskThatFillsUp(t *testing.T) {
+	d := newSmallDisk(t, 200*mib)
+	t.Cleanup(nyaa.LeaveFree(2 * mib))
+	t.Cleanup(nyaa.NoHoles())
+	t.Cleanup(nyaa.LookAtTheDiskEvery(60 * time.Millisecond))
+	t.Cleanup(nyaa.Browse(6*mib, time.Minute))
+	p := openPlayback(t, episodes(1, 40*mib), d.dir, nyaa.PlaybackOptions{Browsed: true, MustFit: true})
+	p.slow()
+	r := p.open(0)
+	if _, err := io.ReadFull(r, make([]byte, 7*mib)); err != nil {
+		t.Fatal(err)
+	}
+	_ = r.Close()
+	r = p.open(0)
+	defer r.Close()
+	if _, err := r.Seek(30*mib, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(r, make([]byte, 100)); err != nil {
+		t.Fatal(err)
+	}
+	d.size.Store(0)
+	p.until("it says that the disk is full", func() bool { return p.Trouble() != "" })
+}

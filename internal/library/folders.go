@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +30,14 @@ const (
 	localTTL  = 5 * time.Second
 )
 
+// What describes a torrent may be slow to come, or gone. A list is shown
+// without the torrents that take longer than torrentWait, which is less than
+// apps wait for a list, and one that failed is asked for again later.
+var (
+	torrentWait  = 8 * time.Second
+	torrentRetry = time.Minute
+)
+
 const containerExt = ".tar.enc"
 
 // continuing is an anime being watched, for the folder "Continuar
@@ -48,8 +57,8 @@ const (
 	continueFor    = 90 * 24 * time.Hour
 )
 
-// beingWatched lists what goes in "Continuar assistindo". Torrents are left
-// out, as everywhere in the library, and so is what this device doesn't have.
+// beingWatched lists what goes in "Continuar assistindo", without what this
+// device doesn't have.
 func (s *Server) beingWatched() []continuing {
 	if s.opts.Watch == nil {
 		return nil
@@ -59,7 +68,7 @@ func (s *Server) beingWatched() []continuing {
 		if len(out) == continueMax || time.Since(c.Last.At) > continueFor {
 			break
 		}
-		if kind, _, _, ok := player.Locate(c.Last.Target); !ok || kind == player.SourceTorrent || c.Last.Dir == "" || c.Away {
+		if c.Last.Dir == "" || c.Away {
 			continue
 		}
 		out = append(out, continuing{Anime: c.Anime, Dir: c.Last.Dir, From: c.Last.Name(), After: c.Next(), At: c.Last.At})
@@ -258,16 +267,63 @@ func (s *Server) container(target string, size int64, parts int, total int64, mo
 	})
 }
 
-// continuing lists a folder for each anime being watched.
-func (s *Server) continuing(context.Context) ([]child, error) {
-	var out []child
-	for _, c := range s.beingWatched() {
+// torrent is a folder that only has what is in the torrent: its file, or the
+// folder of its files. Listing it doesn't join the torrent, opening a file
+// does.
+func (s *Server) torrent(target string) *entry {
+	return s.intern("torrent\x00"+target, func() *entry {
+		src := s.source(target, 0)
+		src.torrent = true
+		turns := s.askSite
+		if strings.Contains(target, "magnet:") {
+			turns = s.askSwarm
+		}
+		var failed error // of the last listing: there is one at a time
+		var at time.Time
+		e := s.folder(-1, func(ctx context.Context) ([]child, error) {
+			if failed != nil && time.Since(at) < torrentRetry {
+				return nil, failed
+			}
+			select {
+			case turns <- struct{}{}:
+				defer func() { <-turns }()
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			lib, err := src.resolve(ctx, true)
+			if err != nil {
+				failed, at = s.note(err), time.Now()
+				return nil, err
+			}
+			defer lib.Close()
+			return src.folders(lib.Items, time.Time{}).kids, nil
+		})
+		e.wait = torrentWait
+		return e
+	})
+}
+
+// continuing lists a folder for each anime being watched. The episodes of a
+// torrent are all there are, so one watched to its end isn't gone on with.
+func (s *Server) continuing(ctx context.Context) ([]child, error) {
+	being := s.beingWatched()
+	out := make([]child, len(being))
+	var wg sync.WaitGroup
+	for i, c := range being {
 		key := "continue\x00" + c.Dir + "\x00" + c.From + "\x00" + strconv.FormatBool(c.After)
-		out = append(out, child{real: c.Anime, mod: c.At, entry: s.intern(key, func() *entry {
+		out[i] = child{real: c.Anime, mod: c.At, entry: s.intern(key, func() *entry {
 			return s.folder(0, func(ctx context.Context) ([]child, error) { return s.goingOn(ctx, c) })
-		})})
+		})}
+		if kind, _, _, _ := player.Locate(c.Dir); kind == player.SourceTorrent && c.After {
+			wg.Go(func() {
+				if next, err := out[i].children(ctx, false); err == nil && len(next) == 0 {
+					out[i].entry = nil
+				}
+			})
+		}
 	}
-	return out, nil
+	wg.Wait()
+	return slices.DeleteFunc(out, func(c child) bool { return c.entry == nil }), nil
 }
 
 // goingOn lists the files of c's folder from the one to go on with: what
@@ -277,8 +333,11 @@ func (s *Server) goingOn(ctx context.Context, c continuing) ([]child, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !dir.dir {
-		return nil, fs.ErrNotExist
+	if !dir.dir { // a torrent of one file
+		if c.After {
+			return nil, nil
+		}
+		return []child{dir}, nil
 	}
 	kids, err := dir.children(ctx, false)
 	if err != nil {
@@ -323,15 +382,18 @@ func (s *Server) savedLists(context.Context) ([]child, error) {
 }
 
 // targets finds what the lines of a list point to, in their order. What is
-// gone is left out, and so are torrents: they only download when asked to.
+// gone is left out. A torrent that takes long is there the next time.
 func (s *Server) targets(ctx context.Context, targets []string) []child {
 	found := make([]child, len(targets))
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, 4)
 	for i, t := range targets {
 		wg.Go(func() {
-			slots <- struct{}{}
-			defer func() { <-slots }()
+			// Torrents take turns by themselves, and so don't hold up the rest.
+			if kind, _, _, _ := player.Locate(t); kind != player.SourceTorrent {
+				slots <- struct{}{}
+				defer func() { <-slots }()
+			}
 			if c, err := s.target(ctx, t); err == nil {
 				found[i] = c
 			}
@@ -382,20 +444,34 @@ func (s *Server) target(ctx context.Context, target string) (child, error) {
 		if inner == "" || c.inside == nil {
 			return c, nil
 		}
-		at := c.inside
-		for _, seg := range strings.Split(strings.Trim(inner, "/"), "/") {
-			if !at.dir {
-				return child{}, fs.ErrNotExist
-			}
-			var err error
-			if c, err = at.findReal(ctx, seg); err != nil {
-				return child{}, err
-			}
-			at = c.entry
+		return c.inside.within(ctx, inner)
+	case player.SourceTorrent:
+		top, err := s.torrent(paths.FormatNyaaTarget(src, "")).children(ctx, false)
+		switch {
+		case err != nil:
+			return child{}, err
+		case len(top) != 1:
+			return child{}, fs.ErrNotExist
+		case inner == "" || !top[0].dir && top[0].real == inner:
+			return top[0], nil
 		}
-		return c, nil
+		return top[0].within(ctx, inner)
 	}
-	return child{}, errors.ErrUnsupported
+	return child{}, fs.ErrNotExist
+}
+
+// within finds what is at the path p inside the folder e.
+func (e *entry) within(ctx context.Context, p string) (c child, err error) {
+	for _, seg := range strings.Split(strings.Trim(p, "/"), "/") {
+		if !e.dir {
+			return child{}, fs.ErrNotExist
+		}
+		if c, err = e.findReal(ctx, seg); err != nil {
+			return child{}, err
+		}
+		e = c.entry
+	}
+	return c, nil
 }
 
 // isFileName tells the files of a list from its folders, whose names may

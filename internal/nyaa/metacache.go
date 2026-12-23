@@ -106,6 +106,18 @@ func cachedSwarmMeta(infoHash string) (*metainfo.MetaInfo, []byte) {
 	return mi, raw
 }
 
+// knownMagnet describes the torrent of a magnet from what an earlier peek or
+// session got from its swarm.
+func knownMagnet(spec SourceSpec, rawSource string) (TorrentMeta, *metainfo.MetaInfo, bool) {
+	mi, raw := cachedSwarmMeta(ExtractInfoHash(spec.Magnet))
+	if mi == nil {
+		return TorrentMeta{}, nil, false
+	}
+	m, err := metaFromTorrentBytes(raw, rawSource, "")
+	m.Magnet = spec.Magnet
+	return m, mi, err == nil
+}
+
 // withMagnetTrackers adds the trackers of a magnet link to mi.
 func withMagnetTrackers(mi *metainfo.MetaInfo, magnetURI string) {
 	m, err := metainfo.ParseMagnetUri(magnetURI)

@@ -6,6 +6,7 @@ import (
 	"crypto/rc4"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"io"
 	"io/fs"
 	"math/rand/v2"
@@ -491,6 +492,118 @@ func TestOneSourceUntilClosed(t *testing.T) {
 	c.do(ok, cmdClose, closeBody(id))
 	if o, cl := files.opened.Load(), files.closed.Load(); o != 1 || cl != 1 {
 		t.Errorf("after it: %d opened, %d closed", o, cl)
+	}
+}
+
+// slowly gives a file as it comes: so much, and more each time it is told to,
+// or an error (0). The end comes along with the last bytes.
+type slowly struct {
+	tree
+	came   chan int
+	opened atomic.Int32
+}
+
+type slowFile struct {
+	*bytes.Reader
+	came chan int
+	here int
+}
+
+func (*slowFile) Close() error { return nil }
+
+func (f *slowFile) Read(p []byte) (int, error) {
+	if f.here == 0 {
+		if f.here = <-f.came; f.here == 0 {
+			return 0, errors.New("the swarm is gone")
+		}
+	}
+	n, err := f.Reader.Read(p[:min(len(p), f.here)])
+	f.here -= n
+	if f.Len() == 0 {
+		err = io.EOF
+	}
+	return n, err
+}
+
+func (s *slowly) Open(_ context.Context, name string) (io.ReadSeekCloser, error) {
+	s.opened.Add(1)
+	return &slowFile{Reader: bytes.NewReader(s.tree[name]), came: s.came}, nil
+}
+
+// Clients give up on a read after a while. One that takes long is answered
+// with what came, unless the client has no use for so little.
+func TestSlowReadsAnswerWithWhatCame(t *testing.T) {
+	old := readTime
+	readTime = 100 * time.Millisecond
+	t.Cleanup(func() { readTime = old })
+	data := content(10_000)
+	files := &slowly{tree: tree{"": nil, "ep.mkv": data}, came: make(chan int, 10)}
+	c := dial(t, files)
+	c.signIn(ok, "senha")
+	c.connect()
+	id := c.open("ep.mkv")
+	read := func(off int64, least uint32) (got []byte, took time.Duration) {
+		t.Helper()
+		body := readBody(id, off, 5000)
+		le.PutUint32(body[32:], least)
+		began := time.Now()
+		msg := c.do(ok, cmdRead, body)
+		return msg[headerLen+16:], time.Since(began)
+	}
+	later := func(all ...int) {
+		go func() {
+			time.Sleep(200 * time.Millisecond)
+			for _, n := range all {
+				files.came <- n
+			}
+		}()
+	}
+	want := func(got []byte, from, n int) {
+		t.Helper()
+		if !bytes.Equal(got, data[from:from+n]) {
+			t.Errorf("from %d: %d bytes, want %d", from, len(got), n)
+		}
+	}
+
+	// More than one piece came in time.
+	files.came <- 1000
+	files.came <- 500
+	later(700)
+	got, took := read(0, 1)
+	want(got, 0, 2200) // the last of them ended the wait
+	if took < 150*time.Millisecond {
+		t.Errorf("answered after %s", took)
+	}
+	// Nothing came in time: there is nothing to answer with before it does.
+	later(300)
+	got, _ = read(2200, 0)
+	want(got, 2200, 300)
+	// A client that needs more than that waits for it.
+	later(1200, 1200)
+	got, _ = read(2500, 1600)
+	want(got, 2500, 2400)
+	// All that was asked for came at once.
+	files.came <- 5000
+	got, took = read(5000, 5000)
+	want(got, 5000, 5000)
+	if took > 90*time.Millisecond {
+		t.Errorf("answered after %s", took)
+	}
+	// It is one source from the start, also after the end. One that fails is
+	// opened anew.
+	later(100)
+	got, _ = read(0, 1)
+	want(got, 0, 100)
+	if n := files.opened.Load(); n != 1 {
+		t.Errorf("opened %d times", n)
+	}
+	files.came <- 0
+	c.do(stUnsuccessful, cmdRead, readBody(id, 100, 100))
+	later(100)
+	got, _ = read(100, 1)
+	want(got, 100, 100)
+	if n := files.opened.Load(); n != 2 {
+		t.Errorf("opened %d times after an error", n)
 	}
 }
 

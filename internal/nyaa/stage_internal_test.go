@@ -385,6 +385,12 @@ func TestSwarmMetadataDiskCache(t *testing.T) {
 	if got, _ := cachedSwarmMeta(ih); got == nil {
 		t.Fatal("metadata in the cache dir should be found")
 	}
+	// So its magnet tells what it has without joining the swarm.
+	magnet := "magnet:?xt=urn:btih:" + ih + "&tr=http://127.0.0.1:1/announce"
+	m, err := FetchTorrentMeta(t.Context(), "nyaa:"+magnet, MetaOptions{MagnetTimeout: time.Millisecond})
+	if err != nil || len(m.Files) != 1 || m.Files[0].DisplayPath != "ep01.mkv" || m.Magnet != magnet {
+		t.Errorf("its magnet = %+v, %v", m, err)
+	}
 	// A file that doesn't hash to its name is ignored.
 	other := strings.Repeat("0", 40)
 	if err := os.WriteFile(filepath.Join(dir, other+".torrent"), raw, 0o644); err != nil {

@@ -192,6 +192,9 @@ func (m *Model) viewLibraryModal(w, h, boxW, innerW int) string {
 		if st.Last != "" {
 			lines = append(lines, styleDim.Render(truncW("» "+st.Last, innerW)))
 		}
+		if st.Swarm != "" {
+			say(styleDim, st.Swarm)
+		}
 	}
 	if st.Err != "" { // apps rarely say why
 		say(styleAmber, "⚠ "+st.Err)

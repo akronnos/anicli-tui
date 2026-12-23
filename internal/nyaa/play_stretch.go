@@ -42,6 +42,7 @@ type playReader struct {
 	at    atomic.Int64 // what it reads next; -1 until it reads
 	limit atomic.Int64 // up to where it may have the file fetched
 	plays bool         // it read enough there to be playing, not looking something up; guarded by pb.mu
+	wants bool         // it read so much in one go that its file is played
 	busy  sync.Mutex   // held while it reads
 
 	pos  int64 // what it reads next, or where it was put
@@ -114,6 +115,10 @@ func (r *playReader) Read(b []byte) (int, error) {
 		pf.pb.mu.Lock()
 		r.plays = true
 		pf.pb.mu.Unlock()
+	}
+	if !r.wants && r.run >= playWanted {
+		r.wants = true
+		pf.want()
 	}
 	if begins || r.plays && r.pos-r.told >= playStep {
 		r.told = r.pos

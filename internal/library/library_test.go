@@ -627,7 +627,6 @@ func TestContinueWatching(t *testing.T) {
 
 	ep2 := filepath.Join(show, "ep02.mkv")
 	store.Put(watch.Episode{Anime: "Sousou no Frieren", Rel: "S1/ep02.mkv", Target: ep2, Dir: show, At: time.Now().Add(-time.Hour)})
-	store.Put(watch.Episode{Anime: "Torrent", Rel: "ep01.mkv", Target: "nyaa:1|ep01.mkv", Dir: "nyaa:1", At: time.Now()})
 	store.Put(watch.Episode{Anime: "On another device", Rel: "ep01.mkv", Target: "/home/other/Anime/ep01.mkv", Dir: "/home/other/Anime", At: time.Now()})
 	l.wantLs("/", "Continuar assistindo/", "Baixados/")
 	l.wantLs("/Continuar assistindo", "Sousou no Frieren/")

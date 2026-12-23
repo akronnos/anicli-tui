@@ -65,6 +65,10 @@ const (
 	answerTime = 25 * time.Second
 )
 
+// readTime is after how long a read is answered with what came until then,
+// instead of all that was asked for: torrents may start slowly.
+var readTime = 10 * time.Second
+
 const (
 	cmdNegotiate = iota
 	cmdSessionSetup

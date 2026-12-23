@@ -640,17 +640,11 @@ func resolveGroupInputs(
 			} else if fetched.Magnet != "" {
 				entry.needsDHT = magnetNeedsDHT(fetched.Magnet)
 			}
-		} else if mi, raw := cachedSwarmMeta(ExtractInfoHash(spec.Magnet)); mi != nil {
-			// Metadata an earlier peek or session already got from the swarm.
-			if m, merr := metaFromTorrentBytes(raw, grp.Source, ""); merr == nil {
-				withMagnetTrackers(mi, spec.Magnet)
-				m.Magnet = spec.Magnet
-				entry.meta = m
-				entry.mi = mi
-				entry.needsDHT = !metaInfoHasTrackers(mi)
-			} else {
-				entry.needsDHT = magnetNeedsDHT(spec.Magnet)
-			}
+		} else if m, mi, known := knownMagnet(spec, grp.Source); known {
+			withMagnetTrackers(mi, spec.Magnet)
+			entry.meta = m
+			entry.mi = mi
+			entry.needsDHT = !metaInfoHasTrackers(mi)
 		} else {
 			entry.needsDHT = magnetNeedsDHT(spec.Magnet)
 		}

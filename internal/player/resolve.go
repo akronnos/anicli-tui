@@ -52,6 +52,7 @@ type ResolveOptions struct {
 	TorrentPeers      []torrent.PeerInfo // direct peers (tests)
 	DisableTorrentNet bool               // no DHT/trackers (tests)
 	HeadersOnly       bool               // the files are only looked at: torrents fetch just what is read
+	Browsed           bool               // apps browse the files, and play some of them: see nyaa.PlaybackOptions
 	ListOnly          bool               // only which files there are: torrents aren't joined, and their files can't be read
 }
 
@@ -631,7 +632,7 @@ func resolveNyaa(ctx context.Context, lib *Library, targets []string, opts Resol
 	if opts.ListOnly {
 		return listNyaa(ctx, groups, opts)
 	}
-	play := opts.Pick == nil && !opts.HeadersOnly // merges see for themselves what fits
+	play := (opts.Pick == nil || opts.Browsed) && !opts.HeadersOnly // merges see for themselves what fits
 	opts.status(fmt.Sprintf("Conectando ao swarm (%d torrent(s))...", len(groups)))
 	pb, err := nyaa.OpenPlayback(ctx, groups, nyaa.PlaybackOptions{
 		BaseURL:         opts.NyaaBaseURL,
@@ -642,6 +643,7 @@ func resolveNyaa(ctx context.Context, lib *Library, targets []string, opts Resol
 		Tracker:         opts.Tracker,
 		HeadersOnly:     opts.HeadersOnly,
 		MustFit:         play,
+		Browsed:         opts.Browsed,
 	})
 	if err != nil {
 		return nil, err

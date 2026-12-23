@@ -38,6 +38,10 @@ var (
 	playRoomLeft int64 = 256 << 20
 
 	playAskEvery = 500 * time.Millisecond // between two looks at whether data comes
+
+	// Of apps that open files only to look into them (PlaybackOptions.Browsed).
+	playWanted int64 = 16 << 20    // who reads this much in one go is playing it
+	playLinger       = time.Minute // after this long without readers it isn't played any more
 )
 
 // PlaybackOptions configures an on-demand BitTorrent session that serves
@@ -56,6 +60,10 @@ type PlaybackOptions struct {
 	// MustFit refuses to open files that don't fit on the disk. Without it
 	// they are read for as long as there is room.
 	MustFit bool
+	// Browsed is for apps that open files to make thumbnails of them, and
+	// don't say when they are done: the rest of a file is fetched only while
+	// it is being played.
+	Browsed bool
 }
 
 // PlaybackFile is one selected torrent file that can be read with seeking.
@@ -72,6 +80,8 @@ type PlaybackFile struct {
 
 	// Guarded by pb.mu.
 	readers []*playReader // open
+	closed  time.Time     // when the last one closed
+	wanted  bool          // all of it is to be fetched, as it is played and not only looked into
 	whole   bool          // all of it is fetched, not only what its readers are about to read
 	kept    bool          // what the stage has of it stays there
 	left    int           // which one it was of those the player left; 0 while it is played
@@ -125,6 +135,7 @@ func (pf *PlaybackFile) acquire(r *playReader) error {
 	pf.discard = false
 	pf.kept, pf.left, pf.dropped = true, 0, time.Time{}
 	pf.started.Store(!pb.headersOnly)
+	pf.wanted = pf.wanted || !pb.browsed
 	if old := pb.current; old != pf {
 		pb.current = pf
 		if old != nil && len(old.readers) == 0 {
@@ -152,6 +163,7 @@ func (pf *PlaybackFile) releaseReader(r *playReader) {
 	if len(pf.readers) > 0 {
 		return
 	}
+	pf.closed = time.Now()
 	if pb.current != pf {
 		pf.leave()
 	}
@@ -170,9 +182,29 @@ func (pf *PlaybackFile) played() bool { return len(pf.readers) > 0 || pf.pb.curr
 func (pf *PlaybackFile) leave() {
 	pf.pb.leaves++
 	pf.left = pf.pb.leaves
+	pf.wanted = false
 	pf.started.Store(false)
 	pf.fetchAll(false)
 	pf.ask(nil)
+}
+
+// want has the rest of pf fetched, now that it is played.
+func (pf *PlaybackFile) want() {
+	pf.pb.mu.Lock()
+	defer pf.pb.mu.Unlock()
+	if !pf.wanted {
+		pf.wanted = true
+		pf.pb.fit()
+	}
+}
+
+// letGo leaves the file that a browsing app closed a while ago, and may never
+// open again. Callers hold p.mu.
+func (p *Playback) letGo() {
+	if pf := p.current; p.browsed && pf != nil && len(pf.readers) == 0 && time.Since(pf.closed) > playLinger {
+		p.current = nil
+		pf.leave()
+	}
 }
 
 // Discard deletes what the stage holds of the file, now or as soon as its
@@ -266,8 +298,9 @@ type Playback struct {
 	done      chan struct{} // closed by Close
 	look      chan struct{} // asks for a look at the disk before its time
 
-	headersOnly, mustFit bool
-	parts                bool // the disk gives back parts of files, so a stretch of one can be played
+	headersOnly, mustFit, browsed bool
+
+	parts bool // the disk gives back parts of files, so a stretch of one can be played
 
 	// What there is no room for. It is read without mu, which is held while
 	// the disk answers.
@@ -318,7 +351,7 @@ func OpenPlayback(ctx context.Context, groups []GroupedTarget, opts PlaybackOpti
 		return nil, err // stage dir already removed
 	}
 	pb := &Playback{
-		sess: sess, headersOnly: opts.HeadersOnly, mustFit: opts.MustFit,
+		sess: sess, headersOnly: opts.HeadersOnly, mustFit: opts.MustFit, browsed: opts.Browsed,
 		parts: !opts.HeadersOnly && freesParts(sess.StageDir),
 		done:  make(chan struct{}), look: make(chan struct{}, 1),
 		came: make(map[*torrent.Torrent]int64),
@@ -367,7 +400,10 @@ func (p *Playback) watch(every time.Duration) {
 			return
 		case <-asks.C:
 			p.mu.Lock()
-			p.keepAsking()
+			if !p.closed {
+				p.letGo()
+				p.keepAsking()
+			}
 			p.mu.Unlock()
 			continue
 		case <-looks.C:
@@ -387,9 +423,6 @@ func (p *Playback) watch(every time.Duration) {
 // keepAsking has peers asked again for what is wanted if nothing came since the
 // last time. Callers hold p.mu.
 func (p *Playback) keepAsking() {
-	if p.closed {
-		return
-	}
 	for _, t := range p.torrents {
 		st := t.Stats()
 		if n := st.BytesReadUsefulData.Int64(); n != p.came[t] {
@@ -535,13 +568,17 @@ func (p *Playback) fit() {
 		return
 	}
 	var played []*PlaybackFile
-	var need int64
+	var need, looked int64 // looked: of files that are only looked into
 	cut := false
 	for _, pf := range p.Files {
-		if pf.played() {
+		switch {
+		case !pf.played():
+		case pf.wanted:
 			played = append(played, pf)
 			need += pf.missing()
 			cut = cut || pf.cut
+		default:
+			looked += min(pf.missing(), 2*playWanted)
 		}
 		if time.Since(pf.dropped) < 10*time.Second { // pieces that were on their way or being checked have come in
 			pf.drop()
@@ -550,8 +587,11 @@ func (p *Playback) fit() {
 	// A file that isn't there whole any more goes on being played that way.
 	reach, moving, note := reachAll, cut, ""
 	var stopped *error
+	if need == 0 && looked > 0 {
+		p.makeRoom(looked)
+	}
 	if need > 0 {
-		most := need
+		most := need + looked
 		if cut {
 			most += playRoomLeft + playMargin
 		}

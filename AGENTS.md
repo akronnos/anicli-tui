@@ -26,6 +26,7 @@
 - Setting default password
 - Default remote cloud path
 - option to spread the backup over several remotes, shown together
+- the phone library also has the torrents of the saved lists and those being watched: listing them joins no swarm, at most three are open at once (`internal/library/source.go`), and a file is fetched whole only once it is played, not for a thumbnail (`Browsed` in `internal/nyaa/play.go`)
 - watch progress (TUI, `play`, the phone library), "continue watching" and MAL updates that ask first. The app sync adds up what each device knows and overwrites nothing (`internal/watch/sync.go`)
 - episodes marked as watched by hand (`b` in the lists, `b` and `u` in the "continue watching" window; `internal/watch/mark.go`), with a ✓ on what was watched. It goes by the file: `internal/player/file.go` says which one a row of a list is, just as the player would
 - before a download, restore or merge to this device, it checks that it fits (under WSL, also on the Windows drive that holds Linux's disk) and brings nothing otherwise; `--what-fits`, the window's Enter, or `r` on a refused one bring the files that do (`internal/transfer/room.go`)
