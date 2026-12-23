@@ -27,6 +27,7 @@
 - Default remote cloud path
 - option to spread the backup over several remotes, shown together
 - watch progress (TUI, `play`, the phone library), "continue watching" and MAL updates that ask first
+- episodes marked as watched by hand (`b` in the lists, `b` and `u` in the "continue watching" window; `internal/watch/mark.go`), with a ✓ on what was watched. It goes by the file: `internal/player/file.go` says which one a row of a list is, just as the player would
 - before a download, restore or merge to this device, it checks that it fits (under WSL, also on the Windows drive that holds Linux's disk) and brings nothing otherwise; `--what-fits`, the window's Enter, or `r` on a refused one bring the files that do (`internal/transfer/room.go`)
 - while a torrent plays, the episodes left behind are deleted when the next one needs their room, and fetching stops before a disk that fills up is full (`internal/nyaa/play.go`); of a file that is larger than the disk only the stretch around the player is there, and what was played is deleted (`internal/nyaa/play_stretch.go`, `drop.go`)
 - while a player waits for data, transfers go slowly (`player_first`, `internal/traffic`); it tries now and then whether that helps, and lets them go on if it doesn't

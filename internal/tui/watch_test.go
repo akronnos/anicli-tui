@@ -47,6 +47,19 @@ func TestContinueWatchingWindow(t *testing.T) {
 	defer srv.Close()
 	m.malClient = mal.NewClientWithBases(srv.URL, srv.URL, "id", "", mal.Token{AccessToken: "x", ExpiresAt: now.Add(time.Hour).Unix()}, false)
 
+	// MAL counts the first four, wherever they were watched.
+	m.watch.Put(watch.Episode{Anime: "Sousou no Frieren", Rel: "S1/Frieren - 04.mkv", Season: 1, Number: "4", Target: ep(4), Dir: dir, Watched: true, At: now.Add(-4 * time.Hour)})
+	m.malRaw[0].ListStatus.NumEpisodesWatched = 5
+	m.rematchMAL()
+	keys(m, "W")
+	if v := flat(m); strings.Contains(v, "não sei a que entrada") {
+		t.Errorf("MAL has them all:\n%s", v)
+	}
+	m.modal = ModalNone
+	m.malRaw[0].ListStatus.NumEpisodesWatched = 4
+	m.watch.Put(watch.Episode{Anime: "Sousou no Frieren", Rel: "S1/Frieren - 05.mkv", Season: 1, Number: "5", Target: ep(5), Dir: dir, Watched: true, At: now.Add(-2 * time.Hour)})
+	m.rematchMAL()
+
 	keys(m, "W")
 	view := screen(m)
 	for _, want := range []string{"Continuar assistindo", "Sousou no Frieren", "Próximo: ep 6 · há 2 h", "4 → 5 de", "Parou no ep 1, aos 12 de", "há 2"} {

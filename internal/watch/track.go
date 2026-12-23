@@ -69,8 +69,8 @@ type viewing struct {
 	windows  map[int64]int64
 	read     int64
 	recorded bool
-	finished bool
-	nextDone bool // whether it was checked as the next of another
+	finished time.Time // when the player got to the end (zero: it didn't)
+	nextDone bool      // whether it was checked as the next of another
 	// Once the player read to the end, it reads no more: from then on, it
 	// is taken to play on in real time, as far as it read, until it stops.
 	eofAt   time.Time
@@ -169,6 +169,15 @@ func (v *viewing) nearEnd(now time.Time) bool {
 	return d > 0 && seen >= nextSeen*d && pos >= nextAt*d
 }
 
+// restart forgets what was played up to now.
+func (v *viewing) restart(now time.Time) {
+	*v = viewing{
+		ep: v.ep, size: v.size, head: v.head, headTry: v.headTry, dur: v.dur,
+		readers: v.readers, gen: v.gen + 1,
+		last: now, windows: make(map[int64]int64), nextDone: true,
+	}
+}
+
 // capture keeps the start of the file until its duration is found there.
 func (v *viewing) capture(off int64, p []byte) {
 	if v.headTry < 0 {
@@ -264,7 +273,7 @@ func (s *Store) Hook(it player.Item, held bool) player.ReadHook {
 	if v == nil {
 		s.forgetIdle(s.now())
 		v = &viewing{ep: s.identify(it), size: it.Size, headTry: 64 << 10, windows: make(map[int64]int64)}
-		if e, ok := s.eps[v.ep.key()]; ok && !e.Watched {
+		if e, ok := s.eps[v.ep.key()]; ok && e.begun() {
 			v.base = e.Seen // it goes on
 		}
 		s.views[target] = v
@@ -326,7 +335,7 @@ func (h *hook) Close() {
 		return
 	}
 	now := s.now()
-	if v.eofAt.IsZero() || h.held || v.finished || !v.recorded {
+	if v.eofAt.IsZero() || h.held || !v.finished.IsZero() || !v.recorded {
 		v.stopped = now
 		s.progress(v, now)
 	} else if wait := v.eofAt.Add(v.left(now)).Sub(now); wait > 0 {
@@ -359,10 +368,13 @@ func (s *Store) progress(v *viewing, now time.Time) {
 		v.nextDone = true
 		s.movedOn(v, now)
 	}
+	e := s.eps[v.ep.key()]
+	if e != nil && !v.finished.IsZero() && e.UnwatchedAt.After(v.finished) {
+		v.restart(now) // it got to the end, but the user says that it wasn't watched
+	}
 	if !v.recorded && v.watching(now) < minWatch {
 		return
 	}
-	e := s.eps[v.ep.key()]
 	if e == nil {
 		ep := v.ep
 		e = &ep
@@ -371,14 +383,14 @@ func (s *Store) progress(v *viewing, now time.Time) {
 	e.Target, e.Dir, e.Size = v.ep.Target, v.ep.Dir, v.size
 	e.Duration, e.At = v.duration(now), now
 	e.Position, e.Seen = v.at(now)
-	if v.finished { // it got to the end, whatever it reads after
+	if !v.finished.IsZero() { // it got to the end, whatever it reads after
 		e.Position = max(e.Position, e.Duration)
 	}
 	if !v.recorded {
 		v.recorded = true
 		s.tell(Event{Episode: *e})
 	}
-	if !v.finished && v.ended(now) {
+	if v.finished.IsZero() && v.ended(now) {
 		s.finish(v, e, now)
 	}
 	s.dirty = true
@@ -390,7 +402,7 @@ func (s *Store) progress(v *viewing, now time.Time) {
 // read stopped there, near its end or not. Called with s.mu held.
 func (s *Store) movedOn(v *viewing, now time.Time) {
 	for _, o := range s.views {
-		if o == v || o.finished || !o.recorded || o.ep.Dir == "" || o.ep.Dir != v.ep.Dir ||
+		if o == v || !o.finished.IsZero() || !o.recorded || o.ep.Dir == "" || o.ep.Dir != v.ep.Dir ||
 			now.Sub(o.last) > nextWithin+o.left(now) {
 			continue
 		}
@@ -412,13 +424,14 @@ func (s *Store) movedOn(v *viewing, now time.Time) {
 
 // finish marks e, which v plays, as watched. Called with s.mu held.
 func (s *Store) finish(v *viewing, e *Episode, now time.Time) {
-	v.finished = true
+	v.finished = now
 	e.Position = max(e.Position, e.Duration)
+	e.WatchedAt = past(now, e.UnwatchedAt)
 	s.dirty = true
 	if e.Watched {
-		return // watched again
+		return // watched again, or marked by hand
 	}
-	e.Watched, e.WatchedAt = true, now
+	e.Watched = true
 	s.tell(Event{Finished: true, Episode: *e})
 	s.flushSoon(0)
 }

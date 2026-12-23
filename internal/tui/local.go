@@ -13,6 +13,7 @@ import (
 
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/paths"
+	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
 )
 
@@ -401,6 +402,8 @@ func (m *Model) handleLocalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.deleteFromLocal()
 	case "P":
 		return m, m.playFromLocal()
+	case "b":
+		m.watchedFromLocal()
 	case "d", "s", "v", "w":
 		targets := m.activeLocalTargets()
 		if len(targets) > 0 {
@@ -442,7 +445,7 @@ func (m *Model) viewLocalList(w, h int) string {
 		e := m.localVis[m.localCur]
 		tag := "PASTA LOCAL"
 		if !e.IsDir {
-			tag = transfer.FormatBytes(e.Size)
+			tag = m.seenTag(player.LocalFile(e.Path, e.Size), transfer.FormatBytes(e.Size))
 		}
 		return e.Name, tag, e.Path
 	})
@@ -480,11 +483,11 @@ func (m *Model) viewLocalList(w, h int) string {
 			e := m.localVis[i]
 			checked := m.selected[paths.FormatLocalTarget(e.Path)]
 			focused := i == m.localCur
-			meta := transfer.FormatBytes(e.Size)
-			if e.IsDir {
-				meta = ""
+			meta, icon := "", glyphDir
+			if !e.IsDir {
+				meta, icon = transfer.FormatBytes(e.Size), m.fileIcon(player.LocalFile(e.Path, e.Size))
 			}
-			lb.add(i, renderListItem(w, m.isNarrow(), focused, checked, fileIcon(e.Name, e.IsDir), e.Name, meta)...)
+			lb.add(i, renderListItem(w, m.isNarrow(), focused, checked, icon, e.Name, meta)...)
 		}
 	}
 	m.recordList(len(topLines), w, availH, &lb)

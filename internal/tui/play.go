@@ -164,27 +164,11 @@ func (m *Model) playLabel(targets []string) string {
 }
 
 func (m *Model) cmdPlayResolve(seq int, ctx context.Context, job *TransferJob, targets []string, pass string, sizes map[string]int64) tea.Cmd {
-	resolve := m.playResolve
-	if resolve == nil {
-		resolve = player.Resolve
-	}
+	resolve, opts := m.resolver(pass, sizes)
 	settings := m.settings
-	ro := transfer.ReencodeOptionsFromSettings(settings)
-	client := m.client
-	cache := make(map[string]*archive.ArchiveIndex, len(m.peekCache))
-	for k, v := range m.peekCache {
-		cache[k] = v
-	}
-	known := make(map[string]int64, len(sizes)+len(m.remoteEntries))
-	for _, re := range m.remoteEntries {
-		if re.Size > 0 {
-			known[re.RemotePath] = re.Size
-		}
-	}
-	for k, v := range sizes {
-		known[k] = v
-	}
 	tracker := job.Tracker
+	opts.Tracker = tracker
+	opts.OnStatus = func(s string) { tracker.SetStage(transfer.StageScanning, s) }
 	lanAddrs := m.lanAddrsFunc()
 	store := m.watch
 	wg := &m.playWG
@@ -192,24 +176,12 @@ func (m *Model) cmdPlayResolve(seq int, ctx context.Context, job *TransferJob, t
 	return func() tea.Msg {
 		var mu sync.Mutex
 		found := make(map[string]*archive.ArchiveIndex)
-		lib, err := resolve(ctx, targets, player.ResolveOptions{
-			Client:          client,
-			Password:        pass,
-			IndexCache:      cache,
-			KnownSizes:      known,
-			RcloneBin:       settings.RcloneBin,
-			RcloneFlags:     settings.RcloneFlags,
-			NyaaBaseURL:     settings.NyaaBaseURL,
-			TempDir:         ro.TempDir,
-			FallbackTempDir: ro.FallbackTempDir,
-			Tracker:         tracker,
-			OnStatus:        func(s string) { tracker.SetStage(transfer.StageScanning, s) },
-			OnIndex: func(t string, idx *archive.ArchiveIndex) {
-				mu.Lock()
-				found[t] = idx
-				mu.Unlock()
-			},
-		})
+		opts.OnIndex = func(t string, idx *archive.ArchiveIndex) {
+			mu.Lock()
+			found[t] = idx
+			mu.Unlock()
+		}
+		lib, err := resolve(ctx, targets, opts)
 		mu.Lock()
 		indexes := found
 		mu.Unlock()
@@ -244,17 +216,54 @@ func (m *Model) cmdPlayResolve(seq int, ctx context.Context, job *TransferJob, t
 	}
 }
 
-func (m *Model) onPlayReady(msg msgPlayReady) tea.Cmd {
-	if len(msg.indexes) > 0 {
-		if m.peekCache == nil {
-			m.peekCache = make(map[string]*archive.ArchiveIndex)
-		}
-		for t, idx := range msg.indexes {
-			if idx != nil {
-				m.peekCache[t] = idx
-			}
+// resolver is what turns targets into files to play, and with what. pass
+// opens containers; sizes are of files already listed.
+func (m *Model) resolver(pass string, sizes map[string]int64) (func(context.Context, []string, player.ResolveOptions) (*player.Library, error), player.ResolveOptions) {
+	resolve := m.playResolve
+	if resolve == nil {
+		resolve = player.Resolve
+	}
+	cache := make(map[string]*archive.ArchiveIndex, len(m.peekCache))
+	for k, v := range m.peekCache {
+		cache[k] = v
+	}
+	known := make(map[string]int64, len(sizes)+len(m.remoteEntries))
+	for _, re := range m.remoteEntries {
+		if re.Size > 0 {
+			known[re.RemotePath] = re.Size
 		}
 	}
+	for k, v := range sizes {
+		known[k] = v
+	}
+	ro := transfer.ReencodeOptionsFromSettings(m.settings)
+	return resolve, player.ResolveOptions{
+		Client:          m.client,
+		Password:        pass,
+		IndexCache:      cache,
+		KnownSizes:      known,
+		RcloneBin:       m.settings.RcloneBin,
+		RcloneFlags:     m.settings.RcloneFlags,
+		NyaaBaseURL:     m.settings.NyaaBaseURL,
+		TempDir:         ro.TempDir,
+		FallbackTempDir: ro.FallbackTempDir,
+	}
+}
+
+// keepIndexes remembers what containers were found to have.
+func (m *Model) keepIndexes(found map[string]*archive.ArchiveIndex) {
+	if len(found) > 0 && m.peekCache == nil {
+		m.peekCache = make(map[string]*archive.ArchiveIndex)
+	}
+	for t, idx := range found {
+		if idx != nil {
+			m.peekCache[t] = idx
+		}
+	}
+}
+
+func (m *Model) onPlayReady(msg msgPlayReady) tea.Cmd {
+	m.keepIndexes(msg.indexes)
 	p := &m.play
 	if msg.seq != p.seq || p.job == nil {
 		if msg.sess != nil {
@@ -531,6 +540,10 @@ func (m *Model) handlePlayModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.launchPlay(p.cur, true)
 	case "o":
 		return m, m.launchPlay(p.cur, false)
+	case "b":
+		if n > 0 {
+			m.toggleWatched([]listedFile{{it: p.sess.Items()[p.cur]}}, 0, nil)
+		}
 	case "y":
 		if n > 0 {
 			return m, m.cmdCopy(p.sess.ShareItemURL(p.cur), "URL do episódio")
@@ -749,6 +762,8 @@ func (m *Model) viewPlayModal(w, h, boxW, innerW int) string {
 		markRaw, mark := glyphUnchecked, styleDim.Render(glyphUnchecked)
 		if i == st.LastItem {
 			markRaw, mark = "▶", styleGreen.Render("▶")
+		} else if m.watch.Watched(it) {
+			markRaw, mark = glyphOK, styleGreen.Render(glyphOK)
 		}
 		sizeStr := transfer.FormatBytes(it.Size)
 		num := fmt.Sprintf("%0*d", numW, i+1)
@@ -772,12 +787,14 @@ func (m *Model) viewPlayModal(w, h, boxW, innerW int) string {
 		lines = append(lines, "  "+mark+" "+styleRowNormal.Render(truncW(text, max(8, innerW-4))))
 	}
 
-	hint := "Ent:▶ o:Só y/Y:URL x:Parar Esc"
+	hint := "Ent:▶ o:Só y/Y:URL x:Parar b:✓ Esc"
 	switch {
-	case innerW >= 64 && len(p.shareAddrs) > 1:
-		hint = "Enter:▶ daqui · o:Só este · y/Y:URL/playlist · i:IP · x:Parar · Esc"
+	case innerW >= 74 && len(p.shareAddrs) > 1:
+		hint = "Enter:▶ daqui · o:Só este · y/Y:URL/playlist · i:IP · b:Visto · x:Parar · Esc"
+	case innerW >= 66:
+		hint = "Enter:▶ daqui · o:Só este · y/Y:URL/playlist · b:Visto · x:Parar · Esc"
 	case innerW >= 56:
-		hint = "Enter:▶ daqui · o:Só este · y/Y:URL/playlist · x:Parar · Esc"
+		hint = "Enter:▶ daqui · o:Só este · y/Y:URL · b:Visto · x:Parar · Esc"
 	}
 	return m.renderListModal(w, h, boxW, title, lines, hint, keep)
 }

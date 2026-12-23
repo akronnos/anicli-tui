@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -603,6 +604,41 @@ func TestResolveNyaaTorrentStreamsFromLocalSwarm(t *testing.T) {
 	left, _ := filepath.Glob(filepath.Join(stageParent, "anicli-nyaa-play-*"))
 	if len(left) != 0 {
 		t.Fatalf("torrent stage dir not removed on Close: %v", left)
+	}
+}
+
+// Without joining the swarm, a torrent's files are listed just as they are
+// played.
+func TestListTorrent(t *testing.T) {
+	target, opts := seedRelease(t, map[string][]byte{"Show - 02.mkv": pattern(9_000, 4), "Show - 01.mkv": pattern(9_000, 3), "OVA/Show - OVA.mkv": pattern(9_000, 5), "a.txt": []byte("a")})
+	for _, targets := range [][]string{{target}, {target + "|OVA"}, {target + "|Show - 02.mkv", target + "|OVA/Show - OVA.mkv"}} {
+		played, err := Resolve(t.Context(), targets, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		played.Close()
+		list := ResolveOptions{NyaaBaseURL: opts.NyaaBaseURL, TempDir: filepath.Join(t.TempDir(), "stage"), ListOnly: true}
+		listed, err := Resolve(t.Context(), targets, list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed.Close()
+		if _, err := os.Stat(list.TempDir); err == nil {
+			t.Error("it made room for the torrent")
+		}
+		names := func(l *Library, row bool) (out []string) {
+			for _, it := range l.Items {
+				if row {
+					it = TorrentFile(strings.TrimPrefix(target, "nyaa:"), it.Release, it.Path, it.Size)
+					it.Badge, it.Rel = "[Nyaa]", strings.TrimPrefix(it.Path, it.Release+"/")
+				}
+				out = append(out, fmt.Sprint(it.Name, it.Size, it.Badge, it.Origin, it.Source, it.Path, it.Rel, it.Release))
+			}
+			return out
+		}
+		if a, b, c := names(played, false), names(listed, false), names(played, true); len(a) == 0 || !slices.Equal(a, b) || !slices.Equal(a, c) {
+			t.Errorf("%q: played %q\nlisted %q\non a list %q", targets, a, b, c)
+		}
 	}
 }
 

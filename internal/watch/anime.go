@@ -47,11 +47,16 @@ func (s *Store) catalogIndex() map[string]string {
 	return s.known
 }
 
-// identify tells which anime and episode it is, from where it lies: in the
-// folder of its anime, as on Anitsu, in backups and in downloads. Called
-// with s.mu held.
-func (s *Store) identify(it player.Item) Episode {
-	p := strings.Trim(strings.ReplaceAll(it.Path, "\\", "/"), "/")
+// slashed is the path of it inside its source.
+func slashed(it player.Item) string {
+	return strings.Trim(strings.ReplaceAll(it.Path, "\\", "/"), "/")
+}
+
+// place tells which anime it is of, and its path in the anime's folder, from
+// where it lies: in the folder of its anime, as on Anitsu, in backups and in
+// downloads. Called with s.mu held.
+func (s *Store) place(it player.Item) (anime, rel string) {
+	p := slashed(it)
 	segs := strings.Split(p, "/")
 	dirs := segs[:len(segs)-1]
 	known := s.catalogIndex()
@@ -61,7 +66,6 @@ func (s *Store) identify(it player.Item) Episode {
 			at = i
 		}
 	}
-	anime := ""
 	switch {
 	case at >= 0:
 	case it.Source == player.SourceArchive && len(dirs) > 0:
@@ -84,14 +88,20 @@ func (s *Store) identify(it player.Item) Episode {
 			}
 		}
 	}
-	rel := p
+	rel = p
 	if at >= 0 {
 		anime, rel = segs[at], strings.Join(segs[at+1:], "/")
 	}
 	if anime == "" {
 		anime = strings.TrimSuffix(path.Base(p), path.Ext(p))
 	}
-	season, number, kind := mux.ParseEpisode(p)
+	return anime, rel
+}
+
+// identify tells which anime and episode it is. Called with s.mu held.
+func (s *Store) identify(it player.Item) Episode {
+	anime, rel := s.place(it)
+	season, number, kind := mux.ParseEpisode(slashed(it))
 	return Episode{
 		Anime:  anime,
 		Rel:    rel,

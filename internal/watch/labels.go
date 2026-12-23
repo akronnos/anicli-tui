@@ -12,6 +12,15 @@ var kindLabels = map[string]string{
 	"menu": "Menu", "ncop": "NCOP", "nced": "NCED",
 }
 
+// Extra reports whether e is no episode: an opening, a trailer, a menu.
+func (e Episode) Extra() bool {
+	switch e.Kind {
+	case "", "ova", "sp", "movie":
+		return false
+	}
+	return true
+}
+
 // Label names an episode: "ep 5", "T2 ep 3", "OVA 2", or else its file.
 func (e Episode) Label() string {
 	season := ""
@@ -38,6 +47,9 @@ func (c Continue) Status() string {
 			return "Próximo: " + next.Label()
 		}
 		return "Visto: " + e.Label() + ". Segue o próximo da pasta"
+	}
+	if e.next() {
+		return "Próximo: " + e.Label()
 	}
 	out := "Parou no " + e.Label()
 	if e.Duration > 0 && e.Position >= 60 {

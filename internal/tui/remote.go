@@ -19,6 +19,7 @@ import (
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/paths"
+	"anicli-tui/internal/player"
 	"anicli-tui/internal/queue"
 	"anicli-tui/internal/transfer"
 )
@@ -837,6 +838,8 @@ func (m *Model) handleRemoteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.openMove(true)
 	case "P":
 		return m, m.playFromRemote()
+	case "b":
+		m.watchedFromRemote()
 	case "d", "s", "w", "z", "v", "O":
 		targets := m.selectedList()
 		if len(targets) == 0 && len(m.remoteVis) > 0 && m.remoteCur < len(m.remoteVis) {
@@ -1064,6 +1067,8 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "P":
 		return m, m.playFromPeek()
+	case "b":
+		m.watchedFromPeek()
 	case "M":
 		m.muxFromPeek()
 	case "i":
@@ -1431,10 +1436,10 @@ func (m *Model) viewRemoteList(w, h int) string {
 		for i := m.remoteOff; i < end; i++ {
 			e := m.remoteVis[i]
 			focused := i == m.remoteCur
-			icon := fileIcon(e.Name, e.IsDir)
+			icon := m.fileIcon(player.RemoteFile(e.RemotePath, e.Size))
 			meta := transfer.FormatBytes(e.Size)
 			if e.IsDir {
-				meta = ""
+				icon, meta = glyphDir, ""
 			} else if e.IsArchive {
 				icon = glyphArchive
 				if !e.ModTime.IsZero() && !m.isNarrow() {
@@ -1570,21 +1575,25 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 			}
 
 			sizeStr := transfer.FormatBytes(row.Size)
+			name, seen := strings.TrimSpace(row.Label), ""
+			if !row.IsDir && m.watch.Watched(m.peekFile(row.Path, row.Size)) {
+				seen = glyphOK + " "
+			}
 			var text string
 			if row.IsDir {
 				text = fmt.Sprintf("▸ %s (%d·%s)", row.Label, row.FileCount, sizeStr)
 			} else {
-				nameMax := max(8, innerW-len(sizeStr)-7)
-				text = fmt.Sprintf("%s · %s", truncW(strings.TrimSpace(row.Label), nameMax), sizeStr)
+				nameMax := max(8, innerW-len(sizeStr)-7-ansi.StringWidth(seen))
+				text = fmt.Sprintf("%s · %s", truncW(name, nameMax), sizeStr)
 			}
 
 			if focused {
 				focusLine = len(lines)
 				fullText := mark + " "
 				if row.IsDir {
-					fullText += fmt.Sprintf("▸ %s (%d·%s)", strings.TrimSpace(row.Label), row.FileCount, sizeStr)
+					fullText += fmt.Sprintf("▸ %s (%d·%s)", name, row.FileCount, sizeStr)
 				} else {
-					fullText += fmt.Sprintf("%s · %s", strings.TrimSpace(row.Label), sizeStr)
+					fullText += fmt.Sprintf("%s%s · %s", seen, name, sizeStr)
 				}
 				rowW := max(10, innerW-2)
 				for _, wl := range strings.Split(wrapHard(fullText, rowW), "\n") {
@@ -1601,21 +1610,21 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 			} else if row.IsDir {
 				lines = append(lines, "  "+markSt+" "+styleCyan.Render(truncW(text, max(8, innerW-4))))
 			} else {
-				lines = append(lines, "  "+markSt+" "+styleRowNormal.Render(truncW(text, max(8, innerW-4))))
+				lines = append(lines, "  "+markSt+" "+styleGreen.Render(seen)+styleRowNormal.Render(truncW(text, max(8, innerW-4-ansi.StringWidth(seen)))))
 			}
 		}
 	}
 
-	hint := "Ent:Abr P:▶ i:Insp +/s:Sel r:Rst R:Td Esc"
+	hint := "Ent:Abr P:▶ b:Visto i:Insp +/s:Sel r:Rst R:Td Esc"
 	titlePrefix := "Espiar: "
 	if m.peekIsTorrent {
-		hint = "Ent/d:Bax P:▶ Esp:Mc +:Sel s:Str /:Fl Esc"
+		hint = "Ent/d:Bax P:▶ b:Visto Esp:Mc +:Sel s:Str /:Fl Esc"
 		titlePrefix = torrentSiteName(m.nyaaPeekSource) + ": "
 		if innerW < 46 {
-			hint = "Ent/d P:▶ +:Sel s Esc"
+			hint = "Ent/d P:▶ b:✓ +:Sel s Esc"
 		}
 	} else if innerW < 46 {
-		hint = "Ent P:▶ i +/s r:Rst Esc"
+		hint = "Ent P:▶ b:✓ i +/s r:Rst Esc"
 	}
 	if innerW >= 56 {
 		hint = strings.TrimSuffix(hint, "Esc") + "M:Mux Esc"

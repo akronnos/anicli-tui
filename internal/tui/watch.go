@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,9 +15,10 @@ import (
 // watchState is the window "Continuar assistindo": the anime being watched,
 // here and on the phone, with what MAL could be told of them.
 type watchState struct {
-	cur  int
-	rows []watchRow
-	busy bool // MAL is being updated
+	cur     int
+	rows    []watchRow
+	busy    bool   // MAL is being updated
+	looking string // the anime whose next episode is being looked up
 }
 
 type watchRow struct {
@@ -86,22 +88,46 @@ func (m *Model) proposalsFor(anime string) []watch.Proposal {
 	return watch.Propose(eps, cands)
 }
 
+// refreshWatch reads again what is being watched. The rows that were there
+// keep their order, so that none moves away from under the cursor.
 func (m *Model) refreshWatch() {
 	w := &m.watchUI
-	w.rows = w.rows[:0]
+	was := make(map[string]int, len(w.rows))
+	for i, r := range w.rows {
+		was[strings.ToLower(r.c.Anime)] = i + 1
+	}
+	on := ""
+	if w.cur < len(w.rows) {
+		on = w.rows[w.cur].c.Anime
+	}
+	w.rows = nil
 	if m.watch == nil {
 		return
 	}
-	pending := make(map[string]int)
-	for _, e := range m.watch.Pending() {
-		pending[strings.ToLower(e.Anime)]++
+	toTell := func() map[string]int {
+		n := make(map[string]int)
+		for _, e := range m.watch.Pending() {
+			n[strings.ToLower(e.Anime)]++
+		}
+		return n
 	}
+	pending := toTell()
 	for _, c := range m.watch.Continuing() {
-		row := watchRow{c: c, pending: pending[strings.ToLower(c.Anime)]}
-		if row.pending > 0 {
+		row := watchRow{c: c}
+		if pending[strings.ToLower(c.Anime)] > 0 {
 			row.props = m.proposalsFor(c.Anime)
 		}
 		w.rows = append(w.rows, row)
+	}
+	pending = toTell() // without what MAL already counts, now that it was compared
+	for i := range w.rows {
+		w.rows[i].pending = pending[strings.ToLower(w.rows[i].c.Anime)]
+	}
+	slices.SortStableFunc(w.rows, func(a, b watchRow) int { // new ones first
+		return was[strings.ToLower(a.c.Anime)] - was[strings.ToLower(b.c.Anime)]
+	})
+	if i := slices.IndexFunc(w.rows, func(r watchRow) bool { return r.c.Anime == on }); i >= 0 {
+		w.cur = i
 	}
 	w.cur = min(w.cur, max(0, len(w.rows)-1))
 }
@@ -109,7 +135,7 @@ func (m *Model) refreshWatch() {
 func (m *Model) openWatch() {
 	m.modal = ModalWatch
 	m.modalScroll = 0
-	m.watchUI.cur = 0
+	m.watchUI.cur, m.watchUI.rows = 0, nil
 	m.refreshWatch()
 }
 
@@ -129,6 +155,14 @@ func (m *Model) handleWatchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter", "P", "l", "right":
 		if row != nil {
 			return m, m.continueWatching(row.c)
+		}
+	case "b":
+		if row != nil {
+			return m, m.watchedNext(row.c)
+		}
+	case "u":
+		if row != nil {
+			m.unwatchLast(row.c)
 		}
 	case "m":
 		switch {
@@ -153,6 +187,9 @@ func (m *Model) handleWatchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "x", "delete":
 		if row != nil {
 			m.watch.Hide(row.c.Anime)
+			if w.looking == row.c.Anime {
+				w.looking = ""
+			}
 			m.setToast(row.c.Anime+" saiu da lista; volta se você assistir de novo", false)
 			m.refreshWatch()
 		}
@@ -225,7 +262,11 @@ func (m *Model) handleWatchMAL(msg msgWatchMAL) {
 func (m *Model) viewWatchModal(w, h, boxW, _ int) string {
 	ws := &m.watchUI
 	now := time.Now()
-	lines := []string{styleMuted.Render("O que você está vendo, com P aqui ou pela biblioteca no celular (pasta Continuar assistindo)."), ""}
+	lines := []string{
+		styleMuted.Render("O que você está vendo, com P aqui ou pela biblioteca (B)."),
+		styleMuted.Render("Viu em outro lugar? b marca o próximo como visto, u volta um."),
+		"",
+	}
 	pendingAny := false
 	keep := inView{first: -1, top: ws.cur == 0}
 	for i, row := range ws.rows {
@@ -236,9 +277,16 @@ func (m *Model) viewWatchModal(w, h, boxW, _ int) string {
 		} else {
 			lines = append(lines, styleRowNormal.Render("  "+row.c.Anime))
 		}
-		lines = append(lines, styleDim.Render("  "+row.c.Status()+" · "+watch.Ago(row.c.Last.At, now)))
+		status := row.c.Status()
+		if row.c.Anime == ws.looking {
+			status = "Procurando o próximo…"
+		}
+		lines = append(lines, styleDim.Render("  "+status+" · "+watch.Ago(row.c.Last.At, now)))
 		for _, p := range row.props {
 			lines = append(lines, styleAmber.Render("  MAL: "+p.Describe()))
+		}
+		if len(row.props) > 0 && i == ws.cur {
+			lines = append(lines, styleDim.Render("  m atualiza o MAL · n deixa como está"))
 		}
 		if row.pending > 0 && len(row.props) == 0 && m.malConnected {
 			lines = append(lines, styleDim.Render("  MAL: não sei a que entrada estes episódios são (n deixa como está)"))
@@ -253,6 +301,6 @@ func (m *Model) viewWatchModal(w, h, boxW, _ int) string {
 	if pendingAny && !m.malConnected {
 		lines = append(lines, "", styleMuted.Render("Conecte o MyAnimeList na aba 4 para atualizar o que você assistiu."))
 	}
-	hint := "↵ Assistir · m MAL · x Tirar · Esc"
+	hint := "↵ Ver · b Visto · x Tirar · u Volta um · m MAL · Esc"
 	return m.renderListModal(w, h, boxW, "Continuar assistindo", lines, hint, keep)
 }

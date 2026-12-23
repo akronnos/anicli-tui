@@ -21,23 +21,25 @@ import (
 	"anicli-tui/internal/filelock"
 )
 
-// Episode is what is known of one episode file that was played.
+// Episode is what is known of one episode file that was played, or marked as
+// watched.
 type Episode struct {
-	Anime     string    `json:"anime"`            // the anime's folder
-	Rel       string    `json:"rel"`              // path inside it
-	Season    int       `json:"season,omitempty"` // 0 = not stated
-	Number    string    `json:"ep,omitempty"`     // "5", "13.5"; "" = none
-	Kind      string    `json:"kind,omitempty"`   // "" for a regular episode, else "ova", "sp", "movie", "ncop"...
-	Target    string    `json:"target"`           // where it was played from
-	Dir       string    `json:"dir,omitempty"`    // the folder it is in, as a target
-	Size      int64     `json:"size,omitempty"`
-	Duration  float64   `json:"duration,omitempty"` // seconds; 0 = unknown
-	Position  float64   `json:"position,omitempty"` // seconds watched up to (estimated)
-	Seen      float64   `json:"seen,omitempty"`     // seconds of playback seen, every time together
-	Watched   bool      `json:"watched,omitempty"`
-	At        time.Time `json:"at"` // when it was played last
-	WatchedAt time.Time `json:"watched_at,omitzero"`
-	MAL       string    `json:"mal,omitempty"` // MALDone or MALSkipped, once MAL was dealt with
+	Anime       string    `json:"anime"`            // the anime's folder
+	Rel         string    `json:"rel"`              // path inside it
+	Season      int       `json:"season,omitempty"` // 0 = not stated
+	Number      string    `json:"ep,omitempty"`     // "5", "13.5"; "" = none
+	Kind        string    `json:"kind,omitempty"`   // "" for a regular episode, else "ova", "sp", "movie", "ncop"...
+	Target      string    `json:"target"`           // where it was played from, or is
+	Dir         string    `json:"dir,omitempty"`    // the folder it is in, as a target
+	Size        int64     `json:"size,omitempty"`
+	Duration    float64   `json:"duration,omitempty"` // seconds; 0 = unknown
+	Position    float64   `json:"position,omitempty"` // seconds watched up to (estimated)
+	Seen        float64   `json:"seen,omitempty"`     // seconds of playback seen, every time together
+	Watched     bool      `json:"watched,omitempty"`  // WatchedAt is after UnwatchedAt
+	At          time.Time `json:"at"`                 // when it was played last, or its place among those played; zero: nothing to tell
+	WatchedAt   time.Time `json:"watched_at,omitzero"`
+	UnwatchedAt time.Time `json:"unwatched_at,omitzero"` // when the user said it wasn't watched
+	MAL         string    `json:"mal,omitempty"`         // MALDone or MALSkipped, once MAL was dealt with
 }
 
 // What was done about an episode on MyAnimeList.
@@ -47,6 +49,9 @@ const (
 )
 
 func (e Episode) key() string { return strings.ToLower(e.Anime + "\x00" + e.Rel) }
+
+// stamp is when something was last learned of e.
+func (e Episode) stamp() time.Time { return latest(e.At, latest(e.WatchedAt, e.UnwatchedAt)) }
 
 // Name is the episode's file name.
 func (e Episode) Name() string { return path.Base(e.Rel) }
@@ -88,6 +93,7 @@ type Store struct {
 	eps     map[string]*Episode
 	hidden  map[string]time.Time // anime (lower case) taken out of Continuar, and when
 	read    time.Time            // modification time of the file when last read
+	looked  time.Time            // when Watched last saw whether it changed
 	dirty   bool
 	pending *time.Timer
 	views   map[string]*viewing // by target
@@ -144,14 +150,16 @@ func (s *Store) tell(ev Event) {
 	}
 }
 
-// Episodes returns every episode played, the last first.
+// Episodes returns every episode played or marked, the last first.
 func (s *Store) Episodes() []Episode {
 	s.reload()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]Episode, 0, len(s.eps))
 	for _, e := range s.eps {
-		out = append(out, *e)
+		if !e.At.IsZero() {
+			out = append(out, *e)
+		}
 	}
 	slices.SortFunc(out, newestFirst)
 	return out
@@ -169,7 +177,7 @@ type Continue struct {
 }
 
 // Next reports whether what comes next is the episode after Last, which was
-// watched; else Last goes on.
+// watched; else it is Last.
 func (c Continue) Next() bool { return c.Last.Watched }
 
 // Continuing lists the anime being watched, the one played last first.
@@ -233,6 +241,9 @@ func (s *Store) Put(e Episode) {
 	defer s.mu.Unlock()
 	if e.At.IsZero() {
 		e.At = s.now()
+	}
+	if e.Watched && e.WatchedAt.IsZero() {
+		e.WatchedAt = e.At
 	}
 	cur := s.eps[e.key()]
 	if cur == nil {
@@ -306,7 +317,9 @@ func (s *Store) Flush() error {
 	for _, e := range s.eps {
 		out.Episodes = append(out.Episodes, *e)
 	}
-	slices.SortFunc(out.Episodes, newestFirst)
+	slices.SortFunc(out.Episodes, func(a, b Episode) int {
+		return cmp.Or(b.stamp().Compare(a.stamp()), strings.Compare(a.key(), b.key()))
+	})
 	if len(out.Episodes) > maxEpisodes {
 		for _, e := range out.Episodes[maxEpisodes:] {
 			delete(s.eps, e.key())
@@ -389,10 +402,13 @@ func (s *Store) reload() {
 	}
 }
 
-// absorb merges e, as another process saw it, into what is known: the last
-// one played wins, but an episode stays watched and MAL stays told.
-// Called with s.mu held.
+// absorb merges e, as another process saw it, into what is known: what was
+// learned last wins, whether it was watched too. MAL stays told, until the
+// user says that it wasn't watched. Called with s.mu held.
 func (s *Store) absorb(e Episode) {
+	if e.Watched && e.WatchedAt.IsZero() {
+		e.WatchedAt = e.At
+	}
 	k := e.key()
 	cur, ok := s.eps[k]
 	if !ok {
@@ -400,12 +416,13 @@ func (s *Store) absorb(e Episode) {
 		return
 	}
 	merged := *cur
-	if e.At.After(cur.At) {
+	if e.stamp().After(cur.stamp()) {
 		merged = e
 	}
-	merged.Watched = cur.Watched || e.Watched
-	merged.WatchedAt = earliest(cur.WatchedAt, e.WatchedAt)
-	if malRank(e.MAL) > malRank(cur.MAL) {
+	merged.WatchedAt = latest(cur.WatchedAt, e.WatchedAt)
+	merged.UnwatchedAt = latest(cur.UnwatchedAt, e.UnwatchedAt)
+	merged.Watched = merged.WatchedAt.After(merged.UnwatchedAt)
+	if cmp.Or(e.UnwatchedAt.Compare(cur.UnwatchedAt), malRank(e.MAL)-malRank(cur.MAL)) > 0 {
 		merged.MAL = e.MAL
 	} else {
 		merged.MAL = cur.MAL
@@ -423,8 +440,8 @@ func malRank(state string) int {
 	return 0
 }
 
-func earliest(a, b time.Time) time.Time {
-	if a.IsZero() || !b.IsZero() && b.Before(a) {
+func latest(a, b time.Time) time.Time {
+	if b.After(a) {
 		return b
 	}
 	return a

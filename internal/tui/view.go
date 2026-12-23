@@ -14,6 +14,7 @@ import (
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
+	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
 )
 
@@ -105,7 +106,7 @@ func (m *Model) viewBrowserList(w, h int) string {
 			dispName = "World Cloud (worldsub)"
 			tag = "NUVEM PÚBLICA"
 		} else if !f.IsDirectory {
-			tag = transfer.FormatBytes(f.Size)
+			tag = m.seenTag(player.CloudFile(rp, f.Size), transfer.FormatBytes(f.Size))
 		} else if cs, ok := m.folderSizes[strings.Trim(rp, "/")]; ok && cs.Bytes > 0 {
 			tag = fmt.Sprintf("PASTA · %s (%d)", transfer.FormatBytes(cs.Bytes), cs.Files)
 		}
@@ -146,7 +147,10 @@ func (m *Model) viewBrowserList(w, h int) string {
 			rp := paths.JoinRemote(m.curPath, f.Name)
 			checked := m.selected[rp]
 			focused := i == m.browserCur
-			icon := fileIcon(f.Name, f.IsDirectory)
+			icon := glyphDir
+			if !f.IsDirectory {
+				icon = m.fileIcon(player.CloudFile(rp, f.Size))
+			}
 			dispName := f.Name
 			meta := transfer.FormatBytes(f.Size)
 			if f.Name == paths.WorldsubTargetPrefix+"/0:" {
@@ -281,7 +285,7 @@ func (m *Model) viewSearchList(w, h int) string {
 			meta := withMark(m.hitMark(hit), strings.Join(metaParts, " · "))
 			icon := glyphDir
 			if looksLikeFilePath(hit.Path) {
-				icon = fileIcon(hit.Path, false)
+				icon = m.fileIcon(player.CloudFile(hit.Path, 0))
 			}
 			lb.add(i, renderListItem(w, m.isNarrow(), focused, checked, icon, hit.Name, meta)...)
 		}

@@ -1686,6 +1686,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case msgWatchEvent:
 		return m, m.handleWatchEvent(msg.ev)
 
+	case msgWatchNext:
+		m.handleWatchNext(msg)
+		return m, nil
 	case msgWatchMAL:
 		m.handleWatchMAL(msg)
 		return m, nil
@@ -2669,6 +2672,8 @@ func (m *Model) handleSearchKey(key string) (tea.Model, tea.Cmd) {
 			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)
 			return m, cmd
 		}
+	case "b":
+		m.watchedFromSearch()
 	case "z":
 		targets := m.activeSearchTargets()
 		if len(targets) > 0 {
@@ -2796,6 +2801,8 @@ func (m *Model) handleBrowserKey(key string) (tea.Model, tea.Cmd) {
 		return m, m.cmdLoadDir(m.curPath)
 	case "P":
 		return m, m.playFromBrowser()
+	case "b":
+		m.watchedFromBrowser()
 	case "d", "s", "v", "w":
 		targets := m.activeBrowserTargets()
 		if len(m.selected) == 0 && len(targets) == 1 && (targets[0] == paths.WorldsubTargetPrefix+"/0:" || targets[0] == paths.WorldsubTargetPrefix) {

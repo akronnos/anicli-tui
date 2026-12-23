@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,7 +28,9 @@ func newContinueCmd() *cobra.Command {
 			"  anicli continuar          lista, o mais recente primeiro\n" +
 			"  anicli continuar play 2   assiste o 2º da lista de onde parou (ou o próximo)\n" +
 			"  anicli continuar mal      atualiza o MyAnimeList com o que você terminou\n" +
-			"  anicli continuar rm 2     tira o 2º da lista (volta se assistir de novo)",
+			"  anicli continuar rm 2     tira o 2º da lista (volta se assistir de novo)\n\n" +
+			"O que você viu em outro lugar pode ser marcado na TUI: b em um episódio, ou na\n" +
+			"janela W.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			list := watch.Open().Continuing()
@@ -156,7 +159,11 @@ func continueMAL(ctx context.Context, in io.Reader, out io.Writer, yes bool) err
 		eps := byAnime[k]
 		anime := eps[0].Anime
 		cands := watch.Candidates(anime, matched, entries, rels)
-		store.SetMAL(anime, watch.Accounted(eps, cands), watch.MALDone)
+		counted := watch.Accounted(eps, cands)
+		store.SetMAL(anime, counted, watch.MALDone)
+		if eps = slices.DeleteFunc(eps, counted); len(eps) == 0 {
+			continue // MAL has them already
+		}
 		props := watch.Propose(eps, cands)
 		if len(props) == 0 {
 			fmt.Fprintf(out, "%s: não sei a que entrada do MAL estes episódios são; ficam para depois.\n", anime)

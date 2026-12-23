@@ -52,6 +52,7 @@ type ResolveOptions struct {
 	TorrentPeers      []torrent.PeerInfo // direct peers (tests)
 	DisableTorrentNet bool               // no DHT/trackers (tests)
 	HeadersOnly       bool               // the files are only looked at: torrents fetch just what is read
+	ListOnly          bool               // only which files there are: torrents aren't joined, and their files can't be read
 }
 
 func (o ResolveOptions) status(s string) {
@@ -370,17 +371,10 @@ func resolveAnitsu(ctx context.Context, target string, opts ResolveOptions) ([]I
 		if paths.IsWorldsubTarget(rf.RemotePath) || opts.Client.IsPublicOnly() {
 			badge = "[World]"
 		}
-		items = append(items, Item{
-			Name:   lastSegment(rf.RemotePath),
-			Title:  titles[i],
-			Size:   rf.Size,
-			Badge:  badge,
-			Origin: rf.RemotePath,
-			Source: SourceAnitsu,
-			Path:   rf.RemotePath,
-			Rel:    relTo(target, rf.RemotePath),
-			OpenAt: open(rf.RemotePath, rf.Size),
-		})
+		it := CloudFile(rf.RemotePath, rf.Size)
+		it.Title, it.Badge, it.Rel = titles[i], badge, relTo(target, rf.RemotePath)
+		it.OpenAt = open(rf.RemotePath, rf.Size)
+		items = append(items, it)
 	}
 	return items, nil
 }
@@ -453,19 +447,12 @@ func resolveLocal(ctx context.Context, p string, opts ResolveOptions) ([]Item, e
 }
 
 func localItem(p, rel string, size int64, title string) Item {
-	return Item{
-		Name:   filepath.Base(p),
-		Title:  title,
-		Size:   size,
-		Badge:  "[Local]",
-		Origin: p,
-		Source: SourceLocal,
-		Path:   filepath.ToSlash(p),
-		Rel:    rel,
-		OpenSeeker: func(context.Context) (io.ReadSeekCloser, error) {
-			return os.Open(p)
-		},
+	it := LocalFile(p, size)
+	it.Title, it.Badge, it.Rel = title, "[Local]", rel
+	it.OpenSeeker = func(context.Context) (io.ReadSeekCloser, error) {
+		return os.Open(p)
 	}
+	return it
 }
 
 func resolveArchive(ctx context.Context, lib *Library, arch string, selectors []string, opts ResolveOptions) ([]Item, error) {
@@ -507,19 +494,12 @@ func resolveArchive(ctx context.Context, lib *Library, arch string, selectors []
 	items := make([]Item, 0, len(idx))
 	for i, j := range idx {
 		e := entries[j]
-		items = append(items, Item{
-			Name:   lastSegment(e.Path),
-			Title:  titles[i],
-			Size:   e.Size,
-			Badge:  "[Rem]",
-			Origin: paths.FormatRemotePartialTarget(pb.Index.Target, e.Path), // where it is now
-			Source: SourceArchive,
-			Path:   e.Path,
-			Rel:    e.Path,
-			OpenAt: func(ctx context.Context, off int64) (io.ReadCloser, error) {
-				return pb.OpenEntryAt(ctx, e, off)
-			},
-		})
+		it := ContainerFile(pb.Index.Target, e.Path, e.Size) // where it is now
+		it.Title, it.Badge, it.Rel = titles[i], "[Rem]", e.Path
+		it.OpenAt = func(ctx context.Context, off int64) (io.ReadCloser, error) {
+			return pb.OpenEntryAt(ctx, e, off)
+		}
+		items = append(items, it)
 	}
 	return items, nil
 }
@@ -580,17 +560,11 @@ func resolveRclone(ctx context.Context, lib *Library, target string, opts Resolv
 		}
 		ls := &lazySource{target: e.RemotePath, size: e.Size, opts: opts}
 		lib.AddCloser(ls.close)
-		items = append(items, Item{
-			Name:   nonEmpty(e.Name, lastSegment(e.RemotePath)),
-			Title:  titles[i],
-			Size:   e.Size,
-			Badge:  "[rclone]",
-			Origin: e.RemotePath,
-			Source: SourceRclone,
-			Path:   e.RemotePath,
-			Rel:    rel,
-			OpenAt: ls.openAt,
-		})
+		it := RemoteFile(e.RemotePath, e.Size)
+		it.Name = nonEmpty(e.Name, it.Name)
+		it.Title, it.Badge, it.Rel = titles[i], "[rclone]", rel
+		it.OpenAt = ls.openAt
+		items = append(items, it)
 	}
 	return items, nil
 }
@@ -654,6 +628,9 @@ func resolveNyaa(ctx context.Context, lib *Library, targets []string, opts Resol
 		}
 	}
 	groups := nyaa.GroupTargets(parsed)
+	if opts.ListOnly {
+		return listNyaa(ctx, groups, opts)
+	}
 	play := opts.Pick == nil && !opts.HeadersOnly // merges see for themselves what fits
 	opts.status(fmt.Sprintf("Conectando ao swarm (%d torrent(s))...", len(groups)))
 	pb, err := nyaa.OpenPlayback(ctx, groups, nyaa.PlaybackOptions{
@@ -692,19 +669,11 @@ func resolveNyaa(ctx context.Context, lib *Library, targets []string, opts Resol
 		for i, j := range idx {
 			f := group[j]
 			files = append(files, f)
-			items = append(items, Item{
-				Name:       lastSegment(f.Path),
-				Title:      titles[i],
-				Size:       f.Size,
-				Badge:      paths.TorrentSourceBadge(f.Source),
-				Origin:     paths.FormatNyaaTarget(f.Source, f.DisplayPath),
-				Source:     SourceTorrent,
-				Path:       f.Path,
-				Rel:        f.DisplayPath,
-				Release:    f.Title,
-				Discard:    f.Discard,
-				OpenSeeker: f.Open,
-			})
+			it := TorrentFile(f.Source, f.Title, f.Path, f.Size)
+			it.Origin = paths.FormatNyaaTarget(f.Source, f.DisplayPath)
+			it.Title, it.Badge, it.Rel = titles[i], paths.TorrentSourceBadge(f.Source), f.DisplayPath
+			it.Discard, it.OpenSeeker = f.Discard, f.Open
+			items = append(items, it)
 		}
 		start = end
 	}
@@ -721,6 +690,30 @@ func resolveNyaa(ctx context.Context, lib *Library, targets []string, opts Resol
 	lib.AddCloser(pb.Close)
 	lib.AddStatus(pb.Status)
 	lib.AddTrouble(pb.Trouble)
+	return items, nil
+}
+
+// listNyaa gives the files of torrents, from what describes them.
+func listNyaa(ctx context.Context, groups []nyaa.GroupedTarget, opts ResolveOptions) ([]Item, error) {
+	var items []Item
+	for _, g := range groups {
+		meta, err := nyaa.FetchTorrentMeta(ctx, g.Source, nyaa.MetaOptions{BaseURL: opts.NyaaBaseURL})
+		if err != nil {
+			return nil, err
+		}
+		files := nyaa.SelectMetaFiles(meta, g.SelectPaths)
+		names := make([]string, len(files))
+		for i, f := range files {
+			names[i] = f.Path
+		}
+		for _, j := range opts.ordered(names) {
+			f := files[j]
+			it := TorrentFile(g.Source, meta.Title, f.Path, f.Size)
+			it.Origin = paths.FormatNyaaTarget(g.Source, f.DisplayPath)
+			it.Title, it.Badge, it.Rel = f.DisplayPath, paths.TorrentSourceBadge(g.Source), f.DisplayPath
+			items = append(items, it)
+		}
+	}
 	return items, nil
 }
 
