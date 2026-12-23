@@ -376,8 +376,14 @@ func TestMuxWindowReviewsAndMerges(t *testing.T) {
 		t.Fatal("merged without room")
 	}
 	look(old)
-	if warn, err := m.muxSpace(); warn != "" || err != nil {
+	if _, warn, err := m.muxSpace(); warn != "" || err != nil {
 		t.Errorf("with room again: %q, %v", warn, err)
+	}
+	if v := look(func(string) transfer.Room { return transfer.Room{Bytes: 3 << 30} }); !strings.Contains(v, "✓ Cabe: são cerca de ") || !strings.Contains(v, " e há lugar para 3.0 GiB") {
+		t.Errorf("with room:\n%s", screen(m))
+	}
+	if v := look(func(string) transfer.Room { return transfer.Room{Bytes: -1} }); strings.Contains(v, "✓ Cabe") || !strings.Contains(v, "? Espaço livre desconhecido: são cerca de ") {
+		t.Errorf("without knowing:\n%s", screen(m))
 	}
 
 	// Leave episode 1 out and merge.

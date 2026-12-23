@@ -997,20 +997,24 @@ func (v *muxPlanView) trackRows() []muxTrackRow {
 }
 
 // muxSpace tells whether what the marked episodes take fits: in the temporary
-// folder for an upload, or else where they go.
-func (m *Model) muxSpace() (warning string, err error) {
+// folder for an upload, or else where they go. need is about how much is still
+// to be written there, if that is this device.
+func (m *Model) muxSpace() (need int64, warning string, err error) {
 	s := &m.mux
 	if s.hold == nil || m.room.seen == nil {
-		return "", nil // the job looks for itself
+		return 0, "", nil // the job looks for itself
 	}
 	plan := s.hold.plan
 	all := plan.Jobs
 	plan.Jobs = s.review.chosen()
 	defer func() { plan.Jobs = all }()
 	if !s.req.stream {
-		return plan.CheckDownload(m.room.seen.room, mux.DownloadOptions{DestDir: s.req.dest, Force: s.req.force})
+		opts := mux.DownloadOptions{DestDir: s.req.dest, Force: s.req.force}
+		warning, err = plan.CheckDownload(m.room.seen.room, opts)
+		return plan.DownloadBytes(opts), warning, err
 	}
-	return plan.CheckSpace(m.room.seen.room, s.req.tempRemote, s.review.uploaded)
+	warning, err = plan.CheckSpace(m.room.seen.room, s.req.tempRemote, s.review.uploaded)
+	return 0, warning, err
 }
 
 // startMux queues the merge of the marked episodes and empties the form.
@@ -1021,7 +1025,7 @@ func (m *Model) startMux() {
 		m.setToast("Nenhum episódio para mesclar", true)
 		return
 	}
-	if _, err := m.muxSpace(); err != nil {
+	if _, _, err := m.muxSpace(); err != nil {
 		m.setToast(err.Error(), true)
 		return
 	}
@@ -1852,11 +1856,15 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 	for _, warn := range v.warnings {
 		lines = append(lines, wrapped(styleAmber, "⚠ "+warn, innerW, 3)...)
 	}
-	switch warn, err := m.muxSpace(); {
+	switch need, warn, err := m.muxSpace(); {
 	case err != nil:
 		lines = append(lines, wrapped(styleRed, glyphErr+" "+err.Error(), innerW, 6)...)
 	case warn != "":
 		lines = append(lines, wrapped(styleAmber, "⚠ "+warn, innerW, 6)...)
+	case need > 0:
+		fits := roomSeen{room: m.room.seen.room, need: need, upTo: true, about: true}
+		text, st := fits.line()
+		lines = append(lines, wrapped(st, text, innerW, 0)...)
 	}
 	lines = append(lines, "")
 

@@ -265,11 +265,16 @@ func checkTemp(jobs []*Job, room transfer.Room, dir string, onRemote bool) (warn
 // CheckDownload does the same for the episodes that Download has still to
 // merge. room is what fits in its DestDir.
 func (p *Plan) CheckDownload(room transfer.Room, opts DownloadOptions) (warning string, err error) {
+	return checkSpace(p.DownloadBytes(opts), room, "em "+opts.DestDir, "")
+}
+
+// DownloadBytes is about how much Download has still to write.
+func (p *Plan) DownloadBytes(opts DownloadOptions) int64 {
 	need, _, torrents := sizes(slices.DeleteFunc(slices.Clone(p.Jobs), func(j *Job) bool {
 		_, earlier := j.destination(opts.DestDir)
 		return j.Err != nil || earlier != "" && !opts.Force
 	}))
-	return checkSpace(need+torrents, room, "em "+opts.DestDir, "")
+	return need + torrents
 }
 
 // sizes tells about how large the merged episodes get, all of them and the

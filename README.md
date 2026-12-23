@@ -332,8 +332,11 @@ Cada download, stream, restauração, mudança de remoto e envio de capas/OST fi
 
 Antes de um download, de uma restauração ou de uma mesclagem salva em pasta, o aniCLI soma o que falta gravar e vê se cabe no disco de destino. O que já está lá não conta, nem a parte já baixada de um arquivo.
 
-- **Na TUI**, a janela diz se cabe antes de você confirmar. Se só uma parte cabe, ela diz quantos arquivos vêm, e `Enter` traz esses, inteiros e na ordem.
-- **Quando a janela não tem como saber** (um contêiner que ainda não foi aberto, um torrent por magnet), a transferência confere assim que lê a lista de arquivos. Se não couber, ela para sem gravar nada e fica na aba `8 Transf.`: `r` traz o que couber, e `x` descarta. Depois de abrir espaço, `r` de novo traz o resto.
+- **Na TUI**, a janela diz se cabe antes de você confirmar:
+  - **Download** (`d`): ela soma o tamanho das pastas na hora. Se talvez não caiba tudo, `Enter` traz o que couber, em arquivos inteiros e na ordem.
+  - **Restauração** (`r` na aba `6 Remoto`): se só uma parte cabe, ela diz quantos arquivos vêm, e `Enter` traz esses.
+  - **Mesclagem** (`M`), no passo "Conferir pares": se não couber, ela não começa. `Espaço` tira episódios.
+- **Quando a janela ainda não sabe** (um contêiner que não foi aberto, uma soma que não terminou), a transferência confere assim que lê a lista de arquivos. Se não couber, ela para sem gravar nada e fica na aba `8 Transf.`: `r` traz o que couber, e `x` descarta. Depois de abrir espaço, `r` de novo traz o resto.
 - **Na linha de comando**, sem espaço para tudo nada vem. `--what-fits` traz o que couber, em `download`, `remote restore`, `decrypt`, `nyaa download`, `tosho download`, `mal download` e `fila run`.
 - **Durante a transferência**, o disco é visto de novo de tempos em tempos. Se outro programa o encheu, ela para antes de lotá-lo. O que já está completo fica.
 - **No WSL**, o disco do Linux é um arquivo dentro do Windows, e o Linux diz que tem espaço mesmo com o `C:` cheio. O aniCLI olha os dois, e deixa uma reserva no Windows (2 GiB, ou menos se já há pouco), também quando você salva direto numa pasta desse `C:`: sem espaço nenhum, o Windows trava e o disco do Linux para. Esse arquivo cresce, mas não encolhe sozinho: o que você apaga no Linux volta a ser usado por ele, e só volta para o Windows se você compactar o disco.

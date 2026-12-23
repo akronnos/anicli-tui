@@ -265,6 +265,56 @@ func TestDownloadWindowTellsWhatFits(t *testing.T) {
 	}
 }
 
+// The download window adds up by itself what isn't known yet.
+func TestDownloadWindowAddsUpTheSize(t *testing.T) {
+	m := queueModel(t, filepath.Join(t.TempDir(), "queue.json"))
+	show := filepath.Join(t.TempDir(), "Show")
+	for _, f := range []string{"ep1.mkv", "ep2.mkv", "OST/1.flac"} {
+		p := filepath.Join(show, filepath.FromSlash(f))
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, make([]byte, 8<<10), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dest := t.TempDir()
+	smallDisk(t, dest, 30<<10)
+	open := func(name string) tea.Cmd {
+		cmd := m.openDownloadModal([]string{paths.FormatLocalTarget(filepath.Join(show, name))})
+		m.dlDestIn.SetValue(dest)
+		return cmd
+	}
+	says := func(want string) {
+		t.Helper()
+		m.room = roomState{}
+		seeRoom(t, m)
+		if v := flat(m); !strings.Contains(v, want) {
+			t.Errorf("doesn't say %q:\n%s", want, screen(m))
+		}
+	}
+	first := open("")
+	says("Somando o tamanho. Lá há lugar para 30.0 KiB")
+	if !m.isAnimating() {
+		t.Error("the spinner stands still")
+	}
+	second := open("ep1.mkv")
+	m.Update(first())
+	says("Somando o tamanho. Lá") // that was about what another window had
+	m.Update(second())
+	says("✓ Cabe: são até 8.0 KiB e há lugar para 30.0 KiB")
+
+	m.Update(open("")())
+	says("✓ Cabe: são até 24.0 KiB e há lugar para 30.0 KiB")
+	m.openLayoutEditorFrom(ModalDownload, m.dlTargets)
+	m.selLayoutTargets = []string{paths.FormatLocalTarget(filepath.Join(show, "OST"))}
+	m.Update(m.finishLayoutReturn()())
+	says("✓ Cabe: são até 8.0 KiB e há lugar para 30.0 KiB")
+
+	m.Update(open("sumiu")())
+	says("Lá há lugar para 30.0 KiB")
+	if strings.Contains(flat(m), "Somando") || m.isAnimating() {
+		t.Errorf("still adds up:\n%s", screen(m))
+	}
+}
+
 // A folder is remembered with all that is in it, and only if all of it was
 // added up.
 func TestSizesRememberedAreOfWholeFolders(t *testing.T) {
@@ -348,6 +398,7 @@ func TestRoomTexts(t *testing.T) {
 		{roomSeen{room: host, need: 60 * gib, files: 1}, "✗ Não cabe: são 60.0 GiB e só cabem 44.0 GiB (o disco do Linux fica no C: do Windows: 46.0 GiB livres, menos uma reserva)"},
 		{roomSeen{room: transfer.Room{Bytes: gib}, need: 3 * gib, files: 3, fit: 1}, "! Não cabe tudo: são 3.0 GiB e há 1.0 GiB livres. Só vem 1 arquivo, de 3"},
 		{roomSeen{room: transfer.Room{Bytes: -1}, upTo: true}, "? Espaço livre desconhecido"},
+		{roomSeen{room: host, need: 3 * gib, upTo: true, about: true}, "✓ Cabe: são cerca de 3.0 GiB e há lugar para 44.0 GiB"},
 	} {
 		if got, _ := tc.seen.line(); got != tc.want {
 			t.Errorf("says %q, want %q", got, tc.want)
@@ -363,21 +414,25 @@ func TestRoomOnNarrowScreens(t *testing.T) {
 	transfer.RoomAt = func(string) transfer.Room { return transfer.Room{Bytes: 9 << 10, Host: "C:", HostFree: 3 << 30} }
 	for _, size := range [][2]int{{36, 20}, {42, 21}, {42, 37}, {44, 37}, {100, 30}} {
 		m := muxTestModel(t, size[0], size[1])
-		for name, open := range map[string]func(){
-			"restore": func() { openRestore(m, target, idx, t.TempDir()) },
-			"download": func() {
+		for name, w := range map[string]struct {
+			open func()
+			want string
+		}{
+			"restore": {func() { openRestore(m, target, idx, t.TempDir()) }, "menos uma reserva)"},
+			"download": {func() {
 				m.peekCache = map[string]*archive.ArchiveIndex{target: idx}
 				m.openDownloadModal([]string{paths.FormatRemotePartialTarget(target, "")})
-			},
+			}, "menos uma reserva)"},
+			"download being added up": {func() { m.openDownloadModal([]string{"Animes/Letra S/Show"}) }, "Somando o tamanho. Lá há lugar para 9.0 KiB"},
 		} {
-			open()
+			w.open()
 			seeRoom(t, m)
 			m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 			assertFits(t, m.View(), size[0], size[1], name)
 			if cut := cutTexts(t, screen(m)); size[0] < 50 && len(cut) > 0 { // wider, the page behind shows
 				t.Errorf("%s at %v cuts %q", name, size, cut)
 			}
-			if v := flat(m); size[1] > 30 && !strings.Contains(v, "menos uma reserva)") {
+			if v := flat(m); size[1] > 30 && !strings.Contains(v, w.want) {
 				t.Errorf("%s at %v:\n%s", name, size, screen(m))
 			}
 			m.modal = ModalNone

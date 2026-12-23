@@ -212,10 +212,10 @@ type msgInspectDone struct {
 }
 
 type msgSizeDone struct {
-	seq      int
-	forModal bool // true = ModalSize, false = ModalStream live preview
-	sum      inspect.SizeSummary
-	err      error
+	seq    int
+	window ModalKind // that asked: ModalSize, ModalStream or ModalDownload
+	sum    inspect.SizeSummary
+	err    error
 }
 
 type cachedFolderSize struct {
@@ -359,6 +359,8 @@ type Model struct {
 	// Download Options Modal (D)
 	dlTargets       []string
 	dlBytes         int64 // what they have in all, 0 if that isn't known
+	dlSizeSeq       int
+	dlSizing        bool // that is being added up
 	dlFromSelection bool
 	dlHasRemote     bool
 	dlDestIn        textinput.Model
@@ -1103,7 +1105,7 @@ func (m *Model) openInspectPlainRemoteModal(returnModal ModalKind, remotePath st
 	}
 }
 
-func (m *Model) cmdComputeSize(seq int, forModal bool, targets []string) tea.Cmd {
+func (m *Model) cmdComputeSize(seq int, window ModalKind, targets []string) tea.Cmd {
 	client := m.client
 	ctx := m.ctx
 	tCopy := append([]string(nil), targets...)
@@ -1115,7 +1117,7 @@ func (m *Model) cmdComputeSize(seq int, forModal bool, targets []string) tea.Cmd
 	remPass := m.effectiveRemotePassword("")
 	return func() tea.Msg {
 		sum, err := archive.ComputeMixedSize(ctx, client, tCopy, idxCopy, settings.RcloneBin, settings.RcloneFlags, remPass)
-		return msgSizeDone{seq: seq, forModal: forModal, sum: sum, err: err}
+		return msgSizeDone{seq: seq, window: window, sum: sum, err: err}
 	}
 }
 
@@ -1129,7 +1131,7 @@ func (m *Model) openSizeModal(targets []string) tea.Cmd {
 	m.sizeErr = ""
 	m.modalScroll = 0
 	m.modal = ModalSize
-	return m.cmdComputeSize(m.sizeSeq, true, targets)
+	return m.cmdComputeSize(m.sizeSeq, ModalSize, targets)
 }
 
 // cacheSizesFromSummary remembers the size of the folders that were added up
@@ -1778,7 +1780,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case msgSizeDone:
-		if msg.forModal {
+		switch msg.window {
+		case ModalSize:
 			if msg.seq != m.sizeSeq {
 				return m, nil
 			}
@@ -1792,17 +1795,25 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.sizeErr = ""
 				m.cacheSizesFromSummary(s)
 			}
-			return m, nil
-		}
-		// Background size calculation for ModalStream
-		if msg.seq != m.streamSizeSeq {
-			return m, nil
-		}
-		m.streamSizeLoading = false
-		if msg.err == nil {
-			s := msg.sum
-			m.streamSizeSum = &s
-			m.cacheSizesFromSummary(s)
+		case ModalStream:
+			if msg.seq != m.streamSizeSeq {
+				return m, nil
+			}
+			m.streamSizeLoading = false
+			if msg.err == nil {
+				s := msg.sum
+				m.streamSizeSum = &s
+				m.cacheSizesFromSummary(s)
+			}
+		case ModalDownload:
+			if msg.seq != m.dlSizeSeq {
+				return m, nil
+			}
+			m.dlSizing = false
+			if msg.err == nil {
+				m.dlBytes = msg.sum.TotalBytes
+				m.cacheSizesFromSummary(msg.sum)
+			}
 		}
 		return m, nil
 
@@ -3933,7 +3944,7 @@ func (m *Model) openStreamModal(targets []string, fromList bool) tea.Cmd {
 	m.streamSizeSeq++
 	m.streamSizeLoading = true
 	m.streamSizeSum = nil
-	return m.cmdComputeSize(m.streamSizeSeq, false, targets)
+	return m.cmdComputeSize(m.streamSizeSeq, ModalStream, targets)
 }
 
 func (m *Model) syncStreamFocus() {

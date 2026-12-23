@@ -34,6 +34,8 @@ type roomSeen struct {
 	room transfer.Room
 	need int64 // 0 if unknown
 	upTo bool  // it may take less: some of it may be there, or get smaller
+	// With upTo: need is a guess, and it may take a little more, too.
+	about bool
 	// If not upTo: the files still to be written, and those of them that fit.
 	files, fit int
 }
@@ -119,10 +121,14 @@ func (m *Model) onRoom(msg msgRoom) {
 
 // line says whether it fits.
 func (s *roomSeen) line() (string, lipgloss.Style) {
-	need := "são " + transfer.FormatBytes(s.need)
-	if s.upTo {
-		need = "são até " + transfer.FormatBytes(s.need)
+	need := "são "
+	switch {
+	case s.about:
+		need += "cerca de "
+	case s.upTo:
+		need += "até "
 	}
+	need += transfer.FormatBytes(s.need)
 	place := "há lugar para " + transfer.FormatBytes(s.room.Bytes)
 	switch {
 	case !s.upTo && s.files == 0:
@@ -151,6 +157,9 @@ func (m *Model) roomLines(innerW int) []string {
 		return []string{styleMuted.Render(m.spin() + " Vendo o espaço livre")}
 	}
 	text, st := m.room.seen.line()
+	if m.modal == ModalDownload && m.dlSizing {
+		text = m.spin() + " Somando o tamanho. " + text
+	}
 	return wrapped(st, text, innerW, 0)
 }
 
@@ -168,7 +177,7 @@ func (m *Model) roomVerdict() (whatFits bool, no string) {
 }
 
 // knownBytes is how much targets have in all, or 0 if that isn't known of any
-// of them. Nothing is asked of where they are: it would take a while.
+// of them. Nothing is asked of where they are: that is sizeDownload's to do.
 func (m *Model) knownBytes(targets []string) int64 {
 	var all int64
 	for _, raw := range targets {

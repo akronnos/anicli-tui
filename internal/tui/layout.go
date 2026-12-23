@@ -105,7 +105,7 @@ func (m *Model) finishLayoutReturn() tea.Cmd {
 	if ret == ModalDownload {
 		m.dlTargets = updated
 		m.syncDownloadFocus()
-		return nil
+		return m.sizeDownload()
 	}
 	if ret == ModalStream {
 		m.streamTargets = updated
@@ -114,7 +114,7 @@ func (m *Model) finishLayoutReturn() tea.Cmd {
 		m.streamSizeSeq++
 		m.streamSizeLoading = true
 		m.streamSizeSum = nil
-		return m.cmdComputeSize(m.streamSizeSeq, false, updated)
+		return m.cmdComputeSize(m.streamSizeSeq, ModalStream, updated)
 	}
 	return nil
 }

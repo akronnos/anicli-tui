@@ -51,7 +51,6 @@ func (m *Model) openDownloadModal(targets []string) tea.Cmd {
 		return nil
 	}
 	m.dlTargets = append([]string(nil), targets...)
-	m.dlBytes = m.knownBytes(targets)
 	m.dlFromSelection = false
 	m.dlHasRemote = targetsHaveRemoteArchive(targets)
 	m.dlCovers = m.settings.IncludeCovers
@@ -75,7 +74,18 @@ func (m *Model) openDownloadModal(targets []string) tea.Cmd {
 	}
 	m.syncDownloadFocus()
 	m.modal = ModalDownload
-	return nil
+	return m.sizeDownload()
+}
+
+// sizeDownload finds out how much the download window's targets have: in the
+// background, unless that is known already.
+func (m *Model) sizeDownload() tea.Cmd {
+	m.dlSizeSeq++
+	m.dlBytes = m.knownBytes(m.dlTargets)
+	if m.dlSizing = m.dlBytes == 0; !m.dlSizing {
+		return nil
+	}
+	return m.cmdComputeSize(m.dlSizeSeq, ModalDownload, m.dlTargets)
 }
 
 // downloadDest is where the download window downloads to.
