@@ -46,9 +46,15 @@ type ReencodeOptions struct {
 	AudioCodec           string   // default "copy"
 	ExtraArgs            []string // optional custom flags appended before destination path
 
+	// Shrink, if set, takes in how large each video comes out.
+	Shrink *Shrink `json:"-"`
+
 	// input is what the probe behind a ReencodeDecision found out about the
 	// input; ReencodeFile probes for it otherwise.
 	input inputFacts
+	// look, if set, is told now and then how large the output is, with share of
+	// a video of so many bytes done. It may end the re-encode.
+	look func(of, size int64, share float64) error
 }
 
 // inputFacts is what probing a re-encode's input with ffprobe found out.
@@ -145,20 +151,32 @@ func createReencodeTempDirWithRanker(
 		return d, avail, nil
 	}
 
+	lastErr := errors.New("nenhum diretório temporário gravável encontrado")
+	for _, parent := range reencodeTempParents(opts, spaceFn) {
+		d, av, err := tryDir(parent)
+		if err == nil {
+			return d, av, nil
+		}
+		lastErr = err
+	}
+	return "", 0, lastErr
+}
+
+// ReencodeTempParent is where CreateReencodeTempDir is to make its folder.
+func ReencodeTempParent(opts ReencodeOptions) string {
+	return reencodeTempParents(opts, fsSpaceInfo)[0]
+}
+
+// reencodeTempParents is where that folder may go, the best place first.
+func reencodeTempParents(opts ReencodeOptions, spaceFn func(string) (uint64, bool, bool)) []string {
 	// Respect explicit user overrides first.
-	explicit := []string{
+	var parents []string
+	for _, p := range []string{
 		strings.TrimSpace(os.Getenv("ANICLI_TMP_DIR")),
 		strings.TrimSpace(opts.TempDir),
-	}
-	var lastErr error
-	for _, p := range explicit {
-		if p == "" {
-			continue
-		}
-		if d, av, err := tryDir(p); err == nil {
-			return d, av, nil
-		} else {
-			lastErr = err
+	} {
+		if p != "" {
+			parents = append(parents, p)
 		}
 	}
 
@@ -212,16 +230,9 @@ func createReencodeTempDirWithRanker(
 	})
 
 	for _, c := range cands {
-		if d, av, err := tryDir(c.path); err == nil {
-			return d, av, nil
-		} else {
-			lastErr = err
-		}
+		parents = append(parents, c.path)
 	}
-	if lastErr == nil {
-		lastErr = errors.New("nenhum diretório temporário gravável encontrado")
-	}
-	return "", 0, lastErr
+	return parents
 }
 
 func (o ReencodeOptions) withDefaults() ReencodeOptions {
@@ -498,16 +509,42 @@ func ReencodeFile(
 	if run.label == "" {
 		run.label = filepath.Base(srcPath)
 	}
-	if err := run.run(ctx, buildFFmpegArgs(srcPath, dstPath, opts), dstPath, "ffmpeg"); err != nil {
+	of := sourceSize(srcPath, opts.input)
+	var (
+		size  int64
+		share float64
+	)
+	run.look = func(s int64, sh float64) error {
+		size, share = s, sh
+		if opts.look == nil {
+			return nil
+		}
+		return opts.look(of, size, share)
+	}
+	if err := run.reencode(ctx, dstPath, opts); err != nil {
+		if errors.Is(err, syscall.ENOSPC) && share >= guessFrom {
+			opts.Shrink.Add(int64(share*float64(of)), size) // the next one needn't come this far
+		}
 		return err
 	}
-	if opts.ForceSameCodec {
+	if st, err := os.Stat(dstPath); err == nil {
+		opts.Shrink.Add(of, st.Size())
+	}
+	return nil
+}
+
+func (r ffmpegRun) reencode(ctx context.Context, dstPath string, opts ReencodeOptions) error {
+	if err := r.run(ctx, buildFFmpegArgs(r.src, dstPath, opts), dstPath, "ffmpeg"); err != nil {
+		return err
+	}
+	r.look = nil // how large a second pass gets says nothing of the others
+	switch {
+	case opts.ForceSameCodec:
 		return nil
+	case strings.EqualFold(strings.TrimSpace(opts.VideoCodec), "copy"):
+		return r.keepSourceAudioUnlessSmaller(ctx, dstPath, opts)
 	}
-	if strings.EqualFold(strings.TrimSpace(opts.VideoCodec), "copy") {
-		return run.keepSourceAudioUnlessSmaller(ctx, dstPath, opts)
-	}
-	return run.keepSourceVideoUnlessSmaller(ctx, dstPath, opts)
+	return r.keepSourceVideoUnlessSmaller(ctx, dstPath, opts)
 }
 
 // reencodeMinSavingPct is how much smaller than its source, in percent, a
@@ -824,6 +861,31 @@ type ffmpegRun struct {
 	mergeName string
 	// onProgress, when set, gets the share [0..1) done so far.
 	onProgress func(frac float64)
+	look       func(size int64, share float64) error // ReencodeOptions.look
+}
+
+// lookEvery is how often the disk is looked at while ffmpeg writes to it.
+var lookEvery = 5 * time.Second
+
+// fits tells whether the rest of a file, of which share is there with size
+// bytes, can still be written to dir. Half of what is expected has to fit.
+func (r ffmpegRun) fits(dir string, size int64, share float64) error {
+	room := RoomAt(dir)
+	if room.Scarce() {
+		return fmt.Errorf("ffmpeg (%s): sem espaço em disco em %s (%s): %w", r.label, dir, room, syscall.ENOSPC)
+	}
+	if r.look != nil {
+		if err := r.look(size, share); err != nil {
+			return err
+		}
+	}
+	if share < guessFrom {
+		return nil
+	}
+	if left := int64(float64(size)/share) - size; !room.Fits(left / 2) {
+		return &NoRoomError{Dir: dir, Need: left, Room: room}
+	}
+	return nil
 }
 
 // readFailed returns what a stderr line says went wrong reading the input, or
@@ -913,7 +975,7 @@ func (r ffmpegRun) run(ctx context.Context, args []string, dstPath, tag string) 
 		lastPrioAt time.Time
 		prioChecks int
 		looked     time.Time // at the disk
-		scarce     bool
+		full       error     // what that said, if it isn't enough
 	)
 	outDir := filepath.Dir(dstPath)
 	sc := bufio.NewScanner(stdout)
@@ -947,11 +1009,15 @@ func (r ffmpegRun) run(ctx context.Context, args []string, dstPath, tag string) 
 				lastPrioAt = time.Now()
 				prioChecks++
 			}
-			if v != "end" && !scarce && time.Since(looked) > 5*time.Second {
-				looked = time.Now()
-				if scarce = RoomAt(outDir).Scarce(); scarce {
+			if v != "end" && full == nil && time.Since(looked) > lookEvery {
+				share := 0.0
+				if durationSec > 0 {
+					share = min(1, float64(outUS)/1e6/durationSec)
+				}
+				if full = r.fits(outDir, totalSize, share); full != nil {
 					_ = cmd.Process.Kill()
 				}
+				looked = time.Now()
 			}
 			if r.onProgress != nil && durationSec > 0 {
 				r.onProgress(math.Min(0.995, float64(outUS)/1e6/durationSec))
@@ -1009,8 +1075,8 @@ func (r ffmpegRun) run(ctx context.Context, args []string, dstPath, tag string) 
 	if waitErr != nil {
 		_ = os.Remove(dstPath)
 		msg := stderrLog.summary()
-		if scarce && ctx.Err() == nil {
-			return fmt.Errorf("ffmpeg (%s): sem espaço em disco em %s (%s): %w", actBase, outDir, RoomAt(outDir), syscall.ENOSPC)
+		if full != nil && ctx.Err() == nil {
+			return full
 		}
 		if stderrLog.noSpace || isFFmpegNoSpaceError(waitErr, msg) {
 			return fmt.Errorf("ffmpeg (%s): sem espaço em disco em %s (%s): %w (%s)", actBase, outDir, RoomAt(outDir), waitErr, msg)
@@ -1182,7 +1248,7 @@ func ffmpegErrConsequence(line string) bool {
 }
 
 func isFFmpegNoSpaceError(waitErr error, stderrMsg string) bool {
-	if strings.Contains(strings.ToLower(stderrMsg), "no space left on device") {
+	if errors.Is(waitErr, syscall.ENOSPC) || strings.Contains(strings.ToLower(stderrMsg), "no space left on device") {
 		return true
 	}
 	var exitErr *exec.ExitError

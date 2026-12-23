@@ -28,6 +28,13 @@ func TestHostRoom(t *testing.T) {
 	}
 }
 
+func TestSameDisk(t *testing.T) {
+	dir := t.TempDir()
+	if !SameDisk(dir, filepath.Join(dir, "nova", "pasta")) || SameDisk(filepath.Join(dir, "nova"), "/proc/nada") {
+		t.Error("two folders that aren't there yet go by the nearest that is")
+	}
+}
+
 // Whether it is a folder of the drive or the Linux disk that it holds, some of
 // the drive is left alone. Other disks may be filled.
 func TestDriveOfTheLinuxDiskIsNotFilled(t *testing.T) {

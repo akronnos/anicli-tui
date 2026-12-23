@@ -53,6 +53,8 @@ func writeFile(t *testing.T, file string, size int64) {
 const kib = 1 << 10
 
 func TestWhatADownloadTakes(t *testing.T) {
+	told := new(Shrink) // others came out with 40%, so half of that is certain
+	told.Add(100, 40)
 	plan := paths.Plan{Items: []paths.PlannedItem{
 		{RelPath: "Show", IsDir: true},
 		{RelPath: "Show/cover.jpg", IsCover: true, Size: 40 * kib},
@@ -76,6 +78,10 @@ func TestWhatADownloadTakes(t *testing.T) {
 			opts:  LocalDownloadOptions{Force: true}, want: 80 * kib},
 		"re-encoded":           {opts: LocalDownloadOptions{Reencode: ReencodeOptions{Enabled: true}}, want: 80 * kib},
 		"re-encoded over HTTP": {opts: LocalDownloadOptions{Reencode: ReencodeOptions{Enabled: true, HTTPInput: true}}, want: 4 * kib},
+		"re-encoded, like others": {
+			opts: LocalDownloadOptions{Reencode: ReencodeOptions{Enabled: true, Shrink: told}}, want: (8 + 80 + 16) * kib},
+		"re-encoded over HTTP, like others": {
+			opts: LocalDownloadOptions{Reencode: ReencodeOptions{Enabled: true, HTTPInput: true, Shrink: told}}, want: (8 + 16 + 8 + 4) * kib},
 		"the original is there": {
 			there: map[string]int64{"ep2.mkv": 80 * kib},
 			opts:  LocalDownloadOptions{Reencode: ReencodeOptions{Enabled: true}}, want: 40 * kib},

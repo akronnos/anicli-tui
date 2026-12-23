@@ -20,15 +20,9 @@ const linuxTmpfsMagic = 0x01021994
 // of its nearest parent that exists, and whether that disk is in memory.
 func diskRoom(path string) (r Room, isTmpfs bool) {
 	unknown := Room{Bytes: -1}
-	cur := filepath.Clean(path)
-	info, err := os.Stat(cur)
-	for err != nil {
-		up := filepath.Dir(cur)
-		if up == cur {
-			return unknown, false
-		}
-		cur = up
-		info, err = os.Stat(cur)
+	cur, info := nearest(path)
+	if info == nil {
+		return unknown, false
 	}
 	var fs syscall.Statfs_t
 	if err := syscall.Statfs(cur, &fs); err != nil || fs.Bsize <= 0 || fs.Blocks == 0 {
@@ -39,6 +33,28 @@ func diskRoom(path string) (r Room, isTmpfs bool) {
 		d.limit(&r, info, fs)
 	}
 	return r, int64(fs.Type) == linuxTmpfsMagic
+}
+
+// nearest is path, or its nearest parent that exists.
+func nearest(path string) (string, os.FileInfo) {
+	for cur := filepath.Clean(path); ; {
+		if info, err := os.Stat(cur); err == nil {
+			return cur, info
+		}
+		up := filepath.Dir(cur)
+		if up == cur {
+			return cur, nil
+		}
+		cur = up
+	}
+}
+
+// SameDisk reports whether what is written to a and to b, which may not exist
+// yet, takes from the same disk.
+func SameDisk(a, b string) bool {
+	_, x := nearest(a)
+	_, y := nearest(b)
+	return x != nil && y != nil && sameDisk(x, y)
 }
 
 func sameDisk(a, b os.FileInfo) bool {

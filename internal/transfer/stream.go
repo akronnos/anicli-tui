@@ -42,6 +42,7 @@ type StreamOptions struct {
 	RcloneFlags    []string // extra rclone flags
 	Reencode       ReencodeOptions
 	Tracker        *Tracker
+	Fits           func(Load) string // tells why that doesn't fit on the remotes, or ""; nil if nobody knows
 
 	// For an upload that is a step of something else.
 	Saying string                   // what it is, as the tracker shows it
@@ -362,7 +363,7 @@ func reencodeRemotePlanItems(ctx context.Context, client *anitsu.Client, plan *p
 	var videoIndices []int
 	var totalRawVideo int64
 	for i, it := range plan.Items {
-		if !it.IsDir && !it.IsCover && it.LocalPath == "" && it.OpenStream == nil && IsVideoFile(it.RelPath) {
+		if isCloudVideo(it) {
 			videoIndices = append(videoIndices, i)
 			totalRawVideo += it.Size
 		}
@@ -456,6 +457,17 @@ func reencodeRemotePlanItems(ctx context.Context, client *anitsu.Client, plan *p
 	var maxEpBytes int64
 	names := make([]string, len(workItems))
 	sizes := make([]int64, len(workItems))
+	batch := &Batch{Dir: tmpDir, Moved: scratch != nil, Fits: opts.Fits}
+	for _, it := range plan.Items {
+		batch.AsIs += sentSize(it)
+	}
+	rawPath := func(pos int) string {
+		return filepath.Join(tmpDir, fmt.Sprintf("raw-%d%s", pos, filepath.Ext(plan.Items[workItems[pos].planIdx].RelPath)))
+	}
+	beside := func(m *Making, pos int) { // the original, while it is on the disk
+		raw := rawPath(pos)
+		m.Beside, m.There = m.Of, func() int64 { return OnDisk(raw) + OnDisk(raw+".part") }
+	}
 	for wi, w := range workItems {
 		it := plan.Items[w.planIdx]
 		names[wi] = it.RelPath
@@ -463,11 +475,15 @@ func reencodeRemotePlanItems(ctx context.Context, client *anitsu.Client, plan *p
 		if it.Size > maxEpBytes {
 			maxEpBytes = it.Size
 		}
-	}
-	if !opts.Reencode.HTTPInput && maxEpBytes > 0 {
-		if err := CheckRoom(tmpDir, maxEpBytes+32<<20); err != nil {
-			return cleanupFn, err
+		batch.AsIs -= sentSize(it)
+		m := Making{Of: it.Size}
+		if !opts.Reencode.HTTPInput {
+			beside(&m, wi)
 		}
+		batch.todo = append(batch.todo, m)
+	}
+	if err := batch.Watch(tracker); err != nil {
+		return cleanupFn, err
 	}
 
 	tracker.InitFiles(names, sizes)
@@ -507,7 +523,8 @@ func reencodeRemotePlanItems(ctx context.Context, client *anitsu.Client, plan *p
 		tracker.AddBytes(rawItem.Size)
 		tracker.UpdateFile(rawItem.RelPath, rawItem.Size, rawItem.Size, "ok", "")
 		tracker.IncDoneFiles()
-		return nil
+		batch.Made(plan.Items[planIdx].Size)
+		return batch.Watch(tracker)
 	}
 
 	if opts.Reencode.HTTPInput {
@@ -545,10 +562,13 @@ func reencodeRemotePlanItems(ctx context.Context, client *anitsu.Client, plan *p
 					tracker.AddBytes(it.Size)
 					tracker.UpdateFile(it.RelPath, it.Size, it.Size, "pulado", "")
 					tracker.IncDoneFiles()
+					batch.Leave()
 					continue
 				}
 				tracker.UpdateFile(it.RelPath, 0, it.Size, "re-enc", "")
-				rerr := ReencodeFile(ctx, httpURL, reencPath, dec.EffectiveOpts, tracker, outRel)
+				enc := dec.EffectiveOpts
+				enc.look = batch.look(tracker)
+				rerr := ReencodeFile(ctx, httpURL, reencPath, enc, tracker, outRel)
 				closeHTTP()
 				if rerr == nil {
 					if ferr := finalizeEncoded(w.planIdx, reencPath, outRel, it); ferr != nil {
@@ -568,7 +588,12 @@ func reencodeRemotePlanItems(ctx context.Context, client *anitsu.Client, plan *p
 			}
 
 			// Fallback: stage single raw episode on disk, probe/transcode, delete raw immediately.
-			rawPath := filepath.Join(tmpDir, fmt.Sprintf("raw-%d%s", pos, filepath.Ext(it.RelPath)))
+			rawPath := rawPath(pos)
+			batch.Now(0, 0)
+			beside(batch.Next(), pos)
+			if err := batch.Watch(tracker); err != nil {
+				return cleanupFn, err
+			}
 			tracker.UpdateFile(it.RelPath, 0, it.Size, "baixando", "")
 			if perr := fetchRemoteFileToPath(ctx, client, it.RemotePath, it.RelPath, rawPath, it.Size, true, dlOpts, tracker); perr != nil {
 				_ = os.Remove(rawPath)
@@ -585,10 +610,13 @@ func reencodeRemotePlanItems(ctx context.Context, client *anitsu.Client, plan *p
 				}
 				tracker.UpdateFile(it.RelPath, it.Size, it.Size, "pulado", "")
 				tracker.IncDoneFiles()
+				batch.Leave()
 				continue
 			}
 			tracker.UpdateFile(it.RelPath, it.Size, it.Size, "re-enc", "")
-			rerr := ReencodeFile(ctx, rawPath, reencPath, dec.EffectiveOpts, tracker, outRel)
+			enc := dec.EffectiveOpts
+			enc.look = batch.look(tracker)
+			rerr := ReencodeFile(ctx, rawPath, reencPath, enc, tracker, outRel)
 			_ = os.Remove(rawPath)
 			if rerr != nil {
 				_ = os.Remove(reencPath)
@@ -644,7 +672,17 @@ func reencodeRemotePlanItems(ctx context.Context, client *anitsu.Client, plan *p
 				return
 			}
 			it := plan.Items[w.planIdx]
-			rawPath := filepath.Join(tmpDir, fmt.Sprintf("raw-%d%s", pos, filepath.Ext(it.RelPath)))
+			// Next to one that is being re-encoded only if there is plenty of
+			// room for both.
+			if maxInFlight > 1 && !RoomAt(tmpDir).Fits(it.Size+2*maxEpBytes) {
+				select {
+				case <-dlSlots:
+					dlSlots <- struct{}{}
+				case <-dlCtx.Done():
+					return
+				}
+			}
+			rawPath := rawPath(pos)
 			tracker.UpdateFile(it.RelPath, 0, it.Size, "baixando", "")
 			perr := fetchRemoteFileToPath(dlCtx, client, it.RemotePath, it.RelPath, rawPath, it.Size, true, dlOpts, tracker)
 			if perr != nil {
@@ -690,9 +728,14 @@ func reencodeRemotePlanItems(ctx context.Context, client *anitsu.Client, plan *p
 			dec = DecideLocalReencode(ctx, job.rawPath, opts.Reencode)
 		}
 		if dec.SkipAll {
-			plan.Items[job.planIdx].LocalPath = job.rawPath
+			if scratch != nil {
+				_ = os.Remove(job.rawPath) // the disk holds only one at a time: it is read again
+			} else {
+				plan.Items[job.planIdx].LocalPath = job.rawPath
+			}
 			tracker.UpdateFile(it.RelPath, it.Size, it.Size, "pulado", "")
 			tracker.IncDoneFiles()
+			batch.Leave()
 			releaseSlot()
 			continue
 		}
@@ -705,7 +748,9 @@ func reencodeRemotePlanItems(ctx context.Context, client *anitsu.Client, plan *p
 		reencPath := filepath.Join(tmpDir, encName)
 
 		tracker.UpdateFile(it.RelPath, it.Size, it.Size, "re-enc", "")
-		rerr := ReencodeFile(ctx, job.rawPath, reencPath, dec.EffectiveOpts, tracker, outRel)
+		enc := dec.EffectiveOpts
+		enc.look = batch.look(tracker)
+		rerr := ReencodeFile(ctx, job.rawPath, reencPath, enc, tracker, outRel)
 		_ = os.Remove(job.rawPath)
 		if rerr != nil {
 			dlCancel()

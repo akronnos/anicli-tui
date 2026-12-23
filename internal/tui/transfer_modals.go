@@ -81,7 +81,7 @@ func (m *Model) openDownloadModal(targets []string) tea.Cmd {
 // background, unless that is known already.
 func (m *Model) sizeDownload() tea.Cmd {
 	m.dlSizeSeq++
-	m.dlBytes = m.knownBytes(m.dlTargets)
+	m.dlBytes, m.dlLargest = m.knownBytes(m.dlTargets), 0
 	if m.dlSizing = m.dlBytes == 0; !m.dlSizing {
 		return nil
 	}

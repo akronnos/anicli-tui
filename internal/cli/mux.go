@@ -655,31 +655,21 @@ func newMuxStreamCmd() *cobra.Command {
 					return err
 				}
 			}
-			var uploaded *archive.ArchiveIndex
-			if policy == archive.IfExistsAdd && !flags.dryRun {
-				found, err := plan.FindUploaded(ctx, opts)
-				if err != nil {
-					return err
+			send := mux.StreamOptions{StreamOptions: opts, IfExists: policy, TempRemote: tempRemote}
+			if flags.dryRun { // else Stream checks that first
+				var remotes *archive.UploadRoom
+				if opts.RemoteDir != "" {
+					remotes = plan.AskRoom(ctx, nil, send, func(ctx context.Context, remote string) (archive.Space, error) {
+						return archive.RemoteSpace(ctx, remote, opts.RcloneBin, opts.RcloneFlags)
+					})
 				}
-				if found != nil {
-					c, err := plan.CompareUploaded(ctx, *found, opts)
-					if err != nil {
-						return err // better now than after merging everything
-					}
-					uploaded = c.Index
-				}
-			}
-			if err := warnOfSpace(plan.CheckSpace(transfer.RoomAt(plan.TempDir()), tempRemote, uploaded)); err != nil {
-				return err
-			}
-			if flags.dryRun {
-				return nil
+				return warnOfSpace(plan.CheckSpace(transfer.RoomAt(plan.TempDir()), tempRemote, nil, remotes))
 			}
 
 			renderer := NewProgressRenderer(os.Stderr)
 			tracker := transfer.NewTracker(nonEmpty(containerName, "Mux"), renderer.Update)
-			opts.Tracker = tracker
-			res, err := plan.Stream(ctx, mux.StreamOptions{StreamOptions: opts, IfExists: policy, TempRemote: tempRemote})
+			send.Tracker = tracker
+			res, err := plan.Stream(ctx, send)
 			renderer.Finish(tracker.Snapshot())
 			if err != nil {
 				return err

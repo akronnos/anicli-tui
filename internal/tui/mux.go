@@ -533,6 +533,12 @@ type muxRequest struct {
 	upload     transfer.StreamOptions
 	ifExists   archive.IfExists
 	tempRemote string
+	space      func(ctx context.Context, remote string) (archive.Space, error)
+}
+
+// send is what the upload is asked for with.
+func (r muxRequest) send() mux.StreamOptions {
+	return mux.StreamOptions{StreamOptions: r.upload, IfExists: r.ifExists, TempRemote: r.tempRemote}
 }
 
 // readMuxForm validates the form. When something is missing it focuses that
@@ -594,6 +600,7 @@ func (m *Model) readMuxForm() (req muxRequest, ok bool) {
 		force:      s.force && !s.stream,
 		ifExists:   s.ifExists,
 		tempRemote: set.TempRemote,
+		space:      m.spaceFn(),
 		opts: mux.Options{
 			Video:         slices.Clone(s.src[muxVideo]),
 			Audio:         audio,
@@ -876,6 +883,10 @@ type muxPlanView struct {
 	uploadedTo string                // UploadTarget when it was looked for
 	uploaded   *archive.ArchiveIndex // what it has, when it is added to
 	lost       int                   // files only it has, when it is replaced
+	skipped    bool                  // as it is there, nothing is sent
+
+	remotes *archive.UploadRoom // what the remotes of an upload have free
+	told    bool                // the window keeps the row in focus on screen, no longer why it may not fit
 }
 
 // chosen returns the episodes that will be merged.
@@ -907,11 +918,19 @@ func (v *muxPlanView) checkUploaded(ctx context.Context, plan *mux.Plan, req mux
 	if err != nil {
 		warn(err.Error())
 	}
-	if found == nil {
+	if found != nil && req.ifExists == archive.IfExistsSkip {
+		v.skipped = true
+		warn("Já existe no remoto, nada será enviado: " + found.RemotePath)
 		return
 	}
-	if req.ifExists == archive.IfExistsSkip {
-		warn("Já existe no remoto, nada será enviado: " + found.RemotePath)
+	asked := make(chan *archive.UploadRoom, 1)
+	go func() {
+		r := plan.AskRoom(ctx, found, req.send(), req.space)
+		r.AskOthers()
+		asked <- r
+	}()
+	defer func() { v.remotes = <-asked }()
+	if found == nil {
 		return
 	}
 	c, err := plan.CompareUploaded(ctx, *found, req.upload)
@@ -997,11 +1016,11 @@ func (v *muxPlanView) trackRows() []muxTrackRow {
 }
 
 // muxSpace tells whether what the marked episodes take fits: in the temporary
-// folder for an upload, or else where they go. need is about how much is still
-// to be written there, if that is this device.
+// folder and on the remotes for an upload, or else where they go. need is about
+// how much is still to be sent, or written there.
 func (m *Model) muxSpace() (need int64, warning string, err error) {
 	s := &m.mux
-	if s.hold == nil || m.room.seen == nil {
+	if s.hold == nil || m.room.seen == nil || s.review.skipped {
 		return 0, "", nil // the job looks for itself
 	}
 	plan := s.hold.plan
@@ -1013,8 +1032,30 @@ func (m *Model) muxSpace() (need int64, warning string, err error) {
 		warning, err = plan.CheckDownload(m.room.seen.room, opts)
 		return plan.DownloadBytes(opts), warning, err
 	}
-	warning, err = plan.CheckSpace(m.room.seen.room, s.req.tempRemote, s.review.uploaded)
-	return 0, warning, err
+	warning, err = plan.CheckSpace(m.room.seen.room, s.req.tempRemote, s.review.uploaded, s.review.remotes)
+	return plan.UploadBytes(s.review.uploaded), warning, err
+}
+
+// muxFits says that need bytes fit, once muxSpace found nothing against it.
+func (m *Model) muxFits(need int64) (string, lipgloss.Style) {
+	here := m.room.seen.room
+	remotes := m.mux.review.remotes
+	if !m.mux.req.stream || remotes == nil {
+		fits := roomSeen{room: here, need: need, upTo: true, about: true}
+		return fits.line()
+	}
+	about := "são cerca de " + transfer.FormatBytes(need)
+	var room []string
+	if here.Bytes >= 0 {
+		room = append(room, "aqui há lugar para "+transfer.FormatBytes(here.Bytes)+" (temporários)")
+	}
+	if remote, free := remotes.Free(); free >= 0 {
+		room = append(room, "em "+remote+" há "+transfer.FormatBytes(free)+" livres")
+	}
+	if len(room) == 0 {
+		return "? Espaço livre desconhecido: " + about, styleMuted
+	}
+	return "✓ Cabe: " + about + "; " + strings.Join(room, ", e "), styleGreen
 }
 
 // startMux queues the merge of the marked episodes and empties the form.
@@ -1026,6 +1067,7 @@ func (m *Model) startMux() {
 		return
 	}
 	if _, _, err := m.muxSpace(); err != nil {
+		s.review.told = false
 		m.setToast(err.Error(), true)
 		return
 	}
@@ -1086,9 +1128,9 @@ func (m *Model) startMux() {
 
 func runMux(ctx context.Context, plan *mux.Plan, req muxRequest, tracker *transfer.Tracker) error {
 	if req.stream {
-		opts := req.upload
+		opts := req.send()
 		opts.Tracker = tracker
-		_, err := plan.Stream(ctx, mux.StreamOptions{StreamOptions: opts, IfExists: req.ifExists, TempRemote: req.tempRemote})
+		_, err := plan.Stream(ctx, opts)
 		return err
 	}
 	res, err := plan.Download(ctx, mux.DownloadOptions{DestDir: req.dest, Force: req.force, Tracker: tracker})
@@ -1413,6 +1455,7 @@ func (m *Model) handleMuxListKey(key string) {
 func (m *Model) handleMuxReviewKey(key string) {
 	s := &m.mux
 	n := len(s.review.rows)
+	s.review.told = true
 	switch key {
 	case "esc", "backspace", "left", "h", "q":
 		s.phase = muxForm
@@ -1561,12 +1604,12 @@ const muxTitle = "Juntar faixas (mux)"
 
 // wrapped renders prose in st, in at most maxLines lines (0: all) of innerW.
 func wrapped(st lipgloss.Style, text string, innerW, maxLines int) []string {
-	var out []string
-	for i, l := range strings.Split(wrapWords(text, innerW), "\n") {
-		if maxLines > 0 && i >= maxLines {
-			break
-		}
-		out = append(out, st.Render(l))
+	out := strings.Split(wrapWords(text, innerW), "\n")
+	if maxLines > 0 {
+		out = capLines(out, maxLines, innerW)
+	}
+	for i, l := range out {
+		out[i] = st.Render(l)
 	}
 	return out
 }
@@ -1851,19 +1894,24 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 		lines = wrapped(styleRed, "Nenhum par pode ser mesclado", innerW, 0)
 	}
 	if usable > 0 {
-		lines = append(lines, styleMuted.Render("→ "+truncLeft(v.target, innerW-2)))
+		lines = append(lines, wrapped(styleMuted, "→ "+v.target, innerW, 0)...)
 	}
 	for _, warn := range v.warnings {
-		lines = append(lines, wrapped(styleAmber, "⚠ "+warn, innerW, 3)...)
+		lines = append(lines, wrapped(styleAmber, "⚠ "+warn, innerW, 6)...)
+	}
+	space := inView{first: -1}
+	tells := func(st lipgloss.Style, text string) {
+		space.first, space.top = len(lines), true
+		lines = append(lines, wrapped(st, text, innerW, 0)...)
+		space.last = len(lines) - 1
 	}
 	switch need, warn, err := m.muxSpace(); {
 	case err != nil:
-		lines = append(lines, wrapped(styleRed, glyphErr+" "+err.Error(), innerW, 6)...)
+		tells(styleRed, glyphErr+" "+err.Error())
 	case warn != "":
-		lines = append(lines, wrapped(styleAmber, "⚠ "+warn, innerW, 6)...)
+		tells(styleAmber, "⚠ "+warn)
 	case need > 0:
-		fits := roomSeen{room: m.room.seen.room, need: need, upTo: true, about: true}
-		text, st := fits.line()
+		text, st := m.muxFits(need)
 		lines = append(lines, wrapped(st, text, innerW, 0)...)
 	}
 	lines = append(lines, "")
@@ -1941,6 +1989,10 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 			block(styleAmber, "  ", what, 2)
 		}
 		keep.last = len(lines) - 1
+	}
+
+	if space.first >= 0 && !v.told {
+		keep = space
 	}
 
 	verb := "Mesclar"

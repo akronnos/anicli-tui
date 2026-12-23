@@ -360,6 +360,7 @@ type Model struct {
 	// Download Options Modal (D)
 	dlTargets       []string
 	dlBytes         int64 // what they have in all, 0 if that isn't known
+	dlLargest       int64 // and their largest video
 	dlSizeSeq       int
 	dlSizing        bool // that is being added up
 	dlFromSelection bool
@@ -1825,7 +1826,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.dlSizing = false
 			if msg.err == nil {
-				m.dlBytes = msg.sum.TotalBytes
+				m.dlBytes, m.dlLargest = msg.sum.TotalBytes, msg.sum.MaxVideoBytes
 				m.cacheSizesFromSummary(msg.sum)
 			}
 		}

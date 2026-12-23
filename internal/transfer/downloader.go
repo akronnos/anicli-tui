@@ -86,9 +86,39 @@ func DownloadLocal(ctx context.Context, client *anitsu.Client, plan paths.Plan, 
 		names[i] = it.RelPath
 		sizes[i] = it.Size
 	}
+	var videos, others atomic.Int64 // what is left to re-encode, and to write
+	if opts.Reencode.Enabled {
+		opts.Reencode = opts.Reencode.WatchRest(opts.DestDir, tracker, func() (int64, int64) { return videos.Load(), others.Load() })
+	}
+	left := func(it paths.PlannedItem) *atomic.Int64 {
+		dest := paths.LocalPath(opts.DestDir, it.RelPath)
+		switch video := opts.Reencode.Enabled && IsVideoFile(dest); {
+		case it.IsDir || it.IsCover:
+			return nil
+		case !opts.Force && LocalCopyExists(dest, it.Size, opts.Reencode):
+			if info, err := os.Stat(ReencodeOutputLocalPath(dest)); video && err == nil && info.Size() != it.Size {
+				opts.Reencode.Shrink.Add(it.Size, info.Size())
+			}
+			return nil
+		case video:
+			return &videos
+		}
+		return &others
+	}
+	queued := make([]job, len(plan.Items))
+	for i, it := range plan.Items {
+		queued[i] = job{it, left(it)}
+		if n := queued[i].left; n != nil {
+			n.Add(it.Size)
+		}
+	}
 	tracker.InitFiles(names, sizes)
 	if !opts.WhatFits {
 		if err := CheckRoom(opts.DestDir, opts.Needs(plan)); err != nil {
+			var full *NoRoomError
+			if errors.As(err, &full) { // that has only half of what is expected of videos
+				full.Need += opts.Reencode.Shrink.Least(videos.Load())
+			}
 			tracker.SetError(err)
 			return err
 		}
@@ -96,9 +126,6 @@ func DownloadLocal(ctx context.Context, client *anitsu.Client, plan paths.Plan, 
 	gate := roomGate{dir: opts.DestDir}
 	tracker.SetStage(StageRunning, fmt.Sprintf("Baixando %d arquivo(s) para %s", len(plan.Items), opts.DestDir))
 
-	type job struct {
-		item paths.PlannedItem
-	}
 	jobs := make(chan job)
 	var (
 		wg       sync.WaitGroup
@@ -138,6 +165,9 @@ func DownloadLocal(ctx context.Context, client *anitsu.Client, plan paths.Plan, 
 				}
 				err := downloadSingleItem(ctx, client, j.item, opts, begin, encodeSem, tracker)
 				gate.leave(j.item.RelPath)
+				if j.left != nil {
+					j.left.Add(-j.item.Size)
+				}
 				if err != nil {
 					if errors.Is(err, context.Canceled) {
 						tracker.UpdateFile(j.item.RelPath, -1, j.item.Size, "cancelado", "")
@@ -157,18 +187,18 @@ func DownloadLocal(ctx context.Context, client *anitsu.Client, plan paths.Plan, 
 	}
 
 sendLoop:
-	for _, it := range plan.Items {
+	for _, j := range queued {
 		select {
 		case <-ctx.Done():
 			break sendLoop
-		case jobs <- job{item: it}:
+		case jobs <- j:
 		}
 	}
 	close(jobs)
 	wg.Wait()
 
 	if firstErr != nil {
-		firstErr = noRoomFor(firstErr, tracker)
+		firstErr = noRoomFor(firstErr, tracker, opts.Reencode.Shrink)
 		if errors.Is(firstErr, context.Canceled) {
 			tracker.SetStage(StageCancelled, "Download cancelado")
 		} else {
@@ -184,9 +214,17 @@ sendLoop:
 	return nil
 }
 
+// job is an item of a download, and what counts it until it is there, if
+// anything does.
+type job struct {
+	item paths.PlannedItem
+	left *atomic.Int64
+}
+
 // downloadSingleItem calls begin before it writes a file, with how large that
 // gets, or 0 if it isn't known: begin waits until there is room for it, and
-// makes its folder.
+// makes its folder. As that may have to wait for others to end, nobody does it
+// while it holds encodeSem, which they may be waiting for.
 func downloadSingleItem(
 	ctx context.Context,
 	client *anitsu.Client,
@@ -270,6 +308,7 @@ func downloadSingleItem(
 	finalDest := ReencodeOutputLocalPath(dest)
 	finalRel := ReencodeOutputRelPath(item.RelPath)
 	rawPath := finalDest + ".src"
+	least := opts.Reencode.Shrink.Least(total)
 	_, hasSrc := os.Stat(rawPath)
 	_, hasSrcPart := os.Stat(rawPath + ".part")
 
@@ -322,6 +361,10 @@ func downloadSingleItem(
 				return nil
 			}
 
+			if err := begin(finalDest, least); err != nil {
+				closeHTTP()
+				return err
+			}
 			select {
 			case encodeSem <- struct{}{}:
 			case <-ctx.Done():
@@ -332,11 +375,6 @@ func downloadSingleItem(
 				<-encodeSem
 				closeHTTP()
 				return context.Canceled
-			}
-			if err := begin(finalDest, 0); err != nil {
-				<-encodeSem
-				closeHTTP()
-				return err
 			}
 
 			tracker.UpdateFile(item.RelPath, 0, total, "re-enc", "")
@@ -365,7 +403,7 @@ func downloadSingleItem(
 		if info, err := os.Stat(rawPath); err == nil && total > 0 && info.Size() == total {
 			tracker.AddBytes(total)
 		} else {
-			if err := begin(rawPath, total); err != nil {
+			if err := begin(rawPath, total+least); err != nil {
 				return err
 			}
 			tracker.UpdateFile(item.RelPath, 0, total, "baixando", "")
@@ -488,6 +526,9 @@ func consolidateLocalSingleItem(
 		return nil
 	}
 
+	if err := begin(finalDest, opts.Reencode.Shrink.Least(total)); err != nil {
+		return err
+	}
 	select {
 	case encodeSem <- struct{}{}:
 		defer func() { <-encodeSem }()
@@ -496,9 +537,6 @@ func consolidateLocalSingleItem(
 	}
 	if !tracker.WaitIfPaused(ctx.Done()) {
 		return context.Canceled
-	}
-	if err := begin(finalDest, 0); err != nil {
-		return err
 	}
 
 	tracker.UpdateFile(item.RelPath, 0, total, "re-enc", "")

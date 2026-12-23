@@ -345,6 +345,15 @@ func TestCreateReencodeTempDirRespectsExplicitOverrides(t *testing.T) {
 	if !strings.HasPrefix(dir, explicit) {
 		t.Fatalf("expected temp dir under ANICLI_TMP_DIR %q, got %q", explicit, dir)
 	}
+	// What the windows name is where it goes.
+	other := t.TempDir()
+	if got := ReencodeTempParent(ReencodeOptions{TempDir: other}); got != explicit {
+		t.Errorf("ReencodeTempParent = %q with ANICLI_TMP_DIR, want %q", got, explicit)
+	}
+	t.Setenv("ANICLI_TMP_DIR", "")
+	if got := ReencodeTempParent(ReencodeOptions{TempDir: other}); got != other {
+		t.Errorf("ReencodeTempParent = %q with temp_dir, want %q", got, other)
+	}
 }
 
 func TestFFmpegNoSpaceErrorDetection(t *testing.T) {

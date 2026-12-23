@@ -234,20 +234,34 @@ func Upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 	if err != nil {
 		return fail(err)
 	}
+	target, replaces := UploadTarget(plan, container, ifExists, opts)
+	// checkRoom refuses what doesn't fit. How large re-encoded videos get is
+	// only known on the way: from then on, transfer does that.
+	checkRoom := func() error {
+		temp := ""
+		if opts.Reencode.Enabled {
+			temp = opts.Reencode.TempRemote
+		}
+		opts.Fits = FitsRemotes(ctx, target, replaces, temp, opts)
+		if why := opts.Fits(transfer.LoadOf(plan.Items, opts.Reencode)); why != "" {
+			return errors.New("não cabe " + why)
+		}
+		return nil
+	}
 	if container == nil {
-		if err := checkSpace(ctx, target, plan, opts); err != nil {
+		if err := checkRoom(); err != nil {
 			return fail(err)
 		}
 		return transfer.StreamToRemote(ctx, client, plan, opts)
 	}
+	opts.Target = target
 
 	switch ifExists {
 	case IfExistsSkip:
 		return SkipUpload(*container, tracker), nil
 
 	case IfExistsReplace:
-		opts.Target = moveToChosen(container.RemotePath, opts)
-		if err := checkSpace(ctx, opts.Target, plan, opts); err != nil {
+		if err := checkRoom(); err != nil {
 			return fail(err)
 		}
 		res, err := transfer.StreamToRemote(ctx, client, plan, opts)
@@ -287,9 +301,8 @@ func Upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 			Duration:      time.Since(started),
 		}, nil
 	}
-	opts.Target = transfer.JoinRclonePath(additionDir(*container, opts), paths.ContainerPartName(container.Name, container.nextPart()))
 	plan.Items = c.Missing
-	if err := checkSpace(ctx, opts.Target, plan, opts); err != nil {
+	if err := checkRoom(); err != nil {
 		return fail(err)
 	}
 	res, err := transfer.StreamToRemote(ctx, client, plan, opts)

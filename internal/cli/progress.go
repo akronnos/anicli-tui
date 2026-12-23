@@ -20,6 +20,7 @@ type ProgressRenderer struct {
 	out      io.Writer
 	isTTY    bool
 	lastRows int
+	warned   bool // of snap.Caution
 	finished bool
 }
 
@@ -51,6 +52,15 @@ func (p *ProgressRenderer) Update(snap transfer.Snapshot) {
 	defer p.mu.Unlock()
 	if p.finished {
 		return
+	}
+
+	if snap.Caution != "" && !p.warned { // once: its numbers change all the time
+		p.warned = true
+		if p.lastRows > 0 {
+			fmt.Fprintf(p.out, "\r\x1b[%dA\x1b[J", p.lastRows)
+			p.lastRows = 0
+		}
+		fmt.Fprintln(p.out, "Aviso: "+snap.Caution)
 	}
 
 	w := p.terminalWidth()

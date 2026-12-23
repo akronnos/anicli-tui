@@ -7,6 +7,9 @@ import "errors"
 // diskRoom doesn't know on other platforms.
 func diskRoom(string) (r Room, isTmpfs bool) { return Room{Bytes: -1}, false }
 
+// SameDisk doesn't matter where nobody knows what fits.
+func SameDisk(string, string) bool { return true }
+
 func OnDisk(string) int64 { return 0 }
 
 func PunchHole(string, int64, int64) error { return errors.ErrUnsupported }

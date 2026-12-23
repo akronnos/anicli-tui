@@ -54,6 +54,7 @@ type Snapshot struct {
 	Message       string
 	Activity      string
 	Warnings      []string
+	Caution       string // a warning that holds for now
 	Err           error
 }
 
@@ -79,6 +80,7 @@ type Tracker struct {
 	notice        string // shown over activity until more than noticeAt is done
 	noticeAt      int64
 	warnings      []string
+	caution       string
 	err           error
 	startedAt     time.Time
 	transferAt    time.Time
@@ -176,7 +178,7 @@ func (t *Tracker) SetStage(st Stage, msg string) {
 		if t.finishedAt.IsZero() {
 			t.finishedAt = now
 		}
-		t.activity = ""
+		t.activity, t.caution = "", ""
 		t.transcodeFrac = 0
 		t.encodeSpeed = ""
 		t.encSpeedMult = 0
@@ -224,6 +226,17 @@ func (t *Tracker) Warn(warnings ...string) {
 	t.mu.Unlock()
 }
 
+// Caution shows a warning for as long as it holds: until another, or "".
+func (t *Tracker) Caution(text string) {
+	t.mu.Lock()
+	same := t.caution == text
+	t.caution = text
+	t.mu.Unlock()
+	if !same {
+		t.EmitForce()
+	}
+}
+
 // ClearActivity clears the live activity or notice only if it still matches
 // expected.
 func (t *Tracker) ClearActivity(expected string) {
@@ -245,7 +258,7 @@ func (t *Tracker) SetError(err error) {
 	if err != nil {
 		t.stage = StageError
 		t.message = err.Error()
-		t.activity, t.notice = "", ""
+		t.activity, t.notice, t.caution = "", "", ""
 		if t.finishedAt.IsZero() {
 			t.finishedAt = now
 		}
@@ -701,6 +714,7 @@ func (t *Tracker) Snapshot() Snapshot {
 		Message:       t.message,
 		Activity:      activity,
 		Warnings:      slices.Clone(t.warnings),
+		Caution:       t.caution,
 		Err:           t.err,
 	}
 }

@@ -330,6 +330,9 @@ func (m *Model) inspectorInfo() inspectorData {
 			if snap.Message != "" && snap.Message != snap.Activity {
 				d.note = append(d.note, snap.Message)
 			}
+			if snap.Caution != "" {
+				d.note = append(d.note, "⚠ "+snap.Caution)
+			}
 			for _, w := range snap.Warnings {
 				d.note = append(d.note, "⚠ "+w)
 			}

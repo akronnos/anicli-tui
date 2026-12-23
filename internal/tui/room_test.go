@@ -2,17 +2,22 @@ package tui
 
 import (
 	"archive/tar"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/archive"
@@ -399,6 +404,11 @@ func TestRoomTexts(t *testing.T) {
 		{roomSeen{room: transfer.Room{Bytes: gib}, need: 3 * gib, files: 3, fit: 1}, "! Não cabe tudo: são 3.0 GiB e há 1.0 GiB livres. Só vem 1 arquivo, de 3"},
 		{roomSeen{room: transfer.Room{Bytes: -1}, upTo: true}, "? Espaço livre desconhecido"},
 		{roomSeen{room: host, need: 3 * gib, upTo: true, about: true}, "✓ Cabe: são cerca de 3.0 GiB e há lugar para 44.0 GiB"},
+		{roomSeen{room: host, need: 3 * gib, upTo: true, temp: "/t"}, "✓ Temporários: até 3.0 GiB, e há lugar para 44.0 GiB"},
+		{roomSeen{room: transfer.Room{Bytes: gib}, need: 3 * gib, upTo: true, temp: "/t"}, "! Temporários: até 3.0 GiB em /t, e há 1.0 GiB livres. Se não couberem, nada é enviado"},
+		{roomSeen{room: host, upTo: true, temp: "/t"}, "Temporários: há lugar para 44.0 GiB"},
+		{roomSeen{room: transfer.Room{Bytes: -1}, upTo: true, temp: "/t"}, "Temporários em /t"},
+		{roomSeen{room: transfer.Room{Bytes: -1}, need: gib, upTo: true, temp: "/t"}, "Temporários: até 1.0 GiB em /t"},
 	} {
 		if got, _ := tc.seen.line(); got != tc.want {
 			t.Errorf("says %q, want %q", got, tc.want)
@@ -411,7 +421,8 @@ func TestRoomOnNarrowScreens(t *testing.T) {
 	target, idx := boxOf(t, 2)
 	old := transfer.RoomAt
 	t.Cleanup(func() { transfer.RoomAt = old })
-	transfer.RoomAt = func(string) transfer.Room { return transfer.Room{Bytes: 9 << 10, Host: "C:", HostFree: 3 << 30} }
+	little := func(string) transfer.Room { return transfer.Room{Bytes: 9 << 10, Host: "C:", HostFree: 3 << 30} }
+	full := archive.Space{Free: 5, Total: 100, Used: 95, Trashed: 1 << 40}
 	for _, size := range [][2]int{{36, 20}, {42, 21}, {42, 37}, {44, 37}, {100, 30}} {
 		m := muxTestModel(t, size[0], size[1])
 		for name, w := range map[string]struct {
@@ -424,8 +435,20 @@ func TestRoomOnNarrowScreens(t *testing.T) {
 				m.openDownloadModal([]string{paths.FormatRemotePartialTarget(target, "")})
 			}, "menos uma reserva)"},
 			"download being added up": {func() { m.openDownloadModal([]string{"Animes/Letra S/Show"}) }, "Somando o tamanho. Lá há lugar para 9.0 KiB"},
+			"upload that re-encodes": {func() {
+				m.openStreamModal([]string{"Animes/Letra S/Show"}, false)
+				m.streamReencode, m.streamSizeLoading = true, false
+				m.streamSizeSum = &inspect.SizeSummary{TotalFiles: 12, TotalBytes: 12 << 30, VideoBytes: 12 << 30, MaxVideoBytes: 1 << 30}
+			}, "Se não couberem, nada é enviado"},
+			"merge that doesn't fit here": {func() { openReview(t, m, full) }, "e temp_dir (--temp-dir) muda de disco"},
+			"merge that doesn't fit there": {func() {
+				transfer.RoomAt = func(string) transfer.Room { return transfer.Room{Bytes: 1 << 40} }
+				openReview(t, m, full)
+			}, "não cabe em conta1:Animes: o envio fica com cerca de 24.0 KiB e há 5 B livres; esvaziar a lixeira dele (1.0 TiB) basta"},
 		} {
+			transfer.RoomAt = little
 			w.open()
+			m.room = roomState{}
 			seeRoom(t, m)
 			m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 			assertFits(t, m.View(), size[0], size[1], name)
@@ -437,5 +460,247 @@ func TestRoomOnNarrowScreens(t *testing.T) {
 			}
 			m.modal = ModalNone
 		}
+	}
+}
+
+// An upload that re-encodes keeps the results here until all are ready.
+func TestUploadWindowTellsWhatWaitsHere(t *testing.T) {
+	const gib = 1 << 30
+	m := muxTestModel(t, 42, 37)
+	temp := t.TempDir()
+	smallDisk(t, temp, 30*gib)
+	t.Setenv("ANICLI_TMP_DIR", temp)
+	sum := inspect.SizeSummary{TotalFiles: 14, TotalBytes: 14 * gib, VideoBytes: 12 * gib, MaxVideoBytes: 2 * gib}
+	for name, tc := range map[string]struct {
+		target     string
+		httpInput  bool
+		tempRemote string
+		want       int64
+	}{
+		"read from the site":            {"Animes/Letra S/Show", true, "", 12 * gib},
+		"downloaded first":              {"Animes/Letra S/Show", false, "", 14 * gib},
+		"on temp_remote":                {"Animes/Letra S/Show", true, "g:tmp", 2 * gib},
+		"downloaded, and on it":         {"Animes/Letra S/Show", false, "g:tmp", 4 * gib},
+		"torrents, that are fetched":    {"nyaa:1234", true, "", 26 * gib},
+		"torrents, with it, stay there": {"nyaa:1234", true, "g:tmp", 16 * gib},
+	} {
+		m.settings.FFmpegHTTPInput, m.settings.TempRemote = tc.httpInput, tc.tempRemote
+		m.openStreamModal([]string{tc.target}, false)
+		m.streamReencode = true
+		m.room = roomState{}
+		seeRoom(t, m)
+		if v := flat(m); !strings.Contains(v, "Somando o tamanho. Temporários: há lugar para 30.0 GiB") {
+			t.Fatalf("%s, before it is known:\n%s", name, screen(m))
+		}
+		m.Update(msgSizeDone{seq: m.streamSizeSeq, window: ModalStream, sum: sum})
+		if got := m.streamTempBytes(); got != tc.want {
+			t.Errorf("%s: %s, want %s", name, transfer.FormatBytes(got), transfer.FormatBytes(tc.want))
+		}
+		m.room = roomState{}
+		seeRoom(t, m)
+		if v := flat(m); !strings.Contains(v, "✓ Temporários: até "+transfer.FormatBytes(tc.want)+", e há lugar para 30.0 GiB") {
+			t.Errorf("%s:\n%s", name, screen(m))
+		}
+	}
+	smallDisk(t, temp, 3*gib)
+	m.room = roomState{}
+	seeRoom(t, m)
+	if v := strings.ReplaceAll(flat(m), " ", ""); !strings.Contains(v, "!Temporários:até"+strings.ReplaceAll(transfer.FormatBytes(m.streamTempBytes()), " ", "")+"em"+temp+",ehá3.0GiBlivres.Senãocouberem,nadaéenviado") {
+		t.Errorf("without room:\n%s", screen(m))
+	}
+
+	// Files that go as they are don't touch the disk.
+	m.streamReencode = false
+	if cmd := m.syncRoom(); cmd != nil || strings.Contains(flat(m), "Temporários") || strings.Contains(flat(m), "espaço livre") {
+		t.Errorf("without re-encoding:\n%s", screen(m))
+	}
+	if left, _ := os.ReadDir(temp); len(left) != 0 {
+		t.Errorf("made %v there", left)
+	}
+}
+
+// Beside a video that is downloaded first, what is made of it grows.
+func TestDownloadWindowCountsTheOriginal(t *testing.T) {
+	const gib = 1 << 30
+	m := muxTestModel(t, 42, 37)
+	for _, tc := range []struct {
+		reencode, httpInput bool
+		want                int64
+	}{{false, false, 12 * gib}, {true, true, 12 * gib}, {true, false, 14 * gib}} {
+		m.settings.FFmpegHTTPInput = tc.httpInput
+		m.openDownloadModal([]string{"Animes/Letra S/Show"})
+		m.dlReencode = tc.reencode
+		m.Update(msgSizeDone{seq: m.dlSizeSeq, window: ModalDownload, sum: inspect.SizeSummary{TotalBytes: 12 * gib, MaxVideoBytes: 2 * gib}})
+		if a, ok := m.roomAsk(); !ok || a.bytes != tc.want {
+			t.Errorf("%+v: asks for %s", tc, transfer.FormatBytes(a.bytes))
+		}
+	}
+}
+
+// openReview has the pairs of a merge that is uploaded, with episodes of 8 KiB,
+// to the first of remotes that have spaces. asked counts how often they were
+// asked for that.
+func openReview(t *testing.T, m *Model, spaces ...archive.Space) (asked *atomic.Int32) {
+	t.Helper()
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg indisponível")
+	}
+	dir := t.TempDir()
+	for i := range 3 {
+		video, subs := filepath.Join(dir, "Show", fmt.Sprintf("Show - 0%d.mkv", i+1)), filepath.Join(dir, "Leg", fmt.Sprintf("Show - 0%d.por.srt", i+1))
+		if err := errors.Join(os.MkdirAll(filepath.Dir(video), 0o755), os.MkdirAll(filepath.Dir(subs), 0o755), os.WriteFile(subs, []byte("1\n00:00:00,100 --> 00:00:00,900\num\n\n"), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x36:r=5:d=1", "-c:v", "libx264", "-preset", "ultrafast", video).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		f, err := os.OpenFile(video, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, _ := f.Stat()
+		if st.Size() > 8<<10 {
+			t.Fatalf("a sample of %d bytes", st.Size())
+		}
+		if _, err := f.Write(make([]byte, 8<<10-st.Size())); errors.Join(err, f.Close()) != nil {
+			t.Fatal(err)
+		}
+	}
+	var remotes []string
+	for i := range spaces {
+		remotes = append(remotes, fmt.Sprintf("conta%d:Animes", i+1))
+	}
+	archive.SetBackupRemotes(remotes)
+	t.Cleanup(func() { archive.SetBackupRemotes(nil) })
+	asked = new(atomic.Int32)
+	m.remoteSpaceFn = func(_ context.Context, remote string) (archive.Space, error) {
+		asked.Add(1)
+		return spaces[slices.Index(remotes, remote)], nil
+	}
+	m.settings.RcloneBin = "/bin/false" // no container is there, as far as it can tell
+	m.settings.DefaultRemote, m.settings.DefaultPassword = "conta1:Animes", "pw"
+	m.openMux(ModalNone, nil, false)
+	m.mux.stream = true
+	m.mux.src = [muxRoles][]string{} // of an earlier one
+	m.addMuxSource(muxVideo, []string{"local:" + filepath.Join(dir, "Show")})
+	m.addMuxSource(muxSubs, []string{"local:" + filepath.Join(dir, "Leg")})
+	checked(t, m, m.checkMux())
+	if m.mux.phase != muxReview {
+		t.Fatalf("no pairs to review: %s", m.mux.err)
+	}
+	return asked
+}
+
+// Before merging for hours, the review has asked the remote for its room.
+func TestMergeReviewLooksAtTheRemote(t *testing.T) {
+	old := transfer.RoomAt
+	t.Cleanup(func() { transfer.RoomAt = old })
+	transfer.RoomAt = func(string) transfer.Room { return transfer.Room{Bytes: 3 << 30} }
+	for _, tc := range []struct {
+		space archive.Space
+		want  string
+		goes  bool
+	}{
+		{archive.Space{Free: 5 << 10, Total: 1 << 20, Used: 1 << 10}, "não cabe em conta1:Animes: o envio fica com cerca de 24.0 KiB e há 5.0 KiB livres; abra espaço nele ou envie para outro remoto", false},
+		{archive.Space{Free: 20 << 10, Total: 1 << 20, Used: 1 << 10}, "⚠ talvez não caiba em conta1:Animes: o envio fica com cerca de 25.2 KiB e há 20.0 KiB livres; abra espaço nele", true},
+		{archive.Space{Free: 1 << 30, Total: 1 << 40, Used: 1 << 10}, "✓ Cabe: são cerca de 24.0 KiB; aqui há lugar para 3.0 GiB (temporários), e em conta1:Animes há 1.0 GiB livres", true},
+		{archive.Space{Free: -1, Total: -1, Used: -1, Trashed: -1}, "✓ Cabe: são cerca de 24.0 KiB; aqui há lugar para 3.0 GiB (temporários)", true},
+	} {
+		m := muxTestModel(t, 42, 37)
+		openReview(t, m, tc.space)
+		m.room = roomState{}
+		if v := flat(m); strings.Contains(v, "Cabe") || strings.Contains(v, "cabe em") {
+			t.Errorf("says something before it knows:\n%s", screen(m))
+		}
+		seeRoom(t, m)
+		if v := flat(m); !strings.Contains(v, tc.want) {
+			t.Errorf("doesn't say %q:\n%s", tc.want, screen(m))
+		}
+		if keys(m, "enter"); (m.modal == ModalNone) != tc.goes || (len(m.jobs) > 0) != tc.goes {
+			t.Errorf("with %s, Enter has %d jobs and leaves window %v", transfer.FormatBytes(tc.space.Free), len(m.jobs), m.modal)
+		}
+		for _, j := range m.jobs {
+			j.Cancel()
+			waitJob(t, m, j)
+		}
+	}
+	transfer.RoomAt = func(string) transfer.Room { return transfer.Room{Bytes: -1} }
+	m := muxTestModel(t, 42, 37)
+	openReview(t, m, archive.Space{Free: -1, Total: -1, Used: -1, Trashed: -1})
+	m.room = roomState{}
+	seeRoom(t, m)
+	if v := flat(m); !strings.Contains(v, "? Espaço livre desconhecido: são cerca de 24.0 KiB") {
+		t.Errorf("when nobody tells:\n%s", screen(m))
+	}
+}
+
+// Short screens have room for the message or for an episode: what the review
+// opens with, and what Enter says, is why it doesn't fit.
+func TestMergeReviewSaysWhyFirst(t *testing.T) {
+	m := muxTestModel(t, 42, 15)
+	asked := openReview(t, m, archive.Space{Free: 5 << 10, Total: 1 << 40, Used: 1 << 10}, archive.Space{Free: 1 << 30, Total: 2 << 30, Used: 1 << 30})
+	m.room = roomState{}
+	seeRoom(t, m)
+	const why = "✗ não cabe em conta1:Animes: o envio fica com cerca de 24.0 KiB e há 5.0 KiB livres; escolha outro remoto para este envio: conta2:Animes (1.0 GiB livres)"
+	for _, step := range [][2]string{{"", why}, {"down", "● Show/Show - 02.mkv"}, {"enter", why}, {"G", "● Show/Show - 03.mkv"}, {"enter", why}, {"up", "● Show/Show - 02.mkv"}} {
+		if step[0] != "" {
+			keys(m, step[0])
+		}
+		m.setToast("", false)
+		if v := flat(m); !strings.Contains(v, step[1]) || step[1] != why && strings.Contains(v, why) {
+			t.Errorf("after %q there is no %q:\n%s", step[0], step[1], screen(m))
+		}
+	}
+	if n := asked.Load(); n != 2 { // while it looked at the sources, not for every key
+		t.Errorf("the 2 remotes were asked %d times", n)
+	}
+	m.mux.review.skipped = true // the container stays as it is: nothing is sent
+	if _, warning, err := m.muxSpace(); warning != "" || err != nil {
+		t.Errorf("nothing is sent, and still %q, %v", warning, err)
+	}
+}
+
+// What may not fit shows on the card of the transfer while that holds. Of
+// those that aren't looked at, short screens show just a sign.
+func TestCautionOnTransferCards(t *testing.T) {
+	const why = "talvez não caiba: o re-encode pede ainda cerca de 9.8 GiB temporários em /home/x/.cache/anicli e há 9.9 GiB livres"
+	m := muxTestModel(t, 42, 37)
+	m.tab = TabTransfers
+	j, _ := m.addJob("stream", "↑ Stream Show")
+	other, _ := m.addJob("download", "↓ Outro")
+	other.Tracker.SetStage(transfer.StageRunning, "Baixando")
+	j.Tracker.SetTotalBytes(1 << 30)
+	j.Tracker.SetStage(transfer.StageTranscoding, "Re-encodando 12 vídeo(s) via HTTP...")
+	at := map[bool]int{true: 1, false: 0} // the newest one is first
+	for _, size := range [][2]int{{36, 14}, {42, 21}, {42, 37}, {120, 35}} {
+		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		for _, focused := range []bool{true, false} {
+			m.transfCur = at[focused]
+			j.Tracker.Caution("")
+			if v := screen(m); strings.Contains(v, "⚠") {
+				t.Errorf("%v warns of nothing:\n%s", size, v)
+			}
+			j.Tracker.Caution(why)
+			v := flat(m)
+			assertFits(t, m.View(), size[0], size[1], "transfers")
+			// The list may be scrolled away from a card that isn't looked at.
+			short := size[1] < 25
+			card := strings.Join(m.transferCard(j, focused, size[0], short, ""), "\n")
+			text := strings.Join(strings.Fields(ansi.Strip(card)), " ")
+			if !strings.Contains(card, "⚠") || strings.Contains(text, "9.9 GiB livres") == short || strings.Contains(text, "talvez não caiba") != (focused || !short) {
+				t.Errorf("%v, focused %t:\n%s", size, focused, ansi.Strip(card))
+			}
+			if focused && !strings.Contains(v, "talvez não caiba") {
+				t.Errorf("%v:\n%s", size, screen(m))
+			}
+		}
+	}
+	m.transfCur = 1
+	if v := ansi.Strip(m.viewInspector(60, 30)); !strings.Contains(v, "talvez não caiba") {
+		t.Errorf("the details don't tell:\n%s", v)
+	}
+	j.Tracker.SetStage(transfer.StageDone, "feito")
+	if v := flat(m); strings.Contains(v, "talvez não caiba") {
+		t.Errorf("it still warns once done:\n%s", screen(m))
 	}
 }

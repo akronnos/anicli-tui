@@ -27,3 +27,10 @@ func OnRenewPause(t *testing.T, f func()) {
 	}
 	t.Cleanup(func() { renewPause = was })
 }
+
+// RemotesFill has the room of the remotes asked for again each time.
+func RemotesFill(t *testing.T) {
+	was := roomLasts
+	roomLasts = 0
+	t.Cleanup(func() { roomLasts = was })
+}

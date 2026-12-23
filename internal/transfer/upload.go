@@ -343,11 +343,28 @@ func ReencodeLocalPlanItems(ctx context.Context, plan *paths.Plan, opts StreamOp
 			scratch.Cleanup()
 		}
 	}
-	if scratch == nil {
-		if err := CheckRoom(tmpDir, min(totalRawVideo, 64<<20)); err != nil {
-			cleanupFn()
-			return nil, err
+	batch := &Batch{Dir: tmpDir, Moved: scratch != nil, Fits: opts.Fits}
+	inBatch := make(map[int]bool, len(jobs))
+	for _, j := range jobs {
+		inBatch[j.planIdx] = true
+		it := plan.Items[j.planIdx]
+		batch.todo = append(batch.todo, staged(it, tmpDir, Making{Of: it.Size}))
+	}
+	for i, it := range plan.Items {
+		switch {
+		case inBatch[i]:
+		case isCloudVideo(it): // re-encoded after these
+			batch.More = true
+		default:
+			batch.AsIs += sentSize(it)
+			if it.Stage != nil {
+				batch.todo = append(batch.todo, staged(it, tmpDir, Making{}))
+			}
 		}
+	}
+	if err := batch.Watch(tracker); err != nil {
+		cleanupFn()
+		return nil, err
 	}
 
 	if tracker != nil {
@@ -387,6 +404,8 @@ func ReencodeLocalPlanItems(ctx context.Context, plan *paths.Plan, opts StreamOp
 		if tracker != nil {
 			tracker.UpdateFile(it.RelPath, 0, it.Size, "re-enc", "")
 		}
+		enc := j.decision.EffectiveOpts
+		enc.look = batch.look(tracker)
 
 		if j.isStream {
 			url, closeHTTP, herr := StartHTTPReadSeekerServer(ctx, it.RelPath, it.Size, func(rctx context.Context) (io.ReadSeeker, error) {
@@ -404,13 +423,13 @@ func ReencodeLocalPlanItems(ctx context.Context, plan *paths.Plan, opts StreamOp
 			if herr != nil {
 				return cleanupFn, herr
 			}
-			rerr := ReencodeFile(ctx, url, reencPath, j.decision.EffectiveOpts, tracker, outRel)
+			rerr := ReencodeFile(ctx, url, reencPath, enc, tracker, outRel)
 			closeHTTP()
 			if rerr != nil {
 				return cleanupFn, rerr
 			}
 		} else {
-			if rerr := ReencodeFile(ctx, it.LocalPath, reencPath, j.decision.EffectiveOpts, tracker, outRel); rerr != nil {
+			if rerr := ReencodeFile(ctx, it.LocalPath, reencPath, enc, tracker, outRel); rerr != nil {
 				return cleanupFn, rerr
 			}
 		}
@@ -440,9 +459,35 @@ func ReencodeLocalPlanItems(ctx context.Context, plan *paths.Plan, opts StreamOp
 			tracker.UpdateFile(it.RelPath, it.Size, it.Size, "ok", "")
 			tracker.IncDoneFiles()
 		}
+		batch.Made(plan.Items[j.planIdx].Size)
+		if err := batch.Watch(tracker); err != nil {
+			return cleanupFn, err
+		}
 	}
 	paths.SortPlanned(plan.Items)
 	return cleanupFn, nil
+}
+
+// staged is m, for it, along with what it takes of the disk of dir until the
+// upload ends.
+func staged(it paths.PlannedItem, dir string, m Making) Making {
+	if it.Stage != nil && SameDisk(it.Stage.Dir, dir) {
+		m.Beside, m.There, m.Stays = it.Size, it.Stage.Have, true
+	}
+	return m
+}
+
+// isCloudVideo tells the videos that come from Anitsu.
+func isCloudVideo(it paths.PlannedItem) bool {
+	return !it.IsDir && !it.IsCover && it.LocalPath == "" && it.OpenStream == nil && IsVideoFile(it.RelPath)
+}
+
+// sentSize is how many bytes it has in the container.
+func sentSize(it paths.PlannedItem) int64 {
+	if it.IsCover {
+		return int64(len(it.CoverData))
+	}
+	return max(0, it.Size)
 }
 
 func splitLocalDirSegments(absPath string) []string {

@@ -55,7 +55,12 @@ func (p *Plan) Download(ctx context.Context, opts DownloadOptions) (Result, erro
 			p.release(j)
 		}
 	}
-	for i, j := range jobs {
+	batch := p.downloadBatch(opts)
+	noRoom := func() error {
+		need, _ := batch.Need()
+		return &transfer.NoRoomError{Dir: opts.DestDir, Need: need, Room: transfer.RoomAt(opts.DestDir), Begun: len(res.Files) > 0}
+	}
+	for _, j := range jobs {
 		if err := waitTurn(ctx, tracker); err != nil {
 			return res, stop(tracker, err)
 		}
@@ -66,15 +71,16 @@ func (p *Plan) Download(ctx context.Context, opts DownloadOptions) (Result, erro
 			tracker.RenameFile(j.Rel, path.Join(path.Dir(j.Rel), filepath.Base(earlier)))
 			continue
 		}
-		if room := transfer.RoomAt(opts.DestDir); !room.Fits(j.pair.video.item.Size) {
-			left, _, _ := sizes(jobs[i:])
-			err := &transfer.NoRoomError{Dir: opts.DestDir, Need: left, Room: room, Begun: len(res.Files) > 0}
-			res.Failed = append(res.Failed, Failure{Name: j.Rel, Err: err})
-			p.finish(j, tracker, "erro", err.Error())
-			return res, stop(tracker, err)
-		}
 		part := dst + ".part"
-		err := p.merge(ctx, j, part, tracker)
+		batch.Next().There = j.onDisk
+		var err error
+		if !transfer.RoomAt(opts.DestDir).Fits(batch.Expect()) {
+			err = noRoom()
+		} else {
+			warning, _ := batch.Check() // the first ones are of use without the rest
+			tracker.Caution(warning)
+			err = p.merge(ctx, j, part, tracker)
+		}
 		if err == nil {
 			dst, err = seal(ctx, dst, part, tracker)
 		}
@@ -89,16 +95,20 @@ func (p *Plan) Download(ctx context.Context, opts DownloadOptions) (Result, erro
 			if ctx.Err() != nil {
 				return res, stop(tracker, ctx.Err())
 			}
+			if full := (*transfer.NoRoomError)(nil); errors.As(err, &full) {
+				err = noRoom()
+			}
 			res.Failed = append(res.Failed, Failure{Name: j.Rel, Err: err})
 			p.finish(j, tracker, "erro", err.Error())
 			if transfer.IsNoSpaceError(err) {
 				return res, stop(tracker, err)
 			}
+			batch.Leave()
 			continue
 		}
-		if st, serr := os.Stat(dst); serr == nil {
-			res.Bytes += st.Size()
-		}
+		size, _ := fileSize(dst)
+		batch.Made(size)
+		res.Bytes += size
 		res.Files = append(res.Files, dst)
 		p.finish(j, tracker, "ok", "")
 		tracker.RenameFile(j.Rel, path.Join(path.Dir(j.Rel), filepath.Base(dst)))
@@ -237,71 +247,88 @@ func (j *Job) UploadedAs(idx *archive.ArchiveIndex) string {
 	return ""
 }
 
+// batch is what merging jobs takes: in TempDir for an upload, or else in dest,
+// where they stay. Torrents are fetched to TempDir before they can be read.
+func (p *Plan) batch(jobs []*Job, dest string) *transfer.Batch {
+	dir := cmp.Or(dest, p.tmpDir)
+	oneDisk := dest == "" || transfer.SameDisk(dir, p.tmpDir)
+	todo := make([]transfer.Making, len(jobs))
+	for i, j := range jobs {
+		todo[i].Of = j.pair.video.item.Size
+		for _, f := range j.reads() {
+			if oneDisk && f.item.Source == player.SourceTorrent {
+				todo[i].Beside += f.item.Size
+			}
+		}
+	}
+	b := transfer.NewBatch(dir, todo)
+	b.Merge, b.Final = true, dest != ""
+	return b
+}
+
+// onDisk is how much of the job's torrents is there by now.
+func (j *Job) onDisk() (n int64) {
+	for _, f := range j.reads() {
+		if f.item.OnDisk != nil {
+			n += f.item.OnDisk()
+		}
+	}
+	return n
+}
+
 // CheckSpace compares room, what fits in TempDir, with what merging every
 // episode before the upload takes. The error is for a disk that clearly can't
 // hold them, the warning for one that might not. Episodes that uploaded, the
-// container they are to be added to, has already don't count.
-func (p *Plan) CheckSpace(room transfer.Room, tempRemote string, uploaded *archive.ArchiveIndex) (warning string, err error) {
+// container they are to be added to, has already don't count. remotes, if any,
+// is how much room those have.
+func (p *Plan) CheckSpace(room transfer.Room, tempRemote string, uploaded *archive.ArchiveIndex, remotes *archive.UploadRoom) (warning string, err error) {
+	b := p.uploadBatch(uploaded, tempRemote != "")
+	if remotes != nil {
+		b.Fits = remotes.Short
+	}
+	return b.CheckIn(room)
+}
+
+func (p *Plan) uploadBatch(uploaded *archive.ArchiveIndex, onRemote bool) *transfer.Batch {
 	jobs := p.Jobs
 	if uploaded != nil {
 		jobs = slices.DeleteFunc(slices.Clone(jobs), func(j *Job) bool { return j.UploadedAs(uploaded) != "" })
 	}
-	return checkTemp(jobs, room, p.tmpDir, tempRemote != "")
+	b := p.batch(jobs, "")
+	b.Moved = onRemote
+	return b
 }
 
-func checkTemp(jobs []*Job, room transfer.Room, dir string, onRemote bool) (warning string, err error) {
-	need, largest, torrents := sizes(jobs)
-	hint := "; temp_remote (--temp-remote) guarda os episódios prontos no remoto, e temp_dir (--temp-dir) muda de disco"
-	if onRemote {
-		need = largest
-		hint = "; temp_dir (--temp-dir) muda de disco"
-	}
-	return checkSpace(need+torrents, room, "temporários em "+dir, hint)
+// UploadBytes is about how much Stream has to send, of what uploaded lacks.
+func (p *Plan) UploadBytes(uploaded *archive.ArchiveIndex) int64 {
+	_, made := p.uploadBatch(uploaded, false).Need()
+	return made
+}
+
+// AskRoom asks the remotes that Stream uses for their room, as ask does.
+// container is what is there of the upload, or nil.
+func (p *Plan) AskRoom(ctx context.Context, container *archive.RemoteEntry, opts StreamOptions, ask func(ctx context.Context, remote string) (archive.Space, error)) *archive.UploadRoom {
+	target, replaces := archive.UploadTarget(p.layout(), container, opts.IfExists, opts.StreamOptions)
+	return archive.AskUploadRoom(ctx, target, replaces, opts.TempRemote, ask)
 }
 
 // CheckDownload does the same for the episodes that Download has still to
 // merge. room is what fits in its DestDir.
 func (p *Plan) CheckDownload(room transfer.Room, opts DownloadOptions) (warning string, err error) {
-	return checkSpace(p.DownloadBytes(opts), room, "em "+opts.DestDir, "")
+	return p.downloadBatch(opts).CheckIn(room)
 }
 
 // DownloadBytes is about how much Download has still to write.
 func (p *Plan) DownloadBytes(opts DownloadOptions) int64 {
-	need, _, torrents := sizes(slices.DeleteFunc(slices.Clone(p.Jobs), func(j *Job) bool {
+	most, _ := p.downloadBatch(opts).Need()
+	return most
+}
+
+func (p *Plan) downloadBatch(opts DownloadOptions) *transfer.Batch {
+	return p.batch(slices.DeleteFunc(slices.Clone(p.Jobs), func(j *Job) bool {
 		_, earlier := j.destination(opts.DestDir)
 		return j.Err != nil || earlier != "" && !opts.Force
-	}))
-	return need + torrents
-}
-
-// sizes tells about how large the merged episodes get, all of them and the
-// largest, and what the torrents of one take: a torrent is fetched to disk
-// before it can be read.
-func sizes(jobs []*Job) (all, largest, torrents int64) {
-	for _, j := range jobs {
-		size := j.pair.video.item.Size
-		all += size
-		largest = max(largest, size)
-		var staged int64
-		for _, f := range j.reads() {
-			if f.item.Source == player.SourceTorrent {
-				staged += f.item.Size
-			}
-		}
-		torrents = max(torrents, staged)
-	}
-	return all, largest, torrents
-}
-
-func checkSpace(need int64, room transfer.Room, where, hint string) (warning string, err error) {
-	msg := fmt.Sprintf("a mesclagem pede cerca de %s %s e %s%s", transfer.FormatBytes(need), where, room, hint)
-	switch {
-	case !room.Fits(need / 2): // dropped audio tracks can shrink an episode, not this much
-		return "", errors.New("não cabe: " + msg)
-	case !room.Fits(need + need/20):
-		return "talvez não caiba: " + msg, nil
-	}
-	return "", nil
+	}), opts.DestDir)
 }
 
 // StreamOptions configures Plan.Stream.
@@ -360,6 +387,9 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 	defer scratch.Cleanup()
 
 	plan := p.layout()
+	target, replaces := archive.UploadTarget(plan, container, opts.IfExists, opts.StreamOptions)
+	batch := p.uploadBatch(uploaded, scratch != nil)
+	batch.Fits = archive.FitsRemotes(ctx, target, replaces, opts.TempRemote, opts.StreamOptions)
 	items := plan.Items[:0]
 	present := 0
 	jobs := p.start(tracker, len(p.Jobs))
@@ -374,6 +404,10 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 				tracker.RenameFile(j.Rel, earlier)
 				continue
 			}
+		}
+		batch.Next().There = j.onDisk
+		if err := batch.Watch(tracker); err != nil {
+			return fail(fmt.Errorf("%w (nada foi enviado)", err))
 		}
 		out := filepath.Join(p.tmpDir, fmt.Sprintf("mux-%d.mkv", i))
 		var it paths.PlannedItem
@@ -402,7 +436,9 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 		p.finish(j, tracker, "ok", "")
 		tracker.RenameFile(j.Rel, rel)
 		items = append(items, it)
+		batch.Made(it.Size)
 	}
+	tracker.Caution("")
 	plan.Items = items
 	if len(items) == 0 {
 		tracker.SetStage(transfer.StageDone, fmt.Sprintf("Nada a enviar: %s já tem os %d episódio(s)", container.Name, present))

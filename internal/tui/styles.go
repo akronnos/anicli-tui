@@ -249,9 +249,11 @@ func wrapSingleParagraph(s string, maxWidth int) []string {
 	curW := runewidth.StringWidth(cur)
 	firstInLine := true
 
+	// appendHardToken breaks a token that is wider than a line. What comes
+	// after it goes on in its last one.
 	appendHardToken := func(tok string) {
 		r := []rune(tok)
-		for len(r) > 0 {
+		for {
 			w := 0
 			cut := 0
 			lastSep := -1
@@ -266,10 +268,14 @@ func wrapSingleParagraph(s string, maxWidth int) []string {
 					lastSep = i + 1
 				}
 			}
+			if cut == len(r) {
+				cur, curW = string(r), w
+				return
+			}
 			if cut == 0 {
 				cut = 1
 			}
-			if lastSep > 0 && lastSep < len(r) && lastSep*100 >= cut*45 {
+			if lastSep*100 >= cut*45 {
 				cut = lastSep
 			}
 			lines = append(lines, string(r[:cut]))
@@ -294,11 +300,10 @@ func wrapSingleParagraph(s string, maxWidth int) []string {
 			if ww <= maxWidth {
 				cur = w
 				curW = ww
-				firstInLine = false
 			} else {
 				appendHardToken(w)
-				firstInLine = true
 			}
+			firstInLine = false
 			continue
 		}
 		if curW+1+ww <= maxWidth {
@@ -312,10 +317,8 @@ func wrapSingleParagraph(s string, maxWidth int) []string {
 		if ww <= maxWidth {
 			cur = w
 			curW = ww
-			firstInLine = false
 		} else {
 			appendHardToken(w)
-			firstInLine = true
 		}
 	}
 	if !firstInLine && cur != "" {

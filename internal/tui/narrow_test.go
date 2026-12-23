@@ -487,6 +487,21 @@ func TestTransferCardsShowWholeMessages(t *testing.T) {
 	}
 }
 
+// A path that is wider than a line breaks after a "/", and what comes after it
+// goes on in its last line.
+func TestWrapWordsBreaksLongPaths(t *testing.T) {
+	for in, want := range map[string]string{
+		"até 4 GiB em /home/fulano/.cache/anicli/temp, e há 1 GiB": "até 4 GiB em|/home/fulano/.cache/|anicli/temp, e há 1 GiB",
+		"/home/fulano/.cache/anicli e mais":                        "/home/fulano/.cache/|anicli e mais",
+		"em /home/fulano/Downloads/Anitsu/":                        "em|/home/fulano/Downloads/|Anitsu/",
+		"abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz fim": "abcdefghijklmnopqrstuvwx|yzabcdefghijklmnopqrstuv|wxyz fim",
+	} {
+		if got := strings.ReplaceAll(wrapWords(in, 24), "\n", "|"); got != want {
+			t.Errorf("wrapWords(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestWrapStyledKeepsTextAndAlignment(t *testing.T) {
 	red := func(s string) string { return "\x1b[31m" + s + "\x1b[0m" }
 	for _, c := range []struct {

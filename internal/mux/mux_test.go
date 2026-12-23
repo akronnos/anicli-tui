@@ -261,6 +261,11 @@ func TestMergeAcrossSources(t *testing.T) {
 	if len(p.Jobs) != 2 || len(p.Unpaired) != 0 || p.Jobs[0].Err != nil || len(p.Jobs[0].Notes()) != 0 {
 		t.Fatalf("plan = %+v, unpaired %v", p.Pairs(), p.Unpaired)
 	}
+	for i, j := range p.Jobs {
+		if there := j.onDisk(); there <= 0 {
+			t.Errorf("episode %d: %d bytes of its torrent are there after its header was read", i+1, there)
+		}
+	}
 	dest := t.TempDir()
 	res, err := p.Download(ctx, DownloadOptions{DestDir: dest})
 	if err != nil || len(res.Files) != 2 || len(res.Failed) != 0 {
@@ -513,13 +518,190 @@ func TestCheckSpace(t *testing.T) {
 	}{
 		{20 * gb, false, false, false},
 		{11 * gb, false, true, false}, // ten episodes and one staged dub
-		{5 * gb, false, false, true},
-		{5 * gb, true, false, false}, // finished ones wait on the remote
+		{6 * gb, false, true, false},  // the dubs could be read a stretch at a time
+		{4 * gb, false, false, true},
+		{4 * gb, true, false, false}, // finished ones wait on the remote
 	} {
-		warn, err := checkTemp(jobs, transfer.Room{Bytes: tc.avail}, "/tmp", tc.remote)
+		b := (&Plan{tmpDir: "/tmp/anicli-mux-1"}).batch(jobs, "")
+		b.Moved = tc.remote
+		warn, err := b.CheckIn(transfer.Room{Bytes: tc.avail})
 		if (warn != "") != tc.warn || (err != nil) != tc.fail {
 			t.Errorf("%d GiB, remote %v: %q, %v", tc.avail/gb, tc.remote, warn, err)
 		}
+	}
+}
+
+// Torrents are fetched to the temporary folder: they count where that is the
+// disk that the merged files go to, but for what is there by now.
+func TestWhatMergesTake(t *testing.T) {
+	const gb = 1 << 30
+	there := int64(gb / 4)
+	video := &file{item: player.Item{Size: gb, Source: player.SourceTorrent, OnDisk: func() int64 { return there }}}
+	dub := &file{item: player.Item{Size: gb / 2, Source: player.SourceTorrent}} // that doesn't tell
+	subs := &file{item: player.Item{Size: gb / 8, Source: player.SourceAnitsu}}
+	jobs := []*Job{{Rel: "Show/01.mkv", pair: pair{video: video, audio: []sourced{{dub, 1}}, subs: []sourced{{subs, 1}, {dub, 2}}}}}
+	p := &Plan{Jobs: jobs, tmpDir: filepath.Join(t.TempDir(), "anicli-mux-1")}
+	if n := p.UploadBytes(nil); n != gb {
+		t.Errorf("sends %d", n)
+	}
+	here := t.TempDir()
+	if n := p.DownloadBytes(DownloadOptions{DestDir: here}); n != 2*gb+gb/2 {
+		t.Errorf("takes %.2f GiB beside them", float64(n)/gb)
+	}
+	b := p.batch(jobs, "")
+	b.Next().There = jobs[0].onDisk // while it is merged
+	if n, _ := b.Need(); n != gb+3*gb/4+gb/2 {
+		t.Errorf("takes %.2f GiB beside what is there", float64(n)/gb)
+	}
+	there = gb
+	if n, _ := b.Need(); n != gb+gb/2 {
+		t.Errorf("takes %.2f GiB beside what is there", float64(n)/gb)
+	}
+	if _, err := os.Stat("/dev/shm"); err == nil && !transfer.SameDisk("/dev/shm", here) {
+		if n := p.DownloadBytes(DownloadOptions{DestDir: "/dev/shm/anicli-nada"}); n != gb {
+			t.Errorf("takes %.2f GiB of another disk", float64(n)/gb)
+		}
+	}
+}
+
+// An upload merges everything before it sends anything: it looks at the disk
+// and at the remote before the first episode, and at each one after that.
+func TestStreamThatDoesNotFit(t *testing.T) {
+	ctx := context.Background()
+	rclone, err := exec.LookPath("rclone")
+	if err != nil {
+		t.Skip("rclone indisponível")
+	}
+	dir := t.TempDir()
+	for _, n := range []string{"01", "02", "03"} { // with the dub, they get larger than their videos
+		makeVideo(t, filepath.Join(dir, "Show", "Show - "+n+".mkv"), "30", "jpn")
+		makeVideo(t, filepath.Join(dir, "Dub", "Show - "+n+".mkv"), "50", "por")
+	}
+	fileSize := func(p string) int64 {
+		st, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.Size()
+	}
+	size := fileSize(filepath.Join(dir, "Show", "Show - 01.mkv"))
+	plan := func(episodes ...string) *Plan {
+		var video []string
+		for _, ep := range episodes {
+			video = append(video, filepath.Join(dir, "Show", "Show - "+ep+".mkv"))
+		}
+		return prepared(t, ctx, Options{
+			Video:   video,
+			Audio:   TrackSource{Targets: []string{filepath.Join(dir, "Dub")}, Langs: []string{"por"}, Keep: true},
+			Resolve: player.ResolveOptions{TempDir: t.TempDir()},
+		})
+	}
+	res, err := plan("01").Download(ctx, DownloadOptions{DestDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := res.Bytes
+	if made < size*6/5 {
+		t.Fatalf("merged files of %d bytes, of %d", made, size)
+	}
+
+	const plenty = 1 << 40
+	for name, tc := range map[string]struct {
+		disk, remote int64
+		tempRemote   bool
+		there        bool // the first two, in the container
+		replace      bool
+		done         int // episodes, until it ends
+		warned, want string
+	}{
+		"the remote, from the start":  {disk: plenty, remote: size, want: "não cabe em %s: o envio fica com cerca de "},
+		"the remote, after one":       {disk: plenty, remote: 3*size + size/20, done: 1, warned: "talvez não caiba em %s: o envio fica com cerca de ", want: "não cabe em %s: o envio fica com cerca de "},
+		"the disk, from the start":    {disk: size, remote: plenty, want: "não cabe: a mesclagem pede cerca de "},
+		"the disk, after one":         {disk: 3*size + size/20, remote: plenty, done: 1, warned: "talvez não caiba: a mesclagem pede cerca de ", want: "não cabe: a mesclagem pede ainda cerca de "},
+		"it fits":                     {disk: 4 * made, remote: 4 * made, done: 3},
+		"it fits with temp_remote":    {disk: made * 11 / 10, remote: 8 * made, tempRemote: true, done: 3},
+		"but temp_remote is there":    {disk: plenty, remote: 4 * made, tempRemote: true, done: 1, warned: "talvez não caiba em %s: o envio fica com cerca de ", want: "não cabe em %s: o envio fica com cerca de "},
+		"the container has two":       {disk: 2 * made, remote: 2 * made, there: true, done: 3},
+		"they are replaced":           {disk: plenty, remote: 2 * made, there: true, replace: true, done: 3},
+		"they are replaced, too many": {disk: plenty, remote: made / 4, there: true, replace: true, done: 1, warned: "talvez não caiba em %s: o envio fica com cerca de ", want: "não cabe em %s: o envio fica com cerca de "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			remote, bin := t.TempDir(), filepath.Join(t.TempDir(), "rclone")
+			script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in about*) echo '{\"free\": %d}'; exit;; esac\nexec %s \"$@\"\n", tc.remote, rclone)
+			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			opts := StreamOptions{StreamOptions: transfer.StreamOptions{RemoteDir: remote, Password: "pw", DriveChunkSize: "8M", RcloneBin: rclone}}
+			if tc.there {
+				if _, err := plan("01", "02").Stream(ctx, opts); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, _ := os.ReadDir(filepath.Join(remote, "Letra S"))
+			opts.RcloneBin = bin
+			if tc.replace {
+				opts.IfExists = archive.IfExistsReplace
+			}
+			if tc.tempRemote {
+				opts.TempRemote = filepath.Join(remote, "tmp")
+			}
+			p := plan("01", "02", "03")
+			old := transfer.RoomAt
+			t.Cleanup(func() { transfer.RoomAt = old })
+			transfer.RoomAt = func(string) transfer.Room {
+				left := tc.disk
+				merged, _ := filepath.Glob(filepath.Join(p.TempDir(), "*.mkv"))
+				for _, m := range merged {
+					left -= fileSize(m)
+				}
+				return transfer.Room{Bytes: max(0, left)}
+			}
+			var said []string
+			tracker := transfer.NewTracker("t", func(s transfer.Snapshot) {
+				if s.Caution != "" {
+					said = append(said, s.Caution)
+				}
+			})
+			opts.Tracker = tracker
+			_, err := p.Stream(ctx, opts)
+			folder := remote // the closest one to the container that is there
+			if tc.there {
+				folder = filepath.Join(remote, "Letra S")
+			}
+			at := func(s string) string { return strings.Replace(s, "%s", folder, 1) }
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.HasPrefix(err.Error(), at(tc.want)) || !strings.HasSuffix(err.Error(), "(nada foi enviado)") || !transfer.IsNoSpaceError(err)) {
+				t.Fatalf("got %v", err)
+			}
+			if tc.warned == "" && len(said) > 0 || tc.warned != "" && (len(said) == 0 || !strings.HasPrefix(said[0], at(tc.warned))) {
+				t.Errorf("warned with %q", said)
+			}
+			after, _ := os.ReadDir(filepath.Join(remote, "Letra S"))
+			if sent := len(after) != len(before) || tc.replace && tc.want == ""; sent != (tc.want == "") {
+				t.Errorf("%d containers were there, %d are now", len(before), len(after))
+			}
+			if tc.want != "" {
+				if snap := tracker.Snapshot(); snap.DoneFiles != tc.done || snap.Stage != transfer.StageError || snap.Caution != "" {
+					t.Errorf("ended after %d, at stage %v, with %q", snap.DoneFiles, snap.Stage, snap.Caution)
+				}
+			}
+			if left, _ := os.ReadDir(filepath.Join(remote, "tmp")); len(left) != 0 {
+				t.Errorf("left %v on temp_remote", left)
+			}
+		})
+	}
+
+	// The review tells before that.
+	p := plan("01", "02", "03")
+	ask := func(_ context.Context, remote string) (archive.Space, error) {
+		return archive.Space{Free: size, Total: 10 * size, Used: 9 * size}, nil
+	}
+	opts := StreamOptions{StreamOptions: transfer.StreamOptions{RemoteDir: "conta:Animes", Password: "pw"}}
+	remotes := p.AskRoom(ctx, nil, opts, ask)
+	if _, err := p.CheckSpace(transfer.Room{Bytes: plenty}, "", nil, remotes); err == nil || !strings.HasPrefix(err.Error(), "não cabe em conta: o envio fica com cerca de ") {
+		t.Errorf("the review says %v", err)
+	}
+	if n := p.UploadBytes(nil); n < 3*size-3000 || n > 3*size+3000 {
+		t.Errorf("sends %d, not 3 times %d", n, size)
 	}
 }
 
@@ -563,9 +745,17 @@ func TestDownloadThatDoesNotFit(t *testing.T) {
 		}
 		return transfer.Room{Bytes: 2 * size}
 	}
-	tracker := transfer.NewTracker("t", nil)
+	var said []string
+	tracker := transfer.NewTracker("t", func(s transfer.Snapshot) {
+		if s.Caution != "" && !slices.Contains(said, s.Caution) {
+			said = append(said, s.Caution)
+		}
+	})
 	opts.Tracker = tracker
 	res, err := p.Download(ctx, opts)
+	if len(said) == 0 || !strings.HasPrefix(said[0], "talvez não caiba: a mesclagem pede cerca de ") || !strings.Contains(said[0], " em "+dest+" e há ") || tracker.Snapshot().Caution != "" {
+		t.Errorf("warned with %q, and then %q", said, tracker.Snapshot().Caution)
+	}
 	var full *transfer.NoRoomError
 	if !errors.As(err, &full) || !full.Begun || full.Dir != dest || full.Need < size*9/10 || full.Need > size*11/10 {
 		t.Errorf("got %v", err)

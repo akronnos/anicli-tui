@@ -620,10 +620,18 @@ func (m *Model) transferCard(j *TransferJob, focused bool, w int, compact bool, 
 			return append(card, cardLines(styleGreen, fmt.Sprintf("%d/%d · %s · %s",
 				snap.DoneFiles, snap.TotalFiles, transfer.FormatBytes(snap.DoneBytes), elapsed), w, most)...)
 		}
-		return append(card, cardLines(styleMuted, fmt.Sprintf("%d/%d · %s/%s · %s%s",
+		numbers, st := fmt.Sprintf("%d/%d · %s/%s · %s%s",
 			snap.DoneFiles, snap.TotalFiles,
 			transfer.FormatBytes(snap.DoneBytes), transfer.FormatBytes(snap.TotalBytes),
-			elapsed, etaText(snap.ETA)), w, most)...)
+			elapsed, etaText(snap.ETA)), styleMuted
+		if snap.Caution != "" && !focused { // which says it once focused
+			numbers, st = "⚠ "+numbers, styleAmber
+		}
+		card = append(card, cardLines(st, numbers, w, most)...)
+		if snap.Caution != "" && focused {
+			card = append(card, cardLines(styleAmber, "⚠ "+snap.Caution, w, most)...)
+		}
+		return card
 	}
 
 	if isIdle {
@@ -667,6 +675,9 @@ func (m *Model) transferCard(j *TransferJob, focused bool, w int, compact bool, 
 	}
 	if note != "" {
 		card = append(card, cardLines(styleAmber, note, w, most)...)
+	}
+	if snap.Caution != "" {
+		card = append(card, cardLines(styleAmber, "⚠ "+snap.Caution, w, most)...)
 	}
 	for _, warn := range snap.Warnings {
 		card = append(card, cardLines(styleAmber, "⚠ "+warn, w, most)...)
@@ -928,6 +939,9 @@ func (m *Model) focusedItemDetails() (title, meta, fullPath string) {
 			if snap.Activity != "" && snap.Activity != snap.Message {
 				detailParts = append(detailParts, snap.Activity)
 			}
+			if snap.Caution != "" {
+				detailParts = append(detailParts, "⚠ "+snap.Caution)
+			}
 			if snap.Err != nil {
 				detailParts = append(detailParts, snap.Err.Error())
 			}
@@ -1173,6 +1187,9 @@ func (m *Model) viewModal(w, h int) string {
 			return "[ ]"
 		}
 		sizeNote := fmt.Sprintf("%d alvo(s) · zero disco · rclone rcat", len(m.streamTargets))
+		if m.streamReencode {
+			sizeNote = fmt.Sprintf("%d alvo(s) · re-encode · rclone rcat", len(m.streamTargets))
+		}
 		if m.streamSizeLoading {
 			sizeNote = fmt.Sprintf("%d alvo(s) · calculando tamanho...", len(m.streamTargets))
 		} else if m.streamSizeSum != nil && m.streamSizeSum.TotalFiles > 0 {
@@ -1203,6 +1220,9 @@ func (m *Model) viewModal(w, h int) string {
 				}
 				lines = append(lines, styleRowNormal.Render(ln))
 			}
+		}
+		if m.streamReencode {
+			lines = append(lines, m.roomLines(innerW)...)
 		}
 		lblStart := len(lines)
 		lines = append(lines,

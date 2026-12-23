@@ -27,6 +27,8 @@ type roomAsk struct {
 	// A restore whose files are known tells it exactly instead.
 	idx  *archive.ArchiveIndex
 	opts archive.RestoreOptions
+	// What an upload re-encodes waits in the temporary folder that temp says.
+	temp *transfer.ReencodeOptions
 }
 
 // roomSeen is the answer.
@@ -38,6 +40,7 @@ type roomSeen struct {
 	about bool
 	// If not upTo: the files still to be written, and those of them that fit.
 	files, fit int
+	temp       string // the folder, if this is about temporary files
 }
 
 type msgRoom struct {
@@ -53,10 +56,14 @@ type roomState struct {
 }
 
 func (a roomAsk) key() string {
-	return fmt.Sprintf("%s\n%d\n%p\n%v\n%s", a.dir, a.bytes, a.idx, a.opts.Force, strings.Join(a.opts.SelectPaths, "\n"))
+	return fmt.Sprintf("%s\n%d\n%p\n%v\n%v\n%s", a.dir, a.bytes, a.idx, a.opts.Force, a.temp != nil, strings.Join(a.opts.SelectPaths, "\n"))
 }
 
 func (a roomAsk) look() roomSeen {
+	if a.temp != nil {
+		dir := transfer.ReencodeTempParent(*a.temp)
+		return roomSeen{room: transfer.RoomAt(dir), need: a.bytes, upTo: true, temp: dir}
+	}
 	s := roomSeen{room: transfer.RoomAt(a.dir), need: a.bytes, upTo: true}
 	if a.idx != nil {
 		s.upTo = false
@@ -69,7 +76,14 @@ func (a roomAsk) look() roomSeen {
 func (m *Model) roomAsk() (a roomAsk, ok bool) {
 	switch s := &m.mux; {
 	case m.modal == ModalDownload:
-		return roomAsk{dir: m.downloadDest(), bytes: m.dlBytes}, true
+		a := roomAsk{dir: m.downloadDest(), bytes: m.dlBytes}
+		if m.dlReencode && !m.settings.FFmpegHTTPInput {
+			a.bytes += m.dlLargest // it is there beside what is made of it
+		}
+		return a, true
+	case m.modal == ModalStream && m.streamReencode:
+		re := transfer.ReencodeOptionsFromSettings(m.settings)
+		return roomAsk{temp: &re, bytes: m.streamTempBytes()}, true
 	case m.modal == ModalRemoteRestore:
 		sel, idx := m.restoreChosen(), m.restoreIndex
 		a := roomAsk{dir: m.restoreDest()}
@@ -77,8 +91,15 @@ func (m *Model) roomAsk() (a roomAsk, ok bool) {
 		case idx == nil && len(sel) == 0:
 			a.bytes = m.restoreTotal
 		case idx != nil && m.restoreReencode:
+			largest := int64(0)
 			for _, e := range archive.FilterEntries(idx.Entries, sel) {
 				a.bytes += e.Size
+				if transfer.IsVideoFile(e.Path) {
+					largest = max(largest, e.Size)
+				}
+			}
+			if !m.settings.FFmpegHTTPInput {
+				a.bytes += largest
 			}
 		case idx != nil:
 			a.idx, a.opts = idx, archive.RestoreOptions{DestDir: a.dir, SelectPaths: sel, Force: m.restoreForce}
@@ -119,8 +140,32 @@ func (m *Model) onRoom(msg msgRoom) {
 	}
 }
 
+// streamTempBytes is the most that re-encoding for the upload window takes of
+// the temporary folder, or 0 if that isn't known: no video gets larger than its
+// original, and an upload starts once all of them are ready.
+func (m *Model) streamTempBytes() int64 {
+	sum := m.streamSizeSum
+	if sum == nil {
+		return 0
+	}
+	n := sum.VideoBytes
+	if m.settings.TempRemote != "" {
+		n = sum.MaxVideoBytes
+	}
+	switch {
+	case m.streamHasNyaa: // torrents stay there until the end
+		n += sum.TotalBytes
+	case !m.settings.FFmpegHTTPInput:
+		n += sum.MaxVideoBytes
+	}
+	return n
+}
+
 // line says whether it fits.
 func (s *roomSeen) line() (string, lipgloss.Style) {
+	if s.temp != "" {
+		return s.tempLine()
+	}
 	need := "são "
 	switch {
 	case s.about:
@@ -151,13 +196,28 @@ func (s *roomSeen) line() (string, lipgloss.Style) {
 	return fmt.Sprintf("! Não cabe tudo: %s e %s. Só vêm %d arquivos, de %d", need, s.room, s.fit, s.files), styleAmber
 }
 
+// tempLine is line for temporary files, without which nothing is sent.
+func (s *roomSeen) tempLine() (string, lipgloss.Style) {
+	switch free := transfer.FormatBytes(s.room.Bytes); {
+	case s.room.Bytes < 0 && s.need == 0:
+		return "Temporários em " + s.temp, styleMuted
+	case s.room.Bytes < 0:
+		return fmt.Sprintf("Temporários: até %s em %s", transfer.FormatBytes(s.need), s.temp), styleMuted
+	case s.need == 0:
+		return "Temporários: há lugar para " + free, styleMuted
+	case s.room.Fits(s.need):
+		return fmt.Sprintf("✓ Temporários: até %s, e há lugar para %s", transfer.FormatBytes(s.need), free), styleGreen
+	}
+	return fmt.Sprintf("! Temporários: até %s em %s, e %s. Se não couberem, nada é enviado", transfer.FormatBytes(s.need), s.temp, s.room), styleAmber
+}
+
 // roomLines is that, for the open window.
 func (m *Model) roomLines(innerW int) []string {
 	if m.room.seen == nil {
 		return []string{styleMuted.Render(m.spin() + " Vendo o espaço livre")}
 	}
 	text, st := m.room.seen.line()
-	if m.modal == ModalDownload && m.dlSizing {
+	if m.modal == ModalDownload && m.dlSizing || m.modal == ModalStream && m.streamSizeLoading {
 		text = m.spin() + " Somando o tamanho. " + text
 	}
 	return wrapped(st, text, innerW, 0)

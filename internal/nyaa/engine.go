@@ -1234,10 +1234,15 @@ func buildDirectOpenStreamPlan(
 	for idx, entry := range streamOrder {
 		captureIdx := idx
 		e := entry
+		var stage *paths.Stage
+		if !dropSent {
+			stage = &paths.Stage{Dir: sess.StageDir, Have: e.file.BytesCompleted}
+		}
 		allItems = append(allItems, paths.PlannedItem{
 			RelPath:         e.rel,
 			PreserveRelPath: e.preserve,
 			Size:            e.file.Length(),
+			Stage:           stage,
 			OpenStream: func(rctx context.Context) (io.ReadCloser, error) {
 				if err := sess.StorageErr(); err != nil {
 					return nil, err

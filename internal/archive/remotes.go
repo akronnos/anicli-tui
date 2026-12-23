@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"anicli-tui/internal/childproc"
-	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
 
@@ -278,55 +277,6 @@ func RemoteSpace(ctx context.Context, remote, rcloneBin string, rcloneFlags []st
 // spaceWait bounds the question of how much room there is, which an upload
 // can do without.
 const spaceWait = 20 * time.Second
-
-// checkSpace refuses an upload that doesn't fit the remote it goes to, when
-// the backup has others to send it to. Remotes that don't tell are trusted.
-func checkSpace(ctx context.Context, target string, plan paths.Plan, opts transfer.StreamOptions) error {
-	remotes := BackupRemotes()
-	dest, _, ok := BackupRemoteOf(target)
-	if !ok || len(remotes) < 2 {
-		return nil
-	}
-	var need int64
-	for _, it := range plan.Items {
-		need += max(0, it.Size)
-	}
-	if opts.Reencode.Enabled { // what it will take is only known once encoded
-		need = 1
-	}
-	ctx, cancel := context.WithTimeout(ctx, spaceWait)
-	defer cancel()
-	s, err := RemoteSpace(ctx, dest, opts.RcloneBin, opts.RcloneFlags)
-	if err != nil || s.Free < 0 || s.Free >= need {
-		return nil
-	}
-	others := make([]string, len(remotes))
-	var wg sync.WaitGroup
-	for i, r := range remotes {
-		if r == dest {
-			continue
-		}
-		wg.Go(func() {
-			if s, err := RemoteSpace(ctx, r, opts.RcloneBin, opts.RcloneFlags); err == nil && s.Free >= need {
-				others[i] = fmt.Sprintf("%s (%s livres)", r, transfer.FormatBytes(s.Free))
-			}
-		})
-	}
-	wg.Wait()
-	others = slices.DeleteFunc(others, func(s string) bool { return s == "" })
-	hint := "nenhum dos outros remotos tem espaço"
-	if len(others) > 0 {
-		hint = "escolha outro remoto para este envio: " + strings.Join(others, ", ")
-	}
-	why := fmt.Sprintf("o envio tem %s e há %s livres", transfer.FormatBytes(need), transfer.FormatBytes(s.Free))
-	switch {
-	case s.Over():
-		why = fmt.Sprintf("ele está acima do limite (%s em uso de %s) e não aceita envios", transfer.FormatBytes(s.Used), transfer.FormatBytes(s.Total))
-	case opts.Reencode.Enabled:
-		why = "não há espaço livre"
-	}
-	return fmt.Errorf("não cabe em %s: %s; %s", dest, why, hint)
-}
 
 // additionDir is the folder that the next part of container goes to: on the
 // remote chosen for the upload, or else where files were last added to it.

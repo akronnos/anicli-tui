@@ -788,6 +788,23 @@ func restorePartial(
 		restoredFiles int
 		restoredBytes int64
 	)
+	var encoded, unpacked int // how many of httpReencJobs, and then of todo, are done
+	left := func() (videos, others int64) {
+		for _, e := range httpReencJobs[encoded:] {
+			videos += e.Size
+		}
+		for _, e := range todo[unpacked:] {
+			if _, video := rawReencMap[e.Path]; video {
+				videos += e.Size
+			} else {
+				others += e.Size
+			}
+		}
+		return videos, others
+	}
+	if opts.Reencode.Enabled {
+		opts.Reencode = opts.Reencode.WatchRest(absDest, tracker, left)
+	}
 	mapOutRel := opts.outRel
 	for _, ed := range emptyRestoreDirs {
 		if dest, err := crypto.SafeJoinExtract(absDest, mapOutRel(ed)); err == nil {
@@ -816,6 +833,7 @@ func restorePartial(
 		if !opts.Force && e.Size >= 0 {
 			if isReencVid {
 				if info, serr := os.Stat(finalDest); serr == nil && !info.IsDir() && info.Size() > 0 && info.Size() != e.Size {
+					opts.Reencode.Shrink.Add(e.Size, info.Size())
 					skippedCount++
 					tracker.AddPresent(e.Size)
 					tracker.UpdateFile(outRel, e.Size, e.Size, "pulado", "")
@@ -863,6 +881,14 @@ func restorePartial(
 	noRoom := func(need int64) error {
 		return &transfer.NoRoomError{Dir: absDest, Need: need, Room: transfer.RoomAt(absDest), Begun: restoredFiles+skippedCount > 0}
 	}
+	// toCome is about what all that is left takes.
+	toCome := func() int64 {
+		videos, others := left()
+		if n := opts.Reencode.Shrink.Expect(videos); n > 0 {
+			videos = n
+		}
+		return videos + others
+	}
 	// checkRoom refuses todo if not all of it fits, or cuts it to what does.
 	var leftOut int64
 	checkRoom := func() error {
@@ -887,7 +913,8 @@ func restorePartial(
 
 	if len(httpReencJobs) > 0 {
 		ffprobeBin := transfer.ResolveFFprobe(opts.Reencode.Bin)
-		for _, e := range httpReencJobs {
+		for i, e := range httpReencJobs {
+			encoded = i
 			if ctx.Err() != nil {
 				return fail(ctx.Err())
 			}
@@ -898,6 +925,13 @@ func restorePartial(
 			dest, err := crypto.SafeJoinExtract(absDest, outRel)
 			if err != nil {
 				return fail(err)
+			}
+			if !transfer.RoomAt(absDest).Fits(opts.Reencode.Shrink.Least(e.Size)) {
+				if !opts.WhatFits {
+					return fail(noRoom(toCome()))
+				}
+				leftOut += opts.Reencode.Shrink.Expect(e.Size)
+				continue
 			}
 			finalDest := transfer.ReencodeOutputLocalPath(dest)
 			finalRel := transfer.ReencodeOutputRelPath(outRel)
@@ -938,7 +972,10 @@ func restorePartial(
 			closeHTTP()
 			if encErr != nil {
 				_ = os.Remove(tmpOut)
-				if ctx.Err() != nil || strings.Contains(strings.ToLower(encErr.Error()), "no space left on device") {
+				if full := (*transfer.NoRoomError)(nil); errors.As(encErr, &full) {
+					return fail(noRoom(max(full.Need, toCome())))
+				}
+				if ctx.Err() != nil || transfer.IsNoSpaceError(encErr) {
 					return fail(encErr)
 				}
 				// Fallback to single temporary .src extraction on this entry.
@@ -964,6 +1001,7 @@ func restorePartial(
 			tracker.UpdateFile(e.Path, e.Size, e.Size, "ok", "")
 			tracker.IncDoneFiles()
 		}
+		encoded = len(httpReencJobs)
 		slices.SortFunc(todo, compareReadOrder)
 		// By now it is known which videos stay as they are, and what is left
 		// of the disk by the others.
@@ -975,14 +1013,12 @@ func restorePartial(
 	// Group contiguous/nearby entries into coalesced runs to minimize Range requests.
 	runs := coalesceRuns(todo, coalesceGapMax)
 	copyBuf := make([]byte, 256*1024)
-	left := leftOut
-	for _, e := range todo {
-		left += e.Size
-	}
-	step := transfer.RoomStep(left)
+	step := transfer.RoomStep(toCome() + leftOut)
 	unseen := step // bytes since the last look at the disk
 
+	next := 0 // of todo, after the run
 	for _, run := range runs {
+		unpacked, next = next, next+len(run)
 		if ctx.Err() != nil {
 			return fail(ctx.Err())
 		}
@@ -1027,7 +1063,10 @@ func restorePartial(
 		}
 
 		cursor := runStart
-		for _, e := range run {
+		for i, e := range run {
+			if i > 0 {
+				unpacked++
+			}
 			if ctx.Err() != nil {
 				_ = rawStream.Close()
 				return fail(ctx.Err())
@@ -1050,10 +1089,9 @@ func restorePartial(
 				unseen = 0
 				if !transfer.RoomAt(absDest).Fits(writing(e).Left()) {
 					_ = rawStream.Close()
-					return fail(noRoom(left))
+					return fail(noRoom(toCome() + leftOut))
 				}
 			}
-			left -= e.Size
 
 			outRel := mapOutRel(e.Path)
 			dest, err := crypto.SafeJoinExtract(absDest, outRel)
@@ -1159,6 +1197,9 @@ func restorePartial(
 					_ = os.Remove(tmpOut)
 					_ = os.Remove(extractDest)
 					_ = rawStream.Close()
+					if full := (*transfer.NoRoomError)(nil); errors.As(rerr, &full) {
+						return fail(noRoom(max(full.Need, toCome())))
+					}
 					return fail(rerr)
 				}
 				_ = os.Remove(extractDest)

@@ -49,6 +49,8 @@ type Item struct {
 	// otherwise), once its open readers close. The item must not be read
 	// again.
 	Discard func()
+	// OnDisk is how much of it is there by now (torrents only; nil otherwise).
+	OnDisk func() int64
 }
 
 // SourceKind says what kind of source an Item comes from.

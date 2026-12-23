@@ -75,6 +75,28 @@ func blockedReadEndsWith(t *testing.T, what string, r io.Reader, sess *Session) 
 	}
 }
 
+// A re-encode reads each file several times, so the files stay on the stage
+// until the upload ends, and it has to know that they take room there.
+// Otherwise each goes once it is sent.
+func TestStreamTellsWhatStaysOnTheStage(t *testing.T) {
+	t.Setenv("ANICLI_TMP_DIR", t.TempDir())
+	torrentFile := writeTestTorrent(t, 40000)
+	for _, reencode := range []bool{false, true} {
+		prep, err := PrepareStream(t.Context(), []GroupedTarget{{Source: torrentFile}}, BuildOptions{
+			DisableNet: true, Reencode: transfer.ReencodeOptions{Enabled: reencode, HTTPInput: true},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st := prep.Plan.Items[0].Stage; (st != nil) != reencode || st != nil && (st.Dir != prep.Session.StageDir || st.Have() != 0) {
+			t.Errorf("re-encoding %t: %+v on %s", reencode, st, prep.Session.StageDir)
+		}
+		if err := prep.FinishAndCleanup(t.Context(), nil); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 // Readers waiting for pieces that the stage can no longer store end with the
 // storage error: the stream to the remote fails instead of stalling, and so
 // does the player's request.

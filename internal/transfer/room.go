@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"syscall"
 
 	"anicli-tui/internal/paths"
 )
@@ -60,6 +61,9 @@ func (e *NoRoomError) Error() string {
 	return fmt.Sprintf("não cabe em %s: são %s e %s", e.Dir, FormatBytes(e.Need), e.Room)
 }
 
+// Is has it pass for a full disk, which it is about to be.
+func (e *NoRoomError) Is(target error) bool { return target == syscall.ENOSPC }
+
 // Adds reports whether err is only that something else doesn't fit either,
 // which e then tells of too.
 func (e *NoRoomError) Adds(err error) bool {
@@ -92,7 +96,8 @@ type Writing struct {
 
 // WritingOf tells what it takes to have a file of size bytes at dest, by the
 // rules that all downloads and restores follow. How large a re-encoded video
-// gets isn't known: of those, only the original has to fit meanwhile.
+// gets is only guessed once others are there: until then, just the original has
+// to fit meanwhile.
 func WritingOf(dest string, size int64, force bool, re ReencodeOptions) Writing {
 	if size <= 0 || !force && LocalCopyExists(dest, size, re) {
 		return Writing{}
@@ -100,11 +105,11 @@ func WritingOf(dest string, size int64, force bool, re ReencodeOptions) Writing 
 	if !re.Enabled || !IsVideoFile(dest) {
 		return Writing{Part: dest + ".part", Size: size, Freed: OnDisk(dest)}
 	}
-	raw := ReencodeOutputLocalPath(dest) + ".src"
+	raw, out := ReencodeOutputLocalPath(dest)+".src", re.Shrink.Least(size)
 	if re.HTTPInput || sameSizeFile(raw, size) {
-		return Writing{} // read from where it is
+		return Writing{Size: out} // read from where it is
 	}
-	return Writing{Part: raw + ".part", Size: size, Freed: size}
+	return Writing{Part: raw + ".part", Size: size + out, Freed: size}
 }
 
 // Left is what is still to be written.
@@ -235,12 +240,15 @@ func (g *roomGate) leave(item string) {
 }
 
 // noRoomFor makes err, if it is that of one file that didn't fit, tell of all
-// that is left of the transfer.
-func noRoomFor(err error, t *Tracker) error {
+// that is left of the transfer, which may be videos that s knows of.
+func noRoomFor(err error, t *Tracker, s *Shrink) error {
 	var full *NoRoomError
 	if errors.As(err, &full) {
-		all := *full
-		all.Need = max(all.Need, t.totalBytes.Load()-t.doneBytes.Load())
+		all, left := *full, t.totalBytes.Load()-t.doneBytes.Load()
+		if n := s.Expect(left); n > 0 {
+			left = n
+		}
+		all.Need = max(all.Need, left)
 		all.Begun = t.doneFiles.Load() > 0
 		return &all
 	}

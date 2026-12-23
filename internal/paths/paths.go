@@ -13,12 +13,19 @@ import (
 	"unicode/utf8"
 )
 
+// Stage is a folder on this disk that holds a file while it is needed.
+type Stage struct {
+	Dir  string
+	Have func() int64 // how much of the file is there by now
+}
+
 // PlannedItem maps an Anitsu remote path (or local upload path / cover virtual
 // item) to its normalized relative path rooted at the anime directory.
 type PlannedItem struct {
 	RemotePath      string                                           // exact remote path on Anitsu (preserved verbatim, including any trailing spaces)
 	LocalPath       string                                           // optional local source file path (used by local directory uploads)
 	OpenStream      func(ctx context.Context) (io.ReadCloser, error) // optional streaming reader (e.g. Nyaa torrent file reader)
+	Stage           *Stage                                           // where what OpenStream reads is kept until the upload ends, if it is
 	RelPath         string                                           // slash-separated safe path starting at the anime folder (used in tar & local dest)
 	PreserveRelPath bool                                             // true when RelPath came from an explicit "=> dest" override
 	Size            int64
