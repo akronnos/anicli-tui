@@ -27,7 +27,7 @@
 - option to spread the backup over several remotes, shown together
 - watch progress (TUI, `play`, the phone library), "continue watching" and MAL updates that ask first
 - before a download, restore or merge to this device, it checks that it fits (under WSL, also on the Windows drive that holds Linux's disk) and brings nothing otherwise; `--what-fits`, the window's Enter, or `r` on a refused one bring the files that do (`internal/transfer/room.go`)
-- while a torrent plays, the episodes left behind are deleted when the next one needs their room; one that doesn't fit even so isn't opened, and fetching stops before a disk that fills up is full (`internal/nyaa/play.go`)
+- while a torrent plays, the episodes left behind are deleted when the next one needs their room, and fetching stops before a disk that fills up is full (`internal/nyaa/play.go`); of a file that is larger than the disk only the stretch around the player is there, and what was played is deleted (`internal/nyaa/play_stretch.go`, `drop.go`)
 - transfer queue that survives closing (resumed when asked, or with `anicli fila run`), with automatic retries of network errors
 
 ## Functionality

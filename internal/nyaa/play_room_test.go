@@ -9,10 +9,14 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/anacrolix/torrent"
+	"golang.org/x/time/rate"
 
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/transfer"
@@ -68,6 +72,7 @@ type playTest struct {
 	t     *testing.T
 	ctx   context.Context
 	files map[string][]byte
+	seed  *torrent.Torrent // at the seeder
 }
 
 func openPlayback(t *testing.T, files map[string][]byte, dir string, opts nyaa.PlaybackOptions) *playTest {
@@ -81,7 +86,7 @@ func openPlayback(t *testing.T, files map[string][]byte, dir string, opts nyaa.P
 		t.Fatal(err)
 	}
 	t.Cleanup(pb.Close)
-	return &playTest{Playback: pb, t: t, ctx: ctx, files: files}
+	return &playTest{Playback: pb, t: t, ctx: ctx, files: files, seed: sw.seed}
 }
 
 func (p *playTest) open(i int) io.ReadSeekCloser {
@@ -132,18 +137,20 @@ func (p *playTest) until(what string, ok func() bool) {
 // Episodes that were left stay for as long as there is room. Then the one that
 // was left first goes, and comes again if the player goes back to it.
 func TestPlayingMakesRoomForTheNextEpisode(t *testing.T) {
+	t.Cleanup(nyaa.LookAtTheDiskEvery(5 * time.Millisecond))
 	d := newSmallDisk(t, 7*mib+mib/2)
 	p := openPlayback(t, episodes(4, 3*mib), d.dir, nyaa.PlaybackOptions{MustFit: true})
 	there := func(want ...string) {
 		t.Helper()
 		for i := range 3 {
 			name := fmt.Sprintf("ep%02d", i+1)
-			switch n := d.taken(name); {
-			case strings.Contains(strings.Join(want, " "), name) && n < 3*mib:
-				t.Fatalf("%s was deleted: %d bytes are left", name, n)
-			case !strings.Contains(strings.Join(want, " "), name) && n > 64<<10:
-				t.Fatalf("%s still takes %d bytes", name, n)
+			if slices.Contains(want, name) {
+				if n := d.taken(name); n < 3*mib {
+					t.Fatalf("%s was deleted: %d bytes are left", name, n)
+				}
+				continue
 			}
+			p.until(name+" is gone", func() bool { return d.taken(name) <= 64<<10 }) // the last of it may still be checked
 		}
 		if d.taken("") > d.size.Load() {
 			t.Fatalf("%d bytes on a disk of %d", d.taken(""), d.size.Load())
@@ -226,8 +233,10 @@ func TestPlayingRefusesWhatDoesNotFit(t *testing.T) {
 }
 
 // Two devices may play at the same time. What one of them reads isn't deleted
-// for the other, who gets what it is about to play until there is room.
+// for the other, who gets what it is about to play until there is room. This is
+// how it goes where the disk can't free a part of a file, as in the next two.
 func TestPlayingKeepsWhatIsBeingRead(t *testing.T) {
+	t.Cleanup(nyaa.NoHoles())
 	t.Cleanup(nyaa.LookAtTheDiskEvery(5 * time.Millisecond))
 	t.Cleanup(nyaa.LeaveFree(mib))
 	d := newSmallDisk(t, 20*mib)
@@ -260,6 +269,7 @@ func TestPlayingKeepsWhatIsBeingRead(t *testing.T) {
 // Who merges opens what doesn't fit either. All that was left goes for it, and
 // it comes as it is read.
 func TestPlayingWhatDoesNotFitByItself(t *testing.T) {
+	t.Cleanup(nyaa.NoHoles())
 	t.Cleanup(nyaa.LookAtTheDiskEvery(5 * time.Millisecond))
 	t.Cleanup(nyaa.LeaveFree(mib))
 	d := newSmallDisk(t, 10*mib)
@@ -269,8 +279,9 @@ func TestPlayingWhatDoesNotFitByItself(t *testing.T) {
 	p.play(0)
 	p.play(1)
 	r := p.open(2)
-	if n := d.taken("ep01") + d.taken("ep02"); n > 64<<10 || !strings.HasSuffix(p.Status(), "só vem o trecho que toca") {
-		t.Errorf("%d bytes are left of the others (%s)", n, p.Status())
+	p.until("the others are gone", func() bool { return d.taken("ep01")+d.taken("ep02") <= 64<<10 })
+	if !strings.HasSuffix(p.Status(), "só vem o trecho que toca") {
+		t.Errorf("status: %s", p.Status())
 	}
 	_ = r.Close()
 
@@ -286,6 +297,7 @@ func TestPlayingWhatDoesNotFitByItself(t *testing.T) {
 // Other things may fill the disk while an episode comes. What is there of it
 // goes on playing, and the rest comes once there is room again.
 func TestPlayingOnADiskThatFillsUp(t *testing.T) {
+	t.Cleanup(nyaa.NoHoles())
 	t.Cleanup(nyaa.LookAtTheDiskEvery(5 * time.Millisecond))
 	t.Cleanup(nyaa.LeaveFree(2 * mib))
 	var room atomic.Int64
@@ -327,6 +339,20 @@ func TestPlayingOnADiskThatFillsUp(t *testing.T) {
 		t.Errorf("trouble with an episode that is all there: %s", p.Trouble())
 	}
 	p.play(0)
+}
+
+// The disk is looked at less often than whether data comes. It still is.
+func TestTheDiskIsLookedAtWhilePlaying(t *testing.T) {
+	t.Cleanup(nyaa.LookAtTheDiskEvery(60 * time.Millisecond))
+	t.Cleanup(nyaa.KeepAskingEvery(5 * time.Millisecond))
+	d := newSmallDisk(t, 100*mib)
+	p := openPlayback(t, episodes(1, 24*mib), d.dir, nyaa.PlaybackOptions{})
+	p.slow()
+	r := p.open(0)
+	defer r.Close()
+	p.next(r, 0, 0, 100)
+	d.size.Store(0)
+	p.until("nothing more comes", func() bool { return p.Trouble() != "" })
 }
 
 // A player that waits for data doesn't do so forever once none can come.
@@ -453,6 +479,59 @@ func TestPiecesThatComeLateAreDeletedToo(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if n := d.taken(""); n > 0 {
 		t.Errorf("%d bytes came later", n)
+	}
+}
+
+// slow has the seeder send 4 MiB a second, so that much of what is asked for
+// is still to come at any time.
+func (p *playTest) slow() {
+	p.seed.SetRateLimiters(nil, rate.NewLimiter(4*mib, 64<<10))
+}
+
+// soon fails if read takes long.
+func (p *playTest) soon(what string, read func()) {
+	p.t.Helper()
+	start := time.Now()
+	read()
+	if d := time.Since(start); d > 5*time.Second {
+		p.t.Errorf("%s took %v", what, d)
+	}
+}
+
+// All that was asked of the peers is taken back when the player goes on to
+// another episode. They still get asked for what it plays then.
+func TestPlayingAnotherEpisodeStartsSoon(t *testing.T) {
+	for _, opts := range []nyaa.PlaybackOptions{{}, {HeadersOnly: true}} {
+		t.Run(fmt.Sprintf("headers only %v", opts.HeadersOnly), func(t *testing.T) {
+			p := openPlayback(t, episodes(4, 16*mib), t.TempDir(), opts)
+			p.slow()
+			for i := range p.Files {
+				p.soon(fmt.Sprintf("episode %d", i+1), func() { p.touch(i) })
+			}
+		})
+	}
+}
+
+// anacrolix goes on asking for nothing once all requests were taken back, even
+// if a player waits.
+func TestPeersAreAskedAgain(t *testing.T) {
+	for _, opts := range []nyaa.PlaybackOptions{{}, {HeadersOnly: true}} {
+		t.Run(fmt.Sprintf("headers only %v", opts.HeadersOnly), func(t *testing.T) {
+			p := openPlayback(t, episodes(1, 200<<10), t.TempDir(), opts)
+			p.seed.SetRateLimiters(nil, rate.NewLimiter(1, 64<<10)) // that much, then next to nothing
+			r := p.open(0)
+			defer r.Close()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_, _ = r.Read(make([]byte, 1)) // this may end it: TakeBack
+			}()
+			p.until("that much is there", func() bool { return p.Files[0].BytesCompleted() >= 64<<10 })
+			p.TakeBack()
+			p.seed.SetRateLimiters(nil, nil)
+			p.soon("the rest", func() { p.play(0) })
+			<-done
+		})
 	}
 }
 

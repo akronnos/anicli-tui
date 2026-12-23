@@ -323,7 +323,7 @@ func NewSession(stageDir string, opts SessionOptions) (*Session, error) {
 	slogSilent := silentSlogLogger()
 	stage := newStageDirs(stageDir, opts.Resumable)
 	layouts := &layoutCache{}
-	stor := storage.NewFileOpts(storage.NewFileClientOpts{
+	stor := dropStorage{storage.NewFileOpts(storage.NewFileClientOpts{
 		ClientBaseDir: stageDir,
 		DisableMmap:   true,
 		// Without this, anacrolix makes each finished file read-only (0444)
@@ -347,7 +347,7 @@ func NewSession(stageDir string, opts SessionOptions) (*Session, error) {
 			}
 			return filepath.Join(segs...)
 		},
-	})
+	})}
 
 	cfg := BuildClientConfig(stor, opts)
 
@@ -1276,66 +1276,6 @@ func buildDirectOpenStreamPlan(
 			return nil
 		},
 	}, nil
-}
-
-var punchHole = transfer.PunchHole // tests replace it
-
-// dropFileData frees what the stage has of f, which is no longer fetched.
-// anacrolix is told that it is missing, so it is fetched again if f is read
-// once more. Pieces that a file for which kept is true has a part of stay.
-//
-// A file that isn't whole is emptied, not deleted: anacrolix goes on writing
-// to it through the handle it opened, and counts on what it has of a piece.
-func (s *Session) dropFileData(t *torrent.Torrent, f *torrent.File, kept func(*torrent.File) bool) {
-	p := s.LocalDiskPath(t, f)
-	_, err := os.Stat(p)
-	whole := err == nil
-	if !whole {
-		p += ".part"
-	}
-	holes := punchHole(p, f.Length(), 1) == nil // past its end: only to see if the disk can do it
-	if !holes && !whole {
-		return
-	}
-
-	files := t.Files()
-	type extent struct{ from, to int64 } // in the torrent
-	within := func(e extent, f *torrent.File) extent {
-		return extent{max(e.from, f.Offset()), min(e.to, f.Offset()+f.Length())}
-	}
-	var gone []extent
-	for i := range f.PieceIndices() {
-		pc := t.Piece(i)
-		info := pc.Info()
-		e := extent{info.Offset(), info.Offset() + info.Length()}
-		shared := e != within(e, f) && slices.ContainsFunc(files, func(o *torrent.File) bool {
-			at := within(e, o)
-			return o != f && at.from < at.to && kept(o)
-		})
-		if shared || !pc.State().Complete {
-			continue
-		}
-		_ = pc.Storage().MarkNotComplete() // whole files get their .part name back
-		pc.UpdateCompletion()
-		if n := len(gone); n > 0 && gone[n-1].to == e.from {
-			gone[n-1].to = e.to
-		} else {
-			gone = append(gone, e)
-		}
-	}
-	if !holes {
-		if len(gone) > 0 {
-			_ = os.Remove(p + ".part")
-		}
-		return
-	}
-	for _, e := range gone {
-		for _, o := range files {
-			if at := within(e, o); at.from < at.to {
-				_ = punchHole(s.LocalDiskPath(t, o)+".part", at.from-o.Offset(), at.to-at.from)
-			}
-		}
-	}
 }
 
 type swarmFileReader struct {

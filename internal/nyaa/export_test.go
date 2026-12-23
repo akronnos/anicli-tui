@@ -25,3 +25,58 @@ func LeaveFree(n int64) (restore func()) {
 	playRoomLeft = n
 	return func() { playRoomLeft = old }
 }
+
+// Stretch changes how much of an episode that doesn't fit is there: the least
+// that lets it be played, how much of that may have been played, what stays
+// free besides, and what is kept of its beginning and its end. The disk is
+// looked at more often accordingly.
+func Stretch(least, behind, margin, ends int64) (restore func()) {
+	a, b, c, d, e := playStretch, playBehind, playMargin, playEnds, playStep
+	playStretch, playBehind, playMargin, playEnds, playStep = least, behind, margin, ends, margin/4
+	return func() { playStretch, playBehind, playMargin, playEnds, playStep = a, b, c, d, e }
+}
+
+// KeepAskingEvery changes how often it is looked at whether data comes.
+func KeepAskingEvery(d time.Duration) (restore func()) {
+	old := playAskEvery
+	playAskEvery = d
+	return func() { playAskEvery = old }
+}
+
+// TakeBack takes back all that was asked of the peers, and wants it at once
+// again, before they could confirm that.
+func (p *Playback) TakeBack() {
+	for _, t := range p.torrents {
+		t.DisallowDataDownload()
+		t.AllowDataDownload()
+	}
+}
+
+// Fetched is how much data came so far.
+func (p *Playback) Fetched() (n int64) {
+	for _, t := range p.torrents {
+		st := t.Stats()
+		n += st.BytesReadUsefulData.Int64()
+	}
+	return n
+}
+
+// Parts counts the pieces of which only a part is there.
+func (pf *PlaybackFile) Parts() (n int) {
+	for _, p := range pf.pieces() {
+		if p.Partial && !p.Complete {
+			n++
+		}
+	}
+	return n
+}
+
+// Has reports whether all that is between from and to is there.
+func (pf *PlaybackFile) Has(from, to int64) bool {
+	for _, p := range pf.pieces() {
+		if p.to > from && p.from < to && !p.Complete {
+			return false
+		}
+	}
+	return true
+}

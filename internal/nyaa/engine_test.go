@@ -31,7 +31,10 @@ type loopbackSwarm struct {
 	torrentFile string
 	torrentURL  string
 	peers       []torrent.PeerInfo
+	seed        *torrent.Torrent
 }
+
+var swarmPieces int64 = 16 << 10 // how large the pieces of its torrent are
 
 // newLoopbackSwarm starts a fresh seeder: anacrolix refuses a whole IP block
 // for 15 minutes after one failed handshake, so a seeder must not be shared by
@@ -50,7 +53,7 @@ func newLoopbackSwarm(t *testing.T, relName string, files map[string][]byte) loo
 		}
 	}
 	var info metainfo.Info
-	info.PieceLength = 16 * 1024
+	info.PieceLength = swarmPieces
 	if err := info.BuildFromFilePath(relRoot); err != nil {
 		t.Fatal(err)
 	}
@@ -110,6 +113,7 @@ func newLoopbackSwarm(t *testing.T, relName string, files map[string][]byte) loo
 		torrentFile: torrentFile,
 		torrentURL:  srv.URL + "/download/1.torrent",
 		peers:       seeder.PeerInfo(),
+		seed:        seedT,
 	}
 }
 
