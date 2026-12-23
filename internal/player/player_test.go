@@ -27,6 +27,7 @@ import (
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/nyaa"
+	"anicli-tui/internal/transfer"
 )
 
 func pattern(n int, seed byte) []byte {
@@ -494,15 +495,15 @@ func TestResolveEncryptedArchiveEntriesAndSeek(t *testing.T) {
 	}
 }
 
-func TestResolveNyaaTorrentStreamsFromLocalSwarm(t *testing.T) {
+// seedRelease shares a release from this device, and returns what to resolve
+// for it, and how.
+func seedRelease(t *testing.T, files map[string][]byte) (target string, opts ResolveOptions) {
+	t.Helper()
 	seedBase := t.TempDir()
 	rel := "[Grp] Show (1080p)"
-	ep1 := pattern(200_000, 3)
-	ep2 := pattern(90_000, 4)
-	writeFile(t, filepath.Join(seedBase, rel, "Show - 02.mkv"), ep2)
-	writeFile(t, filepath.Join(seedBase, rel, "Show - 01.mkv"), ep1)
-	writeFile(t, filepath.Join(seedBase, rel, "readme.txt"), []byte("hello"))
-
+	for name, data := range files {
+		writeFile(t, filepath.Join(seedBase, rel, name), data)
+	}
 	var info metainfo.Info
 	info.PieceLength = 16 * 1024
 	if err := info.BuildFromFilePath(filepath.Join(seedBase, rel)); err != nil {
@@ -530,7 +531,7 @@ func TestResolveNyaaTorrentStreamsFromLocalSwarm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer seeder.Close(false)
+	t.Cleanup(func() { seeder.Close(false) })
 	st, err := seeder.Client.AddTorrent(&mi)
 	if err != nil {
 		t.Fatal(err)
@@ -546,15 +547,21 @@ func TestResolveNyaaTorrentStreamsFromLocalSwarm(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusNotFound)
 	}))
-	defer srv.Close()
-
-	stageParent := t.TempDir()
-	lib, err := Resolve(context.Background(), []string{"nyaa:" + srv.URL + "/download/777.torrent"}, ResolveOptions{
+	t.Cleanup(srv.Close)
+	return "nyaa:" + srv.URL + "/download/777.torrent", ResolveOptions{
 		NyaaBaseURL:       srv.URL,
-		TempDir:           stageParent,
+		TempDir:           t.TempDir(),
 		TorrentPeers:      seeder.PeerInfo(),
 		DisableTorrentNet: true,
-	})
+	}
+}
+
+func TestResolveNyaaTorrentStreamsFromLocalSwarm(t *testing.T) {
+	ep1 := pattern(200_000, 3)
+	ep2 := pattern(90_000, 4)
+	target, opts := seedRelease(t, map[string][]byte{"Show - 02.mkv": ep2, "Show - 01.mkv": ep1, "readme.txt": []byte("hello")})
+	stageParent := opts.TempDir
+	lib, err := Resolve(context.Background(), []string{target}, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -596,6 +603,68 @@ func TestResolveNyaaTorrentStreamsFromLocalSwarm(t *testing.T) {
 	left, _ := filepath.Glob(filepath.Join(stageParent, "anicli-nyaa-play-*"))
 	if len(left) != 0 {
 		t.Fatalf("torrent stage dir not removed on Close: %v", left)
+	}
+}
+
+// Playing says at once which episodes of a torrent don't fit on the disk, and
+// tells a player that asks for one of them. Who merges sees to that alone.
+func TestResolveTorrentOnASmallDisk(t *testing.T) {
+	old := transfer.RoomAt
+	t.Cleanup(func() { transfer.RoomAt = old })
+	var room atomic.Int64
+	transfer.RoomAt = func(string) transfer.Room { return transfer.Room{Bytes: room.Load()} }
+	ep1 := pattern(200_000, 3)
+	files := map[string][]byte{"Show - 01.mkv": ep1, "Show - 02.mkv": pattern(400_000, 4), "extras.zip": pattern(900_000, 5)}
+
+	target, opts := seedRelease(t, files)
+	room.Store(100_000)
+	var full *transfer.NoRoomError
+	if _, err := Resolve(t.Context(), []string{target}, opts); !errors.As(err, &full) || full.Need != 200_000 || full.Dir != opts.TempDir {
+		t.Fatalf("with room for no episode: %v", err)
+	}
+	if left, _ := os.ReadDir(opts.TempDir); len(left) != 0 {
+		t.Errorf("%d folders are left of what isn't played", len(left))
+	}
+	for _, change := range []func(*ResolveOptions){
+		func(o *ResolveOptions) { o.Pick = EveryFile },
+		func(o *ResolveOptions) { o.HeadersOnly = true },
+	} {
+		other := opts
+		change(&other)
+		lib, err := Resolve(t.Context(), []string{target}, other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(lib.Warnings) != 0 {
+			t.Errorf("warnings: %q", lib.Warnings)
+		}
+		lib.Close()
+	}
+
+	room.Store(300_000)
+	target, opts = seedRelease(t, files) // a seeder that nobody hung up on
+	lib, err := Resolve(t.Context(), []string{target}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	why := "Show - 02.mkv não cabe em " + opts.TempDir + ": são 390.6 KiB e há 293.0 KiB livres"
+	if len(lib.Warnings) != 1 || lib.Warnings[0] != why {
+		t.Errorf("warnings: %q, want %q", lib.Warnings, why)
+	}
+	sess, err := Serve(t.Context(), lib, ServeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	if resp, _ := get(t, http.MethodHead, sess.ItemURL(1), ""); resp.StatusCode != http.StatusOK || sess.Stats().Trouble != "" {
+		t.Errorf("HEAD = %d, trouble: %q", resp.StatusCode, sess.Stats().Trouble)
+	}
+	resp, body := get(t, http.MethodGet, sess.ItemURL(1), "")
+	if resp.StatusCode != http.StatusInsufficientStorage || strings.TrimSpace(string(body)) != why || sess.Stats().Trouble != why {
+		t.Errorf("GET of one that doesn't fit = %d %q, trouble: %q", resp.StatusCode, body, sess.Stats().Trouble)
+	}
+	if resp, body = get(t, http.MethodGet, sess.ItemURL(0), ""); resp.StatusCode != http.StatusOK || !bytes.Equal(body, ep1) {
+		t.Errorf("GET of one that fits = %d, %d bytes", resp.StatusCode, len(body))
 	}
 }
 

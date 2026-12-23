@@ -1,0 +1,502 @@
+package nyaa_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"anicli-tui/internal/nyaa"
+	"anicli-tui/internal/transfer"
+)
+
+const mib = 1 << 20
+
+// smallDisk is the disk that what is played goes to: what fits there is its
+// size less what its files take.
+type smallDisk struct {
+	dir  string
+	size atomic.Int64
+}
+
+func newSmallDisk(t *testing.T, size int64) *smallDisk {
+	t.Helper()
+	d := &smallDisk{dir: t.TempDir()}
+	d.size.Store(size)
+	setRoom(t, func(string) transfer.Room { return transfer.Room{Bytes: max(0, d.size.Load()-d.taken(""))} })
+	return d
+}
+
+// taken is what the files whose names start with name take of the disk. One
+// that is renamed meanwhile may be missed, but not twice.
+func (d *smallDisk) taken(name string) (most int64) {
+	for range 2 {
+		var n int64
+		_ = filepath.WalkDir(d.dir, func(p string, e os.DirEntry, err error) error {
+			if err == nil && !e.IsDir() && strings.HasPrefix(e.Name(), name) {
+				n += transfer.OnDisk(p)
+			}
+			return nil
+		})
+		most = max(most, n)
+	}
+	return most
+}
+
+// episodes returns n files a little larger than size, so that each shares a
+// piece with the next. Pieces are whole blocks of the disk.
+func episodes(n, size int) map[string][]byte {
+	files := make(map[string][]byte, n)
+	for i := 1; i <= n; i++ {
+		b := make([]byte, size+i*20<<10)
+		rand.New(rand.NewSource(int64(i))).Read(b)
+		files[fmt.Sprintf("ep%02d.mkv", i)] = b
+	}
+	return files
+}
+
+type playTest struct {
+	*nyaa.Playback
+	t     *testing.T
+	ctx   context.Context
+	files map[string][]byte
+}
+
+func openPlayback(t *testing.T, files map[string][]byte, dir string, opts nyaa.PlaybackOptions) *playTest {
+	t.Helper()
+	sw := newLoopbackSwarm(t, loopbackRelName, files)
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	t.Cleanup(cancel)
+	opts.TempDir, opts.DisableNet, opts.ExtraPeers = dir, true, sw.peers
+	pb, err := nyaa.OpenPlayback(ctx, []nyaa.GroupedTarget{{Source: sw.torrentFile}}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pb.Close)
+	return &playTest{Playback: pb, t: t, ctx: ctx, files: files}
+}
+
+func (p *playTest) open(i int) io.ReadSeekCloser {
+	p.t.Helper()
+	r, err := p.Files[i].Open(p.ctx)
+	if err != nil {
+		p.t.Fatalf("episode %d: %v", i+1, err)
+	}
+	return r
+}
+
+// rest reads r, which is at the start of episode i or n bytes further, to its end.
+func (p *playTest) rest(r io.Reader, i, n int) {
+	p.t.Helper()
+	want := p.files[p.Files[i].DisplayPath][n:]
+	got, err := io.ReadAll(r)
+	if err != nil || !bytes.Equal(got, want) {
+		p.t.Fatalf("episode %d: read %d of %d bytes: %v", i+1, len(got), len(want), err)
+	}
+}
+
+func (p *playTest) play(i int) {
+	p.t.Helper()
+	r := p.open(i)
+	p.rest(r, i, 0)
+	_ = r.Close()
+}
+
+// touch opens episode i and leaves it at once, with a part of it fetched.
+func (p *playTest) touch(i int) {
+	p.t.Helper()
+	r := p.open(i)
+	if _, err := io.ReadFull(r, make([]byte, 100)); err != nil {
+		p.t.Fatal(err)
+	}
+	_ = r.Close()
+}
+
+func (p *playTest) until(what string, ok func() bool) {
+	p.t.Helper()
+	for start := time.Now(); !ok(); time.Sleep(2 * time.Millisecond) {
+		if time.Since(start) > 15*time.Second {
+			p.t.Fatalf("not after 15 s: %s (trouble: %q, %s)", what, p.Trouble(), p.Status())
+		}
+	}
+}
+
+// Episodes that were left stay for as long as there is room. Then the one that
+// was left first goes, and comes again if the player goes back to it.
+func TestPlayingMakesRoomForTheNextEpisode(t *testing.T) {
+	d := newSmallDisk(t, 7*mib+mib/2)
+	p := openPlayback(t, episodes(4, 3*mib), d.dir, nyaa.PlaybackOptions{MustFit: true})
+	there := func(want ...string) {
+		t.Helper()
+		for i := range 3 {
+			name := fmt.Sprintf("ep%02d", i+1)
+			switch n := d.taken(name); {
+			case strings.Contains(strings.Join(want, " "), name) && n < 3*mib:
+				t.Fatalf("%s was deleted: %d bytes are left", name, n)
+			case !strings.Contains(strings.Join(want, " "), name) && n > 64<<10:
+				t.Fatalf("%s still takes %d bytes", name, n)
+			}
+		}
+		if d.taken("") > d.size.Load() {
+			t.Fatalf("%d bytes on a disk of %d", d.taken(""), d.size.Load())
+		}
+	}
+	p.play(0)
+	p.play(1)
+	there("ep01", "ep02")
+	p.play(2)
+	there("ep02", "ep03")
+	p.play(0)
+	there("ep01", "ep03")
+	p.play(2) // it is still there, and is now the last one that was opened
+	p.play(1)
+	there("ep02", "ep03")
+	r := p.open(2) // it goes back to one that it left, and another device asks for one more
+	p.play(0)
+	there("ep01", "ep03")
+	p.rest(r, 2, 0)
+	_ = r.Close()
+	if why := p.Trouble(); why != "" {
+		t.Errorf("trouble: %s", why)
+	}
+}
+
+// What a player opens has to fit, once all others are gone. Until it does, it
+// is said why it doesn't play.
+func TestPlayingRefusesWhatDoesNotFit(t *testing.T) {
+	t.Cleanup(nyaa.LookAtTheDiskEvery(5 * time.Millisecond))
+	files := episodes(3, mib)
+	files["ep02.mkv"] = episodes(1, 4*mib)["ep01.mkv"]
+	d := newSmallDisk(t, 3*mib)
+	p := openPlayback(t, files, d.dir, nyaa.PlaybackOptions{MustFit: true})
+
+	if w, err := p.CheckRoom(p.Files); err != nil || w != "ep02.mkv não cabe em "+d.dir+": são 4.0 MiB e há 3.0 MiB livres" {
+		t.Errorf("before playing: %q, %v", w, err)
+	}
+	d.size.Store(p.Files[0].Size) // the third is a little larger
+	if w, err := p.CheckRoom(p.Files); err != nil || w != "2 de 3 arquivos não cabem em "+d.dir+": o menor deles tem 1.1 MiB e há 1.0 MiB livres" {
+		t.Errorf("with room for the first: %q, %v", w, err)
+	}
+	d.size.Store(3 * mib)
+	if w, err := p.CheckRoom(p.Files[2:]); err != nil || w != "" {
+		t.Errorf("before playing one that fits: %q, %v", w, err)
+	}
+	var full *transfer.NoRoomError
+	if _, err := p.CheckRoom(p.Files[1:2]); !errors.As(err, &full) || full.Need != p.Files[1].Size || full.Dir != d.dir || !strings.HasPrefix(err.Error(), "ep02.mkv não cabe em ") {
+		t.Errorf("before playing one that doesn't fit: %v", err)
+	}
+	d.size.Store(mib)
+	if _, err := p.CheckRoom(p.Files); !errors.As(err, &full) || full.Need != p.Files[0].Size || !strings.HasPrefix(err.Error(), "o menor dos 3 arquivos não cabe em ") {
+		t.Errorf("before playing when nothing fits: %v", err)
+	}
+	d.size.Store(3 * mib)
+
+	p.play(0)
+	full = nil
+	if _, err := p.Files[1].Open(p.ctx); !errors.As(err, &full) || full.Need < 4*mib-16<<10 || full.Need > p.Files[1].Size || full.Dir != d.dir {
+		t.Fatalf("opened with %v", err)
+	}
+	if n := d.taken("ep01"); n < mib {
+		t.Errorf("the first episode went for one that doesn't fit: %d bytes are left", n)
+	}
+	why := p.Trouble()
+	if !strings.HasPrefix(why, "ep02.mkv não cabe em "+d.dir+": são 4.0 MiB e há ") || !strings.HasSuffix(why, " MiB livres, mais 1.0 MiB dos outros arquivos") {
+		t.Errorf("trouble: %q", why)
+	}
+	p.play(2)
+	p.until("both others count", func() bool { return strings.HasSuffix(p.Trouble(), " livres, mais 2.1 MiB dos outros arquivos") })
+
+	d.size.Store(7 * mib)
+	p.until("the trouble is over", func() bool { return p.Trouble() == "" })
+	p.play(1)
+
+	d.size.Store(d.taken("ep02") + mib/2)
+	_, err := p.Files[0].Open(p.ctx) // the second one can go now
+	if err != nil {
+		t.Errorf("what fits after deleting others: %v", err)
+	}
+}
+
+// Two devices may play at the same time. What one of them reads isn't deleted
+// for the other, who gets what it is about to play until there is room.
+func TestPlayingKeepsWhatIsBeingRead(t *testing.T) {
+	t.Cleanup(nyaa.LookAtTheDiskEvery(5 * time.Millisecond))
+	t.Cleanup(nyaa.LeaveFree(mib))
+	d := newSmallDisk(t, 20*mib)
+	p := openPlayback(t, episodes(3, 12*mib), d.dir, nyaa.PlaybackOptions{MustFit: true})
+	a := p.open(0)
+	p.rest(a, 0, 0)
+	b := p.open(1)
+	if _, err := io.ReadFull(b, make([]byte, 100)); err != nil {
+		t.Fatal(err)
+	}
+	p.until("only what is played next comes", func() bool {
+		return strings.HasSuffix(p.Status(), " · disco quase cheio: só vem o trecho que toca")
+	})
+	time.Sleep(300 * time.Millisecond) // several times what all of it takes
+	if n, m := d.taken("ep01"), d.taken("ep02"); n < 12*mib || m > 7*mib || p.Trouble() != "" {
+		t.Errorf("%d bytes of the first and %d of the second are there (trouble: %q)", n, m, p.Trouble())
+	}
+	_ = a.Close()
+	p.until("the second one comes whole", func() bool { return p.Files[1].BytesCompleted() == p.Files[1].Size })
+	if n := d.taken("ep01"); n > 64<<10 {
+		t.Errorf("the first one still takes %d bytes", n)
+	}
+	if strings.Contains(p.Status(), "cheio") {
+		t.Errorf("status: %s", p.Status())
+	}
+	p.rest(b, 1, 100)
+	_ = b.Close()
+}
+
+// Who merges opens what doesn't fit either. All that was left goes for it, and
+// it comes as it is read.
+func TestPlayingWhatDoesNotFitByItself(t *testing.T) {
+	t.Cleanup(nyaa.LookAtTheDiskEvery(5 * time.Millisecond))
+	t.Cleanup(nyaa.LeaveFree(mib))
+	d := newSmallDisk(t, 10*mib)
+	files := episodes(3, 2*mib)
+	files["ep03.mkv"] = episodes(1, 12*mib)["ep01.mkv"]
+	p := openPlayback(t, files, d.dir, nyaa.PlaybackOptions{})
+	p.play(0)
+	p.play(1)
+	r := p.open(2)
+	if n := d.taken("ep01") + d.taken("ep02"); n > 64<<10 || !strings.HasSuffix(p.Status(), "só vem o trecho que toca") {
+		t.Errorf("%d bytes are left of the others (%s)", n, p.Status())
+	}
+	_ = r.Close()
+
+	p.Files[2].Discard() // nothing needs room any more
+	d.size.Store(0)
+	p.until("the disk doesn't matter", func() bool { return !strings.Contains(p.Status(), "cheio") })
+	time.Sleep(50 * time.Millisecond)
+	if p.Trouble() != "" {
+		t.Errorf("trouble with nothing being played: %s", p.Trouble())
+	}
+}
+
+// Other things may fill the disk while an episode comes. What is there of it
+// goes on playing, and the rest comes once there is room again.
+func TestPlayingOnADiskThatFillsUp(t *testing.T) {
+	t.Cleanup(nyaa.LookAtTheDiskEvery(5 * time.Millisecond))
+	t.Cleanup(nyaa.LeaveFree(2 * mib))
+	var room atomic.Int64
+	room.Store(10 * mib)
+	setRoom(t, func(string) transfer.Room { return transfer.Room{Bytes: room.Load()} })
+	dir := t.TempDir()
+	p := openPlayback(t, episodes(1, 24*mib), dir, nyaa.PlaybackOptions{})
+	pf := p.Files[0]
+	r := p.open(0) // it doesn't have to fit
+	if _, err := io.ReadFull(r, make([]byte, 100)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond) // what the whole file takes, and more
+	if n := pf.BytesCompleted(); n > 6*mib || p.Trouble() != "" {
+		t.Fatalf("%d bytes came with room for 10 MiB of 24 (trouble: %q)", n, p.Trouble())
+	}
+
+	room.Store(mib)
+	const why = "disco quase cheio: só toca o que já baixou. Falta baixar "
+	p.until("nothing more comes", func() bool { return strings.HasPrefix(p.Trouble(), why) })
+	if !strings.HasSuffix(p.Trouble(), " MiB em "+dir+" e há 1.0 MiB livres") {
+		t.Errorf("trouble: %s", p.Trouble())
+	}
+	got, err := io.ReadAll(r)
+	if err == nil || err.Error() != p.Trouble() || len(got) < 3*mib || !bytes.Equal(got, p.files["ep01.mkv"][100:100+len(got)]) {
+		t.Errorf("it played for %d bytes, then: %v", len(got), err)
+	}
+	_ = r.Close()
+	p.touch(0)
+
+	room.Store(pf.Size) // more than is left
+	p.until("the rest comes", func() bool { return pf.BytesCompleted() == pf.Size })
+	if p.Trouble() != "" {
+		t.Errorf("trouble: %s", p.Trouble())
+	}
+	room.Store(0)
+	time.Sleep(50 * time.Millisecond)
+	if p.Trouble() != "" {
+		t.Errorf("trouble with an episode that is all there: %s", p.Trouble())
+	}
+	p.play(0)
+}
+
+// A player that waits for data doesn't do so forever once none can come.
+func TestPlayingEndsReadsThatWaitWhenTheDiskFillsUp(t *testing.T) {
+	t.Cleanup(nyaa.LookAtTheDiskEvery(5 * time.Millisecond))
+	var room atomic.Int64
+	room.Store(1 << 30)
+	setRoom(t, func(string) transfer.Room { return transfer.Room{Bytes: room.Load()} })
+	sw := newLoopbackSwarm(t, loopbackRelName, episodes(1, mib))
+	pb, err := nyaa.OpenPlayback(t.Context(), []nyaa.GroupedTarget{{Source: sw.torrentFile}},
+		nyaa.PlaybackOptions{DisableNet: true, TempDir: t.TempDir(), MustFit: true}) // nobody to get it from
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pb.Close()
+	r, err := pb.Files[0].Open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.Read(make([]byte, 100))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("read something: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	room.Store(1000)
+	select {
+	case err := <-done:
+		if err == nil || !strings.HasPrefix(err.Error(), "disco quase cheio: ") {
+			t.Errorf("the read ended with %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the read still waits")
+	}
+	again, err := pb.Files[0].Open(t.Context()) // it may ask for what is there
+	if err != nil {
+		t.Fatalf("what was playing is refused: %v", err)
+	}
+	_ = again.Close()
+}
+
+// Files that are only looked at take next to nothing.
+func TestLookingAtHeadersNeedsNoRoom(t *testing.T) {
+	t.Cleanup(nyaa.LookAtTheDiskEvery(5 * time.Millisecond))
+	setRoom(t, func(string) transfer.Room { return transfer.Room{} })
+	p := openPlayback(t, episodes(2, mib), t.TempDir(), nyaa.PlaybackOptions{HeadersOnly: true})
+	p.touch(0)
+	time.Sleep(50 * time.Millisecond)
+	p.touch(1)
+	if p.Trouble() != "" {
+		t.Errorf("trouble: %s", p.Trouble())
+	}
+}
+
+// Episodes that are deleted before all of them came can be played again, and
+// those next to them, which share a piece, aren't fetched a second time.
+func TestDeletedEpisodesComeAgain(t *testing.T) {
+	for _, holes := range []bool{true, false} {
+		t.Run(fmt.Sprintf("holes %v", holes), func(t *testing.T) {
+			if !holes {
+				t.Cleanup(nyaa.NoHoles())
+			}
+			t.Cleanup(nyaa.LookAtTheDiskEvery(5 * time.Millisecond))
+			const size = 8 * mib
+			d := &smallDisk{dir: t.TempDir()}
+			p := openPlayback(t, episodes(5, size), d.dir, nyaa.PlaybackOptions{})
+			p.touch(1)
+			p.play(2)
+			p.touch(3)
+			var had [5]int64
+			for i, f := range p.Files {
+				if had[i] = f.BytesCompleted(); i%2 == 1 && (had[i] == 0 || had[i] == f.Size) {
+					t.Skipf("%d bytes of episode %d came: not a part of it", had[i], i+1)
+				}
+			}
+			p.Files[1].Discard()
+			p.Files[3].Discard()
+			if n := p.Files[2].BytesCompleted(); n != p.Files[2].Size {
+				t.Errorf("the one between them lost %d bytes", p.Files[2].Size-n)
+			}
+			if holes {
+				for _, name := range []string{"ep02", "ep04"} {
+					p.until(name+" is gone but for what it shares with the third", func() bool { return d.taken(name) <= 16<<10 })
+				}
+				time.Sleep(200 * time.Millisecond) // what a whole one takes, and more
+				if n := d.taken("ep02") + d.taken("ep04"); n > 32<<10 {
+					t.Errorf("%d bytes came again by themselves", n)
+				}
+			} else if a, b := p.Files[1].BytesCompleted(), p.Files[3].BytesCompleted(); a < had[1] || b < had[3] {
+				t.Errorf("what can't be deleted counts as missing: %d and %d bytes are there of %d and %d", a, b, had[1], had[3])
+			}
+			p.play(3)
+			p.play(1)
+			p.play(2)
+			if n := d.taken("ep03"); n > size+mib {
+				t.Errorf("the third takes %d bytes", n)
+			}
+
+			p.until("the second one is whole", func() bool { return len(wholeFiles(d.dir, "ep02")) == 1 })
+			p.Files[1].Discard()
+			p.until("the second one is gone but for what it shares", func() bool { return d.taken("ep02") <= 32<<10 })
+			p.play(1)
+			p.play(2)
+		})
+	}
+}
+
+// What is on its way when an episode is deleted comes a little later, and goes
+// too.
+func TestPiecesThatComeLateAreDeletedToo(t *testing.T) {
+	t.Cleanup(nyaa.LookAtTheDiskEvery(5 * time.Millisecond))
+	d := &smallDisk{dir: t.TempDir()}
+	p := openPlayback(t, episodes(8, 8*mib), d.dir, nyaa.PlaybackOptions{})
+	for i := range p.Files {
+		p.touch(i)
+		p.Files[i].Discard()
+	}
+	p.until("all is gone", func() bool { return d.taken("") == 0 })
+	time.Sleep(200 * time.Millisecond)
+	if n := d.taken(""); n > 0 {
+		t.Errorf("%d bytes came later", n)
+	}
+}
+
+func wholeFiles(dir, name string) (found []string) {
+	_ = filepath.WalkDir(dir, func(p string, e os.DirEntry, err error) error {
+		if err == nil && strings.HasPrefix(e.Name(), name) && !strings.HasSuffix(p, ".part") {
+			found = append(found, p)
+		}
+		return nil
+	})
+	return found
+}
+
+// A stream has room for two episodes, not for all: what was sent has to give
+// its space back, which it doesn't while something still has the file open.
+func TestStreamFreesWhatItSent(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("ANICLI_TMP_DIR", tmp)
+	d := &smallDisk{dir: tmp}
+	files := episodes(5, mib)
+	sw := newLoopbackSwarm(t, loopbackRelName, files)
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	prep, err := nyaa.PrepareStream(ctx, []nyaa.GroupedTarget{{Source: sw.torrentFile}}, nyaa.BuildOptions{ExtraPeers: sw.peers, DisableNet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = prep.FinishAndCleanup(context.Background(), nil) }()
+	if len(prep.Plan.Items) != len(files) {
+		t.Fatalf("%d items", len(prep.Plan.Items))
+	}
+	for _, it := range prep.Plan.Items {
+		name := filepath.Base(it.RelPath)
+		if got := readItem(t, ctx, it); !bytes.Equal(got, files[name]) {
+			t.Fatalf("%s: %d bytes, not the right ones", name, len(got))
+		}
+		if n := d.taken(name); n > 64<<10 {
+			t.Errorf("%s still takes %d bytes", name, n)
+		}
+		open, _ := os.ReadDir("/proc/self/fd")
+		for _, e := range open {
+			if to, err := os.Readlink("/proc/self/fd/" + e.Name()); err == nil && strings.HasPrefix(to, tmp) && strings.HasSuffix(to, " (deleted)") {
+				t.Errorf("after %s, a deleted file still takes its space: %s", name, filepath.Base(to))
+			}
+		}
+	}
+}

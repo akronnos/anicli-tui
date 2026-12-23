@@ -480,6 +480,13 @@ func (p *Plan) merge(ctx context.Context, j *Job, dst string, tracker *transfer.
 	if err == nil {
 		tracker.AddBytes(size - counted)
 	}
+	if err != nil && ctx.Err() == nil {
+		for _, s := range p.sessions {
+			if why := s.Stats().Trouble; why != "" { // ffmpeg only knows that it can't read
+				return fmt.Errorf("%w: %s", err, why)
+			}
+		}
+	}
 	return err
 }
 

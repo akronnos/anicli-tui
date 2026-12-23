@@ -2,10 +2,14 @@
 
 package transfer
 
+import "errors"
+
 // diskRoom doesn't know on other platforms.
 func diskRoom(string) (r Room, isTmpfs bool) { return Room{Bytes: -1}, false }
 
 func OnDisk(string) int64 { return 0 }
+
+func PunchHole(string, int64, int64) error { return errors.ErrUnsupported }
 
 // systemTotalRAMBytes returns 0 (unknown) on non-Linux platforms.
 func systemTotalRAMBytes() uint64 {

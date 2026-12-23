@@ -693,7 +693,7 @@ func (m *Model) viewPlayModal(w, h, boxW, innerW int) string {
 	title := "▶ " + truncW(p.label, max(8, innerW-4))
 	var lines []string
 	wrapInto := func(st func(...string) string, text string, maxLines int) {
-		for i, wl := range strings.Split(wrapWords(text, innerW), "\n") {
+		for i, wl := range wrapStyled(text, innerW) {
 			if maxLines > 0 && i >= maxLines {
 				break
 			}
@@ -730,6 +730,9 @@ func (m *Model) viewPlayModal(w, h, boxW, innerW int) string {
 	}
 	if st.Source != "" {
 		wrapInto(styleDim.Render, st.Source, 0)
+	}
+	if st.Trouble != "" {
+		wrapInto(styleRed.Render, glyphErr+" "+st.Trouble, 0)
 	}
 	if p.launchErr != "" {
 		wrapInto(styleRed.Render, glyphErr+" "+p.launchErr, 0)
@@ -820,6 +823,9 @@ func (m *Model) playJobCard(j *TransferJob, focused bool, w int, compact bool) [
 		st := sess.Stats()
 		say(styleCyan, playStats(st, snap.SpeedBPS, w < 48))
 		say(styleMuted, fmt.Sprintf("%s · %s · %s", nItens(len(sess.Items())), m.play.launcher.Label(), playScope(sess)))
+		if st.Trouble != "" {
+			say(styleRed, glyphErr+" "+st.Trouble)
+		}
 		if compact {
 			return card
 		}
@@ -851,8 +857,12 @@ func (m *Model) miniPlayBar(w int, j *TransferJob, queued int) string {
 	snap := j.Tracker.Snapshot()
 	head := " ▶ "
 	stats := "preparando"
+	label, labelColor := strings.TrimSpace(strings.TrimPrefix(j.Label, "▶")), colorMuted
 	if m.isPlaySession(j) && m.play.sess != nil {
 		st := m.play.sess.Stats()
+		if st.Trouble != "" {
+			label, labelColor = glyphErr+" "+st.Trouble, colorRed
+		}
 		stats = fmt.Sprintf("⇄%d %s", st.Active, transfer.FormatBytes(st.BytesServed))
 		if st.Active > 0 && snap.SpeedBPS > 0 {
 			stats += " " + transfer.FormatSpeed(snap.SpeedBPS)
@@ -863,12 +873,11 @@ func (m *Model) miniPlayBar(w int, j *TransferJob, queued int) string {
 	if queued > 0 {
 		stats += fmt.Sprintf(" +%d", queued)
 	}
-	label := strings.TrimSpace(strings.TrimPrefix(j.Label, "▶"))
 	bg := lipgloss.NewStyle().Background(colorSurface)
 	headR := lipgloss.NewStyle().Foreground(colorGreen).Background(colorSurface).Render(head)
 	statsR := bg.Foreground(colorText).Render(stats + " ")
 	used := ansi.StringWidth(headR) + ansi.StringWidth(statsR)
-	txt := headR + statsR + bg.Foreground(colorMuted).Render(truncW(label, max(4, w-used-1)))
+	txt := headR + statsR + bg.Foreground(labelColor).Render(truncW(label, max(4, w-used-1)))
 	if pad := w - ansi.StringWidth(txt); pad > 0 {
 		txt += bg.Render(strings.Repeat(" ", pad))
 	}
@@ -915,6 +924,9 @@ func (m *Model) playInspectorFields(d *inspectorData, j *TransferJob) {
 	}
 	if st.Source != "" {
 		d.note = append(d.note, st.Source)
+	}
+	if st.Trouble != "" {
+		d.note = append(d.note, glyphErr+" "+st.Trouble)
 	}
 }
 

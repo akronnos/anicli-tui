@@ -109,8 +109,8 @@ func TestStorageFailureEndsBlockedReads(t *testing.T) {
 	}
 	blockedReadEndsWith(t, "playback", r, pb.sess)
 	_ = r.Close()
-	if st := pb.Status(); !strings.Contains(st, "no space left on device") {
-		t.Errorf("playback status %q does not show the storage failure", st)
+	if why := pb.Trouble(); !strings.Contains(why, "no space left on device") {
+		t.Errorf("the trouble is %q, not the storage failure", why)
 	}
 
 	// A reader opened after the failure fails at once.

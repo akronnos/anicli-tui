@@ -101,7 +101,12 @@ func (s *Streams) Serve(w http.ResponseWriter, r *http.Request, key int, name st
 	}
 	if err != nil {
 		if r.Context().Err() == nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
+			code := http.StatusBadGateway
+			var full *transfer.NoRoomError
+			if errors.As(err, &full) {
+				code = http.StatusInsufficientStorage
+			}
+			http.Error(w, err.Error(), code)
 		}
 		return
 	}

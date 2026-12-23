@@ -221,6 +221,7 @@ func newPlayCmd() *cobra.Command {
 			defer tick.Stop()
 			var lastBytes int64
 			var speed float64
+			var warned string
 		loop:
 			for {
 				select {
@@ -251,6 +252,13 @@ func newPlayCmd() *cobra.Command {
 					delta := float64(st.BytesServed - lastBytes)
 					lastBytes = st.BytesServed
 					speed = speed*0.6 + delta*0.4
+					// Said once, not every time that its numbers change.
+					if what, _, _ := strings.Cut(st.Trouble, ": "); what != warned {
+						if warned = what; what != "" {
+							status.Clear()
+							fmt.Fprintf(os.Stderr, "Aviso: %s\n", st.Trouble)
+						}
+					}
 					if showStatus {
 						status.Set(formatPlayStats(st, speed))
 					}

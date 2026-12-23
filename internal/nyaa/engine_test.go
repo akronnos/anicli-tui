@@ -337,57 +337,40 @@ func TestPlaybackHeadersOnlyFetchesWhatIsRead(t *testing.T) {
 // other. Each one's data goes as soon as it was read, and the next ones,
 // which share a piece with it, stay readable.
 func TestPlaybackDiscardFreesTheEpisode(t *testing.T) {
-	files := twoEpisodes()
-	sw := newLoopbackSwarm(t, loopbackRelName, files)
-	tmp := t.TempDir()
-	pb, err := nyaa.OpenPlayback(context.Background(), []nyaa.GroupedTarget{{Source: sw.torrentFile}},
-		nyaa.PlaybackOptions{ExtraPeers: sw.peers, DisableNet: true, TempDir: tmp})
-	if err != nil {
-		t.Fatal(err)
+	t.Cleanup(nyaa.LookAtTheDiskEvery(5 * time.Millisecond))
+	files := episodes(2, 32<<10)
+	disk := &smallDisk{dir: t.TempDir()}
+	p := openPlayback(t, files, disk.dir, nyaa.PlaybackOptions{})
+	if len(p.Files) != len(files) {
+		t.Fatalf("%d files, want %d", len(p.Files), len(files))
 	}
-	defer pb.Close()
-	if len(pb.Files) != len(files) {
-		t.Fatalf("%d files, want %d", len(pb.Files), len(files))
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	staged := func(name string) (n int) {
-		_ = filepath.WalkDir(tmp, func(p string, d os.DirEntry, err error) error {
-			if err == nil && !d.IsDir() && strings.HasPrefix(d.Name(), name) {
-				n++
-			}
-			return nil
-		})
-		return n
-	}
-	for _, pf := range pb.Files {
-		r, err := pf.Open(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := io.ReadFull(r, make([]byte, 100)); err != nil {
-			t.Fatal(err)
-		}
-		_ = r.Close()
-	}
-	for _, pf := range pb.Files {
+	p.touch(0)
+	p.touch(1)
+	for i, pf := range p.Files {
 		name := filepath.Base(pf.Path)
-		r, err := pf.Open(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := io.ReadAll(r)
-		if err != nil || !bytes.Equal(got, files[pf.DisplayPath]) {
-			t.Fatalf("%s: read %d of %d bytes, %v", name, len(got), pf.Size, err)
-		}
+		r := p.open(i)
+		p.rest(r, i, 0)
 		pf.Discard() // waits for the reader
-		if staged(name) == 0 {
-			t.Fatalf("%s was deleted with a reader open", name)
+		if n := disk.taken(name); n < pf.Size {
+			t.Fatalf("%s was deleted with a reader open: %d bytes are left", name, n)
 		}
 		_ = r.Close()
-		if n := staged(name); n != 0 {
-			t.Fatalf("%s still has %d staged file(s) after Discard", name, n)
-		}
+		p.until(name+" is gone but for what it shares with the other", func() bool { return disk.taken(name) <= 16<<10 })
+	}
+	p.until("both are gone", func() bool { return disk.taken("") == 0 })
+}
+
+// Opening a file again takes back that it can go.
+func TestPlaybackKeepsWhatIsOpenedAgain(t *testing.T) {
+	disk := &smallDisk{dir: t.TempDir()}
+	p := openPlayback(t, episodes(2, 32<<10), disk.dir, nyaa.PlaybackOptions{})
+	a := p.open(0)
+	p.rest(a, 0, 0)
+	p.Files[0].Discard()
+	b := p.open(0)
+	_ = a.Close()
+	_ = b.Close()
+	if n := disk.taken("ep01"); n < p.Files[0].Size {
+		t.Errorf("it was deleted: %d bytes are left", n)
 	}
 }

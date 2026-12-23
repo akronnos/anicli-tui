@@ -6,9 +6,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/anacrolix/torrent"
 
@@ -25,6 +29,14 @@ const (
 	headerReadahead int64 = 2 << 20
 )
 
+// What is played grows on the disk while other things use it too.
+var (
+	playRoomEvery = 3 * time.Second // between two looks at it
+	// playRoomLeft stays free when the rest of an episode doesn't fit: more
+	// than its readers can fetch between two looks.
+	playRoomLeft int64 = 256 << 20
+)
+
 // PlaybackOptions configures an on-demand BitTorrent session that serves
 // selected torrent files to external video players.
 type PlaybackOptions struct {
@@ -38,6 +50,9 @@ type PlaybackOptions struct {
 	// HeadersOnly fetches just what is read, plus a little ahead, instead of
 	// the rest of the open file: for looking at files that won't be played.
 	HeadersOnly bool
+	// MustFit refuses to open files that don't fit on the disk. Without it
+	// they are read for as long as there is room.
+	MustFit bool
 }
 
 // PlaybackFile is one selected torrent file that can be read with seeking.
@@ -50,9 +65,15 @@ type PlaybackFile struct {
 	f           *torrent.File
 	sess        *Session
 	pb          *Playback
-	started     atomic.Bool // fetching the whole file in the background
-	readers     int         // open readers, guarded by pb.mu
-	discard     bool        // delete the cached data once readers close, guarded by pb.mu
+	started     atomic.Bool // fetched for a player
+
+	// Guarded by pb.mu.
+	readers int       // open
+	whole   bool      // all of it is fetched, not only what its readers are about to read
+	kept    bool      // what the stage has of it stays there
+	left    int       // which one it was of those the player left; 0 while it is played
+	discard bool      // delete its data once its readers close
+	dropped time.Time // when its data was deleted, unless it was opened again
 }
 
 // Open returns a new, independent seekable reader (one per HTTP request).
@@ -62,16 +83,19 @@ func (pf *PlaybackFile) Open(ctx context.Context) (io.ReadSeekCloser, error) {
 	if pf == nil || pf.f == nil || pf.sess == nil {
 		return nil, errors.New("arquivo do torrent indisponível")
 	}
-	pf.acquire()
+	if err := pf.acquire(); err != nil {
+		return nil, err
+	}
 	// A reader blocked on a piece the stage can no longer store (disk full)
 	// ends with that error instead of stalling the player forever.
 	r := pf.sess.newSessionReader(ctx, pf.f)
 	r.SetResponsive()
-	if pf.pb != nil && pf.pb.headersOnly {
+	if pf.pb.headersOnly {
 		r.SetReadaheadFunc(func(torrent.ReadaheadContext) int64 { return headerReadahead })
 	} else {
 		r.SetReadaheadFunc(playbackReadahead)
 	}
+	r.why = pf.pb.stuck
 	r.onClose = pf.releaseReader
 	return r, nil
 }
@@ -80,26 +104,31 @@ func (pf *PlaybackFile) Open(ctx context.Context) (io.ReadSeekCloser, error) {
 // it at normal priority (max swarm throughput, smooth later seeks) while each
 // reader's window keeps what the player needs right now first. Files the
 // player left, with no reader open, stop being fetched: what they cached
-// stays, and coming back to them resumes.
-func (pf *PlaybackFile) acquire() {
+// stays while there is room, and coming back to them resumes.
+func (pf *PlaybackFile) acquire() error {
 	pb := pf.pb
-	if pb == nil {
-		pf.startFetch()
-		return
-	}
 	pb.mu.Lock()
 	defer pb.mu.Unlock()
-	pf.readers++
-	pf.discard = false
-	if pb.current != pf {
-		pb.current = pf
-		for _, other := range pb.Files {
-			if other != pf && other.readers == 0 {
-				other.stopFetch()
-			}
+	fresh := !pf.played()
+	if fresh && pb.mustFit {
+		if err := pb.refuse(pf); err != nil {
+			return err
 		}
 	}
-	pf.startFetch()
+	pf.readers++
+	pf.discard = false
+	pf.kept, pf.left, pf.dropped = true, 0, time.Time{}
+	pf.started.Store(!pb.headersOnly)
+	if old := pb.current; old != pf {
+		pb.current = pf
+		if old != nil && old.readers == 0 {
+			old.leave()
+		}
+	}
+	if fresh || pb.reach != reachAll {
+		pb.fit()
+	}
+	return nil
 }
 
 // releaseReader runs when a reader of pf closes. A file the player has left
@@ -107,19 +136,31 @@ func (pf *PlaybackFile) acquire() {
 // next episode keeps reading the previous one for a while).
 func (pf *PlaybackFile) releaseReader() {
 	pb := pf.pb
-	if pb == nil {
-		return
-	}
 	pb.mu.Lock()
 	defer pb.mu.Unlock()
-	pf.readers--
-	if pf.readers <= 0 && pb.current != pf {
-		pf.readers = 0
-		pf.stopFetch()
+	if pf.readers--; pf.readers > 0 {
+		return
 	}
-	if pf.readers <= 0 && pf.discard {
+	if pb.current != pf {
+		pf.leave()
+	}
+	if pf.discard {
 		pf.dropData()
 	}
+	if pb.reach != reachAll {
+		pb.fit() // it may make room for the others
+	}
+}
+
+// played reports whether a player reads pf, or did last. Callers hold pb.mu.
+func (pf *PlaybackFile) played() bool { return pf.readers > 0 || pf.pb.current == pf }
+
+// leave stops fetching pf, which is no longer played. Callers hold pb.mu.
+func (pf *PlaybackFile) leave() {
+	pf.pb.leaves++
+	pf.left = pf.pb.leaves
+	pf.started.Store(false)
+	pf.fetchAll(false)
 }
 
 // Discard deletes what the stage holds of the file, now or as soon as its
@@ -141,30 +182,37 @@ func (pf *PlaybackFile) Discard() {
 
 // dropData does what Discard says; callers hold pb.mu.
 func (pf *PlaybackFile) dropData() {
+	pb := pf.pb
 	pf.discard = false
-	if pf.pb.closed {
+	if pb.closed {
 		return // Close deletes the whole stage
 	}
-	if pf.pb.current == pf {
-		pf.pb.current = nil
+	if pb.current == pf {
+		pb.current = nil
 	}
-	pf.stopFetch()
-	pf.sess.dropFileData(pf.f.Torrent(), pf.f)
+	pf.leave()
+	pf.kept, pf.left, pf.dropped = false, 0, time.Now()
+	pf.drop()
 }
 
-func (pf *PlaybackFile) startFetch() {
-	if pf.pb != nil && pf.pb.headersOnly {
+func (pf *PlaybackFile) drop() {
+	pf.sess.dropFileData(pf.f.Torrent(), pf.f, func(f *torrent.File) bool {
+		return slices.ContainsFunc(pf.pb.Files, func(o *PlaybackFile) bool { return o.f == f && o.kept })
+	})
+}
+
+// fetchAll has the rest of pf fetched, or only what its readers are about to
+// read. Callers hold pb.mu.
+func (pf *PlaybackFile) fetchAll(yes bool) {
+	if pf.whole == yes {
 		return
 	}
-	if pf.started.CompareAndSwap(false, true) {
-		pf.f.SetPriority(torrent.PiecePriorityNormal)
+	pf.whole = yes
+	prio := torrent.PiecePriorityNone
+	if yes {
+		prio = torrent.PiecePriorityNormal
 	}
-}
-
-func (pf *PlaybackFile) stopFetch() {
-	if pf.started.CompareAndSwap(true, false) {
-		pf.f.SetPriority(torrent.PiecePriorityNone)
-	}
+	pf.f.SetPriority(prio)
 }
 
 // Started reports whether the file is being fetched for a player: it was
@@ -178,6 +226,10 @@ func (pf *PlaybackFile) BytesCompleted() int64 {
 	}
 	return pf.f.BytesCompleted()
 }
+
+func (pf *PlaybackFile) name() string { return path.Base(pf.Path) }
+
+func (pf *PlaybackFile) missing() int64 { return max(0, pf.Size-pf.BytesCompleted()) }
 
 func playbackReadahead(rc torrent.ReadaheadContext) int64 {
 	n := rc.CurrentPos - rc.ContiguousReadStartPos
@@ -198,13 +250,32 @@ type Playback struct {
 	sess      *Session
 	torrents  []*torrent.Torrent
 	closeOnce sync.Once
+	done      chan struct{} // closed by Close
 
-	headersOnly bool
+	headersOnly, mustFit bool
+
+	// What there is no room for. It is read without mu, which is held while
+	// the disk answers.
+	refusal atomic.Pointer[error] // why the last file that was refused doesn't fit, while it doesn't
+	stopped atomic.Pointer[error] // why nothing more is fetched, while that is so
+	sparing atomic.Bool           // only what is played next is fetched
 
 	mu      sync.Mutex
 	current *PlaybackFile // the file a player opened last
+	refused *PlaybackFile // what refusal is about
+	reach   reach
+	leaves  int // how many times a file was left
 	closed  bool
 }
+
+// reach is how much is fetched of the files that are played.
+type reach int
+
+const (
+	reachAll  reach = iota
+	reachNext       // what their readers are about to read
+	reachNone       // nothing: they play as far as they are on the disk
+)
 
 // OpenPlayback fetches metadata for groups, starts an ephemeral BitTorrent
 // session and returns the selected files ready for streaming.
@@ -229,7 +300,7 @@ func OpenPlayback(ctx context.Context, groups []GroupedTarget, opts PlaybackOpti
 	if err != nil {
 		return nil, err // stage dir already removed
 	}
-	pb := &Playback{sess: sess, headersOnly: opts.HeadersOnly}
+	pb := &Playback{sess: sess, headersOnly: opts.HeadersOnly, mustFit: opts.MustFit, done: make(chan struct{})}
 	for _, sel := range selections {
 		pb.torrents = append(pb.torrents, sel.torrent)
 		for _, f := range sel.selectedFiles {
@@ -254,7 +325,195 @@ func OpenPlayback(ctx context.Context, groups []GroupedTarget, opts PlaybackOpti
 		pb.Close()
 		return nil, errors.New("nenhum arquivo selecionado no torrent")
 	}
+	if !pb.headersOnly {
+		go pb.watchRoom(playRoomEvery)
+	}
 	return pb, nil
+}
+
+// watchRoom looks at the disk now and then: an episode takes a while to come,
+// and other things fill the disk meanwhile, or make room.
+func (p *Playback) watchRoom(every time.Duration) {
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-p.done:
+			return
+		case <-tick.C:
+			p.mu.Lock()
+			p.fit()
+			p.mu.Unlock()
+		}
+	}
+}
+
+// room is what still fits where the files go.
+func (p *Playback) room() transfer.Room { return transfer.RoomAt(p.sess.StageDir) }
+
+func (p *Playback) noRoom(need int64, room transfer.Room) *transfer.NoRoomError {
+	return &transfer.NoRoomError{Dir: filepath.Dir(p.sess.StageDir), Need: need, Room: room}
+}
+
+// CheckRoom tells which of files don't fit, each by itself: they are played
+// one after the other. It is an error if that is all of them.
+func (p *Playback) CheckRoom(files []*PlaybackFile) (warning string, err error) {
+	room := p.room()
+	large := 0
+	var least *PlaybackFile
+	for _, f := range files {
+		if room.Fits(f.Size) {
+			continue
+		}
+		if large++; least == nil || f.Size < least.Size {
+			least = f
+		}
+	}
+	if large == 0 {
+		return "", nil
+	}
+	full := p.noRoom(least.Size, room)
+	switch {
+	case len(files) == 1:
+		return "", fmt.Errorf("%s %w", least.name(), full)
+	case large == len(files):
+		return "", fmt.Errorf("o menor dos %d arquivos %w", large, full)
+	case large == 1:
+		return least.name() + " " + full.Error(), nil
+	}
+	return fmt.Sprintf("%d de %d arquivos não cabem em %s: o menor deles tem %s e %s", large, len(files), full.Dir, transfer.FormatBytes(least.Size), room), nil
+}
+
+// tooLarge is the error for a file whose rest doesn't fit, not even once the
+// player leaves all others and they are deleted. Callers hold p.mu.
+func (p *Playback) tooLarge(pf *PlaybackFile) error {
+	need, room := pf.missing(), p.room()
+	if room.Fits(need) {
+		return nil
+	}
+	others := int64(0)
+	for _, o := range p.Files {
+		if o != pf && o.kept {
+			others += o.BytesCompleted()
+		}
+	}
+	if room.Fits(need - others) {
+		return nil
+	}
+	err := fmt.Errorf("%s %w", pf.name(), p.noRoom(need, room))
+	if others > 0 {
+		err = fmt.Errorf("%w, mais %s dos outros arquivos", err, transfer.FormatBytes(others))
+	}
+	return err
+}
+
+// refuse returns tooLarge, which Trouble tells of for as long as it is so.
+// Callers hold p.mu.
+func (p *Playback) refuse(pf *PlaybackFile) error {
+	err := p.tooLarge(pf)
+	if err != nil {
+		p.refused = pf
+		p.refusal.Store(&err)
+	} else if p.refused == pf {
+		p.refused = nil
+		p.refusal.Store(nil)
+	}
+	return err
+}
+
+// makeRoom deletes files that the player left, in the order it left them,
+// until need bytes fit. Callers hold p.mu.
+func (p *Playback) makeRoom(need int64) transfer.Room {
+	for {
+		room := p.room()
+		if room.Fits(need) {
+			return room
+		}
+		var first *PlaybackFile
+		for _, pf := range p.Files {
+			if pf.left > 0 && (first == nil || pf.left < first.left) {
+				first = pf
+			}
+		}
+		if first == nil {
+			return room
+		}
+		first.dropData()
+	}
+}
+
+// fit has as much fetched of the files that are played as there is room for.
+// Callers hold p.mu.
+func (p *Playback) fit() {
+	if p.headersOnly || p.closed {
+		return
+	}
+	var need int64
+	for _, pf := range p.Files {
+		if pf.played() {
+			need += pf.missing()
+		}
+		if time.Since(pf.dropped) < 10*time.Second { // pieces that were on their way or being checked have come in
+			pf.drop()
+		}
+	}
+	reach := reachAll
+	var stopped *error
+	if need > 0 {
+		if room := p.makeRoom(need); !room.Fits(need) {
+			reach = reachNext
+			if room.Bytes < playRoomLeft {
+				reach = reachNone
+				err := fmt.Errorf("disco quase cheio: só toca o que já baixou. Falta baixar %s em %s e %s", transfer.FormatBytes(need), p.noRoom(need, room).Dir, room)
+				stopped = &err
+			}
+		}
+	}
+	for _, pf := range p.Files {
+		if pf.played() {
+			pf.fetchAll(reach == reachAll)
+		}
+	}
+	if (reach == reachNone) != (p.reach == reachNone) {
+		for _, t := range p.torrents {
+			if reach == reachNone {
+				t.DisallowDataDownload()
+			} else if p.sess.StorageErr() == nil {
+				t.AllowDataDownload()
+			}
+		}
+	}
+	p.reach = reach
+	p.sparing.Store(reach == reachNext)
+	p.stopped.Store(stopped)
+	if p.refused != nil {
+		_ = p.refuse(p.refused)
+	}
+}
+
+// stuck is why reads that wait for data end, if that is for lack of room.
+func (p *Playback) stuck() error {
+	if err := p.sess.StorageErr(); err != nil {
+		return err
+	}
+	if err := p.stopped.Load(); err != nil {
+		return *err
+	}
+	return nil
+}
+
+// Trouble tells what keeps files from being played, or "".
+func (p *Playback) Trouble() string {
+	if p == nil {
+		return ""
+	}
+	if err := p.stuck(); err != nil {
+		return err.Error()
+	}
+	if err := p.refusal.Load(); err != nil {
+		return (*err).Error()
+	}
+	return ""
 }
 
 // Status summarizes the swarm and the cached share of files being played.
@@ -279,8 +538,8 @@ func (p *Playback) Status() string {
 	if total > 0 {
 		s += fmt.Sprintf(" · cache %s/%s", transfer.FormatBytes(done), transfer.FormatBytes(total))
 	}
-	if err := p.sess.StorageErr(); err != nil {
-		s += " · " + err.Error()
+	if p.sparing.Load() {
+		s += " · disco quase cheio: só vem o trecho que toca"
 	}
 	return s
 }
@@ -291,6 +550,7 @@ func (p *Playback) Close() {
 		return
 	}
 	p.closeOnce.Do(func() {
+		close(p.done)
 		p.mu.Lock()
 		p.closed = true
 		p.mu.Unlock()

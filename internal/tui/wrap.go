@@ -43,8 +43,10 @@ func wrapStyled(line string, w int) []string {
 			}
 			used += rw
 			end++
-			// Past the indent, a line may end at a space or inside a path.
-			if end > indent && end < len(plain) && (plain[end] == ' ' || strings.ContainsRune("/_-", plain[end-1]) && end-at > room/2) {
+			// Past the indent, a line may end at a space or inside a path,
+			// but not right after the "/" it begins with.
+			if end > indent && end < len(plain) && (plain[end] == ' ' ||
+				strings.ContainsRune("/_-", plain[end-1]) && plain[max(0, end-2)] != ' ' && end-at > room/2) {
 				brk = end
 			}
 		}

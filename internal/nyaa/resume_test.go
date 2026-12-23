@@ -322,10 +322,9 @@ func TestDownloadMixedSkipsExistingTorrentFiles(t *testing.T) {
 	}
 }
 
-// A direct stream deletes each file from the stage once it is sent, so the
-// stage holds about two files instead of the whole selection. anacrolix is
-// told the data is gone, so a file read again is fetched again rather than
-// read from a missing file.
+// A direct stream frees what each file takes of the disk once it is sent, so
+// the stage holds about two files instead of the whole selection. anacrolix is
+// told the data is gone, so a file read again is fetched again.
 func TestDirectStreamDropsSentFiles(t *testing.T) {
 	files := map[string][]byte{"ep01.mkv": piecesOf('1', 3), "ep02.mkv": piecesOf('2', 3), "ep03.mkv": piecesOf('3', 3)}
 	sw := newLoopbackSwarm(t, loopbackRelName, files)
@@ -355,8 +354,8 @@ func TestDirectStreamDropsSentFiles(t *testing.T) {
 		f := fileNamed(name)
 		stage := prep.Session.LocalDiskPath(tor, f)
 		for _, p := range []string{stage, stage + ".part"} {
-			if _, err := os.Stat(p); !os.IsNotExist(err) {
-				t.Fatalf("%s should leave the stage once sent: %s (%v)", name, p, err)
+			if n := transfer.OnDisk(p); n != 0 {
+				t.Fatalf("%s still takes %d bytes once sent: %s", name, n, p)
 			}
 		}
 		if n := f.BytesCompleted(); n != 0 {

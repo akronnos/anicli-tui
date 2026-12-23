@@ -399,6 +399,7 @@ func TestWrapStyledKeepsTextAndAlignment(t *testing.T) {
 		{red("  [ ] Baixar OST junto (Espaço)"), 20, []string{"  [ ] Baixar OST", "      junto (Espaço)"}},
 		{red("› Layout: Personalizar"), 16, []string{"› Layout:", "  Personalizar"}},
 		{"g:Letra C/Corpse_Party_Tortured.tar.enc", 20, []string{"g:Letra C/Corpse_", "Party_Tortured.tar.e", "nc"}},
+		{"faltam 2 GiB em /tmp/anicli e há", 17, []string{"faltam 2 GiB em", "/tmp/anicli e há"}},
 		{"日本語のタイトル", 6, []string{"日本語", "のタイ", "トル"}},
 	} {
 		got := wrapStyled(c.in, c.w)

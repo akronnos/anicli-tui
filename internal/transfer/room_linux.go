@@ -58,6 +58,23 @@ func OnDisk(file string) int64 {
 	return 0
 }
 
+// PunchHole gives the disk back what n bytes of file, from off on, take of it.
+// They read as zeros until something is written there again, also by whoever
+// has the file open. Disks that can't do that fail with errors.ErrUnsupported.
+func PunchHole(file string, off, n int64) error {
+	f, err := os.OpenFile(file, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	const keepSize, punchHole = 1, 2 // of linux/falloc.h
+	for {
+		if err := syscall.Fallocate(int(f.Fd()), keepSize|punchHole, off, n); err != syscall.EINTR {
+			return err
+		}
+	}
+}
+
 // hostDisk is what a Linux under WSL 2 has for a disk: a file on a Windows
 // drive that grows as Linux writes. Linux counts what the file may grow to,
 // usually 1 TiB, as free: never mind how much the drive has.

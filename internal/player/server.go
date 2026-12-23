@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -69,6 +70,7 @@ type Library struct {
 	mu      sync.Mutex
 	closers []func()
 	status  []func() string
+	trouble []func() string
 	closed  bool
 }
 
@@ -96,10 +98,25 @@ func (l *Library) AddStatus(fn func() string) {
 	l.mu.Unlock()
 }
 
-// Status joins the live status lines of every source.
-func (l *Library) Status() string {
+// AddTrouble registers one that tells what keeps items from being read ("" =
+// nothing).
+func (l *Library) AddTrouble(fn func() string) {
+	if fn == nil {
+		return
+	}
 	l.mu.Lock()
-	fns := append([]func() string(nil), l.status...)
+	l.trouble = append(l.trouble, fn)
+	l.mu.Unlock()
+}
+
+// Status joins the live status lines of every source, Trouble what keeps
+// items from being read.
+func (l *Library) Status() string  { return l.ask(&l.status) }
+func (l *Library) Trouble() string { return l.ask(&l.trouble) }
+
+func (l *Library) ask(what *[]func() string) string {
+	l.mu.Lock()
+	fns := slices.Clone(*what)
 	l.mu.Unlock()
 	var parts []string
 	for _, fn := range fns {
@@ -120,7 +137,7 @@ func (l *Library) Close() {
 	l.closed = true
 	fns := l.closers
 	l.closers = nil
-	l.status = nil
+	l.status, l.trouble = nil, nil
 	l.mu.Unlock()
 	for i := len(fns) - 1; i >= 0; i-- {
 		fns[i]()
@@ -162,6 +179,7 @@ type Stats struct {
 	LastAccess  time.Time
 	Uptime      time.Duration
 	Source      string // live source status (e.g. torrent swarm)
+	Trouble     string // what keeps items from being read ("" = nothing)
 }
 
 // Session is a running playback server. Every URL carries a random token, so
@@ -479,6 +497,7 @@ func (s *Session) Stats() Stats {
 		LastItem:    int(s.lastItem.Load()) - 1,
 		Uptime:      time.Since(s.started),
 		Source:      s.lib.Status(),
+		Trouble:     s.lib.Trouble(),
 	}
 	if ns := s.lastAt.Load(); ns > 0 {
 		st.LastAccess = time.Unix(0, ns)

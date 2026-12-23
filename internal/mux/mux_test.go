@@ -267,8 +267,8 @@ func TestMergeAcrossSources(t *testing.T) {
 	}
 	// The dub's data goes as each episode finishes, before Close.
 	_ = filepath.WalkDir(tmp, func(f string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && strings.HasPrefix(d.Name(), "[Dub]") {
-			t.Errorf("torrent data left after its merge: %s", f)
+		if err == nil && !d.IsDir() && strings.HasPrefix(d.Name(), "[Dub]") && transfer.OnDisk(f) > 16<<10 { // the ends of its pieces may stay
+			t.Errorf("torrent data left after its merge: %d bytes of %s", transfer.OnDisk(f), f)
 		}
 		return nil
 	})
@@ -571,6 +571,34 @@ func TestDownloadThatDoesNotFit(t *testing.T) {
 	}
 	check(size/3, false, true) // one is missing
 	check(size*3/4, true, false)
+}
+
+// ffmpeg only knows that it can't read a source. If the source knows why, the
+// merge says so.
+func TestFailedMergeSaysWhatKeepsASourceFromBeingRead(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	video := makeVideo(t, filepath.Join(dir, "Show", "Show - 01.mkv"), "30", "jpn")
+	p := prepared(t, ctx, Options{
+		Video:   []string{video},
+		Subs:    TrackSource{Targets: []string{write(t, filepath.Join(dir, "legenda.srt"), strings.ReplaceAll(srt, "%", "oi"))}, Langs: []string{"por"}},
+		Resolve: player.ResolveOptions{TempDir: t.TempDir()},
+	})
+	const why = "disco quase cheio: só toca o que já baixou"
+	lib := &player.Library{Items: []player.Item{{Name: "x.mkv", Size: 1}}}
+	lib.AddTrouble(func() string { return why })
+	sess, err := player.Serve(ctx, lib, player.ServeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.sessions = append(p.sessions, sess)
+	if err := os.Remove(video); err != nil {
+		t.Fatal(err)
+	}
+	res, err := p.Download(ctx, DownloadOptions{DestDir: t.TempDir()})
+	if err != nil || len(res.Failed) != 1 || !strings.HasSuffix(res.Failed[0].Err.Error(), ": "+why) {
+		t.Errorf("%+v, %v", res, err)
+	}
 }
 
 func TestPrepareRejectsIncompleteRequests(t *testing.T) {

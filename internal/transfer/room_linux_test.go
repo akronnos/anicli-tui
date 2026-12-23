@@ -1,6 +1,8 @@
 package transfer
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,5 +105,46 @@ func TestDiskIn(t *testing.T) {
 	}
 	if strings.Contains(one, "João") {
 		t.Fatal("the sample must not be UTF-8")
+	}
+}
+
+// A hole gives the disk its room back at once, also while the file is open,
+// and leaves the rest of the file as it is.
+func TestPunchHole(t *testing.T) {
+	const kib = 1 << 10
+	file := filepath.Join(t.TempDir(), "f")
+	want := bytes.Repeat([]byte("x"), 1024*kib)
+	if err := os.WriteFile(file, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(file, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	before := OnDisk(file)
+	err = PunchHole(file, 256*kib, 512*kib)
+	if errors.Is(err, errors.ErrUnsupported) {
+		t.Skip("this disk can't do it")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if freed := before - OnDisk(file); freed != 512*kib {
+		t.Errorf("%d bytes came back, want %d", freed, 512*kib)
+	}
+	if _, err := f.WriteAt([]byte("again"), 300*kib); err != nil {
+		t.Fatal(err)
+	}
+	if err := PunchHole(file, int64(len(want)), 1); err != nil { // past its end
+		t.Error(err)
+	}
+	clear(want[256*kib : 768*kib])
+	copy(want[300*kib:], "again")
+	if got, err := os.ReadFile(file); err != nil || !bytes.Equal(got, want) {
+		t.Errorf("the rest of the file changed (%d bytes, %v)", len(got), err)
+	}
+	if err := PunchHole(file+".part", 0, 1); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a file that isn't there: %v", err)
 	}
 }

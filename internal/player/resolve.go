@@ -654,6 +654,7 @@ func resolveNyaa(ctx context.Context, lib *Library, targets []string, opts Resol
 		}
 	}
 	groups := nyaa.GroupTargets(parsed)
+	play := opts.Pick == nil && !opts.HeadersOnly // merges see for themselves what fits
 	opts.status(fmt.Sprintf("Conectando ao swarm (%d torrent(s))...", len(groups)))
 	pb, err := nyaa.OpenPlayback(ctx, groups, nyaa.PlaybackOptions{
 		BaseURL:         opts.NyaaBaseURL,
@@ -663,15 +664,15 @@ func resolveNyaa(ctx context.Context, lib *Library, targets []string, opts Resol
 		DisableNet:      opts.DisableTorrentNet,
 		Tracker:         opts.Tracker,
 		HeadersOnly:     opts.HeadersOnly,
+		MustFit:         play,
 	})
 	if err != nil {
 		return nil, err
 	}
-	lib.AddCloser(pb.Close)
-	lib.AddStatus(pb.Status)
 
 	// Keep torrent order; inside each torrent, natural path order.
 	var items []Item
+	var files []*nyaa.PlaybackFile
 	for start := 0; start < len(pb.Files); {
 		end := start + 1
 		for end < len(pb.Files) && pb.Files[end].Source == pb.Files[start].Source {
@@ -690,6 +691,7 @@ func resolveNyaa(ctx context.Context, lib *Library, targets []string, opts Resol
 		titles := relTitles(picked)
 		for i, j := range idx {
 			f := group[j]
+			files = append(files, f)
 			items = append(items, Item{
 				Name:       lastSegment(f.Path),
 				Title:      titles[i],
@@ -706,6 +708,19 @@ func resolveNyaa(ctx context.Context, lib *Library, targets []string, opts Resol
 		}
 		start = end
 	}
+	if play {
+		warning, err := pb.CheckRoom(files)
+		if err != nil {
+			pb.Close()
+			return nil, err
+		}
+		if warning != "" {
+			lib.Warnings = append(lib.Warnings, warning)
+		}
+	}
+	lib.AddCloser(pb.Close)
+	lib.AddStatus(pb.Status)
+	lib.AddTrouble(pb.Trouble)
 	return items, nil
 }
 

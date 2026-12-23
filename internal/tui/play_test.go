@@ -552,3 +552,67 @@ func TestPlayLANPicksTheSharedIPCopiedByY(t *testing.T) {
 	}
 	m.stopPlay()
 }
+
+// A torrent that doesn't fit on the disk is told of wherever the user looks.
+func TestPlaySaysWhatDoesNotFit(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+	m := NewModel(context.Background())
+	m.authLoading = false
+	m.loggedIn = true
+	m.Update(tea.WindowSizeMsg{Width: 42, Height: 37})
+	const warning = "2 de 12 arquivos não cabem em /home/user/.cache/anicli-tui/tmp: o menor deles tem 1.4 GiB e há 900.0 MiB livres"
+	var trouble atomic.Value
+	trouble.Store("")
+	m.playResolve = func(context.Context, []string, player.ResolveOptions) (*player.Library, error) {
+		lib := &player.Library{Warnings: []string{warning}}
+		for _, n := range []string{"[Grp] Show - 01 [1080p].mkv", "[Grp] Show - 02 [1080p].mkv"} {
+			lib.Items = append(lib.Items, player.Item{Name: n, Title: n, Size: 1, Origin: n,
+				OpenAt: func(context.Context, int64) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("x")), nil }})
+		}
+		lib.AddStatus(func() string { return "swarm: 3 seeders · 9 peers" })
+		lib.AddTrouble(func() string { return trouble.Load().(string) })
+		return lib, nil
+	}
+	m.playLauncher = func(string) (player.Launcher, error) { return player.Launcher{Name: "none"}, nil }
+	m.tab = TabLists
+	m.listPreview = []string{"Animes/Letra S/Show"}
+	m.Update(readyFrom(t, pressKey(m, 'P')))
+	says := func(v, what string) bool { // lines may end inside a path
+		return strings.Contains(strings.ReplaceAll(v, " ", ""), strings.ReplaceAll(what, " ", ""))
+	}
+	if v := flat(m); !says(v, "⚠ "+warning) || strings.Contains(v, glyphErr) {
+		t.Errorf("the ▶ window doesn't say beforehand what doesn't fit:\n%s", v)
+	}
+
+	const why = "[Grp] Show - 02 [1080p].mkv não cabe em /home/user/.cache/anicli-tui/tmp: são 1.4 GiB e só cabem 900.0 MiB (o disco do Linux fica no C: do Windows: 2.9 GiB livres, menos uma reserva)"
+	trouble.Store(why)
+	for _, h := range []int{37, 21} {
+		m.Update(tea.WindowSizeMsg{Width: 42, Height: h})
+		m.modal, m.modalScroll = ModalPlay, 0
+		assertFits(t, m.View(), 42, h, "▶ window")
+		if v := flat(m); h == 37 && !says(v, glyphErr+" "+why) {
+			t.Errorf("the ▶ window doesn't say why:\n%s", v)
+		}
+		m.modal, m.tab = ModalNone, TabTransfers
+		assertFits(t, m.View(), 42, h, "card")
+		if v := flat(m); !strings.Contains(v, glyphErr+" [Grp] Show - 02 [1080p].mkv não cabe") {
+			t.Errorf("the card doesn't say why at %d rows:\n%s", h, v)
+		}
+		m.tab = TabSearch
+		assertFits(t, m.View(), 42, h, "footer")
+		if v := flat(m); !strings.Contains(v, "▶ ⇄0 0 B "+glyphErr+" [Grp] Show") {
+			t.Errorf("the footer doesn't say why at %d rows:\n%s", h, v)
+		}
+	}
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	m.tab = TabTransfers
+	if v := flat(m); strings.Count(v, glyphErr+" [Grp] Show - 02") != 3 { // the card, the inspector and the footer
+		t.Errorf("the inspector doesn't say why:\n%s", v)
+	}
+
+	trouble.Store("")
+	if v := flat(m); strings.Contains(v, glyphErr) {
+		t.Errorf("trouble that is over is still told of:\n%s", v)
+	}
+}
