@@ -176,6 +176,52 @@ func TestPlayingMakesRoomForTheNextEpisode(t *testing.T) {
 	}
 }
 
+// Data comes while it is looked whether the rest fits. What comes in between is
+// there or missing, not both: an episode would go for it, or a download end.
+func TestWhatComesMeanwhileCountsOnce(t *testing.T) {
+	t.Cleanup(nyaa.LookAtTheDiskEvery(5 * time.Millisecond))
+	files := episodes(2, 3*mib)
+	const spare = 128 << 10
+	newDisk := func(t *testing.T) *smallDisk {
+		return newSmallDisk(t, int64(len(files["ep01.mkv"])+len(files["ep02.mkv"])+spare))
+	}
+	// each look takes until much more than the disk has to spare has come
+	slowly := func(t *testing.T, d *smallDisk) {
+		look := transfer.RoomAt
+		setRoom(t, func(dir string) transfer.Room {
+			for had, start := d.taken(""), time.Now(); d.taken("") < had+3*spare && time.Since(start) < 200*time.Millisecond; {
+				time.Sleep(time.Millisecond)
+			}
+			return look(dir)
+		})
+	}
+	t.Run("playing", func(t *testing.T) {
+		d := newDisk(t)
+		p := openPlayback(t, files, d.dir, nyaa.PlaybackOptions{MustFit: true})
+		p.play(0)
+		p.slow()
+		slowly(t, d)
+		p.play(1)
+		if n := d.taken("ep01"); n < 3*mib || p.Trouble() != "" {
+			t.Errorf("%d bytes of the first episode are left (trouble: %q)", n, p.Trouble())
+		}
+	})
+	t.Run("downloading", func(t *testing.T) {
+		d := newDisk(t)
+		sw := newLoopbackSwarm(t, loopbackRelName, files)
+		slow(sw.seed)
+		slowly(t, d)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		opts := nyaa.BuildOptions{ExtraPeers: sw.peers, DisableNet: true}
+		prep, err := nyaa.PrepareDownload(ctx, []nyaa.GroupedTarget{{Source: sw.torrentFile}}, filepath.Join(d.dir, ".anicli-torrents"), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		placeAndFinish(t, d.dir, prep)
+	})
+}
+
 // What a player opens has to fit, once all others are gone. Until it does, it
 // is said why it doesn't play.
 func TestPlayingRefusesWhatDoesNotFit(t *testing.T) {
@@ -484,9 +530,11 @@ func TestPiecesThatComeLateAreDeletedToo(t *testing.T) {
 
 // slow has the seeder send 4 MiB a second, so that much of what is asked for
 // is still to come at any time.
-func (p *playTest) slow() {
-	p.seed.SetRateLimiters(nil, rate.NewLimiter(4*mib, 64<<10))
+func slow(seed *torrent.Torrent) {
+	seed.SetRateLimiters(nil, rate.NewLimiter(4*mib, 64<<10))
 }
+
+func (p *playTest) slow() { slow(p.seed) }
 
 // soon fails if read takes long.
 func (p *playTest) soon(what string, read func()) {

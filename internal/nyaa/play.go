@@ -506,7 +506,7 @@ func (p *Playback) CheckRoom(files []*PlaybackFile) (warning string, err error) 
 // even once the player leaves all others and they are deleted. Callers hold
 // p.mu.
 func (p *Playback) tooLarge(pf *PlaybackFile) error {
-	need, room := pf.missing(), p.room()
+	room, need := p.room(), pf.missing()
 	if room.Fits(need) {
 		return nil
 	}
@@ -541,11 +541,13 @@ func (p *Playback) refuse(pf *PlaybackFile) error {
 }
 
 // makeRoom deletes files that the player left, in the order it left them,
-// until need bytes fit. Callers hold p.mu.
-func (p *Playback) makeRoom(need int64) transfer.Room {
+// until as much fits as missing tells. That is asked after the disk: what
+// comes in between would count as taken and as missing, and cost an episode.
+// Callers hold p.mu.
+func (p *Playback) makeRoom(missing func() int64) transfer.Room {
 	for {
 		room := p.room()
-		if room.Fits(need) {
+		if room.Fits(missing()) {
 			return room
 		}
 		var first *PlaybackFile
@@ -568,34 +570,39 @@ func (p *Playback) fit() {
 		return
 	}
 	var played []*PlaybackFile
-	var need, looked int64 // looked: of files that are only looked into
 	cut := false
 	for _, pf := range p.Files {
-		switch {
-		case !pf.played():
-		case pf.wanted:
+		if pf.played() && pf.wanted {
 			played = append(played, pf)
-			need += pf.missing()
 			cut = cut || pf.cut
-		default:
-			looked += min(pf.missing(), 2*playWanted)
 		}
 		if time.Since(pf.dropped) < 10*time.Second { // pieces that were on their way or being checked have come in
 			pf.drop()
 		}
 	}
+	var need int64 // what is missing of those
+	missing := func() int64 {
+		need = 0
+		others := int64(0) // of files that are only looked into
+		for _, pf := range p.Files {
+			switch {
+			case !pf.played():
+			case pf.wanted:
+				need += pf.missing()
+			default:
+				others += min(pf.missing(), 2*playWanted)
+			}
+		}
+		if cut && need > 0 {
+			others += playRoomLeft + playMargin
+		}
+		return need + others
+	}
 	// A file that isn't there whole any more goes on being played that way.
 	reach, moving, note := reachAll, cut, ""
 	var stopped *error
-	if need == 0 && looked > 0 {
-		p.makeRoom(looked)
-	}
-	if need > 0 {
-		most := need + looked
-		if cut {
-			most += playRoomLeft + playMargin
-		}
-		if room := p.makeRoom(most); cut || !room.Fits(need) {
+	if missing() > 0 {
+		if room := p.makeRoom(missing); need > 0 && (cut || !room.Fits(need)) {
 			reach, moving, note = reachNext, p.parts, "disco quase cheio: só vem o trecho que toca"
 			full := !room.Fits(playRoomLeft)
 			if moving {

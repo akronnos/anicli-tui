@@ -23,10 +23,10 @@ const (
 // that doesn't fit, 18 MiB are there: 14 ahead of the player and 4 behind it.
 func openStretch(t *testing.T, sizes ...int) (*smallDisk, *playTest) {
 	t.Helper()
-	return openStretchLooking(t, 5*time.Millisecond, sizes...)
+	return openStretchLooking(t, 5*time.Millisecond, nyaa.PlaybackOptions{MustFit: true}, sizes...)
 }
 
-func openStretchLooking(t *testing.T, every time.Duration, sizes ...int) (*smallDisk, *playTest) {
+func openStretchLooking(t *testing.T, every time.Duration, opts nyaa.PlaybackOptions, sizes ...int) (*smallDisk, *playTest) {
 	t.Helper()
 	t.Cleanup(nyaa.LookAtTheDiskEvery(every))
 	t.Cleanup(nyaa.LeaveFree(left))
@@ -39,7 +39,7 @@ func openStretchLooking(t *testing.T, every time.Duration, sizes ...int) (*small
 		name := "ep0" + string(rune('1'+i)) + ".mkv"
 		files[name] = episodes(1, size)["ep01.mkv"]
 	}
-	return d, openPlayback(t, files, d.dir, nyaa.PlaybackOptions{MustFit: true})
+	return d, openPlayback(t, files, d.dir, opts)
 }
 
 // from reads n bytes of episode i at off through r.
@@ -236,7 +236,7 @@ func TestAStretchStartsSoonAfterAJump(t *testing.T) {
 // The disk is looked at when a player goes on, however fast that is, and when
 // it jumps.
 func TestTheStretchKeepsUp(t *testing.T) {
-	d, p := openStretchLooking(t, time.Minute, 60*mib)
+	d, p := openStretchLooking(t, time.Minute, nyaa.PlaybackOptions{MustFit: true}, 60*mib)
 	p.play(0) // with those rare looks alone, this would take minutes
 	r := p.open(0)
 	defer r.Close()
@@ -272,7 +272,7 @@ func TestTheStretchKeepsUp(t *testing.T) {
 // Other programs take the disk also while the player is paused. A stretch
 // leaves little free, so the disk is looked at more often.
 func TestAStretchIsLookedAtMoreOften(t *testing.T) {
-	d, p := openStretchLooking(t, 9*time.Second, 60*mib) // 1.5 for a stretch
+	d, p := openStretchLooking(t, 9*time.Second, nyaa.PlaybackOptions{MustFit: true}, 60*mib) // 1.5 for a stretch
 	r := p.open(0)
 	defer r.Close()
 	p.next(r, 0, 0, 10*mib)
@@ -374,6 +374,38 @@ func TestAStretchOnADiskThatFillsUp(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if !f.Has(3*mib, f.Size) || p.Trouble() != "" {
 		t.Errorf("with the rest of it there: %s (trouble: %q)", p.Status(), p.Trouble())
+	}
+}
+
+// Once all that comes after the player is there, nothing more goes for such an
+// episode: no other that was left, and nothing of itself for one that is only
+// looked into.
+func TestAStretchThatReachesTheEnd(t *testing.T) {
+	t.Cleanup(nyaa.Browse(mib, 100*time.Millisecond))
+	d, p := openStretchLooking(t, 5*time.Millisecond, nyaa.PlaybackOptions{MustFit: true, Browsed: true}, 40*mib, mib, 20*mib)
+	first, second := p.Files[0], p.Files[1]
+	r := p.open(0)
+	defer r.Close()
+	p.next(r, 0, 0, 10*mib)
+	p.until("a part of it is gone", func() bool { return !first.Has(mib, 2*mib) })
+	p.from(r, 0, 34*mib, 4*mib) // as much as makes it the place where it plays
+	p.has(0, 38*mib, int(first.Size))
+	p.play(1)
+	p.until("the second one is left", func() bool { return !second.Started() })
+
+	d.size.Store(d.taken("") + 4*mib) // less than what stays free while something comes
+	had := first.BytesCompleted()
+	time.Sleep(100 * time.Millisecond)
+	if n := second.BytesCompleted(); n != second.Size {
+		t.Errorf("%d bytes are there of the second one", n)
+	}
+	p.touch(2)
+	time.Sleep(50 * time.Millisecond)
+	if n := first.BytesCompleted(); n != had {
+		t.Errorf("%d bytes are there of the first one, after %d", n, had)
+	}
+	if s := p.Status(); strings.Contains(s, "cabe") || strings.Contains(s, "cheio") || p.Trouble() != "" {
+		t.Errorf("with all of it there: %s (trouble: %q)", s, p.Trouble())
 	}
 }
 

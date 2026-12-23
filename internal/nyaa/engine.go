@@ -1573,8 +1573,8 @@ func downloadSelectedSwarmFiles(
 		}
 		if time.Since(looked) > roomEvery { // it takes hours, and other things use the disk
 			looked = time.Now()
-			left := bytesLeft(selections)
-			if room := transfer.RoomAt(sess.roomDir()); !room.Fits(left - left/64) {
+			room := transfer.RoomAt(sess.roomDir())
+			if left := bytesLeft(selections); !room.Fits(left - left/64) {
 				return &transfer.NoRoomError{Dir: sess.roomDir(), Need: left, Room: room, Begun: true}
 			}
 		}
