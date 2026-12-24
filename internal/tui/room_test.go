@@ -34,14 +34,20 @@ func smallDisk(t *testing.T, dir string, size int64) {
 	old := transfer.RoomAt
 	t.Cleanup(func() { transfer.RoomAt = old })
 	transfer.RoomAt = func(string) transfer.Room {
-		left := size
-		_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-			if err == nil && !d.IsDir() {
-				left -= transfer.OnDisk(p)
+		for {
+			left, renamed := size, false
+			_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+				if err == nil && !d.IsDir() {
+					left -= transfer.OnDisk(p)
+					_, err = os.Lstat(p)
+					renamed = renamed || err != nil // and not counted: a disk still has it
+				}
+				return nil
+			})
+			if !renamed {
+				return transfer.Room{Bytes: max(0, left)}
 			}
-			return nil
-		})
-		return transfer.Room{Bytes: max(0, left)}
+		}
 	}
 }
 
