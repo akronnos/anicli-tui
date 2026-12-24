@@ -51,6 +51,33 @@ func KeepAskingEvery(d time.Duration) (restore func()) {
 	return func() { playAskEvery = old }
 }
 
+// CallPeersAfter changes how long it takes until who hung up is called again.
+func CallPeersAfter(d time.Duration) (restore func()) {
+	a, b := callEvery, callPause
+	callEvery, callPause = d, d
+	return func() { callEvery, callPause = a, b }
+}
+
+// Stayed has it that who hung up had been there for long, so that nothing but
+// having to ask for something keeps them from being called at once.
+func (p *Playback) Stayed() { p.eachKnown(func(k *knownPeer) { k.calls = 0 }) }
+
+// Calls is how often who hung up was called since.
+func (p *Playback) Calls() (n int) {
+	p.eachKnown(func(k *knownPeer) { n += k.calls })
+	return n
+}
+
+func (p *Playback) eachKnown(do func(*knownPeer)) {
+	p.sess.known.mu.Lock()
+	defer p.sess.known.mu.Unlock()
+	for _, t := range p.torrents {
+		for _, k := range p.sess.known.of[t] {
+			do(k)
+		}
+	}
+}
+
 // TakeBack takes back all that was asked of the peers, and wants it at once
 // again, before they could confirm that.
 func (p *Playback) TakeBack() {

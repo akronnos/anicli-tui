@@ -77,16 +77,25 @@ type playTest struct {
 
 func openPlayback(t *testing.T, files map[string][]byte, dir string, opts nyaa.PlaybackOptions) *playTest {
 	t.Helper()
-	sw := newLoopbackSwarm(t, loopbackRelName, files)
+	return playSwarms(t, files, dir, opts, newLoopbackSwarm(t, loopbackRelName, files))
+}
+
+// playSwarms plays the files of all those swarms, which have one seeder.
+func playSwarms(t *testing.T, files map[string][]byte, dir string, opts nyaa.PlaybackOptions, swarms ...loopbackSwarm) *playTest {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	t.Cleanup(cancel)
-	opts.TempDir, opts.DisableNet, opts.ExtraPeers = dir, true, sw.peers
-	pb, err := nyaa.OpenPlayback(ctx, []nyaa.GroupedTarget{{Source: sw.torrentFile}}, opts)
+	opts.TempDir, opts.DisableNet, opts.ExtraPeers = dir, true, swarms[0].peers
+	var groups []nyaa.GroupedTarget
+	for _, sw := range swarms {
+		groups = append(groups, nyaa.GroupedTarget{Source: sw.torrentFile})
+	}
+	pb, err := nyaa.OpenPlayback(ctx, groups, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(pb.Close)
-	return &playTest{Playback: pb, t: t, ctx: ctx, files: files, seed: sw.seed}
+	return &playTest{Playback: pb, t: t, ctx: ctx, files: files, seed: swarms[0].seed}
 }
 
 func (p *playTest) open(i int) io.ReadSeekCloser {

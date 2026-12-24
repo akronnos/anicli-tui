@@ -42,7 +42,27 @@ var swarmPieces int64 = 16 << 10 // how large the pieces of its torrent are
 // two leecher sessions.
 func newLoopbackSwarm(t *testing.T, relName string, files map[string][]byte) loopbackSwarm {
 	t.Helper()
+	return newLoopbackSwarms(t, map[string]map[string][]byte{relName: files})[relName]
+}
+
+// newLoopbackSwarms starts one that has a torrent for each of the releases.
+func newLoopbackSwarms(t *testing.T, releases map[string]map[string][]byte) map[string]loopbackSwarm {
+	t.Helper()
 	seedBase := t.TempDir()
+	seeder, err := nyaa.NewSession(seedBase, nyaa.SessionOptions{SeedRatio: -1, DisableTrackers: true, DisableDHT: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { seeder.Close(false) })
+	swarms := make(map[string]loopbackSwarm)
+	for relName, files := range releases {
+		swarms[relName] = seedRelease(t, seeder, seedBase, relName, files)
+	}
+	return swarms
+}
+
+func seedRelease(t *testing.T, seeder *nyaa.Session, seedBase, relName string, files map[string][]byte) loopbackSwarm {
+	t.Helper()
 	relRoot := filepath.Join(seedBase, relName)
 	for p, data := range files {
 		full := filepath.Join(relRoot, filepath.FromSlash(p))
@@ -79,11 +99,6 @@ func newLoopbackSwarm(t *testing.T, relName string, files map[string][]byte) loo
 	if err := os.Rename(relRoot, filepath.Join(hashDir, relName)); err != nil {
 		t.Fatal(err)
 	}
-	seeder, err := nyaa.NewSession(seedBase, nyaa.SessionOptions{SeedRatio: -1, DisableTrackers: true, DisableDHT: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { seeder.Close(false) })
 	seedT, err := seeder.Client.AddTorrent(&mi)
 	if err != nil {
 		t.Fatal(err)

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"path"
@@ -163,6 +164,7 @@ type Session struct {
 
 	stage   *stageDirs
 	layouts *layoutCache
+	known   *knownPeers
 }
 
 // watchStorage makes a failed write on t (disk full, name too long, no
@@ -351,6 +353,7 @@ func NewSession(stageDir string, opts SessionOptions) (*Session, error) {
 	})}
 
 	cfg := BuildClientConfig(stor, opts)
+	known := newKnownPeers(cfg)
 
 	cl, err := torrent.NewClient(cfg)
 	if err != nil {
@@ -368,20 +371,15 @@ func NewSession(stageDir string, opts SessionOptions) (*Session, error) {
 		setFailure: setFailure,
 		stage:      stage,
 		layouts:    layouts,
+		known:      known,
 	}, nil
 }
 
-// ListenAddrs returns the TCP/UTP addresses bound by s.Client for peer connections.
+// PeerInfo is where others on this computer reach s, for tests. anacrolix calls
+// 0.0.0.0, where it listens, twice, and hangs up on one of them: when it is
+// called itself, it takes that for an attack and refuses all that follow.
 func (s *Session) PeerInfo() []torrent.PeerInfo {
-	if s == nil || s.Client == nil {
-		return nil
-	}
-	addrs := s.Client.ListenAddrs()
-	out := make([]torrent.PeerInfo, 0, len(addrs))
-	for _, a := range addrs {
-		out = append(out, torrent.PeerInfo{Addr: a})
-	}
-	return out
+	return []torrent.PeerInfo{{Addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: s.Client.LocalPort()}}}
 }
 
 // Close ends the session. removeStage deletes its stage: pass it once the
@@ -696,6 +694,7 @@ func startSessionAndOpenGroups(
 	if traffic.IsTransfer(ctx) {
 		sess.standBack()
 	}
+	go sess.callAgain(callEvery)
 	return sess, selections, nil
 }
 
