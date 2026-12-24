@@ -704,7 +704,7 @@ func (m *Model) handleMALLoginModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.settings.MALClientID = cid
 			m.settings.MALClientSecret = sec
 			m.settings.MALRedirectURI = redir
-			_ = config.Save(m.settings)
+			_ = m.storeSettings()
 			return m, m.cmdStartMALLogin(cid, sec, redir)
 		}
 		var cmd tea.Cmd

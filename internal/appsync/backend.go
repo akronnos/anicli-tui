@@ -25,6 +25,14 @@ var ErrRemoteNotFound = errors.New("pacote de sync ainda não existe no remoto")
 type RemoteStat struct {
 	Size    int64
 	ModTime time.Time
+	MD5     string // "" if the remote doesn't tell it
+}
+
+func (s RemoteStat) same(o RemoteStat) bool {
+	if s.MD5 != "" && o.MD5 != "" {
+		return s.MD5 == o.MD5
+	}
+	return s.Size == o.Size && s.ModTime.Equal(o.ModTime)
 }
 
 // RemoteBackend abstracts remote object inspection, download, and upload.
@@ -172,14 +180,18 @@ func (b *RcloneBackend) Stat(ctx context.Context, target string) (RemoteStat, er
 		if info.IsDir() {
 			return RemoteStat{}, fmt.Errorf("%q é um diretório, esperado arquivo", target)
 		}
-		return RemoteStat{Size: info.Size(), ModTime: info.ModTime().UTC()}, nil
+		data, err := os.ReadFile(target)
+		if err != nil {
+			return RemoteStat{}, err
+		}
+		return RemoteStat{Size: info.Size(), ModTime: info.ModTime().UTC(), MD5: md5Hex(data)}, nil
 	}
 
 	bin, err := b.bin()
 	if err != nil {
 		return RemoteStat{}, err
 	}
-	args := []string{"lsjson", "--stat"}
+	args := []string{"lsjson", "--stat", "--hash", "--hash-type", "md5"}
 	args = append(args, filterReadFlags(b.RcloneFlags)...)
 	args = append(args, target)
 
@@ -206,9 +218,10 @@ func (b *RcloneBackend) Stat(ctx context.Context, target string) (RemoteStat, er
 		return RemoteStat{}, ErrRemoteNotFound
 	}
 	var item struct {
-		Size    int64  `json:"Size"`
-		ModTime string `json:"ModTime"`
-		IsDir   bool   `json:"IsDir"`
+		Size    int64             `json:"Size"`
+		ModTime string            `json:"ModTime"`
+		IsDir   bool              `json:"IsDir"`
+		Hashes  map[string]string `json:"Hashes"`
 	}
 	if err := json.Unmarshal(raw, &item); err != nil {
 		return RemoteStat{}, fmt.Errorf("decodificar resposta rclone lsjson --stat: %w", err)
@@ -219,6 +232,7 @@ func (b *RcloneBackend) Stat(ctx context.Context, target string) (RemoteStat, er
 	return RemoteStat{
 		Size:    item.Size,
 		ModTime: parseRcloneTime(item.ModTime),
+		MD5:     item.Hashes["md5"],
 	}, nil
 }
 

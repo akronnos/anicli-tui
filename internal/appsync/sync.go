@@ -3,7 +3,9 @@ package appsync
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"anicli-tui/internal/config"
@@ -87,6 +90,8 @@ type Options struct {
 	RcloneFlags     []string
 	DriveChunkSize  string
 	Backend         RemoteBackend
+
+	automatic bool // nobody asked for it: see Automatic
 }
 
 func DefaultOptions() Options {
@@ -162,6 +167,8 @@ type SyncState struct {
 	LastSyncAt   time.Time         `json:"last_sync_at"`
 	BaseSettings json.RawMessage   `json:"base_settings,omitempty"`
 	ItemHashes   map[string]string `json:"item_hashes,omitempty"`
+	Watched      string            `json:"watched,omitempty"` // hash of what was watched
+	Without      []ItemKind        `json:"without,omitempty"` // what the last sync by hand left out
 }
 
 func (s *Options) normalize() {
@@ -308,7 +315,7 @@ func DecodeBundle(ciphertext []byte, password string) (Bundle, error) {
 			break
 		}
 		if err != nil {
-			if errors.Is(err, crypto.ErrInvalidPadding) {
+			if errors.Is(err, crypto.ErrInvalidPadding) || errors.Is(err, tar.ErrHeader) {
 				return Bundle{}, fmt.Errorf("senha incorreta ou pacote corrompido: %w", crypto.ErrInvalidPadding)
 			}
 			return Bundle{}, fmt.Errorf("ler pacote de sync descriptografado: %w", err)
@@ -372,10 +379,46 @@ func Inspect(ctx context.Context, opts Options) (Report, error) {
 	return Run(ctx, opts)
 }
 
+// syncing is held by the sync that runs in this process: one that nobody asked
+// for may be under way when another is asked for.
+var syncing = make(chan struct{}, 1)
+
+var sending atomic.Bool
+
+// Sending tells whether a sync is writing to its remote.
+func Sending() bool { return sending.Load() }
+
+// Wait waits, up to most, for the sync that is under way to end.
+func Wait(most time.Duration) {
+	select {
+	case syncing <- struct{}{}:
+		<-syncing
+	case <-time.After(most):
+	}
+}
+
+// errChanged says that another device wrote while this one was about to, or
+// that something was changed here meanwhile.
+var errChanged = errors.New("algo mudou durante o sync")
+
 // Run executes app-data synchronization (merge, push, pull, or dry-run/status).
 func Run(ctx context.Context, opts Options) (Report, error) {
 	opts.normalize()
+	select {
+	case syncing <- struct{}{}:
+		defer func() { <-syncing }()
+	case <-ctx.Done():
+		return Report{}, ctx.Err()
+	}
+	for range 2 {
+		if rep, err := run(ctx, opts, true); !errors.Is(err, errChanged) {
+			return rep, err
+		}
+	}
+	return run(ctx, opts, false) // some remotes give another date each time
+}
 
+func run(ctx context.Context, opts Options, careful bool) (Report, error) {
 	settings, err := config.Load()
 	if err != nil {
 		return Report{}, err
@@ -385,25 +428,27 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		backend = NewRcloneBackend(settings, opts.RcloneBin, opts.RcloneFlags, opts.DriveChunkSize)
 	}
 
-	remoteTarget, _, remoteExists, err := ProbeSyncTarget(ctx, backend, settings, opts.RemoteOverride)
+	remoteTarget, before, remoteExists, err := ProbeSyncTarget(ctx, backend, settings, opts.RemoteOverride)
 	if err != nil {
 		return Report{}, err
 	}
+	wasThere := remoteExists
 
 	password := opts.Password
 	if password == "" {
-		password = os.Getenv(config.EnvPasswordVar)
-	}
-	if password == "" {
-		password = settings.DefaultPassword
+		password = effectivePassword(settings)
 	}
 	if password == "" {
 		return Report{}, crypto.ErrEmptyPassword
 	}
 
 	var remoteBundle *Bundle
+	kept := false // the remote still has what is known already
 	if remoteExists {
-		cipher, err := backend.Download(ctx, remoteTarget)
+		cipher, err := os.ReadFile(config.SyncBundlePath())
+		if kept = err == nil && md5Hex(cipher) == before.MD5; !kept {
+			cipher, err = backend.Download(ctx, remoteTarget)
+		}
 		if err != nil {
 			if errors.Is(err, ErrRemoteNotFound) {
 				remoteExists = false
@@ -420,8 +465,15 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 				remoteExists = false
 			} else {
 				remoteBundle = &decoded
+				if !kept {
+					_ = config.WriteFileSecure(config.SyncBundlePath(), cipher)
+				}
 			}
 		}
+	}
+	// What was changed while the remote answered counts too.
+	if settings, err = config.Load(); err != nil {
+		return Report{}, err
 	}
 
 	if opts.Mode == ModePull && !remoteExists {
@@ -476,6 +528,25 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		return rep, nil
 	}
 
+	upload := plan.uploadBundle != nil && (!remoteExists || plan.remoteChanged && !bundlesEqualForUpload(*plan.uploadBundle, remoteBundle))
+	if upload && careful && !kept { // reading it took a while
+		now, err := backend.Stat(ctx, remoteTarget)
+		if err != nil && !errors.Is(err, ErrRemoteNotFound) {
+			return rep, err
+		}
+		if isThere := err == nil; isThere != wasThere || isThere && !now.same(before) {
+			return rep, errChanged
+		}
+		// That took a while too.
+		s, err := config.Load()
+		if err != nil {
+			return rep, err
+		}
+		if b, _, err := collectLocalBundle(s); err != nil || !bundlesEqualForUpload(b, &localBundle) {
+			return rep, cmp.Or(err, errChanged)
+		}
+	}
+
 	if plan.localChanged {
 		if err := applyLocalPlan(opts, settings, plan); err != nil {
 			return rep, err
@@ -483,17 +554,19 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		rep.Pulled = true
 	}
 
-	if !remoteExists || plan.remoteChanged {
-		if plan.uploadBundle != nil && (!remoteExists || !bundlesEqualForUpload(*plan.uploadBundle, remoteBundle)) {
-			cipher, err := EncodeBundle(*plan.uploadBundle, password)
-			if err != nil {
-				return rep, err
-			}
-			if err := backend.Upload(ctx, remoteTarget, cipher); err != nil {
-				return rep, err
-			}
-			rep.Pushed = true
+	if upload {
+		cipher, err := EncodeBundle(*plan.uploadBundle, password)
+		if err != nil {
+			return rep, err
 		}
+		sending.Store(true)
+		err = backend.Upload(ctx, remoteTarget, cipher)
+		sending.Store(false)
+		if err != nil {
+			return rep, err
+		}
+		_ = config.WriteFileSecure(config.SyncBundlePath(), cipher)
+		rep.Pushed = true
 	}
 
 	nextState := buildNextSyncState(remoteTarget, opts, prevState, plan)
@@ -1311,26 +1384,42 @@ func collectLocalBundle(settings config.Settings) (Bundle, time.Time, error) {
 		Sessions:    make(map[string][]byte),
 	}
 
-	listsDir := config.ListsDir()
-	if entries, err := os.ReadDir(listsDir); err == nil {
-		for _, e := range entries {
-			if e.IsDir() || !isSafeListFilename(e.Name()) {
-				continue
-			}
-			full := filepath.Join(listsDir, e.Name())
-			raw, rerr := os.ReadFile(full)
-			if rerr != nil {
-				continue
-			}
-			b.Lists["lists/"+e.Name()] = normalizeTextBytes(raw)
+	// What can't be read isn't gone: taken for deleted, it would be deleted on
+	// the other devices too.
+	read := func(p string) ([]byte, error) {
+		raw, err := os.ReadFile(p)
+		if errors.Is(err, os.ErrNotExist) {
+			err = nil
 		}
+		return raw, err
+	}
+	listsDir := config.ListsDir()
+	entries, err := os.ReadDir(listsDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Bundle{}, settingsMod, fmt.Errorf("ler as listas: %w", err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || !isSafeListFilename(e.Name()) {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(listsDir, e.Name()))
+		if errors.Is(err, os.ErrNotExist) {
+			continue // deleted just now
+		}
+		if err != nil {
+			return Bundle{}, settingsMod, fmt.Errorf("ler a lista %s: %w", e.Name(), err)
+		}
+		b.Lists["lists/"+e.Name()] = normalizeTextBytes(raw)
 	}
 
-	if raw, err := os.ReadFile(config.SessionPath()); err == nil && len(bytes.TrimSpace(raw)) > 0 {
-		b.Sessions["sessions/session.json"] = normalizeJSONOrRaw(raw)
-	}
-	if raw, err := os.ReadFile(config.MALSessionPath()); err == nil && len(bytes.TrimSpace(raw)) > 0 {
-		b.Sessions["sessions/mal_session.json"] = normalizeJSONOrRaw(raw)
+	for key, p := range map[string]string{"sessions/session.json": config.SessionPath(), "sessions/mal_session.json": config.MALSessionPath()} {
+		raw, err := read(p)
+		if err != nil {
+			return Bundle{}, settingsMod, fmt.Errorf("ler a sessão: %w", err)
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
+			b.Sessions[key] = normalizeJSONOrRaw(raw)
+		}
 	}
 	if b.Watched, err = watch.Open().Export(); err != nil {
 		return Bundle{}, settingsMod, fmt.Errorf("ler o que foi assistido: %w", err)
@@ -1410,14 +1499,12 @@ func sessionDiskPath(key string) string {
 	}
 }
 
+// loadSyncState gives what the last sync left. Without it, one that can't be
+// read included, nothing counts as deleted.
 func loadSyncState() SyncState {
-	raw, err := os.ReadFile(config.SyncStatePath())
-	if err != nil {
-		return SyncState{Version: bundleVersion, ItemHashes: make(map[string]string)}
-	}
 	var st SyncState
-	if err := json.Unmarshal(raw, &st); err != nil {
-		return SyncState{Version: bundleVersion, ItemHashes: make(map[string]string)}
+	if raw, err := os.ReadFile(config.SyncStatePath()); err != nil || json.Unmarshal(raw, &st) != nil {
+		st = SyncState{Version: bundleVersion}
 	}
 	if st.ItemHashes == nil {
 		st.ItemHashes = make(map[string]string)
@@ -1464,13 +1551,41 @@ func buildNextSyncState(remoteTarget string, opts Options, prev SyncState, plan 
 			}
 		}
 	}
-	return SyncState{
+	next := SyncState{
 		Version:      bundleVersion,
 		RemoteTarget: remoteTarget,
 		LastSyncAt:   time.Now().UTC().Truncate(time.Second),
 		BaseSettings: baseSet,
 		ItemHashes:   hashes,
+		Watched:      prev.Watched,
 	}
+	if opts.IncludeWatched {
+		next.Watched = sha256Hex(plan.finalWatched)
+	}
+	if opts.automatic {
+		next.Without = prev.Without
+	} else {
+		next.Without = opts.without()
+	}
+	return next
+}
+
+// without lists what opts leaves out.
+func (s Options) without() (out []ItemKind) {
+	for _, k := range []struct {
+		kind ItemKind
+		in   bool
+	}{{KindSettings, s.IncludeSettings}, {KindList, s.IncludeLists}, {KindSession, s.IncludeSessions}, {KindWatched, s.IncludeWatched}} {
+		if !k.in {
+			out = append(out, k.kind)
+		}
+	}
+	return out
+}
+
+// effectivePassword is the one used when none is given.
+func effectivePassword(s config.Settings) string {
+	return cmp.Or(os.Getenv(config.EnvPasswordVar), s.DefaultPassword)
 }
 
 func mergeListBytes(localData, remoteData []byte) ([]byte, int, error) {
@@ -1549,6 +1664,11 @@ func normalizeJSONOrRaw(raw []byte) []byte {
 		return raw
 	}
 	return append(canon, '\n')
+}
+
+func md5Hex(b []byte) string {
+	sum := md5.Sum(b)
+	return hex.EncodeToString(sum[:])
 }
 
 func sha256Hex(b []byte) string {

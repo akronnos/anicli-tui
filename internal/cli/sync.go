@@ -3,14 +3,20 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"anicli-tui/internal/appsync"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/queue"
+	"anicli-tui/internal/watch"
 )
 
 type syncCLIOpts struct {
@@ -131,6 +137,7 @@ func runSyncCLI(ctx context.Context, mode appsync.Mode, f syncCLIOpts) error {
 		RcloneFlags:     f.rcloneFlags,
 		Backend:         backend,
 	}
+	_, was := appsync.AutomaticStatus(settings)
 	rep, err := appsync.Run(ctx, opts)
 	if err != nil {
 		return err
@@ -143,7 +150,90 @@ func runSyncCLI(ctx context.Context, mode appsync.Mode, f syncCLIOpts) error {
 	}
 
 	printSyncReport(rep)
+	switch _, whyNot := appsync.AutomaticStatus(settings); {
+	case mode == appsync.ModeStatus && whyNot == "":
+		fmt.Println("Sync automático: sim")
+	case mode == appsync.ModeStatus:
+		fmt.Println("Sync automático: não, " + whyNot)
+	case was != "" && whyNot == "":
+		fmt.Println("Daqui em diante ele acontece sozinho: ao abrir o aniCLI, depois de mudanças e ao fechar.\nPara desligar: anicli config set auto_sync false")
+	}
 	return nil
+}
+
+// syncBefore brings what was watched on other devices, before a command that
+// tells of it, if syncs are done by themselves here and the last one is a
+// while ago.
+func syncBefore(ctx context.Context) {
+	if !appsync.Due(appsync.AWhile) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	status := newStatusLine(os.Stderr)
+	status.Set("Sincronizando…")
+	_, err := appsync.Automatic(ctx, appsync.AWhile)
+	status.Clear()
+	if err != nil && !errors.Is(err, context.Canceled) {
+		why, _, _ := strings.Cut(err.Error(), "\n")
+		fmt.Fprintf(os.Stderr, "Aviso: não deu para sincronizar, e o que você viu em outro aparelho pode faltar (%s)\n", why)
+	}
+}
+
+// syncAfter sends what a command noted of what was watched, if syncs are done
+// by themselves here. It may take some seconds: Ctrl+C leaves that for the
+// next time. ctx is the command's: after a Ctrl+C, which is how some end,
+// there is still a sync, but not after the terminal was closed.
+func syncAfter(ctx context.Context) {
+	if ctx.Err() != nil && !strings.HasPrefix(context.Cause(ctx).Error(), os.Interrupt.String()) || !appsync.Due(appsync.Never) {
+		return
+	}
+	ctx, stop := signal.NotifyContext(context.WithoutCancel(ctx), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	status := newStatusLine(os.Stderr)
+	status.Set("Sincronizando (Ctrl+C deixa para depois)…")
+	_, err := appsync.Automatic(ctx, appsync.Never)
+	status.Clear()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Não deu para sincronizar: fica para a próxima vez.")
+	}
+}
+
+// keepSynced syncs by itself while a command that runs for long does. What is
+// worth telling goes to say.
+func keepSynced(ctx context.Context, store *watch.Store, say chan<- string) {
+	var auto appsync.Auto
+	told := ""
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	for n := 1; ; n++ {
+		_ = store.Flush()
+		rep, err := auto.Look(ctx, n%30 == 0) // others are asked twice an hour
+		text := ""
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil && !queue.Retryable(err) && err.Error() != told:
+			told = err.Error()
+			text = "Aviso: sync automático: " + told
+		case rep != nil && rep.Brought() != "":
+			text = "Veio de outro aparelho: " + rep.Brought()
+		}
+		if text != "" {
+			select {
+			case say <- text:
+			case <-ctx.Done():
+				return
+			}
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 func printSyncReport(rep appsync.Report) {

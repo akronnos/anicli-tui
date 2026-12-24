@@ -68,7 +68,7 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
   - **Fonte do Termux**: o Termux desenha os blocos com a própria fonte (`~/.termux/font.ttf`), e fontes de entrelinha grande (ex.: MesloLGL) os desenham mais baixos que a linha: cada célula fica com uma faixa em cima e outra embaixo que só mostram a cor de fundo — capas listradas e borradas. O aniCLI mede a fonte (métricas e o contorno de `█`) e a altura real da célula, e escolhe blocos e cores sabendo dessas faixas. A fonte padrão do Termux não tem o problema; fontes cujos blocos ocupam a linha inteira continuam dando o melhor resultado.
   - Carrega em segundo plano só quando o cursor para (~90 ms), reaproveita o cache em disco do `cover.jpg` e guarda 32 capas em memória. Desligue em `9 Config.` › *Exibir capas na tela* (`show_covers`).
 - **Sync criptografado do aplicativo (`anicli sync` / `Y` em `5Listas`)**:
-  - Sincroniza configurações, listas salvas, sessões (Anitsu/MAL) e [o que você assistiu](#continuar-assistindo), criptografados em AES-256-CBC, via `rclone` (`merge`, `push`, `pull`, `status`, `--conflict`, `sync_remote`).
+  - Sincroniza configurações, listas salvas, sessões (Anitsu/MAL) e [o que você assistiu](#continuar-assistindo), criptografados em AES-256-CBC, via `rclone` (`merge`, `push`, `pull`, `status`, `--conflict`, `sync_remote`). Depois do primeiro feito à mão, [acontece sozinho](#sync-automático).
 - **Downloads otimizados, Listas, Senhas e Benchmarks (`anicli bench`)**:
   - HTTP Range multi-conexão com `WriteAt` direto em `.part`, watchdog de ociosidade (`25s`), janela deslizante de velocidade (`30s`), tempo e média; suporte a `ANICLI_PASSWORD`, `--password-stdin`, `--ask-password`, `anicli config set-password` (`0600`), suíte `benchmarks/` e calibração `--live`.
 
@@ -144,6 +144,7 @@ GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
 ./anicli config set player_cmd "mpv --fs"                       # auto | none | android | comando com {url}
 ./anicli config set player_first false                          # transferências não vão mais devagar enquanto o player espera dados
 ./anicli config set sound false                                 # sem som quando uma transferência termina
+./anicli config set auto_sync false                             # sync só quando você pedir
 
 # Biblioteca (SMB e WebDAV) para o celular/TV: acervo, backup (.tar.enc abertos), listas e baixados
 ./anicli library                                                # mostra endereço, porta, usuário e senha para o app
@@ -200,7 +201,7 @@ ANICLI_PASSWORD="sua-senha" ./anicli stream "Animes/Letra R/Re-Zero"
 ./anicli tosho stream tosho:686871 tosho:683481
 ./anicli download "tosho:686871|Season 1"                       # alvos tosho: funcionam em download/stream/play/size/listas
 
-# Sincronizar listas, configurações e sessões (criptografado via rclone)
+# Sincronizar listas, configurações e sessões (criptografado via rclone); o primeiro liga o automático
 ./anicli sync status
 ./anicli sync merge --conflict merge
 
@@ -334,7 +335,7 @@ O aniCLI anota o que você assiste: com `P` na TUI, com `anicli play` e pela [bi
 - **Como sabe até onde foi**: pelo que o player lê do arquivo. A duração vem do próprio vídeo (MKV e MP4) ou, se não der, do ritmo da leitura. Um episódio conta como assistido quando você passa de 85% dele e viu pelo menos metade. Também conta quando o player segue para o próximo da pasta depois de 60%. Pular para o fim não conta, nem os primeiros 45 s (é o que os apps leem para fazer miniaturas). A posição mostrada é uma estimativa: os players leem um pouco adiante. Pelo SMB, o app fecha o arquivo quando você para, então o aniCLI sabe onde foi. Pelo WebDAV e pelos links do `P`, depois que o player leu o arquivo até o fim ele não avisa mais nada: o aniCLI conta que ele tocou até o fim, a não ser que o próximo episódio da pasta abra antes.
 - **Marcar à mão**: viu um episódio em outro lugar? Nas listas, `b` marca como visto o que está em foco, ou os marcados com `Espaço`, e `b` de novo desmarca. Vale também para os arquivos de um contêiner ou torrent (`Enter` nele) e na janela ▶. Os vistos ficam com ✓ no lugar do ícone, inclusive os que você assistiu até o fim. O ✓ é do arquivo: aparece no mesmo arquivo do Acervo, do backup e do disco, mas não em outra release do episódio. Na janela `W`, `b` marca o próximo episódio sem abrir a pasta, e `u` volta um, para quando você dormiu e o aniCLI contou como visto. O que você marca também pode ir para o MAL. Desmarcar não diminui a contagem lá.
 - **MyAnimeList**: com a TUI aberta, um aviso diz quando um episódio termina, e `W` › `m` atualiza a entrada. O que você assistiu com a TUI fechada (pelo celular, com `anicli library`) espera na janela, e `m` confirma tudo de uma vez. No terminal: `anicli continuar mal` pergunta anime por anime (`--yes` atualiza sem perguntar). Só aumenta a contagem, nunca diminui, e não mexe em entradas completas. Com várias temporadas numa pasta, o episódio vai para a temporada certa pelo número dela (`S2`, `2nd Season`) ou pela numeração corrida. Quando não dá para saber de que entrada um episódio é, ele fica de fora.
-- **Em mais de um dispositivo**: o sync (`Y` em `5 Listas`, `anicli sync`) leva o que você assistiu de um para o outro, e você continua em um o que começou no outro. Nada é sobrescrito, nem com `--force`: o de cada dispositivo é somado ao dos outros, e de cada episódio vale o que aconteceu por último (assistir mais um pouco, marcar, desmarcar). O que um já disse ao MAL os outros não perguntam de novo. *Push* só envia, *Pull* só traz. O que foi assistido de uma pasta no disco de outro dispositivo continua daqui pela mesma pasta nos seus downloads ou, sem ela, pelo Anitsu; quando não está em nenhum dos dois, a janela diz "não está aqui". Para deixar de fora: desmarque *O que você assistiu* na janela do sync, ou `--no-watched`. Atualize o aniCLI em todos: uma versão anterior a esta não lê nem envia o que você assistiu.
+- **Em mais de um dispositivo**: o sync ([automático](#sync-automático), ou com `Y` em `5 Listas` e `anicli sync`) leva o que você assistiu de um para o outro, e você continua em um o que começou no outro. Nada é sobrescrito, nem com `--force`: o de cada dispositivo é somado ao dos outros, e de cada episódio vale o que aconteceu por último (assistir mais um pouco, marcar, desmarcar). O que um já disse ao MAL os outros não perguntam de novo. *Push* só envia, *Pull* só traz. O que foi assistido de uma pasta no disco de outro dispositivo continua daqui pela mesma pasta nos seus downloads ou, sem ela, pelo Anitsu; quando não está em nenhum dos dois, a janela diz "não está aqui". Para deixar de fora: desmarque *O que você assistiu* na janela do sync, ou `--no-watched`. Atualize o aniCLI em todos: uma versão anterior a esta não lê nem envia o que você assistiu.
 - **Onde fica**: em `watch.json`, na pasta de dados do aniCLI.
 
 ## Fila que sobrevive ao fechar
@@ -347,6 +348,17 @@ Cada download, stream, restauração, mudança de remoto e envio de capas/OST fi
 - **Senhas**: nunca são guardadas. Ao retomar, vale a de sempre (`ANICLI_PASSWORD` ou `default_password`). Se a transferência foi enviada com uma senha digitada na hora, o aniCLI pede ela de novo.
 - **Sem a TUI**: `anicli fila` lista o que ficou, e `anicli fila run` roda tudo num terminal comum (tmux, Termux, um servidor), com as mesmas novas tentativas. `anicli fila rm 2` tira uma, e `rm all` tira todas. Cada transferência só roda em um aniCLI por vez: as de uma TUI aberta ficam com ela.
 - **Onde fica**: em `queue.json`, na pasta de dados do aniCLI. Não é sincronizado entre dispositivos.
+
+## Sync automático
+
+Depois do primeiro sync feito à mão num aparelho (`Y` em `5 Listas`, ou `anicli sync`), os seguintes acontecem sozinhos, e suas listas, configurações e [o que você assistiu](#continuar-assistindo) ficam iguais em todos.
+
+- **Quando**: ao abrir o aniCLI, um ou dois minutos depois da última mudança, quando você volta depois de uns 10 min sem mexer nele, e ao fechar, se algo mudou. Fechar espera o sync, que leva alguns segundos: `Enter` (*Fechar já*) não espera, e o que falta vai da próxima vez. `anicli play`, `continuar` e `library` também sincronizam.
+- **O que vai**: o mesmo do último sync feito à mão, então o que você desmarcou nele continua de fora. As sessões (Anitsu/MAL) só vão com o `Y`: elas se renovam com um código que vale uma vez, e aparelhos que as trocassem sozinhos acabariam todos desconectados.
+- **Como junta**: como no *Merge*. O que muda em um aparelho muda nos outros, o que inclui apagar uma lista. Se dois mudaram a mesma lista, ela fica com os itens de ambos; se mudaram a mesma configuração, vale a de quem mexeu por último.
+- **Senha**: a padrão (`ANICLI_PASSWORD` ou `anicli config set-password`). Sem ela o automático não acontece, porque não há a quem perguntar.
+- **Começar de novo em um aparelho**: depois de `anicli config reset --all`, ou de apagar as configurações dele, o automático só volta com um sync feito à mão. Assim os valores padrão não vão para os outros aparelhos, e esse sync traz de volta as configurações deles.
+- **Para desligar**: *Sync automático* em `9 Config.`, ou `anicli config set auto_sync false`. Cada aparelho tem o seu ajuste. A mesma linha diz quando foi o último, ou o que falta para ele acontecer.
 
 ## Som ao terminar
 

@@ -117,6 +117,8 @@ func newLibraryCmd() *cobra.Command {
 			fmt.Fprintln(os.Stderr, "Ligada — Ctrl+C para desligar.")
 
 			status := newStatusLine(os.Stderr)
+			news := make(chan string)
+			go keepSynced(ctx, store, news)
 			tick := time.NewTicker(time.Second)
 			defer tick.Stop()
 			var last int64
@@ -126,6 +128,9 @@ func newLibraryCmd() *cobra.Command {
 				select {
 				case <-srv.Done():
 					on = false
+				case text := <-news:
+					status.Clear()
+					fmt.Fprintln(os.Stderr, text)
 				case ev := <-store.Changes():
 					if ev.Finished {
 						status.Clear()
@@ -152,6 +157,8 @@ func newLibraryCmd() *cobra.Command {
 			status.Clear()
 			st := srv.Stats()
 			fmt.Fprintf(os.Stderr, "Biblioteca desligada — %s enviados em %s.\n", transfer.FormatBytes(st.Served), transfer.FormatElapsed(st.Uptime))
+			_ = store.Flush()
+			syncAfter(ctx)
 			return nil
 		},
 	}

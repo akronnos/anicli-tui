@@ -2118,6 +2118,7 @@ func newConfigCmd() *cobra.Command {
 				fmt.Printf("show_covers       = %v\n", s.ShowCovers)
 				fmt.Printf("player_first      = %v\n", s.PlayerFirst)
 				fmt.Printf("sound             = %v\n", s.Sound)
+				fmt.Printf("auto_sync         = %v\n", s.AutoSync)
 				fmt.Printf("cover_half_blocks = %v\n", s.CoverHalfBlocks)
 				coverGraphics, _ := config.NormalizeCoverGraphics(s.CoverGraphics)
 				fmt.Printf("cover_graphics    = %s\n", coverGraphics)
@@ -2229,6 +2230,12 @@ func newConfigCmd() *cobra.Command {
 						return fmt.Errorf("valor booleano inválido: %w", err)
 					}
 					s.Sound = b
+				case "auto_sync":
+					b, err := strconv.ParseBool(val)
+					if err != nil {
+						return fmt.Errorf("valor booleano inválido: %w", err)
+					}
+					s.AutoSync = b
 				case "cover_half_blocks":
 					b, err := strconv.ParseBool(val)
 					if err != nil {
@@ -2430,6 +2437,9 @@ func newConfigResetCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			def := config.DefaultSettings()
 			if all {
+				if err := os.Remove(config.SettingsPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
 				if err := config.Save(def); err != nil {
 					return err
 				}

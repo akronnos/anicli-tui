@@ -65,7 +65,7 @@ func TestSyncWhatWasWatched(t *testing.T) {
 		t.Fatalf("error %q, report %+v", m.syncErr, m.syncReport)
 	}
 	wantOnScreen(t, m, "[⇄] watched · episódios: 2 de outros dispositivos, 1 deste")
-	if m.statusMsg != "Sync ok (↑0 ↓0 ⇄1 -0 =0)" {
+	if m.statusMsg != "Sync ok (↑0 ↓0 ⇄1 -0 =0). Daqui em diante ele acontece sozinho" {
 		t.Errorf("toast %q", m.statusMsg)
 	}
 	if len(m.watchUI.rows) != 2 {

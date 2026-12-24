@@ -84,6 +84,7 @@ const (
 	ModalDetails
 	ModalPalette
 	ModalConfirm
+	ModalLeaving
 	ModalPlay
 	ModalCover
 	ModalMux
@@ -231,6 +232,7 @@ type Model struct {
 	width    int
 	height   int
 	settings config.Settings
+	asSaved  config.Settings // as they were last read or saved
 
 	// Auth state
 	loggedIn      bool
@@ -589,6 +591,9 @@ type Model struct {
 	syncReport      *appsync.Report
 	syncRemoteIn    textinput.Model
 	syncPassIn      textinput.Model
+	syncCtx         context.Context // of all syncs: ends as aniCLI closes
+	syncCancel      context.CancelFunc
+	auto            autoSync
 
 	// Universal full-text detail modal ('I')
 	detailsReturnModal ModalKind
@@ -755,11 +760,12 @@ func NewModel(ctx context.Context) *Model {
 	skipAdd.Placeholder = "Ex.: av1, av2, h266, prores"
 	skipAdd.CharLimit = 128
 
-	return &Model{
+	m := &Model{
 		ctx:               ctx,
 		width:             80,
 		height:            24,
 		settings:          settings,
+		asSaved:           settings.Clone(),
 		watch:             watch.Open(),
 		queue:             openQueue(),
 		authLoading:       true,
@@ -815,6 +821,9 @@ func NewModel(ctx context.Context) *Model {
 		compare:           newCompareState(),
 		coverFetch:        fetchCoverData,
 	}
+	m.syncCtx, m.syncCancel = context.WithCancel(ctx)
+	m.readSyncStatus()
+	return m
 }
 
 func (m *Model) Init() tea.Cmd {
@@ -1255,6 +1264,10 @@ func (m *Model) cmdExchangeCode(code, verifier string) tea.Cmd {
 // animates (a load, a transfer), the slow idle tick chain is swapped for a
 // fast one immediately instead of waiting up to a second.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg.(type) {
+	case tea.KeyMsg, tea.MouseMsg:
+		m.touch(time.Now())
+	}
 	model, cmd := m.update(msg)
 	archive.SetBackupRemotes(m.settings.Remotes())
 	// Whatever changed focus (keys, taps, new listings, tab switches),
@@ -1310,7 +1323,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusUntil = time.Time{}
 		}
 		m.queueTick(msg.t)
-		return m, tea.Batch(m.backupTick(), m.relistRemote(), m.scheduleTick())
+		return m, tea.Batch(m.backupTick(), m.relistRemote(), m.autoSyncTick(msg.t), m.scheduleTick())
 
 	case msgToast:
 		m.setToast(msg.text, msg.isErr)
@@ -1688,6 +1701,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case msgAppSyncDone:
 		return m, m.handleAppSyncDone(msg)
+
+	case msgAutoSynced:
+		return m, m.onAutoSynced(msg)
 
 	case msgWatchEvent:
 		return m, m.handleWatchEvent(msg.ev)
@@ -2190,8 +2206,7 @@ func (m *Model) quitCmd() tea.Cmd {
 	active, _ := m.activeTransferSummary()
 	watching := m.library.srv != nil && m.library.srv.Stats().Active > 0
 	if active == 0 && !watching && m.deleting == 0 {
-		m.cancelAllJobs()
-		return tea.Quit
+		return m.leave()
 	}
 	var lines []string
 	playing := 0
@@ -2223,10 +2238,7 @@ func (m *Model) quitCmd() tea.Cmd {
 		noLabel:   "Continuar",
 		danger:    true,
 		forceQuit: true,
-		onYes: func() tea.Cmd {
-			m.cancelAllJobs()
-			return tea.Quit
-		},
+		onYes:     m.leave,
 	})
 	return nil
 }
@@ -2234,7 +2246,7 @@ func (m *Model) quitCmd() tea.Cmd {
 func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	if key == "ctrl+c" {
-		if m.modal == ModalConfirm && m.confirm.forceQuit {
+		if m.modal == ModalLeaving || m.modal == ModalConfirm && m.confirm.forceQuit {
 			m.cancelAllJobs()
 			return m, tea.Quit
 		}
@@ -3187,6 +3199,7 @@ var settingDocs = map[string]string{
 	"extra_remotes":          "Mais remotos para o backup, para somar o espaço de outras contas ou serviços. Todos aparecem juntos no Remoto e na biblioteca. Enter abre a janela (também com o na aba Remoto).",
 	"sync_remote":            "Onde o sync criptografado guarda listas, config e sessões. Vazio = <remoto padrão>/.anicli.",
 	"app_sync":               "Abre o sync criptografado (merge/push/pull) de listas, configurações e sessões.",
+	"auto_sync":              "Depois do primeiro sync com Y, listas, configurações e o que você assistiu sincronizam sozinhos: ao abrir, pouco depois de mudar algo e ao fechar. As sessões ficam para o Y. Vale só para este aparelho.",
 	"default_password":       "Senha AES-256 usada nos .tar.enc quando nenhuma é informada. ANICLI_PASSWORD tem prioridade. Salva com permissão 0600.",
 	"include_covers":         "Inclui a capa (cover.jpg) na pasta do anime, e a de cada temporada na pasta dela, em downloads e streams.",
 	"show_covers":            "Mostra a capa do anime em foco no painel Detalhes, na prévia de telas estreitas e ampliada (V). Precisa de terminal com 256 cores ou true color.",
@@ -3320,6 +3333,7 @@ func (m *Model) configRows() []cfgRow {
 		{"default_password", "Senha padrão (.tar.enc)", passMask, "", ""},
 		{"sync_remote", "Remoto de sync app", syncRemoteStr, "", ""},
 		{"app_sync", "Sincronizar dados (.tar.enc)", "Listas, config, sessões [Y]", "", ""},
+		{"auto_sync", "Sync automático", m.autoSyncLabel(), "", ""},
 		{"include_covers", "Baixar capas (cover.jpg)", coversStr, "", ""},
 		{"show_covers", "Exibir capas na tela", showCoversStr, "", ""},
 		{"cover_half_blocks", "Desenho das capas", coverStyleStr, "", ""},
@@ -3440,6 +3454,8 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 			m.toggleLibraryEnabled()
 		case "app_sync":
 			m.openAppSyncModal(false)
+		case "auto_sync":
+			m.toggleAutoSync()
 		case "nyaa_category":
 			idx := 0
 			for i, c := range nyaa.CategoryOptions {
@@ -3560,6 +3576,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch m.modal {
 	case ModalConfirm:
 		return m.handleConfirmKey(msg)
+	case ModalLeaving:
+		return m, m.handleLeavingKey(key)
 	case ModalPalette:
 		return m.handlePaletteKey(msg)
 	case ModalPlay:
@@ -3774,7 +3792,7 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.setToast("Valor inválido: "+err.Error(), true)
 				return m, nil
 			}
-			if err := config.Save(m.settings); err != nil {
+			if err := m.storeSettings(); err != nil {
 				m.setToast("Erro ao salvar: "+err.Error(), true)
 			} else {
 				m.setToast("Configuração salva!", false)
@@ -4521,6 +4539,7 @@ func (m *Model) shutdown(timeout time.Duration) {
 		m.queue.Close() // what is not done is left for the next aniCLI
 	}()
 	m.cancelAllJobs()
+	m.syncCancel()
 	m.stopLibrary()
 	archive.CloseWarmServes()
 	if timeout <= 0 {
@@ -4549,6 +4568,7 @@ func (m *Model) shutdown(timeout time.Duration) {
 	case <-played:
 	case <-deadline:
 	}
+	appsync.Wait(time.Second) // for one that was cut short, to clean up
 }
 
 func (m *Model) enterWorldsubPublicMode() tea.Cmd {
@@ -4609,14 +4629,25 @@ func applySettings(s config.Settings) {
 // saveSettings persists settings and reports failures instead of silently
 // pretending the change was saved.
 func (m *Model) saveSettings(okMsg string) {
-	applySettings(m.settings)
-	if err := config.Save(m.settings); err != nil {
+	if err := m.storeSettings(); err != nil {
 		m.setToast("Erro ao salvar configuração: "+err.Error(), true)
 		return
 	}
 	if okMsg != "" {
 		m.setToast(okMsg, false)
 	}
+}
+
+// storeSettings saves the settings that were changed here, and takes those
+// that a sync or another aniCLI changed meanwhile.
+func (m *Model) storeSettings() error {
+	s, err := config.SaveChanges(m.asSaved, m.settings)
+	if err != nil {
+		applySettings(m.settings)
+		return err
+	}
+	m.takeSettings(s)
+	return nil
 }
 
 func (m *Model) isNarrow() bool {

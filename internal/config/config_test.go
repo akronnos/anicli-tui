@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -175,5 +176,67 @@ func TestMuxPresets(t *testing.T) {
 	s.MuxPresets = []MuxPreset{{Name: " a "}, {Name: ""}, {Name: "A", SameSource: true}}
 	if got := s.Clamped().MuxPresets; len(got) != 1 || got[0].Name != "a" || got[0].SameSource {
 		t.Errorf("cleaned = %+v", got)
+	}
+}
+
+// What was changed elsewhere since the settings were read stays.
+func TestSaveChangesKeepsWhatOthersChanged(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	s := DefaultSettings()
+	s.DefaultRemote, s.ExtraRemotes, s.FFmpegSkipCodecs = "main:", []string{"a:", "b:"}, []string{"av1"}
+	s.MuxPresets = []MuxPreset{{Name: "x", Audio: MuxTracks{Langs: []string{"ja"}}}}
+	if err := Save(s); err != nil {
+		t.Fatal(err)
+	}
+	mine, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := mine.Clone()
+
+	theirs := mine.Clone()
+	theirs.MuxTag, theirs.PlayerPort, theirs.Sound, theirs.FFmpegSkipCodecs = "x", 4321, false, []string{"HEVC"}
+	if err := Save(theirs); err != nil {
+		t.Fatal(err)
+	}
+	mine.PlayerPort, mine.PlayerFirst = 1234, false
+	mine.ExtraRemotes[1] = "c:" // in place
+	mine.MuxPresets[0].Audio.Langs[0] = "en"
+	got, err := SaveChanges(was, mine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := theirs
+	want.PlayerPort, want.PlayerFirst, want.ExtraRemotes, want.MuxPresets = 1234, false, mine.ExtraRemotes, mine.MuxPresets
+	if file, err := Load(); err != nil || !reflect.DeepEqual(got.Clone(), want.Clone()) || !reflect.DeepEqual(file.Clone(), got.Clone()) {
+		t.Errorf("saved %+v, %v\nwant %+v", file, err, want)
+	}
+
+	// Taking all out of a list counts as a change, and having none doesn't.
+	was = got.Clone()
+	got.ExtraRemotes = got.ExtraRemotes[:0]
+	if got, err = SaveChanges(was, got); err != nil || len(got.ExtraRemotes) != 0 {
+		t.Errorf("still has %q, %v", got.ExtraRemotes, err)
+	}
+	was = got.Clone()
+	theirs = got.Clone()
+	theirs.ExtraRemotes = []string{"d:"}
+	if err := Save(theirs); err != nil {
+		t.Fatal(err)
+	}
+	got.ExtraRemotes = []string{}
+	if got, err = SaveChanges(was, got); err != nil || len(got.ExtraRemotes) != 1 {
+		t.Errorf("a list that was empty before took the other one: %q, %v", got.ExtraRemotes, err)
+	}
+
+	// A file that can't be read is written anew.
+	if err := os.WriteFile(SettingsPath(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = SaveChanges(got, got); err != nil {
+		t.Fatal(err)
+	}
+	if file, err := Load(); err != nil || file.MuxTag != "x" || got.MuxTag != "x" {
+		t.Errorf("tag %q, %v", file.MuxTag, err)
 	}
 }

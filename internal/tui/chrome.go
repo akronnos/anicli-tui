@@ -604,7 +604,7 @@ func (m *Model) isAnimating() bool {
 		(m.modal == ModalBackup && (m.backup.feed != nil || m.backup.finding)) ||
 		(m.modal == ModalDelete && (m.del.found == nil || m.del.total > 0)) ||
 		(m.modal == ModalTrash && (m.trash.found == nil || m.trash.going != "" || m.trash.found.stage != trashTold)) ||
-		(m.modal == ModalMove && m.move.found == nil) ||
+		(m.modal == ModalMove && m.move.found == nil) || m.modal == ModalLeaving ||
 		(m.modal == ModalCover && len(m.cover.loading) > 0) // viewer spinner
 }
 

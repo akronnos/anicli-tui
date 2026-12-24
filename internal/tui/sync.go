@@ -90,10 +90,12 @@ func (m *Model) openAppSyncModal(preferPull bool) {
 		m.syncModeIdx = 2
 	}
 	m.syncConflictIdx = 0
-	m.syncLists = true
-	m.syncSettings = true
-	m.syncSessions = true
-	m.syncWatched = true
+	left := appsync.Left()
+	m.syncLists = !slices.Contains(left, appsync.KindList)
+	m.syncSettings = !slices.Contains(left, appsync.KindSettings)
+	m.syncSessions = !slices.Contains(left, appsync.KindSession)
+	m.syncWatched = !slices.Contains(left, appsync.KindWatched)
+	m.readSyncStatus()
 	m.syncForce = false
 	m.syncLoading = false
 	m.syncErr = ""
@@ -248,7 +250,7 @@ func (m *Model) startAppSyncCmd(remoteOverride, pass string) tea.Cmd {
 		Force:           m.syncForce && (mode == appsync.ModePush || mode == appsync.ModePull),
 		DryRun:          dryRun,
 	}
-	ctx, store := m.ctx, m.watch
+	ctx, store := m.syncCtx, m.watch
 	return func() tea.Msg {
 		_ = store.Flush() // what is playing goes too
 		rep, err := appsync.Run(ctx, opts)
@@ -261,6 +263,8 @@ func (m *Model) handleAppSyncDone(msg msgAppSyncDone) tea.Cmd {
 		return nil
 	}
 	m.syncLoading = false
+	was := m.auto.whyNot
+	m.readSyncStatus()
 	if msg.err != nil {
 		m.syncErr = msg.err.Error()
 		m.setToast("Sync falhou: "+msg.err.Error(), true)
@@ -273,23 +277,7 @@ func (m *Model) handleAppSyncDone(msg msgAppSyncDone) tea.Cmd {
 		return nil
 	}
 	m.remoteLists.forget() // the sync may have changed remote folders
-	m.refreshWatch()       // and brought what was watched elsewhere
-
-	var cmds []tea.Cmd
-	if updatedSettings, err := config.Load(); err == nil {
-		before := m.settings.Remotes()
-		m.settings = updatedSettings
-		applySettings(m.settings)
-		if len(before) > 0 && !slices.Equal(before, updatedSettings.Remotes()) {
-			m.remotesChanged()
-		}
-		if strings.TrimSpace(m.remoteDir) == "" && strings.TrimSpace(updatedSettings.DefaultRemote) != "" {
-			m.remoteDir = strings.TrimSpace(updatedSettings.DefaultRemote)
-			m.remoteLoaded = false
-		}
-	}
-	cmds = append(cmds, m.cmdLoadLists())
-
+	cmds := []tea.Cmd{m.takeSynced()}
 	if msg.report.Pulled && m.syncSessions {
 		cmds = append(cmds, m.cmdInitMAL())
 		if !m.loggedIn {
@@ -298,11 +286,30 @@ func (m *Model) handleAppSyncDone(msg msgAppSyncDone) tea.Cmd {
 	}
 
 	push, pull, merge, delLoc, delRem, same := msg.report.SummaryCounts()
-	m.setToast(fmt.Sprintf("Sync ok (↑%d ↓%d ⇄%d -%d =%d)", push, pull, merge, delLoc+delRem, same), false)
+	done := fmt.Sprintf("Sync ok (↑%d ↓%d ⇄%d -%d =%d)", push, pull, merge, delLoc+delRem, same)
+	if was != "" && m.auto.whyNot == "" {
+		done += ". Daqui em diante ele acontece sozinho"
+	}
+	m.setToast(done, false)
 	if !m.loggedIn && msg.report.Pulled {
 		m.modal = ModalNone
 	}
 	return tea.Batch(cmds...)
+}
+
+// takeSettings goes by s, which is what the file has.
+func (m *Model) takeSettings(s config.Settings) {
+	before := m.settings.Remotes()
+	m.settings, m.asSaved = s, s.Clone()
+	applySettings(s)
+	m.readSyncStatus()
+	if len(before) > 0 && !slices.Equal(before, s.Remotes()) {
+		m.remotesChanged()
+	}
+	if strings.TrimSpace(m.remoteDir) == "" && strings.TrimSpace(s.DefaultRemote) != "" {
+		m.remoteDir = strings.TrimSpace(s.DefaultRemote)
+		m.remoteLoaded = false
+	}
 }
 
 func (m *Model) viewAppSyncModal(w, h, boxW, innerW int) string {
@@ -347,6 +354,8 @@ func (m *Model) viewAppSyncModal(w, h, boxW, innerW int) string {
 	if m.syncFocus < 2 {
 		focusLine = 1 + 2*m.syncFocus
 	}
+
+	lines = append(lines, styleMuted.Render("  Automático: "+m.autoSyncLabel()))
 
 	if m.syncLoading {
 		lines = append(lines, "", styleCyan.Render("Sincronizando .tar.enc via rclone..."))

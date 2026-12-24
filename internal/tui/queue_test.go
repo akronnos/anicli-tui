@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -39,7 +40,8 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 			return
 		}
 	}
-	t.Fatalf("timed out waiting for %s", what)
+	where := make([]byte, 1<<20)
+	t.Fatalf("timed out waiting for %s, while:\n%s", what, where[:runtime.Stack(where, true)])
 }
 
 func kept(t *testing.T, file string) []queue.Job {

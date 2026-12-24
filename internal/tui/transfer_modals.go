@@ -482,7 +482,7 @@ func (m *Model) applySkipCodecsModal() {
 	default:
 		m.settings.FFmpegSkipSameCodec = m.skipModalSame
 		m.settings.FFmpegSkipCodecs = selected
-		if err := config.Save(m.settings); err != nil {
+		if err := m.storeSettings(); err != nil {
 			m.setToast("Erro ao salvar codecs: "+err.Error(), true)
 		} else {
 			m.setToast("Codecs p/ pular salvos: "+config.FormatSkipSummary(m.skipModalSame, m.settings.FFmpegCodec, selected), false)

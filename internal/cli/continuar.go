@@ -31,7 +31,9 @@ func newContinueCmd() *cobra.Command {
 			"  anicli continuar rm 2     tira o 2º da lista (volta se assistir de novo)\n\n" +
 			"O que você viu em outro lugar pode ser marcado na TUI: b em um episódio, ou na\n" +
 			"janela W.",
-		Args: cobra.NoArgs,
+		Args:              cobra.NoArgs,
+		PersistentPreRun:  func(cmd *cobra.Command, _ []string) { syncBefore(cmd.Context()) },
+		PersistentPostRun: func(cmd *cobra.Command, _ []string) { syncAfter(cmd.Context()) },
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			list := watch.Open().Continuing()
 			out := cmd.OutOrStdout()

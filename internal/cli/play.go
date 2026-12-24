@@ -269,6 +269,8 @@ func newPlayCmd() *cobra.Command {
 			sess.Close()
 			fmt.Fprintf(os.Stderr, "Reprodução encerrada — %s servidos em %s.\n",
 				transfer.FormatBytes(st.BytesServed), transfer.FormatElapsed(st.Uptime))
+			_ = store.Flush()
+			syncAfter(ctx)
 			return nil
 		},
 	}

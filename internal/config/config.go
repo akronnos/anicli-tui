@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	"golang.org/x/term"
@@ -89,6 +90,9 @@ type Settings struct {
 	// Sound is made when a transfer ends (package notify); absent = on.
 	// Each device has its own: it is never synced.
 	Sound bool `json:"sound"`
+	// AutoSync has the app sync done without asking, once it was done by
+	// hand on this device (appsync.Automatic); absent = on. Never synced.
+	AutoSync bool `json:"auto_sync"`
 	// LibraryEnabled turns the library for phones and TVs (package library)
 	// on with the TUI. LibraryPort is its port (0 = the usual one) and
 	// LibraryPassword what apps sign in with, made when it is first turned
@@ -122,6 +126,7 @@ func DefaultSettings() Settings {
 		ShowCovers:          true,
 		PlayerFirst:         true,
 		Sound:               true,
+		AutoSync:            true,
 		IncludeOST:          false,
 		FFmpegBin:           "ffmpeg",
 		FFmpegReencode:      false,
@@ -364,6 +369,12 @@ func SyncStatePath() string {
 	return filepath.Join(DataDir(), "sync_state.json")
 }
 
+// SyncBundlePath is where what the app sync read or sent last is kept, still
+// encrypted: while the remote has the same, it needn't be read again.
+func SyncBundlePath() string {
+	return filepath.Join(DataDir(), "sync_bundle.tar.enc")
+}
+
 func CatalogCachePath() string {
 	return filepath.Join(CacheDir(), "catalog.json")
 }
@@ -472,7 +483,39 @@ func Save(s Settings) error {
 		return fmt.Errorf("serializar configurações: %w", err)
 	}
 	data = append(data, '\n')
+	if _, err := os.Stat(SettingsPath()); errors.Is(err, os.ErrNotExist) {
+		// They begin anew. What isn't in them yet would count as changed here since
+		// the last sync, and the next one would take that to the other devices.
+		_ = os.Remove(SyncStatePath())
+	}
 	return WriteFileSecure(SettingsPath(), data)
+}
+
+// SaveChanges saves what of s was changed since it was read as was. The other
+// settings stay as the file has them by now: a sync or another aniCLI may have
+// written there. It returns what is saved.
+func SaveChanges(was, s Settings) (Settings, error) {
+	now, err := Load()
+	if err != nil {
+		return s, Save(s) // it can't be read: there is nothing to keep
+	}
+	was, s = was.Clamped().Clone(), s.Clamped().Clone()
+	from, to := reflect.ValueOf(s), reflect.ValueOf(&now).Elem()
+	for i := range from.NumField() {
+		if f := from.Field(i); !reflect.DeepEqual(f.Interface(), reflect.ValueOf(was).Field(i).Interface()) {
+			to.Field(i).Set(f)
+		}
+	}
+	return now, Save(now)
+}
+
+// Clone gives a copy that shares nothing with s.
+func (s Settings) Clone() (c Settings) {
+	raw, err := json.Marshal(s)
+	if err != nil || json.Unmarshal(raw, &c) != nil {
+		return s // a number that JSON has no way to write: Save fails too
+	}
+	return c
 }
 
 type PasswordOptions struct {

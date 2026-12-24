@@ -1110,6 +1110,8 @@ func (m *Model) viewModal(w, h int) string {
 	case ModalCover:
 		return m.viewCoverModal(w, h)
 
+	case ModalLeaving:
+		return m.viewLeavingModal(w, h, boxW, innerW)
 	case ModalConfirm:
 		return m.viewConfirmModal(w, h, boxW, innerW)
 
