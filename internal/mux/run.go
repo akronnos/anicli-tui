@@ -452,7 +452,7 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 		}, nil
 	}
 	if container != nil {
-		opts.Target = container.RemotePath // the episodes left may suggest another
+		opts.Target = container.Place() // the episodes left may suggest another
 	}
 	plan = p.withCovers(ctx, plan)
 	paths.SortPlanned(plan.Items)

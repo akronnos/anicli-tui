@@ -2,6 +2,7 @@ package archive_test
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -97,6 +98,56 @@ func TestTorrentThatArrivesDamaged(t *testing.T) {
 	plan.Items[1].Once = true
 	if _, err := archive.Upload(t.Context(), nil, plan, opts, archive.IfExistsAdd); err == nil || !strings.Contains(err.Error(), "foi apagado de lá") || len(d.Did()) != 2 || len(d.Paths(false)) > 0 {
 		t.Errorf("%v; Google was asked to %q, and has %q", err, d.Did(), d.Paths(false))
+	}
+}
+
+// What replaces a container may arrive damaged, and both are gone then. The
+// parts of the old one must not hide the files that are sent next.
+func TestPartsThatAreLeft(t *testing.T) {
+	const main, second, third = showRel, "Letra S/Show.part2.tar.enc", "Letra S/Show.part3.tar.enc"
+	const other = "Letra S/Outro_Show.part2.tar.enc"
+	s := newAccounts(t, 2)
+	for i := range 3 {
+		s.upload(map[string]string{fmt.Sprintf("ep%d.mkv", i+1): []string{"um", "dois", "tres"}[i]}, archive.IfExistsAdd)
+	}
+	left := make(map[string]string)
+	for _, rel := range []string{second, third} {
+		data, err := os.ReadFile(s.onDisk(0, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		left[rel] = string(data)
+	}
+
+	for name, c := range map[string]struct {
+		how         archive.IfExists
+		send        map[string]string
+		sent, there int
+		files       []string
+		want        map[string]string
+	}{
+		"replaced": {archive.IfExistsReplace, map[string]string{"ep1.mkv": "UM", "ep2.mkv": "DOIS"}, 2, 0,
+			[]string{"1:" + other, "1:" + main}, map[string]string{"ep1.mkv": "UM", "ep2.mkv": "DOIS"}},
+		"added to": {archive.IfExistsAdd, map[string]string{"ep1.mkv": "UM", "ep2.mkv": "outro dois", "ep3.mkv": "tres"}, 2, 1,
+			[]string{"1:" + other, "1:" + main, "2:" + third, "2:Letra S/Show.part4.tar.enc"}, map[string]string{"ep1.mkv": "UM", "ep2.mkv": "outro dois", "ep3.mkv": "tres"}},
+		"nothing is missing": {archive.IfExistsAdd, map[string]string{"ep2.mkv": "dois"}, 0, 1,
+			[]string{"1:" + other, "1:" + main, "2:" + third}, map[string]string{"ep2.mkv": "dois", "ep3.mkv": "tres"}},
+	} {
+		s := newAccounts(t, 2)
+		s.put(0, other, left[second])
+		s.put(0, second, left[second])
+		s.put(1, third, left[third])
+		s.opts.Tracker = transfer.NewTracker("", nil)
+		if res := s.upload(c.send, c.how); res.FilesCount != c.sent || res.FilesPresent != c.there {
+			t.Errorf("%s: sent %d, and %d were there", name, res.FilesCount, res.FilesPresent)
+		}
+		if w := s.opts.Tracker.Snapshot().Warnings; len(w) != 1 || w[0] != "Show.tar.enc não estava mais lá: Show.part2.tar.enc ficou no lugar dele" {
+			t.Errorf("%s: warned %q", name, w)
+		}
+		s.want(c.files...)
+		if got := s.restored(s.at(0, main)); !sameTree(got, c.want) {
+			t.Errorf("%s: restored %q", name, got)
+		}
 	}
 }
 

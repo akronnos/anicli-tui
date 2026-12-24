@@ -564,6 +564,47 @@ func TestWhatMergesTake(t *testing.T) {
 	}
 }
 
+// A part that is left without its container has episodes too, and takes its
+// place.
+func TestStreamWhereAPartIsLeft(t *testing.T) {
+	rclone, err := exec.LookPath("rclone")
+	if err != nil {
+		t.Skip("rclone indisponível")
+	}
+	dir, remote := t.TempDir(), t.TempDir()
+	stream := func(episodes ...string) (transfer.StreamResult, error) {
+		var video []string
+		for _, ep := range episodes {
+			video = append(video, filepath.Join(dir, "Show", "Show - "+ep+".mkv"))
+			if _, err := os.Stat(video[len(video)-1]); err != nil {
+				makeVideo(t, video[len(video)-1], "30", "jpn")
+				makeVideo(t, filepath.Join(dir, "Dub", "Show - "+ep+".mkv"), "50", "por")
+			}
+		}
+		p := prepared(t, t.Context(), Options{
+			Video:   video,
+			Audio:   TrackSource{Targets: []string{filepath.Join(dir, "Dub")}, Langs: []string{"por"}, Keep: true},
+			Resolve: player.ResolveOptions{TempDir: t.TempDir()},
+		})
+		return p.Stream(t.Context(), StreamOptions{StreamOptions: transfer.StreamOptions{RemoteDir: remote, Password: "pw", RcloneBin: rclone}})
+	}
+	if _, err := stream("01"); err != nil {
+		t.Fatal(err)
+	}
+	main, part := filepath.Join(remote, "Letra S", "Show.tar.enc"), filepath.Join(remote, "Letra S", "Show.part2.tar.enc")
+	if err := os.Rename(main, part); err != nil {
+		t.Fatal(err)
+	}
+	was, _ := os.ReadFile(part)
+	if res, err := stream("01", "02"); err != nil || res.FilesCount != 1 || res.FilesPresent != 1 {
+		t.Errorf("sent %d, and %d were there, %v", res.FilesCount, res.FilesPresent, err)
+	}
+	now, _ := os.ReadFile(main)
+	if added, err := os.ReadFile(part); err != nil || !bytes.Equal(now, was) || bytes.Equal(added, was) {
+		t.Errorf("the part didn't take the place of its container, or nothing was added: %v", err)
+	}
+}
+
 // An upload merges everything before it sends anything: it looks at the disk
 // and at the remote before the first episode, and at each one after that.
 func TestStreamThatDoesNotFit(t *testing.T) {

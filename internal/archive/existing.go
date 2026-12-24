@@ -1,6 +1,7 @@
 package archive
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -50,6 +51,10 @@ func ParseIfExists(s string) (IfExists, error) {
 // is already on the remote, or on another of the backup's, in its place or
 // where earlier versions put it. Not being able to look is an error: it must
 // not pass for "not there".
+//
+// Parts may be there without it, as when what replaced it arrived damaged. They
+// are the container then, at the RemotePath of the first: they would hide what
+// a new one has. Upload gives that one the name of the container.
 func FindExisting(ctx context.Context, plan paths.Plan, opts transfer.StreamOptions) (*RemoteEntry, error) {
 	candidates := transfer.ContainerCandidates(opts, plan)
 	type listing struct {
@@ -98,7 +103,35 @@ func FindExisting(ctx context.Context, plan paths.Plan, opts transfer.StreamOpti
 			}
 		}
 	}
+	for _, c := range candidates {
+		var left []RemoteEntry
+		for _, e := range found {
+			dir, name := SplitRemoteParent(e.RemotePath)
+			if whole, n := paths.SplitContainerPart(name); n > 1 && slices.Contains(onEachRemote(c), transfer.JoinRclonePath(dir, whole)) {
+				left = append(left, e)
+			}
+		}
+		if len(left) > 0 {
+			slices.SortFunc(left, func(a, b RemoteEntry) int {
+				return cmp.Or(partNumber(a)-partNumber(b), strings.Compare(a.RemotePath, b.RemotePath))
+			})
+			first := left[0]
+			_, first.Name = SplitRemoteParent(c)
+			first.Parts = left[1:]
+			return &first, nil
+		}
+	}
 	return nil, nil
+}
+
+// Place is where the container belongs, which it isn't if only parts of it are
+// left.
+func (e RemoteEntry) Place() string {
+	dir, name := SplitRemoteParent(e.RemotePath)
+	if name == e.Name {
+		return e.RemotePath
+	}
+	return transfer.JoinRclonePath(dir, e.Name)
 }
 
 // isNotFound reports whether err is rclone saying that a folder or file does
@@ -233,6 +266,14 @@ func Upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 	container, err := FindExisting(ctx, plan, opts)
 	if err != nil {
 		return fail(err)
+	}
+	if container != nil && container.Place() != container.RemotePath {
+		part := path.Base(container.RemotePath)
+		if err := runRcloneSimple(ctx, opts.RcloneBin, opts.RcloneFlags, "moveto", "--immutable", container.RemotePath, container.Place()); err != nil {
+			return fail(fmt.Errorf("%s ficou sem o %s, e não deu para pôr um no lugar do outro: %w", part, container.Name, err))
+		}
+		container.RemotePath = container.Place()
+		tracker.Warn(fmt.Sprintf("%s não estava mais lá: %s ficou no lugar dele", container.Name, part))
 	}
 	target, replaces := UploadTarget(plan, container, ifExists, opts)
 	on, ok := driveOf(ctx, target, opts.RcloneBin, opts.RcloneFlags)

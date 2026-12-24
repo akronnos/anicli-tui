@@ -432,6 +432,7 @@ Letra F/Frieren.part2.tar.enc    ← o que foi adicionado depois
 - Todas as partes usam a mesma senha. Se o contêiner não abre com a senha informada, ou está incompleto, nada é enviado.
 - Se o Drive não responde à consulta, o envio para com erro, em vez de supor que o contêiner não existe.
 - Uma parte estragada é avisada e deixada de fora; o resto continua legível, e o que ela tinha volta a contar como faltando.
+- Se o primeiro arquivo sumir e só as partes ficarem, o próximo envio põe a primeira delas no lugar dele. Sem isso, os episódios antigos das partes esconderiam os que você mandou depois.
 
 ### Juntar em um arquivo só
 
