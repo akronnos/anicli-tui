@@ -12,7 +12,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/watch"
 )
@@ -149,7 +148,7 @@ func continueMAL(ctx context.Context, in io.Reader, out io.Writer, yes bool) err
 	if err != nil {
 		return err
 	}
-	entries, _ := catalog.LoadOrFetch(ctx, false, nil)
+	entries, _ := loadCatalog(ctx, false)
 	rels := mal.LoadRelationsCache()
 	matched := mal.MatchAgainstCatalogWithRelations(items, entries, rels)
 

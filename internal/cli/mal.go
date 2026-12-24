@@ -305,7 +305,7 @@ func uniqueMatchedFolders(matched []mal.MatchedAnime) []string {
 // matchingEntries is what titles are recognised by: the catalog, and the
 // folders on Anitsu that aren't in it yet.
 func matchingEntries(ctx context.Context, forceRefresh bool) []catalog.Entry {
-	entries, _ := catalog.LoadOrFetch(ctx, forceRefresh, nil)
+	entries, _ := loadCatalog(ctx, forceRefresh)
 	var listFn catalog.CloudListFunc
 	if client, _, err := requireClient(ctx); err == nil && client != nil {
 		listFn = anitsuCloudListFunc(client)
@@ -517,7 +517,7 @@ func newMALDownloadCmd() *cobra.Command {
 			}
 			var catEntries []catalog.Entry
 			if includeCovers || includeOST {
-				catEntries, _ = catalog.LoadOrFetch(ctx, false, nil)
+				catEntries, _ = loadCatalog(ctx, false)
 			}
 			plan := transfer.BuildPlanWithExtras(ctx, files, transfer.PlanExtrasOptions{
 				Client:        client,
@@ -628,7 +628,7 @@ func newMALStreamCmd() *cobra.Command {
 			reenc := reencFlags.resolve(cmd, settings)
 			var catEntries []catalog.Entry
 			if includeCovers || includeOST {
-				catEntries, _ = catalog.LoadOrFetch(ctx, false, nil)
+				catEntries, _ = loadCatalog(ctx, false)
 			}
 
 			var batches [][]string
@@ -706,7 +706,7 @@ func resolveMALIDArg(ctx context.Context, arg string) (int64, string, error) {
 	if id, err := strconv.ParseInt(strings.TrimSpace(arg), 10, 64); err == nil && id > 0 {
 		return id, fmt.Sprintf("MAL #%d", id), nil
 	}
-	entries, err := catalog.LoadOrFetch(ctx, false, nil)
+	entries, err := loadCatalog(ctx, false)
 	if err == nil {
 		// Try exact folder match first
 		clean := strings.ToLower(strings.Trim(arg, "/"))

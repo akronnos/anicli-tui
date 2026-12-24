@@ -188,7 +188,7 @@ func tryOptionalAnitsuClient(ctx context.Context) *anitsu.Client {
 	return client
 }
 
-func loadCombinedCatalogForTargets(ctx context.Context, targets []string, refresh bool, onProgress func(done, total int)) []catalog.Entry {
+func loadCombinedCatalogForTargets(ctx context.Context, targets []string, refresh bool) []catalog.Entry {
 	wantAnitsu := len(targets) == 0
 	wantWorldsub := len(targets) == 0
 	for _, t := range targets {
@@ -212,14 +212,10 @@ func loadCombinedCatalogForTargets(ctx context.Context, targets []string, refres
 	}
 	var anitsuEntries, wsEntries []catalog.Entry
 	if wantAnitsu {
-		anitsuEntries, _ = catalog.LoadOrFetch(ctx, refresh, onProgress)
+		anitsuEntries, _ = loadCatalog(ctx, refresh)
 	}
 	if wantWorldsub {
-		var pfn func(done, total int)
-		if !wantAnitsu {
-			pfn = onProgress
-		}
-		wsEntries, _ = catalog.LoadOrFetchWorldsub(ctx, refresh, pfn)
+		wsEntries, _ = loadWorldsub(ctx, refresh)
 	}
 	return catalog.MergeEntries(anitsuEntries, wsEntries)
 }
@@ -440,7 +436,7 @@ func newLsCmd() *cobra.Command {
 			var listing *anitsu.DirectoryListing
 			normWS := paths.NormalizeWorldsubTarget(remotePath)
 			if normWS == paths.WorldsubTargetPrefix || normWS == paths.WorldsubTargetPrefix+"/0:" || (remotePath == "" && client.IsPublicOnly()) {
-				entries, werr := catalog.LoadOrFetchWorldsub(cmd.Context(), false, nil)
+				entries, werr := loadWorldsub(cmd.Context(), false)
 				if werr != nil {
 					return werr
 				}
@@ -523,15 +519,15 @@ func newSearchCmd() *cobra.Command {
 				var entries []catalog.Entry
 				var err error
 				if worldsubOnly {
-					entries, err = catalog.LoadOrFetchWorldsub(ctx, refresh, nil)
+					entries, err = loadWorldsub(ctx, refresh)
 				} else {
-					entries, err = catalog.LoadOrFetch(ctx, refresh, nil)
+					entries, err = loadCatalog(ctx, refresh)
 					if err != nil {
 						if useLocal {
 							fmt.Fprintf(os.Stderr, "Aviso: catálogo Anitsu indisponível (%v)\n", err)
 						}
 					}
-					wsEntries, werr := catalog.LoadOrFetchWorldsub(ctx, refresh, nil)
+					wsEntries, werr := loadWorldsub(ctx, refresh)
 					if werr != nil && len(entries) == 0 {
 						err = werr
 					} else {
@@ -615,59 +611,6 @@ func newSearchCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&worldsubOnly, "worldsub", false, "Buscar apenas no catálogo World Cloud (worldfansub.xyz)")
 	cmd.Flags().BoolVar(&refresh, "refresh", false, "Atualizar cache do catálogo antes de buscar")
 	cmd.Flags().IntVar(&limit, "limit", 30, "Máximo de resultados exibidos (0 = todos)")
-	return cmd
-}
-
-func newCatalogCmd() *cobra.Command {
-	var (
-		letter       string
-		refresh      bool
-		worldsubOnly bool
-		limit        int
-	)
-	cmd := &cobra.Command{
-		Use:   "catalog",
-		Short: "Lista o catálogo de animes com metadados (Anitsu / World Cloud)",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			var (
-				entries []catalog.Entry
-				err     error
-			)
-			if worldsubOnly {
-				entries, err = catalog.LoadOrFetchWorldsub(cmd.Context(), refresh, func(done, total int) {
-					fmt.Fprintf(os.Stderr, "\rCarregando World Cloud: %d/%d", done, total)
-				})
-			} else {
-				entries, err = catalog.LoadOrFetch(cmd.Context(), refresh, func(done, total int) {
-					fmt.Fprintf(os.Stderr, "\rCarregando catálogo: %d/%d", done, total)
-				})
-			}
-			if err != nil {
-				return err
-			}
-			fmt.Fprintln(os.Stderr)
-			if letter != "" {
-				r := []rune(letter)[0]
-				entries = catalog.FilterByLetter(entries, r)
-			}
-			sort.Slice(entries, func(i, j int) bool {
-				return strings.ToLower(entries[i].Title) < strings.ToLower(entries[j].Title)
-			})
-			fmt.Printf("Catálogo: %d anime(s)\n", len(entries))
-			for i, e := range entries {
-				if limit > 0 && i >= limit {
-					fmt.Printf("... (mostrando %d de %d; use --limit 0 para todos)\n", limit, len(entries))
-					break
-				}
-				fmt.Printf("%4d. %s%s\n      %s\n", i+1, e.Title, formatCatalogMeta(e), e.Folder())
-			}
-			return nil
-		},
-	}
-	cmd.Flags().StringVar(&letter, "letter", "", "Filtrar por letra inicial (A-Z ou #)")
-	cmd.Flags().BoolVar(&refresh, "refresh", false, "Forçar atualização do cache do catálogo")
-	cmd.Flags().BoolVar(&worldsubOnly, "worldsub", false, "Listar o catálogo do World Cloud (worldfansub.xyz)")
-	cmd.Flags().IntVar(&limit, "limit", 40, "Máximo de itens exibidos (0 = todos)")
 	return cmd
 }
 
@@ -1210,7 +1153,7 @@ func newDownloadCmd() *cobra.Command {
 				}
 				var catEntries []catalog.Entry
 				if includeCovers || includeOST {
-					catEntries = loadCombinedCatalogForTargets(ctx, targets, false, nil)
+					catEntries = loadCombinedCatalogForTargets(ctx, targets, false)
 				}
 				renderer := NewProgressRenderer(os.Stderr)
 				tracker := transfer.NewTracker("Download", renderer.Update)
@@ -1260,7 +1203,7 @@ func newDownloadCmd() *cobra.Command {
 
 			var catEntries []catalog.Entry
 			if includeCovers || includeOST {
-				catEntries = loadCombinedCatalogForTargets(ctx, targets, false, nil)
+				catEntries = loadCombinedCatalogForTargets(ctx, targets, false)
 			}
 			plan := transfer.BuildPlanWithExtras(ctx, files, transfer.PlanExtrasOptions{
 				Client:        client,
@@ -1424,7 +1367,7 @@ func newStreamCmd() *cobra.Command {
 
 			var catEntries []catalog.Entry
 			if includeCovers || includeOST {
-				catEntries = loadCombinedCatalogForTargets(ctx, targets, false, nil)
+				catEntries = loadCombinedCatalogForTargets(ctx, targets, false)
 			}
 
 			// Decide batches: single combined container (default) or one per entry (--per-entry).
@@ -1753,7 +1696,7 @@ func newCoversCmd() *cobra.Command {
 			if outDir == "" {
 				outDir = settings.DownloadDir
 			}
-			entries := loadCombinedCatalogForTargets(ctx, targets, refresh, nil)
+			entries := loadCombinedCatalogForTargets(ctx, targets, refresh)
 			if len(entries) == 0 {
 				return errors.New("nenhum catálogo disponível para buscar capas")
 			}

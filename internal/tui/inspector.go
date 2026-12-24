@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"anicli-tui/internal/backup"
+	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
@@ -36,8 +37,23 @@ func (d *inspectorData) mark(k backup.Mark) {
 }
 
 // inspectorInfo gathers what the details panel shows for the focused item of
-// the current tab.
+// the current tab, and of its anime if it is one or the folder of one.
 func (m *Model) inspectorInfo() inspectorData {
+	d := m.focusInfo()
+	e, ok := m.focusedEntry()
+	if !ok {
+		return d
+	}
+	for _, f := range [][2]string{{"Tipo", catalog.TypeLabel(e.Type)}, {"Estúdio", strings.Join(e.Studios, ", ")}, {"Gêneros", strings.Join(e.GenreLabels(), ", ")}} {
+		if f[1] != "" {
+			d.fields = append(d.fields, f)
+		}
+	}
+	d.about = m.synopsis(e)
+	return d
+}
+
+func (m *Model) focusInfo() inspectorData {
 	d := inspectorData{progress: -1}
 	switch m.tab {
 	case TabBrowser:

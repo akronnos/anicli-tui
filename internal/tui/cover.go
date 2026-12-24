@@ -334,18 +334,11 @@ func (m *Model) coverIndex() {
 	byMAL := make(map[int64]catalog.Entry)
 	for _, src := range [][]catalog.Entry{m.catAll, m.wsAll} {
 		for _, e := range src {
-			if strings.TrimSpace(e.Image) == "" {
-				continue
+			if f := strings.ToLower(strings.Trim(e.Folder(), "/")); f != "" && !hasImage(byFolder[f]) {
+				byFolder[f] = e
 			}
-			if f := strings.ToLower(strings.Trim(e.Folder(), "/")); f != "" {
-				if _, dup := byFolder[f]; !dup {
-					byFolder[f] = e
-				}
-			}
-			if e.MALID > 0 {
-				if _, dup := byMAL[e.MALID]; !dup {
-					byMAL[e.MALID] = e
-				}
+			if e.MALID > 0 && !hasImage(byMAL[e.MALID]) {
+				byMAL[e.MALID] = e
 			}
 		}
 	}
@@ -358,7 +351,7 @@ func (m *Model) coverEntryForPath(p string) (catalog.Entry, bool) {
 	m.coverIndex()
 	segs := paths.SplitRemote(p)
 	for l := len(segs); l >= 1; l-- {
-		if e, ok := m.cover.byFolder[strings.ToLower(strings.Join(segs[:l], "/"))]; ok {
+		if e := m.cover.byFolder[strings.ToLower(strings.Join(segs[:l], "/"))]; hasImage(e) {
 			return e, true
 		}
 	}
@@ -366,13 +359,12 @@ func (m *Model) coverEntryForPath(p string) (catalog.Entry, bool) {
 }
 
 func (m *Model) coverEntryForMAL(id int64) (catalog.Entry, bool) {
-	if id <= 0 {
-		return catalog.Entry{}, false
-	}
 	m.coverIndex()
-	e, ok := m.cover.byMAL[id]
-	return e, ok
+	e := m.cover.byMAL[id]
+	return e, hasImage(e)
 }
+
+func hasImage(e catalog.Entry) bool { return strings.TrimSpace(e.Image) != "" }
 
 func entryCoverRef(e catalog.Entry) coverRef {
 	return coverRef{key: "url:" + e.Image, title: nonEmptyStr(e.Title, e.Name), entry: e, likely: true}
@@ -445,7 +437,7 @@ func (m *Model) focusedCoverRef() coverRef {
 
 	case TabCatalog:
 		if m.catCur >= 0 && m.catCur < len(m.catVis) {
-			if e := m.catVis[m.catCur]; strings.TrimSpace(e.Image) != "" {
+			if e := m.catVis[m.catCur]; hasImage(e) {
 				return entryCoverRef(e)
 			}
 		}
@@ -455,7 +447,7 @@ func (m *Model) focusedCoverRef() coverRef {
 			break
 		}
 		it := m.malVis[m.malCur]
-		if it.AnitsuEntry != nil && strings.TrimSpace(it.AnitsuEntry.Image) != "" {
+		if it.AnitsuEntry != nil && hasImage(*it.AnitsuEntry) {
 			return entryCoverRef(*it.AnitsuEntry)
 		}
 		if u := strings.TrimSpace(it.Item.Node.MainPicture.URL()); u != "" {

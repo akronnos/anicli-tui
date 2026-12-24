@@ -155,6 +155,12 @@ func (m *Model) handleModalWheel(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		} else {
 			m.backup.move(1)
 		}
+	case ModalCatFilter:
+		if up {
+			m.catPick.move(-1)
+		} else {
+			m.catPick.move(1)
+		}
 	case ModalTrash:
 		if up {
 			m.moveTrash(-1)

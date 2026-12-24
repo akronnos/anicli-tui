@@ -42,6 +42,11 @@ type Entry struct {
 	Score     *float64 `json:"score,omitempty"`
 	Episodes  *int64   `json:"episodes,omitempty"`
 	Image     string   `json:"image"`
+	Type      string   `json:"type,omitempty"`    // TV, Movie, OVA, ONA, Special…
+	Genres    []string `json:"genres,omitempty"`  // themes and audiences too, in English: see GenreLabel
+	Studios   []string `json:"studios,omitempty"` // that made it
+	Fame      int64    `json:"fame,omitempty"`    // its place among all, by how many people of MyAnimeList have it
+	About     int64    `json:"-"`                 // the ID that its synopsis has, if not its own
 }
 
 func (e Entry) Folder() string {
@@ -72,7 +77,7 @@ func (e Entry) AllTitles() []string {
 	return out
 }
 
-const cacheSchemaVersion = 3
+const cacheSchemaVersion = 4 // 4: type, genres, studios and fame, and the synopses
 
 type cacheFile struct {
 	Version   int     `json:"version,omitempty"`
@@ -89,7 +94,7 @@ func LoadCache(maxAge time.Duration) ([]Entry, bool) {
 	if err := json.Unmarshal(raw, &c); err != nil || len(c.Entries) == 0 {
 		return nil, false
 	}
-	// Trigger a one-time refresh if cache predates MALID extraction (unless stale fallback maxAge==0).
+	// Read again what an older version left (unless anything will do: maxAge 0).
 	if maxAge > 0 && c.Version < cacheSchemaVersion {
 		return nil, false
 	}
@@ -135,6 +140,7 @@ func Fetch(ctx context.Context, onProgress func(done, total int)) ([]Entry, erro
 func FetchFrom(ctx context.Context, workerBase string, onProgress func(done, total int)) ([]Entry, error) {
 	hc := &http.Client{Timeout: 90 * time.Second}
 	var out []Entry
+	synopses := make(map[int64]string)
 	base := strings.TrimRight(workerBase, "/")
 
 	for page := 1; page <= 50; page++ {
@@ -204,6 +210,12 @@ func FetchFrom(ctx context.Context, workerBase string, onProgress func(done, tot
 			} else if mp2, ok := asInt64(item["mal_id"]); ok {
 				malID = mp2
 			}
+			if s, _ := jikan["synopsis"].(string); s != "" {
+				if s = cleanSynopsis(s); s != "" {
+					synopses[id] = s
+				}
+			}
+			fame, _ := asInt64(jikan["popularity"])
 			p, _ := item["path"].(string)
 			out = append(out, Entry{
 				ID:        id,
@@ -216,6 +228,10 @@ func FetchFrom(ctx context.Context, workerBase string, onProgress func(done, tot
 				Score:     score,
 				Episodes:  episodes,
 				Image:     image,
+				Type:      nestedStr(jikan, "type"),
+				Genres:    genresOf(jikan),
+				Studios:   nestedNames(jikan, "studios"),
+				Fame:      fame,
 			})
 		}
 		total := body.Total
@@ -232,6 +248,7 @@ func FetchFrom(ctx context.Context, workerBase string, onProgress func(done, tot
 	if len(out) == 0 {
 		return nil, errors.New("catálogo vazio")
 	}
+	_ = saveSynopses(synopses)
 	_ = SaveCache(out)
 	return out, nil
 }

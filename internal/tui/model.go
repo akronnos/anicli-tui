@@ -85,6 +85,7 @@ const (
 	ModalPalette
 	ModalConfirm
 	ModalLeaving
+	ModalCatFilter
 	ModalPlay
 	ModalCover
 	ModalMux
@@ -308,6 +309,9 @@ type Model struct {
 	catAll       []catalog.Entry
 	catVis       []catalog.Entry
 	catLetter    rune // 0 = all
+	catPicked    catalog.Filter
+	catPick      catPick          // the window for that
+	synopses     map[int64]string // by catalog.Entry.ID
 	catCur       int
 	catOff       int
 	cloudLoading bool
@@ -1433,7 +1437,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.wsLoaded {
 			m.wsLoaded = true
 			m.wsLoading = false
-			m.wsAll = msg.wsEntries
+			m.wsAll = catalog.Borrow(msg.wsEntries, m.catAll)
 			m.filterCatalog()
 			if m.gSearchQuery != "" {
 				m.rebuildGlobalSearch()
@@ -1501,6 +1505,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		sort.Slice(m.catAll, func(i, j int) bool {
 			return strings.ToLower(m.catAll[i].Title) < strings.ToLower(m.catAll[j].Title)
 		})
+		m.wsAll = catalog.Borrow(m.wsAll, m.catAll)
 		m.filterCatalog()
 		if len(m.malRaw) > 0 {
 			m.rematchMAL()
@@ -1508,7 +1513,11 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.gSearchQuery != "" {
 			m.rebuildGlobalSearch()
 		}
-		return m, m.catalogChanged()
+		return m, tea.Batch(m.catalogChanged(), cmdLoadSynopses)
+
+	case msgSynopses:
+		m.synopses = msg.byID
+		return m, nil
 
 	case msgWorldsubCatalogLoaded:
 		m.wsLoading = false
@@ -1520,7 +1529,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.wsLoaded = true
-		m.wsAll = msg.entries
+		m.wsAll = catalog.Borrow(msg.entries, m.catAll)
 		m.filterCatalog()
 		if len(m.malRaw) > 0 {
 			m.rematchMAL()
@@ -2100,17 +2109,20 @@ func (m *Model) filterBrowser() {
 	}
 }
 
-func (m *Model) filterCatalog() {
+// catBase is the catalog by letter and by what was typed.
+func (m *Model) catBase() []catalog.Entry {
 	base := m.allCatalogEntries()
 	if m.catLetter != 0 {
 		base = catalog.FilterByLetter(base, m.catLetter)
 	}
-	q := strings.TrimSpace(m.catFilter)
-	if q != "" {
-		m.catVis = catalog.Search(base, q)
-	} else {
-		m.catVis = base
+	if q := strings.TrimSpace(m.catFilter); q != "" {
+		base = catalog.Search(base, q)
 	}
+	return base
+}
+
+func (m *Model) filterCatalog() {
+	m.catVis = m.catPicked.Pick(m.catBase())
 	if m.catCur >= len(m.catVis) {
 		m.catCur = max(0, len(m.catVis)-1)
 	}
@@ -2874,7 +2886,11 @@ func (m *Model) handleCatalogKey(key string) (tea.Model, tea.Cmd) {
 			m.catFilter = ""
 			m.filterInput.SetValue("")
 			m.filterCatalog()
+		} else if m.catPicked.String() != "" {
+			m.clearCatPicked()
 		}
+	case "f":
+		m.openCatFilter()
 	case "[":
 		m.cycleCatalogLetter(-1)
 	case "]":
@@ -3578,6 +3594,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleConfirmKey(msg)
 	case ModalLeaving:
 		return m, m.handleLeavingKey(key)
+	case ModalCatFilter:
+		return m.handleCatFilterKey(msg)
 	case ModalPalette:
 		return m.handlePaletteKey(msg)
 	case ModalPlay:

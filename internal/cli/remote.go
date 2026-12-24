@@ -344,7 +344,7 @@ func newRemoteRestoreCmd() *cobra.Command {
 				catEntries []catalog.Entry
 			)
 			if includeCovers || includeOST {
-				catEntries = loadCombinedCatalogForTargets(ctx, []string{"remote:" + target}, false, nil)
+				catEntries = loadCombinedCatalogForTargets(ctx, []string{"remote:" + target}, false)
 			}
 			if includeOST {
 				client = tryOptionalAnitsuClient(ctx)
@@ -473,7 +473,7 @@ func newRemoteExtrasCmd() *cobra.Command {
 				}
 			}
 
-			catEntries := loadCombinedCatalogForTargets(ctx, resolvedTargets, refresh, nil)
+			catEntries := loadCombinedCatalogForTargets(ctx, resolvedTargets, refresh)
 			var client *anitsu.Client
 			if includeOST {
 				client = tryOptionalAnitsuClient(ctx)

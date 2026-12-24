@@ -275,7 +275,7 @@ func (f *cliMuxFlags) prepare(ctx context.Context, cmd *cobra.Command, settings 
 	var cat []catalog.Entry
 	if covers || len(needs.Anitsu) > 0 || needs.Torrent {
 		status.Set("Carregando catálogo...")
-		cat = loadCombinedCatalogForTargets(ctx, f.video, false, nil)
+		cat = loadCombinedCatalogForTargets(ctx, f.video, false)
 	}
 	plan, err = mux.Prepare(ctx, mux.Options{
 		Video:         f.video,

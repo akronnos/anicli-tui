@@ -53,6 +53,7 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
   - **Predefinições** guardam quais faixas tirar de cada fonte; `dual` já vem pronta (áudio japonês do vídeo, português da outra fonte e as legendas das duas), e na TUI só resta escolher os dois itens.
 - **Comparar fontes (`anicli compare` / tecla `F`)**: mostra o que cada versão de um anime oferece (vídeo, áudios, legendas, episódios, tamanho e nota), lendo um episódio de cada uma, inclusive de torrents. Também acha outras versões no Nyaa e no AnimeTosho e sugere o que juntar com o `mux`. [Como funciona](#comparar-fontes).
 - **Situação do backup (`anicli backup` / tecla `D`)**: compara o que há nos `.tar.enc` com a sua lista do MyAnimeList e mostra o que você completou e não guardou, as temporadas e os episódios que faltam, e o que está guardado duas vezes, igual ou em outra versão. O que já está no backup ganha um `☁` no Acervo, no Catálogo, na busca e na aba MAL. [Como funciona](#situação-do-backup).
+- **Catálogo por gênero e estúdio (`f` em `3 Catálogo` / `anicli catalog`)**: escolhe animes por gênero, estúdio, tipo, ano e nota, e mostra do que cada um trata (`I`, em qualquer aba). [Como funciona](#escolher-no-catálogo).
 - **Integração MyAnimeList (`anicli mal` / aba `[4] MAL`)**:
   - OAuth2 PKCE + cruzamento multi-camada entre sua lista MAL, títulos alternativos e relações de franquia Jikan (continuações, filmes, OVAs, especiais) e o índice de pastas na nuvem (`cloud_folders.json`); inclui filtros por status (`a`/`p`/`C`/`h`/`x`/`t`), ordenação (`S`), filtro Anitsu/Local (`o`/`O`), exportação (`E`) e edição direta (`m` / `anicli mal update`).
 - **Inspeção e Tamanho (`anicli inspect` / `anicli size`)**:
@@ -108,6 +109,9 @@ GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
 ./anicli ls "Animes/Letra R/Re-Zero"
 ./anicli ls worldsub:
 ./anicli search "re:zero"
+./anicli catalog --genre comédia --genre romance --score 8 --sort nota
+./anicli catalog --studio ghibli --synopsis                     # um pedaço do nome basta; --genres e --studios listam todos
+./anicli catalog info frieren                                   # sinopse (em inglês), gêneros, estúdio, ano e nota
 ./anicli catalog --worldsub --refresh
 
 # Baixar ou transmitir direto do World Cloud sem precisar de login Anitsu
@@ -256,11 +260,11 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `Enter` / `→` / `Bksp` / `←` | Entrar na pasta (ou abrir no Acervo / Peek no Nyaa) / voltar restaurando cursor na pasta anterior |
 | `Espaço` / `a` / `c` / `e` | Marcar item (Anitsu/Remoto/Local) / marcar todos / limpar seleção / Gerenciador de Seleção |
 | `o` / `O` | Abrir local exato da pasta/arquivo no Acervo (ou filtrar/localizar na aba `MAL`) |
-| `/` ou `Ctrl+F` / `f` | Busca global (catálogo + nuvem) / filtrar lista ou pasta atual (`f`) |
+| `/` ou `Ctrl+F` / `f` | Busca global (catálogo + nuvem) / filtrar lista ou pasta atual (`f`). Em `Catálogo`, `/` filtra pelo nome, e `f` por gênero, estúdio, ano, nota… (veja [abaixo](#escolher-no-catálogo)) |
 | `N` / `t` *(Buscar)* | Buscar torrents no Nyaa (`p`/`Enter` espia arquivos; `+`/`s` no Peek adiciona/envia) |
 | `A` / `Ctrl+S` *(Buscar)* | Buscar no AnimeTosho (`Ctrl+S` alterna Anitsu → Nyaa → AnimeTosho; `t` volta ao Anitsu e reabre o último site de torrents); na lista: `K` ordena, `a` lista todas as releases do anime (AniDB), `]`/`[` paginam, `r` refaz sem cache |
 | `U` / `7` | Abrir aba `Local` para navegar e selecionar arquivos/pastas locais |
-| `i` / `I` / `z` | Inspecionar vídeo + nota (Anitsu, Remoto, Peek e Seleção) / texto completo (`I`) / tamanho (`z`) |
+| `i` / `I` / `z` | Inspecionar vídeo + nota (Anitsu, Remoto, Peek e Seleção) / tudo do item em foco, com a sinopse do anime (`I`) / tamanho (`z`) |
 | `V` | Ver a capa do anime em foco ampliada (`↑↓`/roda do mouse: anterior/próximo; `Esc` ou `V` fecha) |
 | `L` / `Tab` *(Seleção)* · `Ctrl+L` *(D/S)* | Editor em árvore de layout (`n` nova pasta, `r` renomear, `m` mover, `u` subir nível, `W` agrupar, `R` restaurar) |
 | `n` / `R` *(Local/Remoto)* | Criar nova pasta / renomear arquivo ou pasta no disco local ou remoto rclone |
@@ -287,6 +291,15 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `?` / `Esc` / `q` | Ajuda completa (gerada dos atalhos, aba atual primeiro) / limpar filtro ou fechar modal / sair (pede confirmação se houver transferência ativa) |
 
 Ações destrutivas — sair com transferência ativa, sair da conta, excluir lista e cancelar transferência em andamento — abrem um diálogo de confirmação (`S` confirma, `N`/`Esc` volta; o botão seguro vem focado). Em telas a partir de 72 colunas, um painel **Detalhes** à direita mostra o item em foco (capa, tamanho, caminho, progresso, notas) e as ações da aba. Mouse/toque: toque numa aba, linha, pílula do MAL, dica do rodapé, no contador de seleção ou na capa (abre ampliada); toque duplo abre/ativa.
+
+## Escolher no catálogo
+
+O catálogo do Anitsu já vem com o que o MyAnimeList diz de cada anime: gêneros, estúdio, tipo, ano, nota e sinopse.
+
+- **Escolher**: `f` em `3 Catálogo` abre a janela de filtros. Entre em *Gênero* ou *Estúdio* e digite para achar o que procura; os gêneros incluem temas (Escola, Isekai, Viagem no tempo) e públicos (Shounen, Josei). Marcar vários gêneros pede todos eles; vários estúdios, tipos ou anos, qualquer um. O número ao lado de cada opção diz quantos animes sobram com ela. Dá para combinar com `/` (nome) e com as letras, e mudar a ordem para nota, ano ou popularidade. `Esc` na lista limpa o filtro.
+- **Do que trata**: `I`, em qualquer aba, mostra a sinopse do anime em foco, mesmo que o item seja um episódio, um contêiner do backup ou um torrent. Ela está em inglês, como no MyAnimeList. Em telas largas, o começo dela aparece no painel **Detalhes**.
+- **No terminal**: `anicli catalog --genre … --studio … --type … --year … --score … --sort …`, com `--synopsis` para ler as sinopses, e `anicli catalog info <anime>` para um só.
+- **O que falta**: cerca de 3% dos animes vieram sem gênero, e um filtro por gênero não os mostra. O World Cloud não informa nada disso: o aniCLI usa os dados do mesmo anime no catálogo do Anitsu, e os que não existem lá (perto de um quarto) ficam sem.
 
 ## Reprodução em players externos
 

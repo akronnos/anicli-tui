@@ -240,7 +240,7 @@ func newTorrentDownloadCmd(spec torrentSiteCLI) *cobra.Command {
 			}
 			var catEntries []catalog.Entry
 			if includeCovers || includeOST {
-				catEntries, _ = catalog.LoadOrFetch(ctx, false, nil)
+				catEntries, _ = loadCatalog(ctx, false)
 			}
 
 			targets := spec.normalize(args, selectPaths)
@@ -355,7 +355,7 @@ func newTorrentStreamCmd(spec torrentSiteCLI) *cobra.Command {
 			}
 			var catEntries []catalog.Entry
 			if includeCovers || includeOST {
-				catEntries, _ = catalog.LoadOrFetch(ctx, false, nil)
+				catEntries, _ = loadCatalog(ctx, false)
 			}
 
 			targets := spec.normalize(args, selectPaths)

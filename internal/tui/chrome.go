@@ -659,6 +659,7 @@ type inspectorData struct {
 	path      string
 	note      []string
 	noteErr   bool
+	about     string  // what the anime is about: as much as there is room for
 	progress  float64 // < 0: none
 	progColor lipgloss.TerminalColor
 }
@@ -747,9 +748,24 @@ func (m *Model) viewInspector(w, h int) string {
 				}
 			}
 		}
+		var about []string
+		for p := range strings.SplitSeq(d.about, "\n") {
+			if p != "" {
+				about = append(about, strings.Split(wrapWords(p, innerW), "\n")...)
+			}
+		}
 		// The poster heads the panel, sized to the room the details leave.
-		if cover := m.inspectorCover(coverRef, innerW, bodyH, len(top)); cover != nil {
+		if cover := m.inspectorCover(coverRef, innerW, bodyH, len(top)+min(len(about)+1, 8)); cover != nil {
 			top = append(cover, top...)
+		}
+		if room := bodyH - len(top) - 1; len(about) > 0 && room > 1 {
+			top = append(top, "")
+			if len(about) > room {
+				about = append(about[:room-1], "… (I mostra tudo)")
+			}
+			for _, l := range about {
+				top = append(top, styleMuted.Render(l))
+			}
 		}
 	} else {
 		top = append(top, styleMuted.Render("Nada em foco."))

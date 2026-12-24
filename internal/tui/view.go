@@ -304,6 +304,7 @@ func (m *Model) viewCatalogList(w, h int) string {
 	if fl, ok := m.filterLine(w, m.filterActive && m.tab == TabCatalog, m.catFilter); ok {
 		topLines = append(topLines, fl)
 	}
+	topLines = append(topLines, m.catPickedLine(w)...)
 
 	previewBlock, previewH := m.focusedPreviewBlock(w, h, len(topLines), func() (string, string, string) {
 		if len(m.catVis) == 0 || m.catCur >= len(m.catVis) {
@@ -321,6 +322,10 @@ func (m *Model) viewCatalogList(w, h int) string {
 				}
 			}
 		}
+		if g := e.GenreLabels(); len(g) > 0 {
+			g = g[:min(3, len(g))]
+			meta = joinDots(meta, strings.Join(g, ", "))
+		}
 		return e.Title, withMark(m.animeMark(e.Folder(), e.MALID, e.Title, e.Year), meta), e.Folder()
 	})
 
@@ -337,6 +342,9 @@ func (m *Model) viewCatalogList(w, h int) string {
 		m.catOff = m.catCur - visibleRows + 1
 	}
 	detail := fmt.Sprintf("[%s] %d", letterTag, len(m.catVis))
+	if m.catPicked.Empty() {
+		detail += " · f gêneros"
+	}
 	if w >= 52 {
 		detail += " · [ ] letra"
 	}
@@ -860,13 +868,9 @@ func (m *Model) focusedItemDetails() (title, meta, fullPath string) {
 	case TabCatalog:
 		if len(m.catVis) > 0 && m.catCur < len(m.catVis) {
 			e := m.catVis[m.catCur]
-			meta := formatCatalogEntryMeta(e)
+			meta := joinDots(catalog.TypeLabel(e.Type), formatCatalogEntryMeta(e))
 			if paths.IsWorldsubTarget(e.Folder()) {
-				if meta != "" {
-					meta = "WORLD · " + meta
-				} else {
-					meta = "WORLD"
-				}
+				meta = joinDots("WORLD", meta)
 			}
 			if m.malConnected {
 				if mit, ok := m.malIndex.Lookup(e.MALID, e.Folder()); ok {
@@ -968,6 +972,9 @@ func (m *Model) openTabFullDetails() {
 	lines := []string{"Título / Nome:", title}
 	if meta != "" {
 		lines = append(lines, "", "Info:", meta)
+	}
+	if e, ok := m.focusedAnime(); ok {
+		lines = append(lines, m.animeLines(e, title)...)
 	}
 	if fullPath != "" && fullPath != title {
 		lines = append(lines, "", "Caminho / Alvo:")
@@ -1110,6 +1117,8 @@ func (m *Model) viewModal(w, h int) string {
 	case ModalCover:
 		return m.viewCoverModal(w, h)
 
+	case ModalCatFilter:
+		return m.viewCatFilterModal(w, h, boxW, innerW)
 	case ModalLeaving:
 		return m.viewLeavingModal(w, h, boxW, innerW)
 	case ModalConfirm:
