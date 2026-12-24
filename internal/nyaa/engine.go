@@ -354,6 +354,7 @@ func NewSession(stageDir string, opts SessionOptions) (*Session, error) {
 	})}
 
 	cfg := BuildClientConfig(stor, opts)
+	cfg.DialForPeerConns = opts.EnableUTP // which has dialers of its own (dial.go)
 	known, skips := newKnownPeers(cfg), newSkips(cfg)
 
 	cl, err := torrent.NewClient(cfg)
@@ -361,6 +362,11 @@ func NewSession(stageDir string, opts SessionOptions) (*Session, error) {
 		_ = stor.Close()
 		stage.release(false, true)
 		return nil, fmt.Errorf("iniciar cliente BitTorrent: %w", err)
+	}
+	if !cfg.DialForPeerConns {
+		for _, d := range peerDialers() {
+			cl.AddDialer(d)
+		}
 	}
 	failCtx, setFailure := context.WithCancelCause(context.Background())
 	return &Session{

@@ -61,6 +61,13 @@ func CallPeersAfter(d time.Duration) (restore func()) {
 	return func() { callEvery, callPause = a, b }
 }
 
+// WallClock changes what the time is on the computer's clock.
+func WallClock(now func() time.Time) (restore func()) {
+	old := wallClock
+	wallClock = now
+	return func() { wallClock = old }
+}
+
 // Stayed has it that who hung up had been there for long, so that nothing but
 // having to ask for something keeps them from being called at once.
 func (p *Playback) Stayed() { p.eachKnown(func(k *knownPeer) { k.calls = 0 }) }

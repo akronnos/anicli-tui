@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -178,4 +179,51 @@ func TestPeersAreCalledAgainOnceCutOff(t *testing.T) {
 			}
 		}
 	})
+}
+
+// While the computer slept, its peers hung up or their routers forgot about it,
+// and nothing tells. It doesn't wait to find out, unless it was a short nap.
+func TestWakingUp(t *testing.T) {
+	var slept atomic.Int64
+	t.Cleanup(nyaa.WallClock(func() time.Time { return time.Now().Round(0).Add(time.Duration(slept.Load())) }))
+	t.Cleanup(nyaa.CallPeersAfter(50 * time.Millisecond))
+	s := newFarSwarm(t, mib, []int64{200 * mib}, farPeers(3, 4*mib, 5*time.Millisecond, 20*time.Millisecond)...)
+	pb := playFar(t, nyaa.PlaybackOptions{}, s)
+	r := openFile(t, pb, 0)
+	defer r.Close()
+	readAt(t, r, 0, 0, mib)
+	calls := func(n int) func() bool {
+		return func() (ok bool) {
+			ok = true
+			s.each(func(_ int, p *farPeer) { ok = ok && len(p.conns) == n })
+			return ok
+		}
+	}
+	until(t, "all are there", calls(1))
+	slept.Add(int64(50 * time.Second))
+	time.Sleep(300 * time.Millisecond)
+	if !calls(1)() {
+		t.Error("it hung up after a nap")
+	}
+	for i := range int64(2) {
+		for _, p := range s.peers {
+			p.loses()
+		}
+		slept.Add(int64(2 * time.Minute))
+		until(t, "all are called again", calls(int(i)+2))
+		readAt(t, r, 0, 60*mib*(i+1), 2*mib)
+	}
+
+	// Also one that was called in vain for a while, which otherwise has to wait
+	// longer each time.
+	gone := s.peers[0]
+	gone.isAway(true)
+	until(t, "it is seldom called", func() bool { return gone.waited() > time.Second })
+	gone.isAway(false)
+	slept.Add(int64(2 * time.Minute))
+	at := time.Now()
+	until(t, "all are called again", calls(4))
+	if took := time.Since(at); took > 1500*time.Millisecond {
+		t.Errorf("it was only called after %s", took)
+	}
 }

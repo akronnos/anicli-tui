@@ -31,10 +31,15 @@ type farPeer struct {
 
 	ln      net.Listener
 	mu      sync.Mutex
-	conns   []net.Conn
-	asked   []asked // in that order
+	conns   []net.Conn // that began with a greeting
+	lost    int        // the first ones of them: nothing gets through any more
+	asked   []asked    // in that order
 	cancels int
 	waiting int // what it still has to send
+
+	away  bool      // takes no calls
+	tried time.Time // when it was called last, while away
+	gap   time.Duration
 }
 
 func farPeers(n int, rate float64, delay, ahead time.Duration) (all []*farPeer) {
@@ -95,9 +100,6 @@ func newFarSwarm(t *testing.T, piece int64, files []int64, peers ...*farPeer) *f
 				if err != nil {
 					return
 				}
-				p.mu.Lock()
-				p.conns = append(p.conns, c)
-				p.mu.Unlock()
 				go p.serve(c, s)
 			}
 		}()
@@ -154,17 +156,67 @@ func (p *farPeer) hangUp() {
 	}
 }
 
+// loses has nothing get through any more to and from who is connected now, and
+// nobody is told that.
+func (p *farPeer) loses() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lost = len(p.conns)
+}
+
+// isAway has it hang up on all and take no more calls, or be there again.
+func (p *farPeer) isAway(away bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.away, p.tried, p.gap = away, time.Now(), 0
+	for _, c := range p.conns {
+		if away {
+			_ = c.Close()
+		}
+	}
+}
+
+// waited is the longest time between two calls since it went away.
+func (p *farPeer) waited() time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.gap
+}
+
+// takes reports whether it takes a call.
+func (p *farPeer) takes() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.away {
+		now := time.Now()
+		p.gap, p.tried = max(p.gap, now.Sub(p.tried)), now
+	}
+	return !p.away
+}
+
+func (p *farPeer) reaches(c net.Conn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !slices.Contains(p.conns[:p.lost], c)
+}
+
 func (p *farPeer) serve(c net.Conn, s *farSwarm) {
 	defer c.Close()
+	if !p.takes() {
+		return
+	}
 	ih := s.mi.HashInfoBytes()
 	id := [20]byte{'-', 'q', 'B', '5', '3', '1', '0', '-'}
 	copy(id[8:], c.LocalAddr().String())
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	res, err := pp.Handshake(ctx, c, &ih, id, pp.NewPeerExtensionBytes(pp.ExtensionBitFast, pp.ExtensionBitLtep))
-	if err != nil {
+	if err != nil { // the client tries it encrypted first, which this doesn't know
 		return
 	}
+	p.mu.Lock()
+	p.conns = append(p.conns, c)
+	p.mu.Unlock()
 	type timed struct {
 		at  time.Time
 		msg pp.Message
@@ -175,7 +227,9 @@ func (p *farPeer) serve(c net.Conn, s *farSwarm) {
 			select {
 			case m := <-out:
 				time.Sleep(time.Until(m.at))
-				_, _ = c.Write(m.msg.MustMarshalBinary())
+				if p.reaches(c) {
+					_, _ = c.Write(m.msg.MustMarshalBinary())
+				}
 			case <-ctx.Done():
 				return
 			}
@@ -277,7 +331,7 @@ func (p *farPeer) serve(c net.Conn, s *farSwarm) {
 		if d.Decode(&m) != nil {
 			return
 		}
-		if !m.Keepalive {
+		if !m.Keepalive && p.reaches(c) {
 			in <- timed{time.Now().Add(p.delay), m}
 		}
 	}

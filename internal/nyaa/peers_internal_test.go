@@ -47,7 +47,7 @@ func TestWhenPeersAreCalledAgain(t *testing.T) {
 			t.Errorf("called while it is there: %v", at)
 		}
 		c.leave(1)
-		if at := c.calls(5 * time.Minute); !slices.Equal(at, []int{0, 5, 15, 35, 75, 135, 195, 255}) {
+		if at := c.calls(time.Minute); !slices.Equal(at, []int{0, 5, 15, 25, 35, 45, 55}) {
 			t.Errorf("with nobody else there: called after %v seconds", at)
 		}
 		c.come(1)
@@ -69,6 +69,10 @@ func TestWhenPeersAreCalledAgain(t *testing.T) {
 		if at := c.calls(24 * time.Hour); len(at) != 24*6 {
 			t.Errorf("called %d times in a day", len(at))
 		}
+		c.come(3)                                    // which says nothing of the first one
+		if at := c.calls(time.Minute); len(at) > 1 { // it may be its turn
+			t.Errorf("once another one came: called after %v seconds", at)
+		}
 	})
 	t.Run("who hangs up soon", func(t *testing.T) {
 		c := newCallTest()
@@ -79,6 +83,59 @@ func TestWhenPeersAreCalledAgain(t *testing.T) {
 			if at := c.calls(time.Duration(want+1) * time.Second); !slices.Equal(at, []int{want}) {
 				t.Errorf("time %d: called after %v seconds, not %d", i+1, at, want)
 			}
+		}
+	})
+	t.Run("while the network is away", func(t *testing.T) {
+		const n = 30
+		c := newCallTest()
+		count := func() (sum int) {
+			for _, p := range c.of[nil] {
+				sum += p.calls
+			}
+			return sum
+		}
+		for i := range n {
+			c.come(i)
+		}
+		c.come(n)
+		c.now = c.now.Add(callStay - time.Second)
+		c.leave(n) // it never stays
+		c.now = c.now.Add(time.Second)
+		for i := range n {
+			c.leave(i)
+		}
+		c.calls(30 * time.Second)
+		for range 60 { // a few are always tried
+			before := count()
+			if c.calls(11 * time.Second); count()-before < callFew {
+				t.Fatalf("only %d were called in ten seconds", count()-before)
+			}
+		}
+		if sum := count(); sum > n*(5+11+3*2)+60*callFew*2 {
+			t.Errorf("%d calls in eleven minutes", sum)
+		}
+		c.now = c.now.Add(time.Second)
+		c.call(c.gone(nil, c.now), c.now)
+		c.come(7)
+		if who := c.gone(nil, c.now); len(who) != n-1 {
+			t.Errorf("once one is back, %d of the others are called", len(who))
+		}
+		// If they hang up at once, it takes longer each time all the same.
+		c.leave(7)
+		last, made := 0, 0
+		for i := range 40 {
+			if who := c.gone(nil, c.now); len(who) > 0 {
+				last, made = i, made+len(who)
+				c.call(who, c.now)
+				for _, p := range who {
+					c.came(nil, p.PeerInfo, c.now)
+					c.left(nil, p.Addr.String(), c.now)
+				}
+			}
+			c.now = c.now.Add(time.Second)
+		}
+		if made > 5*n || last < 15 {
+			t.Errorf("%d calls to who hangs up at once in 40 seconds, the last after %d", made, last)
 		}
 	})
 	t.Run("nobody while there are enough", func(t *testing.T) {
