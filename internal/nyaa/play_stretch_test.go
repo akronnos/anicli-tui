@@ -228,9 +228,6 @@ func TestAStretchStartsSoonAfterAJump(t *testing.T) {
 		p.soon(fmt.Sprintf("the jump to %d MiB", at), func() { p.from(r, 0, at*mib, 100<<10) })
 		time.Sleep(50 * time.Millisecond)
 	}
-	// Only whole pieces can be deleted, so none stay there in part.
-	p.seed.SetRateLimiters(nil, nil)
-	p.until("the pieces that came in part are whole", func() bool { return p.Files[0].Parts() == 0 })
 }
 
 // The disk is looked at when a player goes on, however fast that is, and when
@@ -297,6 +294,30 @@ func TestAfterAStretchThePlayerComesFirst(t *testing.T) {
 	}
 }
 
+// Every jump leaves pieces behind that came in part. They make room too.
+func TestAStretchDeletesWhatCameInPart(t *testing.T) {
+	t.Cleanup(nyaa.LookAtTheDiskEvery(5 * time.Millisecond))
+	t.Cleanup(nyaa.LeaveFree(left))
+	t.Cleanup(nyaa.Stretch(2*mib, 4*mib, mib, 256<<10))
+	d := newSmallDisk(t, disk)
+	s := newFarSwarm(t, 2*mib, []int64{240 * mib}, farPeers(3, 8*mib, 2*time.Millisecond, 20*time.Millisecond)...)
+	pb := playFar(t, nyaa.PlaybackOptions{TempDir: d.dir, MustFit: true}, s)
+	r := openFile(t, pb, 0)
+	defer r.Close()
+	most := 0
+	for at := int64(0); at < 200*mib; at += 5 * mib {
+		readAt(t, r, 0, at, 200<<10)
+		most = max(most, pb.Files[0].Parts())
+	}
+	if most < 5 {
+		t.Errorf("only %d pieces were there in part", most)
+	}
+	readAt(t, r, 0, 200*mib, 40*mib)
+	if n := d.taken(""); n > disk {
+		t.Errorf("%d bytes are on a disk of %d", n, disk)
+	}
+}
+
 // Two episodes that are played at the same time share the disk.
 func TestTwoStretches(t *testing.T) {
 	d, p := openStretch(t, 40*mib, 40*mib)
@@ -349,14 +370,13 @@ func TestAStretchOnADiskThatFillsUp(t *testing.T) {
 	p.next(r, 0, 35*mib, 5*mib)
 
 	d.size.Store(0)
-	p.until("nothing more comes", func() bool {
-		return strings.HasPrefix(p.Trouble(), "disco quase cheio: só toca o que já baixou. Falta baixar ")
-	})
+	const full = "disco quase cheio: só toca o que já baixou. Falta baixar "
+	p.until("nothing more comes", func() bool { return strings.HasPrefix(p.Trouble(), full) })
 	if s := p.Status(); strings.Contains(s, "cabe") || strings.Contains(s, "cheio") {
 		t.Errorf("both say it: %s", s)
 	}
 	got, err := io.ReadAll(r)
-	if err == nil || err.Error() != p.Trouble() {
+	if err == nil || !strings.HasPrefix(err.Error(), full) { // how much, a piece that was on its way may change
 		t.Errorf("it ended with %v", err)
 	}
 

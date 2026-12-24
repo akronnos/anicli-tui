@@ -3,6 +3,9 @@ package nyaa
 import (
 	"errors"
 	"time"
+
+	"github.com/anacrolix/torrent"
+	typedRoaring "github.com/anacrolix/torrent/typed-roaring"
 )
 
 // LookAtTheDiskEvery changes how often downloads do it, and what is played.
@@ -114,4 +117,68 @@ func (pf *PlaybackFile) Has(from, to int64) bool {
 		}
 	}
 	return true
+}
+
+// Wanted tells of each piece whether it is to be fetched now, or is there.
+func (pf *PlaybackFile) Wanted() (all []bool) {
+	for _, p := range pf.pieces() {
+		all = append(all, p.Complete || p.Priority > torrent.PiecePriorityNone)
+	}
+	return all
+}
+
+// Jumps changes how long it takes after a jump until all of a file is asked
+// for. After half of that, more may be taken back.
+func Jumps(d time.Duration) (restore func()) {
+	a, b := jumpFor, jumpRest
+	jumpFor, jumpRest = d, d/2
+	return func() { jumpFor, jumpRest = a, b }
+}
+
+// SkipFrom changes how many chunks have to come before a player in its piece
+// for them to be skipped.
+// They come a little after nobody reads there any more.
+func SkipFrom(n int64, linger time.Duration) (restore func()) {
+	a, b := skipLeast, skipLinger
+	skipLeast, skipLinger = n, linger
+	return func() { skipLeast, skipLinger = a, b }
+}
+
+// NoNote has it that the client's note of what came can't be found.
+func NoNote() (restore func()) {
+	noteOf = func(*torrent.Torrent) *typedRoaring.Bitmap[torrent.RequestIndex] { return nil }
+	return func() { noteOf = findNote }
+}
+
+// Failed is how many pieces weren't what they should be.
+func (p *Playback) Failed() (n int64) {
+	for _, t := range p.torrents {
+		st := t.Stats()
+		n += st.PiecesDirtiedBad.Int64()
+	}
+	return n
+}
+
+// Skipped is how many chunks are skipped now.
+func (p *Playback) Skipped() (n int) {
+	p.sess.skips.mu.Lock()
+	defer p.sess.skips.mu.Unlock()
+	for _, k := range p.sess.skips.of {
+		for _, chunks := range k.pieces {
+			n += len(chunks)
+		}
+	}
+	return n
+}
+
+// Taken is how often something was taken back.
+func (p *Playback) Taken() int64 { return p.takes.Load() / 2 }
+
+// Wasted is how many chunks came that weren't needed, or not any more.
+func (p *Playback) Wasted() (n int64) {
+	for _, t := range p.torrents {
+		st := t.Stats()
+		n += st.ChunksReadWasted.Int64()
+	}
+	return n
 }

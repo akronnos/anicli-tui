@@ -46,12 +46,12 @@ func (s dropStorage) OpenTorrent(ctx context.Context, info *metainfo.Info, ih me
 type dropped struct {
 	mu     sync.RWMutex // reads share it, and wait while something is deleted
 	pieces map[int]bool
-	told   atomic.Pointer[told] // while askAgain runs
+	told   atomic.Pointer[told] // while askAgain or dropPieces runs
 }
 
-// told is what the client hears about a piece instead of the truth.
+// told is what the client hears about some pieces instead of the truth.
 type told struct {
-	i int
+	pieces []int
 	storage.Completion
 }
 
@@ -87,15 +87,19 @@ func (p dropPiece) WriteAt(b []byte, off int64) (int, error) {
 	return p.storedPiece.WriteAt(b, off)
 }
 
-// MarkComplete also gives a file its final name if this was the last piece.
+// MarkComplete also gives a file its final name if this was the last piece. The
+// piece may have been deleted while it was checked.
 func (p dropPiece) MarkComplete() error {
 	p.d.mu.RLock()
 	defer p.d.mu.RUnlock()
+	if p.d.pieces[p.i] {
+		return errDropped
+	}
 	return p.storedPiece.MarkComplete()
 }
 
 func (p dropPiece) Completion() storage.Completion {
-	if t := p.d.told.Load(); t != nil && t.i == p.i {
+	if t := p.d.told.Load(); t != nil && slices.Contains(t.pieces, p.i) {
 		return t.Completion
 	}
 	return p.storedPiece.Completion()
@@ -109,7 +113,7 @@ func (p dropPiece) Completion() storage.Completion {
 func askAgain(pc torrent.Piece) {
 	p := pc.Storage().PieceImpl.(dropPiece)
 	for _, c := range []storage.Completion{{}, {Ok: true}} {
-		p.d.told.Store(&told{p.i, c})
+		p.d.told.Store(&told{[]int{p.i}, c})
 		pc.UpdateCompletion()
 	}
 	p.d.told.Store(nil)
@@ -130,8 +134,9 @@ func (s *Session) dropFileData(t *torrent.Torrent, f *torrent.File, kept func(*t
 	s.dropPieces(t, f, slices.Collect(f.PieceIndices()), kept)
 }
 
-// dropPieces does so with some pieces of f, in any order. Where the disk can't
-// free a part of a file, that takes all of them.
+// dropPieces does so with some pieces of f, in any order, also with what came of
+// those that aren't whole. Where the disk can't free a part of a file, that
+// takes all of them.
 func (s *Session) dropPieces(t *torrent.Torrent, f *torrent.File, pieces []int, kept func(*torrent.File) bool) {
 	p := s.LocalDiskPath(t, f)
 	_, err := os.Stat(p)
@@ -150,6 +155,7 @@ func (s *Session) dropPieces(t *torrent.Torrent, f *torrent.File, pieces []int, 
 	}
 	var gone []extent
 	var found []torrent.Piece
+	var parts []int // of those, the ones that aren't whole
 	var stored []dropPiece
 	slices.Sort(pieces)
 	for _, i := range pieces {
@@ -160,8 +166,11 @@ func (s *Session) dropPieces(t *torrent.Torrent, f *torrent.File, pieces []int, 
 			at := within(e, o)
 			return o != f && at.from < at.to && kept(o)
 		})
-		if shared || !pc.State().Complete {
+		st := pc.State()
+		if part := inPart(st); shared || !st.Complete && !part {
 			continue
+		} else if part {
+			parts = append(parts, i)
 		}
 		found, stored = append(found, pc), append(stored, pc.Storage().PieceImpl.(dropPiece))
 		if n := len(gone); n > 0 && gone[n-1].to == e.from {
@@ -175,6 +184,12 @@ func (s *Session) dropPieces(t *torrent.Torrent, f *torrent.File, pieces []int, 
 	}
 
 	d := stored[0].d
+	// What came in part counts as whole for a moment. So the client forgets what
+	// it has of it, takes back what it asked for, and ignores what still comes.
+	d.told.Store(&told{parts, storage.Completion{Complete: true, Ok: true}})
+	for _, i := range parts {
+		t.Piece(i).UpdateCompletion()
+	}
 	d.mu.Lock()
 	for _, pc := range stored {
 		_ = pc.MarkNotComplete() // whole files get their .part name back
@@ -192,9 +207,14 @@ func (s *Session) dropPieces(t *torrent.Torrent, f *torrent.File, pieces []int, 
 		}
 	}
 	d.mu.Unlock()
+	d.told.Store(nil)
 	// Only now does the client take data for them: what came before is ignored,
 	// since it had them.
 	for _, pc := range found {
 		pc.UpdateCompletion()
 	}
 }
+
+// inPart reports whether something is there of a piece, and will not be whole by
+// itself soon.
+func inPart(s torrent.PieceState) bool { return s.Partial && !s.Checking && !s.Marking }

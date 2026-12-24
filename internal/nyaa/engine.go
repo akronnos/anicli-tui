@@ -165,6 +165,7 @@ type Session struct {
 	stage   *stageDirs
 	layouts *layoutCache
 	known   *knownPeers
+	skips   *skips
 }
 
 // watchStorage makes a failed write on t (disk full, name too long, no
@@ -353,7 +354,7 @@ func NewSession(stageDir string, opts SessionOptions) (*Session, error) {
 	})}
 
 	cfg := BuildClientConfig(stor, opts)
-	known := newKnownPeers(cfg)
+	known, skips := newKnownPeers(cfg), newSkips(cfg)
 
 	cl, err := torrent.NewClient(cfg)
 	if err != nil {
@@ -372,6 +373,7 @@ func NewSession(stageDir string, opts SessionOptions) (*Session, error) {
 		stage:      stage,
 		layouts:    layouts,
 		known:      known,
+		skips:      skips,
 	}, nil
 }
 

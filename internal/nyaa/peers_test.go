@@ -72,6 +72,8 @@ func TestGoingBackOnceEverybodyHungUp(t *testing.T) {
 			if len(c.releases["Show"]) == 1 {
 				t.Cleanup(nyaa.LeaveFree(left))
 				t.Cleanup(nyaa.Stretch(2*mib, 2*mib, mib, 256<<10))
+				t.Cleanup(func(old int64) func() { return func() { swarmPieces = old } }(swarmPieces))
+				swarmPieces = 64 << 10
 			}
 			d := newSmallDisk(t, c.room)
 			files := make(map[string][]byte)

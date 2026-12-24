@@ -2,6 +2,7 @@ package nyaa
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"io"
 	"iter"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/anacrolix/torrent"
 
@@ -39,11 +41,17 @@ func leastRoom() int64 { return playRoomLeft + playMargin + playStretch }
 type playReader struct {
 	*sessionReader
 	pf    *PlaybackFile
-	at    atomic.Int64 // what it reads next; -1 until it reads
-	limit atomic.Int64 // up to where it may have the file fetched
-	plays bool         // it read enough there to be playing, not looking something up; guarded by pb.mu
-	wants bool         // it read so much in one go that its file is played
-	busy  sync.Mutex   // held while it reads
+	at    atomic.Int64              // what it reads next; -1 until it reads
+	limit atomic.Int64              // up to where it may have the file fetched
+	much  atomic.Int64              // how much is fetched ahead of it at least
+	rests atomic.Bool               // the client doesn't know where it reads until it does again
+	skip  atomic.Int32              // the skipping that goes with where it was just put (skip.go)
+	waits atomic.Bool               // it reads right now
+	gone  atomic.Pointer[time.Time] // when it was closed
+	plays bool                      // it read enough there to be playing, not looking something up; guarded by pb.mu
+	wants bool                      // it read so much in one go that its file is played
+	busy  sync.Mutex                // held while it reads
+	ctx   context.Context
 
 	pos  int64 // what it reads next, or where it was put
 	run  int64 // what it read up to there, without going elsewhere
@@ -53,6 +61,7 @@ type playReader struct {
 
 func (pf *PlaybackFile) newReader() *playReader {
 	r := &playReader{pf: pf, put: true}
+	r.much.Store(playMinReadahead)
 	r.at.Store(-1)
 	r.limit.Store(math.MaxInt64)
 	return r
@@ -60,18 +69,73 @@ func (pf *PlaybackFile) newReader() *playReader {
 
 // readahead is how much r has fetched ahead of it.
 func (r *playReader) readahead(rc torrent.ReadaheadContext) int64 {
+	if r.at.Load() >= 0 {
+		r.pf.sess.skips.reads(r, r.pf.f.Offset()+rc.CurrentPos, skipping(r.skip.Swap(int32(skipNone))))
+	}
 	if r.pf.pb.headersOnly {
 		return headerReadahead
 	}
-	return min(playbackReadahead(rc), r.limit.Load()-rc.CurrentPos)
+	read := rc.CurrentPos - rc.ContiguousReadStartPos
+	return min(max(r.much.Load(), min(read, playMaxReadahead)), r.limit.Load()-rc.CurrentPos)
+}
+
+// fetchAhead notes how much is fetched ahead of r at least. Callers hold pb.mu.
+func (r *playReader) fetchAhead() {
+	switch {
+	case !r.pf.wanted || r.pf.pb.reach != reachAll:
+		r.much.Store(playMinReadahead)
+	case r.plays:
+		r.much.Store(playMaxReadahead)
+	default:
+		r.much.Store(jumpNear)
+	}
+}
+
+// rest has nothing fetched for r until it reads again, if it doesn't right
+// now: most players leave where they were open until they got something from
+// where they go. The client would fetch the piece that r is in as soon as what
+// others wait for, so it is told that r is at the end. Callers hold pb.mu.
+func (r *playReader) rest() {
+	if r.at.Load() < 0 || !r.busy.TryLock() {
+		return
+	}
+	defer r.busy.Unlock()
+	if !r.rests.Swap(true) {
+		_, _ = r.sessionReader.Seek(r.pf.Size, io.SeekStart)
+	}
+}
+
+// goesTo tells the client that r reads at r.pos, before anything is asked for.
+// Callers hold pb.mu or r.busy.
+func (r *playReader) goesTo(how skipping) error {
+	pf := r.pf
+	if r.pos >= pf.Size || pf.f.Torrent().PieceState(int((pf.f.Offset()+r.pos)/pf.piece)).Complete {
+		how = skipNone
+	}
+	r.rests.Store(false)
+	r.skip.Store(int32(how))
+	if _, err := r.sessionReader.Seek(r.pos, io.SeekStart); err != nil {
+		return err
+	}
+	if r.skip.Load() != int32(skipNone) { // it was there already
+		r.SetReadaheadFunc(r.readahead)
+	}
+	return nil
+}
+
+// looksAgain has the client call readahead. It does by itself when r reads.
+func (r *playReader) looksAgain() {
+	if r.busy.TryLock() {
+		r.SetReadaheadFunc(r.readahead)
+		r.busy.Unlock()
+	}
 }
 
 // fetchTo changes up to where r may have the file fetched. A player that is
 // paused doesn't read, so anacrolix has to be told that this is less.
 func (r *playReader) fetchTo(limit int64) {
-	if r.limit.Swap(limit) > limit && r.busy.TryLock() {
-		r.SetReadaheadFunc(r.readahead)
-		r.busy.Unlock()
+	if r.limit.Swap(limit) > limit {
+		r.looksAgain()
 	}
 }
 
@@ -100,13 +164,15 @@ func near(a, b int64) bool { return max(a, b)-min(a, b) <= playMinReadahead }
 func (r *playReader) Read(b []byte) (int, error) {
 	pf := r.pf
 	if r.put {
-		if err := r.start(); err != nil {
+		taken, err := r.start()
+		if err != nil {
 			return 0, err
 		}
+		if taken {
+			time.Sleep(jumpPause)
+		}
 	}
-	r.busy.Lock()
-	n, err := r.sessionReader.Read(b)
-	r.busy.Unlock()
+	n, err := r.read(b)
 	r.pos += int64(n)
 	r.run += int64(n)
 	r.at.Store(r.pos)
@@ -114,6 +180,7 @@ func (r *playReader) Read(b []byte) (int, error) {
 	if begins {
 		pf.pb.mu.Lock()
 		r.plays = true
+		r.fetchAhead()
 		pf.pb.mu.Unlock()
 	}
 	if !r.wants && r.run >= playWanted {
@@ -127,17 +194,57 @@ func (r *playReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
-// start has the file read from where r was put.
-func (r *playReader) start() error {
+// read reads what is there, up to the end of a piece: what comes after that
+// may be skipped. It goes on if only takeBack ended it.
+func (r *playReader) read(b []byte) (int, error) {
+	pf := r.pf
+	if left := pf.piece - (pf.f.Offset()+r.pos)%pf.piece; int64(len(b)) > left {
+		b = b[:left]
+	}
+	r.busy.Lock()
+	defer r.busy.Unlock()
+	r.waits.Store(true)
+	defer r.waits.Store(false)
+	if r.rests.Load() {
+		if err := r.goesTo(skipAll); err != nil {
+			return 0, err
+		}
+	}
+	for {
+		before := pf.pb.takes.Load()
+		n, err := r.sessionReader.Read(b)
+		taken := before%2 != 0 || pf.pb.takes.Load() != before
+		if n > 0 || err == nil || err == io.EOF || !taken || r.ctx.Err() != nil || pf.pb.stuck() != nil {
+			return n, err
+		}
+		pf.pb.mu.Lock() // which is held until that is over
+		closed := pf.pb.closed
+		pf.pb.mu.Unlock()
+		if closed {
+			return 0, err
+		}
+	}
+}
+
+func (r *playReader) Close() error {
+	now := time.Now()
+	r.gone.CompareAndSwap(nil, &now)
+	return r.sessionReader.Close()
+}
+
+// start has the file read from where r was put, and reports whether other
+// things that peers were asked for were taken back.
+func (r *playReader) start() (taken bool, err error) {
 	pf := r.pf
 	pf.pb.mu.Lock()
 	defer pf.pb.mu.Unlock()
+	jumps, how := false, skipNone
 	switch at := r.at.Load(); {
 	case at >= 0 && near(r.pos, at): // it goes on
 	case at < 0 && near(r.pos, pf.tail):
-		r.run = pf.run // it goes on where another one ended
+		r.run, how = pf.run, skipAlone // it goes on where another one ended
 	case pf.last >= 0 && near(r.pos, pf.last):
-		r.run = playMinReadahead // it comes back from looking something up
+		r.run, jumps = playMinReadahead, true // it comes back from looking something up
 	default:
 		r.run = 0
 	}
@@ -146,13 +253,19 @@ func (r *playReader) start() error {
 	} else {
 		r.plays = true
 	}
+	r.fetchAhead()
 	r.at.Store(r.pos)
 	r.put, r.told = false, r.pos
 	if pf.pb.moving.Load() {
 		pf.pb.fit()
 	}
-	_, err := r.sessionReader.Seek(r.pos, io.SeekStart)
-	return err
+	if jumps = jumps || r.run == 0; jumps {
+		how = skipAll
+	}
+	if err := r.goesTo(how); err != nil {
+		return false, err
+	}
+	return jumps && pf.jumped(r), nil
 }
 
 // leave notes that r doesn't play any more where it is. Another one may go on
@@ -246,9 +359,11 @@ func (pf *PlaybackFile) ask(want map[int]bool) {
 	if len(want)+len(pf.asked) == 0 {
 		return
 	}
-	t := pf.f.Torrent()
-	change := func(i int) bool { return want[i] != pf.asked[i] }
-	for i, end := pf.f.BeginPieceIndex(), pf.f.EndPieceIndex(); i < end; i++ {
+	t, first, end := pf.f.Torrent(), pf.f.BeginPieceIndex(), pf.f.EndPieceIndex()
+	change := func(i int) bool {
+		return want[i] != pf.asked[i] && (want[i] || i > first && i < end-1 || !pf.shares(i))
+	}
+	for i := first; i < end; i++ {
 		if !change(i) {
 			continue
 		}
@@ -263,6 +378,14 @@ func (pf *PlaybackFile) ask(want map[int]bool) {
 		}
 	}
 	pf.asked = want
+}
+
+// shares reports whether another file has piece i fetched, of which it has a
+// part too.
+func (pf *PlaybackFile) shares(i int) bool {
+	return slices.ContainsFunc(pf.pb.Files, func(o *PlaybackFile) bool {
+		return o != pf && o.asked[i] && o.f.Torrent() == pf.f.Torrent()
+	})
 }
 
 // stretch is what move could do.
@@ -332,8 +455,7 @@ func (p *Playback) move(played []*PlaybackFile, room transfer.Room) stretch {
 		}
 		want := make(map[int]bool)
 		for i, p := range pf.pieces() {
-			// Pieces that are there in part can only be deleted once they are whole.
-			if !p.Complete && (p.Partial || slices.ContainsFunc(next, func(e extent) bool { return p.to > e.from && p.from < e.to })) {
+			if !p.Complete && slices.ContainsFunc(next, func(e extent) bool { return p.to > e.from && p.from < e.to }) {
 				want[i] = true
 			}
 		}
@@ -347,15 +469,20 @@ func (p *Playback) move(played []*PlaybackFile, room transfer.Room) stretch {
 func dropFarthest(files map[*PlaybackFile][]place, n, behind int64) bool {
 	type piece struct {
 		filePiece
-		pf  *PlaybackFile
-		i   int
-		far int64
+		pf   *PlaybackFile
+		i    int
+		size int64 // of what is there
+		far  int64
 	}
 	var found []piece
 	for pf, places := range files {
 		for i, p := range pf.pieces() {
+			size := p.to - p.from
 			if !p.Complete {
-				continue
+				if !inPart(p.PieceState) {
+					continue
+				}
+				size = max(0, size-pf.f.Torrent().PieceBytesMissing(i))
 			}
 			far := int64(math.MaxInt64)
 			for _, l := range places {
@@ -369,7 +496,7 @@ func dropFarthest(files map[*PlaybackFile][]place, n, behind int64) bool {
 				far = min(far, 1)
 			}
 			if far > 0 {
-				found = append(found, piece{p, pf, i, far})
+				found = append(found, piece{p, pf, i, size, far})
 			}
 		}
 	}
@@ -379,7 +506,7 @@ func dropFarthest(files map[*PlaybackFile][]place, n, behind int64) bool {
 		if n <= 0 {
 			break
 		}
-		n -= p.to - p.from
+		n -= p.size
 		gone[p.pf] = append(gone[p.pf], p.i)
 	}
 	for pf, pieces := range gone {

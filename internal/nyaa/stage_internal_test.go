@@ -294,6 +294,7 @@ func writeMultiTorrent(t *testing.T, files map[string]int) string {
 // once nothing reads it any more.
 func TestPlaybackStopsFetchingFilesThePlayerLeft(t *testing.T) {
 	t.Setenv("ANICLI_TMP_DIR", t.TempDir())
+	t.Cleanup(Jumps(50 * time.Millisecond))
 	src := writeMultiTorrent(t, map[string]int{"ep01.mkv": 40000, "ep02.mkv": 40000})
 	ctx := context.Background()
 	pb, err := OpenPlayback(ctx, []GroupedTarget{{Source: src}}, PlaybackOptions{DisableNet: true})
@@ -302,11 +303,12 @@ func TestPlaybackStopsFetchingFilesThePlayerLeft(t *testing.T) {
 	}
 	defer pb.Close()
 	a, b := pb.Files[0], pb.Files[1]
+	priority := func(pf *PlaybackFile) torrent.PiecePriority { return pf.f.State()[1].Priority } // the others share the first or the last
 	fetching := func(pf *PlaybackFile) bool {
-		return pf.Started() && pf.f.Priority() == torrent.PiecePriorityNormal
+		return pf.Started() && priority(pf) == torrent.PiecePriorityNormal
 	}
 	idle := func(pf *PlaybackFile) bool {
-		return !pf.Started() && pf.f.Priority() == torrent.PiecePriorityNone
+		return !pf.Started() && priority(pf) == torrent.PiecePriorityNone
 	}
 	open := func(pf *PlaybackFile) func() {
 		r, err := pf.Open(ctx)
@@ -316,18 +318,28 @@ func TestPlaybackStopsFetchingFilesThePlayerLeft(t *testing.T) {
 		return func() { _ = r.Close() }
 	}
 
+	soon := func(ok func() bool) bool { // all of a file is fetched a little after it is opened
+		for range 200 {
+			if ok() {
+				return true
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		return false
+	}
+
 	closeA := open(a)
 	closeA()
-	if !fetching(a) {
+	if !soon(func() bool { return fetching(a) }) {
 		t.Fatal("the file being played keeps fetching between player requests")
 	}
 	closeB := open(b)
-	if !idle(a) || !fetching(b) {
+	if !idle(a) || !soon(func() bool { return fetching(b) }) {
 		t.Fatalf("after moving to ep02: ep01 started=%v prio=%v, ep02 started=%v prio=%v",
-			a.Started(), a.f.Priority(), b.Started(), b.f.Priority())
+			a.Started(), priority(a), b.Started(), priority(b))
 	}
 	closeA = open(a) // back to ep01 while ep02 still has a reader open
-	if !fetching(a) || !fetching(b) {
+	if !soon(func() bool { return fetching(a) }) || !fetching(b) {
 		t.Fatal("a file with an open reader keeps fetching")
 	}
 	closeB()

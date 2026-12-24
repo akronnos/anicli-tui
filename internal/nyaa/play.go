@@ -21,9 +21,9 @@ import (
 )
 
 const (
-	// Readahead grows with contiguous playback: small right after a seek (a
-	// player probing MKV cues near the end should not pull 64 MiB), large
-	// once the player streams linearly so the swarm stays ahead of it.
+	// Readahead grows with contiguous playback, from what a player that looks
+	// something up may need to what keeps the swarm ahead of it. There is more
+	// of it at once while all of what is played is fetched (fetchAhead).
 	playMinReadahead int64 = 4 << 20
 	playMaxReadahead int64 = 64 << 20
 	// headerReadahead covers what ffprobe reads of a file to describe it.
@@ -74,6 +74,7 @@ type PlaybackFile struct {
 	Size        int64
 	Title       string // torrent title
 	f           *torrent.File
+	piece       int64 // how long the pieces of its torrent are
 	sess        *Session
 	pb          *Playback
 	started     atomic.Bool // fetched for a player
@@ -87,6 +88,9 @@ type PlaybackFile struct {
 	left    int           // which one it was of those the player left; 0 while it is played
 	discard bool          // delete its data once its readers close
 	dropped time.Time     // when its data was deleted, unless it was opened again
+
+	jump time.Time // when a player went elsewhere, while not all is fetched yet (jump.go)
+	to   int64     // where to, or -1 until it is known
 
 	// Also those of a file that is there only in part (play_stretch.go).
 	last      int64        // where it was played last, unless a reader plays it; or -1
@@ -108,7 +112,7 @@ func (pf *PlaybackFile) Open(ctx context.Context) (io.ReadSeekCloser, error) {
 	}
 	// A reader blocked on a piece the stage can no longer store (disk full)
 	// ends with that error instead of stalling the player forever.
-	r.sessionReader = pf.sess.newSessionReader(ctx, pf.f)
+	r.ctx, r.sessionReader = ctx, pf.sess.newSessionReader(ctx, pf.f)
 	r.SetResponsive()
 	r.SetReadaheadFunc(r.readahead)
 	r.why = pf.pb.stuck
@@ -141,6 +145,10 @@ func (pf *PlaybackFile) acquire(r *playReader) error {
 		if old != nil && len(old.readers) == 0 {
 			old.leave()
 		}
+	}
+	if fresh && pf.wanted && !pb.headersOnly {
+		pf.to = -1
+		pf.hurry()
 	}
 	if fresh || pb.reach != reachAll {
 		pb.fit()
@@ -183,9 +191,15 @@ func (pf *PlaybackFile) leave() {
 	pf.pb.leaves++
 	pf.left = pf.pb.leaves
 	pf.wanted = false
+	pf.jump = time.Time{}
 	pf.started.Store(false)
 	pf.fetchAll(false)
 	pf.ask(nil)
+	// What peers were asked for of it takes room on the line that the next one
+	// needs. If that is of the same torrent, jumped sees to it.
+	if t := pf.f.Torrent(); !slices.ContainsFunc(pf.pb.Files, func(o *PlaybackFile) bool { return o.f.Torrent() == t && o.played() }) {
+		pf.pb.takeBack(t)
+	}
 }
 
 // want has the rest of pf fetched, now that it is played.
@@ -255,11 +269,14 @@ func (pf *PlaybackFile) fetchAll(yes bool) {
 		return
 	}
 	pf.whole = yes
-	prio := torrent.PiecePriorityNone
+	var want map[int]bool
 	if yes {
-		prio = torrent.PiecePriorityNormal
+		want = make(map[int]bool)
+		for i := range pf.f.PieceIndices() {
+			want[i] = true
+		}
 	}
-	pf.f.SetPriority(prio)
+	pf.ask(want)
 }
 
 // Started reports whether the file is being fetched for a player: it was
@@ -271,21 +288,10 @@ func (pf *PlaybackFile) BytesCompleted() int64 {
 	if pf == nil || pf.f == nil {
 		return 0
 	}
-	return pf.f.BytesCompleted()
+	return max(0, pf.f.BytesCompleted()-pf.sess.skips.in(pf.f))
 }
 
 func (pf *PlaybackFile) name() string { return path.Base(pf.Path) }
-
-func playbackReadahead(rc torrent.ReadaheadContext) int64 {
-	n := rc.CurrentPos - rc.ContiguousReadStartPos
-	if n < playMinReadahead {
-		return playMinReadahead
-	}
-	if n > playMaxReadahead {
-		return playMaxReadahead
-	}
-	return n
-}
 
 // Playback is a live swarm session serving the selected files of one or more
 // torrents. Pieces stay unrequested until a player opens a file. Close drops
@@ -297,6 +303,8 @@ type Playback struct {
 	closeOnce sync.Once
 	done      chan struct{} // closed by Close
 	look      chan struct{} // asks for a look at the disk before its time
+	jumps     chan struct{} // tells of a jump (jump.go)
+	takes     atomic.Int64  // counts when takeBack begins, and when it ends
 
 	headersOnly, mustFit, browsed bool
 
@@ -313,8 +321,9 @@ type Playback struct {
 	current *PlaybackFile // the file a player opened last
 	refused *PlaybackFile // what refusal is about
 	reach   reach
-	leaves  int                        // how many times a file was left
-	came    map[*torrent.Torrent]int64 // how much data came of each until the last look
+	leaves  int                            // how many times a file was left
+	came    map[*torrent.Torrent]int64     // how much data came of each until the last look
+	taken   map[*torrent.Torrent]time.Time // when requests were taken back last
 	closed  bool
 }
 
@@ -353,8 +362,8 @@ func OpenPlayback(ctx context.Context, groups []GroupedTarget, opts PlaybackOpti
 	pb := &Playback{
 		sess: sess, headersOnly: opts.HeadersOnly, mustFit: opts.MustFit, browsed: opts.Browsed,
 		parts: !opts.HeadersOnly && freesParts(sess.StageDir),
-		done:  make(chan struct{}), look: make(chan struct{}, 1),
-		came: make(map[*torrent.Torrent]int64),
+		done:  make(chan struct{}), look: make(chan struct{}, 1), jumps: make(chan struct{}, 1),
+		came: make(map[*torrent.Torrent]int64), taken: make(map[*torrent.Torrent]time.Time),
 	}
 	for _, sel := range selections {
 		pb.torrents = append(pb.torrents, sel.torrent)
@@ -371,6 +380,7 @@ func OpenPlayback(ctx context.Context, groups []GroupedTarget, opts PlaybackOpti
 				Size:        f.Length(),
 				Title:       sel.meta.Title,
 				f:           f,
+				piece:       sel.torrent.Info().PieceLength,
 				sess:        sess,
 				pb:          pb,
 				last:        -1,
@@ -391,9 +401,10 @@ func OpenPlayback(ctx context.Context, groups []GroupedTarget, opts PlaybackOpti
 // so much comes until the next look, so it is looked at more often. It also
 // sees to it that data comes.
 func (p *Playback) watch(every time.Duration) {
-	asks, looks := time.NewTicker(playAskEvery), time.NewTicker(every/6)
+	asks, looks, hurries := time.NewTicker(playAskEvery), time.NewTicker(every/6), time.NewTicker(time.Hour)
 	defer asks.Stop()
 	defer looks.Stop()
+	defer hurries.Stop()
 	for skipped := 0; ; {
 		select {
 		case <-p.done:
@@ -403,6 +414,16 @@ func (p *Playback) watch(every time.Duration) {
 			if !p.closed {
 				p.letGo()
 				p.keepAsking()
+			}
+			p.mu.Unlock()
+			continue
+		case <-p.jumps:
+			hurries.Reset(jumpEvery)
+			continue
+		case <-hurries.C:
+			p.mu.Lock()
+			if p.closed || !p.goOn() {
+				hurries.Stop()
 			}
 			p.mu.Unlock()
 			continue
@@ -427,6 +448,13 @@ func (p *Playback) keepAsking() {
 		st := t.Stats()
 		if n := st.BytesReadUsefulData.Int64(); n != p.came[t] {
 			p.came[t] = n
+			if time.Since(p.taken[t]) < ringFor {
+				for _, pf := range p.Files {
+					if pf.f.Torrent() == t && pf.played() && pf.ring() {
+						break
+					}
+				}
+			}
 			continue
 		}
 		first, most := -1, torrent.PiecePriorityNone
@@ -627,7 +655,12 @@ func (p *Playback) fit() {
 			for _, r := range pf.readers {
 				r.limit.Store(math.MaxInt64)
 			}
-			pf.fetchAll(reach == reachAll)
+			if reach != reachAll {
+				pf.fetchAll(false)
+				pf.ask(nil)
+			} else if pf.jump.IsZero() {
+				pf.fetchAll(true)
+			}
 		}
 	}
 	if stopped != nil {
@@ -644,6 +677,11 @@ func (p *Playback) fit() {
 		}
 	}
 	p.reach = reach
+	for _, pf := range played {
+		for _, r := range pf.readers {
+			r.fetchAhead()
+		}
+	}
 	p.moving.Store(moving)
 	p.stopped.Store(stopped)
 	p.note.Store(note)
