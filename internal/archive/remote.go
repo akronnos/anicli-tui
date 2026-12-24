@@ -47,6 +47,8 @@ type RemoteEntry struct {
 	// ID is what Google Drive knows it by, which several there may have the
 	// same path.
 	ID string `json:"-"`
+	// MD5 is only there if it was asked for, and the service has it.
+	MD5 string `json:"-"`
 }
 
 type ListOptions struct {

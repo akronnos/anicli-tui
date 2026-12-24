@@ -1243,6 +1243,7 @@ func buildDirectOpenStreamPlan(
 			PreserveRelPath: e.preserve,
 			Size:            e.file.Length(),
 			Stage:           stage,
+			Once:            dropSent, // and seeds hang up on who had it all
 			OpenStream: func(rctx context.Context) (io.ReadCloser, error) {
 				if err := sess.StorageErr(); err != nil {
 					return nil, err

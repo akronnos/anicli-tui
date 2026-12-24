@@ -11,6 +11,7 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
   - Pipeline otimizado: downloads HTTP/1.1 multi-conexão (ou arquivos locais / Nyaa / remoto reempacotados) em **buffer circular limitado em RAM** (`64 MiB` padrão) → `tar` sem compressão com **índice PAX embutido (`ANICLI-IDX-V1`)** → **OpenSSL AES-256-CBC/PBKDF2** (`.tar.enc`) → `rclone rcat --size <exato> --drive-chunk-size 64M`.
   - **Nomenclatura e organização no Drive**: por padrão gera o nome do contêiner a partir do **nome do anime/pasta sem espaços** (`_` no lugar de espaços, ex.: `No Game No Life` → `No_Game_No_Life.tar.enc`) dentro da estrutura do Anitsu (`0-9`, `Letra A`–`Letra Z`, ou `--flat`), preservando dentro do arquivo a pasta original do anime/temporadas. Compatível com `openssl enc -d -aes-256-cbc -pbkdf2` e `anicli decrypt`.
   - **Completar um backup sem reenviar tudo**: se o contêiner já existe no Drive, só o que falta é enviado, num arquivo ao lado (`No_Game_No_Life.part2.tar.enc`), e nada do que já estava lá é tocado. Listar, espiar, tocar e restaurar tratam as partes como um contêiner só. `--if-exists replace` substitui tudo, `--if-exists skip` pula, e `J` [junta as partes](#juntar-em-um-arquivo-só) em um arquivo só (veja [Contêineres em partes](#contêineres-em-partes)).
+  - **Conferido na chegada**: o MD5 de cada envio é comparado com o do que o Google Drive recebeu. O que chega com defeito é apagado e enviado de novo sozinho. [Como funciona](#envios-conferidos).
 - **Assistir em players externos (`anicli play` / tecla `P`)**:
   - Servidor HTTP local com token aleatório nas URLs, **busca (HTTP Range)** e **playlist M3U** que entrega vídeos de **todas as fontes** — Anitsu Cloud, World Cloud, arquivos locais, remotos `rclone`, entradas de contêineres `.tar.enc` (descriptografia AES sob demanda com busca instantânea) e torrents do Nyaa (download sob demanda priorizando o trecho que o player pede) — para **mpv, VLC, IINA, Celluloid, MX Player, mpv-android, Just Player** etc.
   - Detecta o player automaticamente (no Termux abre o app de vídeo do Android via intent, com a playlist dos próximos episódios), aceita comando próprio (`player_cmd`, com `{url}`, `{mime}`, `{title}`) e libera a rede local com `--lan` / `player_bind lan` para assistir na TV/celular. Nada é gravado em disco, exceto o cache temporário de torrents, apagado ao parar; o trecho recém-servido fica em RAM, para trocas de legenda/áudio sem travar.
@@ -72,7 +73,7 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
 ## Requisitos e Compilação
 
 - **Go** `1.27+` (para compilar a partir do código-fonte)
-- **`rclone`** no `PATH` (necessário para `stream`, `upload`, `remote`, `sync`, restauração remota e benchmark `--live` de upload)
+- **`rclone`** no `PATH` (necessário para `stream`, `upload`, `remote`, `sync`, restauração remota e benchmark `--live` de upload). De preferência o 1.76 ou mais novo, que [confere os envios](#envios-conferidos) sem demora
 - **`ffmpeg` / `ffprobe`** (opcionais: `inspect` possui parser nativo MKV em Go como fallback, e `ffmpeg` habilita `--reencode` e é obrigatório para `mux`) e **`openssl`** (opcional, caso queira extrair `.tar.enc` manualmente fora do `anicli`)
 
 ```bash
@@ -428,7 +429,7 @@ Letra F/Frieren.part2.tar.enc    ← o que foi adicionado depois
 - Vale para `stream`, `upload`, `mal stream`, `nyaa stream`, `tosho stream`, `mux stream` e para a TUI. Contêineres enviados por versões antigas (nome com espaços, fora da pasta da letra) são reconhecidos onde estão.
 - `remote ls`, `peek`, `restore`, `play`, `inspect` e a aba Remoto mostram e leem as partes como um contêiner só. Renomear leva as partes junto. Cada parte também é um `.tar.enc` completo: com `openssl`, extraia uma por uma, na ordem.
 - A comparação usa caminho e tamanho. Com re-encode ligado, só o caminho, já que o tamanho muda.
-- Todas as partes usam a mesma senha. Se o contêiner não abre com a senha informada, nada é enviado.
+- Todas as partes usam a mesma senha. Se o contêiner não abre com a senha informada, ou está incompleto, nada é enviado.
 - Se o Drive não responde à consulta, o envio para com erro, em vez de supor que o contêiner não existe.
 - Uma parte estragada é avisada e deixada de fora; o resto continua legível, e o que ela tinha volta a contar como faltando.
 
@@ -442,6 +443,15 @@ Letra F/Frieren.part2.tar.enc    ← o que foi adicionado depois
 - **Os antigos** vão para a lixeira do Google Drive, que continua ocupando espaço até ser [esvaziada](#lixeira). `t` (`--no-trash` na CLI) apaga de vez, sempre depois de conferir o arquivo novo.
 - **Precisa da senha**, porque tudo é decifrado e cifrado de novo na memória. Uma parte que não abre com ela, ou incompleta, fica como está, e a transferência avisa.
 - **Enquanto junta**, dá para assistir: o que está tocando continua no arquivo novo, depois de uma pausa de alguns segundos na troca. Um envio para o mesmo anime espera a vez.
+
+## Envios conferidos
+
+Um contêiner estragado no caminho abriria normalmente, e o defeito só apareceria no dia em que você precisasse dele. Por isso tudo o que é enviado é conferido assim que chega: contêineres e partes, os episódios que esperam no `--temp-remote` e o pacote da sincronização.
+
+- **Como**: o MD5 do que saiu daqui é comparado com o do que o Google Drive recebeu, sem baixar nada de volta. Quando são iguais, a aba `8 Transf.` e a CLI dizem "MD5 conferido".
+- **Se chegou com defeito**: a cópia ruim vai para a lixeira e o envio é refeito na hora, uma vez, sem re-encodar nem mesclar tudo de novo. Num torrent enviado direto, o que já foi não está mais no disco: a transferência para, e a fila a recomeça em 1 minuto. Se acontecer duas vezes seguidas, a transferência para com erro e nada fica no lugar, para não contar como backup. Se não der para apagar a cópia ruim, o erro diz qual arquivo você precisa apagar.
+- **Versão do `rclone`**: o 1.76 e os mais novos já comparam durante o envio, e a conferência não leva tempo nenhum. Os mais antigos não comparam: aí o aniCLI faz isso no fim, em alguns segundos. Se o serviço não responder nessa hora, o envio vale, com um aviso.
+- **Outros serviços**: os que não informam o MD5 passam pela conferência que o `rclone` tiver para eles (outro tipo de soma, ou só o tamanho), e a mensagem não aparece. Com `--ignore-checksum` nas flags do `rclone`, nada é conferido.
 
 ## Apagar
 
@@ -480,7 +490,7 @@ Quando o espaço de um remoto acaba, ponha outro no backup, com `anicli remotes 
 `m` na aba Remoto, ou `anicli remote move`, leva contêineres (com todas as partes) ou pastas para o mesmo lugar em outro remoto do backup. Serve para abrir espaço numa conta cheia, e para pôr no mesmo remoto as partes de um anime dividido (para fazer delas um arquivo só, [junte](#juntar-em-um-arquivo-só)).
 
 - **Antes de começar**, a janela mostra quanto vai, quanto espaço livre cada remoto tem e se cabe. `←→` escolhe o remoto.
-- **Nada fica faltando no caminho**: cada arquivo é copiado, a cópia é conferida, e só então o original é apagado. Se a rede cair ou você cancelar, o anime continua inteiro e abre como antes, mesmo que as partes tenham ficado em remotos diferentes. Ao tentar de novo, os arquivos que já foram não vão outra vez; o que estava no meio recomeça.
+- **Nada fica faltando no caminho**: cada arquivo é copiado, a cópia é conferida, e só então o original é apagado. Se já havia uma cópia lá, de uma mudança que parou, o MD5 dela também é comparado antes: se for outro, nada é apagado. Se a rede cair ou você cancelar, o anime continua inteiro e abre como antes, mesmo que as partes tenham ficado em remotos diferentes. Ao tentar de novo, os arquivos que já foram não vão outra vez; o que estava no meio recomeça.
 - **Os originais** vão para a lixeira do Google Drive, que continua ocupando espaço até ser [esvaziada](#lixeira). `t` (`--no-trash` na CLI) apaga de vez, sempre depois de conferir a cópia.
 - **A internet que gasta**: entre duas contas, os dados passam pelo aparelho em que o aniCLI roda. 20 GiB são 20 baixados e 20 enviados. Se as duas são do Google Drive e a de destino pode ver a pasta do backup (compartilhe-a no drive.google.com, como leitor), o Google copia direto. Durante a mudança, a transferência diz por qual dos dois caminhos está indo. Entre pastas da mesma conta, é na hora.
 - **Enquanto move**, dá para assistir: o que está tocando passa a ser lido do novo lugar. Um envio para o mesmo anime espera a vez, e apagar ou renomear fica para depois.

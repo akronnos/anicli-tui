@@ -305,9 +305,13 @@ func (m *mover) file(ctx context.Context, f moving) error {
 		wg         sync.WaitGroup
 		there, now RemoteEntry
 		terr, nerr error
+		args       []string
 	)
-	wg.Go(func() { there, terr = m.stat(ctx, f.to) })
-	wg.Go(func() { now, nerr = statRemotePath(ctx, m.RcloneBin, m.RcloneFlags, f.RemotePath) })
+	if f.copied { // rclone compared the others
+		args = withMD5
+	}
+	wg.Go(func() { there, terr = m.stat(ctx, f.to, args...) })
+	wg.Go(func() { now, nerr = statRemotePath(ctx, m.RcloneBin, m.RcloneFlags, f.RemotePath, args...) })
 	wg.Wait()
 	switch {
 	case ctx.Err() != nil:
@@ -329,6 +333,8 @@ func (m *mover) file(ctx context.Context, f moving) error {
 			return fmt.Errorf("%s mudou enquanto era copiado para %s, e a cópia, que é a antiga, não foi apagada: %w", f.Name, m.To, err)
 		}
 		return fmt.Errorf("%s mudou enquanto era copiado para %s: tente de novo", f.Name, m.To)
+	case there.MD5 != "" && now.MD5 != "" && !strings.EqualFold(there.MD5, now.MD5):
+		return fmt.Errorf("%s de %s e o de %s têm o mesmo tamanho, mas conteúdos diferentes (MD5): um deles deve ter defeito. Nada foi apagado: veja qual abre bem e apague o outro, no site do serviço ou com o rclone", f.Name, remoteOf(f.RemotePath), m.To)
 	}
 	if err := m.rclone(ctx, fmt.Sprintf("--drive-use-trash=%t", !m.Forever), "deletefile", f.RemotePath); err != nil && !isNotFound(err) {
 		return fmt.Errorf("%s já está em %s, mas o original não foi apagado de %s: %w", f.Name, m.To, remoteOf(f.RemotePath), err)
@@ -345,7 +351,7 @@ func (opts DeleteOptions) rclone(ctx context.Context, flag string, args ...strin
 
 // stat looks at what was just copied, which some services take a moment to
 // show.
-func (m *mover) stat(ctx context.Context, target string) (e RemoteEntry, err error) {
+func (m *mover) stat(ctx context.Context, target string, args ...string) (e RemoteEntry, err error) {
 	for try := range 3 {
 		if try > 0 {
 			select {
@@ -354,7 +360,7 @@ func (m *mover) stat(ctx context.Context, target string) (e RemoteEntry, err err
 				return e, ctx.Err()
 			}
 		}
-		if e, err = statRemotePath(ctx, m.RcloneBin, m.RcloneFlags, target); !isNotFound(err) {
+		if e, err = statRemotePath(ctx, m.RcloneBin, m.RcloneFlags, target, args...); !isNotFound(err) {
 			break
 		}
 	}

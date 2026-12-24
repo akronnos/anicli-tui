@@ -54,6 +54,9 @@ func printUpload(res transfer.StreamResult) {
 		speed = float64(res.CipherBytes) / s
 	}
 	sent := fmt.Sprintf("%s em %s • média %s", transfer.FormatBytes(res.CipherBytes), transfer.FormatElapsed(res.Duration), transfer.FormatSpeed(speed))
+	if res.SameMD5 {
+		sent += " • MD5 conferido"
+	}
 	if res.AddedTo == "" {
 		fmt.Printf("Concluído: %s (%s)\n", res.RemoteTarget, sent)
 		return

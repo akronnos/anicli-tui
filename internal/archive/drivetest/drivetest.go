@@ -1,6 +1,7 @@
 // Package drivetest is a Google Drive on this device, for tests to have the
 // real rclone work on. It knows what the trash needs: files and folders, by
-// ID, that go there by themselves or with the folder they are in.
+// ID, that go there by themselves or with the folder they are in. It also
+// takes files, and damages them when told to.
 package drivetest
 
 import (
@@ -19,6 +20,8 @@ import (
 	"io"
 	"log"
 	"math/big"
+	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -44,6 +47,9 @@ type Drive struct {
 	made  int // so that no ID is given twice
 	deny  map[string]bool
 	did   []string
+
+	coming map[string]*File // files that arrive in pieces, by the ID of the upload
+	damage int              // how many of the next that arrive are kept with an error
 }
 
 // File is a file or a folder of a Drive.
@@ -60,7 +66,7 @@ type File struct {
 // nothing else of the internet. RcloneFlags is what they need.
 func Serve(t testing.TB) (d *Drive, rcloneFlags []string) {
 	t.Helper()
-	d = &Drive{t: t, files: []*File{{ID: "root", Name: "Meu Drive", Dir: true}}, deny: make(map[string]bool)}
+	d = &Drive{t: t, files: []*File{{ID: "root", Name: "Meu Drive", Dir: true}}, deny: make(map[string]bool), coming: make(map[string]*File)}
 	dir := t.TempDir()
 	cert, authority := certificate(t)
 	ca, conf := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "rclone.conf")
@@ -136,7 +142,8 @@ func (d *Drive) Trash(path string) (id string) {
 	return ""
 }
 
-// Deny has whatever is asked about a file fail, other than to see it.
+// Deny has whatever is asked about a file fail, other than to see it or to send
+// another in its place; about any of them, if it is "*".
 func (d *Drive) Deny(id string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -150,9 +157,21 @@ func (d *Drive) Allow(id string) {
 	delete(d.deny, id)
 }
 
+// Damage has the next n files that arrive be kept with a byte that is another.
+func (d *Drive) Damage(n int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.damage = n
+}
+
 // Files is what there is, as "path data", in the trash or out of it.
 func (d *Drive) Files(trash bool) []string {
 	return d.each(trash, func(f *File) string { return d.path(f) + " " + string(f.Data) })
+}
+
+// Sums is what there is, as "path MD5", in the trash or out of it.
+func (d *Drive) Sums(trash bool) []string {
+	return d.each(trash, func(f *File) string { return fmt.Sprintf("%s %x", d.path(f), md5.Sum(f.Data)) })
 }
 
 // Paths is where the files are, in the trash or out of it.
@@ -215,8 +234,6 @@ func (d *Drive) tell(f *File) map[string]any {
 }
 
 func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
 	fail := func(code int, reason, message string) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(code)
@@ -226,6 +243,24 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)
 	}
+	if to, upload := strings.CutPrefix(r.URL.Path, "/upload/drive/v3/files"); upload {
+		got, err := io.ReadAll(r.Body) // which takes as long as it is sent
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		f := (*File)(nil)
+		if err == nil {
+			f, err = d.receive(w, r, strings.TrimPrefix(to, "/"), got)
+		}
+		switch {
+		case err != nil:
+			fail(http.StatusBadRequest, "invalid", err.Error())
+		case f != nil:
+			answer(d.tell(f))
+		}
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	id, one := strings.CutPrefix(r.URL.Path, "/drive/v3/files/")
 	f := d.byID(id)
 	switch {
@@ -253,6 +288,15 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		answer(map[string]any{"files": found})
+	case r.URL.Path == "/drive/v3/files" && r.Method == http.MethodPost:
+		f, err := meant(r.Body)
+		if err != nil || !f.Dir {
+			d.t.Errorf("rclone asked Google to make something other than a folder: %v", err)
+			fail(http.StatusNotImplemented, "notImplemented", "not here")
+			return
+		}
+		d.add(f)
+		answer(d.tell(f))
 	case !one:
 		d.t.Errorf("rclone asked Google for %s %s", r.Method, r.URL)
 		fail(http.StatusNotImplemented, "notImplemented", "not here")
@@ -266,7 +310,7 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.ServeContent(w, r, "", f.ModTime, bytes.NewReader(f.Data))
 	case r.Method == http.MethodGet:
 		answer(d.tell(f))
-	case d.deny[id]:
+	case d.deny[id] || d.deny["*"]:
 		fail(http.StatusForbidden, "insufficientFilePermissions", "The user does not have sufficient permissions for this file.")
 	case r.Method == http.MethodPatch:
 		var change struct {
@@ -288,6 +332,95 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		d.t.Errorf("rclone asked Google for %s %s", r.Method, r.URL)
 		fail(http.StatusNotImplemented, "notImplemented", "not here")
 	}
+}
+
+// meant is the file or folder that a request describes.
+func meant(r io.Reader) (*File, error) {
+	var is struct {
+		Name     string   `json:"name"`
+		MimeType string   `json:"mimeType"`
+		Parents  []string `json:"parents"`
+		Modified string   `json:"modifiedTime"`
+	}
+	if err := json.NewDecoder(r).Decode(&is); err != nil {
+		return nil, err
+	}
+	f := &File{Name: is.Name, Dir: is.MimeType == folder}
+	f.ModTime, _ = time.Parse(time.RFC3339, is.Modified)
+	if len(is.Parents) > 0 {
+		f.In = is.Parents[0]
+	}
+	return f, nil
+}
+
+// receive takes what arrives of a file, which replaces the one that has the
+// given ID, if any. Small ones come in one request. For the others rclone first
+// asks where to send the pieces. It returns the file once it is whole.
+func (d *Drive) receive(w http.ResponseWriter, r *http.Request, id string, got []byte) (*File, error) {
+	q := r.URL.Query()
+	if up := d.coming[q.Get("upload_id")]; up != nil {
+		var from, to, size int
+		if _, err := fmt.Sscanf(r.Header.Get("Content-Range"), "bytes %d-%d/%d", &from, &to, &size); err != nil || from != len(up.Data) {
+			return nil, fmt.Errorf("%q isn't what comes after %d", r.Header.Get("Content-Range"), len(up.Data))
+		}
+		if up.Data = append(up.Data, got...); len(up.Data) < size {
+			w.Header().Set("Range", fmt.Sprintf("bytes=0-%d", len(up.Data)-1))
+			w.WriteHeader(http.StatusPermanentRedirect)
+			return nil, nil
+		}
+		delete(d.coming, q.Get("upload_id"))
+		return d.keep(up), nil
+	}
+	if q.Get("uploadType") == "resumable" {
+		up, err := meant(bytes.NewReader(got))
+		if err != nil {
+			return nil, err
+		}
+		up.ID, d.made = id, d.made+1
+		at := fmt.Sprintf("up%d", d.made)
+		d.coming[at] = up
+		w.Header().Set("Location", "https://www.googleapis.com/upload/drive/v3/files?upload_id="+at)
+		w.WriteHeader(http.StatusOK)
+		return nil, nil
+	}
+	_, how, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil {
+		return nil, err
+	}
+	parts := multipart.NewReader(bytes.NewReader(got), how["boundary"])
+	about, err := parts.NextPart()
+	if err != nil {
+		return nil, err
+	}
+	up, err := meant(about)
+	if err != nil {
+		return nil, err
+	}
+	data, err := parts.NextPart()
+	if err != nil {
+		return nil, err
+	}
+	if up.Data, err = io.ReadAll(data); err != nil {
+		return nil, err
+	}
+	up.ID = id
+	return d.keep(up), nil
+}
+
+// keep has a file that arrived be there, in place of the one with its ID.
+func (d *Drive) keep(up *File) *File {
+	if d.damage > 0 && len(up.Data) > 0 {
+		d.damage--
+		up.Data[len(up.Data)/2] ^= 1
+	}
+	if f := d.byID(up.ID); f != nil {
+		f.Data, f.ModTime = up.Data, up.ModTime
+		d.did = append(d.did, "replace "+d.path(f))
+		return f
+	}
+	d.add(up)
+	d.did = append(d.did, "receive "+d.path(up))
+	return up
 }
 
 func (d *Drive) inside(f, dir *File) bool {

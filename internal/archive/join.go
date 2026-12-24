@@ -341,7 +341,10 @@ func (j *joiner) send(ctx context.Context, c *container, still func() error) err
 		RcloneFlags:    j.RcloneFlags,
 		Tracker:        j.Tracker,
 		Saying:         fmt.Sprintf("Juntando %d arquivos de %s", len(j.old), j.name),
-		Copy:           sent,
+		Copy: func() io.Writer {
+			sent.Reset()
+			return sent
+		},
 		Then: func(transfer.StreamResult) error {
 			j.Tracker.SetActivity("Conferindo o arquivo novo…")
 			defer j.Tracker.ClearActivity("")
@@ -413,7 +416,7 @@ func (j *joiner) stat(ctx context.Context, target string) (it rcloneLSJSONItem, 
 				return it, ctx.Err()
 			}
 		}
-		if it, err = lsjsonStat(ctx, j.RcloneBin, j.RcloneFlags, target, "--hash", "--hash-type", "md5"); err == nil {
+		if it, err = lsjsonStat(ctx, j.RcloneBin, j.RcloneFlags, target, withMD5...); err == nil {
 			break
 		}
 	}

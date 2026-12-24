@@ -118,6 +118,9 @@ func TestRetries(t *testing.T) {
 		{&archive.PartialError{}, true},
 		{errors.New("nenhum arquivo encontrado"), false},
 		{&transfer.NoRoomError{Dir: "/tmp/timeout"}, false},
+		{fmt.Errorf("Show.tar.enc %w ao remoto e não deu para apagar (connection reset by peer)", transfer.ErrDamaged), false}, // it would count as sent
+		{errors.New("Show.tar.enc chegou com defeito ao remoto e foi apagado de lá: tente de novo"), true},
+		{errors.New(`copiar Show.tar.enc para g:A: exit status 1 (Failed to copyto: corrupted on transfer: md5 hashes differ src "00" vs dst "01")`), true},
 	} {
 		if got := Retryable(c.err); got != c.want {
 			t.Errorf("Retryable(%v) = %v", c.err, got)

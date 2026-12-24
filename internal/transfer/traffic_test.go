@@ -175,7 +175,7 @@ func TestUploadsStandBack(t *testing.T) {
 	tmp, src := t.TempDir(), t.TempDir()
 	pidFile, got := filepath.Join(tmp, "pid"), filepath.Join(tmp, "got")
 	rclone := filepath.Join(tmp, "rclone")
-	script := "#!/bin/sh\necho $$ > '" + pidFile + "'\nwhile :; do n=$(head -c 65536 | tee -a '" + got + "' | wc -c); [ \"$n\" -gt 0 ] || exit 0; sleep 0.01; done\n"
+	script := "#!/bin/sh\n[ $1 = version ] && { echo rclone v1.76.1; exit; }\necho $$ > '" + pidFile + "'\nwhile :; do n=$(head -c 65536 | tee -a '" + got + "' | wc -c); [ \"$n\" -gt 0 ] || exit 0; sleep 0.01; done\n"
 	if err := os.WriteFile(rclone, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

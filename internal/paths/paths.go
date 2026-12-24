@@ -26,6 +26,7 @@ type PlannedItem struct {
 	LocalPath       string                                           // optional local source file path (used by local directory uploads)
 	OpenStream      func(ctx context.Context) (io.ReadCloser, error) // optional streaming reader (e.g. Nyaa torrent file reader)
 	Stage           *Stage                                           // where what OpenStream reads is kept until the upload ends, if it is
+	Once            bool                                             // OpenStream isn't sure to read it a second time
 	RelPath         string                                           // slash-separated safe path starting at the anime folder (used in tar & local dest)
 	PreserveRelPath bool                                             // true when RelPath came from an explicit "=> dest" override
 	Size            int64

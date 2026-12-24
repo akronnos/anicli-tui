@@ -135,7 +135,7 @@ func Compare(ctx context.Context, plan paths.Plan, container RemoteEntry, opts t
 	case ctx.Err() != nil:
 		return nil, ctx.Err()
 	case errors.Is(err, crypto.ErrInvalidPadding), errors.Is(err, crypto.ErrInvalidHeader):
-		return nil, fmt.Errorf("%s já existe no remoto e não abre com esta senha: use a senha dele, outro nome de contêiner ou substitua-o", container.Name)
+		return nil, fmt.Errorf("%s já existe no remoto e não abre com esta senha, ou está incompleto: use a senha dele, outro nome de contêiner ou substitua-o", container.Name)
 	case err != nil:
 		return nil, fmt.Errorf("ler %s, que já existe no remoto: %w", container.Name, err)
 	}
@@ -235,6 +235,9 @@ func Upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 		return fail(err)
 	}
 	target, replaces := UploadTarget(plan, container, ifExists, opts)
+	on, ok := driveOf(ctx, target, opts.RcloneBin, opts.RcloneFlags)
+	opts.TellsMD5 = ok && !on.wrapped
+	opts.KeepsCut = !opts.TellsMD5 // Google Drive drops it
 	// checkRoom refuses what doesn't fit. How large re-encoded videos get is
 	// only known on the way: from then on, transfer does that.
 	checkRoom := func() error {
@@ -322,6 +325,9 @@ func ReportAdded(res transfer.StreamResult, tracker *transfer.Tracker) {
 	}
 	if res.FilesPresent > 0 {
 		msg += fmt.Sprintf("; %d já estava(m) lá", res.FilesPresent)
+	}
+	if res.SameMD5 {
+		msg += "; MD5 conferido"
 	}
 	tracker.SetStage(transfer.StageDone, msg)
 }

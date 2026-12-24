@@ -36,7 +36,7 @@ func TestScratchIsDeletedForGood(t *testing.T) {
 func TestScratchTellsWhatRcloneSays(t *testing.T) {
 	dir := t.TempDir()
 	bin, ep := filepath.Join(dir, "rclone"), filepath.Join(dir, "ep.mkv")
-	script := "#!/bin/sh\ncat > /dev/null\necho '2026/12/22 10:00:00 NOTICE: Too many requests.' >&2\n" +
+	script := "#!/bin/sh\n[ $1 = version ] && { echo rclone v1.76.1; exit; }\ncat > /dev/null\necho '2026/12/22 10:00:00 NOTICE: Too many requests.' >&2\n" +
 		"while [ ! -e '" + dir + "/go' ]; do sleep 0.05; done\n"
 	for name, data := range map[string]string{bin: script, ep: "um"} {
 		if err := os.WriteFile(name, []byte(data), 0o755); err != nil {

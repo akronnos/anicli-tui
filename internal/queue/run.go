@@ -255,7 +255,7 @@ func Failure(j *Job, err error) {
 // disk stay as they are.
 func Retryable(err error) bool {
 	switch {
-	case err == nil, errors.Is(err, context.Canceled),
+	case err == nil, errors.Is(err, context.Canceled), errors.Is(err, transfer.ErrDamaged), // twice, or it is still there
 		errors.Is(err, crypto.ErrInvalidPadding), errors.Is(err, syscall.ENOSPC),
 		errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission):
 		return false
@@ -306,6 +306,6 @@ var (
 		"error 500", "error 502", "error 503", "error 504", "error 429", "ratelimitexceeded",
 		"backenderror", "internal error", "service unavailable", "too many requests",
 		"não respondeu", "demorou demais", "conexão interrompida", "stream sequencial incompleto",
-		"tamanho incorreto",
+		"tamanho incorreto", "corrupted on transfer", "chegou com defeito",
 	}
 )

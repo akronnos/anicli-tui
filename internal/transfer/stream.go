@@ -43,10 +43,12 @@ type StreamOptions struct {
 	Reencode       ReencodeOptions
 	Tracker        *Tracker
 	Fits           func(Load) string // tells why that doesn't fit on the remotes, or ""; nil if nobody knows
+	TellsMD5       bool              // the service is known to tell the MD5 of what it has
+	KeepsCut       bool              // what is cut short may stay there, as in a folder, so it is deleted
 
 	// For an upload that is a step of something else.
 	Saying string                   // what it is, as the tracker shows it
-	Copy   io.Writer                // gets what is sent, too
+	Copy   func() io.Writer         // asked, each time that it is sent, for what gets it too
 	Then   func(StreamResult) error // does what is left once all was sent, and tells that it is done
 }
 
@@ -82,6 +84,7 @@ type StreamResult struct {
 	AddedTo       string // the container RemoteTarget became a part of, if any
 	FilesPresent  int    // files left out because AddedTo had them
 	CoversLeft    int    // covers left out because nothing else was to be added
+	SameMD5       bool   // the service has the MD5 of what was sent
 	Duration      time.Duration
 }
 
@@ -802,135 +805,59 @@ func streamSourceToRemote(ctx context.Context, client *anitsu.Client, plan paths
 	}
 	cipherSize := crypto.EncryptedSize(tarSize)
 
-	args := []string{"rcat", "--size", fmt.Sprintf("%d", cipherSize)}
-	hasDriveChunk := false
-	for _, f := range opts.RcloneFlags {
-		if strings.HasPrefix(f, "--drive-chunk-size") {
-			hasDriveChunk = true
-		}
-	}
-	if !hasDriveChunk && strings.TrimSpace(opts.DriveChunkSize) != "" {
-		args = append(args, "--drive-chunk-size", strings.TrimSpace(opts.DriveChunkSize))
-	}
-	args = append(args, opts.RcloneFlags...)
-	args = append(args, remoteTarget)
-
-	cmd := exec.CommandContext(ctx, rcloneBin, args...)
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		return fail(fmt.Errorf("abrir stderr do rclone: %w", err))
-	}
-
-	pr, pw := io.Pipe()
-	cmd.Stdin = pr
-
-	if err := childproc.Start(cmd); err != nil {
-		_ = pr.Close()
-		_ = pw.Close()
-		return fail(fmt.Errorf("iniciar rclone rcat: %w", err))
-	}
-
-	defer standBack(ctx, cmd)()
-
 	names := make([]string, len(plan.Items))
 	sizes := make([]int64, len(plan.Items))
 	for i, it := range plan.Items {
 		names[i] = it.RelPath
 		sizes[i] = it.Size
 	}
-	tracker.ResetTransferPhase(names, sizes, cipherSize)
-	tracker.SetStage(StageStreaming, cmp.Or(opts.Saying, fmt.Sprintf("Transmitindo %s -> %s", container, remoteTarget)))
-
-	// Stream rclone stderr in real time so rate-limit/pacer retries and errors
-	// surface immediately in the UI instead of looking like a silent 0 B/s stall.
-	var (
-		stderrMu    sync.Mutex
-		stderrLines []string
-		stderrWG    sync.WaitGroup
-	)
-	stderrWG.Add(1)
-	go func() {
-		defer stderrWG.Done()
-		sc := bufio.NewScanner(stderrPipe)
-		sc.Split(scanLinesOrCR)
-		sc.Buffer(make([]byte, 4096), 64*1024)
-		for sc.Scan() {
-			line := cleanRcloneLogLine(sc.Text())
-			if line == "" {
-				continue
-			}
-			stderrMu.Lock()
-			stderrLines = append(stderrLines, line)
-			if len(stderrLines) > 32 {
-				stderrLines = stderrLines[len(stderrLines)-32:]
-			}
-			stderrMu.Unlock()
-			tracker.SetNotice("rclone: " + line)
-		}
-		// Keep draining if the scanner gave up (over-long line) so rclone can
-		// never block on a full stderr pipe.
-		_, _ = io.Copy(io.Discard, stderrPipe)
-	}()
-
-	streamCtx, streamCancel := context.WithCancel(ctx)
-	defer streamCancel()
-
-	var writeErr error
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		cw := &countingProgressWriter{
-			dst:     pw,
-			tracker: tracker,
-		}
-		if opts.Copy != nil {
-			cw.dst = io.MultiWriter(pw, opts.Copy)
-		}
-		bw := bufio.NewWriterSize(cw, 1024*1024) // 1 MiB pipe buffer
-		err := StreamPlanToWriter(streamCtx, client, plan, bw, modTime, opts, tracker)
-		if err == nil {
-			err = bw.Flush()
-		}
-		writeErr = err
-		if err != nil {
-			_ = pw.CloseWithError(err)
-		} else {
-			_ = pw.Close()
-		}
-	}()
-
-	// Drain stderr before Wait: Wait closes the pipe as soon as rclone exits,
-	// which can cut off its last lines (usually the actual error message).
-	stderrWG.Wait()
-	cmdErr := cmd.Wait()
-	// If rclone exited early (error or completion), cancel download workers right away.
-	streamCancel()
-	_ = pr.Close()
-	wg.Wait()
-
-	stderrMu.Lock()
-	stderrSummary := strings.Join(stderrLines, " | ")
-	stderrMu.Unlock()
-
-	// Prefer the real rclone error over secondary io.ErrClosedPipe caused by rclone exiting.
-	if cmdErr != nil && (writeErr == nil || errors.Is(writeErr, io.ErrClosedPipe) || (errors.Is(writeErr, context.Canceled) && ctx.Err() == nil)) {
-		if stderrSummary != "" {
-			return fail(fmt.Errorf("rclone rcat falhou: %w (%s)", cmdErr, stderrSummary))
-		}
-		return fail(fmt.Errorf("rclone rcat falhou: %w", cmdErr))
+	to := Rcat{
+		Bin:            rcloneBin,
+		Flags:          opts.RcloneFlags,
+		DriveChunkSize: opts.DriveChunkSize,
+		Target:         remoteTarget,
+		Size:           cipherSize,
+		TellsMD5:       opts.TellsMD5,
+		KeepsCut:       opts.KeepsCut,
+		Once:           slices.ContainsFunc(plan.Items, func(it paths.PlannedItem) bool { return it.Once }),
+		Tracker:        tracker,
 	}
-	if writeErr != nil {
-		if cmdErr != nil && stderrSummary != "" && !errors.Is(writeErr, context.Canceled) {
-			return fail(fmt.Errorf("%w (rclone: %s)", writeErr, stderrSummary))
+	byMD5, err := to.Send(ctx, func(rcat func(io.Reader) error) error {
+		tracker.ResetTransferPhase(names, sizes, cipherSize)
+		tracker.SetStage(StageStreaming, cmp.Or(opts.Saying, fmt.Sprintf("Transmitindo %s -> %s", container, remoteTarget)))
+
+		pr, pw := io.Pipe()
+		streamCtx, streamCancel := context.WithCancel(ctx)
+		defer streamCancel()
+		wrote := make(chan error, 1)
+		go func() {
+			cw := &countingProgressWriter{dst: pw, tracker: tracker}
+			if opts.Copy != nil {
+				cw.dst = io.MultiWriter(pw, opts.Copy())
+			}
+			bw := bufio.NewWriterSize(cw, 1024*1024) // 1 MiB pipe buffer
+			err := StreamPlanToWriter(streamCtx, client, plan, bw, modTime, opts, tracker)
+			if err == nil {
+				err = bw.Flush()
+			}
+			_ = pw.CloseWithError(err) // the end, if nil
+			wrote <- err
+		}()
+
+		err := rcat(pr)
+		// If rclone exited early (error or completion), cancel download workers right away.
+		streamCancel()
+		_ = pr.Close()
+		writeErr := <-wrote
+
+		// Prefer the real rclone error over secondary io.ErrClosedPipe caused by rclone exiting.
+		if writeErr == nil || err != nil && (errors.Is(writeErr, io.ErrClosedPipe) || errors.Is(writeErr, context.Canceled) && ctx.Err() == nil) {
+			return err
 		}
-		return fail(writeErr)
-	}
-	if cmdErr != nil {
-		if stderrSummary != "" {
-			return fail(fmt.Errorf("rclone rcat falhou: %w (%s)", cmdErr, stderrSummary))
-		}
-		return fail(fmt.Errorf("rclone rcat falhou: %w", cmdErr))
+		return writeErr
+	})
+	if err != nil {
+		return fail(err)
 	}
 
 	res := StreamResult{
@@ -939,6 +866,7 @@ func streamSourceToRemote(ctx context.Context, client *anitsu.Client, plan paths
 		PlainTarBytes: tarSize,
 		CipherBytes:   cipherSize,
 		FilesCount:    len(plan.Items),
+		SameMD5:       byMD5,
 		Duration:      time.Since(started),
 	}
 	if opts.Then != nil {
@@ -947,7 +875,11 @@ func streamSourceToRemote(ctx context.Context, client *anitsu.Client, plan paths
 		}
 		return res, nil
 	}
-	tracker.SetStage(StageDone, fmt.Sprintf("Upload criptografado concluído: %s", remoteTarget))
+	checked := ""
+	if byMD5 {
+		checked = ", MD5 conferido"
+	}
+	tracker.SetStage(StageDone, fmt.Sprintf("Upload criptografado concluído%s: %s", checked, remoteTarget))
 	return res, nil
 }
 

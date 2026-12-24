@@ -124,7 +124,11 @@ func lsjsonStat(ctx context.Context, rcloneBin string, rcloneFlags []string, tar
 	return it, nil
 }
 
-func statRemotePath(ctx context.Context, rcloneBin string, rcloneFlags []string, target string) (RemoteEntry, error) {
+// withMD5 has lsjsonStat tell the MD5 too, which for a file on this device, or
+// on a server, reads all of it.
+var withMD5 = []string{"--hash", "--hash-type", "md5"}
+
+func statRemotePath(ctx context.Context, rcloneBin string, rcloneFlags []string, target string, args ...string) (RemoteEntry, error) {
 	target = strings.TrimSpace(target)
 	if target == "" {
 		return RemoteEntry{}, errors.New("caminho vazio")
@@ -144,7 +148,7 @@ func statRemotePath(ctx context.Context, rcloneBin string, rcloneFlags []string,
 			IsArchive:  !info.IsDir() && IsArchiveName(info.Name()),
 		}, nil
 	}
-	it, err := lsjsonStat(ctx, rcloneBin, rcloneFlags, target)
+	it, err := lsjsonStat(ctx, rcloneBin, rcloneFlags, target, args...)
 	if err != nil {
 		return RemoteEntry{}, err
 	}
@@ -160,6 +164,7 @@ func statRemotePath(ctx context.Context, rcloneBin string, rcloneFlags []string,
 		ModTime:    parseRcloneTime(it.ModTime),
 		IsDir:      it.IsDir,
 		IsArchive:  !it.IsDir && IsArchiveName(name),
+		MD5:        it.Hashes.MD5,
 	}, nil
 }
 

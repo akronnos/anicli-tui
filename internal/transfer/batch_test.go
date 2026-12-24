@@ -234,6 +234,7 @@ func sink(t *testing.T) (bin string, calls func() []string) {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "calls")
 	script := fmt.Sprintf(`#!/bin/sh
+[ $1 = version ] && { echo rclone v1.76.1; exit; }
 echo "$1" >> '%s'
 for last; do :; done
 file=%s/$(echo "$last" | tr /: __)

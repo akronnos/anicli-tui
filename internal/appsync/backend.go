@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -270,34 +271,9 @@ func (b *RcloneBackend) Upload(ctx context.Context, target string, ciphertext []
 	if err != nil {
 		return err
 	}
-	args := []string{"rcat", "--size", fmt.Sprintf("%d", len(ciphertext))}
-	hasDriveChunk := false
-	for _, f := range b.RcloneFlags {
-		if strings.HasPrefix(f, "--drive-chunk-size") {
-			hasDriveChunk = true
-		}
-	}
-	if !hasDriveChunk && b.DriveChunkSize != "" {
-		args = append(args, "--drive-chunk-size", b.DriveChunkSize)
-	}
-	args = append(args, b.RcloneFlags...)
-	args = append(args, target)
-
-	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Stdin = bytes.NewReader(ciphertext)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := childproc.Run(cmd); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		msg := strings.TrimSpace(stderr.String())
-		if msg != "" {
-			return fmt.Errorf("rclone rcat falhou: %w (%s)", err, msg)
-		}
-		return fmt.Errorf("rclone rcat falhou: %w", err)
-	}
-	return nil
+	to := transfer.Rcat{Bin: bin, Flags: b.RcloneFlags, DriveChunkSize: b.DriveChunkSize, Target: target, Size: int64(len(ciphertext))}
+	_, err = to.Send(ctx, func(rcat func(io.Reader) error) error { return rcat(bytes.NewReader(ciphertext)) })
+	return err
 }
 
 func isRcloneRemoteSpec(s string) bool {

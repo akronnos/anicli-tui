@@ -1,7 +1,6 @@
 package transfer
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -10,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -86,47 +86,27 @@ func (s *RcloneScratchSession) StageEncodedFile(
 	size = st.Size()
 	remoteFile := JoinRclonePath(s.scratchDir, remoteLeafName)
 
-	args := []string{"rcat", "--size", fmt.Sprintf("%d", size)}
-	hasDriveChunk := false
-	for _, f := range s.rcloneFlags {
-		if strings.HasPrefix(f, "--drive-chunk-size") {
-			hasDriveChunk = true
-			break
-		}
-	}
-	if !hasDriveChunk && s.driveChunkSize != "" {
-		args = append(args, "--drive-chunk-size", s.driveChunkSize)
-	}
-	args = append(args, s.rcloneFlags...)
-	args = append(args, remoteFile)
-
-	f, err := os.Open(localEncodedPath)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer f.Close()
-
 	if s.tracker != nil {
 		s.tracker.SetActivity("temp_remote: enviando " + displayLabel)
 	}
-	cmd := exec.CommandContext(ctx, s.rcloneBin, args...)
-	cmd.Stdin = bufio.NewReaderSize(f, 512*1024)
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		return 0, nil, err
+	to := Rcat{
+		Bin:            s.rcloneBin,
+		Flags:          append(slices.Clone(s.rcloneFlags), "--drive-use-trash=false"), // the trash takes space too
+		DriveChunkSize: s.driveChunkSize,
+		Target:         remoteFile,
+		Name:           displayLabel,
+		Size:           size,
+		Tracker:        s.tracker,
 	}
-	if err := childproc.Start(cmd); err != nil {
-		return 0, nil, fmt.Errorf("iniciar rclone temp_remote rcat: %w", err)
-	}
-	end := standBack(ctx, cmd)
-	stderrSummary := collectRcloneStderr(stderrPipe, s.tracker)
-	werr := cmd.Wait()
-	end()
-	if werr != nil {
-		if stderrSummary != "" {
-			return 0, nil, fmt.Errorf("temp_remote rcat %s: %w (%s)", remoteLeafName, werr, stderrSummary)
+	if _, err := to.Send(ctx, func(rcat func(io.Reader) error) error {
+		f, err := os.Open(localEncodedPath)
+		if err != nil {
+			return err
 		}
-		return 0, nil, fmt.Errorf("temp_remote rcat %s: %w", remoteLeafName, werr)
+		defer f.Close()
+		return rcat(f)
+	}); err != nil {
+		return 0, nil, fmt.Errorf("temp_remote: %w", err)
 	}
 
 	_ = os.Remove(localEncodedPath)
@@ -153,30 +133,6 @@ func (s *RcloneScratchSession) Cleanup() {
 		args = append(args, "--drive-use-trash=false", s.scratchDir) // the trash takes space too
 		_ = childproc.Run(exec.CommandContext(ctx, s.rcloneBin, args...))
 	})
-}
-
-func collectRcloneStderr(r io.Reader, tracker *Tracker) string {
-	sc := bufio.NewScanner(r)
-	sc.Split(scanLinesOrCR)
-	sc.Buffer(make([]byte, 4096), 64*1024)
-	var lines []string
-	for sc.Scan() {
-		line := cleanRcloneLogLine(sc.Text())
-		if line == "" {
-			continue
-		}
-		lines = append(lines, line)
-		if len(lines) > 16 {
-			lines = lines[len(lines)-16:]
-		}
-		if tracker != nil {
-			tracker.SetNotice("rclone: " + line)
-		}
-	}
-	if tracker != nil && len(lines) > 0 {
-		tracker.ClearActivity("rclone: " + lines[len(lines)-1])
-	}
-	return strings.Join(lines, " | ")
 }
 
 type rcloneCatReadCloser struct {

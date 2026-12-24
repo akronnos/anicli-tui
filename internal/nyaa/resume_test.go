@@ -348,6 +348,9 @@ func TestDirectStreamDropsSentFiles(t *testing.T) {
 	}
 	for _, it := range prep.Plan.Items {
 		name := filepath.Base(it.RelPath)
+		if !it.Once {
+			t.Errorf("%s: nobody is told that it can't be counted on again", name)
+		}
 		if got := readItem(t, ctx, it); !bytes.Equal(got, files[name]) {
 			t.Fatalf("%s: wrong data", name)
 		}
