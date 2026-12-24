@@ -385,7 +385,7 @@ func (j *joiner) deleteTemp(ctx context.Context, temp string) error {
 
 // check makes sure that what was sent is there, whole, and opens.
 func (j *joiner) check(ctx context.Context, target string, size int64, sum string, entries []crypto.TarEntryMeta) error {
-	there, err := j.stat(ctx, target)
+	there, err := j.statSent(ctx, target)
 	switch {
 	case err != nil:
 		return err
@@ -406,8 +406,8 @@ func (j *joiner) check(ctx context.Context, target string, size int64, sum strin
 	return nil
 }
 
-// stat looks at what was just sent.
-func (j *joiner) stat(ctx context.Context, target string) (it rcloneLSJSONItem, err error) {
+// statSent looks at what was just sent.
+func (opts DeleteOptions) statSent(ctx context.Context, target string) (it rcloneLSJSONItem, err error) {
 	for try := range 3 {
 		if try > 0 {
 			select {
@@ -416,7 +416,7 @@ func (j *joiner) stat(ctx context.Context, target string) (it rcloneLSJSONItem, 
 				return it, ctx.Err()
 			}
 		}
-		if it, err = lsjsonStat(ctx, j.RcloneBin, j.RcloneFlags, target, withMD5...); err == nil {
+		if it, err = lsjsonStat(ctx, opts.RcloneBin, opts.RcloneFlags, target, withMD5...); err == nil {
 			break
 		}
 	}
@@ -476,7 +476,7 @@ func (j *joiner) replace(ctx context.Context, whole string, size int64) error {
 }
 
 // rename never puts a file over another.
-func (j *joiner) rename(ctx context.Context, from, to string) (err error) {
+func (opts DeleteOptions) rename(ctx context.Context, from, to string) (err error) {
 	for try := range 3 {
 		if try > 0 {
 			select {
@@ -485,12 +485,12 @@ func (j *joiner) rename(ctx context.Context, from, to string) (err error) {
 				return ctx.Err()
 			}
 		}
-		if err = j.rclone(ctx, "--immutable", "moveto", from, to); err == nil {
+		if err = opts.rclone(ctx, "--immutable", "moveto", from, to); err == nil {
 			return nil
 		}
 		// It may have been done, and the answer got lost.
-		if _, ferr := statRemotePath(ctx, j.RcloneBin, j.RcloneFlags, from); isNotFound(ferr) {
-			if _, terr := j.stat(ctx, to); terr == nil {
+		if _, ferr := statRemotePath(ctx, opts.RcloneBin, opts.RcloneFlags, from); isNotFound(ferr) {
+			if _, terr := opts.statSent(ctx, to); terr == nil {
 				return nil
 			}
 		}

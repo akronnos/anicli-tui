@@ -53,6 +53,7 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
   - **Predefinições** guardam quais faixas tirar de cada fonte; `dual` já vem pronta (áudio japonês do vídeo, português da outra fonte e as legendas das duas), e na TUI só resta escolher os dois itens.
 - **Comparar fontes (`anicli compare` / tecla `F`)**: mostra o que cada versão de um anime oferece (vídeo, áudios, legendas, episódios, tamanho e nota), lendo um episódio de cada uma, inclusive de torrents. Também acha outras versões no Nyaa e no AnimeTosho e sugere o que juntar com o `mux`. [Como funciona](#comparar-fontes).
 - **Situação do backup (`anicli backup` / tecla `D`)**: compara o que há nos `.tar.enc` com a sua lista do MyAnimeList e mostra o que você completou e não guardou, as temporadas e os episódios que faltam, e o que está guardado duas vezes, igual ou em outra versão. O que já está no backup ganha um `☁` no Acervo, no Catálogo, na busca e na aba MAL. [Como funciona](#situação-do-backup).
+- **Segunda cópia do backup (`anicli backup copy` / tecla `C` em `6 Remoto`)**: copia os contêineres para um disco externo ou para outro serviço, a começar pelos animes com a sua maior nota, e confere cada um no caminho. Dá para parar e continuar outro dia. `anicli backup check` lê o que já está guardado e diz o que está com defeito. [Como funciona](#segunda-cópia-do-backup).
 - **Catálogo por gênero e estúdio (`f` em `3 Catálogo` / `anicli catalog`)**: escolhe animes por gênero, estúdio, tipo, ano e nota, e mostra do que cada um trata (`I`, em qualquer aba). [Como funciona](#escolher-no-catálogo).
 - **Integração MyAnimeList (`anicli mal` / aba `[4] MAL`)**:
   - OAuth2 PKCE + cruzamento multi-camada entre sua lista MAL, títulos alternativos e relações de franquia Jikan (continuações, filmes, OVAs, especiais) e o índice de pastas na nuvem (`cloud_folders.json`); inclui filtros por status (`a`/`p`/`C`/`h`/`x`/`t`), ordenação (`S`), filtro Anitsu/Local (`o`/`O`), exportação (`E`) e edição direta (`m` / `anicli mal update`).
@@ -133,6 +134,13 @@ GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
 ./anicli backup
 ./anicli backup --missing --status watching
 ./anicli backup --status all --json
+
+# Segunda cópia do backup, em um disco externo ou em outro serviço; o que já está lá é pulado
+./anicli config set second_copy /mnt/d/Anime                    # ou "D:\Anime", ou outro:Anime
+./anicli backup copy                                            # tudo: primeiro os animes com a sua maior nota
+./anicli backup copy Frieren.tar.enc "Letra S"                  # só estes
+./anicli backup check Frieren.tar.enc                           # lê até o fim e diz se está inteiro
+./anicli backup check --second --again                          # lê de novo a segunda cópia
 
 # Assistir no player externo (mpv/VLC/IINA; no Termux, app de vídeo do Android) com busca e playlist
 ./anicli play "Animes/Letra F/Frieren"                          # pasta vira playlist (ordem natural)
@@ -271,6 +279,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `x` *(Local/Remoto)* | Apagar os marcados, ou o que está em foco: mostra antes o que se perde e pergunta (veja [abaixo](#apagar)) |
 | `m` *(Remoto)* | Mover os marcados, ou o que está em foco, para outro remoto do backup (veja [abaixo](#mover-para-outro-remoto)) |
 | `J` *(Remoto)* | Juntar em um arquivo só cada contêiner que está em partes: os marcados, ou o que está em foco (veja [abaixo](#juntar-em-um-arquivo-só)) |
+| `C` *(Remoto)* | Copiar os marcados, ou o que está em foco, para a segunda cópia do backup, ou só conferir se estão inteiros (veja [abaixo](#segunda-cópia-do-backup)) |
 | `m` | Editar entrada no MAL ou mover/renomear destino (`=>`) na Seleção (`Tab`/`↑↓` sugere) |
 | `a`/`p`/`C`/`h`/`x`/`t` *(MAL)* | Filtrar lista MAL (Assistindo, Planejado, Completo, Em pausa, Dropado, Todos) · `S` ordena · `E` exporta |
 | `d` / `s` / `S` / `v` / `w` | Baixar (abre opções de capa/OST/FFmpeg) / Stream `.tar.enc` (`S` opções) / baixar capas / salvar lista |
@@ -286,7 +295,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `W` | **Continuar assistindo**: o que você está vendo, aqui ou no celular. `Enter` toca o próximo episódio (ou continua o que parou), `b` marca o próximo como visto, `u` volta um, `m` atualiza o MAL com o que você terminou, `n` deixa o MAL como está, `x` tira o anime da lista (veja [abaixo](#continuar-assistindo)) |
 | `M` | **Juntar faixas** (`mux`): vídeo de um item, áudio e legendas de outros. `M` abre a janela com o item em foco (ou os marcados, inclusive no Peek) em mãos e `Enter` dá um papel a ele; as fontes ficam guardadas enquanto você busca a próxima em outra aba, e a predefinição (`←→` na primeira linha) escolhe as faixas (veja [abaixo](#juntar-faixas-de-arquivos-diferentes-mux)) |
 | `F` | **Comparar fontes**: vídeo, áudio, legendas, tamanho e nota dos itens marcados, ou do item em foco com o que há no Nyaa e no AnimeTosho; `Enter` leva a escolha ao `mux` (veja [abaixo](#comparar-fontes)) |
-| `D` | **Backup**: o que falta da sua lista do MAL, o que está incompleto e o que está repetido. `←→` muda a seção, `Tab` o status do MAL, `Espaço` marca, `s` envia só o que falta, `d` baixa, `F` compara, `f` procura no Nyaa, `x` apaga um repetido, `r` lê de novo (veja [abaixo](#situação-do-backup)) |
+| `D` | **Backup**: o que falta da sua lista do MAL, o que está incompleto, o que está repetido e o que não tem segunda cópia. `←→` muda a seção, `Tab` o status do MAL, `Espaço` marca, `s` envia só o que falta, `d` baixa, `F` compara, `f` procura no Nyaa, `x` apaga um repetido, `r` lê de novo (veja [abaixo](#situação-do-backup)) |
 | `Ctrl+P` / `:` | Paleta de comandos: busca difusa (sem acentos) por qualquer ação da aba atual, global ou troca de aba |
 | `?` / `Esc` / `q` | Ajuda completa (gerada dos atalhos, aba atual primeiro) / limpar filtro ou fechar modal / sair (pede confirmação se houver transferência ativa) |
 
@@ -419,7 +428,7 @@ Antes de um download, de uma restauração ou de uma mesclagem salva em pasta, o
 `D` na TUI (em qualquer aba), ou `anicli backup`, responde a três perguntas: o que você completou e não está no Drive, o que está lá pela metade e o que está lá duas vezes. Olhar não altera nada no remoto; só `x` apaga, e pergunta antes.
 
 - **Como ele sabe**: lê o índice de cada `.tar.enc` de todos os remotos do backup, sem baixar os vídeos, e reconhece o anime e a temporada pelas pastas e pelos arquivos de dentro. O nome do contêiner não importa (`TNK.tar.enc` serve). A sua lista vem do MyAnimeList.
-- **Seções** (`←→`): **Faltam** (pela sua nota, da maior para a menor), **Incompletos** (`✗` temporada que falta, `…` episódios que faltam, `?` pasta que não deu para reconhecer), **No backup**, **Repetidos** e **Não lidos** (outra senha, arquivo incompleto). Com pouca altura, como com o teclado do celular aberto, só a seção atual fica no topo, com o status do MAL ao lado, e `?` mostra as teclas.
+- **Seções** (`←→`): **Faltam** (pela sua nota, da maior para a menor), **Incompletos** (`✗` temporada que falta, `…` episódios que faltam, `?` pasta que não deu para reconhecer), **No backup**, **Repetidos**, **2ª cópia** (o que [falta copiar](#segunda-cópia-do-backup) para outro lugar) e **Não lidos** (outra senha, arquivo incompleto). Com pouca altura, como com o teclado do celular aberto, só a seção atual fica no topo, com o status do MAL ao lado, e `?` mostra as teclas.
 - **Repetidos** tem dois grupos: as cópias iguais, com o espaço que ocupam à toa, e as temporadas guardadas em versões diferentes, com os episódios, o tamanho e a release de cada uma. `F` compara as versões (vídeo, áudio, legendas e nota). `✗ Sem ele, você perde…` avisa quando um contêiner tem algo que não está em outro. `Espaço` marca o que você pensa em apagar, e os avisos passam a contar com isso. `x` apaga.
 - **De qual lista** (`Tab`): Completos, Vendo, Planejados ou Todos. Na CLI, `--status`.
 - **Buscar o que falta**: `s` envia e `d` baixa só as temporadas que faltam, quando o anime tem uma pasta para cada uma no Anitsu; com vários marcados (`Espaço`), todos de uma vez. Se parte do anime já está num contêiner só dele, a janela de envio já vem com esse contêiner e esse remoto. O que não está no Anitsu é procurado no Nyaa com `f`.
@@ -535,6 +544,31 @@ Quando o espaço de um remoto acaba, ponha outro no backup, com `anicli remotes 
 - **Não precisa da senha**: os arquivos vão como estão, criptografados.
 - **Limite do Google**: cada conta aceita uns 750 GiB de envios por dia. Quando ela chega lá, a transferência para e diz isso. No dia seguinte, `r` na aba `8 Transf.` continua.
 
+## Segunda cópia do backup
+
+Se a conta do backup se perder, vai tudo com ela. `C` na aba Remoto, ou `anicli backup copy`, copia os contêineres para um segundo lugar: um disco externo, ou outro serviço do `rclone`. As pastas e os arquivos ficam iguais aos do backup, então de lá também dá para espiar, tocar e restaurar.
+
+- **Onde fica**: em *Segunda cópia do backup*, em `9 Config.`, ou com `anicli config set second_copy`. Vale uma pasta (`/mnt/d/Anime`; no WSL, também `D:\Anime`) ou uma pasta de um remoto (`outro:Anime`). Ela não faz parte do backup: só recebe o que você copia para lá, e cada aparelho tem a sua.
+- **O que falta copiar**: a seção **2ª cópia** da janela `D` mostra o que ainda não está lá, a começar pelos animes com a sua maior nota no MyAnimeList. `Espaço` marca, `c` copia os marcados, `C` copia todos e `o` abre a segunda cópia na aba Remoto. Na CLI, `anicli backup copy` sem dizer quais também copia todos, nessa ordem.
+- **Parar e continuar**: o que já está lá é pulado. Em um disco, um contêiner que ficou pela metade continua de onde parou, mesmo dias depois; em um remoto, só ele recomeça. Copiar tudo pode levar dias, então as outras transferências passam na frente, e a cópia continua depois delas.
+- **Cada um é conferido no caminho**: o contêiner é aberto e lido até o fim. Se falta um arquivo ou se ele está cortado, a transferência diz qual, enquanto você ainda pode resolver. O MD5 do que chegou é comparado com o que o serviço diz ter. O que vai para um disco é relido dele, porque discos e cabos velhos erram sem avisar.
+- **Nada se perde lá**: o que você apaga do backup continua na segunda cópia. Se um contêiner mudou no backup, o novo só toma o lugar do antigo depois de copiado e conferido, e só se o antigo não tiver nada a mais. Se tiver, ou se não der para saber, ele fica, e a transferência diz por quê; `t` na janela (`--replace` na CLI) troca assim mesmo. Um contêiner com defeito é copiado quando não há outro lá, porque pode ser o que resta dele, mas nunca toma o lugar de outro.
+- **De um Google Drive para outro**: quando a conta de destino pode ver a pasta do backup, o Google copia direto, sem gastar a sua internet. Só que aí ninguém olha o contêiner por dentro. `p` na janela (`--check` na CLI) faz tudo passar pelo aparelho, para conferir. Se mais tarde `v` achar defeito em uma dessas cópias, a próxima lê o original, porque pode ser ele que está assim.
+- **O espaço**: a janela mostra quanto vai e se cabe. O que não cabe fica de fora, a transferência diz o que foi, e os outros continuam.
+- **Discos**:
+  - Um disco desligado não é tomado por um vazio. Se a segunda cópia estava lá e a pasta aparece sem nada, a cópia para e pergunta se ele está ligado. Se você a esvaziou mesmo, `C` e `Enter` (`--anew` na CLI) copiam tudo de novo.
+  - Discos em FAT32 não aceitam arquivos de mais de 4 GiB, que são quase todos os contêineres. Em exFAT ou NTFS, cabem.
+  - No WSL, um disco ligado depois que o Linux abriu não aparece sozinho. O erro traz o comando que o monta.
+- **Se um dia você precisar dela**: para usar a segunda cópia como backup, limpe `second_copy` e ponha a pasta em [Outros remotos do backup](#backup-em-vários-remotos). Dali em diante ela é um remoto como os outros, e `m` [leva o que há nela](#mover-para-outro-remoto) para uma conta nova.
+
+### Conferir o que está guardado
+
+`v` na janela do `C`, ou `anicli backup check`, lê contêineres até o fim sem guardar nada, e diz quais estão com defeito e o que falta neles. Do Google Drive, isso baixa o contêiner inteiro.
+
+- **O que já foi conferido** e não mudou é pulado, o que inclui tudo o que passou pelo aparelho numa cópia. Por isso, conferir o backup inteiro (`anicli backup check`) pode ser feito aos poucos. `--again` lê também esses, a começar pelo que foi lido há mais tempo. Na janela, `v` lê de novo quando tudo o que você marcou já foi conferido, e ela diz há quanto tempo.
+- **A segunda cópia**: `v` na seção **2ª cópia**, ou `anicli backup check --second --again`, lê tudo o que está lá e compara com o backup, ou com o que era quando foi copiado, se o original não estiver mais lá. Discos parados estragam aos poucos, então vale repetir de vez em quando. O que estiver com defeito volta para a lista do que falta copiar.
+- **O que tem defeito** aparece com `✗` na seção **2ª cópia** e no fim de `anicli backup`, até ser trocado.
+
 ## Benchmarks
 
 ```bash
@@ -558,5 +592,7 @@ go test -run='^$' -bench=. -benchmem ./internal/termimg/
 ## Testes
 
 ```bash
-go vet ./... && go test -race ./...
+go vet ./... && go test -race -timeout 30m ./...
 ```
+
+Os de `internal/archive` usam o `rclone` de verdade e levam uns 10 minutos, que é quando o Go desiste sem o `-timeout`.

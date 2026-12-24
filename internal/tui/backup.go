@@ -56,6 +56,13 @@ type backupState struct {
 	gone []string          // deleted since the reading going on began
 	only map[string]string // what each container there twice has that would be lost, if the marked ones went too
 
+	second    *backup.Second
+	secondErr string    // why the second place couldn't be listed
+	looked    string    // the second place that was listed last
+	lookedAt  time.Time // when
+	seen      int64     // m.secondsDone when second was worked out
+	seenAt    time.Time // when
+
 	folder backupFolder
 }
 
@@ -74,6 +81,7 @@ const (
 	backupPartial
 	backupWhole
 	backupCopies
+	backupSecond
 	backupUnread
 	backupSections
 )
@@ -316,6 +324,7 @@ func (m *Model) refreshBackup() {
 	list := m.backupMatched()
 	b.marks = b.inv.Report(list, backupSeen)
 	b.rep = b.inv.Report(list, backupStatuses[b.status].want)
+	m.seeSecond()
 	if !b.picked {
 		b.section = b.first()
 	}
@@ -491,6 +500,10 @@ func (b *backupState) containers(s backupSection) (out []backup.Container) {
 	case b.rep == nil:
 	case s == backupUnread:
 		return b.rep.Unread
+	case s == backupSecond:
+		for _, r := range b.secondRows() {
+			out = append(out, r.Container)
+		}
 	case s == backupCopies:
 		for _, c := range b.rep.Copies {
 			out = append(out, c.Containers...)
@@ -584,7 +597,7 @@ func (m *Model) openBackup() tea.Cmd {
 	if m.backup.inv == nil {
 		cmds = append(cmds, m.cmdSortBackup(false))
 	}
-	return tea.Batch(append(cmds, m.askSeasons(), m.startBackupScan())...)
+	return tea.Batch(append(cmds, m.askSeasons(), m.startBackupScan(), m.lookAtSecond())...)
 }
 
 func (m *Model) handleBackupKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -642,7 +655,8 @@ func (m *Model) handleBackupKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setToast("O backup ainda está sendo lido", false)
 			return m, nil
 		}
-		return m, m.startBackupScan()
+		b.looked = ""
+		return m, tea.Batch(m.startBackupScan(), m.lookAtSecond())
 	case " ", "space":
 		k := ""
 		if cs := b.containers(b.section); a != nil && b.section != backupWhole {
@@ -664,12 +678,14 @@ func (m *Model) handleBackupKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		b.move(1)
 		b.weigh()
 	case "x", "delete":
-		if a == nil {
+		if a == nil && b.section != backupSecond { // which is about what there is only once
 			return m, m.deleteRemote(b.chosenContainers())
 		}
 	case "enter":
 		cs := b.containers(b.section)
 		switch {
+		case b.section == backupSecond && m.settings.SecondCopy == "" && len(cs) == 0:
+			return m, m.editSetting("second_copy")
 		case a != nil && b.section == backupWhole:
 			return m, m.openBackupContainer(a.Containers[0])
 		case a != nil && a.Folder != "":
@@ -680,8 +696,24 @@ func (m *Model) handleBackupKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.openBackupContainer(cs[b.cur[b.section]])
 		}
 	case "c":
-		if a != nil && len(a.Containers) > 0 {
+		switch {
+		case a != nil && len(a.Containers) > 0:
 			return m, m.openBackupContainer(a.Containers[0])
+		case b.section == backupSecond && b.rows(b.section) > 0:
+			return m, m.openSecond(b.chosenContainers())
+		}
+	case "C":
+		if b.second != nil && len(b.second.Lacks) > 0 {
+			return m, m.openSecond(nil)
+		}
+	case "v":
+		if b.section == backupSecond {
+			m.checkSecond()
+		}
+	case "o":
+		if b.section == backupSecond && m.settings.SecondCopy != "" {
+			m.modal, m.tab, m.remoteFilter = ModalNone, TabRemote, ""
+			return m, m.loadRemoteDir(m.settings.SecondCopy)
 		}
 	case "f":
 		if a != nil {
@@ -910,10 +942,15 @@ func (m *Model) backupNow() string {
 // label is the name of a section, with how much there is in it.
 func (b *backupState) label(s backupSection) string {
 	n := b.rows(s)
-	if s == backupCopies {
+	switch {
+	case s == backupCopies:
 		n = len(b.rep.Copies) + len(b.rep.Versions)
+	case s == backupSecond && n == 0 && b.second != nil && b.second.Have > 0:
+		return "2ª cópia " + glyphOK
+	case s == backupSecond && n == 0:
+		return "2ª cópia –"
 	}
-	return fmt.Sprintf("%s %d", [backupSections]string{"Faltam", "Incompletos", "No backup", "Repetidos", "Não lidos"}[s], n)
+	return fmt.Sprintf("%s %d", [backupSections]string{"Faltam", "Incompletos", "No backup", "Repetidos", "2ª cópia", "Não lidos"}[s], n)
 }
 
 func (m *Model) backupPills() string {
@@ -1062,6 +1099,15 @@ func (m *Model) backupRows(lines *[]string, innerW int) (keep inView) {
 				}
 			}
 		}
+	case backupSecond:
+		m.drawSecond(add, func(focused bool, c backup.Container, text string) {
+			mark := glyphUnchecked
+			if b.marked[c.Target] {
+				mark = glyphChecked
+			}
+			name(focused, mark+" "+text)
+		}, done)
+		return keep
 	case backupUnread:
 		for i, c := range b.rep.Unread {
 			box(i == cur, c)
@@ -1122,6 +1168,17 @@ func (b *backupState) keys(all bool) (out [][2]string) {
 		if all {
 			add("Espaço", "marca")
 		}
+	case b.section == backupSecond:
+		if b.rows(b.section) > 0 {
+			add("Espaço", "marca")
+			add("c", "copia")
+			add("C", "copia todos")
+			add("Enter", "abre o contêiner")
+		}
+		if b.second != nil && b.second.Have > 0 {
+			add("v", "confere os de lá")
+			add("o", "abre a segunda cópia")
+		}
 	case b.rows(b.section) > 0:
 		if a == nil {
 			add("Espaço", "marca")
@@ -1149,6 +1206,11 @@ func (m *Model) backupHint(w int) string {
 		return "? Voltar à lista · Esc"
 	case b.rep == nil || b.rows(b.section) == 0:
 		acts = []string{"r Reler"}
+		if b.rep != nil && b.section == backupSecond && m.settings.SecondCopy == "" {
+			acts = []string{"↵ Escolher"}
+		}
+	case b.section == backupSecond:
+		acts = []string{"c Copiar", "C Todos"}
 	case a == nil:
 		acts = []string{"x Apagar", "␣ Marcar"}
 	case b.section == backupWhole:

@@ -314,15 +314,31 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusForbidden, "insufficientFilePermissions", "The user does not have sufficient permissions for this file.")
 	case r.Method == http.MethodPatch:
 		var change struct {
-			Trashed *bool `json:"trashed"`
+			Trashed  *bool   `json:"trashed"`
+			Name     *string `json:"name"`
+			Modified *string `json:"modifiedTime"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&change); err != nil || change.Trashed == nil {
+		if err := json.NewDecoder(r.Body).Decode(&change); err != nil || change.Trashed == nil && change.Name == nil && change.Modified == nil {
 			d.t.Errorf("rclone asked Google to change something else of %s: %v", d.path(f), err)
 			fail(http.StatusNotImplemented, "notImplemented", "not here")
 			return
 		}
-		f.Trashed = *change.Trashed
-		d.did = append(d.did, map[bool]string{true: "trash ", false: "untrash "}[f.Trashed]+d.path(f))
+		if change.Trashed != nil {
+			f.Trashed = *change.Trashed
+			d.did = append(d.did, map[bool]string{true: "trash ", false: "untrash "}[f.Trashed]+d.path(f))
+		}
+		if change.Modified != nil {
+			f.ModTime, _ = time.Parse(time.RFC3339, *change.Modified)
+		}
+		if was := d.path(f); change.Name != nil {
+			f.Name = *change.Name
+			if in := r.URL.Query().Get("addParents"); in != "" {
+				f.In = in
+			}
+			if now := d.path(f); now != was {
+				d.did = append(d.did, "rename "+was+" "+now)
+			}
+		}
 		answer(d.tell(f))
 	case r.Method == http.MethodDelete:
 		d.did = append(d.did, "delete "+d.path(f))

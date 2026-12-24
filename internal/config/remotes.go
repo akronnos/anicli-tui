@@ -3,8 +3,13 @@ package config
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path"
+	"path/filepath"
 	"slices"
 	"strings"
+
+	"anicli-tui/internal/host"
 )
 
 // Remotes returns the rclone folders that the backup is spread over, the
@@ -33,6 +38,7 @@ func cleanRemotes(def string, extra []string) []string {
 // overlap reports whether one folder is the other or is inside it.
 func overlap(a, b string) bool {
 	dir := func(p string) string {
+		p = strings.TrimPrefix(p, ":local:") // which is this device too
 		if strings.HasSuffix(p, ":") || strings.HasSuffix(p, "/") {
 			return p
 		}
@@ -56,6 +62,9 @@ func (s *Settings) AddRemote(r string) error {
 		case overlap(o, r):
 			return fmt.Errorf("%s e %s são a mesma pasta, ou uma está dentro da outra", r, o)
 		}
+	}
+	if s.SecondCopy != "" && overlap(s.SecondCopy, r) {
+		return fmt.Errorf("em %s fica a segunda cópia do backup (second_copy)", s.SecondCopy)
 	}
 	if s.DefaultRemote == "" {
 		s.DefaultRemote = r
@@ -115,6 +124,58 @@ func (s *Settings) setRemotes(all []string) {
 	if s.DefaultRemote != "" && s.SyncRemote == syncFolder(s.DefaultRemote) {
 		s.SyncRemote = ""
 	}
+}
+
+// SetSecondCopy sets where the second copy of the backup goes, as it was typed:
+// "" for nowhere.
+func (s *Settings) SetSecondCopy(to string) error {
+	to = fromWindows(strings.Trim(strings.TrimSpace(to), `"'`))
+	if rest, ok := strings.CutPrefix(to, "~/"); ok {
+		if home, err := os.UserHomeDir(); err == nil {
+			to = filepath.Join(home, rest)
+		}
+	}
+	name, _, isRemote := strings.Cut(strings.TrimPrefix(to, ":"), ":")
+	if to != "" && (!isRemote || strings.Contains(name, "/")) && !strings.HasPrefix(to, "/") {
+		return errors.New("informe uma pasta deste aparelho (ex.: /mnt/d/Anime) ou de um remoto (remoto:pasta)")
+	}
+	if len(to) > 1 && !strings.HasSuffix(to, ":/") {
+		to = strings.TrimRight(to, "/")
+	}
+	for _, r := range s.Remotes() {
+		if to != "" && overlap(r, to) {
+			return fmt.Errorf("%s já é do backup: a segunda cópia precisa ficar em outro lugar", r)
+		}
+	}
+	s.SecondCopy = to
+	return nil
+}
+
+// SecondCopyNote is what to know about where the second copy goes: that it would
+// be lost together with the backup.
+func (s Settings) SecondCopyNote() string {
+	account := func(p string) string {
+		name, _, _ := strings.Cut(p, ":")
+		return name
+	}
+	for _, r := range s.Remotes() {
+		if s.SecondCopy != "" && !strings.HasPrefix(s.SecondCopy, "/") && account(r) == account(s.SecondCopy) {
+			return fmt.Sprintf("%s é da mesma conta que %s, do backup: se algo acontecer com ela, vão os dois.", s.SecondCopy, r)
+		}
+	}
+	return ""
+}
+
+// fromWindows returns the folder that Linux has under WSL for one as Windows
+// writes it, such as D:\Anime, and any other path as it is.
+func fromWindows(p string) string {
+	if len(p) < 2 || p[1] != ':' || len(p) > 2 && p[2] != '\\' && p[2] != '/' || !host.WSL() {
+		return p
+	}
+	if c := p[0] | 0x20; c < 'a' || c > 'z' {
+		return p
+	}
+	return path.Clean("/mnt/" + strings.ToLower(p[:1]) + "/" + strings.ReplaceAll(p[2:], `\`, "/"))
 }
 
 // syncFolder is where the sync is with remote as the default one.

@@ -31,7 +31,13 @@ const (
 	Extras   = "extras"
 	Move     = "move"
 	Join     = "join"
+	Copy     = "copy"  // to the second place
+	Check    = "check" // of containers, by reading them
 )
+
+// Long reports whether jobs of that kind may take days, and stop to let others
+// go first (Env.Aside).
+func Long(kind string) bool { return kind == Copy || kind == Check }
 
 // Job is a transfer as it is kept: what it takes to run it again.
 type Job struct {
@@ -67,6 +73,16 @@ type Job struct {
 	// A move's or a join's, of Targets[0]: the originals don't go to a trash.
 	Forever bool `json:"forever,omitempty"`
 
+	// A second copy's, to RemoteDir, and a check's: see archive.SecondOptions
+	// and archive.CheckOptions.
+	Replace bool `json:"replace,omitempty"`
+	Through bool `json:"through,omitempty"`
+	Anew    bool `json:"anew,omitempty"`
+	Again   bool `json:"again,omitempty"`
+
+	// Tried is when the user had it tried again after it failed.
+	Tried time.Time `json:"tried,omitzero"`
+
 	// Password says the job was queued with the containers' password, and
 	// Typed that it was typed for it: neither ANICLI_PASSWORD nor the
 	// default one. A typed one is asked for again.
@@ -78,6 +94,7 @@ type Job struct {
 	Error    string `json:"error,omitempty"`    // why the last one failed
 	Retry    bool   `json:"retry,omitempty"`    // that error may go away by itself
 	NoRoom   bool   `json:"no_room,omitempty"`  // it was that not everything fits: WhatFits is worth a try
+	Gone     bool   `json:"gone,omitempty"`     // it was that nothing is there any more of the second copy: Anew if that is right
 }
 
 // Failed reports whether the last try of j failed.

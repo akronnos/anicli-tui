@@ -32,12 +32,15 @@ type Env struct {
 	SourcePassword string
 	Index          map[string]*archive.ArchiveIndex
 	Indexed        *archive.ArchiveIndex // a restore's container, already read (nil: read it)
+	// Aside reports whether other jobs wait for this one to end. A long one
+	// then stops with archive.ErrAside, to go on after them. May be nil.
+	Aside func() bool
 }
 
 // Run runs j, telling tracker how it goes. Its error is on tracker too.
 func Run(ctx context.Context, j Job, env Env, tracker *transfer.Tracker) error {
 	err := run(ctx, j, env, tracker)
-	if err != nil {
+	if err != nil && !errors.Is(err, archive.ErrAside) {
 		if st := tracker.Snapshot().Stage; st != transfer.StageError && st != transfer.StageCancelled {
 			tracker.SetError(err)
 		}
@@ -153,6 +156,31 @@ func run(ctx context.Context, j Job, env Env, tracker *transfer.Tracker) error {
 			Tracker:        tracker,
 		})
 
+	case Copy:
+		return archive.CopyToSecond(ctx, j.Targets, archive.SecondOptions{
+			DeleteOptions:  DeleteOptions(s, j.Forever),
+			To:             j.RemoteDir,
+			Password:       env.Password,
+			Replace:        j.Replace,
+			Through:        j.Through,
+			Anew:           j.Anew,
+			DriveChunkSize: s.DriveChunkSize,
+			Tracker:        tracker,
+			Aside:          env.Aside,
+		})
+
+	case Check:
+		return archive.Check(ctx, j.Targets, archive.CheckOptions{
+			DeleteOptions: DeleteOptions(s, false),
+			Password:      env.Password,
+			Second:        s.SecondCopy,
+			Again:         j.Again,
+			Since:         j.Added,
+			Tried:         j.Tried,
+			Tracker:       tracker,
+			Aside:         env.Aside,
+		})
+
 	case Covers:
 		cat := catalogFor()
 		if len(cat) == 0 {
@@ -248,12 +276,26 @@ func Failure(j *Job, err error) {
 	j.Retry = Retryable(err)
 	var full *transfer.NoRoomError
 	j.NoRoom = errors.As(err, &full) && (j.Kind == Download || j.Kind == Restore || j.Kind == Extras)
+	var gone *archive.SecondGoneError
+	j.Gone = errors.As(err, &gone)
+}
+
+// ByHand has j start over because the user says so: it gets its tries by itself
+// back, and has another look at what was wrong.
+func (j *Job) ByHand() {
+	if j.Attempts = 0; j.Failed() {
+		j.Tried = time.Now()
+	}
 }
 
 // Retryable reports whether err may go away by itself: the network or a
 // remote failed for a while. A wrong password, a missing file or a full
 // disk stay as they are.
 func Retryable(err error) bool {
+	var trouble *archive.Trouble // with some of many: what is there already is skipped
+	if errors.As(err, &trouble) {
+		return slices.ContainsFunc(trouble.Failed, Retryable)
+	}
 	switch {
 	case err == nil, errors.Is(err, context.Canceled), errors.Is(err, transfer.ErrDamaged), // twice, or it is still there
 		errors.Is(err, crypto.ErrInvalidPadding), errors.Is(err, syscall.ENOSPC),

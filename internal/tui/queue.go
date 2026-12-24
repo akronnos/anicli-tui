@@ -57,7 +57,22 @@ func (m *Model) queueEnv(pass, srcPass string, indexed *archive.ArchiveIndex) qu
 		SourcePassword: srcPass,
 		Index:          idx,
 		Indexed:        indexed,
+		Aside:          m.othersWait,
 	}
+}
+
+// giveWay puts a long transfer that stopped to let others go first behind them.
+func (m *Model) giveWay(q *queuedTransferJob) bool {
+	if !errors.Is(q.job.err, archive.ErrAside) || q.ctx.Err() != nil {
+		return false
+	}
+	m.jobsMu.Lock()
+	q.job.Running, q.job.err = false, nil
+	m.jobQueue = append(m.jobQueue, q)
+	m.refreshQueueMessagesLocked()
+	m.jobsMu.Unlock()
+	m.secondsDone.Add(1)
+	return true
 }
 
 // enqueueSaved queues j and keeps it in the queue file. pass is what the
@@ -135,7 +150,7 @@ func (m *Model) settleSaved(j *TransferJob) (waits bool) {
 	m.jobsMu.Unlock()
 	if m.queue != nil && s.ID != "" {
 		_ = m.queue.Update(s.ID, func(q *queue.Job) {
-			q.Attempts, q.Error, q.Retry, q.NoRoom = s.Attempts, s.Error, s.Retry, s.NoRoom
+			q.Attempts, q.Error, q.Retry, q.NoRoom, q.Gone = s.Attempts, s.Error, s.Retry, s.NoRoom, s.Gone
 		})
 	}
 	return again
@@ -288,9 +303,9 @@ func (m *Model) retryJob(old *TransferJob, manual bool) {
 		}
 	}
 	if manual {
-		spec.Attempts = 0
+		spec.ByHand()
 		if m.queue != nil && spec.ID != "" {
-			_ = m.queue.Update(spec.ID, func(q *queue.Job) { q.Attempts, q.WhatFits = 0, spec.WhatFits })
+			_ = m.queue.Update(spec.ID, func(q *queue.Job) { q.Attempts, q.WhatFits, q.Tried = 0, spec.WhatFits, spec.Tried })
 		}
 	}
 	m.jobsMu.Lock()
@@ -319,6 +334,8 @@ func (m *Model) jobNote(j *TransferJob, now time.Time) string {
 		return ""
 	case j.saved.NoRoom && (j.left || j.Done && j.Tracker.Snapshot().Stage == transfer.StageError):
 		return "Fica guardada: r traz o que couber · x descarta"
+	case j.saved.Gone && j.Done && j.Tracker.Snapshot().Stage == transfer.StageError:
+		return "Fica guardada: com o disco ligado, r tenta de novo · x descarta"
 	case j.left:
 		return "Não começa sozinha: r retoma · x descarta"
 	case !j.Done && !j.retryAt.IsZero():

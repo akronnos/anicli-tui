@@ -22,7 +22,7 @@ func TestBackupRemotes(t *testing.T) {
 		}
 	}
 	want("gdrive:Animes", "g2:Animes", "/mnt/hd/Animes", ":local:/x")
-	for _, bad := range []string{"", "Animes", "Animes/x:y", "g2:Animes", "gdrive:", "gdrive:Animes/Letra A", "/mnt"} {
+	for _, bad := range []string{"", "Animes", "Animes/x:y", "g2:Animes", "gdrive:", "gdrive:Animes/Letra A", "/mnt", ":local:/mnt/hd/Animes", "/x/y"} {
 		if err := s.AddRemote(bad); err == nil {
 			t.Errorf("added %q", bad)
 		}
@@ -55,6 +55,51 @@ func TestBackupRemotes(t *testing.T) {
 	s.DefaultRemote = ""
 	if c := s.Clamped(); c.DefaultRemote != "g2:Animes" || !slices.Equal(c.ExtraRemotes, []string{":local:/x", "gdrive:Animes2"}) {
 		t.Errorf("without a default: %q, %q", c.DefaultRemote, c.ExtraRemotes)
+	}
+}
+
+// The second copy can't be a part of the backup, nor the backup one of it.
+func TestSecondCopySetting(t *testing.T) {
+	t.Setenv("HOME", "/home/eu")
+	t.Setenv("WSL_DISTRO_NAME", "Arch")
+	s := Settings{DefaultRemote: "gdrive:Animes", ExtraRemotes: []string{"/mnt/hd/Animes", "g2:"}}
+	for _, c := range []struct{ typed, want string }{
+		{" /mnt/d/Anime/ ", "/mnt/d/Anime"},
+		{`"D:\Meus animes"`, "/mnt/d/Meus animes"},
+		{"e:/", "/mnt/e"},
+		{"E:", "/mnt/e"},
+		{"~/Segunda", "/home/eu/Segunda"},
+		{"outro:Anime/", "outro:Anime"},
+		{"outro:", "outro:"},
+		{":local:/x/", ":local:/x"},
+		{"gdrive:Outra", "gdrive:Outra"},
+		{"/", "/"},
+		{"", ""},
+	} {
+		s := s
+		if c.typed == "/" {
+			s.ExtraRemotes = nil
+		}
+		if err := s.SetSecondCopy(c.typed); err != nil || s.SecondCopy != c.want || s.Clamped().SecondCopy != c.want {
+			t.Errorf("typed %q: %q, %v, want %q", c.typed, s.SecondCopy, err, c.want)
+		}
+	}
+	s.SecondCopy = "outro:Anime"
+	for _, bad := range []string{"Anime", "Anime/x:y", "gdrive:Animes", "gdrive:Animes/Letra A", "gdrive:", "/mnt/hd", `/mnt/hd/Animes/`, ":local:/mnt/hd/Animes", "g2:Qualquer"} {
+		if err := s.SetSecondCopy(bad); err == nil || s.SecondCopy != "outro:Anime" {
+			t.Errorf("typed %q: %q, %v", bad, s.SecondCopy, err)
+		}
+	}
+	for _, r := range []string{"outro:Anime", "outro:Anime/Letra A", "outro:"} {
+		if err := s.AddRemote(r); err == nil {
+			t.Errorf("%s was added to the backup, with its second copy there", r)
+		}
+	}
+	for to, want := range map[string]bool{"outro:Anime": false, "gdrive:Outra": true, "/mnt/hd/Outra": false, "": false} {
+		s.SecondCopy = to
+		if note := s.SecondCopyNote(); (note != "") != want {
+			t.Errorf("of %q it says %q", to, note)
+		}
 	}
 }
 

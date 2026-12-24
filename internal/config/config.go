@@ -31,10 +31,14 @@ const (
 // password, default rclone remote path, and MAL API v2 OAuth client settings.
 // Saved with 0600 permissions.
 type Settings struct {
-	DownloadDir         string   `json:"download_dir"`
-	DefaultRemote       string   `json:"default_remote"`
-	ExtraRemotes        []string `json:"extra_remotes,omitempty"` // the backup is on these too, see Remotes
-	SyncRemote          string   `json:"sync_remote,omitempty"`
+	DownloadDir   string   `json:"download_dir"`
+	DefaultRemote string   `json:"default_remote"`
+	ExtraRemotes  []string `json:"extra_remotes,omitempty"` // the backup is on these too, see Remotes
+	SyncRemote    string   `json:"sync_remote,omitempty"`
+	// SecondCopy is where containers of the backup may be copied to besides: a
+	// folder of another remote, or of this device, such as one of an external
+	// disk (SetSecondCopy). Each device has its own: it is never synced.
+	SecondCopy          string   `json:"second_copy,omitempty"`
 	DefaultPassword     string   `json:"default_password,omitempty"`
 	IncludeCovers       bool     `json:"include_covers"`
 	ShowCovers          bool     `json:"show_covers"`                 // TUI cover art (details panel, preview, V); absent = on
@@ -171,6 +175,7 @@ func (s Settings) Clamped() Settings {
 		s.DefaultRemote, s.ExtraRemotes = s.ExtraRemotes[0], s.ExtraRemotes[1:]
 	}
 	s.SyncRemote = strings.TrimSpace(s.SyncRemote)
+	s.SecondCopy = strings.TrimSpace(s.SecondCopy)
 	s.FFmpegBin = strings.TrimSpace(s.FFmpegBin)
 	if s.FFmpegBin == "" {
 		s.FFmpegBin = def.FFmpegBin

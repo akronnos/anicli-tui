@@ -118,6 +118,7 @@ type purpose struct {
 	verb, order string // as the errors say it: "apagar", "apague"
 	anywhere    bool   // it may be on another of the backup's remotes by now
 	left        bool   // what is left of a container stands for it
+	harmless    bool   // whatever is in a folder may stay in it
 }
 
 var (
@@ -152,7 +153,10 @@ func find(ctx context.Context, targets []string, opts DeleteOptions, to purpose,
 		d := &out[i]
 		d.Entry = RemoteEntry{Name: name, RemotePath: targets[i]}
 		if name == "" {
-			d.Err = protectedError(to.order)
+			if d.Err = protectedError(to.order); to.harmless {
+				d.Entry.Name, d.Entry.IsDir = targets[i], true
+				d.Inside, d.Err = list(targets[i], true)
+			}
 			return
 		}
 		l := parents[dir]
@@ -189,7 +193,7 @@ func find(ctx context.Context, targets []string, opts DeleteOptions, to purpose,
 				}
 			}
 		}
-		if opts.protects(*d) {
+		if !to.harmless && opts.protects(*d) {
 			d.Err = protectedError(to.order)
 		} else if d.Entry.IsDir {
 			d.Inside, d.Err = list(d.Entry.RemotePath, true)

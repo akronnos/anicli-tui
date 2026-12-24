@@ -293,7 +293,7 @@ func peekWithParts(ctx context.Context, target string, opts PeekOptions, listed 
 // complete reports whether the file idx was read from holds all it lists.
 func complete(idx *ArchiveIndex) bool {
 	for _, e := range idx.Entries {
-		if e.DataOffset+e.Size > idx.PlainSize {
+		if e.Part == 0 && e.DataOffset+e.Size > idx.PlainSize {
 			return false
 		}
 	}

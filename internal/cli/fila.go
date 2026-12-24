@@ -3,9 +3,11 @@ package cli
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
@@ -120,6 +122,8 @@ func queueState(q *queue.Store, j queue.Job) string {
 		return fmt.Sprintf("Falhou %d vez(es): %s (anicli fila run tenta de novo)", j.Attempts, j.Error)
 	case j.NoRoom:
 		return "Falhou: " + j.Error + " (anicli fila run --what-fits traz o que couber)"
+	case j.Gone:
+		return "Falhou: " + j.Error + " (com ele ligado, anicli fila run tenta de novo; se a pasta foi mesmo esvaziada, anicli backup copy --anew)"
 	case j.Failed():
 		return "Falhou: " + j.Error
 	}
@@ -197,7 +201,9 @@ func runQueue(ctx context.Context, out, errOut io.Writer, askPassword, passwordS
 	}
 	pending := make([]item, len(jobs))
 	for i, j := range jobs {
-		j.Attempts = 0 // run by hand: its tries by itself start over
+		if j.ByHand(); !j.Tried.IsZero() {
+			_ = q.Update(j.ID, func(k *queue.Job) { k.Tried = j.Tried })
+		}
 		j.WhatFits = j.WhatFits || whatFits
 		pending[i] = item{job: j}
 	}
@@ -228,7 +234,10 @@ func runQueue(ctx context.Context, out, errOut io.Writer, askPassword, passwordS
 		fmt.Fprintf(errOut, "▶ %s\n", j.Label)
 		renderer := NewProgressRenderer(errOut)
 		tracker := transfer.NewTracker(j.Label, renderer.Update)
-		err := queue.Run(ctx, j, queue.Env{Client: client, Settings: settings, Password: pass, SourcePassword: cmp.Or(found, typed)}, tracker)
+		aside := func() bool { // one that failed may be due by now
+			return slices.ContainsFunc(pending, func(o item) bool { return !queue.Long(o.job.Kind) && !o.after.After(time.Now()) })
+		}
+		err := queue.Run(ctx, j, queue.Env{Client: client, Settings: settings, Password: pass, SourcePassword: cmp.Or(found, typed), Aside: aside}, tracker)
 		renderer.Finish(tracker.Snapshot())
 		if ctx.Err() != nil {
 			fmt.Fprintln(errOut, "Interrompida: fica na fila.")
@@ -240,9 +249,14 @@ func runQueue(ctx context.Context, out, errOut io.Writer, askPassword, passwordS
 			ring(ctx, nil)
 			continue
 		}
+		if errors.Is(err, archive.ErrAside) {
+			fmt.Fprintf(out, "… %s: %v, e continua depois\n", j.Label, err)
+			pending = append(pending, item{job: j, after: time.Now()})
+			continue
+		}
 		queue.Failure(&j, err)
 		_ = q.Update(j.ID, func(k *queue.Job) {
-			k.Attempts, k.Error, k.Retry, k.NoRoom = j.Attempts, j.Error, j.Retry, j.NoRoom
+			k.Attempts, k.Error, k.Retry, k.NoRoom, k.Gone = j.Attempts, j.Error, j.Retry, j.NoRoom, j.Gone
 		})
 		if d, ok := queue.RetryIn(j); ok {
 			fmt.Fprintf(out, "✗ %s: %v · nova tentativa em %s (%d de %d)\n", j.Label, err, d, j.Attempts, len(queue.Delays))

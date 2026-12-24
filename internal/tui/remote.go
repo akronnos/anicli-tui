@@ -836,6 +836,10 @@ func (m *Model) handleRemoteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.openMove(false)
 	case "J":
 		return m, m.openMove(true)
+	case "C":
+		if targets := m.remoteTargets(); len(targets) > 0 {
+			return m, m.openSecond(targets)
+		}
 	case "P":
 		return m, m.playFromRemote()
 	case "b":

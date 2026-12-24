@@ -32,6 +32,29 @@ func backupTestCatalog() []catalog.Entry {
 	}
 }
 
+// uploadTo sends files, each with its own path in it, as a container.
+func uploadTo(t *testing.T, remote, password, container string, files []string) {
+	t.Helper()
+	src := t.TempDir()
+	for _, rel := range files {
+		p := filepath.Join(src, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(rel), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	top, _, _ := strings.Cut(files[0], "/")
+	plan, err := transfer.BuildLocalPlan([]string{filepath.Join(src, top)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := archive.Upload(t.Context(), nil, plan, transfer.StreamOptions{RemoteDir: remote, ContainerName: container, Password: password, DriveChunkSize: "8M"}, archive.IfExistsAdd); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestBackupCommand(t *testing.T) {
 	if _, err := exec.LookPath("rclone"); err != nil {
 		t.Skip("rclone indisponível")
@@ -65,24 +88,7 @@ func TestBackupCommand(t *testing.T) {
 
 	upload := func(password, container string, files []string) {
 		t.Helper()
-		src := t.TempDir()
-		for _, rel := range files {
-			p := filepath.Join(src, filepath.FromSlash(rel))
-			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(p, []byte(rel), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		top, _, _ := strings.Cut(files[0], "/")
-		plan, err := transfer.BuildLocalPlan([]string{filepath.Join(src, top)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := archive.Upload(t.Context(), nil, plan, transfer.StreamOptions{RemoteDir: remote, ContainerName: container, Password: password, DriveChunkSize: "8M"}, archive.IfExistsAdd); err != nil {
-			t.Fatal(err)
-		}
+		uploadTo(t, remote, password, container, files)
 	}
 	const rz = "Re-Zero kara Hajimeru Isekai Seikatsu/"
 	upload("certa", "Oitenta", numbered("86 Eighty-Six/86 - %02d.mkv", 11))
@@ -213,7 +219,7 @@ Não lidos: 1
 		t.Errorf("printed:\n%s\nwant:\n%s", out.String(), want)
 	}
 
-	raw, err := json.Marshal(backupJSON(rep, remotes))
+	raw, err := json.Marshal(backupJSON(rep, remotes, rep.Second("")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +264,7 @@ Em versões diferentes: 1
 	if printBackup(&out, rep, []string{"gdrive:Animes"}, "", true); strings.Contains(out.String(), "versões") {
 		t.Errorf("--missing prints them too:\n%s", out.String())
 	}
-	raw, err := json.Marshal(backupJSON(rep, nil))
+	raw, err := json.Marshal(backupJSON(rep, nil, rep.Second("")))
 	if want := `"versions":[{"anime":"86 Eighty-Six","title":"86 Eighty-Six","mal_id":41457,"releases":[{"release":"[Azul] [BD 1080p]","episodes":11,"size":25769803776,"containers":["dropbox:Animes/Oito.tar.enc"]},{"release":"[Verde] [WEB 720p]","episodes":11,"size":5905580032,"containers":["gdrive:Animes/86.tar.enc"]}]}]`; err != nil || !strings.Contains(string(raw), want) {
 		t.Errorf("%v: no %s in %s", err, want, raw)
 	}

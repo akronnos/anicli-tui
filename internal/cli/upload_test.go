@@ -10,23 +10,29 @@ import (
 	"anicli-tui/internal/transfer"
 )
 
+// printed is what f writes to the standard output, which has to be little.
+func printed(t *testing.T, f func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	f()
+	os.Stdout = old
+	_ = w.Close()
+	out, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
 func TestUploadResultSaysWhatWasCompared(t *testing.T) {
 	said := func(res transfer.StreamResult) string {
 		t.Helper()
-		r, w, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		old := os.Stdout
-		os.Stdout = w
-		printUpload(res)
-		os.Stdout = old
-		_ = w.Close()
-		out, err := io.ReadAll(r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return strings.TrimSpace(string(out))
+		return printed(t, func() { printUpload(res) })
 	}
 	res := transfer.StreamResult{RemoteTarget: "g:A/Show.tar.enc", ContainerName: "Show.tar.enc", CipherBytes: 10 << 20, FilesCount: 1, Duration: 2 * time.Second}
 	if got := said(res); strings.Contains(got, "MD5") {

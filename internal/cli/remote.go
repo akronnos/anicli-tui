@@ -100,7 +100,8 @@ func newRemoteLsCmd() *cobra.Command {
 				archCount int
 				totalSize int64
 			)
-			spread := !alone && len(archive.BackupRemotes()) > 1
+			_, _, ours := archive.BackupRemoteOf(dir)
+			spread := !alone && ours && len(archive.BackupRemotes()) > 1
 			if spread {
 				fmt.Printf("Backup em %s (%d item(ns))\n", strings.Join(archive.BackupRemotes(), " + "), len(entries))
 			} else {

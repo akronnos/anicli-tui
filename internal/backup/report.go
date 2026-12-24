@@ -122,6 +122,7 @@ type Report struct {
 	Warning  string
 
 	items   map[int64]Item
+	scores  map[string]int // the best that the user gave to something of an anime, by its folder
 	folders map[string]*Anime
 	ids     map[int64]*Anime // by the catalog's ID
 	titles  map[string][]titled
@@ -131,7 +132,7 @@ type Report struct {
 // Report compares the backup with the user's list, of which want tells the
 // statuses to go by ("completed").
 func (inv *Inventory) Report(matched []mal.MatchedAnime, want func(status string) bool) *Report {
-	r := &Report{Warning: inv.Warning, items: make(map[int64]Item), folders: make(map[string]*Anime), ids: make(map[int64]*Anime), titles: make(map[string][]titled), inv: inv}
+	r := &Report{Warning: inv.Warning, items: make(map[int64]Item), scores: make(map[string]int), folders: make(map[string]*Anime), ids: make(map[int64]*Anime), titles: make(map[string][]titled), inv: inv}
 	taken := inv.assign(matched, r.items)
 
 	by := inv.byTarget()
@@ -166,15 +167,16 @@ func (inv *Inventory) Report(matched []mal.MatchedAnime, want func(status string
 		}
 	}
 	for _, m := range matched {
-		if want != nil && !want(m.Item.ListStatus.Status) {
-			continue
-		}
 		it := r.items[m.Item.Node.ID]
 		key := strings.ToLower(m.AnitsuFolder())
 		if it.In != nil {
 			key = strings.ToLower(it.In.Anime)
 		} else if key == "" {
 			key = "mal\x00" + m.Item.Node.Title
+		}
+		r.scores[key] = max(r.scores[key], m.Item.ListStatus.Score)
+		if want != nil && !want(m.Item.ListStatus.Status) {
+			continue
 		}
 		a := get(key)
 		if a.Name == "" {

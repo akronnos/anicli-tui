@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,13 +38,16 @@ func newBackupCmd() *cobra.Command {
 			"MyAnimeList e mostra:\n\n" +
 			"  - o que você completou e não está no backup (--status troca de \"completo\");\n" +
 			"  - o que está lá pela metade: temporadas e episódios que faltam;\n" +
-			"  - o que está guardado duas vezes, e quanto espaço isso ocupa.\n\n" +
+			"  - o que está guardado duas vezes, e quanto espaço isso ocupa;\n" +
+			"  - o que não tem segunda cópia (veja `anicli backup copy`), e o que está com defeito.\n\n" +
 			"O índice lido fica guardado: da segunda vez, só os contêineres novos ou alterados são\n" +
 			"lidos. Nada é alterado no remoto. As temporadas são reconhecidas com a API pública do\n" +
 			"AniList, para onde só vai o número do anime.",
 		Example: `  anicli backup
   anicli backup --missing --status watching
-  anicli backup --status all --json`,
+  anicli backup --status all --json
+  anicli backup copy
+  anicli backup check`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -62,51 +66,20 @@ func newBackupCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-
-			var matched []mal.MatchedAnime
-			var entries []catalog.Entry
-			ready := make(chan error, 1)
-			go func() {
-				var err error
-				matched, err = loadMatchedMAL(ctx, "all", "", false, false, true)
-				entries = matchingEntries(ctx, false)
-				ready <- err
-			}()
-			out, warn := cmd.OutOrStdout(), cmd.ErrOrStderr()
-			progress, told := newLineProgress(os.Stderr, asJSON), false
-			cs, warning, err := backup.Scan(ctx, backup.Options{
-				Remote: settings.DefaultRemote, Password: pass, RcloneBin: settings.RcloneBin, RcloneFlags: settings.RcloneFlags, Refresh: refresh,
-				OnRead: func(done, total int, sofar []backup.Container) {
-					if slow := backup.Slow(sofar); slow != "" && !told {
-						progress("")
-						fmt.Fprintln(warn, slow)
-						told = true
-					}
-					if total > 0 {
-						progress(fmt.Sprintf("Lendo os contêineres: %d de %d", done, total))
-					}
-				},
-			})
-			progress("")
+			rep, listErr, err := readBackup(ctx, cmd.ErrOrStderr(), settings, pass, refresh, asJSON, st)
 			if err != nil {
 				return err
 			}
-			if warning != "" {
-				fmt.Fprintf(warn, "Aviso: %s\n", warning)
-			}
-			if err := <-ready; err != nil {
-				fmt.Fprintf(warn, "Aviso: sem a lista do MyAnimeList (%v), mostro só o que há no backup\n", err)
-			}
-			rep := backup.Identify(ctx, cs, entries, false).Report(matched, func(s string) bool { return st == mal.StatusAll || s == st })
-			if rep.Warning != "" {
-				fmt.Fprintf(warn, "Aviso: %s\n", rep.Warning)
+			if listErr != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Aviso: sem a lista do MyAnimeList, vale só o que há no backup: %v\n", listErr)
 			}
 			if asJSON {
-				enc := json.NewEncoder(out)
+				enc := json.NewEncoder(cmd.OutOrStdout())
 				enc.SetIndent("", "  ")
-				return enc.Encode(backupJSON(rep, settings.Remotes()))
+				return enc.Encode(backupJSON(rep, settings.Remotes(), rep.Second(settings.SecondCopy)))
 			}
-			printBackup(out, rep, settings.Remotes(), st, missingOnly)
+			printBackup(cmd.OutOrStdout(), rep, settings.Remotes(), st, missingOnly)
+			printSecond(cmd.OutOrStdout(), rep.Second(settings.SecondCopy))
 			return nil
 		},
 	}
@@ -116,7 +89,49 @@ func newBackupCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Saída em JSON")
 	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha interativamente")
 	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
+	cmd.AddCommand(newBackupCopyCmd(), newBackupCheckCmd())
 	return cmd
+}
+
+// readBackup reads the backup and compares it with what the user's list has as
+// status, as far as there is a list: listErr is why there is none.
+func readBackup(ctx context.Context, warn io.Writer, settings config.Settings, pass string, refresh, quiet bool, status string) (rep *backup.Report, listErr, err error) {
+	var matched []mal.MatchedAnime
+	var entries []catalog.Entry
+	ready := make(chan error, 1)
+	go func() {
+		var err error
+		matched, err = loadMatchedMAL(ctx, "all", "", false, false, true)
+		entries = matchingEntries(ctx, false)
+		ready <- err
+	}()
+	progress, told := newLineProgress(os.Stderr, quiet), false
+	cs, warning, err := backup.Scan(ctx, backup.Options{
+		Remote: settings.DefaultRemote, Password: pass, RcloneBin: settings.RcloneBin, RcloneFlags: settings.RcloneFlags, Refresh: refresh,
+		OnRead: func(done, total int, sofar []backup.Container) {
+			if slow := backup.Slow(sofar); slow != "" && !told {
+				progress("")
+				fmt.Fprintln(warn, slow)
+				told = true
+			}
+			if total > 0 {
+				progress(fmt.Sprintf("Lendo os contêineres: %d de %d", done, total))
+			}
+		},
+	})
+	progress("")
+	if err != nil {
+		return nil, nil, err
+	}
+	if warning != "" {
+		fmt.Fprintf(warn, "Aviso: %s\n", warning)
+	}
+	listErr = <-ready
+	rep = backup.Identify(ctx, cs, entries, false).Report(matched, func(s string) bool { return status == mal.StatusAll || s == status })
+	if rep.Warning != "" {
+		fmt.Fprintf(warn, "Aviso: %s\n", rep.Warning)
+	}
+	return rep, listErr, nil
 }
 
 // newLineProgress shows a line that is written over, when out is a terminal.
@@ -211,7 +226,7 @@ type backupAnimeJSON struct {
 	Seasons    []*backup.Group  `json:"seasons,omitempty"`
 }
 
-func backupJSON(r *backup.Report, remotes []string) any {
+func backupJSON(r *backup.Report, remotes []string, second *backup.Second) any {
 	conv := func(as []backup.Anime) []backupAnimeJSON {
 		out := make([]backupAnimeJSON, 0, len(as))
 		for _, a := range as {
@@ -278,5 +293,7 @@ func backupJSON(r *backup.Report, remotes []string) any {
 		Copies   []copyJSON        `json:"copies"`
 		Versions []versionsJSON    `json:"versions"`
 		Unread   []unreadJSON      `json:"unread"`
-	}{remotes, r.Size, conv(r.Missing), conv(r.Partial), conv(r.Whole), copies, versions, unread}
+		Second   any               `json:"second_copy,omitempty"`
+		Damaged  []damagedJSON     `json:"damaged"`
+	}{remotes, r.Size, conv(r.Missing), conv(r.Partial), conv(r.Whole), copies, versions, unread, secondJSON(second), damagedOf(second)}
 }

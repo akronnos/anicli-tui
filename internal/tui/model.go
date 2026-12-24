@@ -98,6 +98,7 @@ const (
 	ModalDelete
 	ModalTrash
 	ModalMove
+	ModalSecond
 )
 
 type TransferJob struct {
@@ -332,6 +333,7 @@ type Model struct {
 	jobsMu       sync.Mutex
 	jobsFinished atomic.Int64 // transfer jobs finished so far
 	uploadsDone  atomic.Int64 // of them, those that changed what is on a remote
+	secondsDone  atomic.Int64 // of them, those that changed what is known of the second copy
 	jobs         []*TransferJob
 	jobQueue     []*queuedTransferJob
 	queueRunning bool
@@ -517,6 +519,7 @@ type Model struct {
 	del                deleteState
 	trash              trashState
 	move               moveState
+	second             secondState
 	room               roomState
 	deleting           int                                                             // deletions going on, in the window or not
 	remoteSpaceFn      func(ctx context.Context, remote string) (archive.Space, error) // nil: archive.RemoteSpace (tests swap it)
@@ -643,6 +646,7 @@ type Model struct {
 	muxPrepare func(ctx context.Context, opts mux.Options) (*mux.Plan, error) // nil = mux.Prepare
 
 	backupScan    func(ctx context.Context, opts backup.Options) ([]backup.Container, string, error)                                        // nil = backup.Scan
+	lookSecond    func(ctx context.Context, root string, anew bool, opts archive.DeleteOptions) (*archive.SecondPlace, error)               // nil = archive.LookAtSecond
 	backupList    func(ctx context.Context, folder string) (dirs []string, err error)                                                       // nil = asks Anitsu
 	compareRead   func(ctx context.Context, target string, opts compare.Options) compare.Source                                             // nil = compare.Read
 	compareSearch func(ctx context.Context, query string, opts compare.SearchOptions) (found []compare.Found, warnings []string, err error) // nil = compare.Search
@@ -1327,6 +1331,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusUntil = time.Time{}
 		}
 		m.queueTick(msg.t)
+		m.secondTick()
 		return m, tea.Batch(m.backupTick(), m.relistRemote(), m.autoSyncTick(msg.t), m.scheduleTick())
 
 	case msgToast:
@@ -1749,6 +1754,14 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case msgDeleted:
 		return m, m.handleDeleted(msg)
+
+	case msgSecondFound:
+		m.handleSecondFound(msg)
+		return m, nil
+
+	case msgSecondSeen:
+		m.handleSecondSeen(msg)
+		return m, nil
 
 	case msgMoveFound:
 		m.handleMoveFound(msg)
@@ -3212,6 +3225,7 @@ var settingDocs = map[string]string{
 	"temp_dir":               "Pasta para arquivos intermediários (FFmpeg, staging de torrents). Vazio = disco com mais espaço livre.",
 	"temp_remote":            "Remoto rclone usado como staging em lotes grandes de re-encode. Vazio desativa.",
 	"default_remote":         "Destino padrão dos contêineres .tar.enc (ex.: gdrive:Animes). Segue a estrutura do Anitsu (0-9, Letra A…Z).",
+	"second_copy":            "Onde fica uma segunda cópia do backup: um disco externo (ex.: /mnt/d/Anime, ou D:\\Anime no WSL) ou outro serviço (remoto:pasta). C na aba Remoto copia os marcados, e a janela Backup (D) mostra o que ainda não tem segunda cópia.",
 	"extra_remotes":          "Mais remotos para o backup, para somar o espaço de outras contas ou serviços. Todos aparecem juntos no Remoto e na biblioteca. Enter abre a janela (também com o na aba Remoto).",
 	"sync_remote":            "Onde o sync criptografado guarda listas, config e sessões. Vazio = <remoto padrão>/.anicli.",
 	"app_sync":               "Abre o sync criptografado (merge/push/pull) de listas, configurações e sessões.",
@@ -3346,6 +3360,7 @@ func (m *Model) configRows() []cfgRow {
 		{"temp_remote", "Remoto temp. rclone", nonEmptyStr(m.settings.TempRemote, "(desativado)"), "", ""},
 		{"default_remote", "Remoto nuvem padrão", nonEmptyStr(m.settings.DefaultRemote, "(não definido)"), "", ""},
 		{"extra_remotes", "Outros remotos do backup", nonEmptyStr(strings.Join(m.settings.ExtraRemotes, ", "), "(nenhum)"), "", ""},
+		{"second_copy", "Segunda cópia do backup", nonEmptyStr(m.settings.SecondCopy, "(nenhuma)"), "", ""},
 		{"default_password", "Senha padrão (.tar.enc)", passMask, "", ""},
 		{"sync_remote", "Remoto de sync app", syncRemoteStr, "", ""},
 		{"app_sync", "Sincronizar dados (.tar.enc)", "Listas, config, sessões [Y]", "", ""},
@@ -3546,6 +3561,9 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 			case "temp_remote":
 				m.editSettingIn.SetValue(m.settings.TempRemote)
 				m.editSettingIn.Placeholder = "ex.: gdrive:.anicli-tmp (vazio = off)"
+			case "second_copy":
+				m.editSettingIn.SetValue(m.settings.SecondCopy)
+				m.editSettingIn.Placeholder = "ex.: /mnt/d/Anime ou outro:Anime (vazio = nenhuma)"
 			case "rclone_flags":
 				m.editSettingIn.SetValue(strings.Join(m.settings.RcloneFlags, " "))
 				m.editSettingIn.Placeholder = "ex.: --fast-list --tpslimit 8"
@@ -3620,6 +3638,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleTrashKey(msg)
 	case ModalMove:
 		return m.handleMoveKey(msg)
+	case ModalSecond:
+		return m.handleSecondKey(msg)
 	case ModalCover:
 		if key == "esc" {
 			m.modal = ModalNone
@@ -4064,6 +4084,12 @@ func (m *Model) applySettingEdit(key, val string) error {
 	case "default_remote":
 		m.settings.EditDefaultRemote(val)
 		m.remotesChanged()
+	case "second_copy":
+		if err := m.settings.SetSecondCopy(val); err != nil {
+			return err
+		}
+		m.backup.looked, m.backup.secondErr = "", ""
+		m.seeSecond()
 	case "sync_remote":
 		m.settings.SyncRemote = val
 	case "default_password":
@@ -4384,6 +4410,9 @@ func (m *Model) runJobQueue(done chan struct{}) {
 			}()
 			item.run(item.ctx, item.job)
 		}()
+		if m.giveWay(item) {
+			continue
+		}
 
 		waits := m.settleSaved(item.job)
 		m.jobsMu.Lock()
@@ -4395,6 +4424,9 @@ func (m *Model) runJobQueue(done chan struct{}) {
 		}
 		m.jobsFinished.Add(1)
 		k := item.job.Kind
+		if queue.Long(k) {
+			m.secondsDone.Add(1)
+		}
 		if !waits && (k == queue.Move || k == queue.Join || item.job.err == nil && (k == "stream" || k == "upload" || k == "mux")) { // what failed may have moved a part
 			m.uploadsDone.Add(1)
 		}

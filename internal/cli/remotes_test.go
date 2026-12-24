@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"anicli-tui/internal/archive"
 	"anicli-tui/internal/config"
 )
 
@@ -47,6 +50,27 @@ func TestRemotesCommands(t *testing.T) {
 	saved(one, two+"/ainda não existe")
 	run("", "config", "set", "extra_remotes", two)
 	saved(one, two)
+
+	other := t.TempDir() // such as the second copy
+	for _, dir := range []string{strings.TrimPrefix(one, ":local:"), other} {
+		if err := os.WriteFile(filepath.Join(dir, "Show.tar.enc"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archive.SetBackupRemotes([]string{one, two})
+	t.Cleanup(func() { archive.SetBackupRemotes(nil) })
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{nil, "Backup em " + one + " + " + two + " (1 item(ns))"},
+		{[]string{other}, "Remoto: " + other + " (1 item(ns))"},
+		{[]string{one}, "Remoto: " + one + " (1 item(ns))"},
+	} {
+		if got := printed(t, func() { run("", append([]string{"remote", "ls"}, c.args...)...) }); !strings.HasPrefix(got, c.want+"\n") {
+			t.Errorf("remote ls %q: %q, want %q", c.args, got, c.want)
+		}
+	}
 
 	for _, on := range []string{"", "false", "true"} { // on unless it says otherwise
 		if on != "" {

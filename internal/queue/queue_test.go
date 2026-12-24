@@ -117,6 +117,10 @@ func TestRetries(t *testing.T) {
 		{fmt.Errorf("não dá para mover sem ver todos os remotos do backup: %w", &archive.PartialError{}), true},
 		{&archive.PartialError{}, true},
 		{errors.New("nenhum arquivo encontrado"), false},
+		{&archive.Trouble{Failed: []error{errors.New("A: permission denied"), errors.New("B: i/o timeout")}}, true},
+		{&archive.Trouble{Failed: []error{errors.New("A: permission denied")}, Damaged: []string{"X (timeout)"}}, false},
+		{&archive.Trouble{Stayed: []string{"X"}, NoRoom: []string{"Y"}}, false},
+		{&archive.SecondGoneError{Root: "/mnt/d", Containers: 3}, false},
 		{&transfer.NoRoomError{Dir: "/tmp/timeout"}, false},
 		{fmt.Errorf("Show.tar.enc %w ao remoto e não deu para apagar (connection reset by peer)", transfer.ErrDamaged), false}, // it would count as sent
 		{errors.New("Show.tar.enc chegou com defeito ao remoto e foi apagado de lá: tente de novo"), true},
@@ -181,6 +185,88 @@ func TestNoRoom(t *testing.T) {
 		if left, _ := os.ReadDir(filepath.Join(dest, "Show")); !errors.As(err, &e) || len(left) != tc.there {
 			t.Errorf("what fits %t: %v with %d files", tc.whatFits, err, len(left))
 		}
+	}
+}
+
+// Copies to the second place and checks stop to let others go first, and go on
+// from there.
+func TestRunLong(t *testing.T) {
+	if _, err := exec.LookPath("rclone"); err != nil {
+		t.Skip("rclone indisponível")
+	}
+	t.Setenv("RCLONE_CONFIG", filepath.Join(t.TempDir(), "rclone.conf")) // never the user's remotes
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+	one, to := t.TempDir(), filepath.Join(t.TempDir(), "Segunda")
+	archive.SetBackupRemotes([]string{":local:" + one})
+	t.Cleanup(func() { archive.SetBackupRemotes(nil) })
+	for _, name := range []string{"Show", "Outro"} {
+		src := filepath.Join(t.TempDir(), name)
+		if err := errors.Join(os.Mkdir(src, 0o755), os.WriteFile(filepath.Join(src, "ep1.mkv"), []byte(name), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := transfer.BuildLocalPlan([]string{src})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := archive.Upload(t.Context(), nil, plan, transfer.StreamOptions{RemoteDir: ":local:" + one, Password: "segredo"}, archive.IfExistsAdd); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(j Job, want ...string) {
+		t.Helper()
+		env := Env{Settings: config.Settings{SecondCopy: to}, Password: "segredo", Aside: func() bool { return true }}
+		for i, w := range want {
+			tr := transfer.NewTracker(j.Label, nil)
+			err := Run(t.Context(), j, env, tr)
+			if snap := tr.Snapshot(); errors.Is(err, archive.ErrAside) != (w == "") || snap.Stage == transfer.StageError || w != "" && (err != nil || snap.Message != w) {
+				t.Errorf("%s, run %d: %v, %+v, want %q", j.Kind, i+1, err, snap, w)
+			}
+		}
+	}
+	run(Job{Kind: Copy, Targets: []string{":local:" + one}, RemoteDir: to}, "", "1 contêiner(es) copiado(s) para "+to+" (3.0 KiB); 1 já estava(m) lá", "2 já estava(m) lá")
+	run(Job{Kind: Check, Targets: []string{to}, Added: time.Now()}, "2 já conferido(s) antes")
+	again := Job{Kind: Check, Targets: []string{to}, Again: true, Added: time.Now()}
+	run(again, "", "1 arquivo(s) inteiro(s); 1 já conferido(s) antes", "2 já conferido(s) antes")
+	again.Added = time.Now()
+	run(again, "")
+
+	// What it found damaged is told at the end, but not read again.
+	box := filepath.Join(to, "Letra S", "Show.tar.enc")
+	if raw, err := os.ReadFile(box); err != nil || os.WriteFile(box, raw[:len(raw)-16], 0o644) != nil {
+		t.Fatal(err)
+	}
+	j := Job{Kind: Check, Targets: []string{to}, Added: time.Now()}
+	for i, read := range []int{1, 0, 0, 1, 0} {
+		if i == 3 { // the user says so: another cable, say
+			Failure(&j, errors.New("com defeito"))
+			j.ByHand()
+		}
+		tr := transfer.NewTracker("", nil)
+		var trouble *archive.Trouble
+		if err := Run(t.Context(), j, Env{Password: "segredo"}, tr); !errors.As(err, &trouble) || len(trouble.Damaged) != 1 || trouble.Did != "1 já conferido(s) antes" {
+			t.Errorf("run %d ended with %v", i+1, err)
+		}
+		if n := tr.Snapshot().TotalFiles; n != read {
+			t.Errorf("run %d read %d files, want %d", i+1, n, read)
+		}
+	}
+
+	if err := os.RemoveAll(to); err != nil {
+		t.Fatal(err)
+	}
+	j = Job{Kind: Copy, Targets: []string{":local:" + one}, RemoteDir: to}
+	err := Run(t.Context(), j, Env{Password: "segredo"}, transfer.NewTracker("", nil))
+	if Failure(&j, err); !j.Gone || j.Retry {
+		t.Errorf("with the disk away: %v, %+v", err, j)
+	}
+	j.Anew = true
+	err = Run(t.Context(), j, Env{Password: "segredo", Aside: func() bool { return true }}, transfer.NewTracker("", nil))
+	if !errors.Is(err, archive.ErrAside) {
+		t.Errorf("after it was emptied: %v", err)
+	}
+	if err := Run(t.Context(), j, Env{Password: "segredo"}, transfer.NewTracker("", nil)); err != nil {
+		t.Errorf("the rest: %v", err)
 	}
 }
 

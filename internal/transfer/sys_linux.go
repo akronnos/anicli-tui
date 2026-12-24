@@ -32,6 +32,29 @@ func growPipe(p any) {
 	}
 }
 
+// DropCache has n bytes of f, from off on, come from the disk when they are read
+// next, and not from memory, as far as the disk has them.
+func DropCache(f *os.File, off, n int64) {
+	_ = unix.Fadvise(int(f.Fd()), off, n, unix.FADV_DONTNEED)
+}
+
+// TakesFilesOf reports whether the disk of f, a new file, takes files of n
+// bytes, as far as it tells at once. Those of FAT32 end at 4 GiB.
+func TakesFilesOf(f *os.File, n int64) bool {
+	var st unix.Statfs_t
+	if n < 4<<30 || unix.Fstatfs(int(f.Fd()), &st) != nil {
+		return true
+	}
+	switch int64(st.Type) {
+	case unix.MSDOS_SUPER_MAGIC:
+		return false
+	case unix.V9FS_MAGIC: // a drive of Windows under WSL, which could be anything
+		defer f.Truncate(0)
+		return f.Truncate(n) == nil
+	}
+	return true
+}
+
 // lowerProcessPriority lowers CPU niceness (+19) and I/O priority (Idle/BE-7)
 // on all OS threads belonging to pid so heavy transcoding never starves UI/desktop interactivity.
 func lowerProcessPriority(pid int) {

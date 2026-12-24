@@ -179,8 +179,14 @@ type DecryptReader struct {
 	plainEnd int
 	held     [AESBlockSize]byte
 	hasHeld  bool
-	eof      bool
+	end      error // what comes after what was decrypted: io.EOF, or what is wrong
+	salvage  bool
 }
+
+// Salvage has all that is whole come before the error of an end that was cut
+// off. Without it that error comes at once, as it is also how another password
+// shows.
+func (r *DecryptReader) Salvage() { r.salvage = true }
 
 func NewDecryptReader(src io.Reader, password string) (*DecryptReader, error) {
 	var hdr [HeaderSize]byte
@@ -214,8 +220,8 @@ func (r *DecryptReader) Read(p []byte) (int, error) {
 		return 0, nil
 	}
 	for r.plainOff == r.plainEnd {
-		if r.eof {
-			return 0, io.EOF
+		if r.end != nil {
+			return 0, r.end
 		}
 		if err := r.fill(); err != nil {
 			return 0, err
@@ -229,67 +235,46 @@ func (r *DecryptReader) Read(p []byte) (int, error) {
 func (r *DecryptReader) fill() error {
 	// Read full AES blocks (up to len(rawBuf)).
 	n, err := io.ReadFull(r.src, r.rawBuf)
-	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+	atEnd := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+	if err != nil && !atEnd {
 		return err
 	}
-	atEOF := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
-
-	if n%AESBlockSize != 0 {
-		return ErrInvalidPadding
+	var broken error
+	if cut := n % AESBlockSize; cut != 0 {
+		n, broken = n-cut, ErrInvalidPadding
 	}
 
-	r.plainOff = 0
-	r.plainEnd = 0
-
-	if n == 0 {
-		if !r.hasHeld {
-			return ErrInvalidPadding
-		}
-		// Final held block must contain valid PKCS#7 padding.
-		unpadded, perr := pkcs7Unpad(r.held[:])
-		if perr != nil {
-			return perr
-		}
-		copy(r.plainBuf, unpadded)
-		r.plainEnd = len(unpadded)
-		r.hasHeld = false
-		r.eof = true
-		if r.plainEnd == 0 {
-			return io.EOF
-		}
-		return nil
-	}
-
-	// Emit previously held decrypted block first, since we now know it was not final.
-	outPos := 0
+	// Emit the block held back first, since we now know whether it was final.
+	have := 0
 	if r.hasHeld {
-		copy(r.plainBuf[:AESBlockSize], r.held[:])
-		outPos = AESBlockSize
+		have = copy(r.plainBuf, r.held[:])
 		r.hasHeld = false
 	}
+	r.mode.CryptBlocks(r.plainBuf[have:have+n], r.rawBuf[:n])
+	have += n
 
-	r.mode.CryptBlocks(r.plainBuf[outPos:outPos+n], r.rawBuf[:n])
-	totalDec := outPos + n
-
-	if atEOF {
-		// Last 16 bytes are the final block -> unpad immediately.
-		lastBlock := r.plainBuf[totalDec-AESBlockSize : totalDec]
-		unpadded, perr := pkcs7Unpad(lastBlock)
-		if perr != nil {
-			return perr
+	switch {
+	case !atEnd:
+		// Hold the last 16 decrypted bytes until we know whether more ciphertext follows.
+		have -= AESBlockSize
+		copy(r.held[:], r.plainBuf[have:])
+		r.hasHeld = true
+	case broken == nil && have == 0:
+		broken = ErrInvalidPadding
+	case broken == nil:
+		// The final block must contain valid PKCS#7 padding.
+		var last []byte
+		if last, broken = pkcs7Unpad(r.plainBuf[have-AESBlockSize : have]); broken == nil {
+			have += len(last) - AESBlockSize
 		}
-		r.plainEnd = totalDec - AESBlockSize + len(unpadded)
-		r.eof = true
-		if r.plainEnd == 0 {
-			return io.EOF
-		}
-		return nil
 	}
-
-	// Hold the last 16 decrypted bytes until we know whether more ciphertext follows.
-	copy(r.held[:], r.plainBuf[totalDec-AESBlockSize:totalDec])
-	r.hasHeld = true
-	r.plainEnd = totalDec - AESBlockSize
+	if atEnd {
+		r.end = cmp.Or(broken, io.EOF)
+	}
+	if broken != nil && !r.salvage {
+		have = 0
+	}
+	r.plainOff, r.plainEnd = 0, have
 	return nil
 }
 

@@ -186,7 +186,7 @@ func (m *mover) move(ctx context.Context, target string) error {
 	for i := range files {
 		f := &files[i]
 		if f.like != "" {
-			if f.copied, err = m.sameEnds(ctx, *f); err != nil {
+			if f.copied, err = m.sameEnds(ctx, f.RemotePath, f.like, f.Size, f.Size); err != nil {
 				return err
 			} else if !f.copied {
 				return errTwo(f.RemoteEntry, m.To)
@@ -241,22 +241,22 @@ func sameFile(a, b RemoteEntry) bool {
 	return a.Size == b.Size && !a.ModTime.IsZero() && a.ModTime.Sub(b.ModTime).Abs() < 2*time.Second
 }
 
-// sameEnds reports whether f starts and ends as the file it is like, which for
-// a container only its copies do.
-func (m *mover) sameEnds(ctx context.Context, f moving) (bool, error) {
+// sameEnds reports whether two files, a of size bytes and b, start and end the
+// same up to upTo, which for containers only copies do.
+func (opts DeleteOptions) sameEnds(ctx context.Context, a, b string, size, upTo int64) (bool, error) {
 	var ends [2][]byte
-	for i, target := range []string{f.RemotePath, f.like} {
-		src, err := OpenRemoteSource(ctx, target, m.RcloneBin, m.RcloneFlags, f.Size)
+	for i, target := range []string{a, b} {
+		src, err := OpenRemoteSource(ctx, target, opts.RcloneBin, opts.RcloneFlags, []int64{size, upTo}[i])
 		if err != nil {
 			return false, err
 		}
 		defer src.Close()
-		n := min(f.Size, serveProbeBytes)
+		n := min(upTo, serveProbeBytes)
 		ends[i] = make([]byte, 2*n)
-		for part, off := range []int64{0, f.Size - n} {
+		for part, off := range []int64{0, upTo - n} {
 			buf := ends[i][int64(part)*n:][:n]
 			if got, err := src.ReadAtContext(ctx, buf, off); got < len(buf) {
-				return false, fmt.Errorf("comparar os dois %s: %w", f.Name, cmp.Or(err, io.ErrUnexpectedEOF))
+				return false, fmt.Errorf("comparar os dois %s: %w", path.Base(a), cmp.Or(err, io.ErrUnexpectedEOF))
 			}
 		}
 	}

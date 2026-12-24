@@ -17,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -310,6 +311,23 @@ func IsOwnFile(rel string) bool {
 	return false
 }
 
+// withoutSystems leaves out what systems have at the top of a disk. Most of it
+// can't be opened, which would be an error, and some is what was deleted.
+var withoutSystems = func() []string {
+	args := []string{"--ignore-case"}
+	for _, name := range []string{
+		"lost+found/**", ".Trash/**", ".Trash-*/**",
+		"$RECYCLE.BIN/**", "System Volume Information/**", "Recovery/**", "Config.Msi/**", "WindowsApps/**", "found.*/**", "*.sys", "DumpStack.log.tmp",
+		".Trashes/**", ".Spotlight-V100/**", ".DocumentRevisions-V100/**", ".TemporaryItems/**", ".fseventsd/**",
+	} {
+		args = append(args, "--exclude", "/"+name)
+	}
+	if runtime.GOOS == "android" {
+		args = append(args, "--exclude", "/Android/**")
+	}
+	return args
+}()
+
 // listViaLsjson lists remoteDir with an `rclone lsjson` process.
 func listViaLsjson(ctx context.Context, rcloneBin string, flags []string, remoteDir string, recursive bool) ([]rcloneLSJSONItem, error) {
 	args := []string{"lsjson"}
@@ -317,6 +335,9 @@ func listViaLsjson(ctx context.Context, rcloneBin string, flags []string, remote
 		args = append(args, "--recursive")
 	}
 	args = append(args, flags...)
+	if !IsRcloneRemotePath(remoteDir) {
+		args = append(args, withoutSystems...)
+	}
 	args = append(args, remoteDir)
 
 	cmd := exec.CommandContext(ctx, rcloneBin, args...)
@@ -327,8 +348,7 @@ func listViaLsjson(ctx context.Context, rcloneBin string, flags []string, remote
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		msg := strings.TrimSpace(stderr.String())
-		if msg != "" {
+		if msg := lastReason(stderr.String()); msg != "" {
 			return nil, fmt.Errorf("rclone lsjson falhou: %w (%s)", err, msg)
 		}
 		return nil, fmt.Errorf("rclone lsjson falhou: %w", err)
@@ -1913,7 +1933,7 @@ const catAfter = 2
 // for.
 func (s *RemoteSource) OpenRangeStream(ctx context.Context, off, length int64, tracker *transfer.Tracker) (io.ReadCloser, error) {
 	if off < 0 || length < 0 || off+length > s.size {
-		return nil, fmt.Errorf("intervalo fora dos limites do arquivo (%d+%d > %d)", off, length, s.size)
+		return nil, fmt.Errorf("o arquivo agora só tem %s", transfer.FormatBytes(s.size))
 	}
 	if length == 0 {
 		return io.NopCloser(bytes.NewReader(nil)), nil

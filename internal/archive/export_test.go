@@ -1,6 +1,8 @@
 package archive
 
 import (
+	"io"
+	"os"
 	"testing"
 	"time"
 )
@@ -34,3 +36,61 @@ func RemotesFill(t *testing.T) {
 	roomLasts = 0
 	t.Cleanup(func() { roomLasts = was })
 }
+
+// LookInto tells what an inspector finds in data, which comes n bytes at a time.
+func LookInto(password string, data []byte, n int) Finding {
+	in := lookInto(password)
+	for len(data) > 0 {
+		k, _ := in.Write(data[:min(n, len(data))])
+		data = data[k:]
+	}
+	return in.finish()
+}
+
+// DisksSyncEvery has what goes to a disk stay there every n bytes.
+func DisksSyncEvery(t *testing.T, n int64) {
+	was := syncEvery
+	syncEvery = n
+	t.Cleanup(func() { syncEvery = was })
+}
+
+// DisksTake has the disks take files of up to most bytes.
+func DisksTake(t *testing.T, most int64) {
+	was := takesFilesOf
+	takesFilesOf = func(_ *os.File, n int64) bool { return n <= most }
+	t.Cleanup(func() { takesFilesOf = was })
+}
+
+// DisksReturn has what is read back from a disk go through f, which knows how
+// far into the file it is.
+func DisksReturn(t *testing.T, f func(p []byte, at int64)) {
+	was := fromDisk
+	fromDisk = func(name string) (backFile, error) {
+		file, err := os.Open(name)
+		return changed{file, f}, err
+	}
+	t.Cleanup(func() { fromDisk = was })
+}
+
+// DisksOpenAfter has disks take so long to open what is read back.
+func DisksOpenAfter(t *testing.T, wait time.Duration) {
+	was := fromDisk
+	fromDisk = func(name string) (backFile, error) {
+		time.Sleep(wait)
+		return was(name)
+	}
+	t.Cleanup(func() { fromDisk = was })
+}
+
+type changed struct {
+	*os.File
+	f func([]byte, int64)
+}
+
+func (c changed) ReadAt(p []byte, at int64) (int, error) {
+	n, err := c.File.ReadAt(p, at)
+	c.f(p[:n], at)
+	return n, err
+}
+
+var _ io.ReaderAt = changed{}

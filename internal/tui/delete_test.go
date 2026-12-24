@@ -61,10 +61,16 @@ func newDeleteTest(t *testing.T, script string, containers map[string][]string) 
 	archive.SetBackupRemotes(s.Remotes())
 	t.Cleanup(func() { archive.SetBackupRemotes(nil) })
 	d.catAll, d.catLoaded = backupCatalog(), true
+	d.readBackup(containers)
+	return d
+}
 
-	entries, err := archive.ListRemote(context.Background(), archive.ListOptions{RemoteDir: "um:Animes", Recursive: true, RcloneBin: bin, RcloneFlags: s.RcloneFlags})
+// readBackup has the window of the backup know of containers as they are now.
+func (d *deleteTest) readBackup(containers map[string][]string) {
+	d.t.Helper()
+	entries, err := archive.ListRemote(context.Background(), archive.ListOptions{RemoteDir: "um:Animes", Recursive: true, RcloneBin: d.settings.RcloneBin, RcloneFlags: d.settings.RcloneFlags})
 	if err != nil {
-		t.Fatal(err)
+		d.t.Fatal(err)
 	}
 	var cs []backup.Container
 	for _, e := range entries {
@@ -79,7 +85,6 @@ func newDeleteTest(t *testing.T, script string, containers map[string][]string) 
 	}
 	d.backup.inv = backup.Identify(context.Background(), cs, d.catAll, true)
 	d.refreshBackup()
-	return d
 }
 
 func (d *deleteTest) file(name string) string {

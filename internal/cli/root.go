@@ -2056,6 +2056,7 @@ func newConfigCmd() *cobra.Command {
 					syncDisplay = transfer.JoinRclonePath(s.DefaultRemote, ".anicli") + " (auto)"
 				}
 				fmt.Printf("sync_remote      = %s\n", nonEmpty(syncDisplay, "(não definido)"))
+				fmt.Printf("second_copy      = %s\n", nonEmpty(s.SecondCopy, "(nenhuma — veja `anicli backup copy --help`)"))
 				fmt.Printf("default_password = %s\n", passMask)
 				fmt.Printf("include_covers    = %v\n", s.IncludeCovers)
 				fmt.Printf("show_covers       = %v\n", s.ShowCovers)
@@ -2147,6 +2148,15 @@ func newConfigCmd() *cobra.Command {
 					}
 				case "sync_remote", "sync_dir":
 					s.SyncRemote = val
+				case "second_copy":
+					if err := s.SetSecondCopy(val); err != nil {
+						return err
+					}
+					for _, note := range []string{s.SecondCopyNote(), archive.SecondNote(s.SecondCopy)} {
+						if note != "" {
+							fmt.Fprintf(cmd.ErrOrStderr(), "Aviso: %s\n", note)
+						}
+					}
 				case "default_password", "password":
 					s.DefaultPassword = val
 				case "include_covers", "covers":
