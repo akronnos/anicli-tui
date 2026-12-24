@@ -743,6 +743,18 @@ func (t *Tracker) EmitForce() {
 	t.onUpdate(t.Snapshot())
 }
 
+// Ended says in a few words how the transfer ended: with err, or well.
+func (s Snapshot) Ended(err error) (title, text string) {
+	if err != nil {
+		return "Transferência falhou", s.Label + ": " + err.Error()
+	}
+	text = s.Label
+	if s.DoneFiles > 0 && s.DoneBytes > 0 {
+		text += fmt.Sprintf(" · %d arquivo(s), %s", s.DoneFiles, FormatBytes(s.DoneBytes))
+	}
+	return "Transferência concluída", text
+}
+
 func FormatBytes(b int64) string {
 	if b < 0 {
 		return "0 B"

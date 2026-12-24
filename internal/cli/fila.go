@@ -237,6 +237,7 @@ func runQueue(ctx context.Context, out, errOut io.Writer, askPassword, passwordS
 		if err == nil {
 			_ = q.Remove(j.ID)
 			fmt.Fprintf(out, "✓ %s\n", j.Label)
+			ring(ctx, nil)
 			continue
 		}
 		queue.Failure(&j, err)
@@ -254,6 +255,7 @@ func runQueue(ctx context.Context, out, errOut io.Writer, askPassword, passwordS
 			hint += "; --what-fits traz o que couber"
 		}
 		fmt.Fprintf(out, "✗ %s: %v (%s)\n", j.Label, err, hint)
+		ring(ctx, err)
 	}
 	if failed > 0 {
 		return fmt.Errorf("%d transferência(s) falharam e ficaram na fila: %s", failed, "veja `anicli fila`")

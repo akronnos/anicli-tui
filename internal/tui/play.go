@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/host"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
@@ -681,7 +682,7 @@ func (m *Model) cmdCopy(s, what string) tea.Cmd {
 		seq = seq.Screen()
 	}
 	_, _ = seq.WriteTo(out)
-	if player.IsTermux() || m.clipOut != nil {
+	if host.Termux() || m.clipOut != nil {
 		// termux-clipboard-set blocks without the Termux:API app; OSC 52 suffices.
 		return func() tea.Msg { return msgToast{text: what + " copiada"} }
 	}

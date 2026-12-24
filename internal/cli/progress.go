@@ -1,14 +1,18 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/term"
 
+	"anicli-tui/internal/notify"
 	"anicli-tui/internal/transfer"
 )
 
@@ -22,6 +26,34 @@ type ProgressRenderer struct {
 	lastRows int
 	warned   bool // of snap.Caution
 	finished bool
+	last     transfer.Snapshot
+}
+
+// shown is the transfer whose progress was shown last (nil: none, or its
+// end was told already).
+var shown atomic.Pointer[ProgressRenderer]
+
+// sound is made on the terminal, if there is one.
+var sound = func(title, text string) {
+	s := notify.Sound{Out: io.Discard}
+	if term.IsTerminal(int(os.Stderr.Fd())) {
+		s.Out = os.Stderr
+	}
+	s.Play(title, text)
+}
+
+// ring makes a sound, as the transfer that was shown ended: with err, or well.
+func ring(ctx context.Context, err error) {
+	p := shown.Swap(nil)
+	if p == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) {
+		return
+	}
+	p.mu.Lock()
+	snap := p.last
+	p.mu.Unlock()
+	if snap.Stage != "" { // else it ended before it began
+		sound(snap.Ended(err))
+	}
 }
 
 func NewProgressRenderer(out io.Writer) *ProgressRenderer {
@@ -32,10 +64,12 @@ func NewProgressRenderer(out io.Writer) *ProgressRenderer {
 	if f, ok := out.(*os.File); ok {
 		isTTY = term.IsTerminal(int(f.Fd()))
 	}
-	return &ProgressRenderer{
+	p := &ProgressRenderer{
 		out:   out,
 		isTTY: isTTY,
 	}
+	shown.Store(p)
+	return p
 }
 
 func (p *ProgressRenderer) terminalWidth() int {
@@ -53,6 +87,7 @@ func (p *ProgressRenderer) Update(snap transfer.Snapshot) {
 	if p.finished {
 		return
 	}
+	p.last = snap
 
 	if snap.Caution != "" && !p.warned { // once: its numbers change all the time
 		p.warned = true

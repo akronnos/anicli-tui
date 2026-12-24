@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -119,18 +120,10 @@ func (m *Model) settleSaved(j *TransferJob) (waits bool) {
 	if j.saved == nil || m.closing.Load() || m.ctx.Err() != nil {
 		return false // closing: it is left for the next aniCLI
 	}
-	snap := j.Tracker.Snapshot()
-	switch {
-	case errors.Is(j.err, context.Canceled) || snap.Stage == transfer.StageCancelled:
-		m.forget(j) // cancelled by hand
-		return false
-	case j.err == nil && snap.Stage != transfer.StageError:
+	err := j.outcome()
+	if err == nil || errors.Is(err, context.Canceled) { // cancelled by hand
 		m.forget(j)
 		return false
-	}
-	err := j.err
-	if err == nil {
-		err = cmpOr(snap.Err, errors.New(snap.Message))
 	}
 	m.jobsMu.Lock()
 	queue.Failure(j.saved, err)
@@ -148,11 +141,24 @@ func (m *Model) settleSaved(j *TransferJob) (waits bool) {
 	return again
 }
 
-func cmpOr(err, or error) error {
-	if err != nil {
-		return err
+// outcome tells how j's last run ended: context.Canceled if it was cancelled.
+func (j *TransferJob) outcome() error {
+	snap := j.Tracker.Snapshot()
+	switch {
+	case snap.Stage == transfer.StageCancelled:
+		return context.Canceled
+	case j.err != nil || snap.Stage != transfer.StageError:
+		return j.err
 	}
-	return or
+	return cmp.Or(snap.Err, errors.New(snap.Message))
+}
+
+// ring makes a sound, as j ended: well, or for good.
+func (m *Model) ring(j *TransferJob) {
+	err := j.outcome()
+	if m.sound != nil && !m.closing.Load() && !errors.Is(err, context.Canceled) {
+		m.sound(j.Tracker.Snapshot().Ended(err))
+	}
 }
 
 // queueTick offers what was left unfinished, once the main screen shows,

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/host"
 )
 
 const (
@@ -213,9 +214,9 @@ func OpenBrowser(targetURL string) error {
 		switch {
 		case commandExists("termux-open-url"):
 			cmd = exec.Command("termux-open-url", targetURL)
-		case isWSL() && commandExists("wslview"):
+		case host.WSL() && commandExists("wslview"):
 			cmd = exec.Command("wslview", targetURL)
-		case isWSL() && commandExists("powershell.exe"):
+		case host.WSL() && commandExists("powershell.exe"):
 			cmd = exec.Command("powershell.exe", "-NoProfile", "-Command", "Start-Process", targetURL)
 		case commandExists("xdg-open"):
 			cmd = exec.Command("xdg-open", targetURL)
@@ -232,17 +233,6 @@ func OpenBrowser(targetURL string) error {
 func commandExists(name string) bool {
 	_, err := exec.LookPath(name)
 	return err == nil
-}
-
-func isWSL() bool {
-	if os.Getenv("WSL_DISTRO_NAME") != "" || os.Getenv("WSL_INTEROP") != "" {
-		return true
-	}
-	b, err := os.ReadFile("/proc/version")
-	if err != nil {
-		return false
-	}
-	return strings.Contains(strings.ToLower(string(b)), "microsoft")
 }
 
 func ExchangeCode(ctx context.Context, code, verifier string) (Session, error) {

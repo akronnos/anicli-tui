@@ -30,6 +30,7 @@ import (
 	"anicli-tui/internal/library"
 	"anicli-tui/internal/lists"
 	"anicli-tui/internal/mal"
+	"anicli-tui/internal/notify"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
@@ -99,12 +100,15 @@ func Execute(launchTUI TUILauncher) int {
 
 	if settings, err := config.Load(); err == nil {
 		archive.SetBackupRemotes(settings.Remotes())
+		notify.SetOff(!settings.Sound)
 	}
 	cmd := NewRootCmd(launchTUI)
-	if err := cmd.ExecuteContext(ctx); err != nil {
-		if !errors.Is(err, context.Canceled) {
-			fmt.Fprintf(os.Stderr, "Erro: %v\n", err)
-		}
+	err := cmd.ExecuteContext(ctx)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		fmt.Fprintf(os.Stderr, "Erro: %v\n", err)
+	}
+	ring(ctx, err)
+	if err != nil {
 		return 1
 	}
 	return 0
@@ -2113,6 +2117,7 @@ func newConfigCmd() *cobra.Command {
 				fmt.Printf("include_covers    = %v\n", s.IncludeCovers)
 				fmt.Printf("show_covers       = %v\n", s.ShowCovers)
 				fmt.Printf("player_first      = %v\n", s.PlayerFirst)
+				fmt.Printf("sound             = %v\n", s.Sound)
 				fmt.Printf("cover_half_blocks = %v\n", s.CoverHalfBlocks)
 				coverGraphics, _ := config.NormalizeCoverGraphics(s.CoverGraphics)
 				fmt.Printf("cover_graphics    = %s\n", coverGraphics)
@@ -2218,6 +2223,12 @@ func newConfigCmd() *cobra.Command {
 						return fmt.Errorf("valor booleano inválido: %w", err)
 					}
 					s.PlayerFirst = b
+				case "sound":
+					b, err := strconv.ParseBool(val)
+					if err != nil {
+						return fmt.Errorf("valor booleano inválido: %w", err)
+					}
+					s.Sound = b
 				case "cover_half_blocks":
 					b, err := strconv.ParseBool(val)
 					if err != nil {

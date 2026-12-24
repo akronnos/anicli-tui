@@ -34,6 +34,7 @@ import (
 	"anicli-tui/internal/lists"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/mux"
+	"anicli-tui/internal/notify"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
@@ -620,6 +621,7 @@ type Model struct {
 	playAutoLabel string                    // cached auto-detected player for the settings row
 	clipOut       io.Writer                 // OSC 52 destination (nil = termOut)
 	termOut       io.Writer                 // the program's terminal output (nil = stdout)
+	sound         func(title, text string)  // made when a transfer ends (nil = none)
 
 	// The library for phones and TVs (B)
 	library        libraryState
@@ -679,6 +681,7 @@ func Run(ctx context.Context) error {
 	m.cover.gfx = newGfxStore(ctx)
 	m.cover.out = newTerminalGfxWriter(os.Stdout, m.cover.gfx)
 	m.termOut = m.cover.out
+	m.sound = (&notify.Sound{Out: m.termOut}).Tell
 	defer func() {
 		m.shutdown(3 * time.Second)
 		archive.CloseWarmServes()
@@ -706,7 +709,7 @@ func NewModel(ctx context.Context) *Model {
 		ctx = context.Background()
 	}
 	settings, _ := config.Load()
-	traffic.SetOff(!settings.PlayerFirst)
+	applySettings(settings)
 
 	loginIn := textinput.New()
 	loginIn.Placeholder = "Cole a URL (localhost:3000/auth/callback?code=...) ou código"
@@ -3206,6 +3209,7 @@ var settingDocs = map[string]string{
 	"ram_buffer_mb":          "Buffer circular em RAM do stream (zero disco). Mais RAM suaviza picos de upload.",
 	"drive_chunk_size":       "Chunk de upload do rclone para o Google Drive (ex.: 64M). Maior = mais rápido, mais RAM.",
 	"rclone_flags":           "Flags extras para todas as chamadas rclone (ex.: --fast-list --tpslimit 8).",
+	"sound":                  "Toca o som do terminal quando uma transferência termina ou falha de vez. No Android, com o Termux:API instalado, vem como notificação, também com o Termux fora da tela. No Windows não toca.",
 	"mal_account":            "Conecta ou desconecta sua conta MyAnimeList.",
 	"mal_client_id":          "Client ID OAuth (grátis em myanimelist.net/apiconfig).",
 	"mal_redirect_uri":       "URI de retorno OAuth registrada no app MAL.",
@@ -3229,7 +3233,7 @@ var settingSections = map[string]string{
 	"default_password": "Senha & sync",
 	"include_covers":   "Conteúdo",
 	"ffmpeg_reencode":  "FFmpeg",
-	"threads":          "Desempenho",
+	"threads":          "Transferências",
 	"mal_account":      "MyAnimeList",
 	"nyaa_base_url":    "Nyaa / torrent",
 	"player_cmd":       "Player (assistir)",
@@ -3269,6 +3273,10 @@ func (m *Model) configRows() []cfgRow {
 	libEnabledStr := "Não"
 	if m.settings.LibraryEnabled {
 		libEnabledStr = "Sim"
+	}
+	soundStr := "Não"
+	if m.settings.Sound {
+		soundStr = "Sim"
 	}
 	playerFirstStr := "Não"
 	if m.settings.PlayerFirst {
@@ -3341,6 +3349,7 @@ func (m *Model) configRows() []cfgRow {
 		{"ram_buffer_mb", "Buffer RAM stream (MiB)", strconv.Itoa(m.settings.RAMBufferMB), "", ""},
 		{"drive_chunk_size", "Chunk Google Drive", m.settings.DriveChunkSize, "", ""},
 		{"rclone_flags", "Flags extras rclone", nonEmptyStr(strings.Join(m.settings.RcloneFlags, " "), "(nenhuma)"), "", ""},
+		{"sound", "Som ao terminar", soundStr, "", ""},
 		{"mal_account", "Conta MyAnimeList", malStatusVal, "", ""},
 		{"mal_client_id", "MAL Client ID", malCIDVal, "", ""},
 		{"mal_redirect_uri", "MAL Redirect URI", m.settings.MALRedirectURI, "", ""},
@@ -3414,6 +3423,13 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 			msg := "Transferências não esperam mais pelo player"
 			if m.settings.PlayerFirst {
 				msg = "Transferências vão devagar enquanto o player espera dados"
+			}
+			m.saveSettings(msg)
+		case "sound":
+			m.settings.Sound = !m.settings.Sound
+			msg := "Transferências terminam sem som"
+			if m.settings.Sound {
+				msg = "Som quando uma transferência termina ou falha"
 			}
 			m.saveSettings(msg)
 		case "library":
@@ -4338,6 +4354,9 @@ func (m *Model) runJobQueue(done chan struct{}) {
 		item.job.Running = false
 		item.job.Done = !waits
 		m.jobsMu.Unlock()
+		if !waits {
+			m.ring(item.job)
+		}
 		m.jobsFinished.Add(1)
 		k := item.job.Kind
 		if !waits && (k == queue.Move || k == queue.Join || item.job.err == nil && (k == "stream" || k == "upload" || k == "mux")) { // what failed may have moved a part
@@ -4581,10 +4600,16 @@ func (m *Model) setToast(text string, isErr bool) {
 	}
 }
 
+// applySettings has s followed where the model isn't at hand.
+func applySettings(s config.Settings) {
+	traffic.SetOff(!s.PlayerFirst)
+	notify.SetOff(!s.Sound)
+}
+
 // saveSettings persists settings and reports failures instead of silently
 // pretending the change was saved.
 func (m *Model) saveSettings(okMsg string) {
-	traffic.SetOff(!m.settings.PlayerFirst)
+	applySettings(m.settings)
 	if err := config.Save(m.settings); err != nil {
 		m.setToast("Erro ao salvar configuração: "+err.Error(), true)
 		return

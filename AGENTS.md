@@ -35,6 +35,7 @@
 - while a torrent plays, the episodes left behind are deleted when the next one needs their room, and fetching stops before a disk that fills up is full (`internal/nyaa/play.go`); of a file that is larger than the disk only the stretch around the player is there, and what was played is deleted (`internal/nyaa/play_stretch.go`, `drop.go`)
 - peers that are gone are called again as soon as something is to be asked of them (`internal/nyaa/peers.go`): after a network drop, a long pause, or once a player goes back to what was deleted, as nearly all hang up once they were told of every piece. anacrolix alone waits until the tracker may be asked again, often half an hour
 - while a player waits for data, transfers go slowly (`player_first`, `internal/traffic`); it tries now and then whether that helps, and lets them go on if it doesn't
+- a sound when a transfer ends or fails for good (`internal/notify`): a notification in Termux, where its command is installed, else the terminal's bell. Nothing on Windows: under WSL it only goes to the terminals that came through SSH
 - transfer queue that survives closing (resumed when asked, or with `anicli fila run`), with automatic retries of network errors
 
 ## Functionality

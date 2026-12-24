@@ -2,13 +2,18 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/config"
+	"anicli-tui/internal/notify"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/queue"
 	"anicli-tui/internal/transfer"
@@ -188,5 +193,116 @@ func TestRunningTransferIsKeptWhenQuitting(t *testing.T) {
 	defer q.Close()
 	if left, _ := q.Left(); len(left) != 1 {
 		t.Errorf("not left for the next aniCLI: %+v", left)
+	}
+}
+
+// Transfers end with a sound, once they won't be tried again. Those stopped by
+// hand don't.
+func TestTransfersEndWithASound(t *testing.T) {
+	m := queueModel(t, filepath.Join(t.TempDir(), "queue.json"))
+	var mu sync.Mutex
+	var told []string
+	m.sound = func(title, text string) {
+		mu.Lock()
+		defer mu.Unlock()
+		told = append(told, title+" | "+text)
+	}
+	since := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		got := told
+		told = nil
+		return got
+	}
+	results := make(chan error, 1)
+	m.runSaved = func(ctx context.Context, _ queue.Job, _ queue.Env, tr *transfer.Tracker) error {
+		var err error
+		select {
+		case err = <-results:
+		case <-ctx.Done():
+			tr.SetStage(transfer.StageCancelled, "")
+			return errors.New("signal: killed") // as a helper that was stopped says
+		}
+		if err != nil {
+			tr.SetError(err)
+			return err
+		}
+		tr.InitFiles([]string{"a", "b"}, []int64{1024, 1024})
+		tr.AddBytes(2048)
+		tr.IncDoneFiles()
+		tr.IncDoneFiles()
+		tr.SetStage(transfer.StageDone, "pronto")
+		return nil
+	}
+	m.tab = TabTransfers
+	run := func(result error) *TransferJob {
+		t.Helper()
+		m.startDownloadJobWithOpts([]string{"Animes/Letra S/Show"}, t.TempDir(), "", false, false, transfer.ReencodeOptions{}, false)
+		if result != context.Canceled {
+			results <- result
+		}
+		m.jobsMu.Lock()
+		defer m.jobsMu.Unlock()
+		return m.jobs[0]
+	}
+	settled := func(j *TransferJob, done bool) func() bool {
+		return func() bool {
+			m.jobsMu.Lock()
+			defer m.jobsMu.Unlock()
+			return !j.Running && j.Done == done && (done || !j.retryAt.IsZero())
+		}
+	}
+
+	waitUntil(t, "the end", settled(run(nil), true))
+	waitUntil(t, "the queue", func() bool { return !m.hasActiveJob() })
+	if got := since(); len(got) != 1 || !strings.HasPrefix(got[0], "Transferência concluída | ") || !strings.HasSuffix(got[0], " · 2 arquivo(s), 2.0 KiB") {
+		t.Errorf("finished: %q", got)
+	}
+
+	j := run(&anitsu.StatusError{Status: 503})
+	waitUntil(t, "the failure", settled(j, false))
+	if got := since(); len(got) != 0 {
+		t.Errorf("to be tried again: %q", got)
+	}
+	for range queue.Delays {
+		results <- &anitsu.StatusError{Status: 503}
+		m.queueTick(time.Now().Add(24 * time.Hour))
+		waitUntil(t, "the try", func() bool { return len(results) == 0 })
+	}
+	waitUntil(t, "the last failure", settled(j, true))
+	time.Sleep(50 * time.Millisecond)
+	if got := since(); len(got) != 1 || !strings.HasPrefix(got[0], "Transferência falhou | ") || !strings.Contains(got[0], "503") {
+		t.Errorf("failed for good: %q", got)
+	}
+
+	j = run(context.Canceled)
+	waitUntil(t, "the start", func() bool {
+		m.jobsMu.Lock()
+		defer m.jobsMu.Unlock()
+		return j.Running
+	})
+	keys(m, "x", "s")
+	waitUntil(t, "the stop", settled(j, true))
+	time.Sleep(50 * time.Millisecond)
+	if got := since(); len(got) != 0 {
+		t.Errorf("stopped by hand: %q", got)
+	}
+}
+
+func TestTheSoundCanBeTurnedOff(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("TMUX", "")
+	t.Setenv("SSH_CONNECTION", "10.0.0.2 50000 10.0.0.1 22") // under WSL, nothing else sounds
+	t.Cleanup(func() { notify.SetOff(false) })
+	m := NewModel(t.Context())
+	m.tab = TabSettings
+	m.cfgCur = slices.IndexFunc(m.configRows(), func(r cfgRow) bool { return r.key == "sound" })
+	for _, want := range []bool{true, false, true} {
+		var out strings.Builder
+		(&notify.Sound{Out: &out}).Play("", "")
+		if s, err := config.Load(); err != nil || s.Sound != want || m.settings.Sound != want || (out.Len() > 0) != want {
+			t.Errorf("saved %v, now %v, sounds %v, not %v (%v)", s.Sound, m.settings.Sound, out.Len() > 0, want, err)
+		}
+		m.handleSettingsKey("enter")
 	}
 }

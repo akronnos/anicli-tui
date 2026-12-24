@@ -51,9 +51,10 @@ func TestRemotesCommands(t *testing.T) {
 	for _, on := range []string{"", "false", "true"} { // on unless it says otherwise
 		if on != "" {
 			run("", "config", "set", "player_first", on)
+			run("", "config", "set", "sound", on)
 		}
-		if s, err := config.Load(); err != nil || s.PlayerFirst != (on != "false") {
-			t.Errorf("player_first %q: %v, %v", on, s.PlayerFirst, err)
+		if s, err := config.Load(); err != nil || s.PlayerFirst != (on != "false") || s.Sound != (on != "false") {
+			t.Errorf("%q: player_first %v, sound %v, %v", on, s.PlayerFirst, s.Sound, err)
 		}
 	}
 }

@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"anicli-tui/internal/host"
 )
 
 // HandoffGrace: a blocking player that exits sooner than this most likely
@@ -54,11 +56,6 @@ func (l Launcher) Label() string {
 
 var lookPath = exec.LookPath
 
-// IsTermux reports whether aniCLI runs inside Termux on Android.
-func IsTermux() bool {
-	return os.Getenv("TERMUX_VERSION") != "" || strings.Contains(os.Getenv("PREFIX"), "com.termux")
-}
-
 // ResolveLauncher turns the player_cmd setting into a Launcher: "" or "auto"
 // detects an installed player (Android "open with" on Termux), "none"
 // disables launching (URLs only), "android" forces an Android VIEW intent and
@@ -67,7 +64,7 @@ func ResolveLauncher(spec string) (Launcher, error) {
 	s := strings.TrimSpace(spec)
 	switch strings.ToLower(s) {
 	case "", "auto":
-		return detectLauncher(runtime.GOOS, IsTermux()), nil
+		return detectLauncher(runtime.GOOS, host.Termux()), nil
 	case "none", "off", "url", "nenhum", "-":
 		return Launcher{Name: "none"}, nil
 	case "android", "intent":

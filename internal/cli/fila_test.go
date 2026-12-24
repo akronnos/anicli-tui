@@ -2,6 +2,7 @@ package cli
 
 import (
 	"archive/tar"
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -178,5 +179,67 @@ func TestCommandsWhenNotEverythingFits(t *testing.T) {
 	smallDisk(t, dest, 24<<10)
 	if out, err := run("fila", "run"); err != nil || !strings.Contains(out, "✓ ↓ Show") {
 		t.Errorf("with more room: %v, %q", err, out)
+	}
+}
+
+// Commands that transfer something end with a sound, also when they fail.
+func TestTransfersEndWithASound(t *testing.T) {
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+	var told []string
+	was, args := sound, os.Args
+	t.Cleanup(func() { sound, os.Args = was, args })
+	sound = func(title, text string) { told = append(told, title+" | "+text) }
+
+	src := filepath.Join(t.TempDir(), "Show")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "ep01.mkv"), []byte("video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	show, gone := paths.FormatLocalTarget(src), paths.FormatLocalTarget(filepath.Join(src, "nada"))
+	check := func(code int, want []string, args ...string) {
+		t.Helper()
+		told = nil
+		os.Args = append([]string{"anicli"}, args...)
+		if got := Execute(nil); got != code {
+			t.Errorf("anicli %q ended with %d", args, got)
+		}
+		same := len(told) == len(want)
+		for i := 0; same && i < len(want); i++ {
+			same = strings.HasPrefix(told[i], want[i])
+		}
+		if !same {
+			t.Errorf("anicli %q told %q, want %q", args, told, want)
+		}
+	}
+	const ok, bad = "Transferência concluída | ", "Transferência falhou | "
+	check(0, nil, "config", "show")
+	check(0, []string{ok}, "download", show, "--out", t.TempDir())
+	check(1, []string{bad}, "download", gone, "--out", t.TempDir())
+
+	q, err := queue.New(filepath.Join(config.DataDir(), "queue.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range []queue.Job{{Label: "um", Targets: []string{show}}, {Label: "dois", Targets: []string{gone}}, {Label: "três", Targets: []string{show}}} {
+		j.Kind, j.DestDir = queue.Download, t.TempDir()
+		if _, err := q.Add(j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q.Close()
+	check(1, []string{ok + "um · 1 arquivo(s), 5 B", bad + "dois: ", ok + "três · "}, "fila", "run")
+
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+	told = nil
+	NewProgressRenderer(nil).Update(transfer.Snapshot{Label: "Download", Stage: transfer.StageRunning})
+	ring(ctx, errors.New("rclone: signal: interrupt"))
+	NewProgressRenderer(nil)
+	ring(t.Context(), errors.New("sem senha"))
+	if len(told) != 0 {
+		t.Errorf("stopped by hand, or before it began: %q", told)
 	}
 }

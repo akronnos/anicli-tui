@@ -33,6 +33,7 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
   - O feed responde em ~5–30 s a buscas novas (o Cloudflare guarda cada resposta 30 s); buscas repetidas na mesma sessão vêm do cache em memória por 10 min (`r` refaz sem cache).
 - **Continuar assistindo (`anicli continuar` / tecla `W`)**: o aniCLI anota até onde você assistiu com `P`, com `anicli play` e pela biblioteca no celular ou na TV. Abre o próximo episódio com uma tecla, e uma pasta **Continuar assistindo** na biblioteca começa do episódio certo. O que você viu em outro lugar pode ser marcado à mão (`b`), e os episódios vistos ganham um ✓ nas listas. Os episódios terminados podem ir para o MyAnimeList, sempre perguntando antes. [Como funciona](#continuar-assistindo).
 - **Fila que sobrevive ao fechar (`anicli fila`)**: downloads, streams, restaurações e capas/OST ficam guardados até terminar. Se você fecha o aniCLI antes, o próximo pergunta se quer retomá-los, e eles continuam de onde pararam. O que falha pela rede ou pelo remoto é tentado de novo sozinho. [Como funciona](#fila-que-sobrevive-ao-fechar).
+- **Som ao terminar**: o terminal avisa quando uma transferência termina ou falha de vez, na TUI e nos comandos. No Android, pode vir como notificação, também com o Termux fora da tela. No Windows não há som nem aviso. [Como funciona](#som-ao-terminar).
 - **Só começa se couber**: downloads, restaurações e mesclagens conferem antes o espaço do disco de destino, inclusive o do Windows no WSL. Se só uma parte cabe, você pode trazer essa parte. Os envios conferem o espaço do remoto e, com re-encode ou mesclagem, também o dos arquivos temporários. [Como funciona](#quando-não-cabe-no-disco).
 - **Backup em vários remotos (`anicli remotes` / tecla `o` em `6Rem`)**: soma o espaço de outras contas ou serviços do `rclone`. Todos aparecem juntos, e cada envio vai para onde o anime já está. [Como funciona](#backup-em-vários-remotos).
 - **Remoto: Espiar (`peek`), Inspecionar (`i`) e Restaurar (`restore`)**:
@@ -142,6 +143,7 @@ GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
 ./anicli config set player_share_ip tailscale0                  # fixa o IP das URLs na rede (auto = rota padrão)
 ./anicli config set player_cmd "mpv --fs"                       # auto | none | android | comando com {url}
 ./anicli config set player_first false                          # transferências não vão mais devagar enquanto o player espera dados
+./anicli config set sound false                                 # sem som quando uma transferência termina
 
 # Biblioteca (SMB e WebDAV) para o celular/TV: acervo, backup (.tar.enc abertos), listas e baixados
 ./anicli library                                                # mostra endereço, porta, usuário e senha para o app
@@ -345,6 +347,14 @@ Cada download, stream, restauração, mudança de remoto e envio de capas/OST fi
 - **Senhas**: nunca são guardadas. Ao retomar, vale a de sempre (`ANICLI_PASSWORD` ou `default_password`). Se a transferência foi enviada com uma senha digitada na hora, o aniCLI pede ela de novo.
 - **Sem a TUI**: `anicli fila` lista o que ficou, e `anicli fila run` roda tudo num terminal comum (tmux, Termux, um servidor), com as mesmas novas tentativas. `anicli fila rm 2` tira uma, e `rm all` tira todas. Cada transferência só roda em um aniCLI por vez: as de uma TUI aberta ficam com ela.
 - **Onde fica**: em `queue.json`, na pasta de dados do aniCLI. Não é sincronizado entre dispositivos.
+
+## Som ao terminar
+
+Uma transferência que termina, ou que falha e não será mais tentada sozinha, toca o som do terminal. As que você cancela não tocam. Vale para a aba `8 Transf.` e para os comandos que transferem (`download`, `stream`, `upload`, `fila run`…).
+
+- **No Android (Termux)**: o Termux só toca ou vibra enquanto está na tela. Para o aviso chegar com ele em segundo plano, instale o app [Termux:API](https://f-droid.org/packages/com.termux.api/) e o comando dele (`pkg install termux-api`): o aniCLI passa a mandar uma notificação com som, que diz o que terminou. Sem eles, vale o som do terminal, que no Termux vem como vibração; para ouvir um bipe, ponha `bell-character = beep` em `~/.termux/termux.properties`.
+- **No Windows**: nem som, nem notificação, também no WSL. Se você usa o aniCLI do WSL por SSH, no celular por exemplo, o som sai só lá, mesmo com a mesma sessão do `tmux` aberta no PC.
+- **Para desligar**: **Som ao terminar** em `9 Config.`, ou `anicli config set sound false`. Cada aparelho tem o seu ajuste.
 
 ## Quando não cabe no disco
 
