@@ -140,6 +140,19 @@ func (v *viewing) at(now time.Time) (pos, seen float64) {
 	return v.eofPos + more, v.eofSeen + more
 }
 
+// goOn has v, which the player let go of, go on from there once it is read
+// again: in between it didn't play.
+func (v *viewing) goOn() {
+	if v.eofAt.IsZero() {
+		return
+	}
+	pos, seen := v.at(v.stopped)
+	secs := func(f float64) time.Duration { return time.Duration(f * float64(time.Second)) }
+	v.active = max(v.active, secs(seen-v.base))
+	v.main.active += secs(pos - v.eofPos)
+	v.eofAt = time.Time{}
+}
+
 // left is how long the player has to play after its last read.
 func (v *viewing) left(now time.Time) time.Duration {
 	if v.eofAt.IsZero() {
@@ -267,11 +280,18 @@ func (s *Store) Hook(it player.Item, held bool) player.ReadHook {
 	if s == nil || target == "" || it.Size <= 0 || !player.IsVideo(it.Name) {
 		return nil
 	}
+	s.reload() // it may go on from another day
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := s.now()
 	v := s.views[target]
+	if v != nil && v.readers == 0 && !v.stopped.IsZero() {
+		if v.goOn(); now.Sub(v.stopped) > forgetAfter {
+			v = nil // another time
+		}
+	}
 	if v == nil {
-		s.forgetIdle(s.now())
+		s.forgetIdle(now)
 		v = &viewing{ep: s.identify(it), size: it.Size, headTry: 64 << 10, windows: make(map[int64]int64)}
 		if e, ok := s.eps[v.ep.key()]; ok && e.begun() {
 			v.base = e.Seen // it goes on
