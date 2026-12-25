@@ -126,10 +126,10 @@ func TestListOrder(t *testing.T) {
 	if got := listed(t, s); len(got) != 5 || slices.Contains(got, "Nada B") {
 		t.Errorf("%q", got)
 	}
-	*now = now.Add(keepGone + time.Hour)
+	*now = now.AddDate(3, 0, 0) // for good, or it would be suggested again
 	must(t, s.Change("anilist:1000002", func(w *Wait) { w.Words = "dual" }))
-	if l, _, _ := s.read(); l.find("anilist:1000001") != nil {
-		t.Error("what was taken off the list is still remembered")
+	if l, _, _ := s.read(); l.find("anilist:1000001") == nil {
+		t.Error("what was taken off the list was forgotten")
 	}
 }
 
@@ -429,24 +429,36 @@ func TestMergeBetweenDevices(t *testing.T) {
 	}
 }
 
-// What was taken off long ago is forgotten on both sides, or each would bring
-// it back to the other.
-func TestMergeForgetsWhatIsLongGone(t *testing.T) {
-	s, _ := device(t)
-	gone := func(days int) []byte {
-		return []byte(`{"waits":[{"id":"anilist:1","anime":{"names":["A"],"anilist":1},"state":"gone","at":"` +
-			time.Now().UTC().AddDate(0, 0, -days).Format(time.RFC3339) + `"}]}`)
+// What was taken off stays known on both sides, by little more than its
+// numbers. A device that waits for it again has the rest.
+func TestGoneIsKeptSmall(t *testing.T) {
+	pc, pcNow := device(t)
+	phone, _ := device(t)
+	full := anime(1, "A")
+	full.Others, full.Episodes, full.AniDB, full.First = []string{"A 2", "A 3"}, 12, 9, []string{"A 0"}
+	w, _, err := pc.Add(Wait{Anime: full, AnimeAt: day0, Image: "x.jpg"})
+	must(t, err)
+	*pcNow = pcNow.Add(time.Hour)
+	must(t, pc.Change(w.ID, func(w *Wait) { w.State = Gone }))
+	gone, err := pc.Export()
+	must(t, err)
+	if strings.Contains(string(gone), "A 2") || strings.Contains(string(gone), "x.jpg") || !strings.Contains(string(gone), `"names": [`) {
+		t.Errorf("%s", gone)
 	}
-	both, err := Merge(gone(170), nil)
-	if err != nil || !strings.Contains(string(both), "anilist:1") {
-		t.Fatalf("%s, err %v: forgotten too soon", both, err)
+	must(t, phone.Import(gone))
+	if all, _ := phone.All(); len(all) != 1 || all[0].Name() != "A" || all[0].Anime.AniDB != 9 || len(listed(t, phone)) != 0 {
+		t.Errorf("%+v", all)
 	}
-	both, err = Merge(nil, gone(190))
-	if err != nil || strings.Contains(string(both), "anilist:1") {
-		t.Fatalf("%s, err %v: still there", both, err)
+	*pcNow = pcNow.Add(time.Hour)
+	_, added, err := pc.Add(Wait{Anime: full, AnimeAt: day0})
+	if err != nil || !added {
+		t.Fatal(added, err)
 	}
-	must(t, s.Import(gone(190)))
-	if ours, err := s.Export(); err != nil || ours != nil {
-		t.Fatalf("%s, err %v", ours, err)
+	again, _ := pc.Export()
+	for _, both := range [][2][]byte{{gone, again}, {again, gone}} {
+		merged, err := Merge(both[0], both[1])
+		if err != nil || !strings.Contains(string(merged), "A 3") || strings.Contains(string(merged), "gone") {
+			t.Errorf("%s, err %v", merged, err)
+		}
 	}
 }

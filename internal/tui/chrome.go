@@ -616,7 +616,7 @@ func (m *Model) isAnimating() bool {
 		(m.modal == ModalDelete && (m.del.found == nil || m.del.total > 0)) ||
 		(m.modal == ModalTrash && (m.trash.found == nil || m.trash.going != "" || m.trash.found.stage != trashTold)) ||
 		(m.modal == ModalMove && m.move.found == nil) || (m.modal == ModalSecond && m.second.found == nil) || m.modal == ModalLeaving ||
-		(m.modal == ModalReleases && (m.releases.busy || m.releases.add.busy || m.releases.add.adding)) ||
+		(m.modal == ModalReleases && (m.releases.busy || m.releases.add.busy || m.releases.add.adding || m.releases.suggest.busy || m.releases.suggest.adding > 0)) ||
 		(m.modal == ModalStats && m.stats.pages == nil) ||
 		(m.modal == ModalCover && len(m.cover.loading) > 0) // viewer spinner
 }

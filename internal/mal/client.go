@@ -167,8 +167,27 @@ type AnimeNode struct {
 	StartSeason       StartSeason `json:"start_season"`
 	AlternativeTitles AltTitles   `json:"alternative_titles"`
 	EpisodeSeconds    int         `json:"average_episode_duration,omitempty"`
+	Airing            string      `json:"status,omitempty"`   // see AiringFinished
+	EndDate           string      `json:"end_date,omitempty"` // "2026-09-28", "2026-09" or "2026"
 	Genres            []Tag       `json:"genres,omitempty"`
 	Studios           []Tag       `json:"studios,omitempty"`
+}
+
+// AiringFinished is the Airing of an anime whose last episode came out.
+const AiringFinished = "finished_airing"
+
+// Ended is when its last episode came out, or the first day that it may have
+// been. It is zero for what goes on, or has no date.
+func (n AnimeNode) Ended() time.Time {
+	if n.Airing != AiringFinished {
+		return time.Time{}
+	}
+	for _, layout := range []string{time.DateOnly, "2006-01", "2006"} {
+		if t, err := time.Parse(layout, n.EndDate); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
 }
 
 // Tag is a genre or a studio.
@@ -441,7 +460,7 @@ func (c *Client) GetMe(ctx context.Context) (UserProfile, error) {
 // (filtered by status if non-empty).
 func (c *Client) GetUserAnimeList(ctx context.Context, statusFilter, sortBy string) ([]UserAnimeItem, error) {
 	q := url.Values{}
-	q.Set("fields", "list_status{num_times_rewatched},num_episodes,mean,start_season,alternative_titles,media_type,average_episode_duration,genres,studios")
+	q.Set("fields", "list_status{num_times_rewatched},num_episodes,mean,start_season,alternative_titles,media_type,average_episode_duration,genres,studios,status,end_date")
 	q.Set("limit", "500")
 	q.Set("nsfw", "true")
 	if strings.TrimSpace(statusFilter) != "" {

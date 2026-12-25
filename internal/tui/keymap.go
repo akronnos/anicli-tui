@@ -271,7 +271,7 @@ func globalBinds() []keyBind {
 		kb("D", "D", "", "Backup: o que falta da sua lista do MAL, o que está incompleto, o que está repetido e o que não tem segunda cópia"),
 		kb("B", "B", "", "Biblioteca: ver o acervo e o backup no celular/TV (SMB ou WebDAV)"),
 		kb("W", "W", "", "Continuar assistindo: o próximo episódio do que você está vendo, e o MAL"),
-		kb("L", "L", "", "Lançamentos: o BD de uma temporada ou de um filme que você espera; o aniCLI procura e avisa quando sai"),
+		kb("L", "L", "", "Lançamentos: o BD de uma temporada ou de um filme que você espera; o aniCLI procura, avisa quando sai e sugere o que esperar"),
 		kb("H", "H", "", "Estatísticas: a sua lista do MAL, os seus gêneros e estúdios, o que você assistiu, o backup e as transferências"),
 		kb("N", "N", "", "Buscar torrents no Nyaa"),
 		kb("A", "A", "", "Buscar releases no AnimeTosho"),

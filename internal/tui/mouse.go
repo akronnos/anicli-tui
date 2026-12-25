@@ -56,7 +56,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		} else if f.muxBadge[1] > 0 && msg.X >= f.muxBadge[0] && msg.X < f.muxBadge[1] {
 			return m.handleKey(keyMsgFromString("M"))
 		} else if f.relBadge[1] > 0 && msg.X >= f.relBadge[0] && msg.X < f.relBadge[1] {
-			m.openReleases()
+			return m, m.openReleases()
 		}
 		return m, nil
 	case msg.Y == f.tabsY:

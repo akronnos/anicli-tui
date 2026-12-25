@@ -30,7 +30,7 @@ type State string
 const (
 	Waiting State = ""
 	Got     State = "got"  // the user has it: nobody asks about it any more
-	Gone    State = "gone" // taken off the list; kept a while, for the other devices to know
+	Gone    State = "gone" // taken off the list, or never wanted: it isn't suggested again
 )
 
 // Wait is an anime whose release is waited for.
@@ -84,8 +84,10 @@ func (w Wait) New() []Release {
 func (w *Wait) tidy() {
 	if w.State != Waiting {
 		w.Seen, w.Trouble = nil, ""
-		if w.State == Gone {
-			w.Found = nil
+		if w.State == Gone { // it is kept for good, so only what tells which one it is
+			a := w.Anime
+			w.Anime = Anime{MAL: a.MAL, AniList: a.AniList, AniDB: a.AniDB, TVDB: a.TVDB, Names: a.Names[:min(1, len(a.Names))]}
+			w.AnimeAt, w.Image, w.Found = time.Time{}, "", nil
 		}
 	}
 	slices.Sort(w.Seen)
@@ -106,10 +108,6 @@ func Open() *Store { return New(filepath.Join(config.DataDir(), "releases.json")
 func New(file string) *Store {
 	return &Store{path: file, now: func() time.Time { return time.Now().UTC() }}
 }
-
-// keepGone is how long the list remembers what was taken off it. A device
-// that wasn't synced for longer brings it back.
-const keepGone = 180 * 24 * time.Hour
 
 type stored struct {
 	Waits []Wait `json:"waits"`
@@ -176,7 +174,6 @@ func (s *Store) update(change func(l *stored) error) error {
 	if err := change(&l); err != nil {
 		return err
 	}
-	l.forget(s.now())
 	after, err := l.encode()
 	if err != nil || bytes.Equal(before, after) || before == nil && len(l.Waits) == 0 {
 		return err
@@ -184,9 +181,10 @@ func (s *Store) update(change func(l *stored) error) error {
 	return config.WriteFileSecure(s.path, after)
 }
 
-// forget drops what was taken off the list long ago.
-func (l *stored) forget(now time.Time) {
-	l.Waits = slices.DeleteFunc(l.Waits, func(w Wait) bool { return w.State == Gone && now.Sub(w.At) > keepGone })
+// All is everything that the user decided about, also what they don't want.
+func (s *Store) All() ([]Wait, error) {
+	l, _, err := s.read()
+	return l.Waits, err
 }
 
 // List is what is waited for, and then what the user got: first what came
@@ -423,7 +421,6 @@ func Merge(a, b []byte) ([]byte, error) {
 		}
 		both.takeIn(in)
 	}
-	both.forget(time.Now()) // else one device would bring back what another forgot, for ever
 	both.toShare()
 	return both.encode()
 }

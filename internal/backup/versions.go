@@ -23,6 +23,9 @@ type Share struct {
 	files, extras []File
 }
 
+// Files are the videos of its episodes.
+func (s *Share) Files() []File { return s.files }
+
 // Extras is how many openings, menus, specials and such come with it.
 func (s *Share) Extras() int { return len(s.extras) }
 

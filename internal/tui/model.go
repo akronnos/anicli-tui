@@ -1352,7 +1352,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.tallyTick(msg.t)
 		m.secondTick()
 		m.relistLocal()
-		return m, tea.Batch(m.backupTick(), m.relistRemote(), m.autoSyncTick(msg.t), m.releasesTick(msg.t), m.statsTick(msg.t), m.scheduleTick())
+		return m, tea.Batch(m.backupTick(), m.relistRemote(), m.autoSyncTick(msg.t), m.releasesTick(msg.t), m.suggestTick(), m.statsTick(msg.t), m.scheduleTick())
 
 	case msgToast:
 		m.setToast(msg.text, msg.isErr)
@@ -1748,6 +1748,13 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case msgReleaseAdded:
 		return m, m.onReleaseAdded(msg)
+
+	case msgSuggestions:
+		m.onSuggestions(msg)
+		return m, nil
+
+	case msgSuggestedAdded:
+		return m, m.onSuggestedAdded(msg)
 
 	case msgWatchEvent:
 		return m, m.handleWatchEvent(msg.ev)
@@ -2540,8 +2547,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.openWatch()
 		return m, nil
 	case "L":
-		m.openReleases()
-		return m, nil
+		return m, m.openReleases()
 	case "H":
 		return m, m.openStats()
 	case "F":

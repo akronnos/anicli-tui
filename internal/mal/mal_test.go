@@ -115,10 +115,16 @@ func TestOAuthExchangeRefreshAndAPIv2Client(t *testing.T) {
 				})
 				return
 			}
+			ended := map[string]string{} // MyAnimeList tells only what it is asked for
+			for _, f := range strings.Split(r.URL.Query().Get("fields"), ",") {
+				ended[f] = map[string]string{"status": AiringFinished, "end_date": "2016-09-19"}[f]
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"data": []UserAnimeItem{
 					{
 						Node: AnimeNode{
+							Airing:            ended["status"],
+							EndDate:           ended["end_date"],
 							ID:                31240,
 							Title:             "Re:Zero kara Hajimeru Isekai Seikatsu",
 							NumEpisodes:       25,
@@ -180,6 +186,9 @@ func TestOAuthExchangeRefreshAndAPIv2Client(t *testing.T) {
 	items, err := client.GetUserAnimeList(context.Background(), "", "")
 	if err != nil || len(items) != 2 {
 		t.Fatalf("GetUserAnimeList = (%d, %v)", len(items), err)
+	}
+	if ended := items[0].Node.Ended(); ended.Format(time.DateOnly) != "2016-09-19" || !items[1].Node.Ended().IsZero() {
+		t.Errorf("ended on %s", ended)
 	}
 	catEntries := []catalog.Entry{
 		{ID: 1, MALID: 31240, Name: "Re-Zero", Path: "Animes/Letra R", Title: "Re:Zero"},

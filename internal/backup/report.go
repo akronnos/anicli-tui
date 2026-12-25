@@ -2,6 +2,7 @@ package backup
 
 import (
 	"cmp"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -19,6 +20,10 @@ type Item struct {
 	Have int
 	Want int    // 0 when unknown
 	In   *Group // where its episodes are; nil when they aren't
+
+	// Unsure is set when they aren't, but the backup has something of that
+	// anime which wasn't recognised, and may be it.
+	Unsure bool
 }
 
 // Whole reports whether every episode is in the backup.
@@ -96,6 +101,14 @@ func (a Anime) Unknown() []*Group {
 		}
 	}
 	return out
+}
+
+// maybe reports whether a folder that wasn't recognised could be this entry:
+// it has about as many episodes, and its name says no other year.
+func (i Item) maybe(g *Group) bool {
+	_, year := g.called()
+	more := len(g.Episodes) - i.Want
+	return (i.Want == 0 || -1 <= more && more <= 1) && sameTime(year, i.Node.StartSeason.Year)
 }
 
 // Copy is the same videos in several containers.
@@ -208,7 +221,12 @@ func (inv *Inventory) Report(matched []mal.MatchedAnime, want func(status string
 		}
 	}
 	for _, m := range matched {
-		if k := r.Item(m.Item.Node.ID); k != None {
+		id := m.Item.Node.ID
+		if a, it := all[strings.ToLower(m.AnitsuFolder())], r.items[id]; a != nil && it.In == nil {
+			it.Unsure = slices.ContainsFunc(a.Unknown(), it.maybe)
+			r.items[id] = it
+		}
+		if k := r.Item(id); k != None {
 			r.name(titles(m.Item.Node), m.Item.Node.StartSeason.Year, k)
 		}
 	}
@@ -218,6 +236,19 @@ func (inv *Inventory) Report(matched []mal.MatchedAnime, want func(status string
 	slices.SortStableFunc(r.Whole, name)
 	r.Copies, r.Versions = copies(inv.Containers), inv.versions()
 	return r
+}
+
+// List is the user's whole list, in no order, whatever statuses the report
+// goes by.
+func (r *Report) List() []Item { return slices.Collect(maps.Values(r.items)) }
+
+// Others are the seasons and films in the backup that aren't on the list.
+func (r *Report) Others() []*Group {
+	listed := make(map[*Group]bool)
+	for _, it := range r.items {
+		listed[it.In] = true
+	}
+	return slices.DeleteFunc(slices.Clone(r.inv.Groups), func(g *Group) bool { return listed[g] || len(g.Episodes) == 0 })
 }
 
 func byDate(a, b Item) int {

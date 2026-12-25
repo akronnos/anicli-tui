@@ -119,20 +119,41 @@ func Family(ctx context.Context, malID int64) ([]Anime, time.Time, error) {
 	if malID <= 0 {
 		return nil, time.Time{}, nil
 	}
-	known := loadCache()[malID]
+	found, err := Families(ctx, []int64{malID})
+	return found[malID].Members, found[malID].At, err
+}
+
+// Kin is what Family tells of an anime.
+type Kin struct {
+	Members []Anime
+	At      time.Time
+}
+
+// Families is Family for several anime, by their MAL IDs, in about as many
+// requests as for one: AniList takes few of them a minute.
+func Families(ctx context.Context, malIDs []int64) (map[int64]Kin, error) {
+	known := loadCache()
+	ask := slices.DeleteFunc(slices.Clone(malIDs), func(id int64) bool { return id <= 0 || !known[id].expired() })
 	var err error
-	if known.expired() {
+	if len(ask) > 0 {
 		var learned map[int64]family
-		if learned, err = families(ctx, []int64{malID}, false); err == nil {
+		if learned, err = families(ctx, ask, false); err == nil {
 			saveCache(learned)
-			known = learned[malID]
-		} else if f := learned[malID]; len(f.Members) > len(known.Members) {
-			known = f
+		}
+		for id, f := range learned {
+			if err == nil || len(f.Members) > len(known[id].Members) {
+				known[id] = f
+			}
 		}
 	}
-	out := make([]Anime, 0, len(known.Members))
-	for _, m := range known.Members {
-		out = append(out, m.anime())
+	out := make(map[int64]Kin, len(malIDs))
+	for _, id := range malIDs {
+		f := known[id]
+		k := Kin{Members: make([]Anime, 0, len(f.Members)), At: time.Unix(f.At, 0).UTC()}
+		for _, m := range f.Members {
+			k.Members = append(k.Members, m.anime())
+		}
+		out[id] = k
 	}
-	return out, time.Unix(known.At, 0).UTC(), err
+	return out, err
 }

@@ -25,10 +25,11 @@ import (
 type relView int
 
 const (
-	relList relView = iota // what is waited for
-	relOne                 // what came out of one of them
-	relAdd                 // which anime to wait for
-	relEdit                // what will do, of one of them
+	relList    relView = iota // what is waited for
+	relOne                    // what came out of one of them
+	relAdd                    // which anime to wait for
+	relEdit                   // what will do, of one of them
+	relSuggest                // what else to wait for
 )
 
 // releasesState is the window with the releases that the user waits for (L),
@@ -51,7 +52,8 @@ type releasesState struct {
 	field int // in what will do
 	words textinput.Model
 
-	add relAdding
+	add     relAdding
+	suggest relSuggesting
 
 	// The search
 	next   time.Time // when to look whether it is time for one
@@ -100,12 +102,13 @@ type msgReleaseAdded struct {
 
 // --- The list ---
 
-func (m *Model) openReleases() {
+func (m *Model) openReleases() tea.Cmd {
 	r := &m.releases
 	r.view, r.help, r.cur, r.at = relList, false, 0, 0
 	r.waits, r.marked, r.fresh = nil, nil, make(map[string]bool)
 	m.modal, m.modalScroll = ModalReleases, 0
 	m.refreshReleases()
+	return m.cmdSuggest()
 }
 
 // readReleases reads the list again. The rows that are there stay in their
@@ -205,6 +208,8 @@ func (r *releasesState) move(by int) {
 		r.at = max(0, min(r.at+by, len(r.rows())-1))
 	case relAdd:
 		r.add.cur = max(0, min(r.add.cur+by, len(r.add.found)-1))
+	case relSuggest:
+		r.suggest.cur = max(0, min(r.suggest.cur+by, len(r.suggest.found)-1))
 	case relEdit:
 		r.field = max(0, min(r.field+by, 2))
 		if r.field == 2 {
@@ -394,6 +399,11 @@ func (m *Model) handleReleasesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	}
+	if r.view == relSuggest {
+		if cmd, done := m.handleRelSuggestKey(key); done {
+			return m, cmd
+		}
+	}
 	switch key {
 	case "q", "L":
 		m.modal = ModalNone
@@ -418,6 +428,12 @@ func (m *Model) handleReleasesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "a", "+":
 		return m, m.openRelAdd()
+	}
+	switch {
+	case r.view == relSuggest:
+		return m, nil
+	case r.view == relList && key == "s":
+		return m, m.openSuggestions()
 	}
 	w := r.focus()
 	if w == nil {
@@ -759,6 +775,7 @@ func (m *Model) onReleaseAdded(msg msgReleaseAdded) tea.Cmd {
 		r.add.in.Blur()
 		r.view, m.modalScroll = relList, 0
 	}
+	r.suggest.stale = true // it may have been among them
 	m.refreshReleases()
 	if i := slices.IndexFunc(r.waits, func(w releases.Wait) bool { return w.ID == msg.wait.ID }); i >= 0 && r.view == relList {
 		r.cur = i
@@ -784,6 +801,8 @@ func (m *Model) viewReleasesModal(w, h, boxW, innerW int) string {
 		return m.viewRelAdd(w, h, boxW, innerW)
 	case relEdit:
 		return m.viewRelEdit(w, h, boxW, innerW)
+	case relSuggest:
+		return m.viewRelSuggest(w, h, boxW)
 	}
 	title := relTitle
 	if r.busy {
@@ -830,10 +849,13 @@ func (r *releasesState) keys() [][2]string {
 		return [][2]string{{"Enter", "arquivos"}, {"d", "baixa"}, {"s", "envia"}, {"P", "assiste"}, {"i", "vídeo"}, {"F", "compara"}, {"Espaço", "marca"},
 			{"w", "salva em lista"}, {"r", "procura agora"}, {"e", "o que serve"}, got}
 	}
+	if r.view == relSuggest {
+		return [][2]string{{"Enter", "espera"}, {"Espaço", "marca"}, {"a", "todas"}, {"x", "não sugere mais"}, {"D", "backup"}}
+	}
 	if len(r.waits) == 0 {
 		return [][2]string{{"a", "espera um lançamento"}}
 	}
-	return [][2]string{{"a", "adiciona"}, {"Enter", "o que saiu"}, {"e", "o que serve"}, {"t", "já tenho"}, {"x", "tira da lista"}, {"r", "procura agora"}}
+	return [][2]string{{"a", "adiciona"}, {"s", "sugestões"}, {"Enter", "o que saiu"}, {"e", "o que serve"}, {"t", "já tenho"}, {"x", "tira da lista"}, {"r", "procura agora"}}
 }
 
 // hint is for the edge of the window: acts, and how to see the other keys
@@ -856,8 +878,8 @@ func (m *Model) viewRelList(w, h, boxW int, title string) string {
 		lines = append(lines,
 			styleRowNormal.Render("O BD de uma temporada ou de um filme pode levar meses para sair. Ponha aqui o que você espera: o aniCLI procura no Nyaa e no AnimeTosho e avisa quando sair."),
 			"",
-			styleMuted.Render("a mostra as temporadas e os filmes do anime em foco, e procura qualquer outro pelo nome."))
-		return m.renderListModal(w, h, boxW, title, lines, "a Adicionar · Esc", inView{first: -1})
+			styleMuted.Render("a mostra as temporadas e os filmes do anime em foco, e procura qualquer outro pelo nome. s sugere, pelo que falta no seu backup."))
+		return m.renderListModal(w, h, boxW, title, lines, "a Adicionar · Esc", inView{first: -1, head: r.suggestLine()})
 	}
 	if !r.short {
 		lines = append(lines, keyLine(r.keys()), "")
@@ -865,7 +887,7 @@ func (m *Model) viewRelList(w, h, boxW int, title string) string {
 	if !m.settings.ReleaseChecks {
 		lines = append(lines, styleMuted.Render("O aniCLI só procura com r: “Procurar lançamentos” está desligado em 9 Config."), "")
 	}
-	keep := inView{first: -1, top: r.cur == 0}
+	keep := inView{first: -1, top: r.cur == 0, head: r.suggestLine()}
 	for i, wait := range r.waits {
 		focused := i == r.cur
 		if focused {

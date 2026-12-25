@@ -66,7 +66,8 @@ func newReleasesCmd() *cobra.Command {
 			"  anicli releases check                    procura agora (serve para o cron)\n" +
 			"  anicli releases set 1 --words \"dual\"     muda o que serve\n" +
 			"  anicli releases got 1                    você já tem: não procura mais\n" +
-			"  anicli releases rm 1                     tira da lista",
+			"  anicli releases rm 1                     tira da lista\n" +
+			"  anicli releases suggest                  sugere, pelo que falta no seu backup",
 		Args:              cobra.NoArgs,
 		PersistentPreRun:  func(cmd *cobra.Command, _ []string) { syncBefore(cmd.Context()) },
 		PersistentPostRun: func(cmd *cobra.Command, _ []string) { syncAfter(cmd.Context()) },
@@ -201,7 +202,7 @@ func newReleasesCmd() *cobra.Command {
 			return checkReleases(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), ids, asJSON)
 		},
 	}
-	cmd.AddCommand(add, show, check, set, got, rm)
+	cmd.AddCommand(add, show, check, set, got, rm, newSuggestCmd(&asJSON))
 	return cmd
 }
 
@@ -401,8 +402,17 @@ func checkReleases(ctx context.Context, out, errOut io.Writer, ids []string, asJ
 	if silent > 0 && silent == len(asked) {
 		return errors.New("nenhum site respondeu")
 	}
-	if ids != nil && len(news) == 0 && len(asked) == 1 {
-		fmt.Fprintf(out, "%s\n", asked[0].Status(time.Now()))
+	if ids == nil {
+		return nil
+	}
+	for _, w := range asked { // the user awaits an answer about each
+		switch {
+		case slices.ContainsFunc(news, func(n releases.News) bool { return n.Wait.ID == w.ID }):
+		case len(asked) == 1:
+			fmt.Fprintf(out, "%s\n", w.Status(time.Now()))
+		default:
+			fmt.Fprintf(out, "%s: %s\n", w.Name(), w.Status(time.Now()))
+		}
 	}
 	return nil
 }
