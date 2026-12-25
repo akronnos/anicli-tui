@@ -45,6 +45,7 @@ func newPlayCmd() *cobra.Command {
 			"(descriptografadas sob demanda) e torrents do Nyaa e do AnimeTosho (baixados\n" +
 			"sob demanda).\n\n" +
 			"Pastas viram playlists (em ordem natural); sem vídeos, toca o áudio (ex.: OST).\n" +
+			"MP3 e FLAC sem imagem vão com a capa do álbum dentro (song_covers).\n" +
 			"Nada é gravado em disco, exceto o cache temporário de torrents, apagado ao sair.\n" +
 			"Player: player_cmd (auto|none|android|comando com {url}); no Termux o padrão\n" +
 			"abre o app de vídeo do Android com a playlist (se o app não abrir playlists,\n" +
@@ -166,6 +167,8 @@ func newPlayCmd() *cobra.Command {
 				Port:    settings.PlayerPort,
 				ShareIP: shareAddr,
 				Watch:   store.Hook,
+
+				CoverSongs: settings.SongCovers,
 			})
 			if err != nil {
 				return err

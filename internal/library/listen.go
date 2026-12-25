@@ -104,7 +104,7 @@ func (f files) Stat(ctx context.Context, name string) (smb.Info, error) {
 func (f files) info(c child) smb.Info {
 	i := smb.Info{Name: c.name, Mod: c.mod}
 	if c.entry != nil {
-		i.Size, i.Dir = c.size, c.dir
+		i.Size, i.Dir = c.served(), c.dir
 	}
 	if i.Mod.IsZero() {
 		i.Mod = f.s.started
@@ -141,7 +141,7 @@ func (f files) Open(ctx context.Context, name string) (io.ReadSeekCloser, error)
 		return nil, f.s.note(err)
 	}
 	f.s.last.Store(&c.name)
-	rs, err := f.s.streams.Open(ctx, c.id, it)
+	rs, err := f.s.streams.Open(ctx, c.id, c.name, it)
 	if err != nil {
 		release()
 		return nil, f.s.note(err)

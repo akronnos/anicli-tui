@@ -51,6 +51,8 @@ type Item struct {
 	Discard func()
 	// OnDisk is how much of it is there by now (torrents only; nil otherwise).
 	OnDisk func() int64
+
+	song *transfer.SongAt // where its cover is looked for (songs of Resolve only)
 }
 
 // SourceKind says what kind of source an Item comes from.
@@ -171,6 +173,9 @@ type ServeOptions struct {
 	CacheHeadBytes int64
 	// Watch hears what the player reads of each item (watch progress).
 	Watch Watcher
+	// CoverSongs puts the cover of their album inside the songs that have none
+	// (see Streams.CoverSongs).
+	CoverSongs bool
 }
 
 // Stats is a snapshot of the server activity.
@@ -267,6 +272,9 @@ func Serve(ctx context.Context, lib *Library, opts ServeOptions) (*Session, erro
 		s.streams.cache.head = opts.CacheHeadBytes
 	}
 	s.streams.SetWatch(opts.Watch)
+	if opts.CoverSongs {
+		s.streams.CoverSongs(sctx)
+	}
 	s.shareHost.Store(&ln.ShareHost)
 	s.srv = &http.Server{
 		Handler:           s,
@@ -710,7 +718,7 @@ func (s *Session) serveIndex(w http.ResponseWriter, r *http.Request) {
 	for i, it := range s.items {
 		fmt.Fprintf(&b, `<li><a href="%s%s">%s</a> <small>%s · %s</small></li>`,
 			base, html.EscapeString(s.itemPath(i)), html.EscapeString(it.Title),
-			html.EscapeString(it.Badge), html.EscapeString(transfer.FormatBytes(it.Size)))
+			html.EscapeString(it.Badge), html.EscapeString(transfer.FormatBytes(s.streams.Size(it.Name, it.Size))))
 	}
 	b.WriteString("</ol></body></html>")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

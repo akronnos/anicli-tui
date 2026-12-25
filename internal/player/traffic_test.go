@@ -31,7 +31,7 @@ func TestRequestsOfOnePlayer(t *testing.T) {
 		}}
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		r.RemoteAddr = from
-		rs, err := s.open(t.Context(), item, it, request{s, item, clientHost(r)})
+		rs, err := s.open(t.Context(), item, it.Name, it, request{s, item, clientHost(r)})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -2079,6 +2079,7 @@ func newConfigCmd() *cobra.Command {
 				fmt.Printf("include_covers    = %v\n", s.IncludeCovers)
 				fmt.Printf("show_covers       = %v\n", s.ShowCovers)
 				fmt.Printf("player_first      = %v\n", s.PlayerFirst)
+				fmt.Printf("song_covers       = %v\n", s.SongCovers)
 				fmt.Printf("sound             = %v\n", s.Sound)
 				fmt.Printf("auto_sync         = %v\n", s.AutoSync)
 				fmt.Printf("release_checks    = %v\n", s.ReleaseChecks)
@@ -2196,6 +2197,12 @@ func newConfigCmd() *cobra.Command {
 						return fmt.Errorf("valor booleano inválido: %w", err)
 					}
 					s.PlayerFirst = b
+				case "song_covers":
+					b, err := strconv.ParseBool(val)
+					if err != nil {
+						return fmt.Errorf("valor booleano inválido: %w", err)
+					}
+					s.SongCovers = b
 				case "sound":
 					b, err := strconv.ParseBool(val)
 					if err != nil {

@@ -40,6 +40,7 @@ type musicFile struct {
 	remote string // on the cloud, when it comes from there
 	local  string // on this device, when it comes from it or is there already
 	size   int64
+	open   func(ctx context.Context, most int64) (io.ReadCloser, error) // from wherever else
 }
 
 // read gets the beginning of the file, or nothing when that has to wait.
@@ -49,6 +50,12 @@ func (f musicFile) read(ctx context.Context, client *anitsu.Client, most int64) 
 	}
 	var r io.ReadCloser
 	switch {
+	case f.open != nil:
+		file, err := f.open(ctx, most)
+		if err != nil {
+			return nil
+		}
+		r = file
 	case f.local != "":
 		file, err := os.Open(f.local)
 		if err != nil {
@@ -288,11 +295,12 @@ type songBook struct {
 	named   map[string]int
 	liked   map[string]*catalog.Entry // nil: none
 	known   map[string]*songAnime
+	strict  bool // a name that is only close to that of an anime isn't it, nor is "Singles"
 }
 
 // entry finds the anime with exactly that name.
 func (b *songBook) entry(name string) (catalog.Entry, bool) {
-	if catalog.IsShared(name) {
+	if catalog.IsShared(name) || b.strict && reShelf.MatchString(name) {
 		return catalog.Entry{}, false
 	}
 	if b.named == nil {
@@ -330,8 +338,8 @@ func (b *songBook) anime(folder, dir string) *songAnime {
 
 // like finds the anime with that name, or else the one whose name is closest.
 func (b *songBook) like(name string) (catalog.Entry, bool) {
-	if e, ok := b.entry(name); ok {
-		return e, true
+	if e, ok := b.entry(name); ok || b.strict {
+		return e, ok
 	}
 	e, known := b.liked[name]
 	if !known { // it takes a while

@@ -1,15 +1,19 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"anicli-tui/internal/albums"
+	"anicli-tui/internal/albums/albumstest"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/library"
 	"anicli-tui/internal/player"
@@ -137,6 +141,75 @@ func TestLibraryStartsWithTheApp(t *testing.T) {
 	if !strings.Contains(screen(other), "já está em uso") {
 		t.Errorf("window:\n%s", screen(other))
 	}
+}
+
+// Songs go to players with their cover inside, unless the setting says
+// otherwise. Who listens to the library isn't cut for that.
+func TestSongCoversSetting(t *testing.T) {
+	m := muxTestModel(t, 42, 44)
+	testLibrary(t, m)
+	song := append(albumstest.MP3("TIT2", "Title"), make([]byte, 32<<20)...) // more than fits on the way
+	name := filepath.Join(m.settings.DownloadDir, "01.mp3")
+	if err := errors.Join(os.MkdirAll(m.settings.DownloadDir, 0o755), os.WriteFile(name, song, 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	ask := func(method, u string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(method, u, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.SetBasicAuth(library.User, m.settings.LibraryPassword)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		return resp
+	}
+	inLibrary := func() string {
+		return fmt.Sprintf("http://127.0.0.1:%d/Baixados/01.mp3", m.settings.LibraryPort)
+	}
+	want := func(when string, library, played int) {
+		t.Helper()
+		if got := ask(http.MethodHead, inLibrary()).ContentLength; got != int64(len(song)+library) {
+			t.Errorf("%s: %d bytes more in the library, not %d", when, got-int64(len(song)), library)
+		}
+		ready := readyFrom(t, m.startPlay(playRequest{targets: []string{"local:" + name}}))
+		if ready.err != nil {
+			t.Fatal(ready.err)
+		}
+		defer ready.sess.Close()
+		if got := ask(http.MethodHead, ready.sess.ItemURL(0)).ContentLength; got != int64(len(song)+played) {
+			t.Errorf("%s: %d bytes more with P, not %d", when, got-int64(len(song)), played)
+		}
+	}
+	toggle := func(says string) {
+		t.Helper()
+		m.tab = TabSettings
+		m.cfgCur = slices.IndexFunc(m.configRows(), func(r cfgRow) bool { return r.key == "song_covers" })
+		on := !m.settings.SongCovers
+		m.handleSettingsKey("enter")
+		if s, err := config.Load(); err != nil || s.SongCovers != on || m.settings.SongCovers != on || !strings.Contains(m.statusMsg, says) {
+			t.Errorf("saved %v, now %v, not %v (%v): %q", s.SongCovers, m.settings.SongCovers, on, err, m.statusMsg)
+		}
+	}
+	if !m.startLibrary() {
+		t.Fatal(m.library.err)
+	}
+	want("at first", albums.Room, albums.Room)
+	toggle("como são (vale para o próximo P)")
+	want("off", 0, 0)
+	listening := ask(http.MethodGet, inLibrary())
+	toggle("com a capa do álbum (vale para o próximo P e quando a biblioteca for religada)")
+	want("while someone listens", 0, albums.Room)
+	if n, err := io.Copy(io.Discard, listening.Body); err != nil || n != int64(len(song)) {
+		t.Errorf("who listened got %d bytes, %v", n, err)
+	}
+	waitUntil(t, "nobody listens", func() bool { return m.library.srv.Stats().Active == 0 })
+	m.toggleLibrary()
+	m.toggleLibrary()
+	want("on again", albums.Room, albums.Room)
 }
 
 func TestLibraryPortSetting(t *testing.T) {

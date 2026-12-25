@@ -204,6 +204,8 @@ func (m *Model) cmdPlayResolve(seq int, ctx context.Context, job *TransferJob, t
 			ShareIP: shareIP,
 			OnBytes: tracker.AddBytes,
 			Watch:   store.Hook,
+
+			CoverSongs: settings.SongCovers,
 		})
 		if err != nil {
 			wg.Done()

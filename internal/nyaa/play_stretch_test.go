@@ -140,6 +140,19 @@ func TestPlayingWhatIsLargerThanTheDisk(t *testing.T) {
 	}
 }
 
+// On a disk that has no room for all of what plays, nobody who only looks into
+// other files takes any of it.
+func TestLookingBesideAStretch(t *testing.T) {
+	_, p := openStretch(t, 60*mib, 8*mib)
+	r := p.open(0)
+	defer r.Close()
+	p.next(r, 0, 0, mib)
+	if l, err := p.Files[1].Look(t.Context()); err == nil {
+		_ = l.Close()
+		t.Error("it takes room from what plays")
+	}
+}
+
 // Nothing is fetched of what may not be played: a player that goes on where it
 // stopped the other day first reads the file's beginning and its end.
 func TestTheStretchFollowsThePlayer(t *testing.T) {

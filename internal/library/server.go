@@ -82,6 +82,9 @@ type Options struct {
 	// Watch follows what apps play, and has the folder "Continuar
 	// assistindo" list what is being watched (nil = neither).
 	Watch *watch.Store
+	// CoverSongs puts the cover of their album inside the songs that have none
+	// (see player.Streams.CoverSongs).
+	CoverSongs bool
 }
 
 // Server is a library that is on.
@@ -152,6 +155,9 @@ func serve(ctx context.Context, ln *player.Listener, opts Options) *Server {
 	s.share.Store(&ln.ShareHost)
 	if opts.Watch != nil {
 		s.streams.SetWatch(opts.Watch.Hook)
+	}
+	if opts.CoverSongs {
+		s.streams.CoverSongs(sctx)
 	}
 	s.top = s.folder(0, s.root)
 	web := split(sctx, ln, smb.New(Share, User, opts.Password, files{s}))
@@ -494,7 +500,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request, c child) {
 		if k.dir {
 			fmt.Fprintf(&b, `<li>📁 <a href="%s">%s</a></li>`, link(at+"/"+k.name+"/"), html.EscapeString(k.name))
 		} else {
-			fmt.Fprintf(&b, `<li><a href="%s">%s</a> <small>%s</small></li>`, link(at+"/"+k.name), html.EscapeString(k.name), transfer.FormatBytes(k.size))
+			fmt.Fprintf(&b, `<li><a href="%s">%s</a> <small>%s</small></li>`, link(at+"/"+k.name), html.EscapeString(k.name), transfer.FormatBytes(k.served()))
 		}
 	}
 	if len(kids) == 0 {
@@ -583,7 +589,7 @@ type file struct {
 }
 
 func (f file) Name() string               { return f.name }
-func (f file) Size() int64                { return f.c.size }
+func (f file) Size() int64                { return f.c.served() }
 func (f file) IsDir() bool                { return f.c.dir }
 func (f file) Sys() any                   { return nil }
 func (f file) Stat() (fs.FileInfo, error) { return f, nil }

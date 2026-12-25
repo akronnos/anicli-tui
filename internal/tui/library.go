@@ -44,13 +44,14 @@ func (m *Model) startLibrary() bool {
 	}
 	m.shareLibrarySources()
 	srv, err := library.Start(m.ctx, library.Options{
-		Bind:     m.libraryBind,
-		Port:     m.settings.LibraryPort,
-		ShareIP:  share,
-		Password: m.settings.LibraryPassword,
-		Sources:  func() library.Sources { return *m.librarySources.Load() },
-		OnBytes:  l.tracker.AddBytes,
-		Watch:    m.watch,
+		Bind:       m.libraryBind,
+		Port:       m.settings.LibraryPort,
+		ShareIP:    share,
+		Password:   m.settings.LibraryPassword,
+		Sources:    func() library.Sources { return *m.librarySources.Load() },
+		OnBytes:    l.tracker.AddBytes,
+		Watch:      m.watch,
+		CoverSongs: m.settings.SongCovers,
 	})
 	if err != nil {
 		l.err = err.Error()
@@ -73,6 +74,23 @@ func (m *Model) restartLibrary() {
 		m.stopLibrary()
 		m.startLibrary()
 	}
+}
+
+// toggleSongCovers has the players get songs with their covers, or as they are.
+// Someone who listens to the library isn't cut for that.
+func (m *Model) toggleSongCovers() {
+	m.settings.SongCovers = !m.settings.SongCovers
+	msg := "Músicas vão para o player como são"
+	if m.settings.SongCovers {
+		msg = "Músicas vão para o player com a capa do álbum"
+	}
+	when := " (vale para o próximo P)"
+	if srv := m.library.srv; srv != nil && srv.Stats().Active > 0 {
+		when = " (vale para o próximo P e quando a biblioteca for religada)"
+	} else {
+		m.restartLibrary()
+	}
+	m.saveSettings(msg + when)
 }
 
 // shareLibrarySources hands the library, which reads it from other

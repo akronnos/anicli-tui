@@ -841,3 +841,38 @@ func TestBrowsedFileOnADiskThatFillsUp(t *testing.T) {
 	d.size.Store(0)
 	p.until("it says that the disk is full", func() bool { return p.Trouble() != "" })
 }
+
+// Who only looks into a file beside the one that plays, as for its cover, takes
+// nothing away from that one, and has no more fetched than what is read.
+func TestLookingBesideWhatIsPlayed(t *testing.T) {
+	p := openPlayback(t, episodes(3, 40*mib), t.TempDir(), nyaa.PlaybackOptions{MustFit: true})
+	p.slow()
+	r := p.open(0)
+	if _, err := io.ReadFull(r, make([]byte, 100)); err != nil {
+		t.Fatal(err)
+	}
+	l, err := p.Files[2].Look(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	p.soon("looking", func() {
+		got := make([]byte, 64<<10)
+		if _, err := io.ReadFull(l, got); err != nil || !bytes.Equal(got, p.files[p.Files[2].DisplayPath][:64<<10]) {
+			t.Errorf("it read something else (%v)", err)
+		}
+	})
+	_ = r.Close() // as players do between two requests
+	if p.Files[2].Started() || !p.Files[0].Started() {
+		t.Errorf("the one that was looked into is fetched: %v, the one that plays: %v", p.Files[2].Started(), p.Files[0].Started())
+	}
+	p.seed.SetRateLimiters(nil, nil)
+	p.until("the one that plays is there whole", func() bool { return p.Files[0].BytesCompleted() == p.Files[0].Size })
+	p.little(2)
+
+	p.Close()
+	if l, err := p.Files[2].Look(t.Context()); err == nil {
+		_ = l.Close()
+		t.Error("it can still be looked into after closing")
+	}
+}

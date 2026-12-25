@@ -365,6 +365,7 @@ func resolveAnitsu(ctx context.Context, target string, opts ResolveOptions) ([]I
 			return anitsuOpener(opts.Client, remotePath)
 		}
 	}
+	near := cloudNear(opts.Client)
 	items := make([]Item, 0, len(idx))
 	for i, j := range idx {
 		rf := files[j]
@@ -375,6 +376,7 @@ func resolveAnitsu(ctx context.Context, target string, opts ResolveOptions) ([]I
 		it := CloudFile(rf.RemotePath, rf.Size)
 		it.Title, it.Badge, it.Rel = titles[i], badge, relTo(target, rf.RemotePath)
 		it.OpenAt = open(rf.RemotePath, rf.Size)
+		it.inAlbum(path.Dir(it.Path), "", near)
 		items = append(items, it)
 	}
 	return items, nil
@@ -453,6 +455,7 @@ func localItem(p, rel string, size int64, title string) Item {
 	it.OpenSeeker = func(context.Context) (io.ReadSeekCloser, error) {
 		return os.Open(p)
 	}
+	it.inAlbum(path.Dir(it.Path), "", localNear)
 	return it
 }
 
@@ -492,6 +495,11 @@ func resolveArchive(ctx context.Context, lib *Library, arch string, selectors []
 		picked[i] = names[j]
 	}
 	titles := relTitles(picked)
+	var all []inside
+	for _, e := range pb.Entries() {
+		all = append(all, inside{e.Path, e.Size, func(ctx context.Context) (io.ReadCloser, error) { return pb.OpenEntryAt(ctx, e, 0) }})
+	}
+	near, over := nearInside(all), overContainer(pb.Index.Target)
 	items := make([]Item, 0, len(idx))
 	for i, j := range idx {
 		e := entries[j]
@@ -500,6 +508,7 @@ func resolveArchive(ctx context.Context, lib *Library, arch string, selectors []
 		it.OpenAt = func(ctx context.Context, off int64) (io.ReadCloser, error) {
 			return pb.OpenEntryAt(ctx, e, off)
 		}
+		it.inAlbum(path.Dir(strings.Trim(it.Path, "/")), over, near)
 		items = append(items, it)
 	}
 	return items, nil
@@ -565,6 +574,8 @@ func resolveRclone(ctx context.Context, lib *Library, target string, opts Resolv
 		it.Name = nonEmpty(e.Name, it.Name)
 		it.Title, it.Badge, it.Rel = titles[i], "[rclone]", rel
 		it.OpenAt = ls.openAt
+		p := archive.PathOnRemote(e.RemotePath)
+		it.inAlbum(path.Dir(p), "", remoteNear(strings.TrimSuffix(e.RemotePath, p), opts))
 		items = append(items, it)
 	}
 	return items, nil
@@ -658,10 +669,12 @@ func resolveNyaa(ctx context.Context, lib *Library, targets []string, opts Resol
 			end++
 		}
 		group := pb.Files[start:end]
-		names := make([]string, len(group))
+		names, all := make([]string, len(group)), make([]inside, len(group))
 		for i, f := range group {
 			names[i] = f.Path
+			all[i] = inside{f.Path, f.Size, f.Look}
 		}
+		near := nearInside(all)
 		idx := opts.ordered(names)
 		picked := make([]string, len(idx))
 		for i, j := range idx {
@@ -675,6 +688,7 @@ func resolveNyaa(ctx context.Context, lib *Library, targets []string, opts Resol
 			it.Origin = paths.FormatNyaaTarget(f.Source, f.DisplayPath)
 			it.Title, it.Badge, it.Rel = titles[i], paths.TorrentSourceBadge(f.Source), f.DisplayPath
 			it.Discard, it.OnDisk, it.OpenSeeker = f.Discard, f.BytesCompleted, f.Open
+			it.inAlbum(path.Dir(it.Path), "", near)
 			items = append(items, it)
 		}
 		start = end

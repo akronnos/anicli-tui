@@ -76,9 +76,10 @@ func TestRemotesCommands(t *testing.T) {
 		if on != "" {
 			run("", "config", "set", "player_first", on)
 			run("", "config", "set", "sound", on)
+			run("", "config", "set", "song_covers", on)
 		}
-		if s, err := config.Load(); err != nil || s.PlayerFirst != (on != "false") || s.Sound != (on != "false") {
-			t.Errorf("%q: player_first %v, sound %v, %v", on, s.PlayerFirst, s.Sound, err)
+		if s, err := config.Load(); err != nil || s.PlayerFirst != (on != "false") || s.Sound != (on != "false") || s.SongCovers != (on != "false") {
+			t.Errorf("%q: player_first %v, sound %v, song_covers %v, %v", on, s.PlayerFirst, s.Sound, s.SongCovers, err)
 		}
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"anicli-tui/internal/albums"
 	"anicli-tui/internal/traffic"
 	"anicli-tui/internal/transfer"
 )
@@ -26,6 +27,7 @@ type Streams struct {
 	active  atomic.Int64
 	served  atomic.Int64
 	watch   atomic.Pointer[Watcher]
+	covers  *covers // nil: songs are served as they are
 }
 
 // ReadHook hears what one player's reader of an item reads: where it reads,
@@ -77,9 +79,9 @@ func (s *Streams) addBytes(n int64) {
 	}
 }
 
-// Serve answers one GET or HEAD for it. key tells the items of these Streams
-// apart, for as long as they live. open is asked for the item only when its
-// bytes are needed.
+// Serve answers one GET or HEAD for the file called name, size bytes long
+// where it is. key tells the items of these Streams apart, for as long as they
+// live. open is asked for the item only when its bytes are needed.
 func (s *Streams) Serve(w http.ResponseWriter, r *http.Request, key int, name string, size int64, mod time.Time, open func(context.Context) (Item, error)) {
 	h := w.Header()
 	h.Set("Accept-Ranges", "bytes")
@@ -89,7 +91,7 @@ func (s *Streams) Serve(w http.ResponseWriter, r *http.Request, key int, name st
 	if r.Method == http.MethodHead {
 		// Answer size/range probes without touching the source (no
 		// upstream request, no torrent piece interest).
-		http.ServeContent(w, r, name, mod, io.NewSectionReader(zeroReaderAt{}, 0, size))
+		http.ServeContent(w, r, name, mod, io.NewSectionReader(zeroReaderAt{}, 0, s.Size(name, size)))
 		return
 	}
 
@@ -98,7 +100,7 @@ func (s *Streams) Serve(w http.ResponseWriter, r *http.Request, key int, name st
 	it, err := open(r.Context())
 	var rs io.ReadSeekCloser
 	if err == nil {
-		rs, err = s.open(r.Context(), key, it, request{s, key, clientHost(r)})
+		rs, err = s.open(r.Context(), key, name, it, request{s, key, clientHost(r)})
 	}
 	if err != nil {
 		if r.Context().Err() == nil {
@@ -115,11 +117,11 @@ func (s *Streams) Serve(w http.ResponseWriter, r *http.Request, key int, name st
 	http.ServeContent(&countingWriter{ResponseWriter: w, add: s.addBytes}, r, name, mod, rs)
 }
 
-// Open reads it for who asks for bytes in another way than HTTP. It counts
-// as one that is Active until closed.
+// Open reads it, called name there, for who asks for bytes in another way than
+// HTTP. It counts as one that is Active until closed.
 // Whoever opens it keeps it open while the app has the file open.
-func (s *Streams) Open(ctx context.Context, key int, it Item) (io.ReadSeekCloser, error) {
-	rs, err := s.open(ctx, key, it, nil)
+func (s *Streams) Open(ctx context.Context, key int, name string, it Item) (io.ReadSeekCloser, error) {
+	rs, err := s.open(ctx, key, name, it, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +160,7 @@ func clientHost(r *http.Request) string {
 
 // open opens it for a request, or for as long as the app has it open: then who
 // is nil.
-func (s *Streams) open(ctx context.Context, key int, it Item, who any) (io.ReadSeekCloser, error) {
+func (s *Streams) open(ctx context.Context, key int, name string, it Item, who any) (io.ReadSeekCloser, error) {
 	rs, err := s.openSource(ctx, key, it)
 	if err != nil {
 		return nil, err
@@ -166,6 +168,9 @@ func (s *Streams) open(ctx context.Context, key int, it Item, who any) (io.ReadS
 	r := &heardReader{ReadSeekCloser: rs, stream: traffic.Play(who, traffic.Conn(ctx))}
 	if w := s.watch.Load(); w != nil {
 		r.hook = (*w)(it, who == nil)
+	}
+	if c := s.covers; c != nil && albums.TakesCover(name) {
+		return albums.WithCover(r, it.Size, func() []byte { return c.of(ctx, it) }), nil
 	}
 	return r, nil
 }

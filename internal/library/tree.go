@@ -49,6 +49,9 @@ type child struct {
 	mod  time.Time // zero = unknown
 }
 
+// served is how long a file is for those who read it here.
+func (c child) served() int64 { return c.srv.streams.Size(c.name, c.size) }
+
 type listing struct {
 	began time.Time
 	done  chan struct{}

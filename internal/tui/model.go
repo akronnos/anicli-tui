@@ -3315,6 +3315,7 @@ var settingDocs = map[string]string{
 	"player_bind":            "Quem acessa o servidor de reprodução: só este dispositivo (padrão) ou a rede local, para assistir na TV/celular pela URL ou playlist.",
 	"player_share_ip":        "IP deste dispositivo posto nas URLs que y/Y copiam no modo rede local. Troque quando a TV/celular chega por outra rede que a da rota padrão (Tailscale, Wi-Fi com VPN ligada, ponte do WSL ou Docker). Enter alterna entre os IPs; i faz o mesmo na janela ▶. auto = IP da rota padrão.",
 	"player_first":           "Enquanto o player espera dados (ao começar, ao pular ou se a rede não dá conta dos dois), as transferências vão devagar. No resto do tempo, usam a rede toda. Vale para o que toca neste aniCLI: o P e a biblioteca de rede.",
+	"song_covers":            "Põe a capa do álbum dentro das músicas (MP3 e FLAC) que não têm imagem enquanto o player as recebe, com P ou pela biblioteca: pela rede, ele não vê a pasta delas. Os arquivos continuam como são.",
 	"player_port":            "Porta fixa do servidor de reprodução (0 = aleatória). Útil para favoritar a playlist na TV ou liberar no firewall.",
 	"library":                "Mostra o acervo, o backup, as listas e os baixados como uma pasta de rede (SMB ou WebDAV) no celular ou na TV, num endereço que não muda. Enter abre a janela com o endereço e a senha (também com B).",
 	"library_enabled":        "Liga a biblioteca sempre que o aniCLI abre. Ela desliga quando ele fecha; para deixá-la ligada sem a TUI, use anicli library.",
@@ -3376,6 +3377,10 @@ func (m *Model) configRows() []cfgRow {
 	if m.settings.PlayerFirst {
 		playerFirstStr = "Sim"
 	}
+	songCoversStr := "Não"
+	if m.settings.SongCovers {
+		songCoversStr = "Sim"
+	}
 	httpInputStr := "Não"
 	if m.settings.FFmpegHTTPInput {
 		httpInputStr = "Sim"
@@ -3426,6 +3431,7 @@ func (m *Model) configRows() []cfgRow {
 		{"player_share_ip", "IP do link (rede local)", shareIPSettingLabel(m.settings.PlayerShareIP, m.settings.PlayerShareIface), "", ""},
 		{"player_port", "Porta do player", playerPortLabel(m.settings.PlayerPort), "", ""},
 		{"player_first", "Player primeiro", playerFirstStr, "", ""},
+		{"song_covers", "Capa dentro das músicas", songCoversStr, "", ""},
 		{"library", "Biblioteca de rede (B)", m.librarySettingValue(), "", ""},
 		{"library_enabled", "Ligar junto com o aniCLI", libEnabledStr, "", ""},
 		{"library_port", "Porta da biblioteca", libraryPortLabel(m.settings.LibraryPort), "", ""},
@@ -3522,6 +3528,8 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 				msg = "Transferências vão devagar enquanto o player espera dados"
 			}
 			m.saveSettings(msg)
+		case "song_covers":
+			m.toggleSongCovers()
 		case "sound":
 			m.settings.Sound = !m.settings.Sound
 			msg := "Transferências terminam sem som"

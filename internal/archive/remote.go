@@ -120,6 +120,13 @@ func splitRcloneRemoteSpec(s string) (remoteSpec, remotePath string, isRemote bo
 	return "", s, false
 }
 
+// PathOnRemote is a target without the name of its remote; what is on this
+// device has none.
+func PathOnRemote(target string) string {
+	_, p, _ := splitRcloneRemoteSpec(target)
+	return p
+}
+
 // ResolveRemoteTarget resolves an archive name or path against remoteDir.
 // Local existing files, absolute paths, and explicit "remote:path" strings are
 // returned as-is; bare archive names are joined onto remoteDir.

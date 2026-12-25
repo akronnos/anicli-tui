@@ -1,12 +1,14 @@
 package library
 
 import (
-	"anicli-tui/internal/watch"
 	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,17 +17,21 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"anicli-tui/internal/albums"
+	"anicli-tui/internal/albums/albumstest"
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/lists"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
+	"anicli-tui/internal/watch"
 )
 
 const (
@@ -108,7 +114,7 @@ func isolate(t *testing.T) {
 	}
 }
 
-func start(t *testing.T, from Sources) *lib {
+func start(t *testing.T, from Sources, with ...func(*Options)) *lib {
 	t.Helper()
 	isolate(t)
 	// The World Cloud's catalog comes from a site: never the real one.
@@ -121,7 +127,11 @@ func start(t *testing.T, from Sources) *lib {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.Server = serve(context.Background(), ln, Options{Password: pass, Sources: func() Sources { return l.from }})
+	opts := Options{Password: pass, Sources: func() Sources { return l.from }}
+	for _, w := range with {
+		w(&opts)
+	}
+	l.Server = serve(context.Background(), ln, opts)
 	t.Cleanup(func() {
 		l.Close()
 		archive.CloseWarmServes()
@@ -475,6 +485,50 @@ func TestDownloadsFolder(t *testing.T) {
 	for _, p := range []string{"/Baixados/../../etc/passwd", "/Baixados/.tmp/x.mkv", "/Baixados/Show/ep01.mkv/x"} {
 		if resp, _ := l.do(http.MethodGet, strings.ReplaceAll(p, "..", "%2e%2e")); resp.StatusCode != http.StatusNotFound {
 			t.Errorf("GET %s = %s", p, resp.Status)
+		}
+	}
+}
+
+// Players see nothing of what is beside a song, so its cover is inside: then it
+// is as long as every listing says, however it is read.
+func TestSongsCarryTheirCover(t *testing.T) {
+	needRclone(t)
+	isolate(t)
+	var drawn bytes.Buffer
+	if err := jpeg.Encode(&drawn, image.NewGray(image.Rect(0, 0, 200, 200)), nil); err != nil {
+		t.Fatal(err)
+	}
+	pic, song := drawn.Bytes(), append(albumstest.MP3("TIT2", "Title"), blob("song", 1_500_000)...)
+	files := map[string][]byte{"OST/Album/01.mp3": song, "OST/Album/02.ogg": song, "OST/Album/cover.jpg": pic}
+	dir, remote := t.TempDir(), ":local:"+t.TempDir()
+	for p, data := range files {
+		p = filepath.Join(dir, "Show", p)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, data, 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upload(t, remote, "Show", files)
+	l := start(t, Sources{LocalDir: dir, RemoteDir: remote, Password: key}, func(o *Options) { o.CoverSongs = true })
+	size := len(song) + albums.Room
+	for _, album := range []string{"/Baixados/Show/OST/Album", "/Backup/Letra S/Show/OST/Album"} {
+		l.wantLs(album, fmt.Sprintf("01.mp3 %d", size), fmt.Sprintf("02.ogg %d", len(song)), fmt.Sprintf("cover.jpg %d", len(pic)))
+		if _, page := l.do(http.MethodGet, album+"/"); !bytes.Contains(page, []byte(transfer.FormatBytes(int64(size)))) {
+			t.Errorf("%s: the page tells another length", album)
+		}
+		resp, whole := l.do(http.MethodGet, album+"/01.mp3")
+		if resp.StatusCode != http.StatusOK || len(whole) != size || bytes.Count(whole, pic) != 1 || !bytes.HasSuffix(whole, song[1000:]) {
+			t.Fatalf("%s: %s, %d bytes, not %d with the cover inside", album, resp.Status, len(whole), size)
+		}
+		l.wantBytes(album+"/01.mp3", whole)
+		l.wantBytes(album+"/02.ogg", song)
+		out, err := l.smbRun(User, pass, "lsf", "--format", "ps", ":smb:"+Share+album)
+		if err != nil || !strings.Contains(out, fmt.Sprintf("01.mp3;%d\n", size)) {
+			t.Errorf("%s over SMB: %q, %v", album, out, err)
+		}
+		for _, off := range []int{0, 1<<20 + 1} {
+			if got, err := l.smbRun(User, pass, "cat", "--offset", strconv.Itoa(off), ":smb:"+Share+album+"/01.mp3"); err != nil || got != string(whole[off:]) {
+				t.Errorf("%s over SMB from %d gave %d bytes, %v", album, off, len(got), err)
+			}
 		}
 	}
 }

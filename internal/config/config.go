@@ -91,6 +91,10 @@ type Settings struct {
 	// PlayerFirst has transfers slow down while a player waits for data
 	// (package traffic); absent = on.
 	PlayerFirst bool `json:"player_first"`
+	// SongCovers puts the cover of their album inside the songs that players
+	// get, if they have none (player.Streams.CoverSongs); absent = on. Never
+	// synced.
+	SongCovers bool `json:"song_covers"`
 	// Sound is made when a transfer ends (package notify); absent = on.
 	// Each device has its own: it is never synced.
 	Sound bool `json:"sound"`
@@ -133,6 +137,7 @@ func DefaultSettings() Settings {
 		IncludeCovers:       true,
 		ShowCovers:          true,
 		PlayerFirst:         true,
+		SongCovers:          true,
 		Sound:               true,
 		AutoSync:            true,
 		ReleaseChecks:       true,

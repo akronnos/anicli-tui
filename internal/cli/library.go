@@ -38,7 +38,8 @@ func newLibraryCmd() *cobra.Command {
 			"  Listas                as listas salvas, com os torrents delas\n" +
 			"  Baixados              a pasta de downloads\n\n" +
 			"Os vídeos tocam direto da fonte, com busca, sem gravar nada em disco; só os de\n" +
-			"torrents passam pela pasta temporária. Na TUI, a tecla B faz o mesmo.\n\n" +
+			"torrents passam pela pasta temporária. MP3 e FLAC sem imagem chegam com a capa\n" +
+			"do álbum dentro (song_covers). Na TUI, a tecla B faz o mesmo.\n\n" +
 			"Prefira SMB: no mpvRex, só nele há próximo e anterior e o episódio seguinte\n" +
 			"começa sozinho. A senha pedida pelo app é criada na primeira vez e não é a dos\n" +
 			"contêineres (essa vem de ANICLI_PASSWORD, default_password ou --ask-password).\n" +
@@ -95,11 +96,12 @@ func newLibraryCmd() *cobra.Command {
 			store := watch.Open()
 			defer func() { _ = store.Flush() }()
 			srv, err := library.Start(ctx, library.Options{
-				Watch:    store,
-				Bind:     bind,
-				Port:     port,
-				ShareIP:  share,
-				Password: settings.LibraryPassword,
+				Watch:      store,
+				Bind:       bind,
+				Port:       port,
+				ShareIP:    share,
+				Password:   settings.LibraryPassword,
+				CoverSongs: settings.SongCovers,
 				Sources: func() library.Sources {
 					// What changed since (the remote, the folders) counts too.
 					if s, err := config.Load(); err == nil {

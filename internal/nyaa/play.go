@@ -28,6 +28,8 @@ const (
 	playMaxReadahead int64 = 64 << 20
 	// headerReadahead covers what ffprobe reads of a file to describe it.
 	headerReadahead int64 = 2 << 20
+	// lookReadahead is of those that only look into a file (Look).
+	lookReadahead int64 = 256 << 10
 )
 
 // What is played grows on the disk while other things use it too.
@@ -117,6 +119,22 @@ func (pf *PlaybackFile) Open(ctx context.Context) (io.ReadSeekCloser, error) {
 	r.SetReadaheadFunc(r.readahead)
 	r.why = pf.pb.stuck
 	r.onClose = func() { pf.releaseReader(r) }
+	return r, nil
+}
+
+// Look reads pf for who only looks into it while another one is played, as for
+// a cover: it isn't taken for what is played, and nothing is fetched of it but
+// what is read.
+func (pf *PlaybackFile) Look(ctx context.Context) (io.ReadCloser, error) {
+	pf.pb.mu.Lock()
+	short := pf.pb.closed || pf.pb.reach != reachAll
+	pf.pb.mu.Unlock()
+	if short {
+		return nil, errors.New("o espaço que há é para o que está tocando")
+	}
+	r := pf.sess.newSessionReader(ctx, pf.f)
+	r.SetResponsive()
+	r.SetReadahead(lookReadahead)
 	return r, nil
 }
 
