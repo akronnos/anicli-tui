@@ -59,7 +59,30 @@ func (m *Model) ensureLocalLoaded() {
 	m.loadLocalDir(m.defaultLocalStartDir(), "")
 }
 
+// reloadLocal reads the folder in view again. The cursor stays on what it is
+// on, and that where it is on the screen.
+func (m *Model) reloadLocal() {
+	name, cur, off := "", m.localCur, m.localOff
+	if cur < len(m.localVis) {
+		name = m.localVis[cur].Name
+	}
+	m.loadLocalDir(m.localDir, name)
+	if m.localCur >= len(m.localVis) || m.localVis[m.localCur].Name != name { // it is gone
+		m.localCur = max(0, min(cur, len(m.localVis)-1))
+	}
+	m.localOff = max(0, off+m.localCur-cur)
+}
+
+// relistLocal does that once a transfer ended, which may have put something
+// there.
+func (m *Model) relistLocal() {
+	if m.tab == TabLocal && m.localLoaded && m.localJobs != m.jobsFinished.Load() {
+		m.reloadLocal()
+	}
+}
+
 func (m *Model) loadLocalDir(dir, focusName string) {
+	m.localJobs = m.jobsFinished.Load()
 	expanded := paths.ExpandLocalPath(dir)
 	if expanded == "" {
 		expanded = m.defaultLocalStartDir()
@@ -325,12 +348,8 @@ func (m *Model) handleLocalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.localFilter = ""
 		m.filterInput.SetValue("")
 		m.loadLocalDir(m.defaultLocalStartDir(), "")
-	case "r":
-		focusName := ""
-		if len(m.localVis) > 0 && m.localCur < len(m.localVis) {
-			focusName = m.localVis[m.localCur].Name
-		}
-		m.loadLocalDir(m.localDir, focusName)
+	case "u", "r":
+		m.reloadLocal()
 	case "f":
 		m.filterActive = true
 		m.filterInput.Placeholder = "Filtrar arquivos locais..."
@@ -474,7 +493,7 @@ func (m *Model) viewLocalList(w, h int) string {
 		lb.text("")
 		lb.note(styleRed, glyphErr+" "+m.localErr, w)
 		lb.text("")
-		lb.note(styleDim, "Bksp subir · ~ início · r recarregar", w)
+		lb.note(styleDim, "u atualizar · ~ início · Bksp subir", w)
 	case len(m.localVis) == 0:
 		lb.text("", " "+styleMuted.Render("Diretório vazio."))
 	default:

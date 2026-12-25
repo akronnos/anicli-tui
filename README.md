@@ -289,6 +289,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `V` | Ver a capa do anime em foco ampliada (`↑↓`/roda do mouse: anterior/próximo; `Esc` ou `V` fecha) |
 | `L` / `Tab` *(Seleção)* · `Ctrl+L` *(D/S)* | Editor em árvore de layout (`n` nova pasta, `r` renomear, `m` mover, `u` subir nível, `W` agrupar, `R` restaurar) |
 | `n` / `R` *(Local/Remoto)* | Criar nova pasta / renomear arquivo ou pasta no disco local ou remoto rclone |
+| `u` *(Local/Remoto)* | Atualizar a listagem. Ela também se atualiza sozinha quando uma transferência termina; `Local`, ainda, sempre que você volta à aba |
 | `x` *(Local/Remoto)* | Apagar os marcados, ou o que está em foco: mostra antes o que se perde e pergunta (veja [abaixo](#apagar)) |
 | `m` *(Remoto)* | Mover os marcados, ou o que está em foco, para outro remoto do backup (veja [abaixo](#mover-para-outro-remoto)) |
 | `J` *(Remoto)* | Juntar em um arquivo só cada contêiner que está em partes: os marcados, ou o que está em foco (veja [abaixo](#juntar-em-um-arquivo-só)) |

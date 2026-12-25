@@ -223,7 +223,7 @@ func (m *Model) contextBinds() []keyBind {
 			kb("i", "i", "", "Inspecionar vídeo"),
 			kb("z", "z", "", "Calcular tamanho"),
 			kb("w", "w", "", "Salvar marcados como lista"),
-			kb("r", "r", "", "Recarregar"),
+			kb("u", "u / r", "", "Atualizar listagem"),
 			kb("c", "c", "", "Limpar seleção"),
 		}
 	case TabTransfers:

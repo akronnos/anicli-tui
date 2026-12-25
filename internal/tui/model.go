@@ -413,6 +413,7 @@ type Model struct {
 	localOff        int
 	localFilter     string
 	localLoaded     bool
+	localJobs       int64 // jobsFinished when it was read
 	localErr        string
 	localAddMode    bool
 	localActionMode string // "", "mkdir", "rename"
@@ -1350,6 +1351,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.queueTick(msg.t)
 		m.tallyTick(msg.t)
 		m.secondTick()
+		m.relistLocal()
 		return m, tea.Batch(m.backupTick(), m.relistRemote(), m.autoSyncTick(msg.t), m.releasesTick(msg.t), m.statsTick(msg.t), m.scheduleTick())
 
 	case msgToast:
@@ -2663,6 +2665,9 @@ func (m *Model) activateTab(t Tab) tea.Cmd {
 	case TabRemote:
 		return m.ensureRemoteLoaded()
 	case TabLocal:
+		if m.localLoaded { // others change it, too
+			m.reloadLocal()
+		}
 		m.ensureLocalLoaded()
 	}
 	return nil
