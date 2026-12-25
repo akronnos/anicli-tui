@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"anicli-tui/internal/releases"
+	"anicli-tui/internal/tally"
 	"anicli-tui/internal/watch"
 )
 
@@ -16,7 +17,8 @@ type sum struct {
 	kind  ItemKind
 	file  string // in the bundle
 	news  string // what is counted, in reports
-	brief string // what it is, for who didn't ask for the sync
+	brief string // what it is, for who didn't ask for the sync; "": they aren't told
+	quiet bool   // it is no reason to sync by itself: it goes along with the rest
 
 	export func() ([]byte, error)
 	take   func(data []byte) error // adds to what this device has by then
@@ -36,6 +38,13 @@ var sums = []sum{
 		export: func() ([]byte, error) { return releases.Open().Export() },
 		take:   func(data []byte) error { return releases.Open().Import(data) },
 		merge:  releases.Merge, count: releases.Learned,
+	},
+	{
+		// Every transfer changes them, and who watches changes them all the time.
+		kind: KindStats, file: "stats/stats.json", news: "dias", quiet: true,
+		export: func() ([]byte, error) { return tally.Open().Export() },
+		take:   func(data []byte) error { return tally.Open().Import(data) },
+		merge:  tally.Merge, count: tally.Learned,
 	},
 }
 

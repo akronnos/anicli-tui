@@ -617,6 +617,7 @@ func (m *Model) isAnimating() bool {
 		(m.modal == ModalTrash && (m.trash.found == nil || m.trash.going != "" || m.trash.found.stage != trashTold)) ||
 		(m.modal == ModalMove && m.move.found == nil) || (m.modal == ModalSecond && m.second.found == nil) || m.modal == ModalLeaving ||
 		(m.modal == ModalReleases && (m.releases.busy || m.releases.add.busy || m.releases.add.adding)) ||
+		(m.modal == ModalStats && m.stats.pages == nil) ||
 		(m.modal == ModalCover && len(m.cover.loading) > 0) // viewer spinner
 }
 
@@ -869,6 +870,28 @@ func (m *Model) renderModalBox(w, h, boxW int, title, badge string, lines []stri
 		body = body[:max(0, h-2)]
 	}
 	return strings.Join(drawBox(boxW, title, badge, fitHint(hint, boxW-6), body, colorAccent, 1), "\n")
+}
+
+// sectionNames lists the sections of a window, on as many lines as they take.
+// Wherever the mark is, the names stay where they are.
+func sectionNames(names []string, cur, innerW int) (lines []string) {
+	const mark, markW = "› ", 2
+	line, width := "", 0
+	for i, text := range names {
+		st, w := styleDim, ansi.StringWidth(text)
+		switch {
+		case width == 0:
+		case markW+width+3+w > innerW:
+			lines, line, width = append(lines, line), "", 0
+		default:
+			line, width = line+styleDim.Render(" · "), width+3
+		}
+		if i == cur {
+			text, st = mark+text, styleAccent
+		}
+		line, width = line+st.Render(text), width+w
+	}
+	return append(lines, line)
 }
 
 // inView is what a window that scrolls keeps on screen.

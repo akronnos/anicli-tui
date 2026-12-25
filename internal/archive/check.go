@@ -38,6 +38,7 @@ func Check(ctx context.Context, targets []string, opts CheckOptions) error {
 	if opts.Tracker == nil {
 		opts.Tracker = transfer.NewTracker("", nil)
 	}
+	opts.Tracker.CountAs(transfer.WayChecked)
 	c := &checker{CheckOptions: opts}
 	err := c.run(ctx, targets)
 	switch {

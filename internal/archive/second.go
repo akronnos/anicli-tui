@@ -392,6 +392,7 @@ func CopyToSecond(ctx context.Context, targets []string, opts SecondOptions) err
 	if opts.Tracker == nil {
 		opts.Tracker = transfer.NewTracker(opts.To, nil)
 	}
+	opts.Tracker.CountAs(transfer.WayMoved)
 	s := &seconder{SecondOptions: opts, through: map[string]string{}, rows: map[string]string{}}
 	s.trouble.where = " já no backup"
 	err := s.run(ctx, targets)

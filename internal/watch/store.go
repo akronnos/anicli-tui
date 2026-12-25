@@ -20,6 +20,7 @@ import (
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/filelock"
 	"anicli-tui/internal/paths"
+	"anicli-tui/internal/tally"
 )
 
 // Episode is what is known of one episode file that was played, or marked as
@@ -102,6 +103,12 @@ type Store struct {
 	known   map[string]string   // folded name of an anime on Anitsu → its folder
 	knownAt time.Time
 	changes chan Event
+
+	// For the statistics, which are told as the file is written: what was
+	// played since the last time, and how many episodes to their end.
+	statistics func(played time.Duration, ended int) error // nil = none
+	played     time.Duration
+	ended      int
 }
 
 // maxEpisodes bounds the file: the ones played longest ago go first.
@@ -118,6 +125,9 @@ func Open() *Store {
 			return ""
 		}
 		return paths.ExpandLocalPath(set.DownloadDir)
+	}
+	s.statistics = func(played time.Duration, ended int) error {
+		return tally.Open().Add(tally.Day{SeenMs: played.Milliseconds(), Episodes: int64(ended)})
 	}
 	return s
 }
@@ -335,12 +345,20 @@ func (s *Store) Flush() error {
 		written, err = writeFile(s.path, data)
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err != nil {
 		s.dirty = true
+		s.mu.Unlock()
 		return err
 	}
 	s.read = written
+	played, ended := s.played, s.ended
+	s.played, s.ended = 0, 0
+	s.mu.Unlock()
+	if s.statistics != nil && s.statistics(played, ended) != nil { // next time
+		s.mu.Lock()
+		s.played, s.ended = s.played+played, s.ended+ended
+		s.mu.Unlock()
+	}
 	return nil
 }
 

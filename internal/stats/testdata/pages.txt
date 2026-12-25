@@ -1,0 +1,277 @@
+===== Resumo =====
+Sua lista no MyAnimeList
+9             109           50 h
+animes        episódios     2,1 dias
+
+Nota média 8,5. Mais vistos: Drama,
+Ação e Fantasia.
+
+Assistido com o aniCLI
+3             7 h 18 min    3 dias
+episódios     assistindo    seguidos
+
+Backup
+34           1.095        840,0 GiB
+contêineres  vídeos       ocupados
+
+Dos 6 animes que você completou, 3
+estão inteiros nele.
+
+Transferido desde 04/12/26
+6,0 GiB       8,0 GiB       8
+baixados      enviados      concluídas
+
+===== Lista do MyAnimeList =====
+9             109           50 h
+animes        episódios     assistindo
+2,1 dias      8,5
+sem parar     nota média
+
+As horas não têm 12 episódios de que o
+MyAnimeList não diz a duração.
+
+Situação
+Assistindo   ━━━━━━━╸ 2
+Completo     ━━━━━━━━━━━━━━━━━━━━━━━ 6
+Planejo Ver  ━━━━ 1
+
+Suas notas
+10  ━━━━━━━━━━╸ 1
+ 9  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 3
+ 8  ━━━━━━━━━━╸ 1
+ 7  0
+ 6  ━━━━━━━━━━╸ 1
+ 5  0
+ 4  0
+ 3  0
+ 2  0
+ 1  0
+Sua média é 8,5. A de todo mundo, para
+os mesmos animes, é 8,4.
+
+Falta ver
+2             92            46 h
+animes        episódios     1,9 dias
+
+1 anime fica fora do que falta ver:
+ainda não se sabe quantos episódios
+terão.
+
+Tipos
+TV     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 7
+Filme  ━━━━ 1
+Sem os que você só planeja ver.
+
+De quando são
+Anos 90    ━━━╸ 1
+Anos 2010  ━━━━━━━━━━━━━━━━━━━━━━━━━ 7
+O ano com mais animes é 2014, com 6.
+
+O que tomou mais tempo
+Neon Genesis Evangelion
+━━━━━━━━━━━━━━━━━━━━━━━━━━━ 13 h
+Shingeki no Kyojin
+━━━━━━━━━━━━━━━━━━━━━━━━━━ 13 h
+Kage no Jitsuryokusha ni Naritakute!
+━━━━━━━━━━━━━━━━━━━━━ 10 h
+86
+━━━━━━━━━━━╸ 5 h 30 min
+Sousou no Frieren
+━━━━━━━━━━╸ 5 h
+One Piece
+━━━━ 2 h
+Kimi no Na wa.
+━━━╸ 1 h 47 min
+
+===== Gostos =====
+Gêneros que você mais vê
+Drama     ━━━━━━━━━━━━━━━━━━━━━━━━━━ 6
+Ação      ━━━━━━━━━━━━━━━━━╸ 4
+Fantasia  ━━━━━━━━━━━━━ 3
+Mecha     ━━━━╸ 1
+Romance   ━━━━╸ 1
+Sem os que você só planeja ver. Um
+anime conta em cada um dos seus
+gêneros.
+
+Gêneros com as suas maiores notas
+Drama  8,5 em 6 notas
+Com pelo menos 5 notas.
+
+Estúdios que você mais vê
+Bones     ━━━━━━━━━━━━━━━━━━━━━━━━━━ 4
+Madhouse  ━━━━━━━━━━━━━━━━━━━━━━━━━━ 4
+
+Estúdios com as suas maiores notas
+Bones     9,0 em 3 notas
+Madhouse  8,0 em 3 notas
+Com pelo menos 3 notas.
+
+Você gostou mais do que os outros
+Kimi no Na wa.
+  você 10, todos 8,8
+Kage no Jitsuryokusha ni Naritakute!
+  você 9, todos 8,2
+86
+  você 9, todos 8,3
+Neon Genesis Evangelion
+  você 9, todos 8,4
+
+Você gostou menos do que os outros
+Tokyo Ghoul         você 6, todos 7,8
+Shingeki no Kyojin  você 8, todos 8,6
+
+===== Vistos com o aniCLI =====
+3          7 h 18 min  5     3 dias
+episódios  assistindo  dias  seguidos
+
+Horas por dia
+    set     out       nov     dez
+dom · · · · · · · · · · · · · · · · ·
+seg · · · · · · · · · · ░ · · · · · ·
+ter · · · · · · · · · · ▓ · · · · · ▒
+qua · · · · · · · · · · · · · · · · ░
+qui · · · · · · · · · · · · · · · · ▒
+sex · · · · · · · · · · · · · · · ·
+sáb · · · · · · · · · · · · · · · ·
+Até: ░ 1 h ▒ 2 h ▓ 4 h █ mais
+
+Horas, por semana
+██                ▆▆
+██                ██
+██                ██
+██                ██
+██                ██
+08 15 22 29 06 13 20
+nov         dez
+Mais: 3 h 44 min na semana de 08/11.
+Nesta semana: 3 h 34 min.
+
+Últimos 30 dias
+  3 episódios, 3 h 34 min
+Dia com mais
+  10/11/26: 3 h 20 min
+Maior sequência
+  3 dias seguidos
+
+Animes
+86                 ━━━━━━━━ 3 h 44 min
+Sousou no Frieren  ━━━╸ 1 h 36 min
+
+É o que você viu com o aniCLI, em
+todos os dispositivos que sincronizam.
+1 episódio foi só marcado como visto,
+sem dia nem horas.
+
+===== Backup =====
+34           1.095        840,0 GiB
+contêineres  vídeos       ocupados
+781,8 MiB
+por vídeo
+
+Do que você completou
+Inteiros nele  ━━━━━━━━━━━━━━━━━━━━━ 3
+Pela metade    ━━━━━━━ 1
+Faltam         ━━━━━━━━━━━━━━ 2
+Quais são, e onde estão: janela do
+backup (D), ou `anicli backup`.
+
+Os maiores
+Kage no Jitsuryokusha ni Naritakute!
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 149,0 GiB
+Sword Art Online
+━━━━━━━━━━ 53,0 GiB
+
+Onde estão
+entropy  ━━━━━━━━━━━━━━━━━━━ 836,0 GiB
+gdrive   ╸ 4,0 GiB
+
+Qualidade
+1080p    ━━━━━━━━━━━━━━━━━━━━━━━ 1.000
+SD       ╸ 15
+não diz  ━━ 80
+
+Codec
+HEVC     ━━━━━━━━━━━━━━━━━━━━━━━━━ 718
+AVC      ━━━━╸ 134
+não diz  ━━━━━━━━╸ 243
+
+Quem lançou
+Grupo 0  ━━━━━━━━━━━━━━━━━━━━━━━━━ 200
+Grupo 1  ━━━━━━━━━━━━━━━━━━━━━━━ 185
+Grupo 2  ━━━━━━━━━━━━━━━━━━━━━╸ 170
+Grupo 3  ━━━━━━━━━━━━━━━━━━━╸ 155
+Grupo 4  ━━━━━━━━━━━━━━━━━╸ 140
+Grupo 5  ━━━━━━━━━━━━━━━╸ 125
+Grupo 6  ━━━━━━━━━━━━━━ 110
+Grupo 7  ━━━━━━━━━━━━ 95
+Grupo 8  ━━━━━━━━━━ 80
+Grupo 9  ━━━━━━━━ 65
+E mais 2 grupos, com 85 vídeos. Vale o
+que dizem os nomes dos arquivos e das
+pastas.
+
+O que chegou nele, por dia
+                  ██
+                  ██
+▆▆                ██
+██                ██
+██                ██
+16 17 18 19 20 21 22 23 24
+dez
+Mais: 9,0 GiB em 22/12. Hoje: 0 B.
+
+Lido em 24/12/26, às 20:00. 2
+contêineres não puderam ser lidos: os
+vídeos deles não contam. 5,0 GiB são
+de vídeos que estão em mais de um
+contêiner.
+
+===== Transferências =====
+Desde 04/12/26
+6,0 GiB   8,0 GiB   8           1
+baixados  enviados  concluídas  falhou
+
+Velocidade
+Baixando
+  20,5 MiB/s em média; a mais rápida a
+  40,0 MiB/s, em 04/12/26
+Enviando
+  10,2 MiB/s em média; a mais rápida a
+  12,0 MiB/s, em 21/12/26
+
+Baixado, por semana
+▇▇       ▇▇
+██       ██
+29 06 13 20
+   dez
+Mais: 3,0 GiB na semana de 29/11.
+Nesta semana: 3,0 GiB.
+
+Enviado (mesma escala), por semana
+         ██
+         ██
+         ██
+         ██
+         ██
+29 06 13 20
+   dez
+Mais: 8,0 GiB na semana de 20/12.
+
+E também
+Movido no backup
+  9,0 GiB
+Conferido
+  5,0 GiB
+Re-encodado
+  12 arquivos, de 20,0 GiB para 8,0
+  GiB (60% menos)
+Neste dispositivo
+  4,0 GiB baixados, 8,0 GiB enviados
+
+Baixado é o que veio para ficar. O que
+só passa pelo dispositivo a caminho do
+backup conta como enviado, e o que
+você assiste direto da internet não
+conta.
+

@@ -6,6 +6,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"anicli-tui/internal/tally"
 )
 
 type Stage string
@@ -56,6 +58,7 @@ type Snapshot struct {
 	Warnings      []string
 	Caution       string // a warning that holds for now
 	Err           error
+	Work          tally.Day // all that was done since the tracker was made
 }
 
 type speedSample struct {
@@ -110,6 +113,11 @@ type Tracker struct {
 	// Sliding-window speed estimator (resilient to bursty Google Drive chunk PUTs)
 	samples []speedSample
 	nowFn   func() time.Time
+
+	// For the statistics (work.go)
+	way     Way
+	passed  [ways]passed
+	encoded tally.Day
 
 	// Pause control
 	paused atomic.Bool
@@ -345,7 +353,11 @@ func (t *Tracker) ResetTransferPhase(names []string, sizes []int64, totalBytes i
 	t.EmitForce()
 }
 
-func (t *Tracker) AddBytes(delta int64) {
+// AddBytes counts delta bytes as done, which came or went just now.
+func (t *Tracker) AddBytes(delta int64) { t.add(delta, (*Tracker).passTimed) }
+
+// add counts delta bytes as done, and pass, if any, for the statistics.
+func (t *Tracker) add(delta int64, pass func(t *Tracker, n int64, now time.Time)) {
 	if delta <= 0 {
 		return
 	}
@@ -355,6 +367,9 @@ func (t *Tracker) AddBytes(delta int64) {
 	if t.transferAt.IsZero() {
 		t.transferAt = now
 		t.samples = []speedSample{{at: now, done: done - delta}}
+	}
+	if pass != nil {
+		pass(t, delta, now)
 	}
 	t.lastProgAt = now
 	if len(t.samples) == 0 || now.Sub(t.samples[len(t.samples)-1].at) >= 1*time.Second {
@@ -716,6 +731,7 @@ func (t *Tracker) Snapshot() Snapshot {
 		Warnings:      slices.Clone(t.warnings),
 		Caution:       t.caution,
 		Err:           t.err,
+		Work:          t.workLocked(),
 	}
 }
 

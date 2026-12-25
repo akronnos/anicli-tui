@@ -130,6 +130,7 @@ type ListStatus struct {
 	Score              int    `json:"score"`
 	NumEpisodesWatched int    `json:"num_episodes_watched"`
 	IsRewatching       bool   `json:"is_rewatching"`
+	TimesRewatched     int    `json:"num_times_rewatched,omitempty"`
 	UpdatedAt          string `json:"updated_at"`
 }
 
@@ -165,6 +166,15 @@ type AnimeNode struct {
 	MediaType         string      `json:"media_type"`
 	StartSeason       StartSeason `json:"start_season"`
 	AlternativeTitles AltTitles   `json:"alternative_titles"`
+	EpisodeSeconds    int         `json:"average_episode_duration,omitempty"`
+	Genres            []Tag       `json:"genres,omitempty"`
+	Studios           []Tag       `json:"studios,omitempty"`
+}
+
+// Tag is a genre or a studio.
+type Tag struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
 }
 
 type UserAnimeItem struct {
@@ -431,7 +441,7 @@ func (c *Client) GetMe(ctx context.Context) (UserProfile, error) {
 // (filtered by status if non-empty).
 func (c *Client) GetUserAnimeList(ctx context.Context, statusFilter, sortBy string) ([]UserAnimeItem, error) {
 	q := url.Values{}
-	q.Set("fields", "list_status,num_episodes,mean,start_season,alternative_titles,media_type")
+	q.Set("fields", "list_status{num_times_rewatched},num_episodes,mean,start_season,alternative_titles,media_type,average_episode_duration,genres,studios")
 	q.Set("limit", "500")
 	q.Set("nsfw", "true")
 	if strings.TrimSpace(statusFilter) != "" {

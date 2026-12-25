@@ -720,10 +720,12 @@ func TestRestoreWithFFmpegHTTPReencodeAndSkip(t *testing.T) {
 
 	// 1. Restore with FFmpeg re-encode via loopback HTTP (zero raw .src extraction!).
 	outReenc := filepath.Join(tmp, "out-reenc")
+	tracker := transfer.NewTracker("t", nil)
 	res, err := archive.Restore(context.Background(), rcloneTarget, archive.RestoreOptions{
 		DestDir:   outReenc,
 		Password:  pass,
 		RcloneBin: rcloneBin,
+		Tracker:   tracker,
 		Reencode: transfer.ReencodeOptions{
 			Enabled:    true,
 			HTTPInput:  true,
@@ -738,6 +740,9 @@ func TestRestoreWithFFmpegHTTPReencodeAndSkip(t *testing.T) {
 	}
 	if res.Partial {
 		t.Fatalf("expected full restore Partial=false when SelectPaths is empty")
+	}
+	if w := tracker.Snapshot().Work; w.Received.Bytes != int64(len(rawMP4)+4) || w.Encoded != 1 || w.Before != int64(len(rawMP4)) {
+		t.Errorf("counted as %+v: %d bytes came with the cover, and the video was re-encoded", w, len(rawMP4)+4)
 	}
 	gotCov, err := os.ReadFile(filepath.Join(outReenc, "Show", "cover.jpg"))
 	if err != nil || string(gotCov) != "JPEG" {

@@ -318,6 +318,7 @@ func (m *Model) askSeasons() tea.Cmd {
 // refreshBackup compares what is there with the user's list again.
 func (m *Model) refreshBackup() {
 	b := &m.backup
+	m.stats.stale = true // they go by the same
 	if b.inv == nil {
 		return
 	}
@@ -965,27 +966,12 @@ func (m *Model) backupPills() string {
 	return strings.Join(out, " ")
 }
 
-// backupTabs names the sections, on as many lines as they take.
-func (m *Model) backupTabs(innerW int) (lines []string) {
-	b := &m.backup
-	const mark, markW = "› ", 2
-	line, width := "", 0
+func (m *Model) backupTabs(innerW int) []string {
+	var names []string
 	for s := range backupSections {
-		text, st := b.label(s), styleDim
-		w := ansi.StringWidth(text)
-		switch {
-		case width == 0:
-		case markW+width+3+w > innerW: // wherever the mark is, the names stay where they are
-			lines, line, width = append(lines, line), "", 0
-		default:
-			line, width = line+styleDim.Render(" · "), width+3
-		}
-		if s == b.section {
-			text, st = mark+text, styleAccent
-		}
-		line, width = line+st.Render(text), width+w
+		names = append(names, m.backup.label(s))
 	}
-	return append(lines, line)
+	return sectionNames(names, int(m.backup.section), innerW)
 }
 
 // backupRows draws the section on screen and returns the row in focus.

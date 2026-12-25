@@ -197,6 +197,9 @@ func TestSecondCopy(t *testing.T) {
 		if snap.Stage != transfer.StageDone || snap.DoneFiles != 3 || snap.TotalFiles != 3 || snap.DoneBytes != size || snap.TotalBytes != size || !strings.HasPrefix(snap.Message, "2 contêiner(es) copiado(s) para "+s.to+" (") || !slices.Equal(snap.Warnings, s.notes()) {
 			t.Errorf("told %+v", snap)
 		}
+		if w := snap.Work; w.Moved.Bytes != size || w.Sent.Bytes+w.Received.Bytes+w.Checked.Bytes != 0 {
+			t.Errorf("counted as %+v, not as %d bytes moved", w, size)
+		}
 		if got := s.restored(s.to + "/" + showRel); !sameTree(got, map[string]string{"ep1.mkv": episode(1), "ep2.mkv": "dois"}) {
 			t.Errorf("restored %q", names(got))
 		}

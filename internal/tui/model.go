@@ -40,6 +40,7 @@ import (
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/queue"
 	"anicli-tui/internal/releases"
+	"anicli-tui/internal/tally"
 	"anicli-tui/internal/termimg"
 	"anicli-tui/internal/traffic"
 	"anicli-tui/internal/transfer"
@@ -101,6 +102,7 @@ const (
 	ModalMove
 	ModalSecond
 	ModalReleases
+	ModalStats
 )
 
 type TransferJob struct {
@@ -121,6 +123,7 @@ type TransferJob struct {
 	retryAt  time.Time // when it is tried again by itself (zero: not)
 	left     bool      // left unfinished by an aniCLI before: runs when asked
 	err      error     // how its last run ended (set by the runner)
+	meter    tally.Meter
 }
 
 type queuedTransferJob struct {
@@ -511,6 +514,7 @@ type Model struct {
 	remotes            remotesState
 	watch              *watch.Store // what was watched (watch.Open)
 	releases           releasesState
+	stats              statsState
 	queue              *queue.Store                                                         // the transfers kept for after closing (nil: none)
 	closing            atomic.Bool                                                          // quitting: jobs cancelled now are left, not dropped
 	leftOffered        bool                                                                 // the jobs left from before were offered
@@ -588,7 +592,7 @@ type Model struct {
 
 	// Encrypted rclone app-data sync modal (ModalAppSync)
 	syncSeq         int
-	syncFocus       int // 0=remote, 1=pass, 2=mode, 3=lists, 4=settings, 5=sessions, 6=watched, 7=releases, 8=conflict/force
+	syncFocus       int // 0=remote, 1=pass, 2=mode, 3=lists, 4=settings, 5=sessions, 6=watched, 7=releases, 8=stats, 9=conflict/force
 	syncModeIdx     int // 0=merge, 1=push, 2=pull, 3=status
 	syncConflictIdx int // 0=merge, 1=local, 2=remote, 3=keep-both
 	syncLists       bool
@@ -596,6 +600,7 @@ type Model struct {
 	syncSessions    bool
 	syncWatched     bool
 	syncReleases    bool
+	syncStats       bool
 	syncForce       bool
 	syncLoading     bool
 	syncErr         string
@@ -638,6 +643,8 @@ type Model struct {
 	clipOut       io.Writer                 // OSC 52 destination (nil = termOut)
 	termOut       io.Writer                 // the program's terminal output (nil = stdout)
 	sound         func(title, text string)  // made when a transfer ends (nil = none)
+	tally         *tally.Store              // what the statistics are told (nil = nothing)
+	tallied       time.Time                 // when it was told of what goes on
 
 	// The library for phones and TVs (B)
 	library        libraryState
@@ -701,6 +708,7 @@ func Run(ctx context.Context) error {
 	m.cover.out = newTerminalGfxWriter(os.Stdout, m.cover.gfx)
 	m.termOut = m.cover.out
 	m.sound = (&notify.Sound{Out: m.termOut}).Tell
+	m.tally = tally.Open()
 	defer func() {
 		m.shutdown(3 * time.Second)
 		archive.CloseWarmServes()
@@ -829,6 +837,7 @@ func NewModel(ctx context.Context) *Model {
 		syncSessions:      true,
 		syncWatched:       true,
 		syncReleases:      true,
+		syncStats:         true,
 		lastClickRow:      -1,
 		paletteIn:         newPaletteInput(),
 		frame:             newFrameInfo(),
@@ -1339,8 +1348,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusUntil = time.Time{}
 		}
 		m.queueTick(msg.t)
+		m.tallyTick(msg.t)
 		m.secondTick()
-		return m, tea.Batch(m.backupTick(), m.relistRemote(), m.autoSyncTick(msg.t), m.releasesTick(msg.t), m.scheduleTick())
+		return m, tea.Batch(m.backupTick(), m.relistRemote(), m.autoSyncTick(msg.t), m.releasesTick(msg.t), m.statsTick(msg.t), m.scheduleTick())
 
 	case msgToast:
 		m.setToast(msg.text, msg.isErr)
@@ -1755,6 +1765,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.seq == m.compare.seq {
 			m.compare.want = msg.episodes
 		}
+		return m, nil
+
+	case msgStats:
+		m.handleStats(msg)
 		return m, nil
 
 	case msgBackup:
@@ -2526,6 +2540,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "L":
 		m.openReleases()
 		return m, nil
+	case "H":
+		return m, m.openStats()
 	case "F":
 		hand, _ := m.muxHand()
 		return m, m.openCompare(hand)
@@ -3683,6 +3699,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleSecondKey(msg)
 	case ModalReleases:
 		return m.handleReleasesKey(msg)
+	case ModalStats:
+		return m.handleStatsKey(key)
 	case ModalCover:
 		if key == "esc" {
 			m.modal = ModalNone
@@ -4453,6 +4471,7 @@ func (m *Model) runJobQueue(done chan struct{}) {
 			}()
 			item.run(item.ctx, item.job)
 		}()
+		m.noteWork(item.job, true)
 		if m.giveWay(item) {
 			continue
 		}
@@ -4465,6 +4484,7 @@ func (m *Model) runJobQueue(done chan struct{}) {
 		if !waits {
 			m.ring(item.job)
 			m.gotReleases(item.job)
+			m.noteEnd(item.job)
 		}
 		m.jobsFinished.Add(1)
 		k := item.job.Kind

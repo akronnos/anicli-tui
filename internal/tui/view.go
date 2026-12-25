@@ -1120,6 +1120,9 @@ func (m *Model) viewModal(w, h int) string {
 	case ModalReleases:
 		return m.viewReleasesModal(w, h, boxW, innerW)
 
+	case ModalStats:
+		return m.viewStatsModal(w, h, boxW, innerW)
+
 	case ModalCover:
 		return m.viewCoverModal(w, h)
 

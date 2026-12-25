@@ -49,6 +49,7 @@ func automatic(s config.Settings, st SyncState) (Options, error) {
 		IncludeLists:    !slices.Contains(st.Without, KindList),
 		IncludeWatched:  !slices.Contains(st.Without, KindWatched),
 		IncludeReleases: !slices.Contains(st.Without, KindReleases),
+		IncludeStats:    !slices.Contains(st.Without, KindStats),
 		automatic:       true,
 	}, nil
 }
@@ -76,7 +77,7 @@ func changedHere(opts Options, s config.Settings, st SyncState) (string, error) 
 		}
 	}
 	for _, sum := range sums {
-		if was, data := st.Sums[sum.kind], b.Sums[sum.kind]; opts.includes(sum.kind) && (was != "" || len(data) > 0) {
+		if was, data := st.Sums[sum.kind], b.Sums[sum.kind]; !sum.quiet && opts.includes(sum.kind) && (was != "" || len(data) > 0) {
 			differs(sum.file, was, sha256Hex(data))
 		}
 	}
@@ -227,7 +228,7 @@ func (r Report) Brought() string {
 		case KindSettings:
 			settings = true
 		default:
-			if i := slices.IndexFunc(sums, func(s sum) bool { return s.kind == it.Kind }); i >= 0 {
+			if i := slices.IndexFunc(sums, func(s sum) bool { return s.kind == it.Kind }); i >= 0 && sums[i].brief != "" {
 				what = append(what, sums[i].brief)
 			}
 		}

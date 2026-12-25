@@ -96,6 +96,7 @@ func (m *Model) openAppSyncModal(preferPull bool) {
 	m.syncSessions = !slices.Contains(left, appsync.KindSession)
 	m.syncWatched = !slices.Contains(left, appsync.KindWatched)
 	m.syncReleases = !slices.Contains(left, appsync.KindReleases)
+	m.syncStats = !slices.Contains(left, appsync.KindStats)
 	m.readSyncStatus()
 	m.syncForce = false
 	m.syncLoading = false
@@ -134,7 +135,7 @@ func (m *Model) syncAppSyncFocus() {
 
 func (m *Model) handleAppSyncModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
-	const maxFocus = 8
+	const maxFocus = 9
 
 	switch key {
 	case "tab", "down":
@@ -156,7 +157,7 @@ func (m *Model) handleAppSyncModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.syncModeIdx = (m.syncModeIdx + 3) % 4
 			return m, nil
 		}
-		if m.syncFocus == 8 && m.syncModeIdx == 0 {
+		if m.syncFocus == maxFocus && m.syncModeIdx == 0 {
 			m.syncConflictIdx = (m.syncConflictIdx + 3) % 4
 			return m, nil
 		}
@@ -165,7 +166,7 @@ func (m *Model) handleAppSyncModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.syncModeIdx = (m.syncModeIdx + 1) % 4
 			return m, nil
 		}
-		if m.syncFocus == 8 && m.syncModeIdx == 0 {
+		if m.syncFocus == maxFocus && m.syncModeIdx == 0 {
 			m.syncConflictIdx = (m.syncConflictIdx + 1) % 4
 			return m, nil
 		}
@@ -190,6 +191,9 @@ func (m *Model) handleAppSyncModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.syncReleases = !m.syncReleases
 			return m, nil
 		case 8:
+			m.syncStats = !m.syncStats
+			return m, nil
+		case maxFocus:
 			if m.syncModeIdx == 0 {
 				m.syncConflictIdx = (m.syncConflictIdx + 1) % 4
 			} else if m.syncModeIdx == 1 || m.syncModeIdx == 2 {
@@ -215,8 +219,8 @@ func (m *Model) handleAppSyncModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.syncAppSyncFocus()
 			return m, nil
 		}
-		if !m.syncLists && !m.syncSettings && !m.syncSessions && !m.syncWatched && !m.syncReleases {
-			m.syncErr = "Marque ao menos um item (Listas, Config, Sessões, Assistidos ou Lançamentos)"
+		if !m.syncLists && !m.syncSettings && !m.syncSessions && !m.syncWatched && !m.syncReleases && !m.syncStats {
+			m.syncErr = "Marque ao menos um dos itens"
 			m.syncFocus = 3
 			m.syncAppSyncFocus()
 			return m, nil
@@ -252,6 +256,7 @@ func (m *Model) startAppSyncCmd(remoteOverride, pass string) tea.Cmd {
 		IncludeSessions: m.syncSessions,
 		IncludeWatched:  m.syncWatched,
 		IncludeReleases: m.syncReleases,
+		IncludeStats:    m.syncStats,
 		Force:           m.syncForce && (mode == appsync.ModePush || mode == appsync.ModePull),
 		DryRun:          dryRun,
 	}
@@ -345,15 +350,16 @@ func (m *Model) viewAppSyncModal(w, h, boxW, innerW int) string {
 		lbl(5, chk(m.syncSessions)+" Sessões Anitsu & MAL (Espaço)"),
 		lbl(6, chk(m.syncWatched)+" O que você assistiu (Espaço)"),
 		lbl(7, chk(m.syncReleases)+" Lançamentos esperados (Espaço)"),
+		lbl(8, chk(m.syncStats)+" Estatísticas (Espaço)"),
 	}
 
 	switch m.syncModeIdx {
 	case 0:
-		lines = append(lines, lbl(8, "Conflitos: "+syncConflictLabel(m.syncConflictIdx)))
+		lines = append(lines, lbl(9, "Conflitos: "+syncConflictLabel(m.syncConflictIdx)))
 	case 1, 2:
-		lines = append(lines, lbl(8, chk(m.syncForce)+" Forçar sobrescrita (--force)"))
+		lines = append(lines, lbl(9, chk(m.syncForce)+" Forçar sobrescrita (--force)"))
 	default:
-		lines = append(lines, lbl(8, "Conflitos: somente visualização"))
+		lines = append(lines, lbl(9, "Conflitos: somente visualização"))
 	}
 
 	focusLine := m.syncFocus + 2 // the first two have a line of their own to type in

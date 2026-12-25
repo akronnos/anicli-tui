@@ -27,6 +27,7 @@ type syncCLIOpts struct {
 	noSessions    bool
 	noWatched     bool
 	noReleases    bool
+	noStats       bool
 	force         bool
 	dryRun        bool
 	jsonOut       bool
@@ -86,6 +87,7 @@ func bindSyncFlags(cmd *cobra.Command, f *syncCLIOpts, withConflict, withForce b
 	cmd.Flags().BoolVar(&f.noSessions, "no-sessions", false, "Não sincronizar sessões (Anitsu / MAL)")
 	cmd.Flags().BoolVar(&f.noWatched, "no-watched", false, "Não sincronizar o que você assistiu")
 	cmd.Flags().BoolVar(&f.noReleases, "no-releases", false, "Não sincronizar os lançamentos esperados")
+	cmd.Flags().BoolVar(&f.noStats, "no-stats", false, "Não sincronizar as estatísticas")
 	if withForce {
 		cmd.Flags().BoolVar(&f.force, "force", false, "Sobrescrever destino ignorando aviso de divergência")
 	}
@@ -135,6 +137,7 @@ func runSyncCLI(ctx context.Context, mode appsync.Mode, f syncCLIOpts) error {
 		IncludeSessions: !f.noSessions,
 		IncludeWatched:  !f.noWatched,
 		IncludeReleases: !f.noReleases,
+		IncludeStats:    !f.noStats,
 		Force:           f.force,
 		DryRun:          f.dryRun || mode == appsync.ModeStatus,
 		RcloneFlags:     f.rcloneFlags,

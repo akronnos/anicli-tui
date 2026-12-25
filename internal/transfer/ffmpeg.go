@@ -529,6 +529,7 @@ func ReencodeFile(
 	}
 	if st, err := os.Stat(dstPath); err == nil {
 		opts.Shrink.Add(of, st.Size())
+		tracker.reencoded(of, st.Size())
 	}
 	return nil
 }

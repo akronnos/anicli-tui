@@ -326,7 +326,7 @@ func downloadSingleItem(
 	removeInputAfter := true
 	if !opts.Force && total > 0 && hasSrc != nil && hasSrcPart != nil {
 		if info, err := os.Stat(dest); err == nil && info.Size() == total {
-			tracker.AddBytes(total)
+			tracker.AddPresent(total)
 			encodeInput = dest
 			removeInputAfter = dest != finalDest
 		}
@@ -387,7 +387,7 @@ func downloadSingleItem(
 					_ = os.Remove(tmpOut)
 					return fmt.Errorf("mover vídeo re-encodado %s: %w", finalRel, err)
 				}
-				tracker.AddBytes(total)
+				tracker.AddUntimed(total)
 				tracker.UpdateFile(item.RelPath, total, total, "ok", "")
 				return nil
 			}
@@ -401,7 +401,7 @@ func downloadSingleItem(
 
 	if encodeInput == rawPath {
 		if info, err := os.Stat(rawPath); err == nil && total > 0 && info.Size() == total {
-			tracker.AddBytes(total)
+			tracker.AddPresent(total)
 		} else {
 			if err := begin(rawPath, total+least); err != nil {
 				return err
@@ -549,7 +549,7 @@ func consolidateLocalSingleItem(
 		_ = os.Remove(tmpOut)
 		return fmt.Errorf("mover vídeo re-encodado %s: %w", finalRel, err)
 	}
-	tracker.AddBytes(total)
+	tracker.AddLocal(total)
 	tracker.UpdateFile(item.RelPath, total, total, "ok", "")
 	return nil
 }
@@ -622,7 +622,7 @@ func copyFileAtomic(ctx context.Context, src, dst string, tracker *Tracker) erro
 				break
 			}
 			if tracker != nil {
-				tracker.AddBytes(int64(n))
+				tracker.AddLocal(int64(n))
 			}
 		}
 		if rerr == io.EOF {

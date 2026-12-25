@@ -60,6 +60,16 @@ func (c Container) entry() (e archive.RemoteEntry, ok bool) {
 	return e, ok
 }
 
+// Arrived tells f when each file of the container got where it is, and how
+// large it is.
+func (c Container) Arrived(f func(at time.Time, size int64)) {
+	if e, ok := c.entry(); ok {
+		for _, one := range append([]archive.RemoteEntry{e}, e.Parts...) {
+			f(one.ModTime, one.Size)
+		}
+	}
+}
+
 // Second compares the backup with the second place at root, as it was when it
 // was last looked at.
 func (r *Report) Second(root string) *Second {

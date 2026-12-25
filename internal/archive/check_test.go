@@ -140,6 +140,9 @@ func TestCheck(t *testing.T) {
 	if err != nil || snap.Stage != transfer.StageDone || snap.Message != "3 arquivo(s) inteiro(s)" || snap.DoneFiles != 3 || snap.DoneBytes != size || snap.TotalBytes != size {
 		t.Fatalf("%v, told %+v", err, snap)
 	}
+	if w := snap.Work; w.Checked.Bytes != size || w.Received.Bytes != 0 {
+		t.Errorf("counted as %+v, not as %d bytes checked", w, size)
+	}
 	if snap, err := s.check(nil, s.remotes[0]); err != nil || snap.Message != "3 já conferido(s) antes" || snap.TotalBytes != 0 {
 		t.Errorf("again: %v, told %+v", err, snap)
 	}

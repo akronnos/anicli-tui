@@ -76,8 +76,9 @@ type viewing struct {
 	eofAt   time.Time
 	eofPos  float64
 	eofSeen float64
-	stopped time.Time // when the player let go of the file (zero: it plays on)
-	gen     int       // counts the readers opened, so a settle planned before one is dropped
+	stopped time.Time     // when the player let go of the file (zero: it plays on)
+	counted time.Duration // of this time's playing, what the statistics have
+	gen     int           // counts the readers opened, so a settle planned before one is dropped
 }
 
 // run is a stretch of reads, each where one before ended: a seek starts
@@ -403,6 +404,7 @@ func (s *Store) progress(v *viewing, now time.Time) {
 	e.Target, e.Dir, e.Size = v.ep.Target, v.ep.Dir, v.size
 	e.Duration, e.At = v.duration(now), now
 	e.Position, e.Seen = v.at(now)
+	s.count(v, now)
 	if !v.finished.IsZero() { // it got to the end, whatever it reads after
 		e.Position = max(e.Position, e.Duration)
 	}
@@ -415,6 +417,15 @@ func (s *Store) progress(v *viewing, now time.Time) {
 	}
 	s.dirty = true
 	s.flushSoon(15 * time.Second)
+}
+
+// count has the statistics told how much more of v was played. Called with
+// s.mu held.
+func (s *Store) count(v *viewing, now time.Time) {
+	if played := v.watching(now); played > v.counted {
+		s.played += played - v.counted
+		v.counted = played
+	}
 }
 
 // movedOn marks as watched the episode before v in its folder, when the
@@ -431,6 +442,7 @@ func (s *Store) movedOn(v *viewing, now time.Time) {
 			if e := s.eps[o.ep.key()]; e != nil {
 				e.Position, e.Seen = o.at(now)
 				e.At = now
+				s.count(o, now)
 			}
 		}
 		if paths.NaturalCompare(v.ep.Rel, o.ep.Rel) <= 0 || !o.nearEnd(now) {
@@ -445,6 +457,7 @@ func (s *Store) movedOn(v *viewing, now time.Time) {
 // finish marks e, which v plays, as watched. Called with s.mu held.
 func (s *Store) finish(v *viewing, e *Episode, now time.Time) {
 	v.finished = now
+	s.ended++
 	e.Position = max(e.Position, e.Duration)
 	e.WatchedAt = past(now, e.UnwatchedAt)
 	s.dirty = true

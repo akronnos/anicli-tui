@@ -79,6 +79,7 @@ func NewRootCmd(launchTUI TUILauncher) *cobra.Command {
 		newCompareCmd(),
 		newBackupCmd(),
 		newReleasesCmd(),
+		newStatsCmd(),
 		newQueueCmd(),
 		newSyncCmd(),
 		newNyaaCmd(),

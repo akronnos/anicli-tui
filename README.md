@@ -33,6 +33,7 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
   - O feed responde em ~5–30 s a buscas novas (o Cloudflare guarda cada resposta 30 s); buscas repetidas na mesma sessão vêm do cache em memória por 10 min (`r` refaz sem cache).
 - **Continuar assistindo (`anicli continuar` / tecla `W`)**: o aniCLI anota até onde você assistiu com `P`, com `anicli play` e pela biblioteca no celular ou na TV. Abre o próximo episódio com uma tecla, e uma pasta **Continuar assistindo** na biblioteca começa do episódio certo. O que você viu em outro lugar pode ser marcado à mão (`b`), e os episódios vistos ganham um ✓ nas listas. Os episódios terminados podem ir para o MyAnimeList, sempre perguntando antes. [Como funciona](#continuar-assistindo).
 - **Lançamentos esperados (`anicli releases` / tecla `L`)**: uma lista do que você espera sair em BD, como a última temporada de um anime ou um filme. O aniCLI procura sozinho no Nyaa e no AnimeTosho e avisa quando sai. Enquanto não sai, diz o que já há (só o volume 1, só sem legendas…). Dali mesmo dá para baixar, enviar, assistir ou comparar. [Como funciona](#lançamentos-esperados).
+- **Estatísticas (`anicli stats` / tecla `H`)**: a sua lista do MAL em números (notas, horas, o que falta ver), os gêneros e estúdios de que você mais gosta, o que você assistiu em cada dia, o que há no backup e quanto foi baixado e enviado, somando todos os seus dispositivos. [O que conta](#estatísticas).
 - **Fila que sobrevive ao fechar (`anicli fila`)**: downloads, streams, restaurações e capas/OST ficam guardados até terminar. Se você fecha o aniCLI antes, o próximo pergunta se quer retomá-los, e eles continuam de onde pararam. O que falha pela rede ou pelo remoto é tentado de novo sozinho. [Como funciona](#fila-que-sobrevive-ao-fechar).
 - **Som ao terminar**: o terminal avisa quando uma transferência termina ou falha de vez, na TUI e nos comandos. No Android, pode vir como notificação, também com o Termux fora da tela. No Windows não há som nem aviso. [Como funciona](#som-ao-terminar).
 - **Só começa se couber**: downloads, restaurações e mesclagens conferem antes o espaço do disco de destino, inclusive o do Windows no WSL. Se só uma parte cabe, você pode trazer essa parte. Os envios conferem o espaço do remoto e, com re-encode ou mesclagem, também o dos arquivos temporários. [Como funciona](#quando-não-cabe-no-disco).
@@ -71,7 +72,7 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
   - **Fonte do Termux**: o Termux desenha os blocos com a própria fonte (`~/.termux/font.ttf`), e fontes de entrelinha grande (ex.: MesloLGL) os desenham mais baixos que a linha: cada célula fica com uma faixa em cima e outra embaixo que só mostram a cor de fundo — capas listradas e borradas. O aniCLI mede a fonte (métricas e o contorno de `█`) e a altura real da célula, e escolhe blocos e cores sabendo dessas faixas. A fonte padrão do Termux não tem o problema; fontes cujos blocos ocupam a linha inteira continuam dando o melhor resultado.
   - Carrega em segundo plano só quando o cursor para (~90 ms), reaproveita o cache em disco do `cover.jpg` e guarda 32 capas em memória. Desligue em `9 Config.` › *Exibir capas na tela* (`show_covers`).
 - **Sync criptografado do aplicativo (`anicli sync` / `Y` em `5Listas`)**:
-  - Sincroniza configurações, listas salvas, sessões (Anitsu/MAL), [o que você assistiu](#continuar-assistindo) e os [lançamentos que você espera](#lançamentos-esperados), criptografados em AES-256-CBC, via `rclone` (`merge`, `push`, `pull`, `status`, `--conflict`, `sync_remote`). Depois do primeiro feito à mão, [acontece sozinho](#sync-automático).
+  - Sincroniza configurações, listas salvas, sessões (Anitsu/MAL), [o que você assistiu](#continuar-assistindo), os [lançamentos que você espera](#lançamentos-esperados) e as [estatísticas](#estatísticas), criptografados em AES-256-CBC, via `rclone` (`merge`, `push`, `pull`, `status`, `--conflict`, `sync_remote`). Depois do primeiro feito à mão, [acontece sozinho](#sync-automático).
 - **Downloads otimizados, Listas, Senhas e Benchmarks (`anicli bench`)**:
   - HTTP Range multi-conexão com `WriteAt` direto em `.part`, watchdog de ociosidade (`25s`), janela deslizante de velocidade (`30s`), tempo e média; suporte a `ANICLI_PASSWORD`, `--password-stdin`, `--ask-password`, `anicli config set-password` (`0600`), suíte `benchmarks/` e calibração `--live`.
 
@@ -165,6 +166,10 @@ GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
 ./anicli releases                                               # a lista: o que já saiu, e o que há por enquanto dos outros
 ./anicli releases show 1                                        # todos os lançamentos do 1º da lista, e como baixar cada um
 ./anicli releases check                                         # procura agora; só escreve se houver novidade (serve para o cron)
+
+# Estatísticas: a lista do MAL, os seus gostos, o que você assistiu, o backup e as transferências
+./anicli stats                                                  # o resumo
+./anicli stats gostos                                           # ou lista, vistos, backup, transferencias, tudo; --json para outros programas
 
 # Biblioteca (SMB e WebDAV) para o celular/TV: acervo, backup (.tar.enc abertos), listas e baixados
 ./anicli library                                                # mostra endereço, porta, usuário e senha para o app
@@ -302,6 +307,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `b` | Marcar como visto o episódio em foco, ou os marcados com `Espaço`; de novo, desmarca. Vale em `Acervo`, `Buscar`, `Remoto` e `Local`, dentro de um contêiner ou torrent e na janela ▶ (veja [abaixo](#continuar-assistindo)) |
 | `W` | **Continuar assistindo**: o que você está vendo, aqui ou no celular. `Enter` toca o próximo episódio (ou continua o que parou), `b` marca o próximo como visto, `u` volta um, `m` atualiza o MAL com o que você terminou, `n` deixa o MAL como está, `x` tira o anime da lista (veja [abaixo](#continuar-assistindo)) |
 | `L` | **Lançamentos esperados**: o que você espera sair em BD. `a` adiciona (as temporadas e os filmes do anime em foco, ou qualquer um pelo nome), `Enter` mostra o que saiu, `e` muda o que serve, `t` marca como seu, `x` tira da lista, `r` procura agora (veja [abaixo](#lançamentos-esperados)) |
+| `H` | **Estatísticas**: `←→` troca de página (resumo, lista, gostos, vistos, backup, transferências), `↑↓` rola (veja [abaixo](#estatísticas)) |
 | `M` | **Juntar faixas** (`mux`): vídeo de um item, áudio e legendas de outros. `M` abre a janela com o item em foco (ou os marcados, inclusive no Peek) em mãos e `Enter` dá um papel a ele; as fontes ficam guardadas enquanto você busca a próxima em outra aba, e a predefinição (`←→` na primeira linha) escolhe as faixas (veja [abaixo](#juntar-faixas-de-arquivos-diferentes-mux)) |
 | `F` | **Comparar fontes**: vídeo, áudio, legendas, tamanho e nota dos itens marcados, ou do item em foco com o que há no Nyaa e no AnimeTosho; `Enter` leva a escolha ao `mux` (veja [abaixo](#comparar-fontes)) |
 | `D` | **Backup**: o que falta da sua lista do MAL, o que está incompleto, o que está repetido e o que não tem segunda cópia. `←→` muda a seção, `Tab` o status do MAL, `Espaço` marca, `s` envia só o que falta, `d` baixa, `F` compara, `f` procura no Nyaa, `x` apaga um repetido, `r` lê de novo (veja [abaixo](#situação-do-backup)) |
@@ -385,6 +391,27 @@ O BD de uma temporada, ou de um filme, pode levar meses para sair. `L` em qualqu
 - **Em mais de um dispositivo**: o [sync](#sync-automático) leva a lista de um para o outro, e o que você já viu em um não é novidade no outro. Para deixar de fora: desmarque *Lançamentos esperados* na janela do sync, ou `--no-releases`. Atualize o aniCLI em todos: uma versão anterior a esta não lê nem envia a lista.
 - **Onde fica**: em `releases.json`, na pasta de dados do aniCLI.
 
+## Estatísticas
+
+`H` em qualquer aba, ou `anicli stats`, mostra em números o que você vê, guarda e transfere. São seis páginas:
+
+- **Resumo**: um pouco de cada uma.
+- **Lista**: a sua lista do MyAnimeList. Quantos animes em cada situação, as suas notas ao lado da média de todo mundo, tipos, épocas, o que tomou mais tempo e quantas horas ainda faltam do que você vê ou planeja ver.
+- **Gostos**: os gêneros e estúdios que você mais vê, os das suas maiores notas, e do que você gostou mais, ou menos, do que os outros.
+- **Vistos**: o que você viu com o aniCLI. Um calendário com as horas de cada dia, os dias seguidos, os animes que levaram mais horas.
+- **Backup**: quanto do que você completou está nele, os maiores animes, a qualidade, o codec, quem lançou e quando chegou.
+- **Transferências**: o que foi baixado e enviado, a que velocidade, o que foi movido e conferido, e quanto espaço os re-encodes economizaram.
+
+O que conta, e como:
+
+- **Desde quando**: as transferências contam a partir desta versão do aniCLI; as de antes não aparecem. O que você viu antes aparece pelo que o [*Continuar assistindo*](#continuar-assistindo) sabe, no último dia em que você viu cada episódio.
+- **Baixado e enviado**: baixado é o que veio para ficar. O que só passa pelo dispositivo a caminho do backup conta apenas como enviado. Não conta o que já estava no disco, nem o que você assiste direto da internet. O que se perdeu e foi de novo conta outra vez.
+- **A mais rápida** é a maior velocidade média de uma transferência inteira, de pelo menos 100 MiB.
+- **Vistos**: um episódio conta quando é visto até o fim, e as horas são as que tocaram. O que você só marcou como visto (`b`) conta como episódio, mas sem horas nem dia.
+- **Backup**: vale como foi lido da última vez; `D` ou `anicli backup` leem de novo. Qualidade, codec e grupo são os que os nomes dos arquivos e das pastas dizem.
+- **Em mais de um dispositivo**: o [sync](#sync-automático) soma os números de todos. Como mudam o tempo todo, eles não provocam um sync: vão junto com o próximo. Para deixar de fora: desmarque *Estatísticas* na janela do sync, ou `--no-stats`. Atualize o aniCLI em todos: uma versão anterior a esta não conta nada.
+- **Onde fica**: em `stats.json`, na pasta de dados do aniCLI. São só números, por dia e por dispositivo: o que foi baixado ou assistido não está ali.
+
 ## Fila que sobrevive ao fechar
 
 Cada download, stream, restauração, mudança de remoto e envio de capas/OST fica guardado até terminar. As junções do `mux` são a exceção: essas param ao fechar.
@@ -400,7 +427,7 @@ Cada download, stream, restauração, mudança de remoto e envio de capas/OST fi
 
 Depois do primeiro sync feito à mão num aparelho (`Y` em `5 Listas`, ou `anicli sync`), os seguintes acontecem sozinhos, e suas listas, configurações, [o que você assistiu](#continuar-assistindo) e os [lançamentos que você espera](#lançamentos-esperados) ficam iguais em todos.
 
-- **Quando**: ao abrir o aniCLI, um ou dois minutos depois da última mudança, quando você volta depois de uns 10 min sem mexer nele, e ao fechar, se algo mudou. Fechar espera o sync, que leva alguns segundos: `Enter` (*Fechar já*) não espera, e o que falta vai da próxima vez. `anicli play`, `continuar`, `library` e `releases` também sincronizam.
+- **Quando**: ao abrir o aniCLI, um ou dois minutos depois da última mudança, quando você volta depois de uns 10 min sem mexer nele, e ao fechar, se algo mudou. Fechar espera o sync, que leva alguns segundos: `Enter` (*Fechar já*) não espera, e o que falta vai da próxima vez. `anicli play`, `continuar`, `library`, `releases` e `stats` também sincronizam.
 - **O que vai**: o mesmo do último sync feito à mão, então o que você desmarcou nele continua de fora. As sessões (Anitsu/MAL) só vão com o `Y`: elas se renovam com um código que vale uma vez, e aparelhos que as trocassem sozinhos acabariam todos desconectados.
 - **Como junta**: como no *Merge*. O que muda em um aparelho muda nos outros, o que inclui apagar uma lista. Se dois mudaram a mesma lista, ela fica com os itens de ambos; se mudaram a mesma configuração, vale a de quem mexeu por último.
 - **Senha**: a padrão (`ANICLI_PASSWORD` ou `anicli config set-password`). Sem ela o automático não acontece, porque não há a quem perguntar.

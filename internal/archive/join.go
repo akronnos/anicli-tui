@@ -117,6 +117,7 @@ func Join(ctx context.Context, target string, opts JoinOptions) error {
 	if opts.Tracker == nil {
 		opts.Tracker = transfer.NewTracker(path.Base(target), nil)
 	}
+	opts.Tracker.CountAs(transfer.WayMoved)
 	j := joiner{JoinOptions: opts}
 	err := j.join(ctx, strings.TrimSpace(target))
 	if j.changed {

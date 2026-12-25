@@ -219,7 +219,7 @@ func TestWhatCameFromOtherDevices(t *testing.T) {
 	}
 	for want, items := range map[string][]appsync.PlanItem{
 		"":                    {item(appsync.KindList, appsync.ActionPush), item(appsync.KindSettings, appsync.ActionSame), item(appsync.KindList, appsync.ActionDeleteRemote)},
-		"o que você assistiu": {item(appsync.KindWatched, appsync.ActionMerge)},
+		"o que você assistiu": {item(appsync.KindWatched, appsync.ActionMerge), item(appsync.KindStats, appsync.ActionMerge)}, // the numbers aren't told
 		"2 lista(s) e configurações": {item(appsync.KindSettings, appsync.ActionPull), item(appsync.KindList, appsync.ActionPull),
 			item(appsync.KindList, appsync.ActionDeleteLocal), item(appsync.KindSession, appsync.ActionPull)},
 		"o que você assistiu, 1 lista(s) e configurações": {item(appsync.KindSettings, appsync.ActionMerge), item(appsync.KindList, appsync.ActionMerge), item(appsync.KindWatched, appsync.ActionPull)},

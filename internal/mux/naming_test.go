@@ -234,6 +234,9 @@ func TestMergedNames(t *testing.T) {
 		if err != nil || len(res.Failed) != 0 {
 			t.Fatalf("Download = %+v, %v", res, err)
 		}
+		if w := tracker.Snapshot().Work; !w.IsZero() {
+			t.Errorf("merging what is here counts as %+v", w)
+		}
 		for i, f := range append(res.Files, res.Skipped...) {
 			if got := tracker.Snapshot().Files[i].Name; got != "Show/"+filepath.Base(f) {
 				t.Errorf("listed as %q, want %q", got, filepath.Base(f))
@@ -299,6 +302,9 @@ func TestMergedNames(t *testing.T) {
 	}
 	if f := so.Tracker.Snapshot().Files; len(f) != 1 || !strings.Contains(f[0].Name, " - 02 ") {
 		t.Errorf("sent %+v", f)
+	}
+	if w := so.Tracker.Snapshot().Work; w.Sent.Bytes != res.CipherBytes || w.Received.Bytes != 0 {
+		t.Errorf("sending %d bytes counts as %+v", res.CipherBytes, w)
 	}
 	p = prepared(t, ctx, opts)
 	if res, err = p.Stream(ctx, so); err != nil || !res.Skipped || res.FilesPresent != 2 {

@@ -1236,12 +1236,21 @@ func TestDecideReencodeAndSkipSameCodecAcrossUploadDownloadStream(t *testing.T) 
 
 	// DownloadLocal mixed: ep01_hevc.mp4 kept untouched, ep02_avc.mkv encoded to HEVC.
 	dlDir := t.TempDir()
+	tr1 := transfer.NewTracker("run", nil)
 	if err := transfer.DownloadLocal(context.Background(), client, mixedPlan, transfer.LocalDownloadOptions{
 		DestDir:  dlDir,
 		Threads:  2,
 		Reencode: reencOpts,
+		Tracker:  tr1,
 	}); err != nil {
 		t.Fatalf("DownloadLocal mixed failed: %v", err)
+	}
+	var came int64
+	for _, it := range mixedPlan.Items {
+		came += it.Size
+	}
+	if w := tr1.Snapshot().Work; w.Received.Bytes != came || w.Encoded != 1 || w.Before == 0 || w.Before >= came || w.After == 0 {
+		t.Errorf("%d bytes came and one of two files was re-encoded: counted as %+v", came, w)
 	}
 	gotDownloadedHEVC, err := os.ReadFile(filepath.Join(dlDir, "86-EightySix", "ep01_hevc.mp4"))
 	if err != nil || !bytes.Equal(gotDownloadedHEVC, origHEVCBytes) {
@@ -1267,6 +1276,9 @@ func TestDecideReencodeAndSkipSameCodecAcrossUploadDownloadStream(t *testing.T) 
 		t.Fatalf("second DownloadLocal failed: %v", err)
 	}
 	snap2 := tr2.Snapshot()
+	if !snap2.Work.IsZero() {
+		t.Errorf("what was there already counts as %+v", snap2.Work)
+	}
 	for _, f := range snap2.Files {
 		if f.Status != "pulado" {
 			t.Fatalf("expected second run file %s status=pulado, got %q", f.Name, f.Status)

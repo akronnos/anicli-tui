@@ -132,6 +132,14 @@ func Known() []Container {
 	return out
 }
 
+// KnownAt is when the backup was last read, or zero.
+func KnownAt() time.Time {
+	if fi, err := os.Stat(cachePath()); err == nil {
+		return fi.ModTime()
+	}
+	return time.Time{}
+}
+
 // signature changes whenever a container does.
 func signature(e archive.RemoteEntry) string {
 	var b strings.Builder

@@ -1185,6 +1185,7 @@ func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string
 	if tracker == nil {
 		tracker = transfer.NewTracker("Stream", nil)
 	}
+	tracker.CountAs(transfer.WaySent)
 	opts.Tracker = tracker
 
 	// Pure local path without covers/OST/custom layout: the plan is the disk's.

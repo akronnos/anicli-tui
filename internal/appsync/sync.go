@@ -59,10 +59,11 @@ const (
 	KindSession  ItemKind = "session"
 	KindWatched  ItemKind = "watched"  // package watch
 	KindReleases ItemKind = "releases" // package releases
+	KindStats    ItemKind = "stats"    // package tally
 )
 
 // kinds are all of them, in the order of reports.
-var kinds = []ItemKind{KindSettings, KindList, KindSession, KindWatched, KindReleases}
+var kinds = []ItemKind{KindSettings, KindList, KindSession, KindWatched, KindReleases, KindStats}
 
 type ActionKind string
 
@@ -86,6 +87,7 @@ type Options struct {
 	IncludeSessions bool
 	IncludeWatched  bool // see sums
 	IncludeReleases bool
+	IncludeStats    bool
 	Force           bool
 	DryRun          bool
 	RcloneBin       string
@@ -105,6 +107,7 @@ func DefaultOptions() Options {
 		IncludeSessions: true,
 		IncludeWatched:  true,
 		IncludeReleases: true,
+		IncludeStats:    true,
 	}
 }
 
@@ -187,6 +190,7 @@ func (s *Options) normalize() {
 		s.IncludeSessions = true
 		s.IncludeWatched = true
 		s.IncludeReleases = true
+		s.IncludeStats = true
 	}
 }
 
@@ -1571,6 +1575,8 @@ func (s Options) includes(k ItemKind) bool {
 		return s.IncludeWatched
 	case KindReleases:
 		return s.IncludeReleases
+	case KindStats:
+		return s.IncludeStats
 	}
 	return false
 }

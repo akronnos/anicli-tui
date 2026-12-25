@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/queue"
+	"anicli-tui/internal/tally"
 	"anicli-tui/internal/transfer"
 )
 
@@ -214,10 +216,18 @@ func TestTransfersEndWithASound(t *testing.T) {
 			t.Errorf("anicli %q told %q, want %q", args, told, want)
 		}
 	}
+	counted := func(done, failed int64) {
+		t.Helper()
+		l, err := tally.Open().Read()
+		if d := l.Total(nil); err != nil || d.Done != done || d.Failed != failed {
+			t.Errorf("counted %+v (%v), not %d done and %d failed", d, err, done, failed)
+		}
+	}
 	const ok, bad = "Transferência concluída | ", "Transferência falhou | "
 	check(0, nil, "config", "show")
 	check(0, []string{ok}, "download", show, "--out", t.TempDir())
 	check(1, []string{bad}, "download", gone, "--out", t.TempDir())
+	counted(1, 1)
 
 	q, err := queue.New(filepath.Join(config.DataDir(), "queue.json"))
 	if err != nil {
@@ -231,6 +241,7 @@ func TestTransfersEndWithASound(t *testing.T) {
 	}
 	q.Close()
 	check(1, []string{ok + "um · 1 arquivo(s), 5 B", bad + "dois: ", ok + "três · "}, "fila", "run")
+	counted(3, 2)
 
 	ctx, stop := context.WithCancel(t.Context())
 	stop()
@@ -242,4 +253,27 @@ func TestTransfersEndWithASound(t *testing.T) {
 	if len(told) != 0 {
 		t.Errorf("stopped by hand, or before it began: %q", told)
 	}
+	counted(3, 2)
+
+	// What goes on for long is counted as it does.
+	pr := NewProgressRenderer(io.Discard)
+	came := func(n int64) transfer.Snapshot {
+		return transfer.Snapshot{Stage: transfer.StageRunning, Work: tally.Day{Received: tally.Flow{Bytes: n}}}
+	}
+	total := func(want int64) {
+		t.Helper()
+		if l, _ := tally.Open().Read(); l.Total(nil).Received.Bytes != want {
+			t.Errorf("counted %d bytes, not %d", l.Total(nil).Received.Bytes, want)
+		}
+	}
+	pr.Update(came(100))
+	total(0)
+	pr.noted = pr.noted.Add(-noteEvery)
+	pr.Update(came(200))
+	pr.Update(came(300))
+	total(200)
+	pr.Finish(came(350))
+	pr.Finish(came(350))
+	total(350)
+	shown.Store(nil)
 }

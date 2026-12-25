@@ -89,6 +89,9 @@ func TestJoin(t *testing.T) {
 	// By a path from before, and the flags of the user don't change what goes to the trash.
 	tr := s.mustJoin(s.at(1, showRel), func(o *archive.JoinOptions) { o.RcloneFlags = []string{"--drive-use-trash=false"} })
 	s.want("1:" + showRel)
+	if w := tr.Snapshot().Work; w.Moved.Bytes != s.sizeOf(0, showRel) || w.Sent.Bytes+w.Received.Bytes != 0 {
+		t.Errorf("counted as %+v, not as %d bytes moved", w, s.sizeOf(0, showRel))
+	}
 	want := map[string]string{"S1/ep10.mkv": "dez", "S1/ep2.mkv": "dois, enfim", "S1/ep3.mkv": "tres", "S1/vazio.txt": "", "OST/1.mp3": "musica"}
 	if got := s.restored(show); !sameTree(got, want) {
 		t.Errorf("restored %q", got)

@@ -261,6 +261,8 @@ func TestSameTorrentFromSeveralSourcesIsSelectedOnce(t *testing.T) {
 	}
 	if got, want := tracker.Snapshot().TotalBytes, int64(len(twoEpisodes()["ep01.mkv"])); got != want {
 		t.Errorf("progress total = %d bytes, want %d", got, want)
+	} else if w := tracker.Snapshot().Work; w.Received.Bytes != want || w.Sent.Bytes != 0 {
+		t.Errorf("counted as %+v, not as %d bytes received", w, want)
 	}
 	if err := nyaa.PlaceDownloadedFiles(dest, prep, false, nil); err != nil {
 		t.Fatalf("PlaceDownloadedFiles: %v", err)

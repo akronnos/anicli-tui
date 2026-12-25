@@ -391,6 +391,10 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 	if tracker == nil {
 		tracker = transfer.NewTracker(path.Base(target), nil)
 	}
+	if _, local := isLocalRegularFile(target); local {
+		tracker.CountAs(transfer.WayNone)
+		defer tracker.CountAs(transfer.WayByStage)
+	}
 	fail := func(err error) (RestoreResult, error) {
 		if errors.Is(err, context.Canceled) {
 			tracker.SetStage(transfer.StageCancelled, "Restauração cancelada")
@@ -997,7 +1001,7 @@ func restorePartial(
 			}
 			restoredFiles++
 			restoredBytes += outSz
-			tracker.AddBytes(e.Size)
+			tracker.AddUntimed(e.Size)
 			tracker.UpdateFile(e.Path, e.Size, e.Size, "ok", "")
 			tracker.IncDoneFiles()
 		}

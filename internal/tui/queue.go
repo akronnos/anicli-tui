@@ -16,6 +16,7 @@ import (
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/queue"
+	"anicli-tui/internal/tally"
 	"anicli-tui/internal/traffic"
 	"anicli-tui/internal/transfer"
 )
@@ -174,6 +175,48 @@ func (m *Model) ring(j *TransferJob) {
 	if m.sound != nil && !m.closing.Load() && !errors.Is(err, context.Canceled) {
 		m.sound(j.Tracker.Snapshot().Ended(err))
 	}
+}
+
+// noteWork counts for the statistics what j did since the last time. ended
+// says that this run of it is over.
+func (m *Model) noteWork(j *TransferJob, ended bool) {
+	_ = j.meter.Note(m.tally, j.Tracker.Snapshot().Work, ended) // else next time
+}
+
+// noteEnd counts j, which ended: well, or for good.
+func (m *Model) noteEnd(j *TransferJob) {
+	switch err := j.outcome(); {
+	case err == nil:
+		_ = m.tally.Add(tally.Day{Done: 1})
+	case !m.closing.Load() && !errors.Is(err, context.Canceled):
+		_ = m.tally.Add(tally.Day{Failed: 1})
+	}
+}
+
+// noteEvery is how often what goes on is counted, so that a transfer of days
+// has each day's share, and little is missing if aniCLI is killed.
+const noteEvery = 5 * time.Minute
+
+func (m *Model) tallyTick(now time.Time) {
+	if now.Sub(m.tallied) < noteEvery {
+		return
+	}
+	m.tallied = now
+	for _, j := range m.going() {
+		go m.noteWork(j, false)
+	}
+}
+
+// going are the transfers that go on. What is played isn't one.
+func (m *Model) going() (out []*TransferJob) {
+	m.jobsMu.Lock()
+	defer m.jobsMu.Unlock()
+	for _, j := range m.jobs {
+		if j.Running && j.Kind != jobKindPlay {
+			out = append(out, j)
+		}
+	}
+	return out
 }
 
 // queueTick offers what was left unfinished, once the main screen shows,

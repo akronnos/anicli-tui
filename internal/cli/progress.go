@@ -9,10 +9,12 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"golang.org/x/term"
 
 	"anicli-tui/internal/notify"
+	"anicli-tui/internal/tally"
 	"anicli-tui/internal/transfer"
 )
 
@@ -27,7 +29,13 @@ type ProgressRenderer struct {
 	warned   bool // of snap.Caution
 	finished bool
 	last     transfer.Snapshot
+
+	meter tally.Meter
+	noted time.Time // when the statistics were told last
 }
+
+// noteEvery is how often the statistics are told what goes on.
+const noteEvery = 5 * time.Minute
 
 // shown is the transfer whose progress was shown last (nil: none, or its
 // end was told already).
@@ -51,8 +59,12 @@ func ring(ctx context.Context, err error) {
 	p.mu.Lock()
 	snap := p.last
 	p.mu.Unlock()
-	if snap.Stage != "" { // else it ended before it began
-		sound(snap.Ended(err))
+	if snap.Stage == "" { // it ended before it began
+		return
+	}
+	sound(snap.Ended(err))
+	if err != nil {
+		_ = tally.Open().Add(tally.Day{Failed: 1})
 	}
 }
 
@@ -67,6 +79,7 @@ func NewProgressRenderer(out io.Writer) *ProgressRenderer {
 	p := &ProgressRenderer{
 		out:   out,
 		isTTY: isTTY,
+		noted: time.Now(),
 	}
 	shown.Store(p)
 	return p
@@ -88,6 +101,10 @@ func (p *ProgressRenderer) Update(snap transfer.Snapshot) {
 		return
 	}
 	p.last = snap
+	if time.Since(p.noted) >= noteEvery {
+		p.noted = time.Now()
+		_ = p.meter.Note(tally.Open(), snap.Work, false)
+	}
 
 	if snap.Caution != "" && !p.warned { // once: its numbers change all the time
 		p.warned = true
@@ -136,6 +153,10 @@ func (p *ProgressRenderer) Finish(snap transfer.Snapshot) {
 		return
 	}
 	p.finished = true
+	if snap.Stage == transfer.StageDone {
+		snap.Work.Done = 1
+	}
+	_ = p.meter.Note(tally.Open(), snap.Work, true)
 	for _, w := range snap.Warnings {
 		fmt.Fprintln(p.out, "Aviso: "+w)
 	}

@@ -17,6 +17,7 @@ import (
 	"anicli-tui/internal/notify"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/queue"
+	"anicli-tui/internal/tally"
 	"anicli-tui/internal/transfer"
 )
 
@@ -199,9 +200,17 @@ func TestRunningTransferIsKeptWhenQuitting(t *testing.T) {
 }
 
 // Transfers end with a sound, once they won't be tried again. Those stopped by
-// hand don't.
+// hand don't. The statistics count them the same way, and all that they moved.
 func TestTransfersEndWithASound(t *testing.T) {
 	m := queueModel(t, filepath.Join(t.TempDir(), "queue.json"))
+	m.tally = tally.New(filepath.Join(t.TempDir(), "stats.json"))
+	counted := func(done, failed, bytes int64) {
+		t.Helper()
+		l, err := m.tally.Read()
+		if d := l.Total(nil); err != nil || d.Done != done || d.Failed != failed || d.Received.Bytes != bytes {
+			t.Errorf("counted %+v (%v), not %d done, %d failed, %d bytes", d, err, done, failed, bytes)
+		}
+	}
 	var mu sync.Mutex
 	var told []string
 	m.sound = func(title, text string) {
@@ -226,6 +235,7 @@ func TestTransfersEndWithASound(t *testing.T) {
 			return errors.New("signal: killed") // as a helper that was stopped says
 		}
 		if err != nil {
+			tr.AddBytes(10)
 			tr.SetError(err)
 			return err
 		}
@@ -260,12 +270,14 @@ func TestTransfersEndWithASound(t *testing.T) {
 	if got := since(); len(got) != 1 || !strings.HasPrefix(got[0], "Transferência concluída | ") || !strings.HasSuffix(got[0], " · 2 arquivo(s), 2.0 KiB") {
 		t.Errorf("finished: %q", got)
 	}
+	counted(1, 0, 2048)
 
 	j := run(&anitsu.StatusError{Status: 503})
 	waitUntil(t, "the failure", settled(j, false))
 	if got := since(); len(got) != 0 {
 		t.Errorf("to be tried again: %q", got)
 	}
+	counted(1, 0, 2058)
 	for range queue.Delays {
 		results <- &anitsu.StatusError{Status: 503}
 		m.queueTick(time.Now().Add(24 * time.Hour))
@@ -276,6 +288,8 @@ func TestTransfersEndWithASound(t *testing.T) {
 	if got := since(); len(got) != 1 || !strings.HasPrefix(got[0], "Transferência falhou | ") || !strings.Contains(got[0], "503") {
 		t.Errorf("failed for good: %q", got)
 	}
+	tries := int64(1 + len(queue.Delays))
+	counted(1, 1, 2048+10*tries)
 
 	j = run(context.Canceled)
 	waitUntil(t, "the start", func() bool {
@@ -283,12 +297,24 @@ func TestTransfersEndWithASound(t *testing.T) {
 		defer m.jobsMu.Unlock()
 		return j.Running
 	})
+	j.Tracker.AddBytes(100) // it goes on for long
+	now := time.Now()
+	m.tallyTick(now.Add(time.Hour))
+	waitUntil(t, "the count of what goes on", func() bool {
+		l, _ := m.tally.Read()
+		return l.Total(nil).Received.Bytes == 2048+10*tries+100
+	})
+	j.Tracker.AddBytes(1000)
+	m.tallyTick(now.Add(time.Hour + time.Minute)) // too soon
+	time.Sleep(20 * time.Millisecond)
+	counted(1, 1, 2048+10*tries+100)
 	keys(m, "x", "s")
 	waitUntil(t, "the stop", settled(j, true))
 	time.Sleep(50 * time.Millisecond)
 	if got := since(); len(got) != 0 {
 		t.Errorf("stopped by hand: %q", got)
 	}
+	counted(1, 1, 2048+10*tries+1100)
 }
 
 func TestTheSoundCanBeTurnedOff(t *testing.T) {

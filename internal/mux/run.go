@@ -346,6 +346,7 @@ type StreamOptions struct {
 func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamResult, error) {
 	started := time.Now()
 	tracker := trackerOr(opts.Tracker, "Mux")
+	tracker.CountAs(transfer.WaySent)
 	opts.Tracker = tracker
 	fail := func(err error) (transfer.StreamResult, error) {
 		return transfer.StreamResult{}, stop(tracker, err)
@@ -497,9 +498,13 @@ func (p *Plan) start(tracker *transfer.Tracker, total int) []*Job {
 func (p *Plan) merge(ctx context.Context, j *Job, dst string, tracker *transfer.Tracker) error {
 	size := j.Size()
 	var counted int64
+	count := tracker.AddBytes
+	if j.pair.video.item.Source == player.SourceLocal {
+		count = tracker.AddLocal
+	}
 	progress := func(frac float64) {
 		if done := int64(frac * float64(size)); done > counted {
-			tracker.AddBytes(done - counted)
+			count(done - counted)
 			counted = done
 			tracker.UpdateFile(j.Rel, done, size, "baixando", "")
 		}
@@ -511,7 +516,7 @@ func (p *Plan) merge(ctx context.Context, j *Job, dst string, tracker *transfer.
 		err = transfer.MuxFile(ctx, p.opts.FFmpegBin, j.spec, dst, tracker, j.Rel, progress)
 	}
 	if err == nil {
-		tracker.AddBytes(size - counted)
+		count(size - counted)
 	}
 	if err != nil && ctx.Err() == nil {
 		for _, s := range p.sessions {

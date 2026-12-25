@@ -56,6 +56,9 @@ func TestMoveContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.want("1:Letra S/Showa.tar.enc", "3:Letra S/Show.part2.tar.enc", "3:Letra S/Show.part3.tar.enc", "3:Letra S/Show.tar.enc")
+	if w := tr.Snapshot().Work; w.Moved.Bytes != size || w.Sent.Bytes+w.Received.Bytes != 0 {
+		t.Errorf("counted as %+v, not as %d bytes moved", w, size)
+	}
 	all := map[string]string{"ep1.mkv": "um", "ep2.mkv": "dois", "ep3.mkv": "tres"}
 	if got := s.restored(s.at(2, "Letra S/Show.tar.enc")); !sameTree(got, all) {
 		t.Errorf("restored %q", got)
