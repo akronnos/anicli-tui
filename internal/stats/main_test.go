@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"anicli-tui/internal/albums"
 	"anicli-tui/internal/seasons"
 )
 
@@ -19,6 +20,7 @@ func TestMain(m *testing.M) {
 		os.Setenv(v, dir)
 	}
 	seasons.APIURL = "http://127.0.0.1:1"
+	albums.APIURL = "http://127.0.0.1:1"
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)

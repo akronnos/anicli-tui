@@ -4,6 +4,7 @@ import (
 	"os"
 	"testing"
 
+	"anicli-tui/internal/albums"
 	"anicli-tui/internal/seasons"
 	"anicli-tui/internal/tosho"
 )
@@ -20,6 +21,7 @@ func TestMain(m *testing.M) {
 	}
 	const nowhere = "http://127.0.0.1:1"
 	seasons.APIURL, tosho.FeedURL, ArmURL, AniZipURL = nowhere, nowhere, nowhere, nowhere
+	albums.APIURL = nowhere
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)

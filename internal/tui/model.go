@@ -414,6 +414,7 @@ type Model struct {
 	localFilter     string
 	localLoaded     bool
 	localJobs       int64 // jobsFinished when it was read
+	localCovers     int   // how many times the covers of its folders may have changed
 	localErr        string
 	localAddMode    bool
 	localActionMode string // "", "mkdir", "rename"
@@ -3281,7 +3282,7 @@ var settingDocs = map[string]string{
 	"auto_sync":              "Depois do primeiro sync com Y, listas, configurações e o que você assistiu sincronizam sozinhos: ao abrir, pouco depois de mudar algo e ao fechar. As sessões ficam para o Y. Vale só para este aparelho.",
 	"release_checks":         "Procura no Nyaa e no AnimeTosho, a cada 6 horas enquanto o aniCLI está aberto, o que você espera em Lançamentos (L), e avisa quando sai. Desligado, só procura quando você pedir. Vale só para este aparelho.",
 	"default_password":       "Senha AES-256 usada nos .tar.enc quando nenhuma é informada. ANICLI_PASSWORD tem prioridade. Salva com permissão 0600.",
-	"include_covers":         "Inclui a capa (cover.jpg) na pasta do anime, e a de cada temporada na pasta dela, em downloads e streams.",
+	"include_covers":         "Inclui a capa (cover.jpg) na pasta do anime, a de cada temporada na pasta dela e a de cada álbum da OST sem imagem, em downloads e streams.",
 	"show_covers":            "Mostra a capa do anime em foco no painel Detalhes, na prévia de telas estreitas e ampliada (V). Precisa de terminal com 256 cores ou true color.",
 	"cover_half_blocks":      "Nítido desenha as capas com todos os blocos (quadrantes ▘▚ e oitavos ▂▅▎▊): contornos com precisão de 1/8 de célula. No Termux, a altura dos blocos na fonte é medida e compensada. Use Compatível (meios-blocos ▀) se a fonte do terminal não tiver esses blocos.",
 	"cover_graphics":         "Mostra as capas como imagem de verdade quando o terminal desenha gráficos: Kitty (kitty, Ghostty), iTerm2 (iTerm2, WezTerm, Termux com suporte a imagens — versões após a 0.118.3) ou Sixel (foot, Konsole, Windows Terminal, xterm). Automático pergunta ao terminal ao abrir o app; sem suporte, as capas seguem em blocos. Forçar um protocolo que o terminal não entende pode sujar a tela.",

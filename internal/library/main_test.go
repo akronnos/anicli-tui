@@ -7,6 +7,7 @@ import (
 	"os"
 	"testing"
 
+	"anicli-tui/internal/albums"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/seasons"
@@ -22,6 +23,7 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("HOME", dir)
 	seasons.APIURL = "http://127.0.0.1:1"
+	albums.APIURL = "http://127.0.0.1:1"
 	site := httptest.NewServer(http.NotFoundHandler())
 	testTorrents = func(_ string, opts *player.ResolveOptions) {
 		opts.DisableTorrentNet = true

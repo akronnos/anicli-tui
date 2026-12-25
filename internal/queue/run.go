@@ -186,15 +186,17 @@ func run(ctx context.Context, j Job, env Env, tracker *transfer.Tracker) error {
 		if len(cat) == 0 {
 			return errors.New("catálogo vazio")
 		}
-		saved, err := transfer.DownloadCoversOnly(ctx, j.Targets, cat, j.DestDir, func(done, total int, name string) {
-			tracker.SetTotalBytes(int64(total))
+		if slices.ContainsFunc(j.Targets, transfer.IsOST) {
+			client = OSTClient(ctx, client, s.BaseURL)
+		}
+		saved, err := transfer.DownloadCoversOnly(ctx, client, j.Targets, cat, j.DestDir, func(done, total int, name string) {
 			tracker.SetCurrentFile(name, int64(done), int64(total))
 			tracker.SetStage(transfer.StageCovers, fmt.Sprintf("%d/%d %s", done, total, name))
 		})
 		if err != nil {
 			return err
 		}
-		tracker.SetStage(transfer.StageDone, fmt.Sprintf("%d capa(s) salva(s) em %s", saved, j.DestDir))
+		tracker.SetStage(transfer.StageDone, transfer.CoversSaved(saved, j.DestDir))
 		return nil
 
 	case Extras:

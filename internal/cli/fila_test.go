@@ -188,6 +188,7 @@ func TestCommandsWhenNotEverythingFits(t *testing.T) {
 func TestTransfersEndWithASound(t *testing.T) {
 	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
 	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+	shown.Store(nil) // what another test transferred
 	var told []string
 	was, args := sound, os.Args
 	t.Cleanup(func() { sound, os.Args = was, args })

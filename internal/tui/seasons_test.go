@@ -33,6 +33,7 @@ func serveSeasons(t *testing.T) (covers *httptest.Server, aniList *seasonstest.S
 	images := map[string][]byte{
 		"/anime.png":   testCoverPNG(t, 20, 30, color.RGBA{200, 0, 0, 255}),
 		"/season3.png": testCoverPNG(t, 40, 60, color.RGBA{0, 0, 200, 255}),
+		"/other.png":   testCoverPNG(t, 50, 70, color.RGBA{0, 200, 0, 255}),
 	}
 	covers = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if img, ok := images[r.URL.Path]; ok {

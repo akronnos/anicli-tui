@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -928,7 +929,7 @@ type cliExtrasFlags struct {
 }
 
 func (f *cliExtrasFlags) register(cmd *cobra.Command) {
-	cmd.Flags().BoolVar(&f.covers, "covers", true, "Incluir a capa (cover.jpg) do anime e a de cada temporada nas pastas deles")
+	cmd.Flags().BoolVar(&f.covers, "covers", true, "Incluir a capa (cover.jpg) do anime, a de cada temporada e a de cada álbum da OST sem imagem")
 	cmd.Flags().BoolVar(&f.noCovers, "no-covers", false, "Não incluir capas junto aos arquivos")
 	cmd.Flags().BoolVar(&f.ost, "ost", false, "Baixar/incluir também a OST do anime quando disponível")
 	cmd.Flags().BoolVar(&f.noOST, "no-ost", false, "Não incluir OST junto ao anime")
@@ -1692,6 +1693,12 @@ func newCoversCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "covers [caminhos...]",
 		Short: "Baixa apenas as capas (cover.jpg) para Anitsu, World Cloud, Nyaa/AnimeTosho, local ou remoto (.tar.enc / rclone)",
+		Long: `Salva a capa do anime e a de cada temporada.
+
+Os álbuns da OST que não têm imagem ganham a sua ao lado das músicas: a que
+estiver perto, a da loja da Apple, ou a da temporada ou do anime. Para o que
+já foi baixado, dê a pasta: anicli covers "local:<pasta>". Os que ficaram com
+a capa do anime são procurados de novo.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			settings, _ := config.Load()
@@ -1706,14 +1713,19 @@ func newCoversCmd() *cobra.Command {
 			if len(entries) == 0 {
 				return errors.New("nenhum catálogo disponível para buscar capas")
 			}
-			saved, err := transfer.DownloadCoversOnly(ctx, targets, entries, outDir, func(done, total int, name string) {
-				fmt.Fprintf(os.Stderr, "\rCapas [%d/%d] %s", done, total, truncateStr(name, 40))
+			var client *anitsu.Client
+			if slices.ContainsFunc(targets, transfer.IsOST) {
+				client = tryOptionalAnitsuClient(ctx)
+			}
+			progress := newLineProgress(os.Stderr, false)
+			saved, err := transfer.DownloadCoversOnly(ctx, client, targets, entries, outDir, func(done, total int, name string) {
+				progress(fmt.Sprintf("Capas [%d/%d] %s", done, total, name))
 			})
-			fmt.Fprintln(os.Stderr)
+			progress("")
 			if err != nil {
 				return err
 			}
-			fmt.Printf("%d capa(s) salva(s) em %s.\n", saved, outDir)
+			fmt.Println(transfer.CoversSaved(saved, outDir) + ".")
 			return nil
 		},
 	}

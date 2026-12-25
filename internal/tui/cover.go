@@ -19,12 +19,14 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
 
+	"anicli-tui/internal/archive"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/seasons"
 	"anicli-tui/internal/termimg"
+	"anicli-tui/internal/transfer"
 )
 
 // ---------------------------------------------------------------------------
@@ -83,6 +85,7 @@ type coverRef struct {
 	file     string        // local image file
 	dirs     []string      // local folders probed for cover.jpg, folder.jpg…
 	hints    []string      // names matched against the catalog
+	up       *coverRef     // what to show when nothing of the above has one
 	likely   bool          // a cover almost surely exists: reserve its space while loading
 	large    bool          // fetch the large rendition (covers drawn as real images)
 }
@@ -143,6 +146,7 @@ type coverState struct {
 	idxCat, idxWS coverIndexFP
 	byFolder      map[string]catalog.Entry // lower(folder) → entry with Image
 	byMAL         map[int64]catalog.Entry
+	byName        map[string]catalog.Entry // by title, of what coverEntryForName was asked
 }
 
 func newCoverState() coverState {
@@ -342,7 +346,32 @@ func (m *Model) coverIndex() {
 			}
 		}
 	}
-	m.cover.byFolder, m.cover.byMAL = byFolder, byMAL
+	m.cover.byFolder, m.cover.byMAL, m.cover.byName = byFolder, byMAL, nil
+}
+
+// coverEntryForName finds the anime with exactly that title. Only folders of
+// OSTs need it, so its table is made once one is in focus.
+func (m *Model) coverEntryForName(name string) (catalog.Entry, bool) {
+	m.coverIndex()
+	if m.cover.byName == nil {
+		m.cover.byName = make(map[string]catalog.Entry, 4*(len(m.catAll)+len(m.wsAll)))
+		for _, src := range [][]catalog.Entry{m.catAll, m.wsAll} {
+			for _, e := range src {
+				for _, t := range e.AllTitles() {
+					if k := catalog.Normalize(t); k != "" && !hasImage(m.cover.byName[k]) {
+						m.cover.byName[k] = e
+					}
+				}
+			}
+		}
+	}
+	e := m.cover.byName[catalog.Normalize(name)]
+	return e, hasImage(e)
+}
+
+func (m *Model) isAnimeName(name string) bool {
+	_, ok := m.coverEntryForName(name)
+	return ok
 }
 
 // coverEntryForPath finds the catalog anime whose folder is p or its deepest
@@ -376,14 +405,74 @@ func entryCoverRef(e catalog.Entry) coverRef {
 func (m *Model) pathCoverRef(p string) (coverRef, bool) {
 	e, ok := m.coverEntryForPath(p)
 	if !ok {
+		return m.ostCoverRef(p)
+	}
+	if f := seasons.Folder(e, p); f != "" && seasons.Asks(e, f) {
+		return seasonCoverRef(e, f), true
+	}
+	return entryCoverRef(e), true
+}
+
+func seasonCoverRef(e catalog.Entry, season string) coverRef {
+	ref := entryCoverRef(e)
+	ref.key = "season:" + strings.ToLower(e.Folder()+"/"+season)
+	ref.seasons = []string{season}
+	return ref
+}
+
+// ostCoverRef is the artwork of what is under the cloud's OSTs, which the
+// catalog doesn't tell of: that of the anime that a folder is named after, or
+// of its season.
+func (m *Model) ostCoverRef(p string) (coverRef, bool) {
+	folders := transfer.OSTFolders(p)
+	if len(folders) == 0 {
 		return coverRef{}, false
 	}
-	ref := entryCoverRef(e)
-	if f := seasons.Folder(e, p); f != "" && seasons.Asks(e, f) {
-		ref.key = "season:" + strings.ToLower(e.Folder()+"/"+f)
-		ref.seasons = []string{f}
+	e, i := transfer.OSTAnime(folders, m.coverEntryForName)
+	if i < 0 {
+		return hintCoverRef(folders[0], folders[0]), true
 	}
-	return ref, true
+	if s := transfer.AlbumSeason(e, folders[i:]); s != "" {
+		return seasonCoverRef(e, s), true
+	}
+	return entryCoverRef(e), true
+}
+
+// folderCoverRef is the artwork of what is in a folder of this device. Episodes
+// share their anime's cover, which sits at the anime root (above season/release
+// subfolders): it is looked for up to two levels up.
+func (m *Model) folderCoverRef(dir string) coverRef {
+	ref := coverRef{key: "dir:" + dir + "|up", title: filepath.Base(dir), dirs: []string{dir}, hints: []string{filepath.Base(dir)}, up: m.ostCoverAbove(dir)}
+	for d := dir; len(ref.dirs) < 3; {
+		parent := filepath.Dir(d)
+		if parent == d {
+			break
+		}
+		if len(ref.hints) < 2 {
+			ref.hints = append(ref.hints, filepath.Base(parent))
+		}
+		ref.dirs = append(ref.dirs, parent)
+		d = parent
+	}
+	return ref
+}
+
+// ostCoverAbove is what a folder of an OST shows when it has no cover: the
+// same as its anime's folder.
+func (m *Model) ostCoverAbove(dir string) *coverRef {
+	var names []string
+	for d := dir; filepath.Dir(d) != d; d = filepath.Dir(d) {
+		names = append(names, filepath.Base(d))
+	}
+	n := transfer.OverOST(names, m.isAnimeName)
+	if n == 0 || n == len(names) {
+		return nil
+	}
+	for range n {
+		dir = filepath.Dir(dir)
+	}
+	ref := m.folderCoverRef(dir)
+	return &ref
 }
 
 func hintCoverRef(title string, hints ...string) coverRef {
@@ -466,15 +555,8 @@ func (m *Model) focusedCoverRef() coverRef {
 		if bucketFolderRe.MatchString(strings.TrimSpace(e.Name)) {
 			break
 		}
-		if e.IsArchive || e.IsDir || fileIcon(e.Name, false) == glyphVideo {
-			hints := []string{e.Name}
-			// Seasons and episodes of an uploaded anime folder fall back to
-			// the folder's name (containers are named after the anime).
-			if dir, name := remoteParent(e.RemotePath); !e.IsArchive && name != "" &&
-				!bucketFolderRe.MatchString(name) && !slices.ContainsFunc(m.settings.Remotes(), func(r string) bool { return strings.EqualFold(dir, strings.TrimRight(r, "/")) }) {
-				hints = append(hints, name)
-			}
-			return hintCoverRef(e.Name, hints...)
+		if icon := fileIcon(e.Name, false); e.IsArchive || e.IsDir || icon == glyphVideo || icon == glyphAudio {
+			return m.remoteCoverRef(e)
 		}
 
 	case TabLocal:
@@ -482,31 +564,53 @@ func (m *Model) focusedCoverRef() coverRef {
 			break
 		}
 		e := m.localVis[m.localCur]
+		var ref coverRef
 		switch {
 		case e.IsDir:
-			return coverRef{key: "dir:" + e.Path, title: e.Name, dirs: []string{e.Path}, hints: []string{e.Name}}
+			ref = coverRef{key: "dir:" + e.Path, title: e.Name, dirs: []string{e.Path}, hints: []string{e.Name}, up: m.ostCoverAbove(e.Path)}
 		case fileIcon(e.Name, false) == glyphImage:
 			return coverRef{key: "file:" + e.Path, title: e.Name, file: e.Path, likely: true}
 		case m.localDir != "":
-			// Episodes share their anime's cover, which sits at the anime
-			// root (above season/release subfolders): probe two levels up.
-			dirs := []string{m.localDir}
-			hints := []string{filepath.Base(m.localDir)}
-			for d := m.localDir; len(dirs) < 3; {
-				parent := filepath.Dir(d)
-				if parent == d {
-					break
-				}
-				if len(hints) < 2 {
-					hints = append(hints, filepath.Base(parent))
-				}
-				dirs = append(dirs, parent)
-				d = parent
-			}
-			return coverRef{key: "dir:" + m.localDir + "|up", title: filepath.Base(m.localDir), dirs: dirs, hints: hints}
+			ref = m.folderCoverRef(m.localDir)
 		}
+		if ref.key != "" && m.localCovers > 0 { // it may have got another one since
+			ref.key += fmt.Sprintf("#%d", m.localCovers)
+		}
+		return ref
 	}
 	return coverRef{}
+}
+
+// remoteCoverRef is the artwork of an item of a remote, by its name and those
+// of the folders over it.
+func (m *Model) remoteCoverRef(e archive.RemoteEntry) coverRef {
+	names := []string{e.Name} // up to the anime's folder
+	for p := e.RemotePath; ; {
+		dir, name := remoteParent(p)
+		if name == "" || bucketFolderRe.MatchString(name) || slices.ContainsFunc(m.settings.Remotes(), func(r string) bool { return strings.EqualFold(dir, strings.TrimRight(r, "/")) }) {
+			break
+		}
+		names, p = append(names, name), dir
+	}
+	switch {
+	case e.IsArchive: // named after the anime
+		names = names[:1]
+	case !e.IsDir && fileIcon(e.Name, false) == glyphAudio: // a song has its album's
+		if names = names[1:]; len(names) == 0 {
+			return coverRef{}
+		}
+	}
+	// Seasons and episodes of an uploaded anime folder fall back to its name.
+	ref := hintCoverRef(names[0], names[:min(2, len(names))]...)
+	if n := transfer.OverOST(names, m.isAnimeName); n > 0 && n < len(names) { // and what is in its OST
+		var above []string
+		if i := slices.IndexFunc(names[:n], func(f string) bool { return seasons.Named([]string{f}) != "" }); i >= 0 {
+			above = names[i : i+1]
+		}
+		up := hintCoverRef(names[n], slices.Concat(above, names[n:min(n+2, len(names))])...)
+		ref.up, ref.key = &up, "hint:"+strings.ToLower(strings.Join(names, "/"))
+	}
+	return ref
 }
 
 // remoteParent splits off the folder holding an rclone path:
@@ -648,6 +752,11 @@ func fetchCoverData(ctx context.Context, ref coverRef, sources [][]catalog.Entry
 				return data, nonEmptyStr(e.Title, e.Name), err
 			}
 		}
+	}
+	if ref.up != nil {
+		up := *ref.up
+		up.large = ref.large
+		return fetchCoverData(ctx, up, sources)
 	}
 	return nil, "", errNoCover
 }

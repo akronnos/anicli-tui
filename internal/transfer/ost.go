@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -21,9 +23,12 @@ import (
 type PlanExtrasOptions struct {
 	Client        *anitsu.Client
 	Catalog       []catalog.Entry
-	OSTCatalog    []catalog.Entry // optional preloaded OST index; loaded/cached when nil
-	SearchHints   []string        // optional extra anime title hints (e.g. archive filename stem)
-	ItemPaths     []string        // optional known file/folder RelPaths for per-season OST placement
+	OSTCatalog    []catalog.Entry     // optional preloaded OST index; loaded/cached when nil
+	SearchHints   []string            // optional extra anime title hints (e.g. archive filename stem)
+	ItemPaths     []string            // optional known file/folder RelPaths for per-season OST placement
+	Others        []paths.PlannedItem // what else goes to the same place, besides the plan
+	Dest          string              // folder of this device where that is; songs of ItemPaths are there already
+	onlyCovers    bool                // nothing else waits for them
 	IncludeCovers bool
 	IncludeOST    bool
 	OnStatus      func(string)
@@ -38,10 +43,19 @@ func BuildPlanWithExtras(
 	opts PlanExtrasOptions,
 ) paths.Plan {
 	plan := BuildPlanWithCovers(ctx, files, opts.Catalog, opts.IncludeCovers, opts.OnStatus)
-	if !opts.IncludeOST || opts.Client == nil || opts.Client.IsPublicOnly() || len(files) == 0 {
+	if opts.IncludeOST && opts.Client != nil && !opts.Client.IsPublicOnly() && len(files) > 0 {
+		plan = attachMatchedOSTs(ctx, plan, files, opts)
+	}
+	if !opts.IncludeCovers || !slices.ContainsFunc(plan.Items, func(it paths.PlannedItem) bool { return isSong(it.RelPath) }) {
 		return plan
 	}
-	return attachMatchedOSTs(ctx, plan, files, opts)
+	var at []animeAt
+	for _, t := range collectAnimeOSTTargets(plan, files, opts.Catalog) {
+		if t.catalogEntry != nil {
+			at = append(at, animeAt{resolvePlacementRel(t.placementFolder), *t.catalogEntry})
+		}
+	}
+	return attachOSTCovers(ctx, plan, at, nil, opts)
 }
 
 type animeOSTTarget struct {
@@ -101,6 +115,11 @@ func AttachCatalogExtrasToPlan(
 			plan = attachMatchedOSTsForTargets(ctx, plan, targets, opts)
 		}
 	}
+	var at []animeAt
+	if matchedCatalog != nil {
+		at = []animeAt{{safeRoot, *matchedCatalog}}
+	}
+	plan = attachOSTCovers(ctx, plan, at, []string{safeRoot}, opts)
 
 	paths.SortPlanned(plan.Items)
 	return plan
@@ -186,6 +205,7 @@ func AttachExtrasForRoots(
 	if len(ostTargets) > 0 {
 		plan = attachMatchedOSTsForTargets(ctx, plan, ostTargets, opts)
 	}
+	plan = attachOSTCovers(ctx, plan, covered, slices.Collect(maps.Keys(seenRoots)), opts)
 	if plan.CommonDirName == "" && len(roots) == 1 {
 		plan.CommonDirName = path.Base(cleanSlashRel(roots[0]))
 	}
@@ -337,7 +357,7 @@ func DownloadExtrasOnly(
 	if len(roots) == 0 {
 		return 0, errors.New("nenhum anime válido informado para baixar extras")
 	}
-	opts.Client = client
+	opts.Client, opts.Dest = client, dlOpts.DestDir
 	opts.ItemPaths = append(append([]string(nil), opts.ItemPaths...), collectExtraTargetItemPaths(targets)...)
 	plan := AttachExtrasForRoots(ctx, paths.Plan{}, roots, hintsByRoot, opts)
 	if len(plan.Items) == 0 {
@@ -810,6 +830,12 @@ func inferAnimeFolderFromSegments(segs []string) string {
 		return ""
 	}
 	return strings.Join(dirSegs[:idx+1], "/")
+}
+
+// IsOST tells if a target is an OST of the cloud.
+func IsOST(target string) bool {
+	pt := paths.ParseTarget(target)
+	return pt.Kind == paths.TargetAnitsu && isUnderOSTRootPath(pt.AnitsuPath)
 }
 
 func isUnderOSTRootPath(remotePath string) bool {

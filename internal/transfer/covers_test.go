@@ -262,7 +262,7 @@ func TestDownloadSeasonCovers(t *testing.T) {
 	const r = "Animes/Letra R/" + reZero
 	dest := t.TempDir()
 	var last string
-	saved, err := transfer.DownloadCoversOnly(t.Context(), []string{
+	saved, err := transfer.DownloadCoversOnly(t.Context(), nil, []string{
 		r + "/" + reZero2, r + "/" + reZero3 + "/ep1.mkv", "Animes/Letra C/CLANNAD/CLANNAD After Story.mkv",
 		"gdrive:Animes/Letra C/CLANNAD 2nd Season",
 	}, entries, dest, func(done, total int, name string) { last = fmt.Sprintf("%d/%d", done, total) })
@@ -271,13 +271,13 @@ func TestDownloadSeasonCovers(t *testing.T) {
 	}
 	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
 	aniList.Requests.Store(0)
-	if saved, err := transfer.DownloadCoversOnly(t.Context(), []string{"Animes/Letra C/CLANNAD/CLANNAD After Story.mkv"}, entries, dest, nil); err != nil || saved != 1 || aniList.Requests.Load() != 0 {
+	if saved, err := transfer.DownloadCoversOnly(t.Context(), nil, []string{"Animes/Letra C/CLANNAD/CLANNAD After Story.mkv"}, entries, dest, nil); err != nil || saved != 1 || aniList.Requests.Load() != 0 {
 		t.Errorf("of a file: saved %d, asked AniList %d times, %v", saved, aniList.Requests.Load(), err)
 	}
 	for i := range entries {
 		entries[i].Image = ""
 	}
-	if _, err := transfer.DownloadCoversOnly(t.Context(), []string{r}, entries, dest, nil); err == nil {
+	if _, err := transfer.DownloadCoversOnly(t.Context(), nil, []string{r}, entries, dest, nil); err == nil {
 		t.Error("found a cover for an anime without one")
 	}
 	got := map[string]string{}

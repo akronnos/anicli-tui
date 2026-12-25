@@ -1906,7 +1906,7 @@ func TestDownloadCoversAndExtrasForRemoteAndPlainTargets(t *testing.T) {
 		"remote:gdrive:Animes/Letra N/No_Game_No_Life.tar.enc",
 		"gdrive:Animes/Letra T/Tenki no Ko",
 	}
-	savedCovers, err := transfer.DownloadCoversOnly(context.Background(), targets, entries, coversOut, nil)
+	savedCovers, err := transfer.DownloadCoversOnly(context.Background(), nil, targets, entries, coversOut, nil)
 	if err != nil {
 		t.Fatalf("DownloadCoversOnly remote failed: %v", err)
 	}
@@ -1934,8 +1934,13 @@ func TestDownloadCoversAndExtrasForRemoteAndPlainTargets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DownloadExtrasOnly remote failed: %v", err)
 	}
-	if savedExtras != 4 {
-		t.Fatalf("savedExtras = %d, want 4", savedExtras)
+	if savedExtras != 6 {
+		t.Fatalf("savedExtras = %d, want 6", savedExtras)
+	}
+	for rel, want := range map[string][]byte{"No Game No Life/OST/cover.jpg": ngnlCover, "Tenki no Ko/OST/cover.jpg": tenkiCover} {
+		if got, err := os.ReadFile(filepath.Join(extrasOut, rel)); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s: %q, %v", rel, got, err)
+		}
 	}
 	if got, gerr := os.ReadFile(filepath.Join(extrasOut, "No Game No Life", "OST", "01.flac")); gerr != nil || !bytes.Equal(got, ngnlTrack) {
 		t.Fatalf("NGNL OST mismatch: err=%v got=%q", gerr, got)

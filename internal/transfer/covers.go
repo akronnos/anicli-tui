@@ -3,6 +3,7 @@ package transfer
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -284,11 +285,22 @@ func BuildPlanWithCovers(
 	return paths.BuildPlanWithFolders(append(items, covers...), knownFolders)
 }
 
+// CoversSaved says how DownloadCoversOnly ended.
+func CoversSaved(n int, destDir string) string {
+	if n == 0 {
+		return "Nada a salvar: os álbuns já têm capa"
+	}
+	return fmt.Sprintf("%d capa(s) salva(s) em %s", n, destDir)
+}
+
 // DownloadCoversOnly fetches cover images standalone for the given remote paths
 // (anime folders, files, or catalog paths) and writes them under destDir preserving
-// the LCA folder structure.
+// the LCA folder structure. The OSTs among them, and those that are on this
+// device already, get theirs next to the songs; client lists the cloud's. It
+// saves none, without an error, when all of these have one.
 func DownloadCoversOnly(
 	ctx context.Context,
+	client *anitsu.Client,
 	remoteTargets []string,
 	entries []catalog.Entry,
 	destDir string,
@@ -315,6 +327,10 @@ func DownloadCoversOnly(
 	}
 	list := artworkFor(ctx, at, files)
 	ofCloud := len(list) // the folders of the rest are where they go
+	places := make([]animeAt, 0, len(at))
+	for _, a := range at {
+		places = append(places, animeAt{resolvePlacementRel(a.dir), a.entry})
+	}
 	for _, art := range list {
 		items = append(items, paths.PlannedItem{RemotePath: art.path(), IsCover: true})
 	}
@@ -322,9 +338,10 @@ func DownloadCoversOnly(
 	// Fallback title/hint matching for remote .tar.enc, plain rclone dirs,
 	// local folders, Nyaa sources, or renamed Anitsu paths not matching by exact path.
 	var fallbackTargets []string
+	book := songBook{entries: entries}
 	for _, raw := range remoteTargets {
 		pt := paths.ParseTarget(raw)
-		if pt.Kind == paths.TargetDir {
+		if pt.Kind == paths.TargetDir || pt.Kind == paths.TargetLocal && book.ofOST(pt.LocalPath) {
 			continue
 		}
 		if pt.Kind == paths.TargetAnitsu && !strings.Contains(pt.AnitsuPath, ":") || paths.IsWorldsubTarget(raw) {
@@ -349,6 +366,10 @@ func DownloadCoversOnly(
 		for _, root := range roots {
 			hints := append([]string{root, path.Base(root)}, hintsByRoot[root]...)
 			e, ok := catalog.MatchByHints(hints, entries)
+			if ost, _, _ := strings.Cut(root, "/"); slices.ContainsFunc(hints, isUnderOSTRootPath) {
+				root = ost // its albums get their own
+			}
+			places = append(places, animeAt{root, e})
 			if !ok || strings.TrimSpace(e.Image) == "" {
 				continue
 			}
@@ -362,10 +383,6 @@ func DownloadCoversOnly(
 		list = append(list, artworkFor(ctx, extra, nil)...)
 	}
 
-	if len(list) == 0 {
-		return 0, fmt.Errorf("nenhuma capa encontrada no catálogo para os caminhos informados")
-	}
-
 	plan := paths.BuildPlanWithFolders(items, folders)
 	relByRemote := make(map[string]string, len(plan.Items))
 	for _, it := range plan.Items {
@@ -373,55 +390,72 @@ func DownloadCoversOnly(
 	}
 
 	var (
-		saved int
-		mu    sync.Mutex
-		wg    sync.WaitGroup
-		sem   = make(chan struct{}, 6)
-		done  int
+		saved  int
+		failed error // why one wasn't
+		mu     sync.Mutex
+		wg     sync.WaitGroup
+		sem    = make(chan struct{}, 6)
+		done   int
 	)
 	total := len(list)
 	for i, art := range list {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			select {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-ctx.Done():
 				return
 			}
-			data, err := art.fetch(ctx)
-			if err != nil || len(data) == 0 {
-				mu.Lock()
-				done++
-				if onProgress != nil {
-					onProgress(done, total, art.title)
-				}
-				mu.Unlock()
-				return
-			}
 			rel := art.path()
 			if i < ofCloud {
 				rel = relByRemote[rel]
 			}
-			dest := paths.LocalPath(destDir, rel)
-			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err == nil {
-				if err := os.WriteFile(dest, data, 0o644); err == nil {
-					mu.Lock()
-					saved++
-					mu.Unlock()
+			data, err := art.fetch(ctx)
+			if err == nil {
+				dest := paths.LocalPath(destDir, rel)
+				if err = os.MkdirAll(filepath.Dir(dest), 0o755); err == nil {
+					err = os.WriteFile(dest, data, 0o644)
 				}
 			}
 			mu.Lock()
-			done++
+			defer mu.Unlock()
+			if done++; err == nil {
+				saved++
+			} else {
+				rel, failed = art.title, err
+			}
 			if onProgress != nil {
 				onProgress(done, total, rel)
 			}
-			mu.Unlock()
-		}()
+		})
 	}
 	wg.Wait()
-	return saved, ctx.Err()
+
+	n, covered, err := saveOSTCovers(ctx, remoteTargets, places, destDir, PlanExtrasOptions{
+		Client: client, Catalog: entries, IncludeCovers: true, onlyCovers: true,
+		OnStatus: func(s string) {
+			if onProgress != nil {
+				onProgress(done, total, s)
+			}
+		},
+	})
+	if n > 0 && onProgress != nil {
+		onProgress(done+n, total+n, "OST")
+	}
+	saved += n
+	switch {
+	case ctx.Err() != nil:
+		return saved, ctx.Err()
+	case saved > 0:
+		return saved, nil
+	case err != nil:
+		return 0, err
+	case failed != nil:
+		return 0, fmt.Errorf("nenhuma capa salva: %w", failed)
+	case !covered:
+		return 0, errors.New("nenhuma capa encontrada para os caminhos informados")
+	}
+	return 0, nil
 }
 
 func isStrictAncestor(ancestor, descendant string) bool {

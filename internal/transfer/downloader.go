@@ -248,7 +248,7 @@ func downloadSingleItem(
 	// Cover image already fetched in memory.
 	if item.IsCover {
 		size := int64(len(item.CoverData))
-		if !opts.Force && HasCover(filepath.Dir(dest)) {
+		if dir := filepath.Dir(dest); !opts.Force && (HasCover(dir) || songsCovered(dir)) {
 			tracker.AddPresent(size)
 			tracker.UpdateFile(item.RelPath, size, size, "pulado", "")
 			return nil

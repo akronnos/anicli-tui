@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"anicli-tui/internal/albums"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/releases"
@@ -17,7 +18,8 @@ import (
 // TestMain keeps the commands away from the user's settings, account and
 // cache. A small catalog is there already, so that none is downloaded.
 func TestMain(m *testing.M) {
-	nyaa.NoSwarms = true                 // nobody on the network is asked for what tests make up
+	nyaa.NoSwarms = true // nobody on the network is asked for what tests make up
+	albums.APIURL = "http://127.0.0.1:1"
 	if os.Getenv("ANICLI_TESTS") != "" { // started by a test, whose folder it has
 		os.Exit(m.Run())
 	}

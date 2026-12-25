@@ -1526,9 +1526,10 @@ func TestRemoteRestoreDownloadMixedAndStreamMixedWithCoversAndOST(t *testing.T) 
 		t.Fatalf("ExtractedRoots = %v, want [No Game No Life]", resRest.ExtractedRoots)
 	}
 	for rel, want := range map[string][]byte{
-		"No Game No Life/ep01.mkv":    epData,
-		"No Game No Life/cover.jpg":   ngnlCover,
-		"No Game No Life/OST/01.flac": ngnlTrack,
+		"No Game No Life/ep01.mkv":      epData,
+		"No Game No Life/cover.jpg":     ngnlCover,
+		"No Game No Life/OST/01.flac":   ngnlTrack,
+		"No Game No Life/OST/cover.jpg": ngnlCover,
 	} {
 		got, gerr := os.ReadFile(filepath.Join(restOut, filepath.FromSlash(rel)))
 		if gerr != nil || !bytes.Equal(got, want) {
@@ -1536,7 +1537,7 @@ func TestRemoteRestoreDownloadMixedAndStreamMixedWithCoversAndOST(t *testing.T) 
 		}
 	}
 
-	// An OST that doesn't fit is left out, but not the cover, and that is told.
+	// An OST that doesn't fit is left out, but not the covers, and that is told.
 	small := t.TempDir()
 	smallDisk(t, small, 4096*int64((len(epData)+4095)/4096)) // the episode; covers aren't counted
 	tracker := transfer.NewTracker("t", nil)
@@ -1545,7 +1546,7 @@ func TestRemoteRestoreDownloadMixedAndStreamMixedWithCoversAndOST(t *testing.T) 
 	}); err != nil {
 		t.Fatalf("Restore without room for the OST failed: %v", err)
 	}
-	if got := names(readTree(t, small)); got != "No Game No Life/cover.jpg No Game No Life/ep01.mkv" {
+	if got := names(readTree(t, small)); got != "No Game No Life/OST/cover.jpg No Game No Life/cover.jpg No Game No Life/ep01.mkv" {
 		t.Errorf("without room for the OST: %s", got)
 	}
 	if w := tracker.Snapshot().Warnings; len(w) != 1 || !strings.HasPrefix(w[0], "Capa/OST parcial: não cabe") {

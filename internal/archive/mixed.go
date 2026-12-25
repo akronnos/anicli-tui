@@ -588,7 +588,7 @@ func resolveAnitsuMixedPlan(
 			if destRoot == "" {
 				destRoot = paths.CleanDestOverride(ot.DestOverride)
 			}
-			if destRoot == "" || (entryPtr == nil && !includeOST) {
+			if destRoot == "" || (entryPtr == nil && !includeOST && !transfer.IsOST(ot.AnitsuPath)) { // its albums tell of what they are
 				continue
 			}
 			rootKey := strings.ToLower(destRoot)
@@ -1101,6 +1101,8 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 				Client:        client,
 				Catalog:       opts.Catalog,
 				ItemPaths:     dlItemPaths,
+				Others:        combined.Items,
+				Dest:          destDir,
 				IncludeCovers: opts.IncludeCovers,
 				IncludeOST:    opts.IncludeOST,
 				OnStatus: func(s string) {

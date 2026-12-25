@@ -1412,6 +1412,7 @@ func downloadPlanExtrasLocal(
 		Client:        client,
 		Catalog:       cat,
 		ItemPaths:     itemPaths,
+		Dest:          absDest,
 		IncludeCovers: includeCovers,
 		IncludeOST:    includeOST,
 		OnStatus: func(s string) {

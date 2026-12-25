@@ -82,7 +82,10 @@ func (m *Model) relistLocal() {
 }
 
 func (m *Model) loadLocalDir(dir, focusName string) {
-	m.localJobs = m.jobsFinished.Load()
+	if n := m.jobsFinished.Load(); n != m.localJobs {
+		m.localJobs = n
+		m.localCovers++
+	}
 	expanded := paths.ExpandLocalPath(dir)
 	if expanded == "" {
 		expanded = m.defaultLocalStartDir()
@@ -349,6 +352,7 @@ func (m *Model) handleLocalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.filterInput.SetValue("")
 		m.loadLocalDir(m.defaultLocalStartDir(), "")
 	case "u", "r":
+		m.localCovers++
 		m.reloadLocal()
 	case "f":
 		m.filterActive = true
