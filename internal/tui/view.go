@@ -1117,6 +1117,9 @@ func (m *Model) viewModal(w, h int) string {
 	case ModalSecond:
 		return m.viewSecondModal(w, h, boxW, innerW)
 
+	case ModalReleases:
+		return m.viewReleasesModal(w, h, boxW, innerW)
+
 	case ModalCover:
 		return m.viewCoverModal(w, h)
 
@@ -1228,12 +1231,7 @@ func (m *Model) viewModal(w, h int) string {
 			if cached := m.nyaaTitleCache[m.streamTargets[0]]; cached != "" {
 				singleName = cached
 			}
-			for si, ln := range strings.Split(wrapHard(singleName, innerW), "\n") {
-				if si >= 3 {
-					break
-				}
-				lines = append(lines, styleRowNormal.Render(ln))
-			}
+			lines = append(lines, wrapped(styleRowNormal, singleName, innerW, 6)...)
 		}
 		if m.streamReencode {
 			lines = append(lines, m.roomLines(innerW)...)

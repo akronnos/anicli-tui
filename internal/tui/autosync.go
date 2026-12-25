@@ -168,6 +168,7 @@ func (m *Model) viewLeavingModal(w, h, boxW, innerW int) string {
 // takeSynced has the TUI go by what a sync changed on this device.
 func (m *Model) takeSynced() tea.Cmd {
 	m.refreshWatch()
+	m.refreshReleases()
 	if s, err := config.Load(); err == nil {
 		m.takeSettings(s)
 	}

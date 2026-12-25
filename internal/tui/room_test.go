@@ -508,6 +508,7 @@ func TestUploadWindowTellsWhatWaitsHere(t *testing.T) {
 			t.Errorf("%s:\n%s", name, screen(m))
 		}
 	}
+	m.settings.TempRemote = "" // whichever came last
 	smallDisk(t, temp, 3*gib)
 	m.room = roomState{}
 	seeRoom(t, m)

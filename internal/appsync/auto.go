@@ -13,8 +13,8 @@ import (
 )
 
 // Syncs that nobody asks for go where the last one by hand went, and carry
-// what that one did: lists, settings and what was watched. They merge, which
-// never asks anything.
+// what that one did: lists, settings and all that is added up. They merge,
+// which never asks anything.
 //
 // The sessions stay out. A login renews itself with a code that works once,
 // so devices that keep handing theirs to each other end up all logged out.
@@ -48,6 +48,7 @@ func automatic(s config.Settings, st SyncState) (Options, error) {
 		IncludeSettings: !slices.Contains(st.Without, KindSettings) && st.ItemHashes["settings"] != "",
 		IncludeLists:    !slices.Contains(st.Without, KindList),
 		IncludeWatched:  !slices.Contains(st.Without, KindWatched),
+		IncludeReleases: !slices.Contains(st.Without, KindReleases),
 		automatic:       true,
 	}, nil
 }
@@ -74,8 +75,10 @@ func changedHere(opts Options, s config.Settings, st SyncState) (string, error) 
 			differs(k, st.ItemHashes[k], hashIfPresent(data, ok))
 		}
 	}
-	if opts.IncludeWatched && (st.Watched != "" || len(b.Watched) > 0) {
-		differs(watchedKey, st.Watched, sha256Hex(b.Watched))
+	for _, sum := range sums {
+		if was, data := st.Sums[sum.kind], b.Sums[sum.kind]; opts.includes(sum.kind) && (was != "" || len(data) > 0) {
+			differs(sum.file, was, sha256Hex(data))
+		}
 	}
 	if news == nil {
 		return "", nil
@@ -212,7 +215,8 @@ func (r Report) Brought() string {
 	if !r.Pulled {
 		return ""
 	}
-	lists, settings, watched := 0, false, false
+	lists, settings := 0, false
+	var what []string
 	for _, it := range r.Items {
 		if it.Action != ActionPull && it.Action != ActionMerge && it.Action != ActionDeleteLocal {
 			continue
@@ -222,13 +226,11 @@ func (r Report) Brought() string {
 			lists++
 		case KindSettings:
 			settings = true
-		case KindWatched:
-			watched = true
+		default:
+			if i := slices.IndexFunc(sums, func(s sum) bool { return s.kind == it.Kind }); i >= 0 {
+				what = append(what, sums[i].brief)
+			}
 		}
-	}
-	var what []string
-	if watched {
-		what = append(what, "o que você assistiu")
 	}
 	if lists > 0 {
 		what = append(what, fmt.Sprintf("%d lista(s)", lists))

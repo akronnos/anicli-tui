@@ -513,6 +513,14 @@ func FetchDetails(ctx context.Context, hc *http.Client, id int64) (Details, erro
 
 // --- HTTP -----------------------------------------------------------------
 
+// HTTPError is an answer that isn't what was asked for.
+type HTTPError struct {
+	Code int
+	URL  string
+}
+
+func (e *HTTPError) Error() string { return fmt.Sprintf("HTTP %d (%s)", e.Code, e.URL) }
+
 // get fetches reqURL with Go's default User-Agent: no client or user
 // details go to AnimeTosho.
 func get(ctx context.Context, hc *http.Client, reqURL string, timeout time.Duration, limit int64, accept string) ([]byte, error) {
@@ -535,7 +543,7 @@ func get(ctx context.Context, hc *http.Client, reqURL string, timeout time.Durat
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		return nil, fmt.Errorf("HTTP %d (%s)", resp.StatusCode, reqURL)
+		return nil, &HTTPError{Code: resp.StatusCode, URL: reqURL}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {

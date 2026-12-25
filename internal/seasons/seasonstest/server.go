@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -30,7 +32,7 @@ func Serve(t testing.TB, apiURL *string, covers ...func(id int64) string) *Serve
 	}
 	var node func(id int64, steps int) map[string]any
 	node = func(id int64, steps int) map[string]any {
-		out := map[string]any{"type": "ANIME"}
+		out := map[string]any{"type": "ANIME", "id": AniList(id)}
 		for k, v := range known[id] {
 			if k != "rel" {
 				out[k] = v
@@ -62,13 +64,19 @@ func Serve(t testing.TB, apiURL *string, covers ...func(id int64) string) *Serve
 		}
 		var q struct {
 			Variables struct {
-				IDs []int64 `json:"ids"`
+				IDs  []int64 `json:"ids"`
+				Text string  `json:"text"`
 			} `json:"variables"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
 			t.Error(err)
 		}
 		found := []any{}
+		if q.Variables.Text != "" {
+			for _, id := range named(known, q.Variables.Text) {
+				found = append(found, node(id, 0))
+			}
+		}
 		for _, id := range q.Variables.IDs {
 			if known[id] != nil {
 				found = append(found, node(id, 2))
@@ -80,4 +88,33 @@ func Serve(t testing.TB, apiURL *string, covers ...func(id int64) string) *Serve
 	*apiURL = srv.URL
 	t.Cleanup(func() { *apiURL = old; srv.Close() })
 	return s
+}
+
+// AniList is the number that the anime with a MyAnimeList one has here. The
+// real ones weren't kept.
+func AniList(malID int64) int64 { return malID + 1_000_000 }
+
+// named are the anime with all the words of text in a title, the shortest
+// title first.
+func named(known map[int64]map[string]any, text string) (ids []int64) {
+	length := make(map[int64]int)
+	for id, a := range known {
+		title, _ := a["title"].(map[string]any)
+		for _, t := range title {
+			t, _ := t.(string)
+			if !slices.ContainsFunc(strings.Fields(strings.ToLower(text)), func(w string) bool { return !strings.Contains(strings.ToLower(t), w) }) && (length[id] == 0 || len(t) < length[id]) {
+				length[id] = len(t)
+			}
+		}
+		if length[id] > 0 {
+			ids = append(ids, id)
+		}
+	}
+	slices.SortFunc(ids, func(a, b int64) int {
+		if length[a] != length[b] {
+			return length[a] - length[b]
+		}
+		return int(a - b)
+	})
+	return ids
 }

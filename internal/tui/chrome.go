@@ -35,6 +35,7 @@ type frameInfo struct {
 	tabSlots   []tabSlot
 	selBadge   [2]int // header "● N" chip x-range (x1 == 0: none)
 	muxBadge   [2]int // header "mux" chip x-range (x1 == 0: none)
+	relBadge   [2]int // header "saiu" chip x-range (x1 == 0: none)
 	miniY      int
 	footerY    int
 	footerHits []hitZone
@@ -250,6 +251,16 @@ func (m *Model) viewHeader(w int) string {
 		x0 := ansi.StringWidth(left) + 1
 		left += bar.Render(" ") + chip
 		m.frame.muxBadge = [2]int{x0, x0 + ansi.StringWidth(chip)}
+	}
+	if n := m.releases.news; n > 0 && m.modal != ModalReleases { // releases that were waited for came out
+		x0 := ansi.StringWidth(left) + 1
+		label := " saiu "
+		if n > 1 {
+			label = fmt.Sprintf(" saíram %d ", n)
+		}
+		chip := styleBadgeSel.Render(label)
+		left += bar.Render(" ") + chip
+		m.frame.relBadge = [2]int{x0, x0 + ansi.StringWidth(chip)}
 	}
 
 	user := strings.TrimSpace(m.userName)
@@ -605,6 +616,7 @@ func (m *Model) isAnimating() bool {
 		(m.modal == ModalDelete && (m.del.found == nil || m.del.total > 0)) ||
 		(m.modal == ModalTrash && (m.trash.found == nil || m.trash.going != "" || m.trash.found.stage != trashTold)) ||
 		(m.modal == ModalMove && m.move.found == nil) || (m.modal == ModalSecond && m.second.found == nil) || m.modal == ModalLeaving ||
+		(m.modal == ModalReleases && (m.releases.busy || m.releases.add.busy || m.releases.add.adding)) ||
 		(m.modal == ModalCover && len(m.cover.loading) > 0) // viewer spinner
 }
 

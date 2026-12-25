@@ -530,7 +530,7 @@ func (m *Model) openMALEditFromCurrentTab() {
 
 func (m *Model) handleMALKey(key string) (tea.Model, tea.Cmd) {
 	if !m.malConnected {
-		if key == "enter" || key == "L" || key == "l" {
+		if key == "enter" || key == "l" {
 			m.openMALLoginModal()
 		}
 		return m, nil
@@ -611,8 +611,6 @@ func (m *Model) handleMALKey(key string) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.cmdLoadCloudFolders(true))
 		}
 		return m, tea.Batch(cmds...)
-	case "L":
-		m.openMALLoginModal()
 	case "m":
 		m.openMALEditFromCurrentTab()
 	case " ":

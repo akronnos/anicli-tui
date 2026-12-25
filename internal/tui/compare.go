@@ -266,7 +266,7 @@ func (m *Model) stopCompare() {
 }
 
 func (m *Model) closeCompare() {
-	m.modal = ModalNone
+	m.goBack()
 	if n := m.compare.reading(); n > 0 {
 		m.setToast("Lendo ao fundo · F mostra", false)
 	}

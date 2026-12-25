@@ -95,7 +95,7 @@ func (d *syncing) sent(anime string) bool {
 	if err != nil {
 		d.t.Fatal(err)
 	}
-	return strings.Contains(string(b.Watched), anime)
+	return strings.Contains(string(b.Sums[appsync.KindWatched]), anime)
 }
 
 // ago has the last sync of the device that is on be so long ago.

@@ -341,16 +341,16 @@ func TestSyncWindowRemembersWhatWasLeftOut(t *testing.T) {
 	d.add()
 	m := d.open(0)
 	m.openAppSyncModal(false)
-	if !m.syncLists || !m.syncSettings || !m.syncSessions || !m.syncWatched {
+	if !m.syncLists || !m.syncSettings || !m.syncSessions || !m.syncWatched || !m.syncReleases {
 		t.Error("leaves something out by itself")
 	}
-	m.syncSessions, m.syncWatched = false, false
+	m.syncSessions, m.syncWatched, m.syncReleases = false, false, false
 	m.Update(m.startAppSyncCmd("", "segredo")())
 	if strings.Contains(m.statusMsg, "sozinho") {
 		t.Errorf("it did so before, but says %q", m.statusMsg)
 	}
 	m.openAppSyncModal(false)
-	if !m.syncLists || !m.syncSettings || m.syncSessions || m.syncWatched {
+	if !m.syncLists || !m.syncSettings || m.syncSessions || m.syncWatched || m.syncReleases {
 		t.Error("forgot what was left out")
 	}
 }

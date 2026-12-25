@@ -92,7 +92,8 @@ func backupModel(t *testing.T, w, h int) *Model {
 	return m
 }
 
-// follow runs cmd and whatever comes of it, but the clock.
+// follow runs cmd and whatever comes of it, but the clock and the cursor's
+// blinking.
 func follow(m *Model, cmd tea.Cmd) {
 	if cmd == nil {
 		return
@@ -104,6 +105,9 @@ func follow(m *Model, cmd tea.Cmd) {
 			follow(m, c)
 		}
 	default:
+		if strings.HasPrefix(fmt.Sprintf("%T", msg), "cursor.") {
+			return
+		}
 		_, next := m.Update(msg)
 		follow(m, next)
 	}

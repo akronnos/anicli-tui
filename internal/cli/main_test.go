@@ -5,10 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/nyaa"
+	"anicli-tui/internal/releases"
 	"anicli-tui/internal/seasons"
+	"anicli-tui/internal/tosho"
 )
 
 // TestMain keeps the commands away from the user's settings, account and
@@ -33,7 +36,9 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	seasons.APIURL = "http://127.0.0.1:1" // tests that look seasons up serve them
+	// Tests that ask these serve them.
+	seasons.APIURL, tosho.FeedURL, releases.ArmURL, releases.AniZipURL = "http://127.0.0.1:1", "http://127.0.0.1:1", "http://127.0.0.1:1", "http://127.0.0.1:1"
+	releasePause = time.Nanosecond
 	code := 1
 	if err := catalog.SaveCache([]catalog.Entry{{ID: 1, Name: "Frieren", Path: "Animes/Letra F", Title: "Frieren"}}); err != nil {
 		fmt.Fprintln(os.Stderr, err)

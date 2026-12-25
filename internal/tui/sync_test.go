@@ -46,13 +46,13 @@ func TestSyncWhatWasWatched(t *testing.T) {
 	m.tab = TabLists
 	keys(m, "Y")
 	wantOnScreen(t, m, "[✓] O que você assistiu (Espaço)")
-	keys(m, "down", " ", "down", " ", "down", " ", "down", " ")
-	wantOnScreen(t, m, "› [ ] O que você assistiu (Espaço)", "[ ] Listas salvas (Espaço)")
+	keys(m, "down", " ", "down", " ", "down", " ", "down", " ", "down", " ")
+	wantOnScreen(t, m, "› [ ] Lançamentos esperados (Espaço)", "[ ] O que você assistiu (Espaço)", "[ ] Listas salvas (Espaço)")
 	if cmd := keys(m, "enter"); cmd != nil {
 		t.Error("synced nothing")
 	}
-	wantOnScreen(t, m, "Marque ao menos um item (Listas, Config, Sessões ou Assistidos)", "› [ ] Listas salvas")
-	keys(m, "down", "down", "down", " ", "down")
+	wantOnScreen(t, m, "Marque ao menos um item (Listas, Config, Sessões, Assistidos ou Lançamentos)", "› [ ] Listas salvas")
+	keys(m, "down", "down", "down", " ", "down", "down")
 	wantOnScreen(t, m, "[✓] O que você assistiu (Espaço)", "› Conflitos: Mesclar listas + campos")
 	keys(m, "right")
 	wantOnScreen(t, m, "› Conflitos: Local vence")
@@ -71,7 +71,7 @@ func TestSyncWhatWasWatched(t *testing.T) {
 	if len(m.watchUI.rows) != 2 {
 		t.Errorf("the list has %+v", m.watchUI.rows)
 	}
-	m.syncModeIdx, m.syncFocus = 1, 7
+	m.syncModeIdx, m.syncFocus = 1, 8
 	keys(m, " ")
 	wantOnScreen(t, m, "› [✓] Forçar sobrescrita (--force)")
 
@@ -111,7 +111,7 @@ func TestSyncWhatWasWatched(t *testing.T) {
 	}
 	b, err := appsync.DecodeBundle(raw, "senha")
 	if err == nil {
-		err = st.Import(b.Watched)
+		err = st.Import(b.Sums[appsync.KindWatched])
 	}
 	if n := len(st.Pending()); err != nil || n != 2 {
 		t.Errorf("%d watched in the remote, %v", n, err)

@@ -37,6 +37,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if m.modal != ModalNone {
 		return m.handleModalWheel(msg)
 	}
+	m.backTo = ModalNone
 
 	switch msg.Button {
 	case tea.MouseButtonWheelUp:
@@ -54,6 +55,8 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.openSelectionModal()
 		} else if f.muxBadge[1] > 0 && msg.X >= f.muxBadge[0] && msg.X < f.muxBadge[1] {
 			return m.handleKey(keyMsgFromString("M"))
+		} else if f.relBadge[1] > 0 && msg.X >= f.relBadge[0] && msg.X < f.relBadge[1] {
+			m.openReleases()
 		}
 		return m, nil
 	case msg.Y == f.tabsY:
@@ -154,6 +157,12 @@ func (m *Model) handleModalWheel(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.backup.move(-1)
 		} else {
 			m.backup.move(1)
+		}
+	case ModalReleases:
+		if up {
+			m.releases.move(-1)
+		} else {
+			m.releases.move(1)
 		}
 	case ModalCatFilter:
 		if up {

@@ -246,6 +246,9 @@ func runQueue(ctx context.Context, out, errOut io.Writer, askPassword, passwordS
 		if err == nil {
 			_ = q.Remove(j.ID)
 			fmt.Fprintf(out, "✓ %s\n", j.Label)
+			if (j.Kind == queue.Download || j.Kind == queue.Stream) && !j.WhatFits {
+				gotReleases(out, j.Targets)
+			}
 			ring(ctx, nil)
 			continue
 		}

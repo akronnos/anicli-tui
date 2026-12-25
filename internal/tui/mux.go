@@ -1575,9 +1575,7 @@ func (m *Model) muxLabel(t string) string {
 	pt := paths.ParseTarget(t)
 	switch {
 	case pt.Kind == paths.TargetNyaa:
-		if title := m.nyaaTitleCache[t]; title != "" && pt.InnerPath == "" {
-			name = title
-		}
+		name = m.targetName(t)
 	case pt.Kind != paths.TargetRemotePartial:
 		full := strings.TrimRight(strings.ReplaceAll(nonEmptyStr(pt.LocalPath, pt.AnitsuPath), "\\", "/"), "/")
 		if parent := path.Base(path.Dir(full)); parent != "." && parent != "/" {

@@ -136,7 +136,6 @@ func (m *Model) contextBinds() []keyBind {
 		if !m.malConnected {
 			return []keyBind{
 				kb("enter", "Enter", "Conectar", "Conectar conta MyAnimeList"),
-				kb("L", "L", "", "Abrir login MyAnimeList"),
 			}
 		}
 		return []keyBind{
@@ -272,6 +271,7 @@ func globalBinds() []keyBind {
 		kb("D", "D", "", "Backup: o que falta da sua lista do MAL, o que está incompleto, o que está repetido e o que não tem segunda cópia"),
 		kb("B", "B", "", "Biblioteca: ver o acervo e o backup no celular/TV (SMB ou WebDAV)"),
 		kb("W", "W", "", "Continuar assistindo: o próximo episódio do que você está vendo, e o MAL"),
+		kb("L", "L", "", "Lançamentos: o BD de uma temporada ou de um filme que você espera; o aniCLI procura e avisa quando sai"),
 		kb("N", "N", "", "Buscar torrents no Nyaa"),
 		kb("A", "A", "", "Buscar releases no AnimeTosho"),
 		kb("I", "I", "", "Ver tudo do item em foco: nome completo, e a sinopse, os gêneros e o estúdio do anime"),

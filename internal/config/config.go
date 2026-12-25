@@ -97,6 +97,10 @@ type Settings struct {
 	// AutoSync has the app sync done without asking, once it was done by
 	// hand on this device (appsync.Automatic); absent = on. Never synced.
 	AutoSync bool `json:"auto_sync"`
+	// ReleaseChecks has aniCLI look by itself, while it is open, for the
+	// releases that are waited for (package releases); absent = on. Never
+	// synced.
+	ReleaseChecks bool `json:"release_checks"`
 	// LibraryEnabled turns the library for phones and TVs (package library)
 	// on with the TUI. LibraryPort is its port (0 = the usual one) and
 	// LibraryPassword what apps sign in with, made when it is first turned
@@ -131,6 +135,7 @@ func DefaultSettings() Settings {
 		PlayerFirst:         true,
 		Sound:               true,
 		AutoSync:            true,
+		ReleaseChecks:       true,
 		IncludeOST:          false,
 		FFmpegBin:           "ffmpeg",
 		FFmpegReencode:      false,

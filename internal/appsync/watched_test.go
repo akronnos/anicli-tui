@@ -144,7 +144,7 @@ func (s *synced) change(f func(*appsync.Bundle)) {
 func (s *synced) wantRemote(want string) {
 	s.t.Helper()
 	st := watch.New(filepath.Join(s.t.TempDir(), "watch.json"), nil)
-	if err := st.Import(s.bundle().Watched); err != nil {
+	if err := st.Import(s.bundle().Sums[appsync.KindWatched]); err != nil {
 		s.t.Fatal(err)
 	}
 	if got := told(st); got != want {
@@ -164,7 +164,7 @@ func TestWatchedIsAddedUp(t *testing.T) {
 
 	s.saw(pc, 1, 24)
 	s.saw(pc, 2, 12)
-	if rep := s.sync(pc, appsync.ModeStatus, "push episódios: 2 deste"); rep.Pushed || len(s.bundle().Watched) != 0 {
+	if rep := s.sync(pc, appsync.ModeStatus, "push episódios: 2 deste"); rep.Pushed || len(s.bundle().Sums[appsync.KindWatched]) != 0 {
 		t.Error("a look at it sent something")
 	}
 	if rep := s.sync(pc, appsync.ModeMerge, "push episódios: 2 deste"); !rep.Pushed || rep.Pulled {
@@ -262,7 +262,7 @@ func TestWatchedLeftOutOfTheSync(t *testing.T) {
 	s.wantRemote("1 2")
 
 	// A version that doesn't know of it drops it: it is sent again.
-	s.change(func(b *appsync.Bundle) { b.Watched = nil })
+	s.change(func(b *appsync.Bundle) { delete(b.Sums, appsync.KindWatched) })
 	s.sync(pc, appsync.ModePull, "same", force)
 	s.want(pc, "1 2")
 	s.sync(pc, appsync.ModeMerge, "push episódios: 2 deste")
@@ -270,7 +270,7 @@ func TestWatchedLeftOutOfTheSync(t *testing.T) {
 
 	// What can't be read stops the sync before it changes anything, and is
 	// replaced by force.
-	s.change(func(b *appsync.Bundle) { b.Watched = []byte("{") })
+	s.change(func(b *appsync.Bundle) { b.Sums[appsync.KindWatched] = []byte("{") })
 	for _, mode := range []appsync.Mode{appsync.ModeMerge, appsync.ModePush, appsync.ModePull} {
 		if _, err := s.run(pc, mode); err == nil || !strings.Contains(err.Error(), "ilegível") || !strings.Contains(err.Error(), "--no-watched") {
 			t.Errorf("%s: %v", mode, err)
@@ -280,8 +280,8 @@ func TestWatchedLeftOutOfTheSync(t *testing.T) {
 		t.Error("a pull took what can't be read")
 	}
 	s.want(pc, "1 2")
-	if string(s.bundle().Watched) != "{\n" && string(s.bundle().Watched) != "{" {
-		t.Errorf("the remote has %q", s.bundle().Watched)
+	if string(s.bundle().Sums[appsync.KindWatched]) != "{\n" && string(s.bundle().Sums[appsync.KindWatched]) != "{" {
+		t.Errorf("the remote has %q", s.bundle().Sums[appsync.KindWatched])
 	}
 	s.sync(pc, appsync.ModeMerge, "", noWatched)
 	s.sync(pc, appsync.ModePush, "push episódios: 2 deste", force)

@@ -312,7 +312,7 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 		{"sync of nothing", func(m *Model) {
 			m.settings.SyncRemote, m.settings.DefaultPassword = "gdrive:AnitsuSync", "senha"
 			m.openAppSyncModal(false)
-			m.syncLists, m.syncSettings, m.syncSessions, m.syncWatched = false, false, false, false
+			m.syncLists, m.syncSettings, m.syncSessions, m.syncWatched, m.syncReleases = false, false, false, false, false
 			keys(m, "enter")
 		}},
 		{"watching, nothing to take back", func(m *Model) {

@@ -1009,7 +1009,7 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.peekCancel = nil
 		}
 		m.peekLoading = false
-		m.modal = ModalNone
+		m.goBack()
 		return m, nil
 	case "t":
 		m.modal = ModalNone

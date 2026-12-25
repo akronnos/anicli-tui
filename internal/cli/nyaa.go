@@ -273,6 +273,9 @@ func newTorrentDownloadCmd(spec torrentSiteCLI) *cobra.Command {
 				transfer.FormatElapsed(snap.Elapsed),
 				outDir,
 			)
+			if !whatFits {
+				gotReleases(os.Stdout, targets)
+			}
 			return nil
 		},
 	}
@@ -390,6 +393,7 @@ func newTorrentStreamCmd(spec torrentSiteCLI) *cobra.Command {
 				return err
 			}
 			printUpload(res)
+			gotReleases(os.Stdout, targets)
 			return nil
 		},
 	}

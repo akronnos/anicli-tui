@@ -250,7 +250,7 @@ func Search(ctx context.Context, opts SearchOptions) (SearchResult, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return SearchResult{}, fmt.Errorf("Nyaa retornou HTTP %d (%s)", resp.StatusCode, u.String())
+		return SearchResult{}, fmt.Errorf("Nyaa retornou %w", &tosho.HTTPError{Code: resp.StatusCode, URL: u.String()})
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))

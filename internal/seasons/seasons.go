@@ -3,7 +3,7 @@
 // first season's cover and episode count. AniList's public API has every
 // season, film and OVA related to an anime, which is what the folders are
 // told apart by. Answers are kept on disk. Only the anime's MyAnimeList ID is
-// sent.
+// sent, or the name that Search looks for.
 package seasons
 
 import (
@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -312,9 +313,11 @@ func ordinal(n int) string {
 
 // media is one anime of an AniList answer.
 type media struct {
+	ID        int64  `json:"id,omitempty"`
 	IDMal     int64  `json:"idMal"`
 	Type      string `json:"type,omitempty"`
 	Format    string `json:"format"`
+	Status    string `json:"status,omitempty"`
 	Episodes  int    `json:"episodes"`
 	StartDate struct {
 		Year  int `json:"year"`
@@ -323,6 +326,7 @@ type media struct {
 	Title struct {
 		Romaji  string `json:"romaji"`
 		English string `json:"english"`
+		Native  string `json:"native,omitempty"`
 	} `json:"title"`
 	Synonyms   []string `json:"synonyms"`
 	CoverImage struct {
@@ -725,11 +729,18 @@ func fetchPatiently(ctx context.Context, ids []int64, wait bool) ([]media, error
 }
 
 const relationsQuery = `query($ids:[Int]){Page(perPage:50){media(idMal_in:$ids,type:ANIME){...m relations{edges{relationType node{type ...m relations{edges{relationType node{type ...m}}}}}}}}} ` +
-	`fragment m on Media{idMal format episodes startDate{year month} title{romaji english} synonyms coverImage{large}}`
+	mediaFields
+
+const mediaFields = `fragment m on Media{id idMal format status episodes startDate{year month} title{romaji english native} synonyms coverImage{large}}`
 
 // fetch gets the anime of the MAL IDs with their relations, two steps away.
 func fetch(ctx context.Context, ids []int64) ([]media, error) {
-	body, err := json.Marshal(map[string]any{"query": relationsQuery, "variables": map[string]any{"ids": ids}})
+	return getPage(ctx, relationsQuery, map[string]any{"ids": ids})
+}
+
+// getPage gets a page of anime.
+func getPage(ctx context.Context, query string, variables map[string]any) ([]media, error) {
+	body, err := json.Marshal(map[string]any{"query": query, "variables": variables})
 	if err != nil {
 		return nil, err
 	}
@@ -741,6 +752,9 @@ func fetch(ctx context.Context, ids []int64) ([]media, error) {
 	req.Header.Set("Accept", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
+		if asked := (*url.Error)(nil); errors.As(err, &asked) {
+			err = asked.Err // the address says nothing
+		}
 		return nil, fmt.Errorf("AniList: %w", err)
 	}
 	defer resp.Body.Close()
@@ -784,7 +798,7 @@ type family struct {
 	V       int     `json:"v,omitempty"`
 }
 
-const cacheVersion = 3
+const cacheVersion = 4
 
 func (f family) expired() bool {
 	if f.V != cacheVersion {

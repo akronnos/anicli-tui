@@ -78,6 +78,7 @@ func NewRootCmd(launchTUI TUILauncher) *cobra.Command {
 		newContinueCmd(),
 		newCompareCmd(),
 		newBackupCmd(),
+		newReleasesCmd(),
 		newQueueCmd(),
 		newSyncCmd(),
 		newNyaaCmd(),
@@ -1186,6 +1187,9 @@ func newDownloadCmd() *cobra.Command {
 					transfer.FormatSpeed(snap.AvgSpeedBPS),
 					outDir,
 				)
+				if !whatFits {
+					gotReleases(os.Stdout, targets)
+				}
 				return nil
 			}
 
@@ -1481,6 +1485,7 @@ func newStreamCmd() *cobra.Command {
 					return err
 				}
 				printUpload(res)
+				gotReleases(os.Stdout, batch)
 			}
 			return nil
 		},
@@ -2063,6 +2068,7 @@ func newConfigCmd() *cobra.Command {
 				fmt.Printf("player_first      = %v\n", s.PlayerFirst)
 				fmt.Printf("sound             = %v\n", s.Sound)
 				fmt.Printf("auto_sync         = %v\n", s.AutoSync)
+				fmt.Printf("release_checks    = %v\n", s.ReleaseChecks)
 				fmt.Printf("cover_half_blocks = %v\n", s.CoverHalfBlocks)
 				coverGraphics, _ := config.NormalizeCoverGraphics(s.CoverGraphics)
 				fmt.Printf("cover_graphics    = %s\n", coverGraphics)
@@ -2189,6 +2195,12 @@ func newConfigCmd() *cobra.Command {
 						return fmt.Errorf("valor booleano inválido: %w", err)
 					}
 					s.AutoSync = b
+				case "release_checks":
+					b, err := strconv.ParseBool(val)
+					if err != nil {
+						return fmt.Errorf("valor booleano inválido: %w", err)
+					}
+					s.ReleaseChecks = b
 				case "cover_half_blocks":
 					b, err := strconv.ParseBool(val)
 					if err != nil {

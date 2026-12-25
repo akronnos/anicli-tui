@@ -225,12 +225,7 @@ func (m *Model) viewDownloadModal(w, h, boxW, innerW int) string {
 		if cached := m.nyaaTitleCache[m.dlTargets[0]]; cached != "" {
 			singleName = cached
 		}
-		for di, ln := range strings.Split(wrapHard(singleName, innerW), "\n") {
-			if di >= 3 {
-				break
-			}
-			lines = append(lines, styleRowNormal.Render(ln))
-		}
+		lines = append(lines, wrapped(styleRowNormal, singleName, innerW, 6)...)
 	}
 	lines = append(lines, m.roomLines(innerW)...)
 	lblStart := len(lines)

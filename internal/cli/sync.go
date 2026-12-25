@@ -26,6 +26,7 @@ type syncCLIOpts struct {
 	noLists       bool
 	noSessions    bool
 	noWatched     bool
+	noReleases    bool
 	force         bool
 	dryRun        bool
 	jsonOut       bool
@@ -84,6 +85,7 @@ func bindSyncFlags(cmd *cobra.Command, f *syncCLIOpts, withConflict, withForce b
 	cmd.Flags().BoolVar(&f.noLists, "no-lists", false, "Não sincronizar listas salvas")
 	cmd.Flags().BoolVar(&f.noSessions, "no-sessions", false, "Não sincronizar sessões (Anitsu / MAL)")
 	cmd.Flags().BoolVar(&f.noWatched, "no-watched", false, "Não sincronizar o que você assistiu")
+	cmd.Flags().BoolVar(&f.noReleases, "no-releases", false, "Não sincronizar os lançamentos esperados")
 	if withForce {
 		cmd.Flags().BoolVar(&f.force, "force", false, "Sobrescrever destino ignorando aviso de divergência")
 	}
@@ -132,6 +134,7 @@ func runSyncCLI(ctx context.Context, mode appsync.Mode, f syncCLIOpts) error {
 		IncludeLists:    !f.noLists,
 		IncludeSessions: !f.noSessions,
 		IncludeWatched:  !f.noWatched,
+		IncludeReleases: !f.noReleases,
 		Force:           f.force,
 		DryRun:          f.dryRun || mode == appsync.ModeStatus,
 		RcloneFlags:     f.rcloneFlags,
@@ -176,7 +179,7 @@ func syncBefore(ctx context.Context) {
 	status.Clear()
 	if err != nil && !errors.Is(err, context.Canceled) {
 		why, _, _ := strings.Cut(err.Error(), "\n")
-		fmt.Fprintf(os.Stderr, "Aviso: não deu para sincronizar, e o que você viu em outro aparelho pode faltar (%s)\n", why)
+		fmt.Fprintf(os.Stderr, "Aviso: não deu para sincronizar, e o que mudou em outro aparelho pode faltar (%s)\n", why)
 	}
 }
 

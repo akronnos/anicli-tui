@@ -39,6 +39,7 @@ import (
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/queue"
+	"anicli-tui/internal/releases"
 	"anicli-tui/internal/termimg"
 	"anicli-tui/internal/traffic"
 	"anicli-tui/internal/transfer"
@@ -99,6 +100,7 @@ const (
 	ModalTrash
 	ModalMove
 	ModalSecond
+	ModalReleases
 )
 
 type TransferJob struct {
@@ -507,7 +509,8 @@ type Model struct {
 	remoteErr          string
 	remoteWarn         string // what the listing lacks
 	remotes            remotesState
-	watch              *watch.Store                                                         // what was watched (watch.Open)
+	watch              *watch.Store // what was watched (watch.Open)
+	releases           releasesState
 	queue              *queue.Store                                                         // the transfers kept for after closing (nil: none)
 	closing            atomic.Bool                                                          // quitting: jobs cancelled now are left, not dropped
 	leftOffered        bool                                                                 // the jobs left from before were offered
@@ -585,13 +588,14 @@ type Model struct {
 
 	// Encrypted rclone app-data sync modal (ModalAppSync)
 	syncSeq         int
-	syncFocus       int // 0=remote, 1=pass, 2=mode, 3=lists, 4=settings, 5=sessions, 6=watched, 7=conflict/force
+	syncFocus       int // 0=remote, 1=pass, 2=mode, 3=lists, 4=settings, 5=sessions, 6=watched, 7=releases, 8=conflict/force
 	syncModeIdx     int // 0=merge, 1=push, 2=pull, 3=status
 	syncConflictIdx int // 0=merge, 1=local, 2=remote, 3=keep-both
 	syncLists       bool
 	syncSettings    bool
 	syncSessions    bool
 	syncWatched     bool
+	syncReleases    bool
 	syncForce       bool
 	syncLoading     bool
 	syncErr         string
@@ -639,6 +643,8 @@ type Model struct {
 	library        libraryState
 	librarySources atomic.Pointer[library.Sources] // see shareLibrarySources
 	libraryBind    string                          // "" = the local network (tests stay on this device)
+
+	backTo ModalKind // the window that Esc shows again, from one that was opened there
 
 	// Merging the tracks of different sources (M)
 	mux        muxState
@@ -775,6 +781,7 @@ func NewModel(ctx context.Context) *Model {
 		settings:          settings,
 		asSaved:           settings.Clone(),
 		watch:             watch.Open(),
+		releases:          releasesState{store: releases.Open()},
 		queue:             openQueue(),
 		authLoading:       true,
 		tab:               TabBrowser,
@@ -821,6 +828,7 @@ func NewModel(ctx context.Context) *Model {
 		syncSettings:      true,
 		syncSessions:      true,
 		syncWatched:       true,
+		syncReleases:      true,
 		lastClickRow:      -1,
 		paletteIn:         newPaletteInput(),
 		frame:             newFrameInfo(),
@@ -1332,7 +1340,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.queueTick(msg.t)
 		m.secondTick()
-		return m, tea.Batch(m.backupTick(), m.relistRemote(), m.autoSyncTick(msg.t), m.scheduleTick())
+		return m, tea.Batch(m.backupTick(), m.relistRemote(), m.autoSyncTick(msg.t), m.releasesTick(msg.t), m.scheduleTick())
 
 	case msgToast:
 		m.setToast(msg.text, msg.isErr)
@@ -1718,6 +1726,16 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case msgAutoSynced:
 		return m, m.onAutoSynced(msg)
+
+	case msgReleases:
+		return m, m.onReleases(msg)
+
+	case msgReleaseAnime:
+		m.onReleaseAnime(msg)
+		return m, nil
+
+	case msgReleaseAdded:
+		return m, m.onReleaseAdded(msg)
 
 	case msgWatchEvent:
 		return m, m.handleWatchEvent(msg.ev)
@@ -2342,6 +2360,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.modal != ModalNone {
 		return m.handleModalKey(msg)
 	}
+	m.backTo = ModalNone
 
 	// Global Search input focused (Buscar tab)
 	if m.tab == TabSearch && m.gSearchFocused {
@@ -2503,6 +2522,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "W":
 		m.openWatch()
+		return m, nil
+	case "L":
+		m.openReleases()
 		return m, nil
 	case "F":
 		hand, _ := m.muxHand()
@@ -3230,6 +3252,7 @@ var settingDocs = map[string]string{
 	"sync_remote":            "Onde o sync criptografado guarda listas, config e sessões. Vazio = <remoto padrão>/.anicli.",
 	"app_sync":               "Abre o sync criptografado (merge/push/pull) de listas, configurações e sessões.",
 	"auto_sync":              "Depois do primeiro sync com Y, listas, configurações e o que você assistiu sincronizam sozinhos: ao abrir, pouco depois de mudar algo e ao fechar. As sessões ficam para o Y. Vale só para este aparelho.",
+	"release_checks":         "Procura no Nyaa e no AnimeTosho, a cada 6 horas enquanto o aniCLI está aberto, o que você espera em Lançamentos (L), e avisa quando sai. Desligado, só procura quando você pedir. Vale só para este aparelho.",
 	"default_password":       "Senha AES-256 usada nos .tar.enc quando nenhuma é informada. ANICLI_PASSWORD tem prioridade. Salva com permissão 0600.",
 	"include_covers":         "Inclui a capa (cover.jpg) na pasta do anime, e a de cada temporada na pasta dela, em downloads e streams.",
 	"show_covers":            "Mostra a capa do anime em foco no painel Detalhes, na prévia de telas estreitas e ampliada (V). Precisa de terminal com 256 cores ou true color.",
@@ -3401,6 +3424,7 @@ func (m *Model) configRows() []cfgRow {
 		{"nyaa_base_url", "URL base Nyaa", m.settings.NyaaBaseURL, "", ""},
 		{"nyaa_category", "Categoria Nyaa padrão", nyaa.CategoryLabel(m.settings.NyaaCategory), "", ""},
 		{"nyaa_filter", "Filtro Nyaa padrão", nyaa.FilterLabel(m.settings.NyaaFilter), "", ""},
+		{"release_checks", "Procurar lançamentos (L)", m.releasesLabel(), "", ""},
 		{"torrent_seed_ratio", "Torrent Seed Ratio", fmt.Sprintf("%.2f (0=parar, -1=cont)", m.settings.TorrentSeedRatio), "", ""},
 		{"logout", "Sair da conta (Logout)", m.userName, "", ""},
 	}
@@ -3487,6 +3511,13 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 			m.openAppSyncModal(false)
 		case "auto_sync":
 			m.toggleAutoSync()
+		case "release_checks":
+			m.settings.ReleaseChecks = !m.settings.ReleaseChecks
+			msg := "Lançamentos esperados: só procura quando você pedir (L, r)"
+			if m.settings.ReleaseChecks {
+				msg = "Lançamentos esperados: procura sozinho enquanto o aniCLI está aberto"
+			}
+			m.saveSettings(msg)
 		case "nyaa_category":
 			idx := 0
 			for i, c := range nyaa.CategoryOptions {
@@ -3605,6 +3636,16 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// goBack closes the window in front, and shows again the one that it was
+// opened from, if there is one.
+func (m *Model) goBack() {
+	m.modal, m.backTo = m.backTo, ModalNone
+	if m.modal == ModalReleases {
+		m.modalScroll = 0
+		m.refreshReleases()
+	}
+}
+
 func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	switch m.modal {
@@ -3640,6 +3681,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleMoveKey(msg)
 	case ModalSecond:
 		return m.handleSecondKey(msg)
+	case ModalReleases:
+		return m.handleReleasesKey(msg)
 	case ModalCover:
 		if key == "esc" {
 			m.modal = ModalNone
@@ -3664,7 +3707,7 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.peekCancel = nil
 			}
 			m.peekLoading = false
-			m.modal = ModalNone
+			m.goBack()
 			return m, nil
 		}
 		if m.modal == ModalSkipCodecs {
@@ -3687,7 +3730,7 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.malLoginCB.Close()
 			m.malLoginCB = nil
 		}
-		m.modal = ModalNone
+		m.goBack()
 		return m, nil
 	}
 
@@ -4421,6 +4464,7 @@ func (m *Model) runJobQueue(done chan struct{}) {
 		m.jobsMu.Unlock()
 		if !waits {
 			m.ring(item.job)
+			m.gotReleases(item.job)
 		}
 		m.jobsFinished.Add(1)
 		k := item.job.Kind
@@ -4445,11 +4489,19 @@ func (m *Model) startDownloadJob(targets []string) {
 	)
 }
 
+// targetName is what t is called. A torrent's link has only its number.
+func (m *Model) targetName(t string) string {
+	if title := m.nyaaTitleCache[t]; title != "" && paths.ParseTarget(t).InnerPath == "" {
+		return title
+	}
+	_, name, _ := paths.FormatTargetDisplay(t)
+	return name
+}
+
 func (m *Model) startDownloadJobWithOpts(targets []string, destDir, remotePass string, includeCovers, includeOST bool, reencode transfer.ReencodeOptions, whatFits bool) {
 	label := fmt.Sprintf("Download (%d alvo(s))", len(targets))
 	if len(targets) == 1 {
-		_, nm, _ := paths.FormatTargetDisplay(targets[0])
-		if nm != "" {
+		if nm := m.targetName(targets[0]); nm != "" {
 			label = "↓ " + nm
 		}
 	}
@@ -4503,10 +4555,9 @@ func (m *Model) startStreamJobWithOpts(targets []string, remoteDir, containerNam
 		if perEntry && len(batches) > 1 {
 			cName = ""
 		}
-		_, firstLabel, _ := paths.FormatTargetDisplay(b[0])
 		m.enqueueSaved(queue.Job{
 			Kind:         queue.Stream,
-			Label:        "↑ Stream " + nonEmptyStr(cName, firstLabel),
+			Label:        "↑ Stream " + nonEmptyStr(cName, m.targetName(b[0])),
 			Targets:      b,
 			RemoteDir:    remoteDir,
 			RemoteChosen: remoteChosen,

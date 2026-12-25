@@ -551,6 +551,7 @@ func newMuxDownloadCmd() *cobra.Command {
 			if len(res.Failed) > 0 {
 				return fmt.Errorf("%d de %d episódio(s) não foram mesclados", len(res.Failed), len(plan.Jobs))
 			}
+			gotReleases(os.Stdout, slices.Concat(flags.video, flags.audio, flags.subs))
 			return nil
 		},
 	}
@@ -675,6 +676,7 @@ func newMuxStreamCmd() *cobra.Command {
 				return err
 			}
 			printUpload(res)
+			gotReleases(os.Stdout, slices.Concat(flags.video, flags.audio, flags.subs))
 			return nil
 		},
 	}
