@@ -176,10 +176,14 @@ func (p *farPeer) isAway(away bool) {
 	}
 }
 
-// waited is the longest time between two calls since it went away.
+// waited is the longest time between two calls since it went away. The client
+// tries each of them twice, so it is 0 while the last one may not be over.
 func (p *farPeer) waited() time.Duration {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if time.Since(p.tried) < 100*time.Millisecond {
+		return 0
+	}
 	return p.gap
 }
 

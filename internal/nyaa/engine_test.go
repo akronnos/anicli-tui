@@ -170,6 +170,34 @@ func TestPlacedTorrentFilesStayWritable(t *testing.T) {
 	}
 }
 
+// The last bytes of a file have come a moment before they are checked, and
+// only then it has its name.
+func TestDownloadsWaitUntilAllIsChecked(t *testing.T) {
+	sw := newLoopbackSwarm(t, loopbackRelName, twoEpisodes())
+	defer nyaa.SlowChecks(400 * time.Millisecond)() // the download looks every 250 ms
+	dest := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	tracker := transfer.NewTracker("", nil)
+	prep, err := nyaa.PrepareDownload(ctx, []nyaa.GroupedTarget{{Source: sw.torrentFile}},
+		filepath.Join(dest, ".anicli-torrents"), nyaa.BuildOptions{ExtraPeers: sw.peers, DisableNet: true, Tracker: tracker})
+	if err != nil {
+		t.Fatalf("PrepareDownload: %v", err)
+	}
+	defer func() { _ = prep.FinishAndCleanup(context.Background(), nil) }()
+	if n := tracker.Snapshot().DoneFiles; n != 2 {
+		t.Errorf("%d files done, want 2", n)
+	}
+	if err := nyaa.PlaceDownloadedFiles(dest, prep, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	for rel, want := range twoEpisodes() {
+		if got, err := os.ReadFile(filepath.Join(dest, "Show", loopbackRelName, rel)); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s: %d bytes of %d, %v", rel, len(got), len(want), err)
+		}
+	}
+}
+
 // A file the stage cannot store (here: no permission; a full disk takes the
 // same path) must fail the download, not leave it waiting forever.
 func TestTorrentWriteErrorFailsDownload(t *testing.T) {

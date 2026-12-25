@@ -320,6 +320,8 @@ func newHeldCompletion() heldCompletion {
 func (heldCompletion) Close() error     { return nil }
 func (heldCompletion) Persistent() bool { return false }
 
+var fileStorage = storage.NewFileOpts // tests replace it
+
 // NoSwarms keeps sessions that would look for peers on the network from
 // starting. Tests set it, as what they make up is nobody else's business.
 var NoSwarms bool
@@ -334,7 +336,7 @@ func NewSession(stageDir string, opts SessionOptions) (*Session, error) {
 	slogSilent := silentSlogLogger()
 	stage := newStageDirs(stageDir, opts.Resumable)
 	layouts := &layoutCache{}
-	stor := dropStorage{storage.NewFileOpts(storage.NewFileClientOpts{
+	stor := dropStorage{fileStorage(storage.NewFileClientOpts{
 		ClientBaseDir: stageDir,
 		DisableMmap:   true,
 		// Without this, anacrolix makes each finished file read-only (0444)
@@ -1646,7 +1648,7 @@ func downloadSelectedSwarmFiles(
 			tracker.SetActivity(fmt.Sprintf("swarm: %d seeders · %d/%d peers", seeders, active, totalPeers))
 		}
 
-		if allDone {
+		if allDone && !slices.ContainsFunc(allFiles, func(f *torrent.File) bool { return !settled(f.State()) }) {
 			return nil
 		}
 
@@ -1657,6 +1659,13 @@ func downloadSelectedSwarmFiles(
 		case <-ticker.C:
 		}
 	}
+}
+
+// settled reports whether all pieces of a file were checked. BytesCompleted
+// counts what has come even before that, and the file has its name only once
+// the last of them is noted as complete.
+func settled(pieces []torrent.FilePieceState) bool {
+	return !slices.ContainsFunc(pieces, func(p torrent.FilePieceState) bool { return !p.Complete || p.Checking || p.Marking })
 }
 
 func waitTorrentSeedRatio(

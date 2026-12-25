@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/bencode"
 	"github.com/anacrolix/torrent/metainfo"
 
@@ -179,6 +180,30 @@ func TestPrepareFailsWhenStageDiskTooSmall(t *testing.T) {
 		_, err := PrepareStream(context.Background(), groups, BuildOptions{DisableNet: true, StageFirst: stageFirst})
 		if err == nil || !strings.Contains(err.Error(), "não cabe em") {
 			t.Fatalf("PrepareStream(stageFirst=%v) error = %v, want insufficient space", stageFirst, err)
+		}
+	}
+}
+
+func TestSettled(t *testing.T) {
+	state := func(complete, checking, marking bool) torrent.FilePieceState {
+		s := torrent.FilePieceState{Bytes: 1}
+		s.Complete, s.Ok, s.Checking, s.Marking = complete, true, checking, marking
+		return s
+	}
+	there := state(true, false, false)
+	for name, c := range map[string]struct {
+		pieces []torrent.FilePieceState
+		want   bool
+	}{
+		"an empty file":               {nil, true},
+		"all there":                   {[]torrent.FilePieceState{there, there}, true},
+		"one not checked yet":         {[]torrent.FilePieceState{there, state(false, true, false)}, false},
+		"one missing":                 {[]torrent.FilePieceState{state(false, false, false), there}, false},
+		"one checked once more":       {[]torrent.FilePieceState{state(true, true, false), there}, false},
+		"one that is noted right now": {[]torrent.FilePieceState{there, state(true, false, true)}, false},
+	} {
+		if got := settled(c.pieces); got != c.want {
+			t.Errorf("%s: %v", name, got)
 		}
 	}
 }

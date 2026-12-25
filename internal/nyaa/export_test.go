@@ -1,10 +1,13 @@
 package nyaa
 
 import (
+	"context"
 	"errors"
 	"time"
 
 	"github.com/anacrolix/torrent"
+	"github.com/anacrolix/torrent/metainfo"
+	"github.com/anacrolix/torrent/storage"
 	typedRoaring "github.com/anacrolix/torrent/typed-roaring"
 )
 
@@ -13,6 +16,36 @@ func LookAtTheDiskEvery(d time.Duration) (restore func()) {
 	old, play := roomEvery, playRoomEvery
 	roomEvery, playRoomEvery = d, d
 	return func() { roomEvery, playRoomEvery = old, play }
+}
+
+// SlowChecks has the storages that are made from now on take d longer to note
+// that a piece was checked.
+func SlowChecks(d time.Duration) (restore func()) {
+	old := fileStorage
+	fileStorage = func(opts storage.NewFileClientOpts) storage.ClientImplCloser { return slowStorage{old(opts), d} }
+	return func() { fileStorage = old }
+}
+
+type slowStorage struct {
+	storage.ClientImplCloser
+	d time.Duration
+}
+
+func (s slowStorage) OpenTorrent(ctx context.Context, info *metainfo.Info, ih metainfo.Hash) (storage.TorrentImpl, error) {
+	t, err := s.ClientImplCloser.OpenTorrent(ctx, info, ih)
+	piece := t.Piece
+	t.Piece = func(p metainfo.Piece) storage.PieceImpl { return slowPiece{piece(p).(storedPiece), s.d} }
+	return t, err
+}
+
+type slowPiece struct {
+	storedPiece
+	d time.Duration
+}
+
+func (p slowPiece) MarkComplete() error {
+	time.Sleep(p.d)
+	return p.storedPiece.MarkComplete()
 }
 
 // NoHoles makes the disk one that can't free a part of a file.
