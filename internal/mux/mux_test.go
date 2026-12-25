@@ -47,6 +47,7 @@ func TestMain(m *testing.M) {
 	os.Setenv("ANICLI_CACHE_DIR", dir)
 	os.Setenv("RCLONE_CONFIG", filepath.Join(dir, "rclone.conf")) // never the user's remotes
 	anilist.APIURL = "http://127.0.0.1:1"                         // tests that look seasons up serve them
+	nyaa.NoSwarms = true                                          // nobody on the network is asked for what tests make up
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)

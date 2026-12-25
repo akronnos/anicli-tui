@@ -7,12 +7,14 @@ import (
 	"testing"
 
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/seasons"
 )
 
 // TestMain keeps the commands away from the user's settings, account and
 // cache. A small catalog is there already, so that none is downloaded.
 func TestMain(m *testing.M) {
+	nyaa.NoSwarms = true                 // nobody on the network is asked for what tests make up
 	if os.Getenv("ANICLI_TESTS") != "" { // started by a test, whose folder it has
 		os.Exit(m.Run())
 	}

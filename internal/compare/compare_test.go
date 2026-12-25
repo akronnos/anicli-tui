@@ -23,6 +23,8 @@ import (
 	"anicli-tui/internal/tosho"
 )
 
+func init() { nyaa.NoSwarms = true } // nobody on the network is asked for what tests make up
+
 func TestQueryDropsTags(t *testing.T) {
 	for in, want := range map[string]string{
 		"[SubsPlease] Sousou no Frieren S2 - 10 (1080p) [7D35515E].mkv":     "Sousou no Frieren S2",

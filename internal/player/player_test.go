@@ -31,6 +31,8 @@ import (
 	"anicli-tui/internal/transfer"
 )
 
+func init() { nyaa.NoSwarms = true } // nobody on the network is asked for what tests make up
+
 func pattern(n int, seed byte) []byte {
 	b := make([]byte, n)
 	for i := range b {

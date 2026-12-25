@@ -6,12 +6,14 @@ import (
 	"path/filepath"
 	"testing"
 
+	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/seasons"
 )
 
 // TestMain points the cache dir at a temporary folder: the indexes of the
 // containers that tests read are kept there, not in the user's.
 func TestMain(m *testing.M) {
+	nyaa.NoSwarms = true                 // nobody on the network is asked for what tests make up
 	if os.Getenv("ANICLI_TESTS") != "" { // started by a test, whose folder it has
 		os.Exit(m.Run())
 	}

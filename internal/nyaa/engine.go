@@ -320,7 +320,14 @@ func newHeldCompletion() heldCompletion {
 func (heldCompletion) Close() error     { return nil }
 func (heldCompletion) Persistent() bool { return false }
 
+// NoSwarms keeps sessions that would look for peers on the network from
+// starting. Tests set it, as what they make up is nobody else's business.
+var NoSwarms bool
+
 func NewSession(stageDir string, opts SessionOptions) (*Session, error) {
+	if NoSwarms && !(opts.DisableTrackers && opts.DisableDHT) {
+		return nil, errors.New("sem rede torrent aqui")
+	}
 	if err := os.MkdirAll(stageDir, 0o755); err != nil {
 		return nil, fmt.Errorf("criar pasta temporária torrent: %w", err)
 	}
@@ -486,6 +493,10 @@ func fetchMagnetMetaViaSwarm(ctx context.Context, magnetURI, titleHint, rawSourc
 	if timeout <= 0 {
 		timeout = defaultMagnetMetaTimeout
 	}
+	spec, err := torrent.TorrentSpecFromMagnetUri(magnetURI)
+	if err != nil {
+		return TorrentMeta{}, fmt.Errorf("magnet inválido: %w", err)
+	}
 	tmpDir, err := os.MkdirTemp("", "anicli-nyaa-meta-")
 	if err != nil {
 		return TorrentMeta{}, err
@@ -499,7 +510,7 @@ func fetchMagnetMetaViaSwarm(ctx context.Context, magnetURI, titleHint, rawSourc
 	}
 	defer sess.Close(true)
 
-	t, err := sess.Client.AddMagnet(magnetURI)
+	t, _, err := sess.Client.AddTorrentSpec(spec)
 	if err != nil {
 		return TorrentMeta{}, fmt.Errorf("magnet inválido: %w", err)
 	}

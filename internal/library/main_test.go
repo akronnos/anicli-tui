@@ -7,6 +7,7 @@ import (
 	"os"
 	"testing"
 
+	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/seasons"
 )
@@ -28,6 +29,7 @@ func TestMain(m *testing.M) {
 			opts.NyaaBaseURL = site.URL
 		}
 	}
+	nyaa.NoSwarms = true // nobody on the network is asked for what tests make up
 	code := m.Run()
 	site.Close()
 	os.RemoveAll(dir)
