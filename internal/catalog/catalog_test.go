@@ -193,6 +193,19 @@ func TestNormalizeUnicodeAltTitlesAndCloudFolders(t *testing.T) {
 	}
 }
 
+// Folders of many anime aren't the one whose title begins like them.
+func TestMatchByTitleKnowsSharedFolders(t *testing.T) {
+	entries := []Entry{{ID: 1, Title: "Down Load"}, {ID: 2, Title: "Home!"}, {ID: 3, Title: "Special A"}, {ID: 4, Title: "Music Girl"}, {ID: 5, Title: "Anime Sanjuushi"}, {ID: 6, Title: "Extra Olympia Kyklos"}, {ID: 7, Title: "SP"}}
+	for name, want := range map[string]int64{
+		"Downloads": 0, "Download": 0, "downloads.tar.enc": 0, "home": 0, "Special": 0, "Music": 0, "Animes": 0, "Extra": 0, "SP": 0,
+		"Down Load": 1, "Down Load S2": 1, "HOME!": 2, "Home!.tar.enc": 2, "Special A": 3, "Music Girl": 4, "Anime Sanjuushi": 5, "Extra Olympia": 6,
+	} {
+		if m, _ := MatchByTitle(name, entries); m.ID != want {
+			t.Errorf("%s is %q", name, m.Title)
+		}
+	}
+}
+
 func TestExtractCleanAnimeNameAndMatchByTitle(t *testing.T) {
 	cases := map[string]string{
 		"No_Game_No_Life.tar.enc":                                           "No Game No Life",

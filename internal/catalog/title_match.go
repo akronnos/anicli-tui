@@ -19,7 +19,13 @@ var (
 		".flac": true, ".mp3": true, ".opus": true, ".aac": true,
 		".torrent": true, ".tar": true, ".enc": true,
 	}
+	reShared = regexp.MustCompile(`(?i)^(?:downloads?|animes?|anitsu|v[ií]deos?|home|music|pictures|others?|library|android|mangas?|complete|specials?|extras?|sps?|openings?|endings?)$`)
 )
+
+// IsShared tells if a folder is, by its name, one of many anime, or of what
+// any of them has. Some titles begin with these: "Down Load…", "Special A",
+// "Extra Olympia Kyklos".
+func IsShared(name string) bool { return reShared.MatchString(strings.TrimSpace(name)) }
 
 // ExtractCleanAnimeName normalizes an archive name (e.g. "No_Game_No_Life.tar.enc"),
 // folder name, or video filename into a clean anime title suitable for catalog
@@ -87,7 +93,11 @@ func MatchByTitle(titleOrFilename string, entries []Entry) (Entry, bool) {
 	if t := strings.TrimSpace(titleOrFilename); t != "" {
 		queries = append(queries, t)
 	}
-	if cleaned := ExtractCleanAnimeName(titleOrFilename); cleaned != "" && !strings.EqualFold(cleaned, strings.TrimSpace(titleOrFilename)) {
+	cleaned := ExtractCleanAnimeName(titleOrFilename)
+	if IsShared(titleOrFilename) || IsShared(cleaned) {
+		return Entry{}, false
+	}
+	if cleaned != "" && !strings.EqualFold(cleaned, strings.TrimSpace(titleOrFilename)) {
 		queries = append(queries, cleaned)
 	}
 
