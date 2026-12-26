@@ -33,6 +33,10 @@ func TestOSTFoldersShowACover(t *testing.T) {
 		t.Helper()
 		m.cover.want = coverRef{}
 		m.syncCover()
+		if a := m.cover.want; a.album != nil { // which has none here
+			m.onAlbumBare(a.key, errNoCover)
+			m.syncCover()
+		}
 		if m.cover.want.key == "" {
 			return 0
 		}

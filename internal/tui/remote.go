@@ -303,6 +303,7 @@ func (m *Model) startRemotePeek(password string) tea.Cmd {
 }
 
 func (m *Model) rebuildPeekRows() {
+	defer m.findPeekAlbums()
 	m.peekRows = nil
 	if m.peekIndex == nil {
 		return
@@ -1071,6 +1072,10 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "P":
 		return m, m.playFromPeek()
+	case "V":
+		if m.inPeek() {
+			m.openCoverModal()
+		}
 	case "b":
 		m.watchedFromPeek()
 	case "M":
@@ -1631,9 +1636,13 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 		hint = "Ent P:▶ b:✓ i +/s r:Rst Esc"
 	}
 	if innerW >= 56 {
+		if m.inPeek() {
+			hint = strings.TrimSuffix(hint, "Esc") + "V:Capa Esc"
+		}
 		hint = strings.TrimSuffix(hint, "Esc") + "M:Mux Esc"
 	}
-	return m.renderScrollableModal(w, h, boxW, titlePrefix+truncW(m.peekName, max(10, innerW-10)), lines, hint, focusLine)
+	return m.renderListModal(w, h, boxW, titlePrefix+truncW(m.peekName, max(10, innerW-10)), lines, hint,
+		inView{head: m.peekCard(h, innerW), first: focusLine, last: focusLine})
 }
 
 func (m *Model) viewRemoteRestoreModal(w, h, boxW, innerW int) string {

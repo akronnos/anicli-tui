@@ -24,6 +24,7 @@ import (
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
+	"anicli-tui/internal/player"
 	"anicli-tui/internal/seasons"
 	"anicli-tui/internal/termimg"
 	"anicli-tui/internal/transfer"
@@ -86,6 +87,7 @@ type coverRef struct {
 	dirs     []string      // local folders probed for cover.jpg, folder.jpg…
 	hints    []string      // names matched against the catalog
 	up       *coverRef     // what to show when nothing of the above has one
+	album    *albumCover   // where an album's own picture may be: nothing else but up is set then
 	likely   bool          // a cover almost surely exists: reserve its space while loading
 	large    bool          // fetch the large rendition (covers drawn as real images)
 }
@@ -140,8 +142,12 @@ type coverState struct {
 	items    map[string]*coverItem
 	lru      []string // least recently used first
 	loading  map[string]bool
-	want     coverRef // artwork of the focused item (load target)
-	backdrop bool     // drawing the dimmed layer under a modal: covers become blank space
+	want     coverRef  // artwork of the focused item (load target)
+	backdrop bool      // drawing the dimmed layer under a modal: covers become blank space
+	back     ModalKind // what the viewer was opened over
+
+	bare map[string]time.Time // albums without a picture: until when that is taken for granted
+	stop func()               // gives up the album that is looked into
 
 	idxCat, idxWS coverIndexFP
 	byFolder      map[string]catalog.Entry // lower(folder) → entry with Image
@@ -206,6 +212,7 @@ type msgCoverLoaded struct {
 	title string
 	err   error
 	large bool // fetched for real-image covers
+	album bool // it was asked for an album's own
 }
 
 // msgGfxReady: a cover finished encoding for the graphics protocol.
@@ -319,6 +326,8 @@ func (m *Model) coverWanted() bool {
 	case ModalNone:
 		// Narrow: only the preview card shows covers, and only this tall.
 		return !m.isNarrow() || m.height >= coverCardMinH
+	case ModalRemotePeek:
+		return m.inPeek() && m.peekHasAlbums && m.height >= coverPeekMinH
 	}
 	return false
 }
@@ -377,14 +386,20 @@ func (m *Model) isAnimeName(name string) bool {
 // coverEntryForPath finds the catalog anime whose folder is p or its deepest
 // ancestor, so every episode, season or extras folder shows its anime cover.
 func (m *Model) coverEntryForPath(p string) (catalog.Entry, bool) {
+	e, _, ok := m.coverEntryOver(p)
+	return e, ok
+}
+
+// coverEntryOver also tells how many segments of p are its folder's.
+func (m *Model) coverEntryOver(p string) (e catalog.Entry, segments int, ok bool) {
 	m.coverIndex()
 	segs := paths.SplitRemote(p)
 	for l := len(segs); l >= 1; l-- {
 		if e := m.cover.byFolder[strings.ToLower(strings.Join(segs[:l], "/"))]; hasImage(e) {
-			return e, true
+			return e, l, true
 		}
 	}
-	return catalog.Entry{}, false
+	return catalog.Entry{}, 0, false
 }
 
 func (m *Model) coverEntryForMAL(id int64) (catalog.Entry, bool) {
@@ -483,6 +498,9 @@ func hintCoverRef(title string, hints ...string) coverRef {
 // current tab (empty key: none). It runs on every update and frame, so it
 // only does map lookups; matching by name happens in the load command.
 func (m *Model) focusedCoverRef() coverRef {
+	if m.inPeek() {
+		return m.peekCoverRef()
+	}
 	switch m.tab {
 	case TabBrowser:
 		if m.browserCur < 0 || m.browserCur >= len(m.visFiles) {
@@ -492,7 +510,7 @@ func (m *Model) focusedCoverRef() coverRef {
 		if f.Name == paths.WorldsubTargetPrefix+"/0:" {
 			break
 		}
-		if ref, ok := m.pathCoverRef(paths.JoinRemote(m.curPath, f.Name)); ok {
+		if ref, ok := m.browserCoverRef(f); ok {
 			return ref
 		}
 
@@ -582,9 +600,9 @@ func (m *Model) focusedCoverRef() coverRef {
 }
 
 // remoteCoverRef is the artwork of an item of a remote, by its name and those
-// of the folders over it.
+// of the folders over it, or that of its album.
 func (m *Model) remoteCoverRef(e archive.RemoteEntry) coverRef {
-	names := []string{e.Name} // up to the anime's folder
+	names, album := []string{e.Name}, "" // up to the anime's folder
 	for p := e.RemotePath; ; {
 		dir, name := remoteParent(p)
 		if name == "" || bucketFolderRe.MatchString(name) || slices.ContainsFunc(m.settings.Remotes(), func(r string) bool { return strings.EqualFold(dir, strings.TrimRight(r, "/")) }) {
@@ -599,16 +617,27 @@ func (m *Model) remoteCoverRef(e archive.RemoteEntry) coverRef {
 		if names = names[1:]; len(names) == 0 {
 			return coverRef{}
 		}
+		album, _ = remoteParent(e.RemotePath)
 	}
 	// Seasons and episodes of an uploaded anime folder fall back to its name.
 	ref := hintCoverRef(names[0], names[:min(2, len(names))]...)
-	if n := transfer.OverOST(names, m.isAnimeName); n > 0 && n < len(names) { // and what is in its OST
+	n := transfer.OverOST(names, m.isAnimeName)
+	if n > 0 && n < len(names) { // and what is in its OST
 		var above []string
 		if i := slices.IndexFunc(names[:n], func(f string) bool { return seasons.Named([]string{f}) != "" }); i >= 0 {
 			above = names[i : i+1]
 		}
 		up := hintCoverRef(names[n], slices.Concat(above, names[n:min(n+2, len(names))])...)
 		ref.up, ref.key = &up, "hint:"+strings.ToLower(strings.Join(names, "/"))
+	}
+	if n > 0 && e.IsDir && !e.IsArchive {
+		album = e.RemotePath
+	}
+	if album != "" {
+		opts := m.coverSource()
+		return m.albumCoverRef("remote:"+album, names[0], ref, albumCover{wait: coverDebounce, find: func(ctx context.Context) ([]byte, error) {
+			return player.RemoteCover(ctx, album, opts)
+		}})
 	}
 	return ref
 }
@@ -632,15 +661,24 @@ func remoteParent(p string) (dir, name string) {
 // syncCover runs after every update. When the focused item's artwork changed
 // and is not cached, it schedules a debounced load.
 func (m *Model) syncCover() tea.Cmd {
-	if !m.coverWanted() {
-		m.cover.want = coverRef{}
-		return nil
+	if m.modal == ModalNone {
+		m.closePeekBox()
 	}
-	ref := m.focusedCoverRef()
+	ref := coverRef{}
+	if m.coverWanted() {
+		ref = m.focusedCoverRef()
+	}
 	if ref.key == m.cover.want.key {
 		return nil
 	}
 	m.cover.want = ref
+	if m.cover.stop != nil {
+		m.cover.stop()
+		m.cover.stop = nil
+	}
+	if ref.album != nil && m.cover.items[ref.up.key] != nil {
+		m.cover.touch(ref.up.key) // it is shown meanwhile
+	}
 	if ref.key == "" || m.cover.loading[ref.key] {
 		return nil
 	}
@@ -648,8 +686,11 @@ func (m *Model) syncCover() tea.Cmd {
 		m.cover.touch(ref.key)
 		return nil
 	}
-	key := ref.key
-	return tea.Tick(coverDebounce, func(time.Time) tea.Msg { return msgCoverDebounce{key: key} })
+	key, wait := ref.key, coverDebounce
+	if ref.album != nil {
+		wait = ref.album.wait
+	}
+	return tea.Tick(wait, func(time.Time) tea.Msg { return msgCoverDebounce{key: key} })
 }
 
 func (m *Model) onCoverDebounce(msg msgCoverDebounce) tea.Cmd {
@@ -666,6 +707,9 @@ func (m *Model) onCoverDebounce(msg msgCoverDebounce) tea.Cmd {
 		fetch = fetchCoverData
 	}
 	ctx := m.ctx
+	if ref.album != nil {
+		ctx, m.cover.stop = context.WithCancel(ctx)
+	}
 	sources := [][]catalog.Entry{m.catAll, m.wsAll}
 	ref.large = m.coverProtocol() != termimg.ProtoNone
 	if len(ref.seasons) > 0 && m.tab == TabBrowser && strings.EqualFold(strings.Trim(m.curPath, "/"), strings.Trim(ref.entry.Folder(), "/")) {
@@ -678,13 +722,13 @@ func (m *Model) onCoverDebounce(msg msgCoverDebounce) tea.Cmd {
 	return func() tea.Msg {
 		data, title, err := fetch(ctx, ref, sources)
 		if err != nil {
-			return msgCoverLoaded{key: ref.key, err: err, large: ref.large}
+			return msgCoverLoaded{key: ref.key, err: err, large: ref.large, album: ref.album != nil}
 		}
 		img, err := termimg.Prepare(data, coverMaxSide, coverBg)
 		if err != nil || !ref.large || len(data) > coverKeepData {
 			data = nil // drawn as text only
 		}
-		return msgCoverLoaded{key: ref.key, img: img, data: data, title: title, err: err, large: ref.large}
+		return msgCoverLoaded{key: ref.key, img: img, data: data, title: title, err: err, large: ref.large, album: ref.album != nil && err != nil}
 	}
 }
 
@@ -695,6 +739,10 @@ func (m *Model) onCoverLoaded(msg msgCoverLoaded) {
 		if m.cover.want.key == msg.key {
 			m.cover.want = coverRef{}
 		}
+		return
+	}
+	if msg.album {
+		m.onAlbumBare(msg.key, msg.err)
 		return
 	}
 	m.cover.put(msg.key, &coverItem{img: msg.img, data: msg.data, err: msg.err, title: msg.title, at: time.Now()})
@@ -710,6 +758,9 @@ func fetchCoverData(ctx context.Context, ref coverRef, sources [][]catalog.Entry
 		fetchEntry = catalog.FetchCoverBytesLarge
 	}
 	switch {
+	case ref.album != nil:
+		data, err = fetchAlbumCover(ctx, ref)
+		return data, "", err
 	case ref.file != "":
 		data, err = readLocalImage(ref.file)
 		return data, "", err
@@ -858,7 +909,11 @@ func (m *Model) coverBlock(ref coverRef, maxCols, maxRows int) (lines []string, 
 		}
 		return lines, cols, rows, len(lines) == rows
 	case it == nil && pending && ref.likely:
-		cols, rows = termimg.FitCells(posterW, posterH, maxCols, maxRows, m.cover.aspect)
+		w := posterW
+		if ref.album != nil && ref.album.there {
+			w = posterH // those of albums are square
+		}
+		cols, rows = termimg.FitCells(w, posterH, maxCols, maxRows, m.cover.aspect)
 		if m.cover.backdrop {
 			return coverBlank(cols, rows), cols, rows, true
 		}
@@ -949,7 +1004,7 @@ func (m *Model) inspectorCover(ref coverRef, innerW, bodyH, used int) []string {
 // the title. ok=false when the item has no artwork or the list would lose too
 // many rows; callers then fall back to the text-only preview.
 func (m *Model) coverPreviewCard(w, h, topCount int, name, meta, fullPath string) (string, int, bool) {
-	ref := m.focusedCoverRef()
+	ref := m.shownCoverRef()
 	if ref.key == "" || m.height < coverCardMinH { // same rule as coverWanted
 		return "", 0, false
 	}
@@ -1070,12 +1125,15 @@ func (m *Model) openCoverModal() {
 	case m.focusedCoverRef().key == "":
 		m.setToast("Nenhuma capa para o item em foco", true)
 	default:
-		m.modal = ModalCover
+		m.cover.back, m.modal = m.modal, ModalCover
 	}
 }
 
 // focusedPosition reports the cursor and item count of the current list.
 func (m *Model) focusedPosition() (cur, total int) {
+	if m.inPeek() {
+		return m.peekCur, len(m.peekRows)
+	}
 	switch m.tab {
 	case TabBrowser:
 		return m.browserCur, len(m.visFiles)
@@ -1107,6 +1165,10 @@ func (m *Model) stepFocus(delta int) {
 		return
 	}
 	next := min(total-1, max(0, cur+delta))
+	if m.inPeek() {
+		m.peekCur = next
+		return
+	}
 	switch m.tab {
 	case TabBrowser:
 		m.browserCur = next
@@ -1132,8 +1194,8 @@ func (m *Model) stepFocus(delta int) {
 
 func (m *Model) handleCoverModalKey(key string) (tea.Model, tea.Cmd) {
 	switch key {
-	case "V", "v", "q", "enter":
-		m.modal = ModalNone
+	case "V", "v", "q", "enter", "esc":
+		m.modal = m.cover.back
 	case "up", "k", "left", "h", "shift+tab":
 		m.stepFocus(-1)
 	case "down", "j", "right", "l", "tab":
@@ -1158,7 +1220,7 @@ func (m *Model) viewCoverModal(w, h int) string {
 	innerW := max(10, boxW-4)
 	availH := max(3, h-2-modalPadV(h)*2)
 
-	ref := m.focusedCoverRef()
+	ref := m.shownCoverRef()
 	name, meta, fullPath := m.focusedItemDetails()
 	it, pending := m.coverLookup(ref)
 	if it != nil && it.title != "" && !strings.EqualFold(it.title, name) {

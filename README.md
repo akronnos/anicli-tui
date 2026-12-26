@@ -77,7 +77,10 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
     - Num player que toca pela rede, a capa vai [dentro da música](#capa-dentro-das-músicas), também quando a pasta não tem nenhuma.
     - **O que você já baixou**: `v` na pasta do anime (ou só na da OST) em `7 Local`, ou `anicli covers "local:<pasta>"`, põe as capas ao lado das músicas. Baixar ou restaurar de novo também.
     - A loja aceita umas 20 perguntas por minuto. Para não atrasar uma transferência, a procura para depois de 45 s por anime (3 min no total); com `v`, depois de 3 min por anime. Os álbuns que sobram ficam com a capa da temporada ou do anime, e isso fica anotado dentro do arquivo: `v` (ou `anicli covers`) procura a deles de novo, de onde a procura parou, e troca se achar.
-    - Na tela, as pastas de OST e as músicas (Acervo, Buscar, Local e Remoto) mostram a capa do anime ou da temporada; em Local, a do próprio álbum quando ele tem uma.
+    - Na tela, as pastas de OST e as músicas (Acervo, Buscar, Local e Remoto) mostram a capa do anime ou da temporada, e [a do próprio álbum](#capa-do-álbum-na-tela) quando ele tem uma (em Buscar, só a do anime).
+  - <a id="capa-do-álbum-na-tela"></a>**Capa do próprio álbum na tela**: no Acervo e no Remoto, um álbum que veio com imagem mostra a dele: a que está na pasta, ou perto (`Scans/Front.jpg`, a pasta do álbum ao lado de `CD1`, ou a do primeiro disco). Sem nenhuma, fica a do anime; a loja da Apple não é consultada para isso.
+    - **Dentro de um contêiner**: ao espiar (`p`) uma pasta com álbuns, a capa do que está sob o cursor aparece acima da lista, com o nome do álbum e quantas músicas ele tem. `V` amplia, e `↑↓` passam pelos itens. Em pastas só de episódios, e com menos de 30 linhas (teclado do celular aberto), a lista fica com o espaço todo.
+    - No Acervo, a capa do anime aparece enquanto o aniCLI olha a pasta do álbum, só quando o cursor para nela por 0,3 s, porque a nuvem recusa quem pergunta demais. As que já apareceram ficam 30 dias no cache.
   - **Fonte do Termux**: o Termux desenha os blocos com a própria fonte (`~/.termux/font.ttf`), e fontes de entrelinha grande (ex.: MesloLGL) os desenham mais baixos que a linha: cada célula fica com uma faixa em cima e outra embaixo que só mostram a cor de fundo — capas listradas e borradas. O aniCLI mede a fonte (métricas e o contorno de `█`) e a altura real da célula, e escolhe blocos e cores sabendo dessas faixas. A fonte padrão do Termux não tem o problema; fontes cujos blocos ocupam a linha inteira continuam dando o melhor resultado.
   - Carrega em segundo plano só quando o cursor para (~90 ms), reaproveita o cache em disco do `cover.jpg` e guarda 32 capas em memória. Desligue em `9 Config.` › *Exibir capas na tela* (`show_covers`).
 - **Sync criptografado do aplicativo (`anicli sync` / `Y` em `5Listas`)**:
@@ -298,7 +301,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `A` / `Ctrl+S` *(Buscar)* | Buscar no AnimeTosho (`Ctrl+S` alterna Anitsu → Nyaa → AnimeTosho; `t` volta ao Anitsu e reabre o último site de torrents); na lista: `K` ordena, `a` lista todas as releases do anime (AniDB), `]`/`[` paginam, `r` refaz sem cache |
 | `U` / `7` | Abrir aba `Local` para navegar e selecionar arquivos/pastas locais |
 | `i` / `I` / `z` | Inspecionar vídeo + nota (Anitsu, Remoto, Peek e Seleção) / tudo do item em foco, com a sinopse do anime (`I`) / tamanho (`z`) |
-| `V` | Ver a capa do anime em foco ampliada (`↑↓`/roda do mouse: anterior/próximo; `Esc` ou `V` fecha) |
+| `V` | Ver ampliada a capa do anime ou do álbum em foco, também ao espiar um contêiner (`↑↓`/roda do mouse: anterior/próximo; `Esc` ou `V` fecha) |
 | `L` / `Tab` *(Seleção)* · `Ctrl+L` *(D/S)* | Editor em árvore de layout (`n` nova pasta, `r` renomear, `m` mover, `u` subir nível, `W` agrupar, `R` restaurar) |
 | `n` / `R` *(Local/Remoto)* | Criar nova pasta / renomear arquivo ou pasta no disco local ou remoto rclone |
 | `u` *(Local/Remoto)* | Atualizar a listagem. Ela também se atualiza sozinha quando uma transferência termina; `Local`, ainda, sempre que você volta à aba |

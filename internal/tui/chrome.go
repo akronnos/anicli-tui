@@ -681,7 +681,7 @@ func (m *Model) viewInspector(w, h int) string {
 	innerW := max(8, w-4)
 	bodyH := max(1, h-2)
 	d := m.inspectorInfo()
-	coverRef := m.focusedCoverRef()
+	coverRef := m.shownCoverRef()
 	if m.coversEnabled() {
 		// Archives, torrents and local folders get their cover by name: show
 		// which anime it matched.

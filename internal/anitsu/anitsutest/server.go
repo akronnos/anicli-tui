@@ -24,8 +24,16 @@ type Server struct {
 	Client *anitsu.Client // with a session
 	Reads  atomic.Int32   // the downloads so far
 
-	mu   sync.Mutex
-	read map[string]bool
+	mu     sync.Mutex
+	read   map[string]bool
+	listed []string
+}
+
+// Listed are the folders that were listed so far, each as often as it was.
+func (s *Server) Listed() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.listed)
 }
 
 // Read are the files that something was downloaded of so far, sorted.
@@ -60,6 +68,9 @@ func Serve(t testing.TB, files map[string][]byte) *Server {
 		p := strings.Trim(r.URL.Query().Get("path"), "/")
 		switch r.URL.Path {
 		case "/api/files":
+			s.mu.Lock()
+			s.listed = append(s.listed, p)
+			s.mu.Unlock()
 			if dirs[p] == nil {
 				http.NotFound(w, r)
 				return

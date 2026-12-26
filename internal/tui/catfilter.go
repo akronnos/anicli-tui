@@ -303,6 +303,9 @@ func (m *Model) focusedAnime() (catalog.Entry, bool) {
 		return e, true
 	}
 	ref := m.focusedCoverRef()
+	if ref.album != nil {
+		ref = *ref.up
+	}
 	if ref.entry.ID != 0 {
 		return ref.entry, true
 	}

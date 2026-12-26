@@ -1,7 +1,10 @@
 package transfer
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"image"
 	"io"
 	"path"
 	"path/filepath"
@@ -66,17 +69,60 @@ func (at SongAt) look(ctx context.Context, dir string) (songs, pictures []musicF
 	return songs, pictures, videos, folders, err
 }
 
-// firstFront is the first of some pictures that can be a front.
-func firstFront(ctx context.Context, pictures []musicFile, most int64) []byte {
+// firstFront is the first of some pictures that can be a front, and other the
+// first of another shape. missed tells if one couldn't be read, or not to its end.
+func firstFront(ctx context.Context, pictures []musicFile, most int64) (pic, other []byte, missed bool) {
 	for _, f := range pictures {
-		if f.size > most || ctx.Err() != nil {
+		if f.size > most {
 			continue
 		}
-		if data := f.read(ctx, nil, most); isFront(data) {
-			return data
+		data := f.read(ctx, nil, most)
+		if len(data) == 0 || int64(len(data)) < f.size {
+			missed = true
+		} else if isFront(data) {
+			return data, nil, false
+		} else if c, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil && other == nil && min(c.Width, c.Height) >= 90 {
+			other = data
 		}
 	}
-	return nil
+	return nil, other, missed
+}
+
+// around is what a look into the folder of an album, and close by, tells.
+type around struct {
+	pic    []byte   // its own cover
+	missed bool     // there may be one all the same: something couldn't be read
+	songs  *songDir // nil if there are none, or only the sound of videos
+	discs  []string // beside this one, when it is one
+	first  string   // of its parts, if all songs are in these
+	said   []byte   // a picture that says it is its cover, and hasn't the shape of one
+}
+
+// IsAlbumPart tells if a folder is a part of an album by its name: a disc, a
+// format.
+func IsAlbumPart(name string) bool { return rePart.MatchString(name) }
+
+var errMissed = errors.New("não deu para ler as imagens do álbum")
+
+// OwnCover is the cover that came with an album: a picture in its folder, or
+// close by, or that of its first disc if its songs are in these. It is nil if
+// there is none. One in its folder that says it is the cover may have any shape:
+// a photo of the box, say. A player gets the store's instead of these.
+func OwnCover(ctx context.Context, at SongAt) ([]byte, error) {
+	a, err := at.around(ctx)
+	if a.pic == nil && a.said != nil {
+		return a.said, nil
+	}
+	if err == nil && a.pic == nil && !a.missed && a.first != "" {
+		at.Dir = path.Join(at.Dir, a.first)
+		a, err = at.around(ctx)
+	}
+	if err == nil && a.pic == nil {
+		if err = ctx.Err(); err == nil && a.missed {
+			err = errMissed
+		}
+	}
+	return a.pic, err
 }
 
 // SongCovers finds the covers of songs that are played.
@@ -89,13 +135,33 @@ type SongCovers struct {
 // finds: that of its anime, perhaps, before that of its album. sure is false if
 // there may be a better one later.
 func (c *SongCovers) Find(ctx context.Context, at SongAt, got func(cover []byte)) (sure bool, err error) {
+	a, err := at.around(ctx)
+	switch {
+	case err != nil:
+		return false, err
+	case a.pic != nil:
+		got(a.pic)
+		return true, nil
+	case a.songs == nil:
+		return !a.missed, ctx.Err()
+	}
+	return c.ofAlbum(ctx, at, a.songs, a.discs, got)
+}
+
+func (at SongAt) around(ctx context.Context) (a around, err error) {
 	songs, pictures, videos, folders, err := at.look(ctx, at.Dir)
 	if err != nil {
-		return false, err
+		return a, err
 	}
 	names := strings.Split(at.folder(at.Dir), "/")
 	if videos && !slices.ContainsFunc(names, isMusicFolder) {
-		return true, nil // the sound of these, and no songs
+		return a, nil
+	}
+	if len(songs) == 0 {
+		slices.SortFunc(folders, paths.NaturalCompare)
+		if i := slices.IndexFunc(folders, IsAlbumPart); i >= 0 {
+			a.first = folders[i]
+		}
 	}
 	// Players show any picture that is beside a song, so whoever put it there
 	// means it. Many are the pages of a booklet: only the first ones are tried.
@@ -109,22 +175,24 @@ func (c *SongCovers) Find(ctx context.Context, at SongAt, got func(cover []byte)
 			others = append(others, f)
 		}
 	}
-	if pic := firstFront(ctx, append(said[:min(3, len(said))], others[:min(2, len(others))]...), 16<<20); pic != nil {
-		got(pic)
-		return true, nil
+	if a.pic, a.said, a.missed = firstFront(ctx, said[:min(3, len(said))], 16<<20); a.pic != nil {
+		return a, nil
+	}
+	pic, _, missed := firstFront(ctx, others[:min(2, len(others))], 16<<20)
+	if a.pic, a.missed = pic, pic == nil && (a.missed || missed); pic != nil {
+		return a, nil
 	}
 
-	var around []musicFile
+	var near []musicFile
 	scans := func(dir string, folders []string) {
 		for _, f := range folders {
 			if reScan.MatchString(f) {
-				_, pictures, _, _, _ := at.look(ctx, path.Join(dir, f))
-				around = append(around, pictures...)
+				_, pictures, _, _, err := at.look(ctx, path.Join(dir, f))
+				near, a.missed = append(near, pictures...), a.missed || err != nil
 			}
 		}
 	}
 	scans(at.Dir, folders)
-	var discs []string // beside this one, when it is one
 	for dir := at.Dir; rePart.MatchString(path.Base(dir)); {
 		disc := reDisc.MatchString(path.Base(dir))
 		if dir = path.Dir(dir); dir == "." || dir == "/" {
@@ -132,26 +200,23 @@ func (c *SongCovers) Find(ctx context.Context, at SongAt, got func(cover []byte)
 		}
 		_, pictures, _, folders, err := at.look(ctx, dir)
 		if err != nil {
+			a.missed = true
 			break
 		}
-		around = append(around, pictures...)
+		near = append(near, pictures...)
 		scans(dir, folders)
 		for _, f := range folders {
-			if disc && len(discs) < 12 && reDisc.MatchString(f) && f != path.Base(at.Dir) {
-				discs = append(discs, path.Join(dir, f))
+			if disc && len(a.discs) < 12 && reDisc.MatchString(f) && f != path.Base(at.Dir) {
+				a.discs = append(a.discs, path.Join(dir, f))
 			}
 		}
 	}
-	dirs := songDirs(slices.Concat(songs, around))
-	if len(dirs) == 0 {
-		return true, ctx.Err()
+	if dirs := songDirs(slices.Concat(songs, near)); len(dirs) > 0 {
+		a.songs = dirs[0]
+		pic, _, missed := firstFront(ctx, a.songs.near, nearMost)
+		a.pic, a.missed = pic, a.missed || missed
 	}
-	d := dirs[0]
-	if pic := firstFront(ctx, d.near, nearMost); pic != nil {
-		got(pic)
-		return true, nil
-	}
-	return c.ofAlbum(ctx, at, d, discs, got)
+	return a, nil
 }
 
 // ofAlbum looks for the cover that Apple's store has, and for the anime's in

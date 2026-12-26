@@ -830,6 +830,12 @@ func (m *Model) viewSettingsPane(w, h int) string {
 }
 
 func (m *Model) focusedItemDetails() (title, meta, fullPath string) {
+	if m.inPeek() {
+		if r, ok := m.focusedPeekRow(); ok {
+			return strings.Trim(r.Label, "/"), transfer.FormatBytes(r.Size), r.Path
+		}
+		return m.peekName, "", ""
+	}
 	switch m.tab {
 	case TabBrowser:
 		if len(m.visFiles) > 0 && m.browserCur < len(m.visFiles) {

@@ -276,7 +276,7 @@ func globalBinds() []keyBind {
 		kb("N", "N", "", "Buscar torrents no Nyaa"),
 		kb("A", "A", "", "Buscar releases no AnimeTosho"),
 		kb("I", "I", "", "Ver tudo do item em foco: nome completo, e a sinopse, os gêneros e o estúdio do anime"),
-		kb("V", "V", "", "Ver capa do anime em foco ampliada (↑↓ navega)"),
+		kb("V", "V", "", "Ver ampliada a capa do anime ou do álbum em foco, também dentro de um contêiner (↑↓ navega)"),
 		kb("Y", "Y", "", "Sync criptografado do app"),
 		kb("U", "U", "", "Abrir arquivos locais"),
 		kb("tab", "Tab", "", "Próxima aba"),

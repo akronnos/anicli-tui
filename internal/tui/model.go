@@ -565,6 +565,10 @@ type Model struct {
 	peekIsTorrent    bool
 	nyaaPeekSource   string
 	peekRows         []peekRow
+	peekAlbums       map[string]peekAlbum // of peekAlbumsOf, by folder
+	peekAlbumsOf     *archive.ArchiveIndex
+	peekHasAlbums    bool              // on the list
+	peekBox          *player.Container // the same, open for their covers
 	peekSelected     map[string]bool
 	peekCurDir       string
 	peekPendingFocus string
@@ -3722,10 +3726,6 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case ModalStats:
 		return m.handleStatsKey(key)
 	case ModalCover:
-		if key == "esc" {
-			m.modal = ModalNone
-			return m, nil
-		}
 		return m.handleCoverModalKey(key)
 	}
 	if key == "esc" {
@@ -4682,6 +4682,9 @@ func (m *Model) shutdown(timeout time.Duration) {
 	m.cancelAllJobs()
 	m.syncCancel()
 	m.stopLibrary()
+	if m.peekBox != nil {
+		m.peekBox.Close()
+	}
 	archive.CloseWarmServes()
 	if timeout <= 0 {
 		timeout = 2 * time.Second
