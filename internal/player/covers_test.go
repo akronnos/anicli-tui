@@ -349,7 +349,7 @@ func TestTheFirstSongWaitsForTheCover(t *testing.T) {
 	if d := time.Since(start); d < 150*time.Millisecond || d > 2*time.Second {
 		t.Errorf("the first song waited for %v", d)
 	}
-	coverWait = 50 * time.Millisecond // since the search began: that was long ago
+	coverWait = 50 * time.Millisecond // since the first one asked: that was long ago
 	if start = time.Now(); has(t, sess, 1, []byte("APIC")) || time.Since(start) > 40*time.Millisecond {
 		t.Errorf("the second song waited for %v", time.Since(start))
 	}
@@ -416,6 +416,174 @@ func TestCoversAreLookedForAgain(t *testing.T) {
 	}
 	f.searches(t, "A", "A", "A", "A")
 }
+
+// Whoever opens the folder of an album may play it: its cover is there by then, or
+// on its way.
+func TestCoversAreLookedForAhead(t *testing.T) {
+	pic := jpegOf(t, 10)
+	found := func(got func([]byte)) (bool, error) { got(pic); return true, nil }
+	ahead := func(sess *Session, i int) (leave func()) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(t.Context())
+		if err := sess.streams.Ahead(ctx, i, sess.items[i]); err != nil {
+			t.Fatal(err)
+		}
+		return cancel
+	}
+	known := func(sess *Session) int {
+		c := sess.streams.covers
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return len(c.known)
+	}
+
+	// It was found, and stays when the folder is left.
+	sess, f := slowly(t, time.Hour)
+	heard := 0
+	sess.streams.SetWatch(func(Item, bool) ReadHook { heard++; return nil })
+	leave := ahead(sess, 0)
+	f.answer <- found
+	over(sess)
+	if st := sess.Stats(); st.Active != 0 || sess.streams.Served() != 0 || heard != 0 {
+		t.Errorf("it counts as played: %+v, heard %d times", st, heard)
+	}
+	leave()
+	time.Sleep(20 * time.Millisecond)
+	coverWait = 0
+	if !has(t, sess, 0, pic) || !has(t, sess, 1, pic) {
+		t.Error("the cover that was found ahead isn't there")
+	}
+	f.searches(t, "A")
+	// Then there is nothing to do, so nothing is opened either.
+	gone := sess.items[1]
+	gone.OpenSeeker = func(context.Context) (io.ReadSeekCloser, error) { return nil, errors.New("opened again") }
+	if err := sess.streams.Ahead(t.Context(), 1, gone); err != nil {
+		t.Error(err)
+	}
+	gone.song = &transfer.SongAt{Dir: "elsewhere"}
+	gone.Origin = "elsewhere/02.mp3"
+	if err := sess.streams.Ahead(t.Context(), 1, gone); err == nil {
+		t.Error("nobody was told that the song can't be read")
+	}
+	f.searches(t, "A")
+
+	// The first song waits from when it is played on, not from before.
+	sess, f = slowly(t, 400*time.Millisecond)
+	defer ahead(sess, 0)()
+	time.Sleep(500 * time.Millisecond)
+	go func() { time.Sleep(100 * time.Millisecond); f.answer <- found }()
+	if !has(t, sess, 0, pic) {
+		t.Error("the first song didn't wait")
+	}
+	f.searches(t, "A")
+
+	// Who leaves without playing ends the search, and it begins anew later.
+	sess, f = slowly(t, time.Hour)
+	leave = ahead(sess, 0)
+	until(t, "the search", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(f.asked) == 1 })
+	sess.streams.covers.ahead(t.Context(), sess.items[1]) // as if both came at once
+	leave()
+	until(t, "the end of the search", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.ended == 1 })
+	if n := known(sess); n != 0 {
+		t.Errorf("%d albums are known", n)
+	}
+	go func() { f.answer <- found }()
+	if !has(t, sess, 0, pic) {
+		t.Error("the cover isn't there")
+	}
+	f.searches(t, "A", "A")
+
+	// Not if a song plays by then.
+	sess, f = slowly(t, 0)
+	leave = ahead(sess, 0)
+	if has(t, sess, 0, pic) {
+		t.Error("there is a cover that nobody found")
+	}
+	leave()
+	time.Sleep(20 * time.Millisecond)
+	f.answer <- found
+	over(sess)
+	if !has(t, sess, 1, pic) {
+		t.Error("the search ended though a song of the album was played")
+	}
+	f.searches(t, "A")
+
+	// One that failed is tried again, but not at once.
+	sess, f = slowly(t, 0)
+	coverAgainSoon = time.Hour
+	defer ahead(sess, 0)()
+	f.answer <- func(func([]byte)) (bool, error) { return false, errors.New("no network") }
+	over(sess)
+	defer ahead(sess, 0)()
+	f.searches(t, "A")
+	c := sess.streams.covers
+	c.mu.Lock()
+	for _, v := range c.known {
+		v.again = time.Now()
+	}
+	c.mu.Unlock()
+	defer ahead(sess, 0)()
+	coverAgain = 0
+	f.answer <- func(got func([]byte)) (bool, error) { got(pic); return false, nil }
+	over(sess)
+	f.searches(t, "A", "A")
+
+	// That of the anime will do until someone plays.
+	defer ahead(sess, 0)()
+	time.Sleep(20 * time.Millisecond)
+	f.searches(t, "A", "A")
+	if !has(t, sess, 0, pic) {
+		t.Error("the anime's cover isn't there")
+	}
+	until(t, "the search for a better one", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(f.asked) == 3 })
+}
+
+// Songs that need no cover have none looked for ahead.
+func TestNoCoverIsLookedForAhead(t *testing.T) {
+	dir := t.TempDir()
+	for name, data := range map[string][]byte{
+		"01.mp3": song(1000, "APIC", strings.Repeat("x", 600)),
+		"02.m4a": pattern(3000, 1),
+		"03.mp3": pattern(3000, 2), // it only says so
+		"04.mp3": {},
+	} {
+		writeFile(t, filepath.Join(dir, name), data)
+	}
+	for _, covers := range []bool{true, false} {
+		sess := serving(t, "local:"+dir, ResolveOptions{}, covers)
+		f := &slowFinder{answer: make(chan func(func([]byte)) (bool, error))}
+		if covers {
+			sess.streams.covers.find = f.find
+		} else {
+			writeFile(t, filepath.Join(dir, "03.mp3"), song(1000))
+		}
+		for i, it := range sess.items {
+			opened, closed := 0, 0
+			open := it.OpenSeeker
+			it.OpenSeeker = func(ctx context.Context) (io.ReadSeekCloser, error) {
+				opened++
+				rs, err := open(ctx)
+				return &told{rs, &closed}, err
+			}
+			if err := sess.streams.Ahead(t.Context(), i, it); err != nil {
+				t.Errorf("%s: %v", it.Name, err)
+			}
+			if opened != closed || opened > 0 && (!covers || it.Name == "02.m4a") {
+				t.Errorf("%s was opened %d times and closed %d times", it.Name, opened, closed)
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+		f.searches(t)
+	}
+}
+
+// told counts how often it is closed.
+type told struct {
+	io.ReadSeekCloser
+	closed *int
+}
+
+func (r *told) Close() error { *r.closed++; return r.ReadSeekCloser.Close() }
 
 // Only songs without a cover are looked at, and only from their beginning on.
 func TestCoversThatNobodyNeeds(t *testing.T) {

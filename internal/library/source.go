@@ -205,6 +205,13 @@ func (src *source) shut(read bool) bool {
 	return true
 }
 
+// asleep tells of a torrent that isn't open: to read of it is to join it.
+func (src *source) asleep() bool {
+	src.mu.Lock()
+	defer src.mu.Unlock()
+	return src.torrent && src.lib == nil
+}
+
 // item opens the file at p in the source ("" = the only one it has).
 func (src *source) item(ctx context.Context, p string) (player.Item, func(), error) {
 	release, err := src.acquire(ctx)
@@ -263,9 +270,7 @@ func (src *source) folders(files []player.Item, mod time.Time) *entry {
 	for _, f := range files {
 		p := strings.Trim(f.Path, "/")
 		d := dirOf(path.Dir(p))
-		d.kids = append(d.kids, child{real: path.Base(p), mod: mod, entry: src.srv.file(f.Size, func(ctx context.Context) (player.Item, func(), error) {
-			return src.item(ctx, f.Path)
-		})})
+		d.kids = append(d.kids, child{real: path.Base(p), mod: mod, entry: src.srv.file(src, f.Path, f.Size)})
 	}
 	for _, d := range dirs {
 		d.kids = nameChildren(d.kids)

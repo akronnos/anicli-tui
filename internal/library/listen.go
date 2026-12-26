@@ -120,7 +120,7 @@ func (f files) List(ctx context.Context, name string) ([]smb.Info, error) {
 	if !c.dir {
 		return nil, fs.ErrNotExist
 	}
-	kids, err := c.children(ctx, true)
+	kids, err := f.s.browse(ctx, c)
 	if err != nil {
 		return nil, f.s.note(err)
 	}

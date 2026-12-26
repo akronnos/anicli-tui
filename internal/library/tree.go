@@ -37,7 +37,8 @@ type entry struct {
 	call  *listing
 
 	// Files.
-	id   int // tells its bytes apart in the RAM cache
+	id   int     // tells its bytes apart in the RAM cache
+	src  *source // what it is read from
 	open func(ctx context.Context) (player.Item, func(), error)
 }
 

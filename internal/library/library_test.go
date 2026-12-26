@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -54,6 +55,10 @@ type cloud struct {
 	delay atomic.Int64 // of a listing
 	lists atomic.Int32
 	down  atomic.Bool
+
+	mu   sync.Mutex
+	read []string                                           // what was downloaded
+	hold func(ctx context.Context, p string) (refused bool) // asked before each download (nil: none is refused)
 }
 
 func (c *cloud) client(t *testing.T) *anitsu.Client {
@@ -62,7 +67,11 @@ func (c *cloud) client(t *testing.T) *anitsu.Client {
 		p := strings.Trim(r.URL.Query().Get("path"), "/")
 		if r.URL.Path == "/api/download" {
 			data, ok := c.files[p]
-			if !ok {
+			c.mu.Lock()
+			c.read = append(c.read, p)
+			hold := c.hold
+			c.mu.Unlock()
+			if !ok || hold != nil && hold(r.Context(), p) {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}

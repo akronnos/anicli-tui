@@ -107,6 +107,8 @@ type Server struct {
 	mu      sync.Mutex
 	entries map[string]*entry // by what they are, see intern
 	opened  map[*source]bool
+	ahead   *entry // the song whose cover was looked for ahead last
+	leave   func() // gives that up if nobody plays
 
 	// Held while asking what a torrent has. A swarm that nobody is in any
 	// more is asked for long, and the other torrents don't wait for that.
@@ -321,8 +323,11 @@ func (s *Server) folder(ttl time.Duration, list func(context.Context) ([]child, 
 	return &entry{srv: s, dir: true, ttl: ttl, list: list}
 }
 
-func (s *Server) file(size int64, open func(context.Context) (player.Item, func(), error)) *entry {
-	return &entry{srv: s, size: size, id: int(s.ids.Add(1)), open: open}
+// file is the one at p in src ("" = the only one it has).
+func (s *Server) file(src *source, p string, size int64) *entry {
+	return &entry{srv: s, size: size, id: int(s.ids.Add(1)), src: src, open: func(ctx context.Context) (player.Item, func(), error) {
+		return src.item(ctx, p)
+	}}
 }
 
 func (s *Server) source(target string, size int64) *source {
@@ -332,8 +337,7 @@ func (s *Server) source(target string, size int64) *source {
 // sourceFile is a file that is a source by itself.
 func (s *Server) sourceFile(target string, size int64) *entry {
 	return s.intern("file\x00"+target+"\x00"+strconv.FormatInt(size, 10), func() *entry {
-		src := s.source(target, size)
-		return s.file(size, func(ctx context.Context) (player.Item, func(), error) { return src.item(ctx, "") })
+		return s.file(s.source(target, size), "", size)
 	})
 }
 
@@ -475,7 +479,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request, c child) {
 	if r.Method == http.MethodHead {
 		return // apps check that the folder exists
 	}
-	kids, err := c.children(r.Context(), true)
+	kids, err := s.browse(r.Context(), c)
 	if err != nil {
 		h.Del("Content-Type")
 		s.fail(w, r, err)
@@ -524,7 +528,7 @@ func (s *Server) propfind(w http.ResponseWriter, r *http.Request) {
 	c, err := s.at(r.Context(), r.URL.Path)
 	v := view{base: path.Clean("/" + r.URL.Path), self: c, since: s.started}
 	if err == nil && c.dir && r.Header.Get("Depth") == "1" {
-		v.kids, err = c.children(r.Context(), true)
+		v.kids, err = s.browse(r.Context(), c)
 	}
 	if err != nil {
 		s.fail(w, r, err)

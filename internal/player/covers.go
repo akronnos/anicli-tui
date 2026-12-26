@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -21,8 +22,8 @@ import (
 
 // Variables, so that tests don't have to wait.
 var (
-	// coverWait is how long the first song of an album waits for its cover. If
-	// that takes longer, the next ones have it.
+	// coverWait is how long the first song of an album that is played waits for
+	// its cover. If that takes longer, the next ones have it.
 	coverWait = 3 * time.Second
 	// coverAgain is when a cover is looked for again if there may be a better
 	// one, and coverAgainSoon if the search failed.
@@ -49,6 +50,31 @@ func (s *Streams) Size(name string, size int64) int64 {
 	return size
 }
 
+// Ahead looks for the cover of the album that it is of before any of its songs is
+// played, so that the first one doesn't wait for it. That is for albums whose
+// songs have none inside, going by this one. The search is given up if ctx ends
+// before it does, unless a song of the album is played by then. To the rest of
+// aniCLI it isn't as if someone played: nobody waits for this.
+func (s *Streams) Ahead(ctx context.Context, key int, it Item) error {
+	if s.covers == nil || it.song == nil || s.covers.has(it) {
+		return nil
+	}
+	src, err := s.openSource(ctx, key, it)
+	if err != nil {
+		return err
+	}
+	none := false
+	song := albums.WithCover(src, it.Size, func() []byte { none = true; return nil })
+	defer song.Close()
+	if _, err := song.Read(make([]byte, 1)); err != nil {
+		return err
+	}
+	if none {
+		s.covers.ahead(ctx, it)
+	}
+	return nil
+}
+
 // covers are those of the songs that were served, by album.
 type covers struct {
 	ctx  context.Context
@@ -59,22 +85,26 @@ type covers struct {
 }
 
 type cover struct {
-	pic   atomic.Pointer[[]byte]
-	began time.Time     // when it began to be looked for
-	done  chan struct{} // closed when that is over
+	pic  atomic.Pointer[[]byte]
+	done chan struct{} // closed when the search is over
+	stop func()        // ends it before
 
 	// Guarded by covers.mu.
+	asked time.Time // when a player first asked for it (zero = none did); it doesn't change any more
 	used  time.Time
 	again time.Time // when to look for it again (zero = never)
 }
+
+// due tells if it is to be looked for again.
+func (v *cover) due(now time.Time) bool { return !v.again.IsZero() && !now.Before(v.again) }
 
 // of gives the cover for a song that has none, or nil.
 func (c *covers) of(ctx context.Context, it Item) []byte {
 	if it.song == nil {
 		return nil
 	}
-	v := c.search(it)
-	enough := time.NewTimer(time.Until(v.began.Add(coverWait)))
+	v := c.search(it, true)
+	enough := time.NewTimer(time.Until(v.asked.Add(coverWait)))
 	defer enough.Stop()
 	select {
 	case <-v.done:
@@ -87,21 +117,57 @@ func (c *covers) of(ctx context.Context, it Item) []byte {
 	return nil
 }
 
+// has tells if there is nothing to look for ahead: the cover of a song's album is
+// known, or being looked for, or it is too soon to try again.
+func (c *covers) has(it Item) bool {
+	album := it.album()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v := c.known[album]
+	return v != nil && (v.pic.Load() != nil || !v.due(time.Now()))
+}
+
+// ahead begins the search for the cover of a song that nobody plays yet.
+func (c *covers) ahead(ctx context.Context, it Item) {
+	v := c.search(it, false)
+	context.AfterFunc(ctx, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		select {
+		case <-v.done: // it is there for when the song is played
+			return
+		default:
+		}
+		if v.asked.IsZero() {
+			maps.DeleteFunc(c.known, func(_ string, o *cover) bool { return o == v })
+			v.stop()
+		}
+	})
+}
+
 // search is the search for the cover of a song's album, begun if nobody did.
-func (c *covers) search(it Item) *cover {
+// played says that a player asks for it.
+func (c *covers) search(it Item, played bool) *cover {
 	album, now := it.album(), time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	old := c.known[album]
-	if old != nil && (old.again.IsZero() || now.Before(old.again)) {
+	if old != nil && !old.due(now) {
 		old.used = now
+		if played && old.asked.IsZero() {
+			old.asked = now
+		}
 		return old
 	}
-	v := &cover{began: now, done: make(chan struct{}), used: now}
+	ctx, cancel := context.WithTimeout(c.ctx, transfer.SongCoverTime)
+	v := &cover{done: make(chan struct{}), stop: cancel, used: now}
+	if played {
+		v.asked = now
+	}
 	if old != nil {
 		if pic := old.pic.Load(); pic != nil { // good enough until a better one comes
 			v.pic.Store(pic)
-			v.began = now.Add(-coverWait)
+			v.asked = now.Add(-coverWait)
 		}
 	}
 	c.known[album] = v
@@ -116,7 +182,6 @@ func (c *covers) search(it Item) *cover {
 	}
 	go func() {
 		defer close(v.done)
-		ctx, cancel := context.WithTimeout(c.ctx, transfer.SongCoverTime)
 		defer cancel()
 		sure, err := c.find(ctx, *it.song, func(pic []byte) {
 			if pic = albums.Fit(pic); pic != nil {
