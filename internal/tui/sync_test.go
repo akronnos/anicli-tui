@@ -104,7 +104,7 @@ func TestSyncWhatWasWatched(t *testing.T) {
 	if _, err := appsync.Run(context.Background(), opts); err != nil {
 		t.Fatal(err)
 	}
-	st := watch.New(filepath.Join(t.TempDir(), "watch.json"), nil)
+	st := newWatch(t, nil)
 	raw, err := appsync.NewRcloneBackend(m.settings, "", nil, "").Download(context.Background(), filepath.Join(folder, "anicli-sync.tar.enc"))
 	if err != nil {
 		t.Fatal(err)

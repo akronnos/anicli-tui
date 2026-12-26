@@ -24,7 +24,7 @@ import (
 
 func TestMarkEpisodesByHand(t *testing.T) {
 	m := muxTestModel(t, 42, 37)
-	m.watch = watch.New(filepath.Join(t.TempDir(), "watch.json"), func() []string { return []string{"Frieren"} })
+	m.watch = newWatch(t, func() []string { return []string{"Frieren"} })
 	t.Cleanup(func() { _ = m.watch.Flush() })
 	m.tab, m.curPath = TabBrowser, "Animes/Letra F/Frieren/S1"
 	var all []player.Item
@@ -117,7 +117,7 @@ func torrentOf(t *testing.T, title string, files ...string) string {
 func TestMarkedInAnyList(t *testing.T) {
 	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
 	m := muxTestModel(t, 42, 37)
-	m.watch = watch.New(filepath.Join(t.TempDir(), "watch.json"), nil)
+	m.watch = newWatch(t, nil)
 	t.Cleanup(func() { _ = m.watch.Flush() })
 	marks := func(m *Model) int { return strings.Count(strings.ReplaceAll(screen(m), "b:"+glyphOK, ""), glyphOK+" ") }
 	// The file that target plays is watched, or it isn't.
@@ -271,7 +271,7 @@ func TestMarkedInAnyList(t *testing.T) {
 // up, and what they say.
 func TestMarkNextOnesByHand(t *testing.T) {
 	m := muxTestModel(t, 42, 37)
-	m.watch = watch.New(filepath.Join(t.TempDir(), "watch.json"), nil)
+	m.watch = newWatch(t, nil)
 	t.Cleanup(func() { _ = m.watch.Flush() })
 	const dir = "Animes/Letra S/Sousou no Frieren"
 	file := func(n int) player.Item {
@@ -401,7 +401,7 @@ func TestMarkNextOnesByHand(t *testing.T) {
 func TestMarkNextInAContainer(t *testing.T) {
 	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
 	m := muxTestModel(t, 42, 37)
-	m.watch = watch.New(filepath.Join(t.TempDir(), "watch.json"), nil)
+	m.watch = newWatch(t, nil)
 	t.Cleanup(func() { _ = m.watch.Flush() })
 	box, _ := boxOf(t, 3)
 	m.watch.Mark(m.watch.Of(player.ContainerFile(box, "Show/ep1.mkv", 8<<10))...)

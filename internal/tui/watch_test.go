@@ -18,14 +18,26 @@ import (
 	"anicli-tui/internal/watch"
 )
 
+// newWatch is a store that is done writing when its folder is deleted.
+func newWatch(t *testing.T, anime func() []string) *watch.Store {
+	t.Helper()
+	s := watch.New(filepath.Join(t.TempDir(), "watch.json"), anime)
+	t.Cleanup(func() { _ = s.Flush() })
+	return s
+}
+
 func TestContinueWatchingWindow(t *testing.T) {
 	m := muxTestModel(t, 42, 50)
-	m.watch = watch.New(filepath.Join(t.TempDir(), "watch.json"), nil)
+	m.watch = newWatch(t, nil)
 	now := time.Now()
 	dir := "Animes/Letra S/Sousou no Frieren/S1"
 	ep := func(n int) string { return fmt.Sprintf("%s/Frieren - %02d.mkv", dir, n) }
-	m.watch.Put(watch.Episode{Anime: "Sousou no Frieren", Rel: "S1/Frieren - 05.mkv", Season: 1, Number: "5", Target: ep(5), Dir: dir, Watched: true, At: now.Add(-2 * time.Hour)})
-	m.watch.Put(watch.Episode{Anime: "Akira", Rel: "Akira - 01.mkv", Number: "1", Target: "Animes/Letra A/Akira/Akira - 01.mkv", Dir: "Animes/Letra A/Akira", Duration: 1440, Position: 730, At: now.Add(-3 * time.Hour)})
+	played := func() {
+		m.watch.Put(watch.Episode{Anime: "Sousou no Frieren", Rel: "S1/Frieren - 05.mkv", Season: 1, Number: "5", Target: ep(5), Dir: dir, Watched: true, At: now.Add(-2 * time.Hour)})
+		m.watch.Put(watch.Episode{Anime: "Akira", Rel: "Akira - 01.mkv", Number: "1", Target: "Animes/Letra A/Akira/Akira - 01.mkv", Dir: "Animes/Letra A/Akira", Duration: 1440, Position: 730, At: now.Add(-3 * time.Hour)})
+		m.watch.Put(watch.Episode{Anime: "Sousou no Frieren", Rel: "S1/Frieren - 04.mkv", Season: 1, Number: "4", Target: ep(4), Dir: dir, Watched: true, At: now.Add(-4 * time.Hour)})
+	}
+	played()
 
 	eps := int64(28)
 	m.catAll = []catalog.Entry{{Name: "Sousou no Frieren", Path: "Animes/Letra S", MALID: 52991, Title: "Sousou no Frieren", Episodes: &eps}}
@@ -48,7 +60,6 @@ func TestContinueWatchingWindow(t *testing.T) {
 	m.malClient = mal.NewClientWithBases(srv.URL, srv.URL, "id", "", mal.Token{AccessToken: "x", ExpiresAt: now.Add(time.Hour).Unix()}, false)
 
 	// MAL counts the first four, wherever they were watched.
-	m.watch.Put(watch.Episode{Anime: "Sousou no Frieren", Rel: "S1/Frieren - 04.mkv", Season: 1, Number: "4", Target: ep(4), Dir: dir, Watched: true, At: now.Add(-4 * time.Hour)})
 	m.malRaw[0].ListStatus.NumEpisodesWatched = 5
 	m.rematchMAL()
 	keys(m, "W")
@@ -57,7 +68,8 @@ func TestContinueWatchingWindow(t *testing.T) {
 	}
 	m.modal = ModalNone
 	m.malRaw[0].ListStatus.NumEpisodesWatched = 4
-	m.watch.Put(watch.Episode{Anime: "Sousou no Frieren", Rel: "S1/Frieren - 05.mkv", Season: 1, Number: "5", Target: ep(5), Dir: dir, Watched: true, At: now.Add(-2 * time.Hour)})
+	m.watch = newWatch(t, nil) // what the other one was told stays told
+	played()
 	m.rematchMAL()
 
 	keys(m, "W")
@@ -109,7 +121,7 @@ func TestContinueWatchingWindow(t *testing.T) {
 
 func TestToastWhenAnEpisodeEnds(t *testing.T) {
 	m := muxTestModel(t, 42, 30)
-	m.watch = watch.New(filepath.Join(t.TempDir(), "watch.json"), nil)
+	m.watch = newWatch(t, nil)
 	m.handleWatchEvent(watch.Event{Finished: true, Episode: watch.Episode{Anime: "Akira", Number: "3"}})
 	if m.statusMsg != "Assistido: Akira ep 3" {
 		t.Errorf("toast %q", m.statusMsg)

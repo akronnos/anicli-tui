@@ -282,14 +282,14 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 			m.remotes.emptied = map[string]time.Time{"gdrive:Animes": time.Now()}
 		}},
 		{"watching", func(m *Model) {
-			m.watch = watch.New(filepath.Join(t.TempDir(), "watch.json"), nil)
+			m.watch = newWatch(t, nil)
 			m.watch.Put(watch.Episode{Anime: "Kage no Jitsuryokusha ni Naritakute! 2nd Season", Rel: "S2/ep05.mkv", Season: 2, Number: "5", Watched: true})
 			m.watch.Put(watch.Episode{Anime: "Ano", Rel: "OVA/ova1.mkv", Number: "1", Kind: "ova", Duration: 1500, Position: 700, At: time.Now().Add(-26 * time.Hour)})
 			m.malConnected = false
 			m.openWatch()
 		}},
 		{"watching, one looked up", func(m *Model) {
-			m.watch = watch.New(filepath.Join(t.TempDir(), "watch.json"), nil)
+			m.watch = newWatch(t, nil)
 			m.watch.Put(watch.Episode{Anime: "Kage no Jitsuryokusha ni Naritakute! 2nd Season", Rel: "ep05.mkv", Number: "5", Target: "Animes/Letra K/Kage/ep05.mkv", Dir: "Animes/Letra K/Kage", Watched: true})
 			m.openWatch()
 			m.watchUI.rows[0].props = []watch.Proposal{{Node: mal.AnimeNode{Title: "Kage no Jitsuryokusha ni Naritakute! 2nd Season", NumEpisodes: 12}, InList: true, From: 4, To: 5}}
@@ -297,13 +297,13 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 			m.watchedNext(m.watchUI.rows[0].c)
 		}},
 		{"watching, no password", func(m *Model) {
-			m.watch = watch.New(filepath.Join(t.TempDir(), "watch.json"), nil)
+			m.watch = newWatch(t, nil)
 			m.watch.Put(watch.Episode{Anime: "Ano", Rel: "ep05.mkv", Number: "5", Target: "remote:g:A/Ano.tar.enc|Ano/ep05.mkv", Dir: "remote:g:A/Ano.tar.enc|Ano", Watched: true})
 			m.openWatch()
 			m.watchedNext(m.watchUI.rows[0].c)
 		}},
 		{"watching, on another device", func(m *Model) {
-			m.watch = watch.New(filepath.Join(t.TempDir(), "watch.json"), nil)
+			m.watch = newWatch(t, nil)
 			m.watch.Put(watch.Episode{Anime: "Kage no Jitsuryokusha ni Naritakute! 2nd Season", Rel: "ep05.mkv", Number: "5", Target: "/home/other/Kage/ep05.mkv", Dir: "/home/other/Kage", Watched: true})
 			m.openWatch()
 			keys(m, "enter")
@@ -316,13 +316,13 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 			keys(m, "enter")
 		}},
 		{"watching, nothing to take back", func(m *Model) {
-			m.watch = watch.New(filepath.Join(t.TempDir(), "watch.json"), nil)
+			m.watch = newWatch(t, nil)
 			m.watch.Put(watch.Episode{Anime: "Kage no Jitsuryokusha ni Naritakute! 2nd Season", Rel: "ep05.mkv", Number: "5", Duration: 1440, Position: 700})
 			m.openWatch()
 			m.unwatchLast(m.watchUI.rows[0].c)
 		}},
 		{"container, one watched", func(m *Model) {
-			m.watch = watch.New(filepath.Join(t.TempDir(), "watch.json"), nil)
+			m.watch = newWatch(t, nil)
 			m.modal, m.peekName, m.peekTarget, m.peekIndex = ModalRemotePeek, "Ano.tar.enc", peek.Target, peek
 			m.rebuildPeekRows()
 			keys(m, "enter", "b")
@@ -341,7 +341,7 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 			l.Tracker.SetStage(transfer.StageIdle, "Ficou da última vez · falhou: senha incorreta ou arquivo corrompido")
 		}},
 		{"watching, nothing yet", func(m *Model) {
-			m.watch = watch.New(filepath.Join(t.TempDir(), "watch.json"), nil)
+			m.watch = newWatch(t, nil)
 			m.openWatch()
 		}},
 		{"remote warning", func(m *Model) {
