@@ -346,7 +346,10 @@ O catálogo do Anitsu já vem com o que o MyAnimeList diz de cada anime: gênero
 - <a id="capa-dentro-das-músicas"></a>**Capa dentro das músicas**: pela rede, o player recebe uma música de cada vez e não vê o `cover.jpg` que está na pasta dela. Por isso o aniCLI põe a capa do álbum dentro das músicas (MP3 e FLAC) que não têm imagem, enquanto as envia: com `P`, com `anicli play` e pela [biblioteca](#biblioteca-no-celular-e-na-tv). Os arquivos, no dispositivo e nas nuvens, continuam como são.
   - A capa é a imagem que está na pasta da música, ou perto (`Scans/Front.jpg`, a pasta do álbum ao lado de `CD1`). Sem nenhuma, é a do álbum na loja da Apple ou, na falta dela, a da temporada ou do anime, com as mesmas regras de [Capa de cada álbum](#capa-de-cada-álbum).
   - Só a primeira música de um álbum espera pela capa, por até 3 s. Se a do álbum demora mais, ela toca com a do anime, e as seguintes já vêm com a certa.
-  - Pela biblioteca, a procura começa assim que o app abre a pasta do álbum, e em geral a capa já está pronta quando você escolhe a música. Só vale para a última pasta aberta: se você sair dela e abrir outro álbum sem tocar nada, a procura para. Num torrent, só depois que algo dele tocou, porque abrir uma pasta não o faz baixar.
+  - Para a primeira quase nunca esperar, a procura começa antes de ela tocar:
+    - Pela biblioteca, assim que o app abre a pasta do álbum. Num torrent, só depois que algo dele tocou, porque abrir uma pasta não o faz baixar.
+    - Com `P` e `anicli play`, assim que o servidor está pronto, para o álbum em que o player vai começar (na janela ▶, o que está sob o cursor). Enquanto um álbum toca, é a vez do próximo da fila.
+    - Só vale para o último álbum: se você passar a outro sem tocar nada, a procura do anterior para.
   - Para o player, cada MP3 ou FLAC tem 240 KB a mais, com ou sem capa: é o lugar dela.
   - Para desligar: `9 Config.` › *Capa dentro das músicas* (`song_covers`).
 - **Fontes**: Anitsu/World Cloud (Range com cookie/sessão no processo), local (`sendfile`), `rclone` (um processo só, que serve todas as pastas), `.tar.enc` (decifra só os blocos pedidos; exige a senha via `ANICLI_PASSWORD`, `default_password` ou `--ask-password`) e Nyaa (prioriza as peças que o player lê, baixa o resto do episódio em segundo plano enquanto ele toca e apaga o cache ao parar).

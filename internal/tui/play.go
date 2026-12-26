@@ -297,17 +297,18 @@ func (m *Model) onPlayReady(msg msgPlayReady) tea.Cmd {
 		p.shareAddrs = msg.shareAddrs
 	}
 	items := msg.sess.Items()
-	p.cur = 0
+	first := 0
 	if p.focus != "" {
 		if i := player.FocusIndex(items, p.focus); i >= 0 {
-			p.cur = i
+			first = i
 			if p.after && i+1 < len(items) {
-				p.cur = i + 1
+				first = i + 1
 			} else if p.after {
 				m.setToast("Esse era o último episódio da pasta", false)
 			}
 		}
 	}
+	m.focusPlay(first)
 	p.job.Tracker.SetStage(transfer.StageStreaming, fmt.Sprintf("Servindo %s · %s", nItens(len(items)), playScope(msg.sess)))
 	cmds := []tea.Cmd{waitPlayEnded(p.seq, msg.sess)}
 	if p.launcher.Enabled() {
@@ -502,6 +503,17 @@ func (m *Model) isPlaySession(j *TransferJob) bool {
 	return j != nil && j.Kind == jobKindPlay && j == m.play.job
 }
 
+// focusPlay puts the cursor on item i, or on the last one that there is on the way
+// to it: a player may begin there.
+func (m *Model) focusPlay(i int) {
+	p := &m.play
+	if p.sess == nil {
+		return
+	}
+	p.cur = max(0, min(i, len(p.sess.Items())-1))
+	p.sess.Expect(p.cur)
+}
+
 func (m *Model) handlePlayModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	p := &m.play
 	n := 0
@@ -524,21 +536,17 @@ func (m *Model) handlePlayModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.modal = ModalNone
 		m.tab = TabTransfers
 	case "up", "k":
-		if p.cur > 0 {
-			p.cur--
-		}
+		m.focusPlay(p.cur - 1)
 	case "down", "j":
-		if p.cur+1 < n {
-			p.cur++
-		}
+		m.focusPlay(p.cur + 1)
 	case "pgup":
-		p.cur = max(0, p.cur-8)
+		m.focusPlay(p.cur - 8)
 	case "pgdown":
-		p.cur = min(max(0, n-1), p.cur+8)
+		m.focusPlay(p.cur + 8)
 	case "g", "home":
-		p.cur = 0
+		m.focusPlay(0)
 	case "G", "end":
-		p.cur = max(0, n-1)
+		m.focusPlay(n - 1)
 	case "enter", "P", "l", "right":
 		return m, m.launchPlay(p.cur, true)
 	case "o":

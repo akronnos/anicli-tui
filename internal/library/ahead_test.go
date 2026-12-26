@@ -194,20 +194,13 @@ func TestCoversThatFailedAheadAreTriedAgain(t *testing.T) {
 	c.holding(func(context.Context, string) bool { return true })
 	l := start(t, Sources{Client: c.client(t)}, withCovers)
 	l.ls("/Anitsu/OSTs/Show/A")
-	for start := time.Now(); ; time.Sleep(5 * time.Millisecond) {
-		l.mu.Lock()
-		over := l.ahead == nil
-		l.mu.Unlock()
-		if over {
-			break
-		}
-		if time.Since(start) > 10*time.Second {
-			t.Fatal("it isn't given up")
-		}
-	}
 	c.wantRead(t, "A/2.mp3")
 	c.holding(nil)
-	l.ls("/Anitsu/OSTs/Show/A")
+	for start := time.Now(); len(c.reads()) == 1; time.Sleep(20 * time.Millisecond) {
+		if l.ls("/Anitsu/OSTs/Show/A"); time.Since(start) > 10*time.Second {
+			t.Fatal("it isn't looked into any more")
+		}
+	}
 	c.wantRead(t, "A/2.mp3", "A/cover.jpg")
 	if st := l.Stats(); st.Err != "" {
 		t.Errorf("the window tells of what nobody asked for: %s", st.Err)
@@ -244,8 +237,8 @@ func TestCoversAheadOfTheBackupAndOfDownloads(t *testing.T) {
 		if err != nil {
 			t.Fatal(p, err)
 		}
-		if !l.coverAhead(t.Context(), song) {
-			t.Errorf("%s isn't looked into", p)
+		if err := l.coverAhead(t.Context(), song); err != nil {
+			t.Errorf("%s isn't looked into: %v", p, err)
 		}
 		song.src.mu.Lock()
 		if song.src.refs != 0 || song.src.idle == nil {
@@ -283,11 +276,13 @@ func TestCoversAheadDontJoinTorrents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	closeIt()
+	defer closeIt()
 	sw.wantJoined("1001")
 	if came() != 0 {
 		t.Fatal("the other album came by itself")
 	}
+	played := func() string { return l.Stats().Swarm[strings.LastIndex(l.Stats().Swarm, "/"):] }
+	size := played() // of what is fetched for a player
 	l.ls("/Listas/fila/Show/B")
 	for start := time.Now(); came() == 0; time.Sleep(10 * time.Millisecond) {
 		if time.Since(start) > 20*time.Second {
@@ -295,4 +290,7 @@ func TestCoversAheadDontJoinTorrents(t *testing.T) {
 		}
 	}
 	sw.wantJoined("1001")
+	if got := played(); got != size {
+		t.Errorf("songs of %s are played, not of %s", got, size)
+	}
 }

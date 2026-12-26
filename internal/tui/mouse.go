@@ -139,12 +139,10 @@ func (m *Model) handleModalWheel(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.paletteCur++
 		}
 	case ModalPlay:
-		if m.play.sess != nil {
-			if up && m.play.cur > 0 {
-				m.play.cur--
-			} else if down && m.play.cur+1 < len(m.play.sess.Items()) {
-				m.play.cur++
-			}
+		if up {
+			m.focusPlay(m.play.cur - 1)
+		} else if down {
+			m.focusPlay(m.play.cur + 1)
 		}
 	case ModalCompare:
 		if up {

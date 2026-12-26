@@ -687,7 +687,7 @@ func resolveNyaa(ctx context.Context, lib *Library, targets []string, opts Resol
 			it := TorrentFile(f.Source, f.Title, f.Path, f.Size)
 			it.Origin = paths.FormatNyaaTarget(f.Source, f.DisplayPath)
 			it.Title, it.Badge, it.Rel = titles[i], paths.TorrentSourceBadge(f.Source), f.DisplayPath
-			it.Discard, it.OnDisk, it.OpenSeeker = f.Discard, f.BytesCompleted, f.Open
+			it.Discard, it.OnDisk, it.OpenSeeker, it.look = f.Discard, f.BytesCompleted, f.Open, f.Look
 			it.inAlbum(path.Dir(it.Path), "", near)
 			items = append(items, it)
 		}

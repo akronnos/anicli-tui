@@ -53,6 +53,9 @@ type Item struct {
 	OnDisk func() int64
 
 	song *transfer.SongAt // where its cover is looked for (songs of Resolve only)
+	// look opens a reader that isn't taken for a player (torrents only; nil
+	// otherwise).
+	look func(ctx context.Context) (io.ReadCloser, error)
 }
 
 // SourceKind says what kind of source an Item comes from.
@@ -564,7 +567,9 @@ func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Session) serveItem(w http.ResponseWriter, r *http.Request, i int) {
 	it := s.items[i]
 	s.requests.Add(1)
-	s.lastItem.Store(int64(i + 1))
+	if s.lastItem.Swap(int64(i+1)) != int64(i+1) {
+		s.expectNext(i)
+	}
 	s.lastAt.Store(time.Now().UnixNano())
 
 	s.streams.Serve(w, r, i, it.Name, it.Size, time.Time{}, func(context.Context) (Item, error) { return it, nil })

@@ -87,6 +87,9 @@ func wantSong(t *testing.T, sess *Session, i int, was, cover []byte) {
 // Players are given one song at a time, and nothing of what is beside it. So its
 // cover goes inside, wherever it is played from.
 func TestSongsCarryTheirCover(t *testing.T) {
+	old := coverWait
+	t.Cleanup(func() { coverWait = old })
+	coverWait = 30 * time.Second // a busy computer takes long to start rclone
 	pic, one, two := jpegOf(t, 10), song(300_000), song(70_000, "TPE1", "Artist")
 	files := map[string][]byte{"Show/OST/Album/01.mp3": one, "Show/OST/Album/02.mp3": two, "Show/OST/Album/cover.jpg": pic}
 	names := []string{"Show/OST/Album/01.mp3", "Show/OST/Album/02.mp3", "Show/OST/Album/cover.jpg"}
@@ -272,9 +275,11 @@ func (f *slowFinder) searches(t *testing.T, want ...string) {
 // slowly serves songs of two albums, whose covers finder looks for.
 func slowly(t *testing.T, wait time.Duration) (*Session, *slowFinder) {
 	t.Helper()
-	old := []time.Duration{coverWait, coverAgain, coverAgainSoon}
-	t.Cleanup(func() { coverWait, coverAgain, coverAgainSoon = old[0], old[1], old[2] })
-	coverWait = wait
+	old := []time.Duration{coverWait, coverAgain, coverAgainSoon, expectAfter, nextAfter}
+	t.Cleanup(func() {
+		coverWait, coverAgain, coverAgainSoon, expectAfter, nextAfter = old[0], old[1], old[2], old[3], old[4]
+	})
+	coverWait, expectAfter, nextAfter = wait, 10*time.Millisecond, time.Hour
 	dir := t.TempDir()
 	for _, p := range []string{"A/01.mp3", "A/02.mp3", "B/01.mp3"} {
 		writeFile(t, filepath.Join(dir, p), song(1000))
@@ -522,8 +527,8 @@ func TestCoversAreLookedForAhead(t *testing.T) {
 		v.again = time.Now()
 	}
 	c.mu.Unlock()
-	defer ahead(sess, 0)()
 	coverAgain = 0
+	defer ahead(sess, 0)()
 	f.answer <- func(got func([]byte)) (bool, error) { got(pic); return false, nil }
 	over(sess)
 	f.searches(t, "A", "A")

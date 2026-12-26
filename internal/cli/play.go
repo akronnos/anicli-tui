@@ -174,6 +174,7 @@ func newPlayCmd() *cobra.Command {
 				return err
 			}
 			defer sess.Close()
+			sess.Expect(start - 1)
 			printPlaySession(os.Stdout, sess, start-1, lanAddrs)
 
 			var (

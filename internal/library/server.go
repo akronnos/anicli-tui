@@ -107,8 +107,6 @@ type Server struct {
 	mu      sync.Mutex
 	entries map[string]*entry // by what they are, see intern
 	opened  map[*source]bool
-	ahead   *entry // the song whose cover was looked for ahead last
-	leave   func() // gives that up if nobody plays
 
 	// Held while asking what a torrent has. A swarm that nobody is in any
 	// more is asked for long, and the other torrents don't wait for that.

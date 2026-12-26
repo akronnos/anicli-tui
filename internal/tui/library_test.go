@@ -1,8 +1,11 @@
 package tui
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"io"
 	"net"
 	"net/http"
@@ -11,9 +14,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
 
 	"anicli-tui/internal/albums"
 	"anicli-tui/internal/albums/albumstest"
+	"anicli-tui/internal/anitsu/anitsutest"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/library"
 	"anicli-tui/internal/player"
@@ -261,5 +268,58 @@ func TestLibraryAddressFollowsTheChosenIP(t *testing.T) {
 	}
 	if m.settings.PlayerShareIface != "tailscale0" {
 		t.Errorf("saved interface %q", m.settings.PlayerShareIface)
+	}
+}
+
+// The cover of the album that P begins with is looked for as the window opens, and
+// that of another once the cursor is there.
+func TestPlayLooksForCoversAhead(t *testing.T) {
+	m := muxTestModel(t, 42, 37)
+	var pic bytes.Buffer
+	if err := jpeg.Encode(&pic, image.NewGray(image.Rect(0, 0, 200, 200)), nil); err != nil {
+		t.Fatal(err)
+	}
+	files := make(map[string][]byte)
+	for _, a := range []string{"A", "B", "C", "D"} {
+		files["Show/OST/"+a+"/1.mp3"] = append(albumstest.MP3("TIT2", "Title"), make([]byte, 90_000)...)
+		files["Show/OST/"+a+"/cover.jpg"] = pic.Bytes()
+	}
+	cloud := anitsutest.Serve(t, files)
+	m.client, m.loggedIn = cloud.Client, true
+	m.playLauncher = func(string) (player.Launcher, error) { return player.Launcher{Name: "none"}, nil }
+	want := func(albums ...string) {
+		t.Helper()
+		var all []string
+		for _, a := range albums {
+			all = append(all, "Show/OST/"+a+"/1.mp3", "Show/OST/"+a+"/cover.jpg")
+		}
+		for start := time.Now(); !slices.Equal(cloud.Read(), all); time.Sleep(5 * time.Millisecond) {
+			if time.Since(start) > 5*time.Second {
+				t.Fatalf("read %q, not %q", cloud.Read(), all)
+			}
+		}
+	}
+	m.Update(readyFrom(t, m.startPlay(playRequest{targets: []string{"Show/OST"}, focus: "Show/OST/B/1.mp3"})))
+	if m.play.sess == nil || m.play.cur != 1 {
+		t.Fatalf("no session, or it begins with item %d: %s", m.play.cur, m.play.err)
+	}
+	t.Cleanup(m.play.sess.Close)
+	m.modal = ModalPlay
+	want("B")
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	want("B", "C")
+	m.Update(tea.KeyMsg{Type: tea.KeyHome})
+	want("A", "B", "C")
+	m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	want("A", "B", "C", "D")
+	for i, k := range []tea.KeyMsg{{Type: tea.KeyDown}, {Type: tea.KeyUp}, {Type: tea.KeyPgUp}, {Type: tea.KeyUp}, {Type: tea.KeyEnd}} {
+		if m.Update(k); m.play.cur != []int{3, 2, 0, 0, 3}[i] {
+			t.Errorf("after %s the cursor is on %d", k, m.play.cur)
+		}
+	}
+	for i, b := range []tea.MouseButton{tea.MouseButtonWheelUp, tea.MouseButtonWheelUp, tea.MouseButtonWheelDown} {
+		if m.Update(tea.MouseMsg{Button: b, Action: tea.MouseActionPress}); m.play.cur != []int{2, 1, 2}[i] {
+			t.Errorf("the wheel leads to %d", m.play.cur)
+		}
 	}
 }

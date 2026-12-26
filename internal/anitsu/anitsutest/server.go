@@ -10,6 +10,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,6 +23,16 @@ type Server struct {
 	URL    string
 	Client *anitsu.Client // with a session
 	Reads  atomic.Int32   // the downloads so far
+
+	mu   sync.Mutex
+	read map[string]bool
+}
+
+// Read are the files that something was downloaded of so far, sorted.
+func (s *Server) Read() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Sorted(maps.Keys(s.read))
 }
 
 // Serve has the files, by path, until the test ends. Searches find nothing.
@@ -44,7 +55,7 @@ func Serve(t testing.TB, files map[string][]byte) *Server {
 			info = anitsu.FileInfo{Name: path.Base(dir), IsDirectory: true}
 		}
 	}
-	s := &Server{}
+	s := &Server{read: make(map[string]bool)}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := strings.Trim(r.URL.Query().Get("path"), "/")
 		switch r.URL.Path {
@@ -63,6 +74,9 @@ func Serve(t testing.TB, files map[string][]byte) *Server {
 				return
 			}
 			s.Reads.Add(1)
+			s.mu.Lock()
+			s.read[p] = true
+			s.mu.Unlock()
 			http.ServeContent(w, r, path.Base(p), time.Time{}, bytes.NewReader(data))
 		default:
 			http.NotFound(w, r)

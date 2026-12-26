@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -50,31 +49,6 @@ func (s *Streams) Size(name string, size int64) int64 {
 	return size
 }
 
-// Ahead looks for the cover of the album that it is of before any of its songs is
-// played, so that the first one doesn't wait for it. That is for albums whose
-// songs have none inside, going by this one. The search is given up if ctx ends
-// before it does, unless a song of the album is played by then. To the rest of
-// aniCLI it isn't as if someone played: nobody waits for this.
-func (s *Streams) Ahead(ctx context.Context, key int, it Item) error {
-	if s.covers == nil || it.song == nil || s.covers.has(it) {
-		return nil
-	}
-	src, err := s.openSource(ctx, key, it)
-	if err != nil {
-		return err
-	}
-	none := false
-	song := albums.WithCover(src, it.Size, func() []byte { none = true; return nil })
-	defer song.Close()
-	if _, err := song.Read(make([]byte, 1)); err != nil {
-		return err
-	}
-	if none {
-		s.covers.ahead(ctx, it)
-	}
-	return nil
-}
-
 // covers are those of the songs that were served, by album.
 type covers struct {
 	ctx  context.Context
@@ -82,6 +56,7 @@ type covers struct {
 
 	mu    sync.Mutex
 	known map[string]*cover
+	next  expected
 }
 
 type cover struct {
@@ -115,34 +90,6 @@ func (c *covers) of(ctx context.Context, it Item) []byte {
 		return *pic
 	}
 	return nil
-}
-
-// has tells if there is nothing to look for ahead: the cover of a song's album is
-// known, or being looked for, or it is too soon to try again.
-func (c *covers) has(it Item) bool {
-	album := it.album()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	v := c.known[album]
-	return v != nil && (v.pic.Load() != nil || !v.due(time.Now()))
-}
-
-// ahead begins the search for the cover of a song that nobody plays yet.
-func (c *covers) ahead(ctx context.Context, it Item) {
-	v := c.search(it, false)
-	context.AfterFunc(ctx, func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		select {
-		case <-v.done: // it is there for when the song is played
-			return
-		default:
-		}
-		if v.asked.IsZero() {
-			maps.DeleteFunc(c.known, func(_ string, o *cover) bool { return o == v })
-			v.stop()
-		}
-	})
 }
 
 // search is the search for the cover of a song's album, begun if nobody did.
@@ -180,6 +127,7 @@ func (c *covers) search(it Item, played bool) *cover {
 		}
 		delete(c.known, last)
 	}
+	soon, later := coverAgainSoon, coverAgain
 	go func() {
 		defer close(v.done)
 		defer cancel()
@@ -191,18 +139,23 @@ func (c *covers) search(it Item, played bool) *cover {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if err != nil {
-			v.again = time.Now().Add(coverAgainSoon)
+			v.again = time.Now().Add(soon)
 		} else if !sure {
-			v.again = time.Now().Add(coverAgain)
+			v.again = time.Now().Add(later)
 		}
 	}()
 	return v
 }
 
-// album is the same for the songs of a folder, and for no others. On this
-// device it is another once something was put there, as a cover may have been.
+// folder is the same for the items of a folder, and for no others.
+func (it Item) folder() string {
+	return fmt.Sprint(it.Source, " ", strings.TrimSuffix(it.Origin, path.Base(it.Path)))
+}
+
+// album is that of a song. On this device it is another once something was put in
+// its folder, as a cover may have been.
 func (it Item) album() string {
-	key := fmt.Sprint(it.Source, " ", strings.TrimSuffix(it.Origin, path.Base(it.Path)))
+	key := it.folder()
 	if it.Source == SourceLocal {
 		if fi, err := os.Stat(it.song.Dir); err == nil {
 			key += "\x00" + fi.ModTime().String()
