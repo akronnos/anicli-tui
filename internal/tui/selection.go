@@ -162,41 +162,6 @@ func looksLikeMediaFile(p string) bool {
 	return false
 }
 
-func wrapClean(s string, width int) []string {
-	if width <= 4 {
-		return strings.Split(wrapHard(s, max(1, width)), "\n")
-	}
-	var out []string
-	remain := strings.TrimSpace(s)
-	for remain != "" {
-		runes := []rune(remain)
-		if len(runes) <= width {
-			out = append(out, remain)
-			break
-		}
-		cut := -1
-		for i := width; i > width/3; i-- {
-			r := runes[i-1]
-			if r == '/' || r == ' ' || r == '-' {
-				cut = i
-				break
-			}
-		}
-		if cut <= 0 {
-			cut = width
-		}
-		chunk := strings.TrimRight(string(runes[:cut]), " ")
-		if chunk != "" {
-			out = append(out, chunk)
-		}
-		remain = strings.TrimLeft(string(runes[cut:]), " ")
-	}
-	if len(out) == 0 {
-		return []string{""}
-	}
-	return out
-}
-
 func buildSelDestSuggestions(targetRaw string, allItems []string) []string {
 	_, leaf := targetSourceLeafAndBase(targetRaw)
 	var out []string
@@ -534,7 +499,7 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 	}
 
 	var lines []string
-	focusLine := -1
+	focusLine, lastLine := -1, -1 // of the row in focus
 
 	// Dedicated uncluttered Destination Editor screen when "m" is active
 	if m.selDestMode {
@@ -555,11 +520,11 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 				}
 			}
 		}
-		for _, ln := range wrapClean("Destino de: "+head, innerW) {
+		for _, ln := range wrapName("Destino de: "+head, innerW) {
 			lines = append(lines, styleAccent.Render(ln))
 		}
 		if orig != "" {
-			for _, dl := range wrapClean("Origem: "+orig, innerW) {
+			for _, dl := range wrapName("Origem: "+orig, innerW) {
 				lines = append(lines, styleMuted.Render(dl))
 			}
 		}
@@ -573,7 +538,7 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 		if curVal == "" {
 			lines = append(lines, styleMuted.Render("  (vazio = destino padrão automático)"))
 		} else if !activeSugg {
-			for _, wl := range wrapClean(curVal, max(10, innerW-2)) {
+			for _, wl := range wrapName(curVal, max(10, innerW-2)) {
 				lines = append(lines, styleCyan.Render("  "+wl))
 			}
 		}
@@ -584,14 +549,15 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 				numPfx := fmt.Sprintf("%d. ", si+1)
 				if si == m.selDestIdx {
 					focusLine = len(lines)
-					for wi, wl := range wrapClean(numPfx+sugg, rowW) {
+					wrappedSugg := wrapName(numPfx+sugg, rowW)
+					for wi, wl := range wrappedSugg {
 						pfx := "  "
 						if wi == 0 {
 							pfx = "▸ "
 						}
 						lines = append(lines, styleAccent.Render(pfx)+styleRowFocused.Width(rowW).Render(wl))
 					}
-					if len(wrapClean(numPfx+sugg, rowW)) > 1 {
+					if len(wrappedSugg) > 1 {
 						focusLine = len(lines) - 1
 					}
 				} else {
@@ -706,25 +672,20 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 			if focused {
 				focusLine = len(lines)
 				rowW := max(10, innerW-2)
-				for _, wl := range strings.Split(wrapHard(numPrefix+name+sizeTag, rowW), "\n") {
+				for _, wl := range wrapName(numPrefix+name+sizeTag, rowW) {
 					lines = append(lines, styleAccent.Render("┃ ")+styleRowFocused.Width(rowW).Render(wl))
 				}
 				if originDetail != "" && originDetail != name {
-					for di, dl := range strings.Split(wrapHard(originDetail, max(8, rowW-2)), "\n") {
-						if di >= 2 {
-							break
-						}
+					for _, dl := range capLines(wrapName(originDetail, max(8, rowW-2)), 2, max(8, rowW-2)) {
 						lines = append(lines, styleAccent.Render("┃ ")+styleRowFocusedMuted.Width(rowW).Render("  "+dl))
 					}
 				}
 				if pt.DestOverride != "" {
-					for di, dl := range strings.Split(wrapHard("↳ "+pt.DestOverride, max(8, rowW-2)), "\n") {
-						if di >= 3 {
-							break
-						}
+					for _, dl := range capLines(wrapName("↳ "+pt.DestOverride, max(8, rowW-2)), 3, max(8, rowW-2)) {
 						lines = append(lines, styleAccent.Render("┃ ")+styleGreen.Render("  "+dl))
 					}
 				}
+				lastLine = len(lines) - 1
 			} else {
 				lines = append(lines, "  "+styleRowNormal.Render(truncW(numPrefix+name+sizeTag, innerW-2)))
 				if originDetail != "" && originDetail != name {
@@ -748,7 +709,7 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 	if m.selAddMode {
 		footer = "[Enter] Adicionar · [Esc] Cancelar"
 	}
-	return m.renderScrollableModal(w, h, boxW, title, lines, footer, focusLine)
+	return m.renderListModal(w, h, boxW, title, lines, footer, inView{first: focusLine, last: max(focusLine, lastLine)})
 }
 
 // isTorrentBadge reports whether a selection badge marks a torrent target.

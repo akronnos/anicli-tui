@@ -781,7 +781,7 @@ func (m *Model) viewPlayModal(w, h, boxW, innerW int) string {
 		if i == p.cur {
 			keep.first = len(lines)
 			full := fmt.Sprintf("%s %s %s · %s", markRaw, num, it.Title, sizeStr)
-			for _, wl := range strings.Split(wrapHard(full, rowW), "\n") {
+			for _, wl := range wrapName(full, rowW) {
 				lines = append(lines, styleAccent.Render("┃ ")+styleRowFocused.Width(rowW).Render(wl))
 			}
 			for ui, ul := range strings.Split(wrapHard(sess.ShareItemURL(i), rowW-2), "\n") {

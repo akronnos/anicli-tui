@@ -434,7 +434,7 @@ func (m *Model) viewSelectionLayoutModal(w, h, boxW, innerW int) string {
 	}
 
 	var lines []string
-	focusLine := -1
+	focusLine, lastLine := -1, -1 // of the row in focus
 
 	if tree.ContainerName != "" {
 		contInfo := "Contêiner: " + tree.ContainerName
@@ -464,7 +464,7 @@ func (m *Model) viewSelectionLayoutModal(w, h, boxW, innerW int) string {
 		case "wrap":
 			prompt = "Pasta raiz para todo o lote:"
 		}
-		for _, pl := range wrapClean(prompt, innerW) {
+		for _, pl := range wrapName(prompt, innerW) {
 			lines = append(lines, styleAccent.Render(pl))
 		}
 		lines = append(lines, inputView(m.selLayoutIn))
@@ -502,9 +502,10 @@ func (m *Model) viewSelectionLayoutModal(w, h, boxW, innerW int) string {
 			if focused {
 				focusLine = len(lines)
 				rowW := max(10, innerW-2)
-				for _, wl := range wrapClean(fullRow, rowW) {
+				for _, wl := range wrapName(fullRow, rowW) {
 					lines = append(lines, styleAccent.Render("┃ ")+styleRowFocused.Width(rowW).Render(wl))
 				}
+				lastLine = len(lines) - 1
 			} else if node.IsFolder {
 				st := styleRowNormal
 				if node.IsRoot {
@@ -538,7 +539,7 @@ func (m *Model) viewSelectionLayoutModal(w, h, boxW, innerW int) string {
 	if m.selLayoutOp != "" {
 		footer = "[Enter] Confirmar · [Esc] Cancelar"
 	}
-	return m.renderScrollableModal(w, h, boxW, title, lines, footer, focusLine)
+	return m.renderListModal(w, h, boxW, title, lines, footer, inView{first: focusLine, last: max(focusLine, lastLine)})
 }
 
 func replaceTargetSliceEntry(items []string, oldRaw, newRaw string) []string {

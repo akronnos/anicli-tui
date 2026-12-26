@@ -14,6 +14,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"anicli-tui/internal/anitsu/anitsutest"
 	"anicli-tui/internal/appsync"
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/backup"
@@ -21,6 +22,8 @@ import (
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/mux"
+	"anicli-tui/internal/paths"
+	"anicli-tui/internal/player"
 	"anicli-tui/internal/queue"
 	"anicli-tui/internal/transfer"
 	"anicli-tui/internal/watch"
@@ -617,6 +620,104 @@ func TestFocusedRowIsWholeOnScreen(t *testing.T) {
 		if !strings.Contains(tall, "› alta") {
 			t.Fatalf("%d rows: the start of a tall row isn't on screen:\n%s", h, tall)
 		}
+	}
+}
+
+// The names of files break between words, or after what joins them, and never
+// are wider than a line.
+func TestWrapNameKeepsWordsWhole(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		w    int
+		want string
+	}{
+		{"○ Nipponsei - Charlotte Original Soundtrack.txt", 34, "○ Nipponsei - Charlotte Original|  Soundtrack.txt"},
+		{"○ [Grupo]_Show_-_S01E01_(1920x1080_FLAC)_[ABCD1234].mkv", 34, "○ [Grupo]_Show_-_S01E01_|  (1920x1080_FLAC)_[ABCD1234].mkv"},
+		{"01 Show.Name.S01E01.1080p.WEB-DL.DDP5.1.H.264-GROUP.mkv", 36, "01 Show.Name.S01E01.1080p.WEB-DL.|DDP5.1.H.264-GROUP.mkv"},
+		{"Nome_do_grupo_e_do_anime_01.mkv", 28, "Nome_do_grupo_e_do_anime_|01.mkv"}, // not "….|mkv"
+		{"○ 魔法使いの夜オリジナル.flac", 16, "○ 魔法使いの夜オ|  リジナル.flac"},
+		{"○ ▸ OST do anime (3·2 GiB)", 16, "○ ▸ OST do anime|    (3·2 GiB)"},
+		{"魔法使いの夜Soundtrack", 14, "魔法使いの夜|Soundtrack"},
+		{"Anime_Com_Nome_DDP5.1canais", 21, "Anime_Com_Nome_|DDP5.1canais"},
+		{"01 abcdefghijklmnopqrstuvwxyz", 12, "01 abcdefghi|jklmnopqrstu|vwxyz"},
+		{"01 abcdefghijk", 12, "01|abcdefghijk"}, // whole on a line of its own
+		{"palavra exata", 7, "palavra|exata"},
+		{"            • item fundo na árvore", 18, "• item fundo na|  árvore"},
+		{"か\u3099か\u3099か\u3099", 4, "か\u3099か\u3099|か\u3099"}, // an accent stays with its letter
+		{"○ ", 10, "○"}, {"", 10, ""}, {"abc", 1, "a|b|c"},
+	} {
+		got := wrapName(c.in, c.w)
+		if strings.Join(got, "|") != c.want {
+			t.Errorf("wrapName(%q, %d) = %q, want %q", c.in, c.w, got, c.want)
+		}
+		for _, l := range got {
+			if ansi.StringWidth(l) > c.w {
+				t.Errorf("%q: %q is %d wide", c.in, l, ansi.StringWidth(l))
+			}
+		}
+	}
+}
+
+// The windows with files show all of the name in focus without cutting its
+// words, wherever in the list it is and with the keyboard of the phone open.
+func TestWindowsShowTheNameInFocusWhole(t *testing.T) {
+	const dir = "Animes/Letra A/Ano/OST"
+	var names []string
+	files := make(map[string][]byte)
+	idx := &archive.ArchiveIndex{Target: "g:A/Ano.tar.enc"}
+	for i := range 9 {
+		n := fmt.Sprintf("%02d - Nipponsei Charlotte Original Soundtrack Encerramento%d 日本語のタイトル Instrumental%d.mp3", i+1, i, i)
+		names = append(names, n)
+		files[dir+"/"+n] = []byte("ID3")
+		idx.Entries = append(idx.Entries, crypto.TarEntryMeta{Path: dir + "/" + n, Size: 34 << 20})
+	}
+	for _, h := range []int{37, 21} {
+		m := muxTestModel(t, 42, h)
+		cloud := anitsutest.Serve(t, files)
+		m.client = cloud.Client
+		m.playLauncher = func(string) (player.Launcher, error) { return player.Launcher{Name: "none"}, nil }
+		check := func(window string, cur func(i int)) {
+			t.Helper()
+			for _, i := range []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 7, 6, 5, 4, 3, 2, 1, 0} {
+				cur(i)
+				view := ansi.Strip(m.View())
+				assertFits(t, view, 42, h, window)
+				var row []string
+				for _, l := range strings.Split(view, "\n") {
+					if _, l, ok := strings.Cut(l, "┃ "); ok {
+						row = append(row, strings.Fields(strings.TrimRight(l, " │▌"))...)
+					}
+				}
+				for _, word := range strings.Fields(names[i]) {
+					if !slices.Contains(row, word) {
+						t.Fatalf("%s, %d rows: %q isn't whole in row %d:\n%s", window, h, word, i, view)
+					}
+				}
+			}
+		}
+
+		m.modal, m.peekName, m.peekTarget, m.peekIndex, m.peekCurDir = ModalRemotePeek, "Ano", idx.Target, idx, dir
+		m.rebuildPeekRows()
+		at := slices.IndexFunc(m.peekRows, func(r peekRow) bool { return strings.HasSuffix(r.Path, names[0]) })
+		check("contents", func(i int) { m.peekCur = at + i })
+
+		for _, n := range names {
+			m.selected[dir+"/"+n] = true
+		}
+		m.openSelectionModal()
+		check("selection", func(i int) { m.selCur = i })
+		m.openLayoutEditorFrom(ModalNone, m.selectedList())
+		nodes := paths.BuildLayoutTree(m.activeLayoutTargets()).Nodes
+		at = slices.IndexFunc(nodes, func(n paths.LayoutNode) bool { return strings.HasSuffix(n.Name, names[0]) })
+		check("layout", func(i int) { m.selLayoutCur = at + i })
+
+		m.Update(readyFrom(t, m.startPlay(playRequest{targets: []string{dir}})))
+		if m.play.sess == nil {
+			t.Fatalf("no session: %s", m.play.err)
+		}
+		t.Cleanup(m.play.sess.Close)
+		m.modal = ModalPlay
+		check("play", func(i int) { m.play.cur = i })
 	}
 }
 

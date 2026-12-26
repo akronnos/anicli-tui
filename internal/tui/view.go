@@ -1154,7 +1154,7 @@ func (m *Model) viewModal(w, h int) string {
 			}
 		} else if m.inspectErr != "" {
 			lines = append(lines, styleRed.Render("Falha na inspeção:"))
-			for _, ln := range strings.Split(wrapHard(m.inspectErr, innerW), "\n") {
+			for _, ln := range strings.Split(wrapWords(m.inspectErr, innerW), "\n") {
 				lines = append(lines, styleMuted.Render(ln))
 			}
 		} else if m.inspectInfo != nil {
@@ -1171,7 +1171,7 @@ func (m *Model) viewModal(w, h int) string {
 			}
 		} else if m.sizeErr != "" {
 			lines = append(lines, styleRed.Render("Erro ao calcular tamanho:"))
-			for _, ln := range strings.Split(wrapHard(m.sizeErr, innerW), "\n") {
+			for _, ln := range strings.Split(wrapWords(m.sizeErr, innerW), "\n") {
 				lines = append(lines, styleMuted.Render(ln))
 			}
 		} else if m.sizeSummary != nil {
@@ -1701,6 +1701,8 @@ func formatCatalogEntryMeta(e catalog.Entry) string {
 	return strings.Join(parts, " · ")
 }
 
+// wrapHard cuts a link wherever a line ends, so that nothing of it is moved.
+// Everything else is wrapped by words: wrapWords, wrapName.
 func wrapHard(s string, width int) string {
 	if width <= 0 {
 		return s

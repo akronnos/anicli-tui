@@ -1470,7 +1470,7 @@ func (m *Model) viewRemoteList(w, h int) string {
 
 func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 	var lines []string
-	focusLine := -1
+	focusLine, lastLine := -1, -1 // of the row in focus
 
 	if m.peekNeedPass {
 		lines = append(lines, styleCyan.Render("Arquivo: "+m.peekName))
@@ -1515,7 +1515,7 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 	}
 
 	if m.peekErr != "" {
-		for _, ln := range strings.Split(wrapHard("Erro: "+m.peekErr, innerW), "\n") {
+		for _, ln := range strings.Split(wrapWords("Erro: "+m.peekErr, innerW), "\n") {
 			lines = append(lines, styleRed.Render(ln))
 		}
 		if m.peekIsTorrent {
@@ -1535,10 +1535,7 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 		summary += fmt.Sprintf(" · %d sel (%s)", len(selPaths), transfer.FormatBytes(selBytes))
 	}
 	if len(m.peekName) > max(10, innerW-10) {
-		for ni, nl := range strings.Split(wrapHard(m.peekName, innerW), "\n") {
-			if ni >= 3 {
-				break
-			}
+		for _, nl := range capLines(wrapName(m.peekName, innerW), 3, innerW) {
 			lines = append(lines, styleRowNormal.Render(nl))
 		}
 	}
@@ -1605,17 +1602,15 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 					fullText += fmt.Sprintf("%s%s · %s", seen, name, sizeStr)
 				}
 				rowW := max(10, innerW-2)
-				for _, wl := range strings.Split(wrapHard(fullText, rowW), "\n") {
+				for _, wl := range wrapName(fullText, rowW) {
 					lines = append(lines, styleAccent.Render("┃ ")+styleRowFocused.Width(rowW).Render(wl))
 				}
 				if row.Path != "" && row.Path != row.Label && len(row.Path) > len(row.Label)+2 {
-					for pi, pl := range strings.Split(wrapHard(row.Path, rowW-2), "\n") {
-						if pi >= 2 {
-							break
-						}
+					for _, pl := range capLines(wrapName(row.Path, rowW-2), 2, rowW-2) {
 						lines = append(lines, styleAccent.Render("┃ ")+styleRowFocusedMuted.Width(rowW).Render("  "+pl))
 					}
 				}
+				lastLine = len(lines) - 1
 			} else if row.IsDir {
 				lines = append(lines, "  "+markSt+" "+styleCyan.Render(truncW(text, max(8, innerW-4))))
 			} else {
@@ -1642,7 +1637,7 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 		hint = strings.TrimSuffix(hint, "Esc") + "M:Mux Esc"
 	}
 	return m.renderListModal(w, h, boxW, titlePrefix+truncW(m.peekName, max(10, innerW-10)), lines, hint,
-		inView{head: m.peekCard(h, innerW), first: focusLine, last: focusLine})
+		inView{head: m.peekCard(h, innerW), first: focusLine, last: max(focusLine, lastLine)})
 }
 
 func (m *Model) viewRemoteRestoreModal(w, h, boxW, innerW int) string {
@@ -1659,10 +1654,7 @@ func (m *Model) viewRemoteRestoreModal(w, h, boxW, innerW int) string {
 	var lines []string
 	focusLine := 0
 
-	for ci, ln := range strings.Split(wrapHard("Contêiner: "+m.restoreName, innerW), "\n") {
-		if ci >= 3 {
-			break
-		}
+	for _, ln := range capLines(wrapName("Contêiner: "+m.restoreName, innerW), 3, innerW) {
 		lines = append(lines, styleCyan.Render(ln))
 	}
 	if m.restorePartial && len(m.restoreSelect) > 0 {

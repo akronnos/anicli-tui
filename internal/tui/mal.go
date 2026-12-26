@@ -1101,7 +1101,7 @@ func (m *Model) viewMALLoginModal(w, h, boxW, innerW int) string {
 		}
 	}
 	if m.malLoginNote != "" {
-		for _, ln := range strings.Split(wrapHard(m.malLoginNote, innerW), "\n") {
+		for _, ln := range strings.Split(wrapWords(m.malLoginNote, innerW), "\n") {
 			lines = append(lines, styleMuted.Render(ln))
 		}
 	}

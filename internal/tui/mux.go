@@ -1696,10 +1696,7 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 				label = truncW(label, innerW-4-len(tail))
 			}
 			label += tail
-			for li, l := range strings.Split(wrapHard(label, innerW-4), "\n") {
-				if li >= perItem {
-					break
-				}
+			for li, l := range capLines(wrapName(label, innerW-4), perItem, innerW-4) {
 				mark := "    "
 				if li == 0 {
 					mark = styleGreen.Render("  " + glyphOK + " ")

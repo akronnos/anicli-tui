@@ -3,6 +3,7 @@ package tui
 import (
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/lipgloss"
@@ -82,6 +83,95 @@ func wrapLines(lines []string, w int, keep inView) ([]string, inView) {
 		}
 	}
 	return out, at
+}
+
+// wrapName breaks the name of a file or folder, or a path, into lines of at most
+// w columns: between words, or after one of the marks that join them where there
+// is no space ("[Group]_Show_-_01.mkv"). Only a word longer than a line is cut.
+// The lines after the first align with the name, past its marks.
+func wrapName(s string, w int) []string {
+	const marks = " ○●◐▶▸▾•↳✓📦📁"
+	s = strings.TrimRight(s, " ")
+	name := strings.TrimLeft(s, marks)
+	first := strings.TrimSuffix(s, name)
+	if ansi.StringWidth(first) > w/3 { // deep in a tree
+		first = strings.TrimLeft(first, " ")
+	}
+	pad := strings.Repeat(" ", ansi.StringWidth(first))
+	rest, room := []rune(name), max(1, w-len(pad))
+	out := []string{}
+	for {
+		n := nameBreak(rest, room)
+		out = append(out, pad+strings.TrimRight(string(rest[:n]), " "))
+		for n < len(rest) && rest[n] == ' ' {
+			n++
+		}
+		if rest = rest[n:]; len(rest) == 0 {
+			break
+		}
+	}
+	out[0] = first + strings.TrimPrefix(out[0], pad)
+	return out
+}
+
+// nameBreak is how much of a name goes on a line of room columns.
+func nameBreak(name []rune, room int) int {
+	space, join := 0, 0 // where it may end, and the columns up to there
+	spaceW, joinW := 0, 0
+	used, end := 0, 0
+	for ; end < len(name); end++ {
+		if name[end] == ' ' && end > 0 {
+			space, spaceW = end, used
+		}
+		rw := ansi.StringWidth(string(name[end]))
+		if used+rw > room {
+			break
+		}
+		if used += rw; rw == 0 && join == end || joinsWords(name, end) {
+			join, joinW = end+1, used
+		}
+	}
+	switch {
+	case end == len(name):
+		return end
+	case 2*spaceW >= room:
+		return space
+	case 2*joinW >= room:
+		return join
+	}
+	if space > 0 { // a short line, for a word that has the next one for itself
+		word := name[space+1:]
+		if i := slices.Index(word, ' '); i >= 0 {
+			word = word[:i]
+		}
+		if ansi.StringWidth(string(word)) <= room {
+			return space
+		}
+	}
+	return max(1, end)
+}
+
+// joinsWords tells if a name may go on in the next line after its rune i, though
+// no space follows: "_", or the "." of "Show.S01", but not that of "5.1" or
+// ".mkv". Japanese has no spaces, and may be broken anywhere.
+func joinsWords(name []rune, i int) bool {
+	if i+1 >= len(name) {
+		return false
+	}
+	switch name[i] {
+	case '/', '_', '-', ']', ')':
+		return true
+	case '.':
+		if i == 0 || unicode.IsDigit(name[i-1]) && unicode.IsDigit(name[i+1]) {
+			return false
+		}
+		ext := i + 1
+		for ext < len(name) && (unicode.IsLetter(name[ext]) || unicode.IsDigit(name[ext])) {
+			ext++
+		}
+		return ext-i > 5 || ext < len(name) && name[ext] != ' '
+	}
+	return ansi.StringWidth(string(name[i])) == 2
 }
 
 // cardLines renders text under the title of a card, at most n lines of it.
