@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/auth"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/once"
 	"anicli-tui/internal/paths"
 )
@@ -28,8 +29,8 @@ const (
 )
 
 var (
-	ErrUnauthorized = errors.New("sessão expirada ou não autenticada")
-	ErrRangeIgnored = errors.New("servidor ignorou cabeçalho Range")
+	ErrUnauthorized = i18n.Error("session expired or not signed in")
+	ErrRangeIgnored = i18n.Error("the server ignored the Range header")
 )
 
 type FileInfo struct {
@@ -170,7 +171,7 @@ func NewPlaybackTransport() *http.Transport {
 // NewClientWithCookie creates a Client with a fixed cookie (handy for tests).
 func NewClientWithCookie(base, cookie string) (*Client, error) {
 	if cookie == "" || strings.ContainsAny(cookie, "\r\n") {
-		return nil, errors.New("cookie de sessão inválido")
+		return nil, i18n.Error("invalid session cookie")
 	}
 	if base == "" {
 		base = DefaultBase
@@ -441,7 +442,7 @@ func (c *Client) list(ctx context.Context, remotePath string) (*DirectoryListing
 	defer resp.Body.Close()
 	var listing DirectoryListing
 	if err := json.NewDecoder(resp.Body).Decode(&listing); err != nil {
-		return nil, fmt.Errorf("decodificar listagem: %w", err)
+		return nil, i18n.Errorf("decode listing: %w", err)
 	}
 	return &listing, nil
 }
@@ -465,7 +466,7 @@ func (c *Client) search(ctx context.Context, query string) (*SearchResponse, err
 	defer resp.Body.Close()
 	var sr SearchResponse
 	if err := json.NewDecoder(resp.Body).Decode(&sr); err != nil {
-		return nil, fmt.Errorf("decodificar busca: %w", err)
+		return nil, i18n.Errorf("decode search: %w", err)
 	}
 	return &sr, nil
 }
@@ -539,7 +540,7 @@ func (c *Client) probe(ctx context.Context, remotePath string) (ProbeResult, err
 		if resp.StatusCode == http.StatusPartialContent {
 			total, ok := ParseContentRangeTotal(resp.Header.Get("Content-Range"))
 			if !ok {
-				return ProbeResult{}, errors.New("resposta 206 sem Content-Range válido")
+				return ProbeResult{}, i18n.Error("206 response without a valid Content-Range")
 			}
 			return ProbeResult{Total: total, Partial: true}, nil
 		}
@@ -549,7 +550,7 @@ func (c *Client) probe(ctx context.Context, remotePath string) (ProbeResult, err
 		if total, ok := ParseContentRangeTotal(resp.Header.Get("Content-Range")); ok {
 			return ProbeResult{Total: total, Partial: false}, nil
 		}
-		return ProbeResult{}, errors.New("não foi possível determinar o tamanho do arquivo")
+		return ProbeResult{}, i18n.Error("couldn't tell the size of the file")
 	}
 	return ProbeResult{}, lastErr
 }
@@ -660,13 +661,13 @@ func (c *Client) openFrom(ctx context.Context, hc *http.Client, remotePath strin
 	if resp.StatusCode == http.StatusPartialContent {
 		if start, ok := ParseContentRangeStart(resp.Header.Get("Content-Range")); ok && start != off {
 			_ = resp.Body.Close()
-			return nil, fmt.Errorf("Content-Range inesperado (%d, pedido %d)", start, off)
+			return nil, i18n.Errorf("unexpected Content-Range (%d, asked for %d)", start, off)
 		}
 		return resp.Body, nil
 	}
 	if off > maxIgnoredRangeSkip {
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("servidor ignorou HTTP Range (offset %d)", off)
+		return nil, i18n.Errorf("the server ignored HTTP Range (offset %d)", off)
 	}
 	if _, err := io.CopyN(io.Discard, resp.Body, off); err != nil {
 		_ = resp.Body.Close()
@@ -813,7 +814,7 @@ func (c *Client) ResolveTargets(ctx context.Context, targets []string, onSeen fu
 				}
 			})
 			if serr != nil {
-				return nil, fmt.Errorf("mapear pasta %q: %w", target, serr)
+				return nil, i18n.Errorf("map folder %q: %w", target, serr)
 			}
 			totalSeen += len(scanned)
 			for _, f := range scanned {
@@ -826,9 +827,9 @@ func (c *Client) ResolveTargets(ctx context.Context, targets []string, onSeen fu
 		probe, perr := c.Probe(ctx, target)
 		if perr != nil {
 			if err != nil {
-				return nil, fmt.Errorf("resolver %q: pasta=%v | arquivo=%w", target, err, perr)
+				return nil, i18n.Errorf("resolve %q: folder=%v | file=%w", target, err, perr)
 			}
-			return nil, fmt.Errorf("resolver arquivo %q: %w", target, perr)
+			return nil, i18n.Errorf("resolve file %q: %w", target, perr)
 		}
 		totalSeen++
 		if onSeen != nil {

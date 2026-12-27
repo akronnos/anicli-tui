@@ -12,24 +12,26 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/watch"
 )
 
 func newContinueCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "continuar",
-		Aliases: []string{"continue", "progresso"},
-		Short:   "Mostra o que você está assistindo e o próximo episódio de cada anime",
-		Long: "O aniCLI anota o que você assiste com `play`, com P na TUI e pela biblioteca no\n" +
-			"celular ou na TV: até onde foi, e quando um episódio termina. A posição é uma\n" +
-			"estimativa, feita pelo que o player lê do arquivo.\n\n" +
-			"  anicli continuar          lista, o mais recente primeiro\n" +
-			"  anicli continuar play 2   assiste o 2º da lista de onde parou (ou o próximo)\n" +
-			"  anicli continuar mal      atualiza o MyAnimeList com o que você terminou\n" +
-			"  anicli continuar rm 2     tira o 2º da lista (volta se assistir de novo)\n\n" +
-			"O que você viu em outro lugar pode ser marcado na TUI: b em um episódio, ou na\n" +
-			"janela W.",
+		Use:   "continue",
+		Short: i18n.T("Show what you are watching and the next episode of each anime"),
+		Long: i18n.T("aniCLI notes what you watch with `play`, with P in the TUI and through the library on the\n" +
+			"phone or the TV: how far you got, and when an episode ends. The position is an estimate,\n" +
+			"made from what the player reads of the file.\n" +
+			"\n" +
+			"  anicli continue          the list, latest first\n" +
+			"  anicli continue play 2   watches the 2nd of the list from where you stopped (or the next)\n" +
+			"  anicli continue mal      updates MyAnimeList with what you finished\n" +
+			"  anicli continue rm 2     takes the 2nd off the list (it is back once you watch it again)\n" +
+			"\n" +
+			"What you watched somewhere else can be marked in the TUI: b on an episode, or in window\n" +
+			"W."),
 		Args:              cobra.NoArgs,
 		PersistentPreRun:  func(cmd *cobra.Command, _ []string) { syncBefore(cmd.Context()) },
 		PersistentPostRun: func(cmd *cobra.Command, _ []string) { syncAfter(cmd.Context()) },
@@ -37,19 +39,19 @@ func newContinueCmd() *cobra.Command {
 			list := watch.Open().Continuing()
 			out := cmd.OutOrStdout()
 			if len(list) == 0 {
-				fmt.Fprintln(out, "Nada ainda: o que você assistir com `anicli play`, com P na TUI ou pela biblioteca aparece aqui.")
+				fmt.Fprintln(out, i18n.T("Nothing yet: what you watch with `anicli play`, with P in the TUI or through the library shows here."))
 				return nil
 			}
 			now := time.Now()
 			for i, c := range list {
 				away := ""
 				if c.Away {
-					away = " · não está neste dispositivo nem no Anitsu"
+					away = i18n.T(" · neither on this device nor on Anitsu")
 				}
 				fmt.Fprintf(out, "%2d. %s\n    %s · %s%s\n", i+1, c.Anime, c.Status(), watch.Ago(c.Last.At, now), away)
 			}
 			if n := len(watch.Open().Pending()); n > 0 {
-				fmt.Fprintf(out, "\n%d episódio(s) terminado(s) que o MAL não sabe: anicli continuar mal\n", n)
+				i18n.Fprintf(out, "\n%d finished episode(s) that MAL doesn't know of: anicli continue mal\n", n)
 			}
 			return nil
 		},
@@ -65,11 +67,11 @@ func newContinueCmd() *cobra.Command {
 				return c, nil
 			}
 		}
-		return watch.Continue{}, fmt.Errorf("%q não está na lista (veja `anicli continuar`)", arg)
+		return watch.Continue{}, i18n.Errorf("%q isn't on the list (see `anicli continue`)", arg)
 	}
 	play := &cobra.Command{
-		Use:                "play [n] [opções do play]",
-		Short:              "Assiste um anime da lista de onde parou, ou o episódio seguinte",
+		Use:                i18n.T("play [n] [options of play]"),
+		Short:              i18n.T("Watch an anime of the list from where you stopped, or its next episode"),
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			which := "1"
@@ -81,7 +83,7 @@ func newContinueCmd() *cobra.Command {
 				return err
 			}
 			if c.Away {
-				return fmt.Errorf("%s não está neste dispositivo nem no Anitsu (foi visto de %s): passe a `anicli play` de onde estiver", c.Anime, c.Last.Dir)
+				return i18n.Errorf("%s is neither on this device nor on Anitsu (it was watched from %s): give `anicli play` the place where it is", c.Anime, c.Last.Dir)
 			}
 			target := c.Last.Dir
 			if target == "" {
@@ -100,7 +102,7 @@ func newContinueCmd() *cobra.Command {
 	}
 	rm := &cobra.Command{
 		Use:   "rm <n|anime>",
-		Short: "Tira um anime da lista até você assistir um episódio dele de novo",
+		Short: i18n.T("Take an anime off the list until you watch an episode of it again"),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := pick(args[0])
@@ -112,20 +114,20 @@ func newContinueCmd() *cobra.Command {
 			if err := store.Flush(); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s saiu da lista.\n", c.Anime)
+			i18n.Fprintf(cmd.OutOrStdout(), "%s is off the list.\n", c.Anime)
 			return nil
 		},
 	}
 	var yes bool
 	malCmd := &cobra.Command{
 		Use:   "mal",
-		Short: "Atualiza o MyAnimeList com os episódios que você terminou (pergunta antes)",
+		Short: i18n.T("Update MyAnimeList with the episodes you finished (asks first)"),
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return continueMAL(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), yes)
 		},
 	}
-	malCmd.Flags().BoolVarP(&yes, "yes", "y", false, "Não perguntar: atualizar tudo")
+	malCmd.Flags().BoolVarP(&yes, "yes", "y", false, i18n.T("Don't ask: update everything"))
 	cmd.AddCommand(play, rm, malCmd)
 	return cmd
 }
@@ -137,7 +139,7 @@ func continueMAL(ctx context.Context, in io.Reader, out io.Writer, yes bool) err
 	defer func() { _ = store.Flush() }()
 	pending := store.Pending()
 	if len(pending) == 0 {
-		fmt.Fprintln(out, "Nenhum episódio terminado à espera do MAL.")
+		fmt.Fprintln(out, i18n.T("No finished episode is waiting for MAL."))
 		return nil
 	}
 	client, _, err := requireMALClient()
@@ -174,35 +176,35 @@ func continueMAL(ctx context.Context, in io.Reader, out io.Writer, yes bool) err
 		}
 		props := watch.Propose(eps, cands)
 		if len(props) == 0 {
-			fmt.Fprintf(out, "%s: não sei a que entrada do MAL estes episódios são; ficam para depois.\n", anime)
+			i18n.Fprintf(out, "%s: I can't tell which entry of MAL these episodes are of; they wait for later.\n", anime)
 			continue
 		}
 		for _, p := range props {
 			asked++
-			answer := "s"
+			answer := "y"
 			if !yes {
-				fmt.Fprintf(out, "%s: %s. Atualizar? [s/N/i=nunca] ", anime, p.Describe())
+				i18n.Fprintf(out, "%s: %s. Update? [y/N/i=never] ", anime, p.Describe())
 				answer = ""
 				if answers.Scan() {
 					answer = strings.ToLower(strings.TrimSpace(answers.Text()))
 				}
 			}
-			switch answer {
-			case "s", "sim", "y", "yes":
+			switch {
+			case i18n.Yes(answer):
 				to := p.To
 				st, err := client.UpdateAnimeStatus(ctx, p.Node.ID, mal.UpdateInput{Status: p.Status, EpisodesWatched: &to})
 				if err != nil {
 					return fmt.Errorf("MAL: %w", err)
 				}
 				store.SetMAL(anime, p.Covers, watch.MALDone)
-				fmt.Fprintf(out, "  MAL: %s, %d episódio(s)\n", mal.StatusLabelPT(st.Status), st.NumEpisodesWatched)
-			case "i", "nunca", "ignorar":
+				i18n.Fprintf(out, "  MAL: %s, %d episode(s)\n", mal.StatusLabel(st.Status), st.NumEpisodesWatched)
+			case answer == "i" || answer == i18n.T("never##answer"):
 				store.SetMAL(anime, p.Covers, watch.MALSkipped)
 			}
 		}
 	}
 	if asked == 0 {
-		fmt.Fprintln(out, "Nada a perguntar.")
+		fmt.Fprintln(out, i18n.T("Nothing to ask."))
 	}
 	return nil
 }

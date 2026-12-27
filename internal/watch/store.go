@@ -94,7 +94,7 @@ type Store struct {
 
 	mu      sync.Mutex
 	eps     map[string]*Episode
-	hidden  map[string]time.Time // anime (lower case) taken out of Continuar, and when
+	hidden  map[string]time.Time // anime (lower case) taken out of "Continue watching", and when
 	read    time.Time            // modification time of the file when last read
 	looked  time.Time            // when Watched last saw whether it changed
 	dirty   bool
@@ -280,7 +280,7 @@ func (s *Store) Put(e Episode) {
 	s.flushSoon(0)
 }
 
-// Hide takes anime out of Continuar until one of its episodes is played.
+// Hide takes anime out of "Continue watching" until one of its episodes is played.
 func (s *Store) Hide(anime string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

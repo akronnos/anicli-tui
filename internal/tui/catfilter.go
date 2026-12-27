@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 )
 
@@ -34,9 +35,9 @@ func (m *Model) openCatFilter() {
 	if p.in.Placeholder == "" {
 		p.in = textinput.New()
 		p.in.Prompt = ""
-		p.in.Placeholder = "Digite para procurar"
 		p.in.CharLimit = 40
 	}
+	p.in.Placeholder = i18n.T("Type to search")
 	p.listing, p.cur = false, 0
 	m.modalScroll = 0
 	m.modal = ModalCatFilter
@@ -161,7 +162,7 @@ func (m *Model) handleCatFilterKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "c":
 		m.clearCatPicked()
-		m.setToast("Filtro limpo", false)
+		m.setToast(i18n.T("Filter cleared"), false)
 	case "esc", "q", "f":
 		m.modal = ModalNone
 	}
@@ -171,11 +172,11 @@ func (m *Model) handleCatFilterKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func nAnimes(n int) string {
 	switch n {
 	case 0:
-		return "nenhum anime"
+		return i18n.T("no anime")
 	case 1:
-		return "1 anime"
+		return i18n.T("1 anime")
 	}
-	return fmt.Sprintf("%d animes", n)
+	return i18n.F("%d anime", n)
 }
 
 func (m *Model) viewCatFilterModal(w, h, boxW, innerW int) string {
@@ -191,22 +192,22 @@ func (m *Model) viewCatFilterModal(w, h, boxW, innerW int) string {
 		for i := range catKinds {
 			k := catalog.Kind(i)
 			asked := m.catPicked.Asked(k)
-			value := styleDim.Render(nonEmptyStr(asked, "tanto faz"))
+			value := styleDim.Render(nonEmptyStr(asked, i18n.T("any##filter")))
 			if asked != "" {
 				value = styleGreen.Render(asked)
 			}
 			lines = append(lines, focus(i == p.cur, padRightW(k.String(), 8))+value)
 		}
-		end := "Ver " + nAnimes(len(m.catVis))
+		end := i18n.F("See %s", nAnimes(len(m.catVis)))
 		if len(m.catVis) == 0 {
-			end = "Nenhum anime é assim"
+			end = i18n.T("No anime is like that")
 		}
 		lines = append(lines, "", focus(p.cur == catKinds, end))
 		at := p.cur
 		if at == catKinds {
 			at++
 		}
-		return m.renderListModal(w, h, boxW, "Filtrar catálogo", lines, "↵ Escolher · c Limpar · Esc", inView{first: at, last: at, top: p.cur == 0})
+		return m.renderListModal(w, h, boxW, i18n.T("Filter the catalog"), lines, i18n.T("↵ Choose · c Clear · Esc"), inView{first: at, last: at, top: p.cur == 0})
 	}
 
 	p.in.Width = max(8, innerW-3)
@@ -236,15 +237,15 @@ func (m *Model) viewCatFilterModal(w, h, boxW, innerW int) string {
 		}
 	}
 	if len(lines) == 0 {
-		text := "Nada com esse nome."
+		text := i18n.T("Nothing has that name.")
 		if len(p.all) == 0 {
-			text = "Os animes desta lista vieram sem esse dado."
+			text = i18n.T("The anime of this list came without that.")
 		}
 		lines = append(lines, styleMuted.Render(text))
 	}
-	hint := "↵ Marcar · Esc Voltar"
+	hint := i18n.T("↵ Mark · Esc Back")
 	if k := catalog.Kind(p.cur); k == catalog.Score || k == catalog.Sorting {
-		hint = "↵ Escolher · Esc Voltar"
+		hint = i18n.T("↵ Choose · Esc Back")
 	}
 	return m.renderListModal(w, h, boxW, catalog.Kind(p.cur).String()+" · "+nAnimes(len(m.catVis)), lines, hint, keep)
 }
@@ -256,7 +257,7 @@ func (m *Model) catPickedLine(w int) []string {
 		return nil
 	}
 	var out []string
-	for _, l := range capLines(strings.Split(wrapWords(what+"  (f muda, Esc limpa)", max(10, w-2)), "\n"), 3, w-2) {
+	for _, l := range capLines(strings.Split(wrapWords(i18n.F("%s  (f changes, Esc clears)", what), max(10, w-2)), "\n"), 3, w-2) {
 		out = append(out, " "+styleAmber.Render(l))
 	}
 	return out
@@ -341,22 +342,22 @@ func (m *Model) animeLines(e catalog.Entry, title string) []string {
 			out = append(out, meta)
 		}
 	}
-	add("Gêneros", strings.Join(e.GenreLabels(), ", "))
+	add(i18n.T("Genres"), strings.Join(e.GenreLabels(), ", "))
 	about, more, _ := strings.Cut(m.synopsis(e), "\n")
-	add("Sinopse (em inglês)", about)
+	add(i18n.T("Synopsis"), about)
 	for p := range strings.SplitSeq(more, "\n") {
 		if p != "" {
 			out = append(out, "", p)
 		}
 	}
-	add("Estúdio", strings.Join(e.Studios, ", "))
+	add(i18n.T("Studio"), strings.Join(e.Studios, ", "))
 	var names []string
 	for _, n := range e.AllTitles() {
 		if len(names) < 4 && !strings.EqualFold(n, e.Title) && !strings.EqualFold(n, title) {
 			names = append(names, n)
 		}
 	}
-	add("Outros nomes", strings.Join(names, " · "))
+	add(i18n.T("Other names"), strings.Join(names, " · "))
 	return out
 }
 

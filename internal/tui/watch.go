@@ -8,11 +8,12 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/watch"
 )
 
-// watchState is the window "Continuar assistindo": the anime being watched,
+// watchState is the window "Continue watching": the anime being watched,
 // here and on the phone, with what MAL could be told of them.
 type watchState struct {
 	cur     int
@@ -57,9 +58,9 @@ func (m *Model) handleWatchEvent(ev watch.Event) tea.Cmd {
 		m.refreshWatch()
 	}
 	if ev.Finished {
-		msg := "Assistido: " + ev.Episode.Anime + " " + ev.Episode.Label()
+		msg := i18n.F("Watched: %s %s", ev.Episode.Anime, ev.Episode.Label())
 		if props := m.proposalsFor(ev.Episode.Anime); len(props) > 0 {
-			msg += " · W atualiza o MAL"
+			msg += i18n.T(" · W updates MAL")
 		}
 		m.setToast(msg, false)
 	}
@@ -168,20 +169,20 @@ func (m *Model) handleWatchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch {
 		case row == nil:
 		case w.busy:
-			m.setToast("O MAL ainda está sendo atualizado", false)
+			m.setToast(i18n.T("MAL is still being updated"), false)
 		case !m.malConnected:
-			m.setToast("Conecte o MyAnimeList na aba 4 MAL", true)
+			m.setToast(i18n.T("Connect MyAnimeList in tab 4 MAL"), true)
 		case len(row.props) == 0:
-			m.setToast("Nada a atualizar no MAL para "+row.c.Anime, false)
+			m.setToast(i18n.F("Nothing to update on MAL for %s", row.c.Anime), false)
 		default:
 			w.busy = true
-			m.setToast("Atualizando o MyAnimeList…", false)
+			m.setToast(i18n.T("Updating MyAnimeList…"), false)
 			return m, m.cmdWatchMAL(row.c.Anime, row.props)
 		}
 	case "n":
 		if row != nil && row.pending > 0 {
 			m.watch.SetMAL(row.c.Anime, func(watch.Episode) bool { return true }, watch.MALSkipped)
-			m.setToast("O MAL fica como está para "+row.c.Anime, false)
+			m.setToast(i18n.F("MAL stays as it is for %s", row.c.Anime), false)
 			m.refreshWatch()
 		}
 	case "x", "delete":
@@ -190,7 +191,7 @@ func (m *Model) handleWatchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if w.looking == row.c.Anime {
 				w.looking = ""
 			}
-			m.setToast(row.c.Anime+" saiu da lista; volta se você assistir de novo", false)
+			m.setToast(i18n.F("%s is off the list; it is back if you watch it again", row.c.Anime), false)
 			m.refreshWatch()
 		}
 	}
@@ -212,7 +213,7 @@ func (m *Model) continueWatching(c watch.Continue) tea.Cmd {
 }
 
 func (m *Model) sayAway() {
-	m.setToast("Não está neste dispositivo nem no Anitsu. Abra de onde estiver (Remoto, Buscar) e use P", true)
+	m.setToast(i18n.T("It is neither on this device nor on Anitsu. Open it from where it is (Remote, Search) and use P"), true)
 }
 
 func (m *Model) cmdWatchMAL(anime string, props []watch.Proposal) tea.Cmd {
@@ -262,7 +263,7 @@ func (m *Model) handleWatchMAL(msg msgWatchMAL) {
 	if msg.err != nil {
 		m.setToast("MAL: "+msg.err.Error(), true)
 	} else {
-		m.setToast("MAL atualizado: "+strings.Join(done, "; "), false)
+		m.setToast(i18n.F("MAL updated: %s", strings.Join(done, "; ")), false)
 	}
 	m.refreshWatch()
 }
@@ -271,8 +272,8 @@ func (m *Model) viewWatchModal(w, h, boxW, _ int) string {
 	ws := &m.watchUI
 	now := time.Now()
 	lines := []string{
-		styleMuted.Render("O que você está vendo, com P aqui ou pela biblioteca (B)."),
-		styleMuted.Render("Viu em outro lugar? b marca o próximo como visto, u volta um."),
+		styleMuted.Render(i18n.T("What you are watching, with P here or through the library (B).")),
+		styleMuted.Render(i18n.T("Watched somewhere else? b marks the next as watched, u goes back one.")),
 		"",
 	}
 	pendingAny := false
@@ -287,32 +288,32 @@ func (m *Model) viewWatchModal(w, h, boxW, _ int) string {
 		}
 		status := row.c.Status()
 		if row.c.Anime == ws.looking {
-			status = "Procurando o próximo…"
+			status = i18n.T("Looking for the next…")
 		}
 		status += " · " + watch.Ago(row.c.Last.At, now)
 		if row.c.Away {
-			status += " · não está aqui"
+			status += i18n.T(" · not here")
 		}
 		lines = append(lines, styleDim.Render("  "+status))
 		for _, p := range row.props {
-			lines = append(lines, styleAmber.Render("  MAL: "+p.Describe()))
+			lines = append(lines, styleAmber.Render(i18n.F("  MAL: %s", p.Describe())))
 		}
 		if len(row.props) > 0 && i == ws.cur {
-			lines = append(lines, styleDim.Render("  m atualiza o MAL · n deixa como está"))
+			lines = append(lines, styleDim.Render(i18n.T("  m updates MAL · n leaves it as it is")))
 		}
 		if row.pending > 0 && len(row.props) == 0 && m.malConnected {
-			lines = append(lines, styleDim.Render("  MAL: não sei a que entrada estes episódios são (n deixa como está)"))
+			lines = append(lines, styleDim.Render(i18n.T("  MAL: I can't tell which entry these episodes are of (n leaves it as it is)")))
 		}
 		if i == ws.cur {
 			keep.last = len(lines) - 1
 		}
 	}
 	if len(ws.rows) == 0 {
-		lines = append(lines, styleMuted.Render("Nada ainda. O que você assistir com P, ou pela biblioteca (B) no celular ou na TV, aparece aqui."))
+		lines = append(lines, styleMuted.Render(i18n.T("Nothing yet. What you watch with P, or through the library (B) on the phone or the TV, shows here.")))
 	}
 	if pendingAny && !m.malConnected {
-		lines = append(lines, "", styleMuted.Render("Conecte o MyAnimeList na aba 4 para atualizar o que você assistiu."))
+		lines = append(lines, "", styleMuted.Render(i18n.T("Connect MyAnimeList in tab 4 to update what you watched.")))
 	}
-	hint := "↵ Ver · b Visto · x Tirar · u Volta um · m MAL · Esc"
-	return m.renderListModal(w, h, boxW, "Continuar assistindo", lines, hint, keep)
+	hint := i18n.T("↵ Watch · b Seen · x Remove · u Back one · m MAL · Esc")
+	return m.renderListModal(w, h, boxW, i18n.T("Continue watching"), lines, hint, keep)
 }

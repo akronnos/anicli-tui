@@ -57,7 +57,7 @@ func (s *Store) Watched(it player.Item) bool {
 	return e != nil && e.Watched
 }
 
-// Mark has eps taken as watched. Continuar goes on from the furthest of
+// Mark has eps taken as watched. "Continue watching" goes on from the furthest of
 // them, unless a later one was already played.
 func (s *Store) Mark(eps ...Episode) {
 	s.reload()
@@ -98,7 +98,7 @@ func (s *Store) Mark(eps ...Episode) {
 
 // Unmark has eps taken as not watched. Those that were marked by hand are as
 // they were before; those that were played to the end begin again. If
-// Continuar went on from one of them, it goes back to the first.
+// "Continue watching" went on from one of them, it goes back to the first.
 func (s *Store) Unmark(eps ...Episode) {
 	s.reload()
 	s.mu.Lock()
@@ -143,7 +143,7 @@ func (s *Store) Unmark(eps ...Episode) {
 }
 
 // Back is the last episode of c that was watched: the one that wasn't, if
-// Continuar has to go back. There is none while one is in the middle.
+// "Continue watching" has to go back. There is none while one is in the middle.
 func (s *Store) Back(c Continue) (Episode, bool) {
 	switch {
 	case c.Last.Watched:

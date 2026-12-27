@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
 )
@@ -228,7 +229,7 @@ func (src *source) item(ctx context.Context, p string) (player.Item, func(), err
 	}
 	if !ok {
 		go release()
-		return player.Item{}, nil, errors.New("arquivo não está mais no contêiner: " + p)
+		return player.Item{}, nil, errors.New(i18n.F("the file isn't in the container any more: %s", p))
 	}
 	return it, release, nil
 }

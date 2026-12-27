@@ -3,13 +3,14 @@
 package termimg
 
 import (
-	"errors"
 	"os"
 	"time"
+
+	"anicli-tui/internal/i18n"
 )
 
 // QueryTerminal is not available on this platform: covers use block text
 // unless a protocol is chosen in the settings.
 func QueryTerminal(in, out *os.File, queries string, timeout time.Duration) (Caps, error) {
-	return Caps{}, errors.New("consulta ao terminal indisponível nesta plataforma")
+	return Caps{}, i18n.Error("the terminal can't be asked on this platform")
 }

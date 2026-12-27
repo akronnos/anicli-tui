@@ -1,12 +1,13 @@
 package paths
 
 import (
-	"fmt"
 	"os"
 	"path"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"anicli-tui/internal/i18n"
 )
 
 // LayoutNode represents one row in the hierarchical container / download folder tree.
@@ -18,7 +19,7 @@ type LayoutNode struct {
 	IsCustom     bool
 	FolderPath   string // slash-separated relative path inside container/output root
 	Name         string
-	Badge        string // [Anitsu], [World], [Rem], [Local], [Nyaa], [Tosho], [Pasta]
+	Badge        string // [Anitsu], [World], [Rem], [Local], [Nyaa], [Tosho], [Folder]
 	RawTarget    string // populated on leaf targets and empty mkdir: folders
 	Detail       string
 	DestOverride string
@@ -589,7 +590,7 @@ func BuildLayoutTree(targets []string) LayoutTree {
 			Depth:    0,
 			IsRoot:   true,
 			IsFolder: true,
-			Name:     "Raiz do Contêiner / Saída",
+			Name:     i18n.T("Root of the Container / Output"),
 		}},
 	}
 	if len(targets) == 0 {
@@ -760,7 +761,7 @@ func commonTopLayoutRoot(targets []string) string {
 
 func condEmptyDirBadge(empty bool) string {
 	if empty {
-		return "[Pasta]"
+		return i18n.T("[Folder]")
 	}
 	return ""
 }
@@ -769,12 +770,12 @@ func condEmptyDirBadge(empty bool) string {
 func ParseRenameSpec(spec string) (oldFolder, newName string, err error) {
 	idx := strings.IndexByte(spec, '=')
 	if idx <= 0 || idx >= len(spec)-1 {
-		return "", "", fmt.Errorf("formato inválido em --rename %q (use: pasta_antiga=novo_nome)", spec)
+		return "", "", i18n.Errorf("invalid format in --rename %q (use: old_folder=new_name)", spec)
 	}
 	oldFolder = CleanDestOverride(spec[:idx])
 	newName = strings.TrimSpace(spec[idx+1:])
 	if oldFolder == "" || newName == "" {
-		return "", "", fmt.Errorf("formato inválido em --rename %q (use: pasta_antiga=novo_nome)", spec)
+		return "", "", i18n.Errorf("invalid format in --rename %q (use: old_folder=new_name)", spec)
 	}
 	return oldFolder, newName, nil
 }

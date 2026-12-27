@@ -12,11 +12,12 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"anicli-tui/internal/i18n"
 )
 
 const (
@@ -31,9 +32,9 @@ const (
 )
 
 var (
-	ErrInvalidHeader  = errors.New("cabeçalho OpenSSL inválido (esperado 'Salted__')")
-	ErrInvalidPadding = errors.New("falha ao descriptografar: senha incorreta ou arquivo corrompido")
-	ErrEmptyPassword  = errors.New("senha de criptografia vazia")
+	ErrInvalidHeader  = i18n.Error("invalid OpenSSL header (expected 'Salted__')")
+	ErrInvalidPadding = i18n.Error("couldn't decrypt: wrong password or corrupted file")
+	ErrEmptyPassword  = i18n.Error("empty encryption password")
 )
 
 // EncryptedSize returns the exact ciphertext byte length for a plaintext stream
@@ -48,11 +49,11 @@ func deriveKeyIV(password string, salt []byte) (key, iv []byte, err error) {
 		return nil, nil, ErrEmptyPassword
 	}
 	if len(salt) != SaltSize {
-		return nil, nil, fmt.Errorf("tamanho de salt inválido: %d", len(salt))
+		return nil, nil, i18n.Errorf("invalid salt size: %d", len(salt))
 	}
 	dk, err := pbkdf2.Key(sha256.New, password, salt, PBKDF2Iterations, AES256KeySize+AESBlockSize)
 	if err != nil {
-		return nil, nil, fmt.Errorf("derivar chave PBKDF2: %w", err)
+		return nil, nil, i18n.Errorf("derive PBKDF2 key: %w", err)
 	}
 	return dk[:AES256KeySize], dk[AES256KeySize:], nil
 }
@@ -75,7 +76,7 @@ type EncryptWriter struct {
 func NewEncryptWriter(dst io.Writer, password string) (*EncryptWriter, error) {
 	salt := make([]byte, SaltSize)
 	if _, err := rand.Read(salt); err != nil {
-		return nil, fmt.Errorf("gerar salt aleatório: %w", err)
+		return nil, i18n.Errorf("create random salt: %w", err)
 	}
 	return NewEncryptWriterWithSalt(dst, password, salt)
 }
@@ -95,7 +96,7 @@ func NewEncryptWriterWithSalt(dst io.Writer, password string, salt []byte) (*Enc
 	copy(hdr[:8], OpenSSLHeaderMagic)
 	copy(hdr[8:], salt)
 	if _, err := dst.Write(hdr[:]); err != nil {
-		return nil, fmt.Errorf("gravar cabeçalho criptografado: %w", err)
+		return nil, i18n.Errorf("write encrypted header: %w", err)
 	}
 	return &EncryptWriter{
 		dst:    dst,
@@ -106,7 +107,7 @@ func NewEncryptWriterWithSalt(dst io.Writer, password string, salt []byte) (*Enc
 
 func (w *EncryptWriter) Write(p []byte) (int, error) {
 	if w.closed {
-		return 0, errors.New("escrita em EncryptWriter fechado")
+		return 0, i18n.Error("write to a closed EncryptWriter")
 	}
 	total := len(p)
 	if total == 0 {
@@ -343,7 +344,7 @@ func DecryptAndExtractTar(
 		return stats, err
 	}
 	if err := os.MkdirAll(absDest, 0o755); err != nil {
-		return stats, fmt.Errorf("criar destino %s: %w", absDest, err)
+		return stats, i18n.Errorf("create destination %s: %w", absDest, err)
 	}
 
 	dr, err := NewDecryptReader(src, password)
@@ -362,7 +363,7 @@ func DecryptAndExtractTar(
 			break
 		}
 		if err != nil {
-			return stats, fmt.Errorf("ler tar descriptografado: %w", err)
+			return stats, i18n.Errorf("read decrypted tar: %w", err)
 		}
 		if hdr.Typeflag == tar.TypeXHeader || hdr.Typeflag == tar.TypeXGlobalHeader {
 			continue
@@ -392,7 +393,7 @@ func DecryptAndExtractTar(
 			bw := bufio.NewWriterSize(f, 256*1024)
 			n, err := io.CopyBuffer(bw, tr, copyBuf)
 			if err != nil {
-				err = fmt.Errorf("extrair %s: %w", hdr.Name, err)
+				err = i18n.Errorf("extract %s: %w", hdr.Name, err)
 			}
 			err = cmp.Or(err, bw.Flush())
 			err = cmp.Or(err, f.Close())
@@ -432,14 +433,14 @@ func safeJoinExtract(absBase, entryName string) (string, error) {
 			continue
 		}
 		if p == ".." {
-			return "", fmt.Errorf("caminho inseguro no arquivo tar: %q", entryName)
+			return "", i18n.Errorf("unsafe path in the tar file: %q", entryName)
 		}
 		safeParts = append(safeParts, p)
 	}
 	joined := filepath.Join(safeParts...)
 	rel, err := filepath.Rel(absBase, joined)
 	if err != nil || strings.HasPrefix(rel, "..") {
-		return "", fmt.Errorf("caminho escapa o diretório de destino: %q", entryName)
+		return "", i18n.Errorf("path escapes the destination directory: %q", entryName)
 	}
 	return joined, nil
 }

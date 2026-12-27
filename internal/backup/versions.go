@@ -16,7 +16,7 @@ import (
 // Share is what one container has of a group.
 type Share struct {
 	Container string
-	Release   string // what tells it from others: "[Grupo] [BD 1080p]"; "" when nothing does
+	Release   string // what tells it from others: "[Group] [BD 1080p]"; "" when nothing does
 	Episodes  []string
 	Size      int64 // extras included
 

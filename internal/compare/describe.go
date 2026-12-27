@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/transfer"
 )
@@ -23,9 +24,9 @@ func (f Found) Summary() string {
 	}
 	switch {
 	case f.Loose == 1:
-		parts = append(parts, "1 episódio solto")
+		parts = append(parts, i18n.T("1 loose episode"))
 	case f.Loose > 1:
-		parts = append(parts, fmt.Sprintf("%d episódios soltos, este é um", f.Loose))
+		parts = append(parts, i18n.F("%d loose episodes, this is one", f.Loose))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -166,7 +167,7 @@ func EditionNote(sources []Source, i int) string {
 		return ""
 	}
 	ref := Reference(sources)
-	return fmt.Sprintf("Outra edição: episódios de %d min, os da %d têm %d", sources[i].Minutes(), ref+1, sources[ref].Minutes())
+	return i18n.F("Another edition: episodes of %d min, those of %d have %d", sources[i].Minutes(), ref+1, sources[ref].Minutes())
 }
 
 // Best is the source with the highest score among those of the reference's
@@ -220,9 +221,9 @@ func Nothing(sources []Source) string {
 	case Suggest(sources) != noPick:
 		return ""
 	case slices.ContainsFunc(groups, func(g []int) bool { return len(g) > 1 }):
-		return "Nada a juntar: a de melhor vídeo já tem áudio e legendas em português, ou nenhuma outra da mesma edição os tem."
+		return i18n.T("Nothing to merge: the one with the best video already has Portuguese audio and subtitles, or no other of the same edition has them.")
 	case len(groups) > 1:
-		return "Nada a juntar: cada fonte é de uma edição diferente."
+		return i18n.T("Nothing to merge: each source is of a different edition.")
 	}
 	return ""
 }

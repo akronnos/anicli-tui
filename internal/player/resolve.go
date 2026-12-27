@@ -2,8 +2,6 @@ package player
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -18,6 +16,7 @@ import (
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
@@ -281,7 +280,7 @@ func Resolve(ctx context.Context, targets []string, opts ResolveOptions) (*Libra
 			continue
 		}
 		if len(items) == 0 {
-			fail(c.label, errors.New("nenhum vídeo ou áudio encontrado"))
+			fail(c.label, i18n.Error("no video or audio found"))
 			continue
 		}
 		add(items)
@@ -291,7 +290,7 @@ func Resolve(ctx context.Context, targets []string, opts ResolveOptions) (*Libra
 		if firstErr != nil {
 			return nil, firstErr
 		}
-		return nil, errors.New("nenhum vídeo ou áudio encontrado nos alvos selecionados")
+		return nil, i18n.Error("no video or audio found in the selected targets")
 	}
 	return lib, nil
 }
@@ -333,17 +332,17 @@ func (o ResolveOptions) ordered(names []string) []int {
 
 func resolveAnitsu(ctx context.Context, target string, opts ResolveOptions) ([]Item, error) {
 	if opts.Client == nil {
-		return nil, errors.New("não autenticado no Anitsu (execute `anicli login` ou use o modo World Cloud)")
+		return nil, i18n.Error("not signed in to Anitsu (run `anicli login`, or use the World Cloud mode)")
 	}
 	target = strings.TrimSpace(target)
 	if target == "" {
-		return nil, errors.New("caminho vazio")
+		return nil, i18n.Error("empty path")
 	}
 	var files []anitsu.RemoteFile
 	if size := opts.KnownSizes[target]; size > 0 && opts.picks(target) {
 		files = []anitsu.RemoteFile{{RemotePath: target, Size: size}} // already listed: no probe
 	} else {
-		opts.status("Mapeando " + lastSegment(target) + "...")
+		opts.status(i18n.F("Mapping %s...", lastSegment(target)))
 		var err error
 		if files, err = opts.Client.ResolveTargets(ctx, []string{target}, nil); err != nil {
 			return nil, err
@@ -398,11 +397,11 @@ func resolveLocal(ctx context.Context, p string, opts ResolveOptions) ([]Item, e
 	}
 	if !st.IsDir() {
 		if !opts.picks(p) {
-			return nil, fmt.Errorf("%s não é um arquivo de vídeo ou áudio", filepath.Base(p))
+			return nil, i18n.Errorf("%s isn't a video or audio file", filepath.Base(p))
 		}
 		return []Item{localItem(p, filepath.Base(p), st.Size(), filepath.Base(p))}, nil
 	}
-	opts.status("Mapeando " + filepath.Base(p) + "...")
+	opts.status(i18n.F("Mapping %s...", filepath.Base(p)))
 	var (
 		files []string
 		sizes = make(map[string]int64)
@@ -461,10 +460,10 @@ func localItem(p, rel string, size int64, title string) Item {
 
 func resolveArchive(ctx context.Context, lib *Library, arch string, selectors []string, opts ResolveOptions) ([]Item, error) {
 	if opts.Password == "" {
-		return nil, errors.New("senha do contêiner .tar.enc necessária (ANICLI_PASSWORD, default_password ou --ask-password)")
+		return nil, i18n.Error("the .tar.enc container's password is needed (ANICLI_PASSWORD, default_password or --ask-password)")
 	}
 	archName := lastSegment(arch)
-	opts.status("Abrindo contêiner " + archName + "...")
+	opts.status(i18n.F("Opening container %s...", archName))
 	var cached *archive.ArchiveIndex
 	if opts.IndexCache != nil {
 		cached = opts.IndexCache[arch]
@@ -519,7 +518,7 @@ func resolveRclone(ctx context.Context, lib *Library, target string, opts Resolv
 	if size := opts.KnownSizes[target]; size > 0 && opts.picks(target) {
 		st = archive.RemoteEntry{Name: lastSegment(target), RemotePath: target, Size: size} // already listed
 	} else {
-		opts.status("Consultando " + lastSegment(target) + "...")
+		opts.status(i18n.F("Asking for %s...", lastSegment(target)))
 		var err error
 		if st, err = archive.StatRemotePath(ctx, opts.RcloneBin, opts.RcloneFlags, target); err != nil {
 			return nil, err
@@ -598,7 +597,7 @@ func (l *lazySource) get(ctx context.Context) (*archive.RemoteSource, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
-		return nil, errors.New("sessão encerrada")
+		return nil, i18n.Error("session closed")
 	}
 	if l.src != nil {
 		return l.src, nil
@@ -644,7 +643,7 @@ func resolveNyaa(ctx context.Context, lib *Library, targets []string, opts Resol
 		return listNyaa(ctx, groups, opts)
 	}
 	play := (opts.Pick == nil || opts.Browsed) && !opts.HeadersOnly // merges see for themselves what fits
-	opts.status(fmt.Sprintf("Conectando ao swarm (%d torrent(s))...", len(groups)))
+	opts.status(i18n.F("Connecting to the swarm (%d torrent(s))...", len(groups)))
 	pb, err := nyaa.OpenPlayback(ctx, groups, nyaa.PlaybackOptions{
 		BaseURL:         opts.NyaaBaseURL,
 		TempDir:         opts.TempDir,

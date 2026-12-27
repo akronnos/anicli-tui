@@ -2,10 +2,10 @@ package library
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"anicli-tui/internal/albums"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 )
 
@@ -30,7 +30,7 @@ func (s *Server) browse(ctx context.Context, c child) ([]child, error) {
 	return kids, err
 }
 
-var errAsleep = errors.New("torrent fechado")
+var errAsleep = i18n.Error("the torrent is closed")
 
 // coverAhead looks for the cover of a song that nobody plays yet. Opening a folder
 // of a torrent doesn't join it, so that waits until something of it was played.

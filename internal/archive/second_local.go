@@ -7,13 +7,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"hash"
 	"io"
 	"os"
 	"path/filepath"
 	"syscall"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/transfer"
 )
 
@@ -31,8 +31,8 @@ var syncEvery int64 = 64 << 20
 const pieceSize = 1 << 20 // of what is written at once
 
 var (
-	errOther    = errors.New("o disco devolveu outra coisa do que foi gravado")
-	errTooLarge = errors.New(TooLarge)
+	errOther    = i18n.Error("the disk gave back something else than what was written")
+	errTooLarge = i18n.Error(TooLarge)
 )
 
 // Tests have other disks.
@@ -91,15 +91,15 @@ func (s *seconder) write(ctx context.Context, g *going) (err error) {
 	defer func() { g.found = in.finish() }()
 	row := s.row(g.RemoteEntry)
 	if have > 0 {
-		const reading = "Lendo o que já tinha vindo…"
+		reading := i18n.T("Reading what had come already…")
 		s.Tracker.SetActivity(reading)
 		_, err := copyUntil(ctx, io.MultiWriter(in, back), io.NewSectionReader(out, 0, have))
 		s.Tracker.ClearActivity(reading)
 		if err != nil {
-			return fmt.Errorf("ler o que já estava em %s: %w", s.To, err)
+			return i18n.Errorf("read what was already in %s: %w", s.To, err)
 		}
 		s.Tracker.AddPresent(have)
-		s.Tracker.UpdateFile(row, have, g.Size, "baixando", "")
+		s.Tracker.UpdateFile(row, have, g.Size, "running", "")
 	}
 	src, err := OpenRemoteStreamSource(ctx, g.RemotePath, s.RcloneBin, s.RcloneFlags, g.Size)
 	if err != nil {
@@ -116,11 +116,11 @@ func (s *seconder) write(ctx context.Context, g *going) (err error) {
 	defer echo.stop()
 	lost := func(err error) error {
 		if !errors.Is(err, errOther) {
-			return fmt.Errorf("reler o que foi gravado em %s: %w", s.To, err)
+			return i18n.Errorf("read again what was written to %s: %w", s.To, err)
 		}
 		_ = out.Close()
 		_ = os.Remove(g.to)
-		return fmt.Errorf("o disco de %s devolveu outra coisa do que foi gravado: ele, ou o cabo dele, deve estar com defeito", s.To)
+		return i18n.Errorf("the disk of %s gave back something else than what was written: it, or its cable, must be faulty", s.To)
 	}
 	buf := make([]byte, pieceSize)
 	aside := false
@@ -132,7 +132,7 @@ func (s *seconder) write(ctx context.Context, g *going) (err error) {
 				if errors.Is(werr, syscall.EFBIG) || errors.Is(werr, syscall.ENOSPC) && at+int64(n) >= 4<<30 && transfer.RoomAt(s.To).Bytes > 1<<30 {
 					return errTooLarge
 				}
-				return fmt.Errorf("gravar em %s: %w", s.To, werr)
+				return i18n.Errorf("write to %s: %w", s.To, werr)
 			}
 			_, _ = in.Write(buf[:n])
 			at += int64(n)
@@ -147,7 +147,7 @@ func (s *seconder) write(ctx context.Context, g *going) (err error) {
 			continue
 		}
 		if err := out.Sync(); err != nil {
-			return fmt.Errorf("gravar em %s: %w", s.To, err)
+			return i18n.Errorf("write to %s: %w", s.To, err)
 		}
 		synced = at
 		if err := echo.reads(at, in.sum.Sum(nil)); err != nil {
@@ -158,7 +158,7 @@ func (s *seconder) write(ctx context.Context, g *going) (err error) {
 			break
 		}
 	}
-	const reading = "Relendo do disco…"
+	reading := i18n.T("Reading it back from the disk…")
 	s.Tracker.SetActivity(reading)
 	err = echo.end()
 	s.Tracker.ClearActivity(reading)
@@ -178,9 +178,9 @@ func (s *seconder) named(dest string) error {
 	f, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	switch {
 	case errors.Is(err, os.ErrExist):
-		return fmt.Errorf("já há outro arquivo em %s", dest)
+		return i18n.Errorf("there already is another file in %s", dest)
 	case errors.Is(err, syscall.EINVAL):
-		return fmt.Errorf("o disco de %s não aceita o nome %s", s.To, filepath.Base(dest))
+		return i18n.Errorf("the disk of %s doesn't take the name %s", s.To, filepath.Base(dest))
 	case err != nil:
 		return err
 	}

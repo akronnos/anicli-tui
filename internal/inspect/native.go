@@ -3,9 +3,10 @@ package inspect
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"math"
 	"strings"
+
+	"anicli-tui/internal/i18n"
 )
 
 // ParseMKVHeader parses Matroska / WebM EBML header elements (Info, Tracks,
@@ -13,12 +14,12 @@ import (
 // requiring ffprobe.
 func ParseMKVHeader(buf []byte, fileSize int64) (VideoInfo, error) {
 	if len(buf) < 4 || !bytes.Equal(buf[:4], []byte{0x1A, 0x45, 0xDF, 0xA3}) {
-		return VideoInfo{}, errors.New("assinatura EBML/MKV não encontrada")
+		return VideoInfo{}, i18n.Error("EBML/MKV signature not found")
 	}
 	info := VideoInfo{
 		Container: "Matroska / MKV",
 		FileSize:  fileSize,
-		Engine:    "nativo (EBML)",
+		Engine:    i18n.T("native (EBML)"),
 	}
 
 	pos := 0
@@ -60,7 +61,7 @@ func ParseMKVHeader(buf []byte, fileSize int64) (VideoInfo, error) {
 		}
 	}
 	if len(info.Video) == 0 && len(info.Audio) == 0 && len(info.Subtitles) == 0 {
-		return info, errors.New("nenhuma faixa encontrada no cabeçalho MKV lido")
+		return info, i18n.Error("no track found in the MKV header that was read")
 	}
 	info.Score = Evaluate(info)
 	return info, nil

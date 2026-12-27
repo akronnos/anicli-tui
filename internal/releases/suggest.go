@@ -3,13 +3,13 @@ package releases
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"path"
 	"slices"
 	"strings"
 	"time"
 
 	"anicli-tui/internal/backup"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/seasons"
 )
@@ -139,23 +139,23 @@ func sourceOf(file string) Source {
 	return Untold
 }
 
-// Why says why it is suggested: "só WEB, 12 ep. · nota 9".
+// Why says why it is suggested: "only in WEB, 12 ep. · score 9".
 func (s Suggestion) Why() string {
 	var out []string
 	switch from := strings.ToUpper(string(s.From)); {
 	case s.From != Untold && s.BD > 0:
-		out = append(out, fmt.Sprintf("%d ep. em %s e %d em BD", s.Have, from, s.BD))
+		out = append(out, i18n.F("%d ep. in %s and %d in BD", s.Have, from, s.BD))
 	case s.From != Untold && s.Have == 1:
-		out = append(out, "só em "+from)
+		out = append(out, i18n.F("only in %s", from))
 	case s.From != Untold:
-		out = append(out, fmt.Sprintf("só em %s, %d ep.", from, s.Have))
+		out = append(out, i18n.F("only in %s, %d ep.", from, s.Have))
 	case s.Film:
-		out = append(out, "estreou em "+s.when)
+		out = append(out, i18n.F("premiered in %s", s.when))
 	default:
-		out = append(out, "acabou em "+s.when)
+		out = append(out, i18n.F("ended in %s", s.when))
 	}
 	if s.Score > 0 {
-		out = append(out, fmt.Sprintf("nota %d", s.Score))
+		out = append(out, i18n.F("score %d", s.Score))
 	}
 	return strings.Join(out, " · ")
 }

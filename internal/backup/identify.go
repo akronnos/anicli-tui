@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mux"
 	"anicli-tui/internal/seasons"
 )
@@ -193,7 +194,7 @@ func (inv *Inventory) lookUp(ctx context.Context, offline bool) {
 	for len(ask) > 0 {
 		found, err := seasons.LookupAll(ctx, ask, !offline)
 		if err != nil && !offline {
-			inv.Warning = "O AniList não respondeu, então algumas temporadas podem não ser reconhecidas: " + err.Error()
+			inv.Warning = i18n.F("AniList didn't answer, so some seasons may not be recognised: %s", err)
 		}
 		was := whose
 		ask, whose = nil, nil

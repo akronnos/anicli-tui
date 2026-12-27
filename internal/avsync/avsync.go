@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"anicli-tui/internal/i18n"
 )
 
 // Rate is the sample rate the audio is compared at: enough for the onsets of
@@ -106,12 +108,12 @@ type Change struct {
 // was not Measured.
 func Measure(ctx context.Context, o Options) (Result, error) {
 	if o.Ref.Duration <= 0 || o.Other.Duration <= 0 {
-		return Result{}, errors.New("duração desconhecida")
+		return Result{}, i18n.Error("unknown duration")
 	}
 	m := measurer{o: o}
 	lo, hi := reach+1, o.Ref.Duration-span-reach
 	if hi < lo {
-		return Result{}, fmt.Errorf("dura menos de %.0f s, pouco para comparar", span+2*reach+1)
+		return Result{}, i18n.Errorf("shorter than %.0f s, too little to compare", span+2*reach+1)
 	}
 	clamp := func(t float64) float64 { return math.Floor(min(hi, max(lo, t))) + offGrid }
 	var planned []float64
@@ -266,19 +268,19 @@ func decode(ctx context.Context, ffmpeg string, t Track, start, length float64) 
 	out, err := cmd.Output()
 	if ctx.Err() != nil && err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, fmt.Errorf("ler o áudio aos %s: demorou demais", Clock(start))
+			return nil, i18n.Errorf("read the audio at %s: it took too long", Clock(start))
 		}
 		return nil, ctx.Err()
 	}
 	msg := strings.TrimSpace(stderr.String())
 	if err == nil && strings.Contains(msg, "Error during demuxing") {
-		err = errors.New("leitura interrompida")
+		err = i18n.Error("reading was interrupted")
 	}
 	if err != nil {
 		if line, _, _ := strings.Cut(msg, "\n"); line != "" {
 			err = fmt.Errorf("%w (%s)", err, line)
 		}
-		return nil, fmt.Errorf("ler o áudio aos %s: %w", Clock(start), err)
+		return nil, i18n.Errorf("read the audio at %s: %w", Clock(start), err)
 	}
 	samples := make([]float32, len(out)/4)
 	for i := range samples {
@@ -296,12 +298,12 @@ func Clock(sec float64) string {
 	return fmt.Sprintf("%02d:%02d", s/60, s%60)
 }
 
-// Seconds writes a delay the Brazilian way: "+1,25 s", "−0,50 s".
+// Seconds writes a delay as "+1.25 s" or "−0.50 s".
 func Seconds(d float64) string {
 	s := strconv.FormatFloat(math.Abs(d), 'f', 2, 64)
 	sign := "+"
 	if d < 0 {
 		sign = "−"
 	}
-	return sign + strings.Replace(s, ".", ",", 1) + " s"
+	return sign + i18n.Decimal(s) + " s"
 }

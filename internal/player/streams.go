@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/albums"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/traffic"
 	"anicli-tui/internal/transfer"
 )
@@ -182,12 +183,12 @@ func (s *Streams) openSource(ctx context.Context, key int, it Item) (io.ReadSeek
 			return nil, err
 		}
 		if rs == nil {
-			return nil, errors.New("leitor vazio")
+			return nil, i18n.Error("empty reader")
 		}
 		return rs, nil
 	}
 	if it.OpenAt == nil {
-		return nil, errors.New("fonte sem leitor")
+		return nil, i18n.Error("source without a reader")
 	}
 	open := resumingOpener(it.OpenAt, it.Size)
 	if s.cache == nil {

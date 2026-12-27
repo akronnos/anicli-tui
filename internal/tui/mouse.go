@@ -23,7 +23,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	f := m.frame
 
 	// Tapping the global mini progress bar from anywhere (even with a modal
-	// open) jumps straight to Transferências.
+	// open) jumps straight to Transfers.
 	if isPress && f.miniY >= 0 && msg.Y == f.miniY {
 		m.modal = ModalNone
 		m.gSearchFocused = false

@@ -15,6 +15,7 @@ import (
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
 	"anicli-tui/internal/watch"
@@ -36,29 +37,29 @@ func newPlayCmd() *cobra.Command {
 		passwordStdin bool
 	)
 	cmd := &cobra.Command{
-		Use:     "play <alvos...>",
-		Aliases: []string{"assistir", "watch"},
-		Short:   "Assiste vídeos de qualquer fonte num player externo via URL (mpv, VLC, MX Player...)",
-		Long: "Serve vídeos de todas as fontes por um servidor HTTP local com suporte a busca\n" +
-			"(Range) e playlist M3U, e abre o player configurado. Funciona com Anitsu Cloud,\n" +
-			"World Cloud, arquivos locais, remotos rclone, entradas de contêineres .tar.enc\n" +
-			"(descriptografadas sob demanda) e torrents do Nyaa e do AnimeTosho (baixados\n" +
-			"sob demanda).\n\n" +
-			"Pastas viram playlists (em ordem natural); sem vídeos, toca o áudio (ex.: OST).\n" +
-			"MP3 e FLAC sem imagem vão com a capa do álbum dentro (song_covers).\n" +
-			"Nada é gravado em disco, exceto o cache temporário de torrents, apagado ao sair.\n" +
-			"Player: player_cmd (auto|none|android|comando com {url}); no Termux o padrão\n" +
-			"abre o app de vídeo do Android com a playlist (se o app não abrir playlists,\n" +
-			"abre só o episódio). Use --lan para assistir na TV/celular da rede; --ip escolhe\n" +
-			"o IP posto nas URLs (ex.: o do Tailscale, quando a rota padrão é outra rede).",
-		Example: "  anicli play \"Animes/Letra F/Frieren\"\n" +
-			"  anicli play --start 5 worldsub:/0:/Animes/Show\n" +
-			"  anicli play ~/Downloads/Anitsu/Show\n" +
-			"  anicli play \"remote:gdrive:Backup/Letra F/Frieren.tar.enc|Frieren/Season 1\"\n" +
-			"  anicli play nyaa:1234567 --player \"mpv --fs\"\n" +
-			"  anicli play \"tosho:686871|Season 1/ep01.mkv\"\n" +
-			"  anicli play -l minha-lista --lan --url-only\n" +
-			"  anicli play \"Animes/Letra F/Frieren\" --ip tailscale0",
+		Use:     i18n.T("play <targets...>"),
+		Aliases: []string{"watch"},
+		Short:   i18n.T("Watch videos of any source in an external player through a URL (mpv, VLC, MX Player...)"),
+		Long: i18n.T(`Serves videos of all sources from a local HTTP server with seeking (Range) and an M3U
+playlist, and opens the player that is set. Works with Anitsu Cloud, World Cloud, local
+files, rclone remotes, entries of .tar.enc containers (decrypted on demand) and torrents
+of Nyaa and AnimeTosho (downloaded on demand).
+
+Folders become playlists (in natural order); without videos, the audio plays (e.g. OST).
+MP3 and FLAC files without a picture go with the album's cover inside (song_covers).
+Nothing is written to disk, but for the temporary cache of torrents, deleted at the end.
+Player: player_cmd (auto|none|android|command with {url}); in Termux the default opens
+Android's video app with the playlist (or just the episode, if the app opens no
+playlists). Use --lan to watch on a TV/phone of the network; --ip picks the IP put in
+the URLs (e.g. Tailscale's, when the default route is another network).`),
+		Example: i18n.T(`  anicli play "Animes/Letra F/Frieren"
+  anicli play --start 5 worldsub:/0:/Animes/Show
+  anicli play ~/Downloads/Anitsu/Show
+  anicli play "remote:gdrive:Backup/Letra F/Frieren.tar.enc|Frieren/Season 1"
+  anicli play nyaa:1234567 --player "mpv --fs"
+  anicli play "tosho:686871|Season 1/ep01.mkv"
+  anicli play -l my-list --lan --url-only
+  anicli play "Animes/Letra F/Frieren" --ip tailscale0`),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			targets, err := collectTargets(args, listFile)
@@ -111,7 +112,7 @@ func newPlayCmd() *cobra.Command {
 			if len(needs.Anitsu) > 0 {
 				c, _, cerr := requireClientForTargets(ctx, needs.Anitsu)
 				if cerr != nil {
-					fmt.Fprintf(os.Stderr, "Aviso: %v\n", cerr)
+					i18n.Fprintf(os.Stderr, "Warning: %v\n", cerr)
 				} else {
 					client = c
 				}
@@ -121,7 +122,7 @@ func newPlayCmd() *cobra.Command {
 				password, err = config.ResolvePassword(settings, config.PasswordOptions{
 					AskInteractive: askPassword,
 					FromStdin:      passwordStdin,
-					PromptLabel:    "Senha do contêiner (.tar.enc)",
+					PromptLabel:    i18n.T("Password of the container (.tar.enc)"),
 				})
 				if err != nil {
 					return err
@@ -145,19 +146,19 @@ func newPlayCmd() *cobra.Command {
 				return err
 			}
 			for _, w := range lib.Warnings {
-				fmt.Fprintf(os.Stderr, "Aviso: %s\n", w)
+				i18n.Fprintf(os.Stderr, "Warning: %s\n", w)
 			}
 			if i := player.FocusIndex(lib.Items, from); from != "" && i >= 0 {
 				start = i + 1
 				if next && i+1 < len(lib.Items) {
 					start++
 				} else if next {
-					fmt.Fprintln(os.Stderr, "Esse era o último episódio da pasta.")
+					fmt.Fprintln(os.Stderr, i18n.T("That was the last episode of the folder."))
 				}
 			}
 			if start < 1 || start > len(lib.Items) {
 				lib.Close()
-				return fmt.Errorf("--start %d fora do intervalo (1–%d)", start, len(lib.Items))
+				return i18n.Errorf("--start %d is out of range (1–%d)", start, len(lib.Items))
 			}
 
 			store := watch.Open()
@@ -187,7 +188,7 @@ func newPlayCmd() *cobra.Command {
 				mark := sess.Mark()
 				p, lerr := launcher.Launch(u, mime, sess.Items()[idx].Title, true)
 				if lerr != nil {
-					fmt.Fprintf(os.Stderr, "Aviso: %v — abra a URL acima no seu player.\n", lerr)
+					i18n.Fprintf(os.Stderr, "Warning: %v — open the URL above in your player.\n", lerr)
 					return
 				}
 				if proc != nil {
@@ -210,16 +211,16 @@ func newPlayCmd() *cobra.Command {
 				}
 			}()
 			if launcher.Enabled() {
-				fmt.Fprintf(os.Stderr, "Abrindo %s a partir de %d. %s...\n", launcher.Label(), start, sess.Items()[start-1].Title)
+				i18n.Fprintf(os.Stderr, "Opening %s from %d. %s...\n", launcher.Label(), start, sess.Items()[start-1].Title)
 				launch(start-1, true)
 			} else {
-				fmt.Fprintln(os.Stderr, "Nenhum player configurado/detectado: abra a playlist ou uma URL acima no seu player (player_cmd define um).")
+				fmt.Fprintln(os.Stderr, i18n.T("No player is set or was found: open the playlist or a URL above in your player (player_cmd sets one)."))
 			}
 
 			// Live status only while no player shares the terminal.
 			showStatus := proc == nil || launcher.Detach
 			if showStatus {
-				fmt.Fprintln(os.Stderr, "Servindo — Ctrl+C para encerrar.")
+				fmt.Fprintln(os.Stderr, i18n.T("Serving — Ctrl+C to end."))
 			}
 			tick := time.NewTicker(time.Second)
 			defer tick.Stop()
@@ -236,19 +237,19 @@ func newPlayCmd() *cobra.Command {
 				case <-ignored:
 					ignored = nil
 					status.Clear()
-					fmt.Fprintf(os.Stderr, "O player não abriu a playlist: abrindo só %d. %s (as outras URLs estão acima).\n", start, sess.Items()[start-1].Title)
+					i18n.Fprintf(os.Stderr, "The player didn't open the playlist: opening only %d. %s (the other URLs are above).\n", start, sess.Items()[start-1].Title)
 					launch(start-1, false)
 				case <-procDone:
 					procDone = nil
 					if perr := proc.Err(); perr != nil && launcher.Detach {
 						status.Clear()
-						fmt.Fprintf(os.Stderr, "Aviso: %s falhou (%v) — abra a URL acima manualmente.\n", launcher.Label(), perr)
+						i18n.Fprintf(os.Stderr, "Warning: %s failed (%v) — open the URL above yourself.\n", launcher.Label(), perr)
 					}
 					if !proc.HandedOff() {
 						break loop // the player played and was closed
 					}
 					if !launcher.Detach {
-						fmt.Fprintln(os.Stderr, "O player repassou a reprodução a outra instância; o servidor continua ativo — Ctrl+C para encerrar.")
+						fmt.Fprintln(os.Stderr, i18n.T("The player handed playback to another instance; the server goes on — Ctrl+C to end."))
 					}
 					showStatus = true
 				case <-tick.C:
@@ -260,7 +261,7 @@ func newPlayCmd() *cobra.Command {
 					if what, _, _ := strings.Cut(st.Trouble, ": "); what != warned {
 						if warned = what; what != "" {
 							status.Clear()
-							fmt.Fprintf(os.Stderr, "Aviso: %s\n", st.Trouble)
+							i18n.Fprintf(os.Stderr, "Warning: %s\n", st.Trouble)
 						}
 					}
 					if showStatus {
@@ -271,25 +272,25 @@ func newPlayCmd() *cobra.Command {
 			status.Clear()
 			st := sess.Stats()
 			sess.Close()
-			fmt.Fprintf(os.Stderr, "Reprodução encerrada — %s servidos em %s.\n",
+			i18n.Fprintf(os.Stderr, "Playback ended — %s served in %s.\n",
 				transfer.FormatBytes(st.BytesServed), transfer.FormatElapsed(st.Uptime))
 			_ = store.Flush()
 			syncAfter(ctx)
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&listFile, "list", "l", "", "Reproduzir os itens de uma lista salva (nome ou caminho)")
-	cmd.Flags().StringVar(&playerCmd, "player", "", "Player desta execução: auto, none, android ou comando (ex.: \"mpv --fs\", \"vlc {url}\")")
-	cmd.Flags().BoolVar(&urlOnly, "url-only", false, "Não abrir player: só servir e mostrar as URLs")
-	cmd.Flags().StringVar(&bind, "bind", "", "Endereço do servidor: vazio (só este dispositivo), lan ou um IP")
-	cmd.Flags().BoolVar(&lan, "lan", false, "Permitir acesso pela rede local (TV, celular, tablet); atalho de --bind lan")
-	cmd.Flags().StringVar(&shareIP, "ip", "", "IP ou interface (ex.: tailscale0) posto nas URLs para outros dispositivos; implica --lan")
-	cmd.Flags().IntVar(&port, "port", 0, "Porta fixa do servidor (0 = aleatória)")
-	cmd.Flags().IntVar(&start, "start", 1, "Começar pelo item N da playlist (1 = primeiro)")
-	cmd.Flags().StringVar(&from, "from", "", "Começar pelo item deste alvo (ex.: o episódio em que parou)")
-	cmd.Flags().BoolVar(&next, "next", false, "Com --from, começar pelo item seguinte a ele")
-	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha do .tar.enc interativamente")
-	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha do .tar.enc do stdin")
+	cmd.Flags().StringVarP(&listFile, "list", "l", "", i18n.T("Play the items of a saved list (name or path)"))
+	cmd.Flags().StringVar(&playerCmd, "player", "", i18n.T("Player for this run: auto, none, android or a command (e.g. \"mpv --fs\", \"vlc {url}\")"))
+	cmd.Flags().BoolVar(&urlOnly, "url-only", false, i18n.T("Don't open a player: only serve and show the URLs"))
+	cmd.Flags().StringVar(&bind, "bind", "", i18n.T("Address of the server: empty (only this device), lan or an IP"))
+	cmd.Flags().BoolVar(&lan, "lan", false, i18n.T("Allow access from the local network (TV, phone, tablet); short for --bind lan"))
+	cmd.Flags().StringVar(&shareIP, "ip", "", i18n.T("IP or interface (e.g. tailscale0) put in the URLs for other devices; implies --lan"))
+	cmd.Flags().IntVar(&port, "port", 0, i18n.T("Fixed port of the server (0 = random)"))
+	cmd.Flags().IntVar(&start, "start", 1, i18n.T("Begin with item N of the playlist (1 = first)"))
+	cmd.Flags().StringVar(&from, "from", "", i18n.T("Begin with the item of this target (e.g. the episode where you stopped)"))
+	cmd.Flags().BoolVar(&next, "next", false, i18n.T("With --from, begin with the item after it"))
+	cmd.Flags().BoolVar(&askPassword, "ask-password", false, i18n.T("Ask for the password of the .tar.enc container"))
+	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, i18n.T("Read the password of the .tar.enc container from stdin"))
 	return cmd
 }
 
@@ -304,12 +305,12 @@ func resolveShareIP(v string, addrs []player.ShareAddr) (string, error) {
 	if i := player.ShareAddrIndex(addrs, "", v); i >= 0 {
 		return addrs[i].IP, nil
 	}
-	return "", fmt.Errorf("--ip %q: não é um IP nem uma interface ativa (%s)", v, shareAddrList(addrs))
+	return "", i18n.Errorf("--ip %q: it is neither an IP nor an active interface (%s)", v, shareAddrList(addrs))
 }
 
 func shareAddrList(addrs []player.ShareAddr) string {
 	if len(addrs) == 0 {
-		return "nenhum endereço de rede encontrado"
+		return i18n.T("no network address found")
 	}
 	names := make([]string, len(addrs))
 	for i, a := range addrs {
@@ -320,23 +321,23 @@ func shareAddrList(addrs []player.ShareAddr) string {
 
 func printPlaySession(w io.Writer, sess *player.Session, start int, addrs []player.ShareAddr) {
 	items := sess.Items()
-	scope := "somente este dispositivo"
+	scope := i18n.T("only this device")
 	if sess.Shared() {
-		scope = "acessível na rede local"
+		scope = i18n.T("reachable from the local network")
 	}
-	fmt.Fprintf(w, "▶ %d item(s) prontos · %s\n", len(items), scope)
+	i18n.Fprintf(w, "▶ %d item(s) ready · %s\n", len(items), scope)
 	for i, it := range items {
 		fmt.Fprintf(w, "%3d. %s %s · %s\n     %s\n", i+1, it.Badge, it.Title, transfer.FormatBytes(it.Size), sess.ShareItemURL(i))
 	}
 	if len(items) > 1 {
-		label := "Playlist:"
+		label := i18n.T("Playlist:")
 		if start > 0 && start < len(items) {
-			label = fmt.Sprintf("Playlist (do %d):", start+1)
+			label = i18n.F("Playlist (from %d):", start+1)
 		}
 		fmt.Fprintf(w, "%s %s\n", label, sess.SharePlaylistURL(start))
 	}
 	if sess.Shared() {
-		fmt.Fprintf(w, "Página:   %s\n", sess.IndexURL())
+		i18n.Fprintf(w, "Page:     %s\n", sess.IndexURL())
 	}
 	if sess.ShareIPSelectable() && len(addrs) > 1 {
 		cur := player.ShareAddrIndex(addrs, sess.ShareIP(), "")
@@ -349,16 +350,16 @@ func printPlaySession(w io.Writer, sess *player.Session, start int, addrs []play
 				others = append(others, a)
 			}
 		}
-		fmt.Fprintf(w, "IP:       %s · outros: %s (--ip troca; player_share_ip fixa)\n", label, shareAddrList(others))
+		i18n.Fprintf(w, "IP:       %s · others: %s (--ip changes it; player_share_ip keeps it)\n", label, shareAddrList(others))
 	}
 }
 
 func formatPlayStats(st player.Stats, speed float64) string {
-	conns := strconv.FormatInt(st.Active, 10) + " conexões"
+	conns := i18n.F("%s connections", strconv.FormatInt(st.Active, 10))
 	if st.Active == 1 {
-		conns = "1 conexão"
+		conns = i18n.T("1 connection")
 	}
-	parts := []string{conns, transfer.FormatBytes(st.BytesServed) + " servidos"}
+	parts := []string{conns, i18n.F("%s served", transfer.FormatBytes(st.BytesServed))}
 	if speed >= 1024 {
 		parts = append(parts, transfer.FormatBytes(int64(speed))+"/s")
 	}

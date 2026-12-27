@@ -2,7 +2,6 @@ package archive
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -11,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/once"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
@@ -103,7 +103,7 @@ func sameRoom(a string, x Space, b string, y Space) bool {
 	return x.Total == y.Total && (account(a) == account(b) || x.Free == y.Free && x.Used == y.Used && x.Used > 0)
 }
 
-// Short tells why l doesn't fit, to go after "não cabe", or "" if it does.
+// Short tells why l doesn't fit, to go after "it doesn't fit", or "" if it does.
 // l.Staged is what was on temp_remote when it was asked.
 func (r *UploadRoom) Short(l transfer.Load) string {
 	send := max(1, l.Made+l.AsIs-r.replaces) // one that is full takes nothing at all
@@ -114,14 +114,14 @@ func (r *UploadRoom) Short(l transfer.Load) string {
 		need, wait = need+wait, 0
 	}
 	if ok && dest.Free < need {
-		return fmt.Sprintf("em %s: %s; %s", shown(r.dest), whyShort(dest, l, need > send), r.hint(dest, send, need))
+		return i18n.F("on %s: %s; %s", shown(r.dest), whyShort(dest, l, need > send), r.hint(dest, send, need))
 	}
 	if tok && temp.Free < wait {
-		why := fmt.Sprintf("faltam cerca de %s e há %s livres", transfer.FormatBytes(wait), transfer.FormatBytes(temp.Free))
+		why := i18n.F("about %s are missing, and there are %s free", transfer.FormatBytes(wait), transfer.FormatBytes(temp.Free))
 		if temp.Over() {
 			why = overLimit(temp)
 		}
-		return fmt.Sprintf("em %s, o temp_remote: %s", shown(r.temp), why)
+		return i18n.F("on %s, the temp_remote: %s", shown(r.temp), why)
 	}
 	return ""
 }
@@ -130,25 +130,25 @@ func (r *UploadRoom) Short(l transfer.Load) string {
 func shown(remote string) string { return strings.TrimSuffix(remote, ":") }
 
 func overLimit(s Space) string {
-	return fmt.Sprintf("ele está acima do limite (%s em uso de %s) e não aceita envios", transfer.FormatBytes(s.Used), transfer.FormatBytes(s.Total))
+	return i18n.F("it is over its limit (%s in use of %s) and takes no uploads", transfer.FormatBytes(s.Used), transfer.FormatBytes(s.Total))
 }
 
 func whyShort(s Space, l transfer.Load, twice bool) string {
-	size, much := transfer.FormatBytes(l.Made+l.AsIs), "tem"
+	size, much := transfer.FormatBytes(l.Made+l.AsIs), i18n.T("has")
 	switch {
 	case s.Over():
 		return overLimit(s)
 	case s.Free == 0:
-		return "não há espaço livre"
+		return i18n.T("there is no free space")
 	case l.More:
-		much = "tem pelo menos"
+		much = i18n.T("has at least")
 	case l.Made > 0:
-		much = "fica com cerca de"
+		much = i18n.T("comes to about")
 	}
 	if twice {
-		size += ", e passa antes pelo temp_remote, na mesma conta,"
+		size += i18n.T(", and goes through temp_remote first, on the same account")
 	}
-	return fmt.Sprintf("o envio %s %s e há %s livres", much, size, transfer.FormatBytes(s.Free))
+	return i18n.F("the upload %s %s, and there are %s free", much, size, transfer.FormatBytes(s.Free))
 }
 
 // hint tells what would be enough for send bytes that don't fit in s, where
@@ -160,27 +160,27 @@ func (r *UploadRoom) hint(s Space, send, need int64) string {
 		left = s.Total - s.Used
 	}
 	if s.Trashed > 0 && left != 0 && left+s.Trashed >= need { // one that is full may lack more than it says
-		out = append(out, "esvaziar a lixeira dele ("+transfer.FormatBytes(s.Trashed)+") basta")
+		out = append(out, i18n.F("emptying its trash (%s) is enough", transfer.FormatBytes(s.Trashed)))
 	}
 	if need > send && s.Free >= send {
-		out = append(out, "um temp_remote em outra conta basta")
+		out = append(out, i18n.T("a temp_remote on another account is enough"))
 	}
 	var others []string
 	spaces := r.others()
 	for _, o := range slices.Sorted(maps.Keys(spaces)) {
 		if x := spaces[o]; x.Free >= send && !sameRoom(o, x, r.dest, s) {
-			others = append(others, fmt.Sprintf("%s (%s livres)", o, transfer.FormatBytes(x.Free)))
+			others = append(others, i18n.F("%s (%s free)", o, transfer.FormatBytes(x.Free)))
 		}
 	}
 	switch {
 	case len(others) > 0:
-		out = append(out, "escolha outro remoto para este envio: "+strings.Join(others, ", "))
+		out = append(out, i18n.F("choose another remote for this upload: %s", strings.Join(others, ", ")))
 	case len(out) == 0 && spaces != nil && len(BackupRemotes()) > 1:
-		out = append(out, "nenhum dos outros remotos tem espaço")
+		out = append(out, i18n.T("none of the other remotes has room"))
 	case len(out) == 0:
-		out = append(out, "abra espaço nele ou envie para outro remoto")
+		out = append(out, i18n.T("make room on it, or send to another remote"))
 	}
-	return strings.Join(out, ", ou ")
+	return strings.Join(out, i18n.T(", or "))
 }
 
 // roomLasts is how long the answers of the remotes are good for: an upload may

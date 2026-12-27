@@ -9,13 +9,14 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/tosho"
 	"anicli-tui/internal/transfer"
 )
 
-// Search sources of the Buscar tab.
+// Search sources of the Search tab.
 const (
 	searchAnitsu = iota // Anitsu + catalog + World Cloud
 	searchNyaa
@@ -23,9 +24,7 @@ const (
 	searchSourceCount
 )
 
-const toshoPlaceholder = "Buscar no AnimeTosho (aid:<n>) ou colar link..."
-
-// toshoState is the AnimeTosho list of the Buscar tab. Its releases are
+// toshoState is the AnimeTosho list of the Search tab. Its releases are
 // torrents: they share the selection, Peek, transfers and player with Nyaa
 // through "tosho:<id>" targets.
 type toshoState struct {
@@ -60,7 +59,7 @@ func (m *Model) openToshoSearch() tea.Cmd {
 	m.filterInput.Blur()
 	m.searchSource = searchTosho
 	m.lastTorrentSource = searchTosho
-	m.gSearchInput.Placeholder = toshoPlaceholder
+	m.gSearchInput.Placeholder = i18n.T(m.searchExample())
 	m.gSearchFocused = true
 	m.gSearchInput.Focus()
 	if m.tosho.page < 1 {
@@ -183,7 +182,7 @@ func (m *Model) handleToshoListKey(key string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if it.AniDBID <= 0 {
-			m.setToast("Release sem anime AniDB associado", true)
+			m.setToast(i18n.T("This release has no AniDB anime"), true)
 			return m, nil
 		}
 		m.gSearchInput.SetValue(fmt.Sprintf("aid:%d", it.AniDBID))
@@ -246,7 +245,7 @@ func (m *Model) handleToshoListKey(key string) (tea.Model, tea.Cmd) {
 		}
 	case "c":
 		m.clearSelection()
-		m.setToast("Seleção limpa", false)
+		m.setToast(i18n.T("Selection cleared"), false)
 	case "i":
 		if it, ok := m.focusedToshoItem(); ok {
 			return m, m.openInspectModal(toshoItemTarget(it))
@@ -274,7 +273,7 @@ func (m *Model) handleToshoListKey(key string) (tea.Model, tea.Cmd) {
 func toshoItemTag(it tosho.Item) string {
 	tag := fmt.Sprintf("%s · S:%d L:%d", transfer.FormatBytes(it.SizeBytes), it.Seeders, it.Leechers)
 	if it.NumFiles > 1 {
-		tag += fmt.Sprintf(" · %d arq", it.NumFiles)
+		tag += i18n.F(" · %d files", it.NumFiles)
 	}
 	if it.SeaDex {
 		tag = "★ SeaDex · " + tag
@@ -297,7 +296,7 @@ func (m *Model) viewToshoSearchList(w, h int) string {
 	switch {
 	case m.tosho.loading:
 		secs := int(time.Since(m.tosho.started).Seconds())
-		topLines = append(topLines, " "+styleCyan.Render(m.spin())+styleMuted.Render(truncW(fmt.Sprintf(" Buscando… %ds · %s", secs, metaLine), w-4)))
+		topLines = append(topLines, " "+styleCyan.Render(m.spin())+styleMuted.Render(truncW(i18n.F(" Searching… %ds · %s", secs, metaLine), w-4)))
 	case m.tosho.err != "":
 		topLines = append(topLines, noteLines(styleRed, glyphErr+" "+m.tosho.err, w)...)
 	default:
@@ -343,12 +342,12 @@ func (m *Model) viewToshoSearchList(w, h int) string {
 	switch {
 	case len(m.tosho.items) == 0 && !m.tosho.loading && m.tosho.err == "":
 		lb.text("")
-		lb.note(styleMuted, "Digite anime/release e Enter (ou cole link/tosho:<id>).", w)
-		lb.note(styleDim, "Espelho de Nyaa, TokyoTosho, AniDex e nekoBT · aid:<n> = anime AniDB", w)
-		lb.note(styleDim, "t: voltar à busca Anitsu · Ctrl+S: trocar fonte", w)
+		lb.note(styleMuted, i18n.T("Type an anime/release and Enter (or paste a link/tosho:<id>)."), w)
+		lb.note(styleDim, i18n.T("Mirror of Nyaa, TokyoTosho, AniDex and nekoBT · aid:<n> = AniDB anime"), w)
+		lb.note(styleDim, i18n.T("t: back to the Anitsu search · Ctrl+S: change source"), w)
 	case m.tosho.loading && len(m.tosho.items) == 0:
-		lb.text(" " + styleCyan.Render(m.spin()) + styleMuted.Render(truncW(" Consultando o AnimeTosho…", w-4)))
-		lb.note(styleDim, "Buscas novas levam ~10–30 s; repetidas vêm do cache.", w)
+		lb.text(" " + styleCyan.Render(m.spin()) + styleMuted.Render(truncW(i18n.T(" Asking AnimeTosho…"), w-4)))
+		lb.note(styleDim, i18n.T("New searches take ~10–30 s; repeated ones come from the cache."), w)
 	default:
 		end := min(len(m.tosho.items), m.tosho.off+visibleRows)
 		for i := m.tosho.off; i < end; i++ {

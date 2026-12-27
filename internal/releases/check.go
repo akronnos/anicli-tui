@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -16,6 +15,7 @@ import (
 
 	"anicli-tui/internal/compare"
 	"anicli-tui/internal/filelock"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/seasons"
@@ -59,7 +59,7 @@ type News struct {
 }
 
 // ErrChecking is returned while another process checks.
-var ErrChecking = errors.New("outro aniCLI já está procurando lançamentos")
+var ErrChecking = i18n.Error("another aniCLI is already looking for releases")
 
 // Due reports whether it is time to ask about w again.
 func (w Wait) Due(now time.Time) bool {
@@ -440,15 +440,15 @@ func brief(err error) string {
 	var request *url.Error
 	switch {
 	case errors.As(err, &answer) && answer.Code == http.StatusTooManyRequests:
-		return "recusou por excesso de pedidos"
+		return i18n.T("refused, as it was asked too much")
 	case errors.As(err, &answer) && answer.Code >= 500:
-		return "está fora do ar"
+		return i18n.T("is down")
 	case errors.As(err, &answer):
-		return fmt.Sprintf("respondeu com erro %d", answer.Code)
+		return i18n.F("answered with error %d", answer.Code)
 	case errors.Is(err, context.DeadlineExceeded):
-		return "não respondeu a tempo"
+		return i18n.T("didn't answer in time")
 	case errors.As(err, &request):
-		return "não foi alcançado"
+		return i18n.T("couldn't be reached")
 	}
-	return "respondeu algo ilegível"
+	return i18n.T("answered something unreadable")
 }

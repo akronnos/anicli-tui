@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
 	"unicode"
 
@@ -9,6 +8,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 	"golang.org/x/text/unicode/norm"
+
+	"anicli-tui/internal/i18n"
 )
 
 // Palette — a calm dark theme with a single violet accent. Hex colors are
@@ -624,7 +625,7 @@ func overlayCenter(bg, fg string, w, h int) string {
 	return strings.Join(out, "\n")
 }
 
-// foldText lowercases and strips diacritics ("Catálogo" -> "catalogo") for
+// foldText lowercases and strips diacritics ("Catalog" -> "catalogo") for
 // accent-insensitive matching in the command palette.
 func foldText(s string) string {
 	s = strings.ToLower(s)
@@ -639,10 +640,10 @@ func foldText(s string) string {
 	return b.String()
 }
 
-// nItens formats an item count with the right PT-BR plural ("1 item", "3 itens").
+// nItens formats an item count with its plural ("1 item", "3 items").
 func nItens(n int) string {
 	if n == 1 {
 		return "1 item"
 	}
-	return fmt.Sprintf("%d itens", n)
+	return i18n.F("%d items", n)
 }

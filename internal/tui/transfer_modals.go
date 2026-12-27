@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/lists"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
@@ -16,25 +17,20 @@ import (
 
 func newDownloadAndListInputs() (dlDest, dlPass, impSrc, impName, expDest textinput.Model) {
 	dlDest = textinput.New()
-	dlDest.Placeholder = "Diretório de destino local"
 	dlDest.CharLimit = 512
 
 	dlPass = textinput.New()
-	dlPass.Placeholder = "(vazio = sessão/env/padrão)"
 	dlPass.EchoMode = textinput.EchoPassword
 	dlPass.EchoCharacter = '•'
 	dlPass.CharLimit = 256
 
 	impSrc = textinput.New()
-	impSrc.Placeholder = "~/Downloads/lista.txt"
 	impSrc.CharLimit = 512
 
 	impName = textinput.New()
-	impName.Placeholder = "(vazio = nome do arquivo)"
 	impName.CharLimit = 120
 
 	expDest = textinput.New()
-	expDest.Placeholder = "~/Downloads/lista.txt"
 	expDest.CharLimit = 512
 	return
 }
@@ -65,11 +61,11 @@ func (m *Model) openDownloadModal(targets []string) tea.Cmd {
 	if m.dlHasRemote {
 		switch {
 		case m.remotePass != "":
-			m.dlPassIn.Placeholder = "(usando senha da sessão)"
+			m.dlPassIn.Placeholder = i18n.T("(using the session's password)")
 		case m.effectiveRemotePassword("") != "":
-			m.dlPassIn.Placeholder = "(usando env/padrão)"
+			m.dlPassIn.Placeholder = i18n.T("(using env/default)")
 		default:
-			m.dlPassIn.Placeholder = "Senha do .tar.enc"
+			m.dlPassIn.Placeholder = i18n.T("Password of the .tar.enc")
 		}
 	}
 	m.syncDownloadFocus()
@@ -158,7 +154,7 @@ func (m *Model) handleDownloadModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.dlHasRemote {
 			remotePass = m.effectiveRemotePassword(m.dlPassIn.Value())
 			if remotePass == "" {
-				m.setToast("Informe a senha dos itens remotos (.tar.enc)", true)
+				m.setToast(i18n.T("Give the password of the remote items (.tar.enc)"), true)
 				m.dlFocus = 5
 				m.syncDownloadFocus()
 				return m, nil
@@ -218,7 +214,7 @@ func (m *Model) viewDownloadModal(w, h, boxW, innerW int) string {
 	}
 	skipHint := config.FormatSkipSummary(m.dlSkipSame, m.settings.FFmpegCodec, m.dlSkipCodecs)
 	lines := []string{
-		styleCyan.Render(fmt.Sprintf("%d alvo(s) · pasta do anime", len(m.dlTargets))),
+		styleCyan.Render(i18n.F("%d target(s) · folder of the anime", len(m.dlTargets))),
 	}
 	if len(m.dlTargets) == 1 {
 		_, singleName, _ := paths.FormatTargetDisplay(m.dlTargets[0])
@@ -230,12 +226,12 @@ func (m *Model) viewDownloadModal(w, h, boxW, innerW int) string {
 	lines = append(lines, m.roomLines(innerW)...)
 	lblStart := len(lines)
 	lines = append(lines,
-		lbl(0, "Pasta local de destino:"),
+		lbl(0, i18n.T("Local destination folder:")),
 		inputView(m.dlDestIn),
-		lbl(1, fmt.Sprintf("%s Incluir capas (Espaço)", chk(m.dlCovers))),
-		lbl(2, fmt.Sprintf("%s Baixar OST junto (Espaço)", chk(m.dlOST))),
-		lbl(3, fmt.Sprintf("%s Re-enc FFmpeg (%s)", chk(m.dlReencode), ffHint)),
-		lbl(4, "Pular: "+skipHint+" (Espaço)"),
+		lbl(1, i18n.F("%s Include covers (Space)", chk(m.dlCovers))),
+		lbl(2, i18n.F("%s Download the OST too (Space)", chk(m.dlOST))),
+		lbl(3, i18n.F("%s Re-enc FFmpeg (%s)", chk(m.dlReencode), ffHint)),
+		lbl(4, i18n.F("Skip: %s (Space)", skipHint)),
 	)
 	focusLine := lblStart
 	switch m.dlFocus {
@@ -252,22 +248,22 @@ func (m *Model) viewDownloadModal(w, h, boxW, innerW int) string {
 	}
 	layoutIdx, _ := m.dlLayoutFocusIdx()
 	if m.dlHasRemote {
-		lines = append(lines, lbl(5, "Senha (.tar.enc remoto):"), inputView(m.dlPassIn))
+		lines = append(lines, lbl(5, i18n.T("Password (remote .tar.enc):")), inputView(m.dlPassIn))
 		if m.dlFocus == 5 {
 			focusLine = len(lines) - 1
 		}
 	}
 	tgDL := paths.PartitionAllTargets(m.dlTargets)
-	layoutTag := "Personalizar pastas/nomes (Enter/Ctrl+L)"
+	layoutTag := i18n.T("Change folders/names (Enter/Ctrl+L)")
 	if tgDL.HasCustomLayout() {
 		tree := paths.BuildLayoutTree(m.dlTargets)
-		layoutTag = fmt.Sprintf("Personalizado (%d ajuste(s) · Enter/Ctrl+L)", tree.CustomCount)
+		layoutTag = i18n.F("Changed (%d change(s) · Enter/Ctrl+L)", tree.CustomCount)
 	}
 	lines = append(lines, lbl(layoutIdx, "Layout: "+layoutTag))
 	if m.dlFocus == layoutIdx {
 		focusLine = len(lines) - 1
 	}
-	return m.renderScrollableModal(w, h, boxW, "Opções de Download", lines, "[Enter] Baixar · [Ctrl+L] Layout · [Esc]", focusLine)
+	return m.renderScrollableModal(w, h, boxW, i18n.T("Download Options"), lines, i18n.T("[Enter] Download · [Ctrl+L] Layout · [Esc]"), focusLine)
 }
 
 // --- ModalImportList & ModalExportList ---
@@ -313,7 +309,7 @@ func (m *Model) handleImportListModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		src := strings.TrimSpace(m.importSrcIn.Value())
 		if src == "" {
-			m.setToast("Informe o caminho do arquivo de lista", true)
+			m.setToast(i18n.T("Give the path of the list file"), true)
 			m.importFocus = 0
 			m.syncImportListFocus()
 			return m, nil
@@ -321,11 +317,11 @@ func (m *Model) handleImportListModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		name := strings.TrimSpace(m.importNameIn.Value())
 		savedPath, count, err := lists.Import(src, name, m.importMerge)
 		if err != nil {
-			m.setToast("Erro ao importar lista: "+err.Error(), true)
+			m.setToast(i18n.F("Couldn't import the list: %s", err), true)
 			return m, nil
 		}
 		m.modal = ModalNone
-		m.setToast(fmt.Sprintf("Lista importada: %s (%s)", filepath.Base(savedPath), nItens(count)), false)
+		m.setToast(i18n.F("List imported: %s (%s)", filepath.Base(savedPath), nItens(count)), false)
 		return m, m.cmdLoadLists()
 	}
 	switch m.importFocus {
@@ -355,12 +351,12 @@ func (m *Model) viewImportListModal(w, h, boxW, innerW int) string {
 		chk = "[✓]"
 	}
 	lines := []string{
-		styleCyan.Render("Importar .txt/.list (Anitsu, local:, remote:)"),
-		lbl(0, "Arquivo de origem:"),
+		styleCyan.Render(i18n.T("Import .txt/.list (Anitsu, local:, remote:)")),
+		lbl(0, i18n.T("Source file:")),
 		inputView(m.importSrcIn),
-		lbl(1, "Nome da lista (opcional):"),
+		lbl(1, i18n.T("List name (optional):")),
 		inputView(m.importNameIn),
-		lbl(2, fmt.Sprintf("%s Mesclar se já existir (Espaço)", chk)),
+		lbl(2, i18n.F("%s Merge if it exists already (Space)", chk)),
 	}
 	focusLine := 2
 	switch m.importFocus {
@@ -369,7 +365,7 @@ func (m *Model) viewImportListModal(w, h, boxW, innerW int) string {
 	case 2:
 		focusLine = 5
 	}
-	return m.renderScrollableModal(w, h, boxW, "Importar Lista", lines, "[Enter] Importar · [Tab] Campo · [Esc]", focusLine)
+	return m.renderScrollableModal(w, h, boxW, i18n.T("Import List"), lines, i18n.T("[Enter] Import · [Tab] Field · [Esc]"), focusLine)
 }
 
 func (m *Model) openExportListModal(listName, listPath string) {
@@ -386,16 +382,16 @@ func (m *Model) handleExportListModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if msg.String() == "enter" {
 		dest := strings.TrimSpace(m.exportDestIn.Value())
 		if dest == "" {
-			m.setToast("Informe o destino para exportar a lista", true)
+			m.setToast(i18n.T("Give the destination to export the list to"), true)
 			return m, nil
 		}
 		written, count, err := lists.Export(m.exportSrcPath, dest)
 		if err != nil {
-			m.setToast("Erro ao exportar lista: "+err.Error(), true)
+			m.setToast(i18n.F("Couldn't export the list: %s", err), true)
 			return m, nil
 		}
 		m.modal = ModalNone
-		m.setToast(fmt.Sprintf("Lista %q exportada (%s): %s", m.exportListName, nItens(count), written), false)
+		m.setToast(i18n.F("List %q exported (%s): %s", m.exportListName, nItens(count), written), false)
 		return m, nil
 	}
 	var cmd tea.Cmd
@@ -406,11 +402,11 @@ func (m *Model) handleExportListModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) viewExportListModal(w, h, boxW, innerW int) string {
 	m.exportDestIn.Width = max(12, innerW-3)
 	lines := []string{
-		styleCyan.Render("Exportar lista: " + m.exportListName),
-		styleAccent.Render("› Caminho de destino (.txt ou pasta):"),
+		styleCyan.Render(i18n.F("Export list: %s", m.exportListName)),
+		styleAccent.Render(i18n.T("› Destination path (.txt or folder):")),
 		inputView(m.exportDestIn),
 	}
-	return m.renderScrollableModal(w, h, boxW, "Exportar Lista", lines, "[Enter] Exportar · [Esc] Cancelar", 2)
+	return m.renderScrollableModal(w, h, boxW, i18n.T("Export List"), lines, i18n.T("[Enter] Export · [Esc] Cancel"), 2)
 }
 
 // --- ModalSkipCodecs ---
@@ -478,9 +474,9 @@ func (m *Model) applySkipCodecsModal() {
 		m.settings.FFmpegSkipSameCodec = m.skipModalSame
 		m.settings.FFmpegSkipCodecs = selected
 		if err := m.storeSettings(); err != nil {
-			m.setToast("Erro ao salvar codecs: "+err.Error(), true)
+			m.setToast(i18n.F("Couldn't save the codecs: %s", err), true)
 		} else {
-			m.setToast("Codecs p/ pular salvos: "+config.FormatSkipSummary(m.skipModalSame, m.settings.FFmpegCodec, selected), false)
+			m.setToast(i18n.F("Codecs to skip saved: %s", config.FormatSkipSummary(m.skipModalSame, m.settings.FFmpegCodec, selected)), false)
 		}
 	}
 	m.modal = m.skipReturnModal
@@ -561,7 +557,7 @@ func (m *Model) handleSkipCodecsModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.skipAddIn.Focus()
 	case "c":
 		m.skipModalSet = make(map[string]bool)
-		m.setToast("Lista extra de codecs limpa", false)
+		m.setToast(i18n.T("Extra list of codecs cleared"), false)
 	case "enter":
 		m.applySkipCodecsModal()
 	}
@@ -582,7 +578,7 @@ func (m *Model) viewSkipCodecsModal(w, h, boxW, innerW int) string {
 		}
 	}
 	lines := []string{
-		styleCyan.Render("Ativo: " + config.FormatSkipSummary(m.skipModalSame, m.settings.FFmpegCodec, selList)),
+		styleCyan.Render(i18n.F("Active: %s", config.FormatSkipSummary(m.skipModalSame, m.settings.FFmpegCodec, selList))),
 	}
 	focusLine := 1
 
@@ -604,7 +600,7 @@ func (m *Model) viewSkipCodecsModal(w, h, boxW, innerW int) string {
 		}
 	}
 
-	renderRow(0, m.skipModalSame, fmt.Sprintf("Mesmo do destino (%s)", targetFam))
+	renderRow(0, m.skipModalSame, i18n.F("Same as the target (%s)", targetFam))
 	for i, c := range m.skipModalOrder {
 		lbl := c
 		if full, ok := knownLabels[c]; ok {
@@ -615,16 +611,16 @@ func (m *Model) viewSkipCodecsModal(w, h, boxW, innerW int) string {
 
 	if m.skipAddMode {
 		m.skipAddIn.Width = max(12, innerW-3)
-		lines = append(lines, styleAccent.Render("› Adicionar codec (ex.: av2, vvc):"), inputView(m.skipAddIn))
+		lines = append(lines, styleAccent.Render(i18n.T("› Add a codec (e.g. av2, vvc):")), inputView(m.skipAddIn))
 		focusLine = len(lines) - 1
 	}
 
-	footer := "Esp:Marc +:Add c:Lmp Ent:Salvar Esc"
+	footer := i18n.T("Spc:Mark +:Add c:Clr Ent:Save Esc")
 	if innerW < 42 {
-		footer = "Esp + c Ent:Ok Esc"
+		footer = i18n.T("Spc + c Ent:Ok Esc")
 	}
 	if m.skipAddMode {
-		footer = "[Enter] Adicionar · [Esc] Cancelar"
+		footer = i18n.T("[Enter] Add · [Esc] Cancel")
 	}
-	return m.renderScrollableModal(w, h, boxW, "Pular Re-encode (Codecs)", lines, footer, focusLine)
+	return m.renderScrollableModal(w, h, boxW, i18n.T("Skip Re-encode (Codecs)"), lines, footer, focusLine)
 }

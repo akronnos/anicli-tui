@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/childproc"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/transfer"
 )
 
@@ -114,7 +115,7 @@ type PartialError struct {
 }
 
 func (e *PartialError) Error() string {
-	return fmt.Sprintf("%s não respondeu: %v", strings.Join(e.Remotes, ", "), e.Err)
+	return i18n.F("%s didn't answer: %v", strings.Join(e.Remotes, ", "), e.Err)
 }
 
 func (e *PartialError) Unwrap() error { return e.Err }
@@ -140,7 +141,7 @@ var (
 	slowRemotes sync.Map // remote -> time.Time
 )
 
-var errSlowRemote = errors.New("demorou demais")
+var errSlowRemote = i18n.Error("it took too long")
 
 // listTogether lists dirs, one folder on each remote, at once. A folder that
 // isn't on some of them is not an error; everything is waited for if patient.
@@ -237,17 +238,17 @@ func (s Space) Over() bool { return s.Total > 0 && s.Used > s.Total }
 func (s Space) String() string {
 	trash := ""
 	if s.Trashed >= 1<<30 { // enough to be worth emptying
-		trash = " · " + transfer.FormatBytes(s.Trashed) + " na lixeira"
+		trash = i18n.F(" · %s in the trash", transfer.FormatBytes(s.Trashed))
 	}
 	switch {
 	case s.Over():
-		return fmt.Sprintf("acima do limite, não aceita envios: %s em uso de %s%s", transfer.FormatBytes(s.Used), transfer.FormatBytes(s.Total), trash)
+		return i18n.F("over its limit, takes no uploads: %s in use of %s%s", transfer.FormatBytes(s.Used), transfer.FormatBytes(s.Total), trash)
 	case s.Free < 0:
-		return "espaço livre desconhecido"
+		return i18n.T("unknown free space")
 	case s.Total > 0:
-		return transfer.FormatBytes(s.Free) + " livres de " + transfer.FormatBytes(s.Total) + trash
+		return i18n.F("%s free of %s%s", transfer.FormatBytes(s.Free), transfer.FormatBytes(s.Total), trash)
 	}
-	return transfer.FormatBytes(s.Free) + " livres" + trash
+	return i18n.F("%s free%s", transfer.FormatBytes(s.Free), trash)
 }
 
 // RemoteSpace asks a remote for its room. Not every one can tell.

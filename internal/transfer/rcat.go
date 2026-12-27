@@ -20,14 +20,15 @@ import (
 	"time"
 
 	"anicli-tui/internal/childproc"
+	"anicli-tui/internal/i18n"
 )
 
 // ErrDamaged says that what arrived on a remote isn't what was sent there.
-var ErrDamaged = errors.New("chegou com defeito")
+var ErrDamaged = i18n.Error("arrived damaged")
 
 // errOther says that what is there now came from somewhere else, such as
 // another device.
-var errOther = errors.New("há outro arquivo no lugar")
+var errOther = i18n.Error("there is another file in its place")
 
 // checkWait is the time between two looks at what arrived.
 var checkWait = 2 * time.Second
@@ -73,20 +74,20 @@ func (r Rcat) Send(ctx context.Context, send func(rcat func(io.Reader) error) er
 		left = stuck != nil
 		switch damaged := errors.Is(err, ErrDamaged); {
 		case errors.Is(stuck, errOther):
-			return false, fmt.Errorf("%s chegou com defeito ao remoto, e agora %w: tente de novo", name, errOther)
+			return false, i18n.Errorf("%s arrived damaged on the remote, and now %w: try again", name, errOther)
 		case damaged && !again && !r.Once && ctx.Err() == nil: // over the damaged one, if it is still there
 			if r.Tracker != nil {
-				r.Tracker.Warn(name + " chegou com defeito ao remoto, então precisou ser enviado de novo")
+				r.Tracker.Warn(i18n.F("%s arrived damaged on the remote, so it had to be sent again", name))
 			}
 			continue
 		case left:
-			return false, fmt.Errorf("%s %w ao remoto e não deu para apagar (%v): apague %s antes de tentar de novo, ou ele conta como enviado", name, ErrDamaged, stuck, r.Target)
+			return false, i18n.Errorf("%s %w on the remote and couldn't be deleted (%v): delete %s before you try again, or it counts as sent", name, ErrDamaged, stuck, r.Target)
 		case ctx.Err() != nil:
 			return false, ctx.Err()
 		case damaged && r.Once:
-			return false, errors.New(name + " chegou com defeito ao remoto e foi apagado de lá: tente de novo")
+			return false, errors.New(i18n.F("%s arrived damaged on the remote and was deleted from there: try again", name))
 		case damaged:
-			return false, fmt.Errorf("%s %w ao remoto duas vezes seguidas e foi apagado de lá: tente de novo mais tarde", name, ErrDamaged)
+			return false, i18n.Errorf("%s %w on the remote twice in a row and was deleted from there: try again later", name, ErrDamaged)
 		}
 		return false, err
 	}
@@ -111,7 +112,7 @@ func (r *Rcat) once(ctx context.Context, in *rcatInput) (byMD5 bool, err error) 
 	}
 	began := time.Now()
 	if err := childproc.Start(cmd); err != nil {
-		return false, fmt.Errorf("iniciar rclone rcat: %w", err)
+		return false, i18n.Errorf("start rclone rcat: %w", err)
 	}
 	end := standBack(ctx, cmd)
 	// All it says is read before Wait, which closes the pipe as soon as rclone
@@ -127,9 +128,9 @@ func (r *Rcat) once(ctx context.Context, in *rcatInput) (byMD5 bool, err error) 
 	case in.failed != nil:
 		return false, in.failed
 	case err != nil && said != "":
-		return false, fmt.Errorf("rclone rcat falhou: %w (%s)", err, said)
+		return false, i18n.Errorf("rclone rcat failed: %w (%s)", err, said)
 	case err != nil:
-		return false, fmt.Errorf("rclone rcat falhou: %w", err)
+		return false, i18n.Errorf("rclone rcat failed: %w", err)
 	case in.sum != nil:
 		return r.check(ctx, in, began)
 	}
@@ -140,7 +141,7 @@ func (r *Rcat) once(ctx context.Context, in *rcatInput) (byMD5 bool, err error) 
 // with what the service answers to the upload.
 func (r *Rcat) check(ctx context.Context, sent *rcatInput, began time.Time) (byMD5 bool, err error) {
 	if r.Tracker != nil {
-		const checking = "Conferindo o que chegou…"
+		checking := i18n.T("Checking what arrived…")
 		r.Tracker.SetActivity(checking)
 		defer r.Tracker.ClearActivity(checking)
 	}
@@ -171,7 +172,7 @@ func (r *Rcat) check(ctx context.Context, sent *rcatInput, began time.Time) (byM
 			return told != "", nil
 		}
 		if there.ModTime.Before(began.Add(-2 * time.Second)) {
-			err = errors.New("o remoto ainda mostra o anterior")
+			err = i18n.Error("the remote still shows the earlier one")
 		}
 	}
 	if err == nil {
@@ -179,13 +180,13 @@ func (r *Rcat) check(ctx context.Context, sent *rcatInput, began time.Time) (byM
 		if mine {
 			return false, ErrDamaged
 		}
-		err = cmp.Or(merr, errors.New("saiu de lá"))
+		err = cmp.Or(merr, i18n.Error("it is gone from there"))
 	}
 	if ctx.Err() != nil {
-		err = errors.New("cancelado")
+		err = i18n.Error("cancelled##error")
 	}
 	if r.Tracker != nil {
-		r.Tracker.Warn(fmt.Sprintf("Não deu para conferir se %s chegou inteiro: %v", r.name(), err))
+		r.Tracker.Warn(i18n.F("Couldn't check whether %s arrived whole: %v", r.name(), err))
 	}
 	return false, nil // it was sent, and nobody says that it is damaged
 }
@@ -278,7 +279,7 @@ func (in *rcatInput) Read(p []byte) (int, error) {
 		_, _ = in.sum.Write(p[:n])
 	}
 	if err == io.EOF && in.n < in.size {
-		err = fmt.Errorf("faltaram %d bytes: %w", in.size-in.n, io.ErrUnexpectedEOF)
+		err = i18n.Errorf("%d bytes were missing: %w", in.size-in.n, io.ErrUnexpectedEOF)
 	}
 	if err != nil && err != io.EOF {
 		in.failed = err

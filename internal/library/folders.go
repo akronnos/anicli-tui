@@ -17,6 +17,7 @@ import (
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/lists"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
@@ -40,8 +41,8 @@ var (
 
 const containerExt = ".tar.enc"
 
-// continuing is an anime being watched, for the folder "Continuar
-// assistindo": its folder there shows its episodes from where to go on.
+// continuing is an anime being watched, for the folder "Continue watching": its
+// folder there shows its episodes from where to go on.
 type continuing struct {
 	Anime string    // its name
 	Dir   string    // target of the folder its episodes are in
@@ -52,12 +53,12 @@ type continuing struct {
 
 // The folder that lists the anime being watched, and how many and how long.
 const (
-	continueFolder = "Continuar assistindo"
-	continueMax    = 40
-	continueFor    = 90 * 24 * time.Hour
+	continueFolder i18n.Text = "Continue watching"
+	continueMax              = 40
+	continueFor              = 90 * 24 * time.Hour
 )
 
-// beingWatched lists what goes in "Continuar assistindo", without what this
+// beingWatched lists what goes in "Continue watching", without what this
 // device doesn't have.
 func (s *Server) beingWatched() []continuing {
 	if s.opts.Watch == nil {
@@ -76,12 +77,24 @@ func (s *Server) beingWatched() []continuing {
 	return out
 }
 
+// ours is a folder that the library itself names. It also opens with the name
+// that it has in the other language, as apps keep the address of what was open.
+func ours(name i18n.Text, e *entry) child {
+	c := child{entry: e, real: i18n.T(name)}
+	for _, lang := range i18n.Langs {
+		if other := i18n.In(lang, name); other != c.real {
+			c.also = other
+		}
+	}
+	return c
+}
+
 // root lists what there is to watch from.
 func (s *Server) root(context.Context) ([]child, error) {
 	from := s.opts.Sources()
 	var out []child
 	if len(s.beingWatched()) > 0 {
-		out = append(out, child{real: continueFolder, entry: s.intern("continue", func() *entry { return s.folder(0, s.continuing) })})
+		out = append(out, ours(continueFolder, s.intern("continue", func() *entry { return s.folder(0, s.continuing) })))
 	}
 	if from.Client != nil {
 		if !from.Client.IsPublicOnly() {
@@ -93,11 +106,13 @@ func (s *Server) root(context.Context) ([]child, error) {
 		out = append(out, child{entry: s.remoteDir(from.RemoteDir), real: "Backup"})
 	}
 	if saved, err := lists.ListSaved(); err == nil && len(saved) > 0 {
-		out = append(out, child{real: "Listas", entry: s.intern("lists", func() *entry { return s.folder(0, s.savedLists) })})
+		out = append(out, ours("Lists##folder", s.intern("lists", func() *entry { return s.folder(0, s.savedLists) })))
 	}
 	if from.LocalDir != "" {
 		if fi, err := os.Stat(from.LocalDir); err == nil && fi.IsDir() {
-			out = append(out, child{entry: s.localDir(from.LocalDir), real: "Baixados", mod: fi.ModTime()})
+			c := ours("Downloads##folder", s.localDir(from.LocalDir))
+			c.mod = fi.ModTime()
+			out = append(out, c)
 		}
 	}
 	return out, nil
@@ -131,7 +146,7 @@ const worldCloud = paths.WorldsubTargetPrefix + "/0:"
 func (s *Server) listCloud(ctx context.Context, p string) (*anitsu.DirectoryListing, error) {
 	client := s.opts.Sources().Client
 	if client == nil {
-		return nil, errors.New("sem sessão do Anitsu")
+		return nil, i18n.Error("not signed in to Anitsu")
 	}
 	if p == worldCloud {
 		known, err := catalog.LoadOrFetchWorldsub(ctx, false, nil)

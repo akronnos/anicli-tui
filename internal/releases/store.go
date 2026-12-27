@@ -9,7 +9,6 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -21,6 +20,7 @@ import (
 
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/filelock"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 )
 
@@ -116,7 +116,7 @@ type stored struct {
 func decode(data []byte) (in stored, err error) {
 	if len(data) > 0 {
 		if err = json.Unmarshal(data, &in); err != nil {
-			err = fmt.Errorf("a lista de lançamentos está ilegível: %w", err)
+			err = i18n.Errorf("the list of releases can't be read: %w", err)
 		}
 	}
 	return in, err
@@ -240,7 +240,7 @@ func idOf(a Anime) string {
 // waited for already: nothing changes then.
 func (s *Store) Add(w Wait) (_ Wait, added bool, err error) {
 	if len(w.Anime.Names) == 0 || w.Anime.AniList == 0 && w.Anime.MAL == 0 {
-		return w, false, errors.New("anime sem nome ou sem número no AniList")
+		return w, false, i18n.Error("anime without a name or without a number on AniList")
 	}
 	w.ID = idOf(w.Anime)
 	err = s.update(func(l *stored) error {
@@ -263,7 +263,7 @@ func (s *Store) Add(w Wait) (_ Wait, added bool, err error) {
 }
 
 // ErrNotListed is returned for what isn't on the list any more.
-var ErrNotListed = errors.New("não está mais na lista de lançamentos")
+var ErrNotListed = i18n.Error("it isn't on the list of releases any more")
 
 // Change records what the user wants of a wait: change sets State, Web,
 // Every or Words.

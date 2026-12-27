@@ -3,7 +3,6 @@ package catalog
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -18,6 +17,7 @@ import (
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 )
 
@@ -80,7 +80,7 @@ func LoadOrFetchWorldsubFrom(ctx context.Context, siteBase string, forceRefresh 
 	if err != nil {
 		return nil, err
 	}
-	return nil, errors.New("catálogo World Cloud vazio")
+	return nil, i18n.Error("empty World Cloud catalog")
 }
 
 // WorldsubListing is a World Cloud folder made from the catalog, for those the
@@ -271,7 +271,7 @@ func fetchWPSeriesPosts(ctx context.Context, hc *http.Client, base string) ([]wp
 			if page > 1 && len(all) > 0 {
 				break
 			}
-			return nil, fmt.Errorf("consultar séries World Fansub: %w", err)
+			return nil, i18n.Errorf("fetch World Fansub series: %w", err)
 		}
 		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 		_ = resp.Body.Close()
@@ -293,7 +293,7 @@ func fetchWPSeriesPosts(ctx context.Context, hc *http.Client, base string) ([]wp
 		}
 		var pageItems []wpSeriesPost
 		if err := json.Unmarshal(raw, &pageItems); err != nil {
-			return nil, fmt.Errorf("decodificar séries World Fansub: %w", err)
+			return nil, i18n.Errorf("decode World Fansub series: %w", err)
 		}
 		if len(pageItems) == 0 {
 			break
@@ -306,7 +306,7 @@ func fetchWPSeriesPosts(ctx context.Context, hc *http.Client, base string) ([]wp
 func fetchWorldfansubSeriesPage(ctx context.Context, hc *http.Client, pageURL string) ([]string, string, error) {
 	pageURL = strings.TrimSpace(pageURL)
 	if pageURL == "" {
-		return nil, "", errors.New("URL da série vazia")
+		return nil, "", i18n.Error("empty series URL")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 	if err != nil {

@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,6 +15,7 @@ import (
 	"anicli-tui/internal/backup"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/transfer"
 )
@@ -30,19 +30,20 @@ func newBackupCmd() *cobra.Command {
 		passwordStdin bool
 	)
 	cmd := &cobra.Command{
-		Use:     "backup",
-		Aliases: []string{"situacao"},
-		Short:   "Mostra o que há no backup, o que está incompleto e o que falta da sua lista do MAL",
-		Long: "Lê o índice de cada .tar.enc do backup (sem baixar os arquivos) e diz de que anime e\n" +
-			"temporada ele é, qualquer que seja o nome do contêiner. Compara com a sua lista do\n" +
-			"MyAnimeList e mostra:\n\n" +
-			"  - o que você completou e não está no backup (--status troca de \"completo\");\n" +
-			"  - o que está lá pela metade: temporadas e episódios que faltam;\n" +
-			"  - o que está guardado duas vezes, e quanto espaço isso ocupa;\n" +
-			"  - o que não tem segunda cópia (veja `anicli backup copy`), e o que está com defeito.\n\n" +
-			"O índice lido fica guardado: da segunda vez, só os contêineres novos ou alterados são\n" +
-			"lidos. Nada é alterado no remoto. As temporadas são reconhecidas com a API pública do\n" +
-			"AniList, para onde só vai o número do anime.",
+		Use:   "backup",
+		Short: i18n.T("Show what is in the backup, what is incomplete, and what your MAL list has that it lacks"),
+		Long: i18n.T("Reads the index of each .tar.enc of the backup (without downloading the files) and tells\n" +
+			"which anime and season it is, whatever the container is called. Compares that with your\n" +
+			"MyAnimeList list and shows:\n" +
+			"\n" +
+			"  - what you completed and isn't in the backup (--status picks another than \"completed\");\n" +
+			"  - what is only there in part: the seasons and episodes it lacks;\n" +
+			"  - what is stored twice, and how much space that takes;\n" +
+			"  - what has no second copy (see `anicli backup copy`), and what is damaged.\n" +
+			"\n" +
+			"The index is kept once read: the second time, only new or changed containers are read.\n" +
+			"Nothing changes on the remote. Seasons are recognised with AniList's public API, which\n" +
+			"is only sent the number of the anime."),
 		Example: `  anicli backup
   anicli backup --missing --status watching
   anicli backup --status all --json
@@ -56,13 +57,13 @@ func newBackupCmd() *cobra.Command {
 				return err
 			}
 			if len(settings.Remotes()) == 0 {
-				return errors.New("nenhum remoto configurado: `anicli config set default_remote gdrive:Animes`")
+				return i18n.Error("no remote is set: `anicli config set default_remote gdrive:Animes`")
 			}
 			st, err := mal.ParseStatus(status)
 			if err != nil {
 				return err
 			}
-			pass, err := config.ResolvePassword(settings, config.PasswordOptions{AskInteractive: askPassword, FromStdin: passwordStdin, PromptLabel: "Senha dos contêineres .tar.enc"})
+			pass, err := config.ResolvePassword(settings, config.PasswordOptions{AskInteractive: askPassword, FromStdin: passwordStdin, PromptLabel: i18n.T("Password of the .tar.enc containers")})
 			if err != nil {
 				return err
 			}
@@ -71,7 +72,7 @@ func newBackupCmd() *cobra.Command {
 				return err
 			}
 			if listErr != nil {
-				fmt.Fprintf(cmd.ErrOrStderr(), "Aviso: sem a lista do MyAnimeList, vale só o que há no backup: %v\n", listErr)
+				i18n.Fprintf(cmd.ErrOrStderr(), "Warning: without the MyAnimeList list, only what is in the backup counts: %v\n", listErr)
 			}
 			if asJSON {
 				enc := json.NewEncoder(cmd.OutOrStdout())
@@ -83,12 +84,12 @@ func newBackupCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&status, "status", "s", "completed", "Status do MAL a comparar: completed, watching, ptw, on_hold, dropped ou all")
-	cmd.Flags().BoolVarP(&missingOnly, "missing", "m", false, "Mostrar só o que falta e o que está incompleto")
-	cmd.Flags().BoolVar(&refresh, "refresh", false, "Ler de novo todos os contêineres")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "Saída em JSON")
-	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha interativamente")
-	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
+	cmd.Flags().StringVarP(&status, "status", "s", "completed", i18n.T("MAL status to compare: completed, watching, ptw, on_hold, dropped or all"))
+	cmd.Flags().BoolVarP(&missingOnly, "missing", "m", false, i18n.T("Show only what is missing and what is incomplete"))
+	cmd.Flags().BoolVar(&refresh, "refresh", false, i18n.T("Read all the containers again"))
+	cmd.Flags().BoolVar(&asJSON, "json", false, i18n.T("JSON output"))
+	cmd.Flags().BoolVar(&askPassword, "ask-password", false, i18n.T("Ask for the password"))
+	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, i18n.T("Read the password from the first line of stdin"))
 	cmd.AddCommand(newBackupCopyCmd(), newBackupCheckCmd())
 	return cmd
 }
@@ -115,7 +116,7 @@ func readBackup(ctx context.Context, warn io.Writer, settings config.Settings, p
 				told = true
 			}
 			if total > 0 {
-				progress(fmt.Sprintf("Lendo os contêineres: %d de %d", done, total))
+				progress(i18n.F("Reading the containers: %d of %d", done, total))
 			}
 		},
 	})
@@ -124,12 +125,12 @@ func readBackup(ctx context.Context, warn io.Writer, settings config.Settings, p
 		return nil, nil, err
 	}
 	if warning != "" {
-		fmt.Fprintf(warn, "Aviso: %s\n", warning)
+		i18n.Fprintf(warn, "Warning: %s\n", warning)
 	}
 	listErr = <-ready
 	rep = backup.Identify(ctx, cs, entries, false).Report(matched, func(s string) bool { return status == mal.StatusAll || s == status })
 	if rep.Warning != "" {
-		fmt.Fprintf(warn, "Aviso: %s\n", rep.Warning)
+		i18n.Fprintf(warn, "Warning: %s\n", rep.Warning)
 	}
 	return rep, listErr, nil
 }
@@ -146,16 +147,16 @@ func newLineProgress(out *os.File, quiet bool) func(text string) {
 
 func printBackup(w io.Writer, r *backup.Report, remotes []string, status string, missingOnly bool) {
 	total := len(r.Partial) + len(r.Whole)
-	fmt.Fprintf(w, "%d anime(s) no backup, %s em %s\n", total, transfer.FormatBytes(r.Size), strings.Join(remotes, " e "))
+	i18n.Fprintf(w, "%d anime in the backup, %s on %s\n", total, transfer.FormatBytes(r.Size), strings.Join(remotes, i18n.T(" and ")))
 
 	if len(r.Missing) > 0 {
-		what := "da sua lista do MAL"
+		what := i18n.T("of your MAL list")
 		if status != mal.StatusAll {
-			what += " (" + mal.StatusLabelPT(status) + ")"
+			what += " (" + mal.StatusLabel(status) + ")"
 		}
-		fmt.Fprintf(w, "\nFora do backup: %d anime(s) %s\n", len(r.Missing), what)
+		i18n.Fprintf(w, "\nNot in the backup: %d anime %s\n", len(r.Missing), what)
 		if c := r.Caveat(); c != "" {
-			fmt.Fprintf(w, "  Atenção: %s\n", c)
+			i18n.Fprintf(w, "  Note: %s\n", c)
 		}
 		for _, a := range r.Missing {
 			fmt.Fprintf(w, "  %s\n", a.Name)
@@ -165,7 +166,7 @@ func printBackup(w io.Writer, r *backup.Report, remotes []string, status string,
 		}
 	}
 	if len(r.Partial) > 0 {
-		fmt.Fprintf(w, "\nIncompletos: %d\n", len(r.Partial))
+		i18n.Fprintf(w, "\nIncomplete: %d\n", len(r.Partial))
 		for _, a := range r.Partial {
 			fmt.Fprintf(w, "  %s\n    %s\n", a.Name, a.Summary())
 			for _, l := range a.Gaps() {
@@ -174,13 +175,13 @@ func printBackup(w io.Writer, r *backup.Report, remotes []string, status string,
 		}
 	}
 	if len(r.Whole) > 0 && !missingOnly {
-		fmt.Fprintf(w, "\nNo backup: %d\n", len(r.Whole))
+		i18n.Fprintf(w, "\nIn the backup: %d\n", len(r.Whole))
 		for _, a := range r.Whole {
 			fmt.Fprintf(w, "  %s\n    %s\n", a.Name, a.Summary())
 		}
 	}
 	if len(r.Copies) > 0 && !missingOnly {
-		fmt.Fprintf(w, "\nGuardado mais de uma vez: %s a mais\n", transfer.FormatBytes(r.Spare()))
+		i18n.Fprintf(w, "\nStored more than once: %s to spare\n", transfer.FormatBytes(r.Spare()))
 		for _, c := range r.Copies {
 			fmt.Fprintf(w, "  %s\n", c.Summary())
 			for _, b := range c.Containers {
@@ -189,7 +190,7 @@ func printBackup(w io.Writer, r *backup.Report, remotes []string, status string,
 		}
 	}
 	if len(r.Versions) > 0 && !missingOnly {
-		fmt.Fprintf(w, "\nEm versões diferentes: %d\n", len(r.Versions))
+		i18n.Fprintf(w, "\nIn different versions: %d\n", len(r.Versions))
 		for _, v := range r.Versions {
 			fmt.Fprintf(w, "  %s\n", v.Group.Name())
 			for _, rel := range v.Releases {
@@ -201,7 +202,7 @@ func printBackup(w io.Writer, r *backup.Report, remotes []string, status string,
 		}
 	}
 	if len(r.Unread) > 0 {
-		fmt.Fprintf(w, "\nNão lidos: %d\n", len(r.Unread))
+		i18n.Fprintf(w, "\nNot read: %d\n", len(r.Unread))
 		for _, c := range r.Unread {
 			fmt.Fprintf(w, "  %s: %s\n", c.Target, c.Err)
 		}

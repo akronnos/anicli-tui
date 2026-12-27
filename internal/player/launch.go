@@ -1,8 +1,6 @@
 package player
 
 import (
-	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +11,7 @@ import (
 	"unicode"
 
 	"anicli-tui/internal/host"
+	"anicli-tui/internal/i18n"
 )
 
 // HandoffGrace: a blocking player that exits sooner than this most likely
@@ -46,10 +45,10 @@ func (l Launcher) Enabled() bool { return l.Path != "" && l.Name != "none" }
 // Label is a short human name for UIs.
 func (l Launcher) Label() string {
 	if !l.Enabled() {
-		return "nenhum"
+		return i18n.T("none##player")
 	}
 	if l.Name == "android" {
-		return "app Android"
+		return i18n.T("Android app")
 	}
 	return l.Name
 }
@@ -65,13 +64,13 @@ func ResolveLauncher(spec string) (Launcher, error) {
 	switch strings.ToLower(s) {
 	case "", "auto":
 		return detectLauncher(runtime.GOOS, host.Termux()), nil
-	case "none", "off", "url", "nenhum", "-":
+	case "none", "off", "url", "-":
 		return Launcher{Name: "none"}, nil
 	case "android", "intent":
 		if l, ok := androidLauncher(); ok {
 			return l, nil
 		}
-		return Launcher{}, errors.New("comando `am` não encontrado (requer Termux/Android)")
+		return Launcher{}, i18n.Error("command `am` not found (needs Termux/Android)")
 	}
 	fields, err := splitCommand(s)
 	if err != nil {
@@ -82,7 +81,7 @@ func ResolveLauncher(spec string) (Launcher, error) {
 	}
 	bin, err := lookPath(fields[0])
 	if err != nil {
-		return Launcher{}, fmt.Errorf("player %q não encontrado no PATH", fields[0])
+		return Launcher{}, i18n.Errorf("player %q not found in PATH", fields[0])
 	}
 	name := strings.TrimSuffix(strings.ToLower(filepath.Base(fields[0])), ".exe")
 	return Launcher{Name: name, Path: bin, Args: fields[1:], Detach: detachingCommands[name], Playlists: true}, nil
@@ -199,14 +198,14 @@ type Process struct {
 // the null device so a TUI stays intact.
 func (l Launcher) Launch(u, mime, title string, attach bool) (*Process, error) {
 	if !l.Enabled() {
-		return nil, errors.New("nenhum player configurado (player_cmd)")
+		return nil, i18n.Error("no player is set (player_cmd)")
 	}
 	cmd := exec.Command(l.Path, l.ExpandArgs(u, mime, title)...)
 	if attach && !l.Detach {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("abrir %s: %w", l.Label(), err)
+		return nil, i18n.Errorf("open %s: %w", l.Label(), err)
 	}
 	p := &Process{cmd: cmd, detach: l.Detach, started: time.Now(), done: make(chan struct{})}
 	go func() {
@@ -289,7 +288,7 @@ func splitCommand(s string) ([]string, error) {
 		}
 	}
 	if quote != 0 {
-		return nil, errors.New("aspas não fechadas no comando do player")
+		return nil, i18n.Error("unclosed quotes in the player's command")
 	}
 	if has {
 		out = append(out, cur.String())

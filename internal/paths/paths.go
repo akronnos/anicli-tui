@@ -573,9 +573,14 @@ var reservedWinNames = map[string]struct{}{
 	"LPT1": {}, "LPT2": {}, "LPT3": {}, "LPT4": {}, "LPT5": {}, "LPT6": {}, "LPT7": {}, "LPT8": {}, "LPT9": {},
 }
 
+// NoName is what SafeName calls what has no name of its own. It is a word of
+// Portuguese because backups may have it: another would send them twice.
+const NoName = "arquivo"
+
 // SafeName sanitizes a single file or directory name identically to anigui-rust:
 // strips path separators, replaces Windows/control invalid chars, trims trailing
 // spaces/dots, avoids Windows reserved names, and caps length at 150 runes.
+// What has no name left is called NoName.
 func SafeName(name string) string {
 	name = strings.ReplaceAll(name, "\\", "/")
 	if idx := strings.LastIndexByte(name, '/'); idx >= 0 {
@@ -592,7 +597,7 @@ func SafeName(name string) string {
 	}
 	out := strings.TrimRight(b.String(), " .")
 	if out == "" || out == "." || out == ".." {
-		return "arquivo"
+		return NoName
 	}
 	runes := []rune(out)
 	if len(runes) > 150 {

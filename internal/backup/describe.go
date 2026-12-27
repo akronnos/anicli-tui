@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/transfer"
 )
 
@@ -31,13 +32,13 @@ func (a Anime) Summary() string {
 			unknown = unknown || it.Want == 0
 		}
 		if len(a.Items) > 1 {
-			parts = append(parts, count(len(a.Items), "título", "títulos"))
+			parts = append(parts, count(len(a.Items), i18n.T("title"), i18n.T("titles")))
 		}
 		if eps > 0 && !unknown {
 			parts = append(parts, strconv.Itoa(eps)+" ep")
 		}
 		if a.Folder == "" {
-			parts = append(parts, "fora do Anitsu")
+			parts = append(parts, i18n.T("not on Anitsu"))
 		}
 		return strings.Join(parts, " · ")
 	}
@@ -55,19 +56,19 @@ func (a Anime) Gaps() []string {
 	for _, it := range lacks {
 		switch {
 		case it.In != nil:
-			out = append(out, fmt.Sprintf("… %s: %d de %d ep%s", it.Name(), it.Have, it.Want, absent(it.In, it.Want)))
+			out = append(out, i18n.F("… %s: %d of %d ep%s", it.Name(), it.Have, it.Want, absent(it.In, it.Want)))
 		case it.Want > 0:
-			out = append(out, fmt.Sprintf("✗ %s (%d ep)", it.Name(), it.Want))
+			out = append(out, i18n.F("✗ %s (%d ep)", it.Name(), it.Want))
 		default:
 			out = append(out, "✗ "+it.Name())
 		}
 	}
 	for _, g := range a.Short() {
-		out = append(out, fmt.Sprintf("… %s: %d de %d ep%s", g.Name(), len(g.Episodes), g.Want, absent(g, g.Want)))
+		out = append(out, i18n.F("… %s: %d of %d ep%s", g.Name(), len(g.Episodes), g.Want, absent(g, g.Want)))
 	}
 	if slices.ContainsFunc(lacks, func(it Item) bool { return it.In == nil }) {
 		for _, g := range a.Unknown() {
-			out = append(out, fmt.Sprintf("? Não sei que temporada é: %s (%d ep)", g.Name(), len(g.Episodes)))
+			out = append(out, i18n.F("? Unknown season: %s (%d ep)", g.Name(), len(g.Episodes)))
 		}
 	}
 	return out
@@ -101,7 +102,7 @@ func absent(g *Group, want int) string {
 	if len(gone) == 0 || len(gone) > 5 || len(gone) != want-len(g.Episodes) {
 		return ""
 	}
-	return ", falta " + strings.Join(gone, ", ")
+	return i18n.F(", missing %s", strings.Join(gone, ", "))
 }
 
 // Caveat says why something may be there and pass for missing, or nothing.
@@ -110,9 +111,9 @@ func (r *Report) Caveat() string {
 	case 0:
 		return ""
 	case 1:
-		return "1 contêiner não foi lido (" + r.Unread[0].Name + "): o que há nele aparece como se faltasse."
+		return i18n.F("1 container wasn't read (%s): what is in it shows as missing.", r.Unread[0].Name)
 	default:
-		return fmt.Sprintf("%d contêineres não foram lidos: o que há neles aparece como se faltasse.", n)
+		return i18n.F("%d containers weren't read: what is in them shows as missing.", n)
 	}
 }
 
@@ -120,7 +121,7 @@ func (r *Report) Caveat() string {
 func Slow(cs []Container) string {
 	for _, c := range cs {
 		if c.Found > 0 {
-			return fmt.Sprintf("%s é antigo e não tem índice: %d arquivos achados até agora. Só demora na primeira vez, e continua de onde parou se você sair.", c.Name, c.Found)
+			return i18n.F("%s is old and has no index: %d files found so far. It is only slow the first time, and goes on from there if you leave.", c.Name, c.Found)
 		}
 	}
 	return ""
@@ -129,9 +130,9 @@ func Slow(cs []Container) string {
 // Summary is one line on what is there more than once.
 func (c Copy) Summary() string {
 	if c.Whole {
-		return fmt.Sprintf("%s em %d cópias iguais", transfer.FormatBytes(c.Size), len(c.Containers))
+		return i18n.F("%s in %d identical copies", transfer.FormatBytes(c.Size), len(c.Containers))
 	}
-	return fmt.Sprintf("%s repetidos em %d contêineres", transfer.FormatBytes(c.Size), len(c.Containers))
+	return i18n.F("%s repeated in %d containers", transfer.FormatBytes(c.Size), len(c.Containers))
 }
 
 // Summary is one line on a release.
@@ -140,7 +141,7 @@ func (r Release) Summary() string { return r.describe() }
 func (s *Share) describe() string {
 	eps := strconv.Itoa(len(s.Episodes)) + " ep"
 	if n := len(s.extras); n > 0 {
-		eps += " + " + count(n, "extra", "extras")
+		eps += " + " + count(n, i18n.T("extra"), i18n.T("extras"))
 	}
 	parts := []string{eps, transfer.FormatBytes(s.Size)}
 	if s.Release != "" {
@@ -164,14 +165,7 @@ func ShortTargets(ts []string) string {
 	for i, t := range ts {
 		names[i] = ShortTarget(t)
 	}
-	return and(names)
-}
-
-func and(names []string) string {
-	if n := len(names); n > 1 {
-		return strings.Join(names[:n-1], ", ") + " e " + names[n-1]
-	}
-	return strings.Join(names, "")
+	return i18n.And(names...)
 }
 
 // name is the season with how much of it there is.
@@ -179,7 +173,7 @@ func (s SeasonFate) name() string {
 	if s.Group.Want == 1 && s.Has == 1 { // a film
 		return s.Group.Name()
 	}
-	return fmt.Sprintf("%s (%d ep)", s.Group.Name(), s.Has)
+	return i18n.F("%s (%d ep)", s.Group.Name(), s.Has)
 }
 
 // Lines say what becomes of what a container has, the losses first: ✗ is
@@ -188,11 +182,11 @@ func (s SeasonFate) name() string {
 func (f Fate) Lines() []string {
 	switch {
 	case f.Changed:
-		return []string{"? Mudou depois que foi lido, então não sei o que há nele. D lê de novo."}
+		return []string{i18n.T("? It changed after it was read, so I don't know what is in it. D reads it again.")}
 	case f.Container.Err != "":
-		return []string{"? Não deu para ler o que há nele: " + f.Container.Err}
+		return []string{i18n.F("? Couldn't read what is in it: %s", f.Container.Err)}
 	case !f.Container.Read:
-		return []string{"? Ainda não foi lido, então não sei o que há nele. D lê o backup."}
+		return []string{i18n.T("? It wasn't read yet, so I don't know what is in it. D reads the backup.")}
 	}
 	var only, some, stay []string
 	same := make(map[string][]string) // where -> what
@@ -202,9 +196,9 @@ func (f Fate) Lines() []string {
 		case len(s.Lost) == s.Has:
 			only = append(only, s.name())
 		case len(s.Lost) > 5:
-			some = append(some, fmt.Sprintf("✗ %s: você perde %d deles", s.name(), len(s.Lost)))
+			some = append(some, i18n.F("✗ %s: you lose %d of them", s.name(), len(s.Lost)))
 		case len(s.Lost) > 0:
-			some = append(some, fmt.Sprintf("✗ %s: você perde ep %s", s.name(), strings.Join(s.Lost, ", ")))
+			some = append(some, i18n.F("✗ %s: you lose ep %s", s.name(), strings.Join(s.Lost, ", ")))
 		case s.Other == nil:
 			in := ShortTargets(s.In)
 			if same[in] == nil {
@@ -212,28 +206,28 @@ func (f Fate) Lines() []string {
 			}
 			same[in] = append(same[in], s.name())
 		default:
-			stay = append(stay, fmt.Sprintf("✓ %s: fica outra versão em %s: %s", s.name(), ShortTargets(s.In), s.Other.describe()))
+			stay = append(stay, i18n.F("✓ %s: another version stays in %s: %s", s.name(), ShortTargets(s.In), s.Other.describe()))
 		}
 	}
 	var out []string
 	if len(only) > 0 {
-		out = append(out, "✗ Você perde: "+and(only))
+		out = append(out, i18n.F("✗ You lose: %s", i18n.And(only...)))
 	}
 	out = append(out, some...)
 	if f.Extras > 0 {
-		out = append(out, "! Você perde "+count(f.Extras, "extra", "extras")+" (aberturas, especiais, menus)")
+		out = append(out, i18n.F("! You lose %s (openings, specials, menus)", count(f.Extras, i18n.T("extra"), i18n.T("extras"))))
 	}
 	if f.Other > 0 {
-		out = append(out, "! "+transfer.FormatBytes(f.Other)+" não são vídeo (músicas, capas): isso não foi comparado")
+		out = append(out, i18n.F("! %s aren't video (songs, covers): that wasn't compared", transfer.FormatBytes(f.Other)))
 	}
 	for _, in := range places {
-		out = append(out, "✓ Igual em "+in+": "+and(same[in]))
+		out = append(out, i18n.F("✓ Identical in %s: %s", in, i18n.And(same[in]...)))
 	}
 	if len(f.Seasons) == 0 && f.Kept > 0 {
-		out = append(out, "✓ Também em "+ShortTargets(f.KeptIn)+": "+count(f.Kept, "extra", "extras")+" (aberturas, especiais, menus)")
+		out = append(out, i18n.F("✓ Also in %s: %s (openings, specials, menus)", ShortTargets(f.KeptIn), count(f.Kept, i18n.T("extra"), i18n.T("extras"))))
 	}
 	if out = append(out, stay...); len(out) == 0 {
-		out = []string{"? Nenhum vídeo nele."}
+		out = []string{i18n.T("? No video in it.")}
 	}
 	return out
 }
@@ -251,7 +245,7 @@ func (f Fate) Short() string {
 		}
 	}
 	if len(only) == 0 {
-		return "✓ Os episódios dele também estão em outro"
+		return i18n.T("✓ Its episodes are in another one too")
 	}
-	return "✗ Sem ele, você perde " + and(only)
+	return i18n.F("✗ Without it, you lose %s", i18n.And(only...))
 }

@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/library"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
@@ -80,13 +81,13 @@ func (m *Model) restartLibrary() {
 // Someone who listens to the library isn't cut for that.
 func (m *Model) toggleSongCovers() {
 	m.settings.SongCovers = !m.settings.SongCovers
-	msg := "Músicas vão para o player como são"
+	msg := i18n.T("Songs go to the player as they are")
 	if m.settings.SongCovers {
-		msg = "Músicas vão para o player com a capa do álbum"
+		msg = i18n.T("Songs go to the player with the album's cover")
 	}
-	when := " (vale para o próximo P)"
+	when := i18n.T(" (from the next P on)")
 	if srv := m.library.srv; srv != nil && srv.Stats().Active > 0 {
-		when = " (vale para o próximo P e quando a biblioteca for religada)"
+		when = i18n.T(" (from the next P on, and once the library is turned on again)")
 	} else {
 		m.restartLibrary()
 	}
@@ -103,13 +104,13 @@ func (m *Model) shareLibrarySources() {
 func (m *Model) toggleLibrary() {
 	if m.library.srv == nil {
 		if m.startLibrary() {
-			m.setToast("Biblioteca ligada em "+m.library.srv.Host()+":"+m.library.srv.Port(), false)
+			m.setToast(i18n.F("Library on at %s:%s", m.library.srv.Host(), m.library.srv.Port()), false)
 		}
 		return
 	}
 	off := func() tea.Cmd {
 		m.stopLibrary()
-		m.setToast("Biblioteca desligada", false)
+		m.setToast(i18n.T("Library off"), false)
 		return nil
 	}
 	if m.library.srv.Stats().Active == 0 {
@@ -117,9 +118,9 @@ func (m *Model) toggleLibrary() {
 		return
 	}
 	m.openConfirm(confirmState{
-		title:    "Desligar a biblioteca?",
-		lines:    []string{"Alguém está assistindo por ela agora: o vídeo vai parar."},
-		yesLabel: "Desligar",
+		title:    i18n.T("Turn the library off?"),
+		lines:    []string{i18n.T("Someone is watching through it now: the video will stop.")},
+		yesLabel: i18n.T("Turn off"),
 		danger:   true,
 		onYes:    off,
 	})
@@ -131,7 +132,7 @@ func (m *Model) handleLibraryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc", "q", "B":
 		m.modal = ModalNone
 		if l.srv != nil {
-			m.setToast("A biblioteca continua ligada (B abre)", false)
+			m.setToast(i18n.T("The library stays on (B opens it)"), false)
 		}
 	case "enter", " ":
 		m.toggleLibrary()
@@ -141,19 +142,19 @@ func (m *Model) handleLibraryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.cycleShareIPSetting()
 	case "y":
 		if l.srv == nil {
-			m.setToast("Ligue a biblioteca primeiro (Enter)", true)
+			m.setToast(i18n.T("Turn the library on first (Enter)"), true)
 			return m, nil
 		}
-		return m, m.cmdCopy(l.srv.URL(), "URL da biblioteca")
+		return m, m.cmdCopy(l.srv.URL(), i18n.T("URL of the library"))
 	case "n":
 		m.openConfirm(confirmState{
-			title:    "Trocar a senha da biblioteca?",
-			lines:    []string{"Os apps que já têm a senha atual vão precisar da nova."},
-			yesLabel: "Trocar",
+			title:    i18n.T("Change the library's password?"),
+			lines:    []string{i18n.T("The apps that have the present password will need the new one.")},
+			yesLabel: i18n.T("Change"),
 			danger:   true,
 			onYes: func() tea.Cmd {
 				m.settings.LibraryPassword = library.NewPassword()
-				m.saveSettings("Senha nova: troque também no app")
+				m.saveSettings(i18n.T("New password: change it in the app too"))
 				m.restartLibrary()
 				return nil
 			},
@@ -168,9 +169,9 @@ func (m *Model) handleLibraryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *Model) toggleLibraryEnabled() {
 	m.settings.LibraryEnabled = !m.settings.LibraryEnabled
-	msg := "A biblioteca só liga com Enter (B)"
+	msg := i18n.T("The library is only turned on with Enter (B)")
 	if m.settings.LibraryEnabled {
-		msg = "A biblioteca liga junto com o aniCLI"
+		msg = i18n.T("The library is turned on with aniCLI")
 	}
 	m.saveSettings(msg)
 }
@@ -189,24 +190,24 @@ func (m *Model) viewLibraryModal(w, h, boxW, innerW int) string {
 			say(styleRed, glyphErr+" "+l.err)
 			lines = append(lines, "")
 		}
-		say(styleRowNormal, "Mostra o acervo, o backup (com os .tar.enc abertos), as listas e os baixados como uma pasta de rede no celular ou na TV, sempre no mesmo endereço.")
+		say(styleRowNormal, i18n.T("Shows the cloud, the backup (with the .tar.enc open), the lists and the downloads as a network folder on the phone or the TV, always at the same address."))
 		lines = append(lines, "")
-		say(styleMuted, "Serve para apps que abrem pastas SMB ou WebDAV: mpvRex, Kodi, Infuse, nPlayer… É só leitura e pede senha. Use em redes suas (Wi-Fi de casa, Tailscale): a conexão não é criptografada.")
+		say(styleMuted, i18n.T("For apps that open SMB or WebDAV folders: mpvRex, Kodi, Infuse, nPlayer… It is read-only and asks for a password. Use it on networks of your own (home Wi-Fi, Tailscale): the connection isn't encrypted."))
 		lines = append(lines, "", m.libraryEnabledLine())
-		return m.renderScrollableModal(w, h, boxW, "Biblioteca", lines, "[Enter] Ligar · a Automático · Esc Fechar", -1)
+		return m.renderScrollableModal(w, h, boxW, i18n.T("Library"), lines, i18n.T("[Enter] Turn on · a Automatic · Esc Close"), -1)
 	}
 
 	st := l.srv.Stats()
-	say(styleGreen, "● Ligada")
+	say(styleGreen, i18n.T("● On"))
 	if st.Active > 0 || st.Served > 0 {
-		reading := "ninguém assistindo"
+		reading := i18n.T("nobody is watching")
 		if st.Active > 0 {
-			reading = fmt.Sprintf("⇄ %d em leitura", st.Active)
+			reading = i18n.F("⇄ %d reading", st.Active)
 			if snap := l.tracker.Snapshot(); snap.SpeedBPS > 0 {
 				reading += " · " + transfer.FormatSpeed(snap.SpeedBPS)
 			}
 		}
-		say(styleCyan, reading+" · "+transfer.FormatBytes(st.Served)+" enviados")
+		say(styleCyan, i18n.F("%s · %s sent", reading, transfer.FormatBytes(st.Served)))
 		if st.Last != "" {
 			lines = append(lines, styleDim.Render(truncW("» "+st.Last, innerW)))
 		}
@@ -218,23 +219,23 @@ func (m *Model) viewLibraryModal(w, h, boxW, innerW int) string {
 		say(styleAmber, "⚠ "+st.Err)
 	}
 	lines = append(lines, "")
-	say(styleRowNormal, "No app, adicione uma conexão de rede (mpvRex: Rede › Adicionar conexão):")
-	fields([2]string{"Protocolo", "SMB"}, [2]string{"Host/IP", l.srv.Host()}, [2]string{"Porta", l.srv.Port()},
-		[2]string{"Caminho", library.Share}, [2]string{"Usuário", library.User}, [2]string{"Senha", m.settings.LibraryPassword})
-	say(styleMuted, "WebDAV também funciona, com os mesmos dados, mas nele o mpvRex não passa para o próximo episódio.")
+	say(styleRowNormal, i18n.T("In the app, add a network connection (mpvRex: Network › Add connection):"))
+	fields([2]string{i18n.T("Protocol"), "SMB"}, [2]string{i18n.T("Host/IP"), l.srv.Host()}, [2]string{i18n.T("Port"), l.srv.Port()},
+		[2]string{i18n.T("Path##short"), library.Share}, [2]string{i18n.T("User"), library.User}, [2]string{i18n.T("Password"), m.settings.LibraryPassword})
+	say(styleMuted, i18n.T("WebDAV works too, with the same details, but with it mpvRex doesn't go on to the next episode."))
 	lines = append(lines, "")
-	lines = append(lines, styleMuted.Render("No navegador:"), "  "+styleRowNormal.Render(l.srv.URL()), "")
+	lines = append(lines, styleMuted.Render(i18n.T("In a browser:")), "  "+styleRowNormal.Render(l.srv.URL()), "")
 	if m.effectiveRemotePassword("") == "" {
-		say(styleAmber, "⚠ Sem a senha dos contêineres, os .tar.enc não abrem: 9 Config. › Senha padrão")
+		say(styleAmber, i18n.T("⚠ Without the containers' password, the .tar.enc don't open: 9 Settings › Default password"))
 	}
 	if m.settings.DefaultRemote == "" {
-		say(styleAmber, "⚠ Sem remoto padrão, o backup não aparece: 9 Config. › Remoto nuvem padrão")
+		say(styleAmber, i18n.T("⚠ Without a default remote, the backup doesn't show: 9 Settings › Default cloud remote"))
 	}
 	if len(l.addrs) > 1 {
 		lines = append(lines, styleMuted.Render(shareIPLine(l.addrs, l.srv.Host(), innerW)))
 	}
 	lines = append(lines, m.libraryEnabledLine())
-	return m.renderScrollableModal(w, h, boxW, "Biblioteca", lines, "[Enter] Desligar · y URL · n Senha · Esc", -1)
+	return m.renderScrollableModal(w, h, boxW, i18n.T("Library"), lines, i18n.T("[Enter] Stop · y URL · n Password · Esc"), -1)
 }
 
 func (m *Model) libraryEnabledLine() string {
@@ -242,7 +243,7 @@ func (m *Model) libraryEnabledLine() string {
 	if m.settings.LibraryEnabled {
 		mark = glyphChecked
 	}
-	return styleMuted.Render(mark + " Ligar junto com o aniCLI (a)")
+	return styleMuted.Render(i18n.F("%s Turn on with aniCLI (a)", mark))
 }
 
 // --- Settings rows ---
@@ -250,11 +251,11 @@ func (m *Model) libraryEnabledLine() string {
 func (m *Model) librarySettingValue() string {
 	switch {
 	case m.library.srv != nil:
-		return "Ligada · " + m.library.srv.Host() + ":" + m.library.srv.Port()
+		return i18n.F("On · %s:%s", m.library.srv.Host(), m.library.srv.Port())
 	case m.library.err != "":
-		return "Não ligou (Enter mostra)"
+		return i18n.T("Didn't turn on (Enter shows why)")
 	}
-	return "Desligada"
+	return i18n.T("Off")
 }
 
 func libraryPortLabel(port int) string {
@@ -269,7 +270,7 @@ func (m *Model) setLibraryPort(val string) error {
 	n := 0
 	if val = strings.TrimSpace(val); val != "" {
 		if _, err := fmt.Sscanf(val, "%d", &n); err != nil || n < 0 || n > 65535 || fmt.Sprint(n) != val {
-			return fmt.Errorf("porta inválida %q (1–65535, vazio = %d)", val, library.DefaultPort)
+			return i18n.Errorf("invalid port %q (1–65535, empty = %d)", val, library.DefaultPort)
 		}
 	}
 	old, on := m.settings.LibraryPort, m.library.srv != nil

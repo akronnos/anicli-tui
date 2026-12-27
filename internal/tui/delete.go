@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -18,12 +17,13 @@ import (
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/backup"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/queue"
 	"anicli-tui/internal/transfer"
 )
 
-// deleteState is the window that asks before deleting (x): in the Remoto and
+// deleteState is the window that asks before deleting (x): in the Remote and
 // Local tabs, and for what the backup has more than once.
 type deleteState struct {
 	seq     int
@@ -155,7 +155,7 @@ func whereOf(d archive.Found) string {
 			dirs = append(dirs, dir)
 		}
 	}
-	return strings.Join(dirs, " e ")
+	return strings.Join(dirs, i18n.T(" and "))
 }
 
 // lookRemote tells how containers are now.
@@ -177,7 +177,7 @@ func (it *deleteItem) tellRemote(fates []backup.Fate) {
 	for i, c := range d.Containers() {
 		lines := fates[i].Lines()
 		if _, _, ok := archive.BackupRemoteOf(c.RemotePath); !ok {
-			lines = []string{"? Fica fora do backup, então não sei o que há nele."}
+			lines = []string{i18n.T("It is outside the backup, so I don't know what is in it.")}
 		}
 		it.loses = it.loses || fates[i].Loses()
 		if d.Entry.IsDir {
@@ -196,7 +196,7 @@ func whatIn(d archive.Found) string {
 	files := d.Files()
 	if !d.Entry.IsDir {
 		if len(files) > 1 {
-			return fmt.Sprintf("em %d partes", len(files))
+			return i18n.F("in %d parts", len(files))
 		}
 		return ""
 	}
@@ -208,17 +208,17 @@ func whatIn(d archive.Found) string {
 	}
 	switch n := len(containers); {
 	case n == 1:
-		inside = append(inside, "1 contêiner")
+		inside = append(inside, i18n.T("1 container"))
 	case n > 1:
-		inside = append(inside, fmt.Sprintf("%d contêineres", n))
+		inside = append(inside, i18n.F("%d containers", n))
 	}
 	switch {
 	case others == 1:
-		inside = append(inside, "1 outro arquivo")
+		inside = append(inside, i18n.T("1 other file"))
 	case others > 1:
-		inside = append(inside, fmt.Sprintf("%d outros arquivos", others))
+		inside = append(inside, i18n.F("%d other files", others))
 	}
-	return nonEmptyStr(strings.Join(inside, " e "), "pasta vazia")
+	return nonEmptyStr(strings.Join(inside, i18n.T(" and ")), i18n.T("empty folder"))
 }
 
 // trashOf tells whether some of the items go to a trash, and some don't.
@@ -294,13 +294,13 @@ func (m *Model) useOf(open []string, has func(paths.ParsedTarget) bool) (busy er
 		switch {
 		case !slices.ContainsFunc(uses, is):
 		case j.idle():
-			notes = append(notes, "! A fila de transferências ainda precisa disto: "+j.Label)
+			notes = append(notes, i18n.F("! The transfer queue still needs this: %s", j.Label))
 		default:
-			return fmt.Errorf("está em uso: %s", j.Label), nil
+			return i18n.Errorf("it is in use: %s", j.Label), nil
 		}
 	}
 	if slices.ContainsFunc(open, is) {
-		notes = append(notes, "! A biblioteca abriu isto há pouco: alguém pode estar assistindo.")
+		notes = append(notes, i18n.T("! The library opened this a moment ago: someone may be watching."))
 	}
 	return nil, notes
 }
@@ -339,7 +339,7 @@ func (m *Model) deleteFromLocal() tea.Cmd {
 				it.err, notes = m.useOf(open, inLocal(p))
 				it.lines = append(it.lines, notes...)
 				if downloads != "" && !within(filepath.Clean(downloads), p) {
-					it.lines = append(it.lines, "! Fica fora da pasta de downloads.")
+					it.lines = append(it.lines, i18n.T("! It is outside the downloads folder."))
 				}
 			}
 			if it.err == nil && len(videos) > 0 {
@@ -367,10 +367,10 @@ func (m *Model) deleteFromLocal() tea.Cmd {
 			switch {
 			case at < 0:
 			case inv == nil:
-				it.lines = append(it.lines, "? Ainda não li o backup (D lê), então não sei se isto está nele.")
+				it.lines = append(it.lines, i18n.T("? I haven't read the backup yet (D reads it), so I don't know whether this is in it."))
 			default:
 				it.loses = fates[at].Loses()
-				it.lines = append(append(it.lines, "Comparado com o backup:"), fates[at].Lines()...)
+				it.lines = append(append(it.lines, i18n.T("Compared with the backup:")), fates[at].Lines()...)
 			}
 		}
 		return f
@@ -414,21 +414,21 @@ func localKeep(downloads string) []string {
 func mayDelete(p string, keep []string) (fs.FileInfo, error) {
 	up := filepath.Dir(p)
 	if !filepath.IsAbs(p) || filepath.Clean(p) != p || up == p {
-		return nil, errors.New("não é uma pasta que se possa apagar")
+		return nil, i18n.Error("it isn't a folder that can be deleted")
 	}
 	if slices.ContainsFunc(keep, func(k string) bool { return within(p, k) }) {
-		return nil, errors.New("o aniCLI precisa desta pasta, ou de algo dentro dela: apague o que há nela, e não ela")
+		return nil, i18n.Error("aniCLI needs this folder, or something in it: delete what is in it, not the folder")
 	}
 	info, err := os.Lstat(p)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, errors.New("não está mais lá")
+		return nil, i18n.Error("it isn't there any more")
 	} else if err != nil {
 		return nil, err
 	}
 	if parent, err := os.Stat(up); err == nil && info.Mode()&fs.ModeSymlink == 0 {
 		mine, _ := deviceOf(info)
 		if d, ok := deviceOf(parent); ok && d != mine {
-			return nil, errors.New("é um disco montado, não uma pasta")
+			return nil, i18n.Error("it is a mounted disk, not a folder")
 		}
 	}
 	return info, nil
@@ -448,10 +448,10 @@ func (it deleteItem) removeLocal(ctx context.Context, keep []string) error {
 		return nil
 	}
 	if pe := (*fs.PathError)(nil); errors.As(err, &pe) && errors.Is(err, fs.ErrPermission) {
-		err = errors.New("sem permissão para apagar " + filepath.Base(pe.Path))
+		err = errors.New(i18n.F("no permission to delete %s", filepath.Base(pe.Path)))
 	}
 	if left, _ := lookLocal(ctx, it.path, keep); left.size != it.size || left.what != it.what {
-		err = fmt.Errorf("%w; uma parte foi apagada", err)
+		err = i18n.Errorf("%w; a part was deleted", err)
 	}
 	return err
 }
@@ -465,7 +465,7 @@ func lookLocal(ctx context.Context, p string, keep []string) (it deleteItem, vid
 		return it, nil
 	}
 	if info.Mode()&fs.ModeSymlink != 0 {
-		it.what = "atalho: o que ele aponta fica"
+		it.what = i18n.T("link: what it points to stays")
 		return it, nil
 	}
 	dev, _ := deviceOf(info)
@@ -484,7 +484,7 @@ func lookLocal(ctx context.Context, p string, keep []string) (it deleteItem, vid
 			return err
 		}
 		if d, ok := deviceOf(fi); ok && d != dev {
-			return fmt.Errorf("tem outro disco montado dentro: %s", file)
+			return i18n.Errorf("another disk is mounted inside: %s", file)
 		}
 		if e.IsDir() {
 			return nil
@@ -509,14 +509,14 @@ func lookLocal(ctx context.Context, p string, keep []string) (it deleteItem, vid
 	switch {
 	case !info.IsDir():
 	case files == 0:
-		it.what = "pasta vazia"
+		it.what = i18n.T("empty folder")
 	case files == 1:
-		it.what = "pasta com 1 arquivo"
+		it.what = i18n.T("folder with 1 file")
 	default:
-		it.what = fmt.Sprintf("pasta com %d arquivos", files)
+		it.what = i18n.F("folder with %d files", files)
 	}
 	if writing != "" {
-		it.lines = append(it.lines, "! "+writing+" mudou há menos de um minuto: pode estar sendo baixado agora.")
+		it.lines = append(it.lines, i18n.F("! %s changed less than a minute ago: it may be downloading now.", writing))
 	}
 	return it, videos
 }
@@ -537,7 +537,7 @@ func (m *Model) handleDeleteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key {
 	case "esc", "q", "n", "N":
 		if d.total > 0 {
-			m.setToast("Ainda apagando; o aniCLI avisa quando terminar", false)
+			m.setToast(i18n.T("Still deleting; aniCLI tells you when it is done"), false)
 		}
 		leave()
 	case "enter", " ":
@@ -548,7 +548,7 @@ func (m *Model) handleDeleteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			leave()
 		}
 	case "y", "Y", "s", "S":
-		if asking {
+		if asking && i18n.Yes(key) {
 			return m, m.startDelete()
 		}
 	case "left", "right", "tab", "shift+tab", "h", "l":
@@ -684,9 +684,9 @@ func (m *Model) handleDeleted(msg msgDeleted) tea.Cmd {
 	case here:
 		d.over, d.yes, m.modalScroll = true, false, 0
 	case len(failed) == 1:
-		m.setToast("Não foi apagado: "+failed[0], true)
+		m.setToast(i18n.F("Not deleted: %s", failed[0]), true)
 	default:
-		m.setToast(fmt.Sprintf("%d não foram apagados. %s", len(failed), failed[0]), true)
+		m.setToast(i18n.F("%d weren't deleted. %s", len(failed), failed[0]), true)
 	}
 	return cmd
 }
@@ -699,9 +699,9 @@ func deletedText(gone []deleteItem, f *deleteFound, forever bool) string {
 	for _, it := range gone {
 		size += it.size
 	}
-	what, went, off := gone[0].name, "foi para a lixeira do Google Drive", "apagado"
+	what, went, off := gone[0].name, i18n.T("went to Google Drive's trash"), i18n.T("deleted##one")
 	if len(gone) > 1 {
-		what, went, off = nItens(len(gone)), "foram para a lixeira do Google Drive", "apagados"
+		what, went, off = nItens(len(gone)), i18n.T("went to Google Drive's trash##many"), i18n.T("deleted##many")
 	}
 	switch {
 	case f.mixed && !forever: // of some, the space isn't free yet
@@ -709,7 +709,7 @@ func deletedText(gone []deleteItem, f *deleteFound, forever bool) string {
 	case f.trash && !forever:
 		return what + " " + went
 	}
-	return what + " " + off + " · " + transfer.FormatBytes(size) + " liberados"
+	return what + " " + off + " · " + i18n.F("%s freed", transfer.FormatBytes(size))
 }
 
 // remoteDeleted takes what was deleted off the screen, without waiting for
@@ -804,12 +804,12 @@ func (m *Model) viewDeleteModal(w, h, boxW, innerW int) string {
 	d := &m.del
 	f := d.found
 	if f == nil {
-		lines := []string{"", styleCyan.Render(m.spin()) + styleMuted.Render(" Vendo o que há ali e se há outra cópia…"), ""}
-		return m.renderScrollableModal(w, h, boxW, "Apagar", lines, "Esc Voltar", -1)
+		lines := []string{"", styleCyan.Render(m.spin()) + styleMuted.Render(i18n.T(" Looking at what is there and whether there is another copy…")), ""}
+		return m.renderScrollableModal(w, h, boxW, i18n.T("Delete"), lines, i18n.T("Esc Back"), -1)
 	}
-	title := "Apagar do remoto?"
+	title := i18n.T("Delete from the remote?")
 	if f.local {
-		title = "Apagar deste aparelho?"
+		title = i18n.T("Delete from this device?")
 	}
 
 	var body []string
@@ -829,9 +829,9 @@ func (m *Model) viewDeleteModal(w, h, boxW, innerW int) string {
 		add(styleRowNormal.Render, nItens(can)+" · "+transfer.FormatBytes(size))
 		switch {
 		case lose == 1:
-			add(styleRed.Render, glyphErr+" 1 deles tem episódios que não estão em outro lugar")
+			add(styleRed.Render, glyphErr+" "+i18n.T("1 of them has episodes that are nowhere else"))
 		case lose > 1:
-			add(styleRed.Render, fmt.Sprintf("%s %d deles têm episódios que não estão em outro lugar", glyphErr, lose))
+			add(styleRed.Render, i18n.F("%s %d of them have episodes that are nowhere else", glyphErr, lose))
 		}
 		body = append(body, "")
 	}
@@ -851,13 +851,13 @@ func (m *Model) viewDeleteModal(w, h, boxW, innerW int) string {
 		add(styleDim.Render, "  "+where)
 		switch {
 		case it.gone:
-			add(styleGreen.Render, "  "+glyphOK+" Apagado")
+			add(styleGreen.Render, i18n.F("  %s Deleted", glyphOK))
 			continue
 		case it.err != nil && d.over:
-			add(styleRed.Render, "  "+glyphErr+" Não foi apagado: "+it.err.Error())
+			add(styleRed.Render, i18n.F("  %s Not deleted: %s", glyphErr, it.err))
 			continue
 		case it.err != nil:
-			add(styleRed.Render, "  "+glyphErr+" Não dá para apagar: "+it.err.Error())
+			add(styleRed.Render, i18n.F("  %s Can't be deleted: %s", glyphErr, it.err))
 			continue
 		}
 		for _, l := range it.lines {
@@ -866,35 +866,35 @@ func (m *Model) viewDeleteModal(w, h, boxW, innerW int) string {
 	}
 	if len(f.doubt) > 0 && !d.over {
 		body = append(body, "")
-		add(styleAmber.Render, "! Não contei com "+backup.ShortTargets(f.doubt)+": sumiu ou mudou depois que o backup foi lido, ou o remoto não respondeu.")
+		add(styleAmber.Render, i18n.F("! I didn't count on %s: it went or changed after the backup was read, or the remote didn't answer.", backup.ShortTargets(f.doubt)))
 	}
 
 	switch {
 	case d.total > 0:
 		return m.renderPinnedModal(w, h, boxW, title, body, []string{
-			styleCyan.Render(m.spin()) + styleMuted.Render(fmt.Sprintf(" Apagando… %d de %d", d.done.Load(), d.total)),
-		}, "Esc Deixar apagando")
+			styleCyan.Render(m.spin()) + styleMuted.Render(i18n.F(" Deleting… %d of %d", d.done.Load(), d.total)),
+		}, i18n.T("Esc Leave it deleting"))
 	case d.over || can == 0:
-		return m.renderPinnedModal(w, h, boxW, title, body, buttonRow([]button{{"Enter · Voltar", true, false}}, innerW), "Esc Voltar")
+		return m.renderPinnedModal(w, h, boxW, title, body, buttonRow([]button{{i18n.T("Enter · Back"), true, false}}, innerW), i18n.T("Esc Back"))
 	}
 	var end []string
-	yes, hint := "S · Apagar", "←→ Escolher · Esc"
+	yes, hint := i18n.T("Y · Delete"), i18n.T("←→ Choose · Esc")
 	switch {
 	case f.local:
-		end = append(end, styleAmber.Render("Aqui não há lixeira: não tem volta."))
+		end = append(end, styleAmber.Render(i18n.T("There is no trash here: it can't be undone.")))
 	case f.trash && d.forever:
-		end = append(end, styleRed.Render("Apaga de vez: libera o espaço na hora e não tem volta. t manda para a lixeira."))
-		yes, hint = "S · Apagar de vez", "t Lixeira · Esc"
+		end = append(end, styleRed.Render(i18n.T("Deletes for good: frees the space at once and can't be undone. t sends it to the trash.")))
+		yes, hint = i18n.T("Y · Delete for good"), i18n.T("t Trash · Esc")
 	case f.trash:
-		text := fmt.Sprintf("Vai para a lixeira do Google Drive: dá para recuperar por %d dias, mas até lá ocupa espaço. t apaga de vez.", archive.TrashDays)
+		text := i18n.F("It goes to Google Drive's trash: you can get it back for %d days, but it takes up space until then. t deletes it for good.", archive.TrashDays)
 		if f.mixed {
-			text = fmt.Sprintf("O que está no Google Drive vai para a lixeira dele, por %d dias; o resto não tem volta. t apaga tudo de vez.", archive.TrashDays)
+			text = i18n.F("What is on Google Drive goes to its trash, for %d days; the rest can't be undone. t deletes it all for good.", archive.TrashDays)
 		}
 		end = append(end, styleMuted.Render(text))
-		yes, hint = "S · Para a lixeira", "t De vez · Esc"
+		yes, hint = i18n.T("Y · To the trash"), i18n.T("t For good · Esc")
 	default:
-		end = append(end, styleAmber.Render("Este remoto pode não ter lixeira: conte que não tem volta."))
+		end = append(end, styleAmber.Render(i18n.T("This remote may have no trash: assume that it can't be undone.")))
 	}
-	end = append(append(end, ""), buttonRow([]button{{yes, d.yes, true}, {"N · Voltar", !d.yes, false}}, innerW)...)
+	end = append(append(end, ""), buttonRow([]button{{yes, d.yes, true}, {i18n.T("N · Back"), !d.yes, false}}, innerW)...)
 	return m.renderPinnedModal(w, h, boxW, title, body, end, hint)
 }

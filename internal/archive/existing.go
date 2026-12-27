@@ -19,6 +19,7 @@ import (
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/filelock"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/once"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
@@ -45,7 +46,7 @@ func ParseIfExists(s string) (IfExists, error) {
 	case IfExistsAdd, IfExistsReplace, IfExistsSkip:
 		return v, nil
 	}
-	return "", fmt.Errorf("%q não é add, replace nem skip", s)
+	return "", i18n.Errorf("%q isn't add, replace or skip", s)
 }
 
 // FindExisting returns the container plan would go to, with its parts, if it
@@ -84,10 +85,10 @@ func FindExisting(ctx context.Context, plan paths.Plan, opts transfer.StreamOpti
 			return nil, ctx.Err()
 		}
 		if p := (*PartialError)(nil); errors.As(l.err, &p) {
-			return nil, fmt.Errorf("não deu para ver o que já existe: %w (se não usa mais esse remoto, tire-o do backup: `anicli remotes rm %s`)", p, p.Remotes[0])
+			return nil, i18n.Errorf("couldn't see what is there already: %w (if you don't use that remote any more, take it off the backup: `anicli remotes rm %s`)", p, p.Remotes[0])
 		}
 		if l.err != nil && !isNotFound(l.err) {
-			return nil, fmt.Errorf("não deu para ver o que já existe em %s: %w", dir, l.err)
+			return nil, i18n.Errorf("couldn't see what is already in %s: %w", dir, l.err)
 		}
 		for _, e := range l.entries {
 			if e.IsDir {
@@ -173,9 +174,9 @@ func Compare(ctx context.Context, plan paths.Plan, container RemoteEntry, opts t
 	case ctx.Err() != nil:
 		return nil, ctx.Err()
 	case errors.Is(err, crypto.ErrInvalidPadding), errors.Is(err, crypto.ErrInvalidHeader):
-		return nil, fmt.Errorf("%s já existe no remoto e não abre com esta senha, ou está incompleto: use a senha dele, outro nome de contêiner ou substitua-o", container.Name)
+		return nil, i18n.Errorf("%s is already on the remote and can't be opened with this password, or is incomplete: use its password, another container name, or replace it", container.Name)
 	case err != nil:
-		return nil, fmt.Errorf("ler %s, que já existe no remoto: %w", container.Name, err)
+		return nil, i18n.Errorf("read %s, which is already on the remote: %w", container.Name, err)
 	}
 	return compare(plan, container, idx, opts.Reencode.Enabled), nil
 }
@@ -246,28 +247,28 @@ func Upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 	tracker := opts.Tracker
 	fail := func(err error) (transfer.StreamResult, error) {
 		if errors.Is(err, context.Canceled) {
-			tracker.SetStage(transfer.StageCancelled, "Transmissão cancelada")
+			tracker.SetStage(transfer.StageCancelled, i18n.T("Stream cancelled"))
 		} else {
 			tracker.SetError(err)
 		}
 		return transfer.StreamResult{}, err
 	}
 	if len(plan.Items) == 0 {
-		return fail(errors.New("nenhum arquivo para transmitir"))
+		return fail(i18n.Error("no file to stream"))
 	}
 	if err := opts.Check(); err != nil {
 		return fail(err)
 	}
 
 	unlock, err := lockContainer(ctx, target, func() {
-		tracker.SetStage(transfer.StageScanning, fmt.Sprintf("Esperando outro envio para %s terminar…", name))
+		tracker.SetStage(transfer.StageScanning, i18n.F("Waiting for another upload to %s to end…", name))
 	})
 	if err != nil {
 		return fail(err)
 	}
 	defer unlock()
 
-	tracker.SetStage(transfer.StageScanning, fmt.Sprintf("Procurando %s no remoto…", name))
+	tracker.SetStage(transfer.StageScanning, i18n.F("Looking for %s on the remote…", name))
 	container, err := FindExisting(ctx, plan, opts)
 	if err != nil {
 		return fail(err)
@@ -275,10 +276,10 @@ func Upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 	if container != nil && container.Place() != container.RemotePath {
 		part := path.Base(container.RemotePath)
 		if err := runRcloneSimple(ctx, opts.RcloneBin, opts.RcloneFlags, "moveto", "--immutable", container.RemotePath, container.Place()); err != nil {
-			return fail(fmt.Errorf("%s ficou sem o %s, e não deu para pôr um no lugar do outro: %w", part, container.Name, err))
+			return fail(i18n.Errorf("%s was left without %s, and one couldn't be put in the other's place: %w", part, container.Name, err))
 		}
 		container.RemotePath = container.Place()
-		tracker.Warn(fmt.Sprintf("%s não estava mais lá: %s ficou no lugar dele", container.Name, part))
+		tracker.Warn(i18n.F("%s wasn't there any more: %s took its place", container.Name, part))
 	}
 	target, replaces := UploadTarget(plan, container, ifExists, opts)
 	on, ok := driveOf(ctx, target, opts.RcloneBin, opts.RcloneFlags)
@@ -293,7 +294,7 @@ func Upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 		}
 		opts.Fits = FitsRemotes(ctx, target, replaces, temp, opts)
 		if why := opts.Fits(transfer.LoadOf(plan.Items, opts.Reencode)); why != "" {
-			return errors.New("não cabe " + why)
+			return errors.New(i18n.F("it doesn't fit %s", why))
 		}
 		return nil
 	}
@@ -322,22 +323,22 @@ func Upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 				continue
 			}
 			if err := runRcloneSimple(ctx, opts.RcloneBin, opts.RcloneFlags, "deletefile", part.RemotePath); err != nil && !isNotFound(err) {
-				return fail(fmt.Errorf("%s foi substituído, mas %s não foi apagado e os arquivos dele ainda valem: %w", container.Name, part.RemotePath, err))
+				return fail(i18n.Errorf("%s was replaced, but %s wasn't deleted and its files still count: %w", container.Name, part.RemotePath, err))
 			}
 		}
 		return res, nil
 	}
 
-	tracker.SetStage(transfer.StageScanning, fmt.Sprintf("Comparando com %s…", container.Name))
+	tracker.SetStage(transfer.StageScanning, i18n.F("Comparing with %s…", container.Name))
 	c, err := Compare(ctx, plan, *container, opts)
 	if err != nil {
 		return fail(err)
 	}
 	tracker.Warn(c.Index.Warnings...)
 	if len(c.Missing) == 0 {
-		msg := fmt.Sprintf("Nada a enviar: %s já tem os %d arquivo(s)", container.Name, c.Present)
+		msg := i18n.F("Nothing to send: %s already has the %d file(s)", container.Name, c.Present)
 		if c.Covers > 0 {
-			msg += fmt.Sprintf(", e %d capa(s) nova(s) vão quando houver mais o que enviar", c.Covers)
+			msg += i18n.F(", and %d new cover(s) go once there is something else to send", c.Covers)
 		}
 		tracker.SetStage(transfer.StageDone, msg)
 		return transfer.StreamResult{
@@ -365,22 +366,22 @@ func Upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 
 // ReportAdded has tracker say what an upload added to a container.
 func ReportAdded(res transfer.StreamResult, tracker *transfer.Tracker) {
-	msg := fmt.Sprintf("%d arquivo(s) adicionado(s) a %s", res.FilesCount, path.Base(res.AddedTo))
+	msg := i18n.F("%d file(s) added to %s", res.FilesCount, path.Base(res.AddedTo))
 	if to, _, ok := BackupRemoteOf(res.RemoteTarget); ok && remoteOf(res.AddedTo) != to {
-		msg += ", em " + to
+		msg += i18n.F(", on %s", to)
 	}
 	if res.FilesPresent > 0 {
-		msg += fmt.Sprintf("; %d já estava(m) lá", res.FilesPresent)
+		msg += i18n.F("; %d already there", res.FilesPresent)
 	}
 	if res.SameMD5 {
-		msg += "; MD5 conferido"
+		msg += i18n.T("; MD5 checked")
 	}
 	tracker.SetStage(transfer.StageDone, msg)
 }
 
 // SkipUpload ends an upload that container, already there, made unnecessary.
 func SkipUpload(container RemoteEntry, tracker *transfer.Tracker) transfer.StreamResult {
-	tracker.SetStage(transfer.StageDone, fmt.Sprintf("Contêiner já existe no remoto: %s (pulado)", container.Name))
+	tracker.SetStage(transfer.StageDone, i18n.F("The container is already on the remote: %s (skipped)", container.Name))
 	return transfer.StreamResult{RemoteTarget: container.RemotePath, ContainerName: container.Name, Skipped: true}
 }
 
@@ -436,7 +437,7 @@ func tryLockContainer(target string) (unlock func(), free bool) {
 func RenameRemote(ctx context.Context, srcTarget, dstTarget, rcloneBin string, rcloneFlags []string) error {
 	src, dst := strings.TrimSpace(srcTarget), strings.TrimSpace(dstTarget)
 	if src == "" || dst == "" {
-		return errors.New("caminho de origem/destino inválido")
+		return i18n.Error("invalid source/destination path")
 	}
 	if IsArchiveName(src) {
 		unlock, err := Found{Entry: RemoteEntry{Name: path.Base(src), RemotePath: src, IsArchive: true}}.lockNow()
@@ -447,7 +448,7 @@ func RenameRemote(ctx context.Context, srcTarget, dstTarget, rcloneBin string, r
 	}
 	parts, err := ContainerParts(ctx, src, rcloneBin, rcloneFlags)
 	if err != nil {
-		return fmt.Errorf("não deu para ver as partes de %s: %w", path.Base(src), err)
+		return i18n.Errorf("couldn't see the parts of %s: %w", path.Base(src), err)
 	}
 	moves := [][2]string{{src, dst}}
 	from, _, _ := BackupRemoteOf(src)
@@ -467,7 +468,7 @@ func RenameRemote(ctx context.Context, srcTarget, dstTarget, rcloneBin string, r
 				partName = paths.ContainerPartName(name, n)
 			}
 			if container, _ := paths.SplitContainerPart(partName); container != name || !IsArchiveName(name) {
-				return fmt.Errorf("%s tem %d parte(s): o novo nome precisa terminar em .tar.enc", path.Base(src), len(parts)+1)
+				return i18n.Errorf("%s has %d part(s): the new name has to end in .tar.enc", path.Base(src), len(parts)+1)
 			}
 			moves = append(moves, [2]string{p.RemotePath, transfer.JoinRclonePath(dir, partName)})
 		}
@@ -487,7 +488,7 @@ func RenameRemote(ctx context.Context, srcTarget, dstTarget, rcloneBin string, r
 	moves = slices.DeleteFunc(moves, func(mv [2]string) bool { return mv[0] == mv[1] })
 	for i, mv := range moves {
 		if slices.ContainsFunc(moves[:i], func(o [2]string) bool { return o[1] == mv[1] }) {
-			return fmt.Errorf("%s já existe", mv[1])
+			return i18n.Errorf("%s exists already", mv[1])
 		}
 	}
 	for i, mv := range moves {
@@ -498,7 +499,7 @@ func RenameRemote(ctx context.Context, srcTarget, dstTarget, rcloneBin string, r
 		undo := context.WithoutCancel(ctx)
 		for _, done := range slices.Backward(moves[:i]) {
 			if uerr := runRcloneSimple(undo, rcloneBin, rcloneFlags, "moveto", done[1], done[0]); uerr != nil {
-				return fmt.Errorf("%w; e %s ficou com o nome novo: %v", err, path.Base(done[1]), uerr)
+				return i18n.Errorf("%w; and %s kept its new name: %v", err, path.Base(done[1]), uerr)
 			}
 		}
 		return err
@@ -524,7 +525,7 @@ func foldersAmong(ctx context.Context, targets []string, rcloneBin string, rclon
 	var out []string
 	for i, t := range targets {
 		if err := errs[i]; err != nil && !isNotFound(err) && !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("não deu para ver %s: %w", t, err)
+			return nil, i18n.Errorf("couldn't look at %s: %w", t, err)
 		}
 		if isDir[i] {
 			out = append(out, t)

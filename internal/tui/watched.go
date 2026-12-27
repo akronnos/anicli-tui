@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -10,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/watch"
@@ -36,7 +36,7 @@ func (m *Model) fileIcon(it player.Item) string {
 // seenTag is what the preview says of the file it.
 func (m *Model) seenTag(it player.Item, tag string) string {
 	if m.watch.Watched(it) {
-		return "✓ VISTO · " + tag
+		return i18n.F("✓ WATCHED · %s", tag)
 	}
 	return tag
 }
@@ -61,17 +61,17 @@ func (m *Model) toggleWatched(files []listedFile, cur int, marked map[string]boo
 		}
 		switch f := files[cur]; {
 		case f.it.Name == "":
-			m.setToast("Abra e marque os episódios: b marca o que está em foco, ou os marcados com Espaço", false)
+			m.setToast(i18n.T("Open it and mark the episodes: b marks the one in focus, or those marked with Space"), false)
 			return
 		case !player.IsVideo(f.it.Name):
-			m.setToast("Não é um vídeo", true)
+			m.setToast(i18n.T("It isn't a video"), true)
 			return
 		default:
 			its = append(its, f.it)
 		}
 	}
 	if len(its) == 0 {
-		m.setToast("Não há vídeo entre os marcados daqui", true)
+		m.setToast(i18n.T("There is no video among the marked ones here"), true)
 		return
 	}
 	for _, k := range keys {
@@ -97,16 +97,16 @@ func (m *Model) setWatched(its ...player.Item) {
 func (m *Model) markWatched(eps ...watch.Episode) {
 	eps = slices.DeleteFunc(eps, func(e watch.Episode) bool { return e.Watched })
 	m.watch.Mark(eps...)
-	msg := "Visto: "
+	msg := i18n.T("Watched: ##one")
 	if len(eps) > 1 {
-		msg = "Vistos: "
+		msg = i18n.T("Watched: ##many")
 	}
 	msg += episodesOf(eps)
 	if slices.ContainsFunc(eps, func(e watch.Episode) bool { return len(m.proposalsFor(e.Anime)) > 0 }) {
 		if m.modal == ModalWatch {
-			msg += " · m atualiza o MAL"
+			msg += i18n.T(" · m updates MAL")
 		} else {
-			msg += " · W atualiza o MAL"
+			msg += i18n.T(" · W updates MAL")
 		}
 	}
 	m.setToast(msg, false)
@@ -114,18 +114,18 @@ func (m *Model) markWatched(eps ...watch.Episode) {
 
 func (m *Model) unmarkWatched(eps ...watch.Episode) {
 	m.watch.Unmark(eps...)
-	msg := "Não visto: "
+	msg := i18n.T("Not watched: ##one")
 	if len(eps) > 1 {
-		msg = "Não vistos: "
+		msg = i18n.T("Not watched: ##many")
 	}
 	msg += episodesOf(eps)
 	if slices.ContainsFunc(eps, func(e watch.Episode) bool { return e.MAL == watch.MALDone }) {
-		msg += " · o MAL fica como está"
+		msg += i18n.T(" · MAL stays as it is")
 	}
 	m.setToast(msg, false)
 }
 
-// episodesOf names eps: "Frieren ep 5", "3 episódios de Frieren".
+// episodesOf names eps: "Frieren ep 5", "3 episodes of Frieren".
 func episodesOf(eps []watch.Episode) string {
 	if len(eps) == 1 {
 		return eps[0].Anime + " " + eps[0].Label()
@@ -135,9 +135,9 @@ func episodesOf(eps []watch.Episode) string {
 		animes[strings.ToLower(e.Anime)] = true
 	}
 	if len(animes) == 1 {
-		return fmt.Sprintf("%d episódios de %s", len(eps), eps[0].Anime)
+		return i18n.F("%d episodes of %s", len(eps), eps[0].Anime)
 	}
-	return fmt.Sprintf("%d episódios de %d animes", len(eps), len(animes))
+	return i18n.F("%d episodes of %d anime", len(eps), len(animes))
 }
 
 func (m *Model) watchedFromBrowser() {
@@ -214,7 +214,7 @@ func (m *Model) watchedFromPeek() {
 	m.toggleWatched(files, -1, m.peekSelected)
 }
 
-// --- The window "Continuar assistindo" ---
+// --- The window "Continue watching" ---
 
 type msgWatchNext struct {
 	c       watch.Continue
@@ -233,7 +233,7 @@ func (m *Model) watchedNext(c watch.Continue) tea.Cmd {
 		return nil
 	}
 	if w.looking != "" {
-		m.setToast("Ainda procurando o próximo de "+w.looking, false)
+		m.setToast(i18n.F("Still looking for the next of %s", w.looking), false)
 		return nil
 	}
 	if c.Away {
@@ -241,13 +241,13 @@ func (m *Model) watchedNext(c watch.Continue) tea.Cmd {
 		return nil
 	}
 	if c.Last.Dir == "" {
-		m.setToast("Não sei em que pasta está o próximo de "+c.Anime, true)
+		m.setToast(i18n.F("I don't know in which folder the next of %s is", c.Anime), true)
 		return nil
 	}
 	pass := ""
 	if player.NeedsFor([]string{c.Last.Dir}).Password {
 		if pass = m.effectiveRemotePassword(""); pass == "" {
-			m.setToast("Senha do .tar.enc necessária para achar o próximo: 9 Config. › Senha padrão, ANICLI_PASSWORD ou espie o contêiner (6 Rem.)", true)
+			m.setToast(i18n.T("The password of the .tar.enc is needed to find the next one: 9 Settings › Default password, ANICLI_PASSWORD, or peek into the container (6 Rem.)"), true)
 			return nil
 		}
 	}
@@ -268,7 +268,7 @@ func (m *Model) watchedNext(c watch.Continue) tea.Cmd {
 		defer lib.Close()
 		i := player.FocusIndex(lib.Items, c.Last.Target)
 		if i < 0 {
-			out.err = fmt.Errorf("%s não está mais na pasta dele", c.Last.Label())
+			out.err = i18n.Errorf("%s isn't in its folder any more", c.Last.Label())
 			return out
 		}
 		out.after = lib.Items[i+1:]
@@ -283,7 +283,7 @@ func (m *Model) handleWatchNext(msg msgWatchNext) {
 	}
 	m.watchUI.looking = ""
 	if msg.err != nil {
-		m.setToast("Não achei o próximo de "+msg.c.Anime+": "+msg.err.Error(), true)
+		m.setToast(i18n.F("Couldn't find the next of %s: %s", msg.c.Anime, msg.err), true)
 		return
 	}
 	for _, e := range m.watch.Of(msg.after...) {
@@ -293,7 +293,7 @@ func (m *Model) handleWatchNext(msg msgWatchNext) {
 			return
 		}
 	}
-	m.setToast(msg.c.Anime+": "+msg.c.Last.Label()+" é o último da pasta", false)
+	m.setToast(i18n.F("%s: %s is the last of its folder", msg.c.Anime, msg.c.Last.Label()), false)
 }
 
 // unwatchLast is u there: the last one that was watched wasn't. While b looks
@@ -301,7 +301,7 @@ func (m *Model) handleWatchNext(msg msgWatchNext) {
 func (m *Model) unwatchLast(c watch.Continue) {
 	if m.watchUI.looking == c.Anime {
 		m.watchUI.looking = ""
-		m.setToast("O próximo de "+c.Anime+" fica como está", false)
+		m.setToast(i18n.F("The next of %s stays as it is", c.Anime), false)
 		return
 	}
 	e, ok := m.watch.Back(c)
@@ -310,8 +310,8 @@ func (m *Model) unwatchLast(c watch.Continue) {
 		m.unmarkWatched(e)
 		m.refreshWatch()
 	case c.InTheMiddle():
-		m.setToast(c.Anime+" "+c.Last.Label()+" está pela metade: b marca como visto", false)
+		m.setToast(i18n.F("%s %s was left midway: b marks it as watched", c.Anime, c.Last.Label()), false)
 	default:
-		m.setToast("Não há episódio visto antes deste em "+c.Anime, false)
+		m.setToast(i18n.F("No episode before this one was watched in %s", c.Anime), false)
 	}
 }

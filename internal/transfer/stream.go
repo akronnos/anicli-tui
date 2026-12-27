@@ -22,6 +22,7 @@ import (
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/childproc"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/traffic"
@@ -63,13 +64,13 @@ func (o StreamOptions) rclone() string {
 // callers with slow work to do first can find out before it.
 func (o StreamOptions) Check() error {
 	if strings.TrimSpace(o.RemoteDir) == "" {
-		return errors.New("caminho remoto rclone não configurado (use --remote ou `anicli config set default_remote gdrive:pasta`)")
+		return i18n.Error("no rclone remote path is set (use --remote, or `anicli config set default_remote gdrive:folder`)")
 	}
 	if o.Password == "" {
 		return crypto.ErrEmptyPassword
 	}
 	if _, err := exec.LookPath(o.rclone()); err != nil {
-		return fmt.Errorf("executável `%s` não encontrado no PATH: instale o rclone primeiro", o.rclone())
+		return i18n.Errorf("`%s` wasn't found in PATH: install rclone first", o.rclone())
 	}
 	return nil
 }
@@ -108,7 +109,7 @@ func planTarLayout(items []paths.PlannedItem, modTime time.Time) (*tar.Header, i
 		var hdrCount countingDiscard
 		htw := tar.NewWriter(&hdrCount)
 		if err := htw.WriteHeader(hdr); err != nil {
-			return nil, 0, fmt.Errorf("calcular cabeçalho tar para %s: %w", it.RelPath, err)
+			return nil, 0, i18n.Errorf("compute the tar header of %s: %w", it.RelPath, err)
 		}
 		relDataOffset := entriesTotal + int64(hdrCount)
 		cleanPath := strings.Trim(strings.TrimPrefix(strings.ReplaceAll(it.RelPath, "\\", "/"), "./"), "/")
@@ -130,7 +131,7 @@ func planTarLayout(items []paths.PlannedItem, modTime time.Time) (*tar.Header, i
 
 	indexHdr, indexBytes, err := crypto.NewArchiveIndexPAXHeader(metas)
 	if err != nil {
-		return nil, 0, fmt.Errorf("gerar índice PAX do arquivo: %w", err)
+		return nil, 0, i18n.Errorf("make the file's PAX index: %w", err)
 	}
 	// Tar trailer is always exactly 2 * 512 = 1024 zero bytes.
 	return indexHdr, indexBytes + entriesTotal + 1024, nil
@@ -151,7 +152,7 @@ func makeTarHeader(it paths.PlannedItem, modTime time.Time) *tar.Header {
 	if it.IsDir {
 		name := strings.Trim(strings.ReplaceAll(it.RelPath, "\\", "/"), "/")
 		if name == "" {
-			name = "pasta"
+			name = "folder"
 		}
 		return &tar.Header{
 			Name:     name + "/",
@@ -311,14 +312,14 @@ func StreamToRemote(ctx context.Context, client *anitsu.Client, plan paths.Plan,
 	}
 	fail := func(err error) (StreamResult, error) {
 		if errors.Is(err, context.Canceled) {
-			opts.Tracker.SetStage(StageCancelled, "Transmissão cancelada")
+			opts.Tracker.SetStage(StageCancelled, i18n.T("Stream cancelled"))
 		} else {
 			opts.Tracker.SetError(err)
 		}
 		return StreamResult{}, err
 	}
 	if len(plan.Items) == 0 {
-		return fail(errors.New("nenhum arquivo para transmitir"))
+		return fail(i18n.Error("no file to stream"))
 	}
 	if err := opts.Check(); err != nil {
 		return fail(err)
@@ -384,7 +385,7 @@ func reencodeRemotePlanItems(ctx context.Context, client *anitsu.Client, plan *p
 	skippedRemote := 0
 	var skippedCodecs []string
 	if opts.Reencode.HasSkipRules() {
-		tracker.SetStage(StageScanning, fmt.Sprintf("Verificando codec de %d vídeo(s)...", len(videoIndices)))
+		tracker.SetStage(StageScanning, i18n.F("Checking the codec of %d video(s)...", len(videoIndices)))
 		decisions := make([]ReencodeDecision, len(videoIndices))
 		sem := make(chan struct{}, min(4, len(videoIndices)))
 		var pwg sync.WaitGroup
@@ -423,7 +424,7 @@ func reencodeRemotePlanItems(ctx context.Context, client *anitsu.Client, plan *p
 		}
 		if len(workItems) == 0 {
 			if skippedRemote > 0 {
-				tracker.SetActivity(fmt.Sprintf("Todos %d vídeo(s) em %s — transmitindo direto sem disco", skippedRemote, FormatSkippedCodecsSummary(skippedCodecs, opts.Reencode)))
+				tracker.SetActivity(i18n.F("All %d video(s) are %s — streaming directly, without the disk", skippedRemote, FormatSkippedCodecsSummary(skippedCodecs, opts.Reencode)))
 			}
 			return nil, nil
 		}
@@ -446,7 +447,7 @@ func reencodeRemotePlanItems(ctx context.Context, client *anitsu.Client, plan *p
 		if scratch != nil {
 			scratch.Cleanup()
 		}
-		return nil, fmt.Errorf("criar pasta temporária re-encode: %w", err)
+		return nil, i18n.Errorf("create temporary folder for the re-encode: %w", err)
 	}
 	cleanupFn := func() {
 		if tmpDir != "" {
@@ -491,15 +492,15 @@ func reencodeRemotePlanItems(ctx context.Context, client *anitsu.Client, plan *p
 
 	tracker.InitFiles(names, sizes)
 	tracker.SetTotalBytes(totalRawVideo)
-	stageMsg := fmt.Sprintf("Baixando e re-encodando %d vídeo(s)...", len(workItems))
+	stageMsg := i18n.F("Downloading and re-encoding %d video(s)...", len(workItems))
 	if opts.Reencode.HTTPInput {
-		stageMsg = fmt.Sprintf("Re-encodando %d vídeo(s) via HTTP...", len(workItems))
+		stageMsg = i18n.F("Re-encoding %d video(s) over HTTP...", len(workItems))
 	}
 	if scratch != nil {
 		stageMsg += " (temp_remote)"
 	}
 	if skippedRemote > 0 {
-		stageMsg = fmt.Sprintf("%s (%d em %s, pulado(s))", stageMsg, skippedRemote, FormatSkippedCodecsSummary(skippedCodecs, opts.Reencode))
+		stageMsg = i18n.F("%s (%d are %s, skipped)", stageMsg, skippedRemote, FormatSkippedCodecsSummary(skippedCodecs, opts.Reencode))
 	}
 	tracker.SetStage(StageTranscoding, stageMsg)
 
@@ -563,7 +564,7 @@ func reencodeRemotePlanItems(ctx context.Context, client *anitsu.Client, plan *p
 				if dec.SkipAll {
 					closeHTTP()
 					tracker.AddBytes(it.Size)
-					tracker.UpdateFile(it.RelPath, it.Size, it.Size, "pulado", "")
+					tracker.UpdateFile(it.RelPath, it.Size, it.Size, "skipped", "")
 					tracker.IncDoneFiles()
 					batch.Leave()
 					continue
@@ -583,7 +584,7 @@ func reencodeRemotePlanItems(ctx context.Context, client *anitsu.Client, plan *p
 					if ctx.Err() != nil || isFFmpegNoSpaceError(rerr, rerr.Error()) {
 						return cleanupFn, rerr
 					}
-					tracker.SetActivity("ffmpeg: entrada HTTP falhou, baixando arquivo temporário...")
+					tracker.SetActivity(i18n.T("ffmpeg: HTTP input failed, downloading a temporary file..."))
 				}
 			}
 			if encodedOK {
@@ -597,7 +598,7 @@ func reencodeRemotePlanItems(ctx context.Context, client *anitsu.Client, plan *p
 			if err := batch.Watch(tracker); err != nil {
 				return cleanupFn, err
 			}
-			tracker.UpdateFile(it.RelPath, 0, it.Size, "baixando", "")
+			tracker.UpdateFile(it.RelPath, 0, it.Size, "running", "")
 			if perr := fetchRemoteFileToPath(ctx, client, it.RemotePath, it.RelPath, rawPath, it.Size, true, dlOpts, tracker); perr != nil {
 				_ = os.Remove(rawPath)
 				return cleanupFn, perr
@@ -611,7 +612,7 @@ func reencodeRemotePlanItems(ctx context.Context, client *anitsu.Client, plan *p
 				} else {
 					plan.Items[w.planIdx].LocalPath = rawPath
 				}
-				tracker.UpdateFile(it.RelPath, it.Size, it.Size, "pulado", "")
+				tracker.UpdateFile(it.RelPath, it.Size, it.Size, "skipped", "")
 				tracker.IncDoneFiles()
 				batch.Leave()
 				continue
@@ -686,7 +687,7 @@ func reencodeRemotePlanItems(ctx context.Context, client *anitsu.Client, plan *p
 				}
 			}
 			rawPath := rawPath(pos)
-			tracker.UpdateFile(it.RelPath, 0, it.Size, "baixando", "")
+			tracker.UpdateFile(it.RelPath, 0, it.Size, "running", "")
 			perr := fetchRemoteFileToPath(dlCtx, client, it.RemotePath, it.RelPath, rawPath, it.Size, true, dlOpts, tracker)
 			if perr != nil {
 				_ = os.Remove(rawPath)
@@ -736,7 +737,7 @@ func reencodeRemotePlanItems(ctx context.Context, client *anitsu.Client, plan *p
 			} else {
 				plan.Items[job.planIdx].LocalPath = job.rawPath
 			}
-			tracker.UpdateFile(it.RelPath, it.Size, it.Size, "pulado", "")
+			tracker.UpdateFile(it.RelPath, it.Size, it.Size, "skipped", "")
 			tracker.IncDoneFiles()
 			batch.Leave()
 			releaseSlot()
@@ -791,7 +792,7 @@ func streamSourceToRemote(ctx context.Context, client *anitsu.Client, plan paths
 
 	fail := func(err error) (StreamResult, error) {
 		if errors.Is(err, context.Canceled) {
-			tracker.SetStage(StageCancelled, "Transmissão cancelada")
+			tracker.SetStage(StageCancelled, i18n.T("Stream cancelled"))
 		} else {
 			tracker.SetError(err)
 		}
@@ -824,7 +825,7 @@ func streamSourceToRemote(ctx context.Context, client *anitsu.Client, plan paths
 	}
 	byMD5, err := to.Send(ctx, func(rcat func(io.Reader) error) error {
 		tracker.ResetTransferPhase(names, sizes, cipherSize)
-		tracker.SetStage(StageStreaming, cmp.Or(opts.Saying, fmt.Sprintf("Transmitindo %s -> %s", container, remoteTarget)))
+		tracker.SetStage(StageStreaming, cmp.Or(opts.Saying, i18n.F("Streaming %s -> %s", container, remoteTarget)))
 
 		pr, pw := io.Pipe()
 		streamCtx, streamCancel := context.WithCancel(ctx)
@@ -877,9 +878,9 @@ func streamSourceToRemote(ctx context.Context, client *anitsu.Client, plan paths
 	}
 	checked := ""
 	if byMD5 {
-		checked = ", MD5 conferido"
+		checked = i18n.T(", MD5 checked")
 	}
-	tracker.SetStage(StageDone, fmt.Sprintf("Upload criptografado concluído%s: %s", checked, remoteTarget))
+	tracker.SetStage(StageDone, i18n.F("Encrypted upload done%s: %s", checked, remoteTarget))
 	return res, nil
 }
 
@@ -921,7 +922,7 @@ func StreamPlanToWriter(
 	tw := tar.NewWriter(enc)
 	if indexHdr != nil {
 		if err := tw.WriteHeader(indexHdr); err != nil {
-			return fmt.Errorf("gravar índice PAX no tar: %w", err)
+			return i18n.Errorf("write the PAX index to the tar: %w", err)
 		}
 	}
 	copyBuf := make([]byte, 256*1024)
@@ -950,12 +951,12 @@ func StreamPlanToWriter(
 			if !tracker.WaitIfPaused(ctx.Done()) {
 				return context.Canceled
 			}
-			tracker.UpdateFile(it.RelPath, 0, it.Size, "baixando", "")
+			tracker.UpdateFile(it.RelPath, 0, it.Size, "running", "")
 		}
 
 		hdr := makeTarHeader(it, modTime)
 		if err := tw.WriteHeader(hdr); err != nil {
-			return fmt.Errorf("gravar cabeçalho tar %s: %w", it.RelPath, err)
+			return i18n.Errorf("write the tar header of %s: %w", it.RelPath, err)
 		}
 
 		if it.IsDir {
@@ -968,7 +969,7 @@ func StreamPlanToWriter(
 
 		if it.IsCover {
 			if _, err := tw.Write(it.CoverData); err != nil {
-				return fmt.Errorf("gravar capa %s no tar: %w", it.RelPath, err)
+				return i18n.Errorf("write cover %s to the tar: %w", it.RelPath, err)
 			}
 			if tracker != nil {
 				tracker.UpdateFile(it.RelPath, int64(len(it.CoverData)), int64(len(it.CoverData)), "ok", "")
@@ -989,25 +990,25 @@ func StreamPlanToWriter(
 		case it.LocalPath != "":
 			if err := streamLocalFileToTar(ctx, it, tw, copyBuf, tracker); err != nil {
 				if tracker != nil {
-					tracker.UpdateFile(it.RelPath, -1, it.Size, "erro", err.Error())
+					tracker.UpdateFile(it.RelPath, -1, it.Size, "error", err.Error())
 				}
-				return fmt.Errorf("enviar %s: %w", it.RelPath, err)
+				return i18n.Errorf("send %s: %w", it.RelPath, err)
 			}
 		case it.OpenStream != nil:
 			rc, oerr := it.OpenStream(ctx)
 			if oerr != nil {
 				if tracker != nil {
-					tracker.UpdateFile(it.RelPath, -1, it.Size, "erro", oerr.Error())
+					tracker.UpdateFile(it.RelPath, -1, it.Size, "error", oerr.Error())
 				}
-				return fmt.Errorf("abrir stream %s: %w", it.RelPath, oerr)
+				return i18n.Errorf("open stream %s: %w", it.RelPath, oerr)
 			}
 			serr := streamReaderToTar(ctx, it, rc, tw, copyBuf, tracker)
 			_ = rc.Close()
 			if serr != nil {
 				if tracker != nil {
-					tracker.UpdateFile(it.RelPath, -1, it.Size, "erro", serr.Error())
+					tracker.UpdateFile(it.RelPath, -1, it.Size, "error", serr.Error())
 				}
-				return fmt.Errorf("transmitir %s: %w", it.RelPath, serr)
+				return i18n.Errorf("stream %s: %w", it.RelPath, serr)
 			}
 		default:
 			var (
@@ -1036,9 +1037,9 @@ func StreamPlanToWriter(
 					failed = se.RelPath
 				}
 				if tracker != nil {
-					tracker.UpdateFile(failed, -1, 0, "erro", err.Error())
+					tracker.UpdateFile(failed, -1, 0, "error", err.Error())
 				}
-				return fmt.Errorf("transmitir %s: %w", failed, err)
+				return i18n.Errorf("stream %s: %w", failed, err)
 			}
 		}
 		if tracker != nil {
@@ -1048,10 +1049,10 @@ func StreamPlanToWriter(
 	}
 
 	if err := tw.Close(); err != nil {
-		return fmt.Errorf("finalizar tar: %w", err)
+		return i18n.Errorf("finish the tar: %w", err)
 	}
 	if err := enc.Close(); err != nil {
-		return fmt.Errorf("finalizar criptografia: %w", err)
+		return i18n.Errorf("finish the encryption: %w", err)
 	}
 	return nil
 }
@@ -1109,7 +1110,7 @@ func streamReaderToTar(
 		}
 	}
 	if written != it.Size {
-		return fmt.Errorf("tamanho incorreto lido de %s: %d != %d", it.RelPath, written, it.Size)
+		return i18n.Errorf("wrong size read from %s: %d != %d", it.RelPath, written, it.Size)
 	}
 	return nil
 }
@@ -1159,7 +1160,7 @@ func streamRemoteFileToTar(
 		_ = rr.Close()
 		if copyErr == nil {
 			if written != it.Size {
-				return fmt.Errorf("tamanho incorreto transmitido: %d != %d", written, it.Size)
+				return i18n.Errorf("wrong size streamed: %d != %d", written, it.Size)
 			}
 			return nil
 		}
@@ -1306,7 +1307,7 @@ func copySharedToTar(
 		}
 		if err != nil && written < it.Size {
 			if errors.Is(err, io.EOF) {
-				return written, fmt.Errorf("tamanho incorreto transmitido: %d != %d", written, it.Size)
+				return written, i18n.Errorf("wrong size streamed: %d != %d", written, it.Size)
 			}
 			return written, err
 		}
@@ -1351,7 +1352,7 @@ func streamRemoteSequentialToTar(
 				return err
 			}
 			if tracker != nil {
-				retryMsg = fmt.Sprintf("↻ Reconectando stream sequencial (%d/%d)…", consecutiveErrs, maxSeqErrs)
+				retryMsg = i18n.F("↻ Reconnecting sequential stream (%d/%d)…", consecutiveErrs, maxSeqErrs)
 				tracker.SetActivity(retryMsg)
 			}
 			SleepTransferBackoff(ctx, consecutiveErrs-1)
@@ -1360,14 +1361,14 @@ func streamRemoteSequentialToTar(
 		if written > 0 && resp.StatusCode != http.StatusPartialContent {
 			_ = resp.Body.Close()
 			reqCancel()
-			return errors.New("conexão interrompida durante stream sequencial e servidor não suportou Range para retomar")
+			return i18n.Error("the connection was cut during a sequential stream, and the server has no Range to resume it with")
 		}
 		if written > 0 {
 			// Bytes from any other offset would land in the tar unnoticed.
 			if crStart, ok := anitsu.ParseContentRangeStart(resp.Header.Get("Content-Range")); !ok || crStart != written {
 				_ = resp.Body.Close()
 				reqCancel()
-				return fmt.Errorf("Content-Range inesperado ao retomar stream (%s, esperado início %d)", resp.Header.Get("Content-Range"), written)
+				return i18n.Errorf("unexpected Content-Range when resuming the stream (%s, expected to start at %d)", resp.Header.Get("Content-Range"), written)
 			}
 		}
 		var readErr error
@@ -1426,10 +1427,10 @@ func streamRemoteSequentialToTar(
 				if readErr != nil {
 					return readErr
 				}
-				return fmt.Errorf("stream sequencial incompleto: %d/%d bytes", written, it.Size)
+				return i18n.Errorf("incomplete sequential stream: %d/%d bytes", written, it.Size)
 			}
 			if tracker != nil {
-				retryMsg = fmt.Sprintf("↻ Retomando stream (%d/%d)…", consecutiveErrs, maxSeqErrs)
+				retryMsg = i18n.F("↻ Resuming stream (%d/%d)…", consecutiveErrs, maxSeqErrs)
 				tracker.SetActivity(retryMsg)
 			}
 			SleepTransferBackoff(ctx, consecutiveErrs-1)
@@ -1438,7 +1439,7 @@ func streamRemoteSequentialToTar(
 	return nil
 }
 
-const gdriveChunkUploadMsg = "↑ Enviando chunk p/ Google Drive…"
+const gdriveChunkUploadMsg i18n.Text = "↑ Sending chunk to Google Drive…"
 
 type countingProgressWriter struct {
 	dst     io.Writer
@@ -1453,14 +1454,14 @@ func (w *countingProgressWriter) Write(p []byte) (int, error) {
 	if w.tracker != nil {
 		timer = time.AfterFunc(2*time.Second, func() {
 			flagged.Store(true)
-			w.tracker.SetActivity(gdriveChunkUploadMsg)
+			w.tracker.SetActivity(i18n.T(gdriveChunkUploadMsg))
 		})
 	}
 	n, err := w.dst.Write(p)
 	if timer != nil {
 		timer.Stop()
 		if flagged.Load() {
-			w.tracker.ClearActivity(gdriveChunkUploadMsg)
+			w.tracker.ClearActivity(i18n.T(gdriveChunkUploadMsg))
 		}
 	}
 	if n > 0 && w.tracker != nil {

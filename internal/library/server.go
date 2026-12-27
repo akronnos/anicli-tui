@@ -39,6 +39,7 @@ import (
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/library/smb"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/traffic"
@@ -79,8 +80,8 @@ type Options struct {
 	// may change while the library is on.
 	Sources func() Sources
 	OnBytes func(n int64)
-	// Watch follows what apps play, and has the folder "Continuar
-	// assistindo" list what is being watched (nil = neither).
+	// Watch follows what apps play, and has the folder "Continue
+	// watching" list what is being watched (nil = neither).
 	Watch *watch.Store
 	// CoverSongs puts the cover of their album inside the songs that have none
 	// (see player.Streams.CoverSongs).
@@ -116,10 +117,10 @@ type Server struct {
 // Start turns the library on until ctx ends or Close.
 func Start(ctx context.Context, opts Options) (*Server, error) {
 	if opts.Password == "" {
-		return nil, errors.New("a biblioteca precisa de uma senha")
+		return nil, i18n.Error("the library needs a password")
 	}
 	if opts.Sources == nil {
-		return nil, errors.New("a biblioteca não tem o que mostrar")
+		return nil, i18n.Error("the library has nothing to show")
 	}
 	if opts.Port == 0 {
 		opts.Port = DefaultPort
@@ -129,10 +130,10 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	}
 	ln, err := player.Listen(opts.Bind, opts.Port, opts.ShareIP)
 	if errors.Is(err, syscall.EADDRINUSE) {
-		return nil, fmt.Errorf("a porta %d já está em uso: a biblioteca está ligada em outra janela do anicli, ou outro programa usa essa porta (library_port muda)", opts.Port)
+		return nil, i18n.Errorf("port %d is taken: the library is on in another anicli window, or another program uses that port (library_port changes it)", opts.Port)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("ligar a biblioteca: %w", err)
+		return nil, i18n.Errorf("turn on the library: %w", err)
 	}
 	return serve(ctx, ln, opts), nil
 }
@@ -272,11 +273,11 @@ var publicClient = sync.OnceValue(func() *anitsu.Client { return anitsu.NewPubli
 // CheckPassword refuses the passwords that some apps would get wrong.
 func CheckPassword(p string) error {
 	if len(p) < 6 {
-		return errors.New("use pelo menos 6 caracteres")
+		return i18n.Error("use at least 6 characters")
 	}
 	for _, r := range p {
 		if !strings.ContainsRune("-_.", r) && (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') {
-			return fmt.Errorf("use só letras sem acento, números, - _ e . (alguns apps erram com %q)", r)
+			return i18n.Errorf("use only letters without accents, numbers, - _ and . (some apps get %q wrong)", r)
 		}
 	}
 	return nil
@@ -397,7 +398,7 @@ const allowed = "OPTIONS, GET, HEAD, PROPFIND"
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !s.signedIn(r) {
 		w.Header().Set("WWW-Authenticate", `Basic realm="aniCLI", charset="UTF-8"`)
-		http.Error(w, "usuário ou senha incorretos", http.StatusUnauthorized)
+		http.Error(w, i18n.T("wrong user or password"), http.StatusUnauthorized)
 		return
 	}
 	switch r.Method {
@@ -411,7 +412,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.get(w, r)
 	default:
 		w.Header().Set("Allow", allowed)
-		http.Error(w, "a biblioteca é só para leitura", http.StatusMethodNotAllowed)
+		http.Error(w, i18n.T("the library is read-only"), http.StatusMethodNotAllowed)
 	}
 }
 
@@ -490,13 +491,13 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request, c child) {
 		title = "aniCLI"
 	}
 	var b strings.Builder
-	b.WriteString(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">` +
+	b.WriteString(`<!DOCTYPE html><html lang="` + i18n.T("en##html") + `"><head><meta charset="utf-8">` +
 		`<meta name="viewport" content="width=device-width, initial-scale=1"><title>` + html.EscapeString(title) +
 		`</title><style>body{font-family:system-ui,sans-serif;margin:1rem;line-height:1.45}` +
 		`a{overflow-wrap:anywhere}ul{list-style:none;padding:0}li{margin:.6rem 0}small{color:#777}</style></head><body><h1>` +
 		html.EscapeString(title) + `</h1><ul>`)
 	if at != "" {
-		b.WriteString(`<li><a href="` + link(strings.TrimSuffix(path.Dir(at), "/")+"/") + `">↩ Voltar</a></li>`)
+		b.WriteString(i18n.F("<li><a href=\"%s\">↩ Back</a></li>", link(strings.TrimSuffix(path.Dir(at), "/")+"/")))
 	}
 	for _, k := range kids {
 		if k.dir {
@@ -506,7 +507,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request, c child) {
 		}
 	}
 	if len(kids) == 0 {
-		b.WriteString(`<li>Pasta vazia.</li>`)
+		b.WriteString(i18n.T("<li>Empty folder.</li>"))
 	}
 	b.WriteString(`</ul></body></html>`)
 	_, _ = io.WriteString(w, b.String())

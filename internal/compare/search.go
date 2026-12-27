@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mux"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
@@ -76,7 +77,7 @@ type SearchOptions struct {
 func Search(ctx context.Context, query string, opts SearchOptions) (found []Found, warnings []string, err error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
-		return nil, nil, errors.New("busca vazia")
+		return nil, nil, i18n.Error("empty search")
 	}
 	var (
 		wg               sync.WaitGroup

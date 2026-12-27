@@ -16,24 +16,25 @@ import (
 	"github.com/spf13/cobra"
 
 	"anicli-tui/internal/backup"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/releases"
 )
 
 func newSuggestCmd(asJSON *bool) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "suggest",
-		Aliases: []string{"sugestoes", "sugestões"},
-		Short:   "Sugere o que esperar, pelo que falta no seu backup",
-		Long: "Compara o backup com a sua lista do MAL, e sugere o que ele só tem em WEB ou em DVD,\n" +
-			"e o que acabou nos últimos 2 anos e não está nele. O que você largou fica de fora.\n" +
-			"De que foi feito cada episódio é o que o nome do arquivo ou da pasta diz: o que não\n" +
-			"diz nada não é sugerido. O backup é como foi lido da última vez: `anicli backup` lê\n" +
-			"de novo.\n\n" +
-			"  anicli releases suggest                  mostra as sugestões\n" +
-			"  anicli releases suggest add 1 3-5        espera o BD dessas\n" +
-			"  anicli releases suggest add all          de todas\n" +
-			"  anicli releases suggest rm 2             não sugere mais",
+		Use:   "suggest",
+		Short: i18n.T("Suggest what to wait for, by what your backup lacks"),
+		Long: i18n.T("Compares the backup with your MAL list, and suggests what it only has from WEB or DVD,\n" +
+			"and what ended in the last 2 years and isn't in it. What you dropped is left out.\n" +
+			"What each episode was made from is what the name of its file or folder says: what says\n" +
+			"nothing isn't suggested. The backup is as it was read last: `anicli backup` reads it\n" +
+			"again.\n" +
+			"\n" +
+			"  anicli releases suggest                  shows the suggestions\n" +
+			"  anicli releases suggest add 1 3-5        waits for the BD of these\n" +
+			"  anicli releases suggest add all          of all of them\n" +
+			"  anicli releases suggest rm 2             doesn't suggest it any more"),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			found, err := suggestions(cmd.Context(), cmd.ErrOrStderr(), *asJSON)
@@ -48,8 +49,8 @@ func newSuggestCmd(asJSON *bool) *cobra.Command {
 		},
 	}
 	add := &cobra.Command{
-		Use:   "add <n, n-n, mal:número ou all>",
-		Short: "Espera o BD do que foi sugerido",
+		Use:   i18n.T("add <n, n-n, mal:number or all>"),
+		Short: i18n.T("Wait for the BD of what was suggested"),
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, out := cmd.Context(), cmd.OutOrStdout()
@@ -62,21 +63,21 @@ func newSuggestCmd(asJSON *bool) *cobra.Command {
 			for i, w := range added {
 				ids[i] = w.ID
 				if !*asJSON {
-					fmt.Fprintf(out, "Esperando: %s\n", w.Name())
+					i18n.Fprintf(out, "Waiting for: %s\n", w.Name())
 				}
 			}
 			if len(ids) > 0 {
 				err = checkReleases(ctx, out, cmd.ErrOrStderr(), ids, *asJSON)
 			}
 			if failed != nil {
-				failed = fmt.Errorf("%d de %d não foram para a lista: %w", len(some)-len(added), len(some), failed)
+				failed = i18n.Errorf("%d of %d didn't go on the list: %w", len(some)-len(added), len(some), failed)
 			}
 			return errors.Join(failed, err)
 		},
 	}
 	rm := &cobra.Command{
-		Use:   "rm <n, n-n, mal:número ou all>",
-		Short: "Não sugere mais, neste e nos outros dispositivos",
+		Use:   i18n.T("rm <n, n-n, mal:number or all>"),
+		Short: i18n.T("Don't suggest it any more, on this and the other devices"),
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			some, err := pickSuggestions(cmd.Context(), cmd.ErrOrStderr(), args, *asJSON)
@@ -87,7 +88,7 @@ func newSuggestCmd(asJSON *bool) *cobra.Command {
 				return err
 			}
 			for _, s := range some {
-				fmt.Fprintf(cmd.OutOrStdout(), "%s: não será mais sugerido\n", s.Name)
+				i18n.Fprintf(cmd.OutOrStdout(), "%s: won't be suggested any more\n", s.Name)
 			}
 			return nil
 		},
@@ -105,35 +106,37 @@ func suggestions(ctx context.Context, warn io.Writer, quiet bool) ([]releases.Su
 	}
 	cs := backup.Known()
 	if len(cs) == 0 {
-		return nil, errors.New("o backup ainda não foi lido neste aparelho: `anicli backup` o lê")
+		return nil, i18n.Error("the backup wasn't read on this device yet: `anicli backup` reads it")
 	}
 	progress := newLineProgress(os.Stderr, quiet)
-	progress("Lendo a sua lista do MyAnimeList")
+	progress(i18n.T("Reading your MyAnimeList list"))
 	list, err := statsList(ctx)
 	progress("")
 	if errors.Is(err, mal.ErrNoSession) {
-		fmt.Fprintln(warn, "Aviso: sem o MyAnimeList conectado (`anicli mal login`), só dá para sugerir o que está no backup")
+		fmt.Fprintln(warn, i18n.T("Warning: without MyAnimeList connected (`anicli mal login`), only what is in the backup can be suggested"))
 	} else if err != nil { // most of them would be missing
-		return nil, fmt.Errorf("a sua lista do MyAnimeList não veio: %w", err)
+		return nil, i18n.Errorf("your MyAnimeList list didn't come: %w", err)
 	}
 	return releases.Suggest(backup.Identify(ctx, cs, matchingEntries(ctx, false), false).Report(list, nil), known, time.Now()), nil
 }
 
 func printSuggestions(out io.Writer, found []releases.Suggestion) {
 	if len(found) == 0 {
-		fmt.Fprintln(out, "Nada a sugerir: tudo o que acabou nos últimos 2 anos está no backup, em BD, ou você já decidiu.")
+		fmt.Fprintln(out, i18n.T("Nothing to suggest: all that ended in the last 2 years is in the backup, in BD, or you have decided already."))
 		return
 	}
 	for i, s := range found {
 		switch away := s.From == releases.Untold; {
 		case i == 0 && !away:
-			fmt.Fprintln(out, "No backup, sem BD:")
+			fmt.Fprintln(out, i18n.T("In the backup, without BD:"))
 		case away && (i == 0 || found[i-1].From != releases.Untold):
-			fmt.Fprintf(out, "%sFora do backup:\n", mark(i > 0, "\n"))
+			i18n.Fprintf(out, "%sNot in the backup:\n", mark(i > 0, "\n"))
 		}
 		fmt.Fprintf(out, "%2d. %s\n    %s\n", i+1, s.Name, s.Why())
 	}
-	fmt.Fprintln(out, "\nPara esperar: anicli releases suggest add 1 (ou 1 3-5, ou all)\nPara não sugerir mais: anicli releases suggest rm 1")
+	fmt.Fprintln(out, i18n.T("\n"+
+		"To wait: anicli releases suggest add 1 (or 1 3-5, or all)\n"+
+		"Not to suggest any more: anicli releases suggest rm 1"))
 }
 
 func writeSuggestions(out io.Writer, found []releases.Suggestion) error {
@@ -182,14 +185,14 @@ func pickAmong(found []releases.Suggestion, args []string) ([]releases.Suggestio
 		if m := reMALAnime.FindStringSubmatch(arg); m != nil {
 			i := slices.IndexFunc(found, func(s releases.Suggestion) bool { return strconv.FormatInt(s.MAL, 10) == m[1] })
 			if i < 0 {
-				return nil, fmt.Errorf("%s não está entre as sugestões", arg)
+				return nil, i18n.Errorf("%s isn't among the suggestions", arg)
 			}
 			picked[i] = true
 			continue
 		}
 		m := reFromTo.FindStringSubmatch(arg)
 		if m == nil {
-			return nil, fmt.Errorf("%q não é um número das sugestões, nem all", arg)
+			return nil, i18n.Errorf("%q isn't a number of the suggestions, nor all", arg)
 		}
 		from, _ := strconv.Atoi(m[1])
 		to := from
@@ -197,7 +200,7 @@ func pickAmong(found []releases.Suggestion, args []string) ([]releases.Suggestio
 			to, _ = strconv.Atoi(m[2])
 		}
 		if from < 1 || to < from || to > len(found) {
-			return nil, fmt.Errorf("%q não está entre as sugestões, que são %d (veja `anicli releases suggest`)", arg, len(found))
+			return nil, i18n.Errorf("%q isn't among the suggestions, which are %d (see `anicli releases suggest`)", arg, len(found))
 		}
 		for i := from; i <= to; i++ {
 			picked[i-1] = true
@@ -210,7 +213,7 @@ func pickAmong(found []releases.Suggestion, args []string) ([]releases.Suggestio
 		}
 	}
 	if len(out) == 0 {
-		return nil, errors.New("nada a sugerir")
+		return nil, i18n.Error("nothing to suggest")
 	}
 	return out, nil
 }

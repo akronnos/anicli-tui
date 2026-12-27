@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -15,6 +14,7 @@ import (
 
 	"anicli-tui/internal/childproc"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/i18n"
 )
 
 // PlaybackOptions configures random-access playback of entries inside a
@@ -67,7 +67,7 @@ func (p *Playback) Entries(selectors ...string) []crypto.TarEntryMeta {
 // per call keeps time-to-first-byte low when a player seeks.
 func (p *Playback) OpenEntryAt(ctx context.Context, e crypto.TarEntryMeta, off int64) (io.ReadCloser, error) {
 	if off < 0 || off > e.Size {
-		return nil, fmt.Errorf("offset %d fora do arquivo %q (%d bytes)", off, e.Path, e.Size)
+		return nil, i18n.Errorf("offset %d is outside the file %q (%d bytes)", off, e.Path, e.Size)
 	}
 	return p.c.openEntry(ctx, e, off, nil)
 }
@@ -114,12 +114,12 @@ func lsjsonStat(ctx context.Context, rcloneBin string, rcloneFlags []string, tar
 			return it, ctx.Err()
 		}
 		if msg := lastReason(stderr.String()); msg != "" {
-			return it, fmt.Errorf("rclone lsjson --stat falhou: %w (%s)", err, msg)
+			return it, i18n.Errorf("rclone lsjson --stat failed: %w (%s)", err, msg)
 		}
-		return it, fmt.Errorf("rclone lsjson --stat falhou: %w", err)
+		return it, i18n.Errorf("rclone lsjson --stat failed: %w", err)
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &it); err != nil {
-		return it, fmt.Errorf("decodificar stat do rclone: %w", err)
+		return it, i18n.Errorf("decode rclone's stat: %w", err)
 	}
 	return it, nil
 }
@@ -131,7 +131,7 @@ var withMD5 = []string{"--hash", "--hash-type", "md5"}
 func statRemotePath(ctx context.Context, rcloneBin string, rcloneFlags []string, target string, args ...string) (RemoteEntry, error) {
 	target = strings.TrimSpace(target)
 	if target == "" {
-		return RemoteEntry{}, errors.New("caminho vazio")
+		return RemoteEntry{}, i18n.Error("empty path")
 	}
 	if !IsRcloneRemotePath(target) {
 		info, err := os.Stat(target)

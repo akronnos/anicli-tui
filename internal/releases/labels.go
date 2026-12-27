@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/transfer"
 	"anicli-tui/internal/watch"
 )
@@ -14,11 +15,11 @@ import (
 func (w Wait) Status(now time.Time) string {
 	switch n := len(w.Out()); {
 	case w.State == Got:
-		return "Você já tem"
+		return i18n.T("You have it")
 	case n == 1:
-		return "Saiu"
+		return i18n.T("Out")
 	case n > 1:
-		return fmt.Sprintf("Saiu: %d lançamentos", n)
+		return i18n.F("Out: %d releases", n)
 	case len(w.Found) > 0:
 		var whys []string
 		for _, r := range w.Found {
@@ -26,29 +27,29 @@ func (w Wait) Status(now time.Time) string {
 				whys = append(whys, why)
 			}
 		}
-		return "Por enquanto: " + strings.Join(whys, "; ")
+		return i18n.F("For now: %s", strings.Join(whys, "; "))
 	case w.Checked.IsZero() && w.Trouble == "":
-		return "Ainda não foi procurado"
+		return i18n.T("Not looked for yet")
 	}
 	switch a, begins := w.Anime, w.Anime.begins(); {
 	case a.Year == 0:
-		return "Nada ainda, nem data de estreia"
+		return i18n.T("Nothing yet, not even a premiere date")
 	case begins.After(now) && a.Month == 0:
-		return fmt.Sprintf("Nada ainda: estreia em %d", a.Year)
+		return i18n.F("Nothing yet: premieres in %d", a.Year)
 	case begins.After(now):
-		return fmt.Sprintf("Nada ainda: estreia em %02d/%d", a.Month, a.Year)
+		return i18n.F("Nothing yet: premieres on %02d/%d", a.Month, a.Year)
 	}
-	return "Nada ainda"
+	return i18n.T("Nothing yet")
 }
 
 // Wants says what will do for w.
 func (w Wait) Wants() string {
 	out := "BD"
 	if w.Web {
-		out = "BD, ou WEB completo"
+		out = i18n.T("BD, or complete WEB")
 	}
 	if w.Every {
-		out += ", também disco, sem legendas ou em outro idioma"
+		out += i18n.T(", discs too, without subtitles or in another language")
 	}
 	if w.Words != "" {
 		out += " · " + w.Words
@@ -57,7 +58,7 @@ func (w Wait) Wants() string {
 }
 
 // About says what a release is, in short: "[DB] BD 1080p HEVC dual ·
-// 5.7 GiB · S:45 · há 3 dias".
+// 5.7 GiB · S:45 · 3 days ago".
 func (r Release) About(now time.Time) string {
 	t := r.Facts()
 	what := t.Label()

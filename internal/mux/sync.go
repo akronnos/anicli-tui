@@ -2,8 +2,6 @@ package mux
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"maps"
 	"math"
 	"path"
@@ -12,6 +10,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/avsync"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/transfer"
 )
@@ -74,7 +73,7 @@ func (j *Job) measure(ctx context.Context, opts Options) {
 	ffmpeg, err := transfer.ResolveFFmpeg(opts.FFmpegBin)
 	vinfo := j.info[j.pair.video]
 	if err == nil && len(vinfo.Audio) == 0 {
-		err = errors.New("o vídeo não tem áudio para comparar")
+		err = i18n.Error("the video has no audio to compare with")
 	}
 	for _, f := range files {
 		if ctx.Err() != nil {
@@ -154,21 +153,21 @@ func (b *specBuilder) checkSync(f *file) (held bool) {
 	name := f.name()
 	switch {
 	case m.err != nil:
-		j.note(fmt.Sprintf("não deu para medir a sincronia de %s: %v. Entra sem atraso", name, m.err))
+		j.note(i18n.F("couldn't measure the sync of %s: %v. It goes in without a delay", name, m.err))
 	case !m.res.Measured():
-		j.note(fmt.Sprintf("não deu para medir a sincronia de %s: o áudio não bateu com o do vídeo em ponto nenhum. Entra sem atraso", name))
+		j.note(i18n.F("couldn't measure the sync of %s: its audio didn't match the video's anywhere. It goes in without a delay", name))
 	case m.res.Change != nil:
 		c := m.res.Change
 		var why string
 		if c.Gradual {
 			first, last := m.res.Points[0], m.res.Points[len(m.res.Points)-1]
-			why = fmt.Sprintf("a sincronia de %s vai mudando aos poucos (%s aos %s, %s aos %s): a velocidade é outra",
+			why = i18n.F("the sync of %s drifts (%s at %s, %s at %s): its speed is another",
 				name, avsync.Seconds(first.Delay+m.shift), avsync.Clock(first.At), avsync.Seconds(last.Delay+m.shift), avsync.Clock(last.At))
 		} else {
-			why = fmt.Sprintf("a sincronia de %s muda entre %s e %s (de %s para %s): os cortes são diferentes",
+			why = i18n.F("the sync of %s changes between %s and %s (from %s to %s): they were cut differently",
 				name, avsync.Clock(c.After), avsync.Clock(c.Before), avsync.Seconds(c.From+m.shift), avsync.Seconds(c.To+m.shift))
 			if c.Again {
-				why += ", e muda de novo depois"
+				why += i18n.T(", and changes again later")
 			}
 		}
 		if j.cut == "" {
@@ -176,7 +175,7 @@ func (b *specBuilder) checkSync(f *file) (held bool) {
 		}
 		j.note(why)
 	case len(m.res.Points) == 1:
-		j.note(fmt.Sprintf("a sincronia de %s só bateu num ponto (aos %s): confira", name, avsync.Clock(m.res.Points[0].At)))
+		j.note(i18n.F("the sync of %s matched at a single point (at %s): check it", name, avsync.Clock(m.res.Points[0].At)))
 	default:
 		return true
 	}
@@ -189,7 +188,7 @@ func (b *specBuilder) checkSync(f *file) (held bool) {
 func (j *Job) DifferentCut() string { return j.cut }
 
 // Sync describes the delays measured from the audio for the tracks taken,
-// like "+1,25 s" or "áudio +1,25 s · legenda igual ao vídeo"; empty when
+// like "+1.25 s" or "audio +1.25 s · subtitle same as the video"; empty when
 // none was.
 func (j *Job) Sync() string {
 	var parts []string
@@ -210,7 +209,7 @@ func (j *Job) Sync() string {
 		var out []string
 		for _, d := range slices.Sorted(maps.Keys(ds)) {
 			if d == 0 {
-				out = append(out, "igual ao vídeo")
+				out = append(out, i18n.T("same as the video"))
 			} else {
 				out = append(out, avsync.Seconds(d.Seconds()))
 			}
@@ -231,7 +230,7 @@ func (j *Job) Sync() string {
 		out = strings.Join(parts, " · ")
 	}
 	if out != "" && j.cut != "" {
-		out += " (até a mudança)"
+		out += i18n.T(" (up to the change)")
 	}
 	return out
 }

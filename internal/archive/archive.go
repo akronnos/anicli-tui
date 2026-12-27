@@ -21,6 +21,7 @@ import (
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
@@ -83,7 +84,7 @@ func peekFile(ctx context.Context, target string, opts PeekOptions) (*ArchiveInd
 }
 
 // errNoIndex is of a container without an index of its own or in the cache.
-var errNoIndex = errors.New("o contêiner não tem índice")
+var errNoIndex = i18n.Error("the container has no index")
 
 // peekFromSource reads the index of the container behind src. If that means
 // going through its files, a request for each, worthWalking (if not nil) is
@@ -384,7 +385,7 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 		return RestoreResult{}, err
 	}
 	if err := os.MkdirAll(absDest, 0o755); err != nil {
-		return RestoreResult{}, fmt.Errorf("criar destino %s: %w", absDest, err)
+		return RestoreResult{}, i18n.Errorf("create destination %s: %w", absDest, err)
 	}
 
 	tracker := opts.Tracker
@@ -397,7 +398,7 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 	}
 	fail := func(err error) (RestoreResult, error) {
 		if errors.Is(err, context.Canceled) {
-			tracker.SetStage(transfer.StageCancelled, "Restauração cancelada")
+			tracker.SetStage(transfer.StageCancelled, i18n.T("Restore cancelled"))
 		} else {
 			tracker.SetError(err)
 		}
@@ -419,7 +420,7 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 			return fail(ctx.Err())
 		}
 		if lerr != nil {
-			tracker.Warn(fmt.Sprintf("não deu para ver se %s tem mais partes: %v", path.Base(target), lerr))
+			tracker.Warn(i18n.F("couldn't see whether %s has more parts: %v", path.Base(target), lerr))
 		}
 		throughIndex = len(parts) > 0 || lerr != nil && opts.Index.usable() && len(opts.Index.Parts) > 0
 	}
@@ -451,12 +452,12 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 				RcloneFlags: opts.RcloneFlags,
 				KnownSize:   opts.KnownSize,
 				OnEntry: func(count int, _ crypto.TarEntryMeta) {
-					tracker.SetActivity(fmt.Sprintf("Lendo índice: %d arquivo(s)…", count))
+					tracker.SetActivity(i18n.F("Reading index: %d file(s)…", count))
 				},
 			},
 			Index: opts.Index,
 			OnPeek: func() {
-				tracker.SetStage(transfer.StageScanning, fmt.Sprintf("Lendo índice de %s…", path.Base(target)))
+				tracker.SetStage(transfer.StageScanning, i18n.F("Reading the index of %s…", path.Base(target)))
 			},
 			listed: listed,
 		})
@@ -486,7 +487,7 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 	for n := 0; isReplaced(err) && ctx.Err() == nil && n < renewals; n++ {
 		// Its parts were joined, or it was sent again. It goes on from what is
 		// there now, and what was restored is skipped.
-		tracker.SetActivity("O contêiner mudou: abrindo de novo…")
+		tracker.SetActivity(i18n.T("The container changed: opening it again…"))
 		now, nerr := c.renewed(ctx)
 		if nerr != nil {
 			break
@@ -512,13 +513,13 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 		res.Bytes += extraBytes
 		res.Duration = time.Since(started)
 		if !opts.SuppressDoneStage {
-			kindLabel := "Restaurado"
+			kindLabel := i18n.T("Restored")
 			if res.Partial {
-				kindLabel = "Restauração parcial"
+				kindLabel = i18n.T("Partial restore")
 			}
-			msg := fmt.Sprintf("%s: %d arquivo(s) (%s)", kindLabel, res.Files, transfer.FormatBytes(res.Bytes))
+			msg := i18n.F("%s: %d file(s) (%s)", kindLabel, res.Files, transfer.FormatBytes(res.Bytes))
 			if res.Skipped > 0 {
-				msg += fmt.Sprintf(", %d pulado(s)", res.Skipped)
+				msg += i18n.F(", %d skipped", res.Skipped)
 			}
 			tracker.SetStage(transfer.StageDone, msg)
 		}
@@ -576,20 +577,20 @@ func openWhole(ctx context.Context, target, absDest string, opts RestoreOptions,
 		}
 	}
 	idx, err = peekFromSource(ctx, src, opts.Password, started, func(count int, _ crypto.TarEntryMeta) {
-		tracker.SetActivity(fmt.Sprintf("Lendo índice: %d arquivo(s)…", count))
+		tracker.SetActivity(i18n.F("Reading index: %d file(s)…", count))
 	}, func(first string) bool {
 		if src.localFile != nil {
 			return true
 		}
 		// Whether it fits after all, or what does, takes knowing the files.
 		if opts.WhatFits || !transfer.RoomAt(absDest).Fits(src.Size()+opts.Also) {
-			tracker.SetStage(transfer.StageScanning, fmt.Sprintf("Lendo índice de %s…", src.Name()))
+			tracker.SetStage(transfer.StageScanning, i18n.F("Reading the index of %s…", src.Name()))
 			return true
 		}
 		if root, _, _ := strings.Cut(strings.TrimPrefix(first, "./"), "/"); root != "" && !opts.Force {
 			if p, err := crypto.SafeJoinExtract(absDest, root); err == nil {
 				if _, err := os.Stat(p); err == nil {
-					tracker.SetStage(transfer.StageScanning, fmt.Sprintf("Lendo índice de %s…", src.Name()))
+					tracker.SetStage(transfer.StageScanning, i18n.F("Reading the index of %s…", src.Name()))
 					return true
 				}
 			}
@@ -615,7 +616,7 @@ func restoreStreamed(
 	fail func(error) (RestoreResult, error),
 ) (RestoreResult, error) {
 	tracker.SetTotalBytes(src.Size())
-	tracker.SetStage(transfer.StageRunning, fmt.Sprintf("Restaurando %s -> %s", src.Name(), absDest))
+	tracker.SetStage(transfer.StageRunning, i18n.F("Restoring %s -> %s", src.Name(), absDest))
 
 	stream, err := src.OpenRangeStream(ctx, 0, src.Size(), tracker)
 	if err != nil {
@@ -653,7 +654,7 @@ func restoreStreamed(
 		return fail(closeErr)
 	}
 
-	doneMsg := fmt.Sprintf("Restaurado: %d arquivo(s) (%s)", stats.Files, transfer.FormatBytes(stats.Bytes))
+	doneMsg := i18n.F("Restored: %d file(s) (%s)", stats.Files, transfer.FormatBytes(stats.Bytes))
 	if opts.SuppressDoneStage {
 		tracker.SetActivity(doneMsg)
 	} else {
@@ -740,7 +741,7 @@ func restorePartial(
 	idx := c.Index
 	selected := FilterEntries(idx.Entries, opts.SelectPaths)
 	if len(selected) == 0 && len(opts.SelectPaths) > 0 {
-		return fail(errors.New("nenhum arquivo no contêiner corresponde à seleção informada"))
+		return fail(i18n.Error("no file in the container matches the given selection"))
 	}
 
 	var emptyRestoreDirs []string
@@ -780,7 +781,7 @@ func restorePartial(
 		sizes[i] = e.Size
 	}
 	tracker.InitFiles(names, sizes)
-	tracker.SetStage(transfer.StageRunning, fmt.Sprintf("Restaurando %d/%d arquivo(s) -> %s", len(selected), idx.TotalFiles, absDest))
+	tracker.SetStage(transfer.StageRunning, i18n.F("Restoring %d/%d file(s) -> %s", len(selected), idx.TotalFiles, absDest))
 
 	// Skip already-restored files unless Force is set. When Reencode.Enabled,
 	// split remaining videos into direct loopback HTTP transcode vs direct extraction.
@@ -840,7 +841,7 @@ func restorePartial(
 					opts.Reencode.Shrink.Add(e.Size, info.Size())
 					skippedCount++
 					tracker.AddPresent(e.Size)
-					tracker.UpdateFile(outRel, e.Size, e.Size, "pulado", "")
+					tracker.UpdateFile(outRel, e.Size, e.Size, "skipped", "")
 					tracker.IncDoneFiles()
 					continue
 				}
@@ -851,14 +852,14 @@ func restorePartial(
 					transfer.DecideLocalReencode(ctx, dest, opts.Reencode).SkipAll {
 					skippedCount++
 					tracker.AddPresent(e.Size)
-					tracker.UpdateFile(outRel, e.Size, e.Size, "pulado", "")
+					tracker.UpdateFile(outRel, e.Size, e.Size, "skipped", "")
 					tracker.IncDoneFiles()
 					continue
 				}
 			} else if info, serr := os.Stat(dest); serr == nil && !info.IsDir() && info.Size() == e.Size {
 				skippedCount++
 				tracker.AddPresent(e.Size)
-				tracker.UpdateFile(outRel, e.Size, e.Size, "pulado", "")
+				tracker.UpdateFile(outRel, e.Size, e.Size, "skipped", "")
 				tracker.IncDoneFiles()
 				continue
 			}
@@ -960,7 +961,7 @@ func restorePartial(
 			if dec.SkipAll {
 				closeHTTP()
 				codecTag := transfer.FormatSkippedCodecsSummary([]string{dec.DetectedCodec}, opts.Reencode)
-				tracker.SetActivity(fmt.Sprintf("ffmpeg: pulado (%s em %s)", filepath.Base(dest), codecTag))
+				tracker.SetActivity(i18n.F("ffmpeg: skipped (%s is %s)", filepath.Base(dest), codecTag))
 				// Extract original file directly without re-encoding.
 				todo = append(todo, e)
 				continue
@@ -983,7 +984,7 @@ func restorePartial(
 					return fail(encErr)
 				}
 				// Fallback to single temporary .src extraction on this entry.
-				tracker.SetActivity("ffmpeg: entrada HTTP falhou, extraindo temporário...")
+				tracker.SetActivity(i18n.T("ffmpeg: HTTP input failed, extracting a temporary file..."))
 				rawReencMap[e.Path] = e
 				todo = append(todo, e)
 				continue
@@ -1084,7 +1085,7 @@ func restorePartial(
 			if gap := e.DataOffset - cursor; gap > 0 {
 				if _, err := io.CopyN(io.Discard, subDec, gap); err != nil {
 					_ = rawStream.Close()
-					return fail(fmt.Errorf("avançar intervalo tar antes de %s: %w", e.Path, err))
+					return fail(i18n.Errorf("skip the tar range before %s: %w", e.Path, err))
 				}
 				cursor += gap
 			}
@@ -1113,7 +1114,7 @@ func restorePartial(
 			if needsRawReenc {
 				extractDest = transfer.ReencodeOutputLocalPath(dest) + ".src"
 			}
-			tracker.UpdateFile(outRel, 0, e.Size, "baixando", "")
+			tracker.UpdateFile(outRel, 0, e.Size, "running", "")
 			partPath := extractDest + ".part"
 			f, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 			if err != nil {
@@ -1166,7 +1167,7 @@ func restorePartial(
 			if writeErr != nil {
 				_ = os.Remove(partPath)
 				_ = rawStream.Close()
-				return fail(fmt.Errorf("restaurar %s: %w", e.Path, writeErr))
+				return fail(i18n.Errorf("restore %s: %w", e.Path, writeErr))
 			}
 			if !e.ModTime.IsZero() {
 				_ = os.Chtimes(partPath, e.ModTime, e.ModTime)
@@ -1188,7 +1189,7 @@ func restorePartial(
 						return fail(err)
 					}
 					codecTag := transfer.FormatSkippedCodecsSummary([]string{dec.DetectedCodec}, opts.Reencode)
-					tracker.SetActivity(fmt.Sprintf("ffmpeg: pulado (%s em %s)", filepath.Base(dest), codecTag))
+					tracker.SetActivity(i18n.F("ffmpeg: skipped (%s is %s)", filepath.Base(dest), codecTag))
 					restoredFiles++
 					restoredBytes += written
 					tracker.UpdateFile(e.Path, e.Size, e.Size, "ok", "")
@@ -1267,13 +1268,13 @@ func restorePartial(
 		return res, noRoom(leftOut)
 	}
 
-	kindLabel := "completa"
+	kindLabel := i18n.T("Full")
 	if len(opts.SelectPaths) > 0 {
-		kindLabel = "parcial"
+		kindLabel = i18n.T("Partial")
 	}
-	msg := fmt.Sprintf("Restauração %s: %d arquivo(s) (%s)", kindLabel, restoredFiles, transfer.FormatBytes(restoredBytes))
+	msg := i18n.F("%s restore: %d file(s) (%s)", kindLabel, restoredFiles, transfer.FormatBytes(restoredBytes))
 	if skippedCount > 0 {
-		msg += fmt.Sprintf(", %d pulado(s)", skippedCount)
+		msg += i18n.F(", %d skipped", skippedCount)
 	}
 	if opts.SuppressDoneStage {
 		tracker.SetActivity(msg)
@@ -1406,7 +1407,7 @@ func downloadPlanExtrasLocal(
 	}
 
 	if tracker != nil {
-		tracker.SetActivity("Verificando capas e OSTs para anime restaurado…")
+		tracker.SetActivity(i18n.T("Looking for covers and OSTs of the restored anime…"))
 	}
 	extrasPlan := transfer.AttachExtrasForRoots(ctx, paths.Plan{}, roots, hintsByRoot, transfer.PlanExtrasOptions{
 		Client:        client,
@@ -1441,9 +1442,9 @@ func downloadPlanExtrasLocal(
 	}
 
 	if tracker != nil {
-		tracker.SetActivity(fmt.Sprintf("Baixando %d arquivo(s) de capa/OST…", len(filtered.Items)))
+		tracker.SetActivity(i18n.F("Downloading %d cover/OST file(s)…", len(filtered.Items)))
 	}
-	dlTracker := transfer.NewTracker("Capa/OST", nil)
+	dlTracker := transfer.NewTracker(i18n.T("Cover/OST"), nil)
 	if err := transfer.DownloadLocal(ctx, client, filtered, transfer.LocalDownloadOptions{
 		DestDir:     absDest,
 		Threads:     threads,
@@ -1451,7 +1452,7 @@ func downloadPlanExtrasLocal(
 		Tracker:     dlTracker,
 		WhatFits:    true,
 	}); err != nil && ctx.Err() == nil && tracker != nil {
-		tracker.Warn("Capa/OST parcial: " + err.Error())
+		tracker.Warn(i18n.F("Cover/OST in part: %s", err))
 	}
 
 	var extraFiles int
@@ -1565,7 +1566,7 @@ const (
 
 func inspectReaderAtMedia(ctx context.Context, ra io.ReaderAt, targetPath string, totalSize, blockSize int64, ffprobeBin string) (inspect.VideoInfo, error) {
 	if totalSize <= 0 {
-		return inspect.VideoInfo{}, fmt.Errorf("arquivo %q vazio ou tamanho desconhecido", targetPath)
+		return inspect.VideoInfo{}, i18n.Errorf("file %q is empty, or its size is unknown", targetPath)
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
@@ -1619,9 +1620,9 @@ func pickInspectArchiveEntry(entries []crypto.TarEntryMeta, selector string) (*c
 	}
 	if len(matched) == 0 {
 		if cleanSel == "" {
-			return nil, inspect.SizeSummary{}, errors.New("contêiner remoto vazio")
+			return nil, inspect.SizeSummary{}, i18n.Error("empty remote container")
 		}
-		return nil, inspect.SizeSummary{}, fmt.Errorf("nenhum arquivo correspondente a %q no contêiner", cleanSel)
+		return nil, inspect.SizeSummary{}, i18n.Errorf("no file matches %q in the container", cleanSel)
 	}
 
 	var sum inspect.SizeSummary
@@ -1653,12 +1654,12 @@ func pickInspectArchiveEntry(entries []crypto.TarEntryMeta, selector string) (*c
 		e := matched[0]
 		return &e, sum, nil
 	}
-	return nil, sum, fmt.Errorf("nenhum vídeo encontrado em %q (%d arquivo(s))", nonEmptyArchiveSel(cleanSel), len(matched))
+	return nil, sum, i18n.Errorf("no video found in %q (%d file(s))", nonEmptyArchiveSel(cleanSel), len(matched))
 }
 
 func nonEmptyArchiveSel(s string) string {
 	if s == "" {
-		return "(raiz do contêiner)"
+		return i18n.T("(root of the container)")
 	}
 	return s
 }

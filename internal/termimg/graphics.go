@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/base64"
-	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"math"
 	"strconv"
 	"strings"
+
+	"anicli-tui/internal/i18n"
 )
 
 // ---------------------------------------------------------------------------
@@ -44,7 +45,7 @@ func (p Protocol) String() string {
 	case ProtoKitty:
 		return "Kitty"
 	}
-	return "nenhum"
+	return "none"
 }
 
 // ParseProtocol maps a protocol name (any case: "sixel", "iterm2", "kitty")
@@ -91,7 +92,7 @@ func (g *Graphic) Size() int {
 }
 
 // ErrBadBox reports a cell box or cell size EncodeGraphic cannot use.
-var ErrBadBox = errors.New("tamanho de imagem inválido")
+var ErrBadBox = i18n.Error("invalid image size")
 
 // maxGraphicPixels bounds the pixel box of one graphic (a 4K screen's worth).
 const maxGraphicPixels = 3840 * 2160

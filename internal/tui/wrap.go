@@ -8,6 +8,8 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+
+	"anicli-tui/internal/i18n"
 )
 
 // Text that says something (messages, labels, hints, errors) goes on to the
@@ -217,7 +219,7 @@ func fitHint(hint string, w int) string {
 	if ansi.StringWidth(hint) <= w {
 		return hint
 	}
-	hint = strings.NewReplacer("[Espaço]", "␣", "[Enter]", "↵", "Enter", "↵", "Ctrl+", "^", "[", "", "]", "").Replace(hint)
+	hint = strings.NewReplacer("["+i18n.T("Space")+"]", "␣", "[Enter]", "↵", "Enter", "↵", "Ctrl+", "^", "[", "", "]", "").Replace(hint)
 	sep := " · "
 	if !strings.Contains(hint, sep) {
 		sep = " "
@@ -257,7 +259,7 @@ func shortExample(s string, w int) string {
 	if w <= 0 || ansi.StringWidth(s) <= w {
 		return s
 	}
-	for _, sep := range []string{" (", " — ", " ou "} {
+	for _, sep := range []string{" (", " — ", i18n.T(" or ")} {
 		head, _, ok := strings.Cut(s, sep)
 		if !ok {
 			continue

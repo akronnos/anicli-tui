@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
@@ -55,10 +56,10 @@ func (t TrackSource) delay(src int) time.Duration {
 	return t.Delays[min(src, len(t.Delays))-1]
 }
 
-// check validates the delays of a role ("áudio", "legenda").
+// check validates the delays of a role ("audio", "subtitle").
 func (t TrackSource) check(role string) error {
 	if n := len(Sources(t.Targets)); len(t.Delays) > 1 && len(t.Delays) != n {
-		return fmt.Errorf("%d atrasos para %d fonte(s) de %s: informe um só, ou um por fonte", len(t.Delays), n, role)
+		return i18n.Errorf("%d delays for %d source(s) of %s: give one, or one per source", len(t.Delays), n, role)
 	}
 	return nil
 }
@@ -177,12 +178,12 @@ func (j *Job) Size() int64 {
 // Prepare finds the files behind the targets and pairs them by episode.
 func Prepare(ctx context.Context, opts Options) (_ *Plan, err error) {
 	if len(opts.Video) == 0 {
-		return nil, errors.New("informe de onde vem o vídeo (--video)")
+		return nil, i18n.Error("say where the video comes from (--video)")
 	}
 	if len(opts.Audio.Targets) == 0 && len(opts.Subs.Targets) == 0 {
-		return nil, errors.New("informe de onde vem o áudio (--audio) e/ou a legenda (--subs)")
+		return nil, i18n.Error("say where the audio (--audio) and/or the subtitles (--subs) come from")
 	}
-	if err := errors.Join(opts.Audio.check("áudio"), opts.Subs.check("legenda")); err != nil {
+	if err := errors.Join(opts.Audio.check(i18n.T("audio")), opts.Subs.check(i18n.T("subtitle"))); err != nil {
 		return nil, err
 	}
 	if _, err := transfer.ResolveFFmpeg(opts.FFmpegBin); err != nil {
@@ -195,7 +196,7 @@ func Prepare(ctx context.Context, opts Options) (_ *Plan, err error) {
 		}
 	}()
 	if p.tmpDir, _, err = transfer.CreateReencodeTempDir(p.tempOptions(), "anicli-mux-"); err != nil {
-		return nil, fmt.Errorf("criar pasta temporária: %w", err)
+		return nil, i18n.Errorf("create temporary folder: %w", err)
 	}
 
 	res := p.resolveOptions()
@@ -236,7 +237,7 @@ func Prepare(ctx context.Context, opts Options) (_ *Plan, err error) {
 				}
 			}
 			if !found {
-				err := fmt.Errorf("fonte de %s: não há %s em %s", role, wants, src)
+				err := i18n.Errorf("source of %s: there is no %s in %s", role, wants, src)
 				if !optional {
 					return nil, err
 				}
@@ -248,7 +249,7 @@ func Prepare(ctx context.Context, opts Options) (_ *Plan, err error) {
 
 	var videos []*file
 	for _, raw := range opts.Video {
-		files, err := open([]string{raw}, "vídeo", "nenhum vídeo", false, player.IsVideo)
+		files, err := open([]string{raw}, i18n.T("video"), i18n.T("no video"), false, player.IsVideo)
 		if err != nil {
 			return nil, err
 		}
@@ -272,11 +273,11 @@ func Prepare(ctx context.Context, opts Options) (_ *Plan, err error) {
 		}
 		return r, nil
 	}
-	audio, err := sources(transfer.MuxAudio, opts.Audio, "vídeo nem áudio", func(n string) bool { return player.IsVideo(n) || player.IsAudio(n) })
+	audio, err := sources(transfer.MuxAudio, opts.Audio, i18n.T("video or audio"), func(n string) bool { return player.IsVideo(n) || player.IsAudio(n) })
 	if err != nil {
 		return nil, err
 	}
-	subs, err := sources(transfer.MuxSubtitle, opts.Subs, "legenda nem vídeo", func(n string) bool { return player.IsVideo(n) || isSubtitleName(n) })
+	subs, err := sources(transfer.MuxSubtitle, opts.Subs, i18n.T("subtitles or video"), func(n string) bool { return player.IsVideo(n) || isSubtitleName(n) })
 	if err != nil {
 		return nil, err
 	}
@@ -637,11 +638,11 @@ func (p *Plan) Analyze(ctx context.Context) error {
 		done int
 		sem  = make(chan struct{}, analyzeParallel)
 	)
-	what := "Lendo as faixas"
+	what := i18n.T("Reading the tracks")
 	if p.opts.Sync {
-		what = "Lendo as faixas e medindo a sincronia"
+		what = i18n.T("Reading the tracks and measuring the sync")
 	}
-	p.opts.status(fmt.Sprintf("%s de %d episódio(s)...", what, len(p.Jobs)))
+	p.opts.status(i18n.F("%s of %d episode(s)...", what, len(p.Jobs)))
 	for _, j := range p.Jobs {
 		wg.Add(1)
 		go func() {
@@ -657,7 +658,7 @@ func (p *Plan) Analyze(ctx context.Context) error {
 			}
 			mu.Lock()
 			done++
-			p.opts.status(fmt.Sprintf("%s: %d/%d episódio(s)...", what, done, len(p.Jobs)))
+			p.opts.status(i18n.F("%s: %d/%d episode(s)...", what, done, len(p.Jobs)))
 			mu.Unlock()
 		}()
 	}

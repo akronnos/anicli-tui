@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -18,6 +17,7 @@ import (
 
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/filelock"
+	"anicli-tui/internal/i18n"
 )
 
 // Flow is how much went one way.
@@ -151,7 +151,7 @@ type stored struct {
 func decode(data []byte) (in stored, err error) {
 	if len(data) > 0 {
 		if err = json.Unmarshal(data, &in); err != nil {
-			err = fmt.Errorf("as estatísticas estão ilegíveis: %w", err)
+			err = i18n.Errorf("the statistics can't be read: %w", err)
 		}
 	}
 	for date, of := range in.Days {

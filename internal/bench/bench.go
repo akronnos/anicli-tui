@@ -20,6 +20,7 @@ import (
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/childproc"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
@@ -142,7 +143,7 @@ func RunOffline(ctx context.Context, sizeMB int, rcloneBin string, onStep func(s
 	// 1. Pure OpenSSL AES-256-CBC streaming throughput across write chunk sizes.
 	for _, bufKB := range []int{64, 256, 1024} {
 		if onStep != nil {
-			onStep(fmt.Sprintf("Benchmark AES-256-CBC (buffer %d KiB)...", bufKB))
+			onStep(i18n.F("AES-256-CBC benchmark (buffer %d KiB)...", bufKB))
 		}
 		start := time.Now()
 		ew, err := crypto.NewEncryptWriter(io.Discard, pass)
@@ -194,7 +195,7 @@ func RunOffline(ctx context.Context, sizeMB int, rcloneBin string, onStep func(s
 			return rep, ctx.Err()
 		}
 		if onStep != nil {
-			onStep(fmt.Sprintf("Benchmark download HTTP Range (%d threads)...", threads))
+			onStep(i18n.F("HTTP Range download benchmark (%d threads)...", threads))
 		}
 		destDir := filepath.Join(tmpDir, fmt.Sprintf("dl-%d", threads))
 		plan := paths.BuildPlan([]paths.PlannedItem{
@@ -236,7 +237,7 @@ func RunOffline(ctx context.Context, sizeMB int, rcloneBin string, onStep func(s
 		}
 		threads, ramMB := cfg[0], cfg[1]
 		if onStep != nil {
-			onStep(fmt.Sprintf("Benchmark stream RAM (%dT, %d MiB RAM)...", threads, ramMB))
+			onStep(i18n.F("RAM stream benchmark (%dT, %d MiB RAM)...", threads, ramMB))
 		}
 		plan := paths.BuildPlan([]paths.PlannedItem{
 			{RemotePath: "Animes/Bench/video.mkv", Size: totalBytes},
@@ -268,7 +269,7 @@ func RunOffline(ctx context.Context, sizeMB int, rcloneBin string, onStep func(s
 	// 4. End-to-end local rclone rcat pipe throughput if rclone is installed.
 	if _, err := exec.LookPath(rcloneBin); err == nil {
 		if onStep != nil {
-			onStep("Benchmark fim-a-fim com rclone rcat local...")
+			onStep(i18n.T("End-to-end benchmark with rclone rcat to a local folder..."))
 		}
 		rcloneDir := filepath.Join(tmpDir, "rclone-out")
 		_ = os.MkdirAll(rcloneDir, 0o755)
@@ -328,7 +329,7 @@ func RunLive(ctx context.Context, opts LiveOptions) (LiveReport, error) {
 	if opts.Client != nil && strings.TrimSpace(opts.RemoteFile) != "" {
 		pr, err := opts.Client.Probe(ctx, opts.RemoteFile)
 		if err != nil {
-			return rep, fmt.Errorf("probe arquivo de teste %q: %w", opts.RemoteFile, err)
+			return rep, i18n.Errorf("probe test file %q: %w", opts.RemoteFile, err)
 		}
 		window := int64(dlMB) * 1024 * 1024
 		if pr.Total < window {
@@ -346,7 +347,7 @@ func RunLive(ctx context.Context, opts LiveOptions) (LiveReport, error) {
 		}
 		if warmBytes > 0 {
 			if onStep != nil {
-				onStep("Aquecendo conexão Anitsu (2 MiB)...")
+				onStep(i18n.T("Warming up the Anitsu connection (2 MiB)..."))
 			}
 			wrr := transfer.NewOrderedRangeReader(ctx, opts.Client, opts.RemoteFile, warmBytes, 1, warmBytes, 8*1024*1024, nil)
 			_, _ = io.Copy(io.Discard, wrr)
@@ -376,7 +377,7 @@ func RunLive(ctx context.Context, opts LiveOptions) (LiveReport, error) {
 				return rep, ctx.Err()
 			}
 			if onStep != nil {
-				onStep(fmt.Sprintf("Anitsu live (%d MiB, %d threads, bloco %d MiB)...", rep.DownloadMB, threads, chunkBytes/(1024*1024)))
+				onStep(i18n.F("Anitsu live (%d MiB, %d threads, %d MiB blocks)...", rep.DownloadMB, threads, chunkBytes/(1024*1024)))
 			}
 			ramBudget := int64(threads) * chunkBytes * 2
 			if ramBudget < 64*1024*1024 {
@@ -387,7 +388,7 @@ func RunLive(ctx context.Context, opts LiveOptions) (LiveReport, error) {
 			n, copyErr := io.Copy(io.Discard, rr)
 			_ = rr.Close()
 			if copyErr != nil {
-				return rep, fmt.Errorf("download live (%d threads): %w", threads, copyErr)
+				return rep, i18n.Errorf("live download (%d threads): %w", threads, copyErr)
 			}
 			dur := time.Since(start)
 			rate := mbps(n, dur)
@@ -405,7 +406,7 @@ func RunLive(ctx context.Context, opts LiveOptions) (LiveReport, error) {
 	// B. Real rclone Google Drive chunk-size upload test (auto-cleans temp file AFTER stopping timer).
 	if strings.TrimSpace(opts.RemoteDir) != "" {
 		if _, err := exec.LookPath(rcloneBin); err != nil {
-			return rep, fmt.Errorf("rclone não encontrado: %w", err)
+			return rep, i18n.Errorf("rclone not found: %w", err)
 		}
 		testBytes := int64(upMB) * 1024 * 1024
 		payload := makePatternData(testBytes)
@@ -417,7 +418,7 @@ func RunLive(ctx context.Context, opts LiveOptions) (LiveReport, error) {
 				return rep, ctx.Err()
 			}
 			if onStep != nil {
-				onStep(fmt.Sprintf("rclone upload live (%d MiB, chunk %s)...", upMB, chunk))
+				onStep(i18n.F("rclone live upload (%d MiB, chunk %s)...", upMB, chunk))
 			}
 			name := fmt.Sprintf(".anicli-bench-%d-%s.tar.enc", time.Now().UnixNano(), chunk)
 			target := transfer.JoinRclonePath(opts.RemoteDir, name)
@@ -450,7 +451,7 @@ func RunLive(ctx context.Context, opts LiveOptions) (LiveReport, error) {
 			if err := childproc.Start(cmd); err != nil {
 				_ = pr.Close()
 				_ = pw.Close()
-				return rep, fmt.Errorf("iniciar rclone: %w", err)
+				return rep, i18n.Errorf("start rclone: %w", err)
 			}
 
 			var werr error
@@ -509,7 +510,7 @@ func RunLive(ctx context.Context, opts LiveOptions) (LiveReport, error) {
 				return rep, werr
 			}
 			if cmdErr != nil {
-				return rep, fmt.Errorf("rclone upload chunk %s falhou: %w (%s)", chunk, cmdErr, strings.TrimSpace(stderr.String()))
+				return rep, i18n.Errorf("rclone upload chunk %s failed: %w (%s)", chunk, cmdErr, strings.TrimSpace(stderr.String()))
 			}
 			rate := mbps(cipherSize, dur)
 			rates = append(rates, rate)

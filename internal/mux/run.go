@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
@@ -67,7 +68,7 @@ func (p *Plan) Download(ctx context.Context, opts DownloadOptions) (Result, erro
 		dst, earlier := j.destination(opts.DestDir)
 		if earlier != "" && !opts.Force {
 			res.Skipped = append(res.Skipped, earlier)
-			p.finish(j, tracker, "pulado", "")
+			p.finish(j, tracker, "skipped", "")
 			tracker.RenameFile(j.Rel, path.Join(path.Dir(j.Rel), filepath.Base(earlier)))
 			continue
 		}
@@ -99,7 +100,7 @@ func (p *Plan) Download(ctx context.Context, opts DownloadOptions) (Result, erro
 				err = noRoom()
 			}
 			res.Failed = append(res.Failed, Failure{Name: j.Rel, Err: err})
-			p.finish(j, tracker, "erro", err.Error())
+			p.finish(j, tracker, "error", err.Error())
 			if transfer.IsNoSpaceError(err) {
 				return res, stop(tracker, err)
 			}
@@ -114,9 +115,9 @@ func (p *Plan) Download(ctx context.Context, opts DownloadOptions) (Result, erro
 		tracker.RenameFile(j.Rel, path.Join(path.Dir(j.Rel), filepath.Base(dst)))
 	}
 	p.saveCovers(ctx, opts.DestDir)
-	done := fmt.Sprintf("%d episódio(s) mesclado(s)", len(res.Files))
+	done := i18n.F("%d episode(s) merged", len(res.Files))
 	if n := len(res.Skipped); n > 0 {
-		done += fmt.Sprintf(", %d já existia(m)", n)
+		done += i18n.F(", %d already there", n)
 	}
 	tracker.SetStage(transfer.StageDone, done)
 	return res, nil
@@ -355,7 +356,7 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 		return fail(err)
 	}
 	if len(p.Jobs) == 0 {
-		return fail(errors.New("nenhum episódio para mesclar"))
+		return fail(i18n.Error("no episode to merge"))
 	}
 	for _, j := range p.Jobs {
 		if j.Err != nil {
@@ -401,14 +402,14 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 		if uploaded != nil {
 			if earlier := j.UploadedAs(uploaded); earlier != "" {
 				present++
-				p.finish(j, tracker, "pulado", "")
+				p.finish(j, tracker, "skipped", "")
 				tracker.RenameFile(j.Rel, earlier)
 				continue
 			}
 		}
 		batch.Next().There = j.onDisk
 		if err := batch.Watch(tracker); err != nil {
-			return fail(fmt.Errorf("%w (nada foi enviado)", err))
+			return fail(i18n.Errorf("%w (nothing was sent)", err))
 		}
 		out := filepath.Join(p.tmpDir, fmt.Sprintf("mux-%d.mkv", i))
 		var it paths.PlannedItem
@@ -430,7 +431,7 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 			if ctx.Err() != nil {
 				err = ctx.Err()
 			} else {
-				err = fmt.Errorf("%s: %w (nada foi enviado)", j.Rel, err)
+				err = i18n.Errorf("%s: %w (nothing was sent)", j.Rel, err)
 			}
 			return fail(err)
 		}
@@ -442,7 +443,7 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 	tracker.Caution("")
 	plan.Items = items
 	if len(items) == 0 {
-		tracker.SetStage(transfer.StageDone, fmt.Sprintf("Nada a enviar: %s já tem os %d episódio(s)", container.Name, present))
+		tracker.SetStage(transfer.StageDone, i18n.F("Nothing to send: %s already has the %d episode(s)", container.Name, present))
 		return transfer.StreamResult{
 			RemoteTarget:  container.RemotePath,
 			ContainerName: container.Name,
@@ -489,7 +490,7 @@ func (p *Plan) start(tracker *transfer.Tracker, total int) []*Job {
 		}
 	}
 	tracker.InitFiles(names, sizes)
-	tracker.SetStage(transfer.StageRunning, fmt.Sprintf("Mesclando %d de %d episódio(s)...", len(jobs), total))
+	tracker.SetStage(transfer.StageRunning, i18n.F("Merging %d of %d episode(s)...", len(jobs), total))
 	return jobs
 }
 
@@ -506,13 +507,13 @@ func (p *Plan) merge(ctx context.Context, j *Job, dst string, tracker *transfer.
 		if done := int64(frac * float64(size)); done > counted {
 			count(done - counted)
 			counted = done
-			tracker.UpdateFile(j.Rel, done, size, "baixando", "")
+			tracker.UpdateFile(j.Rel, done, size, "running", "")
 		}
 	}
-	tracker.UpdateFile(j.Rel, 0, size, "baixando", "")
+	tracker.UpdateFile(j.Rel, 0, size, "running", "")
 	err := transfer.MuxFile(ctx, p.opts.FFmpegBin, j.spec, dst, tracker, j.Rel, progress)
 	if errors.Is(err, transfer.ErrMergeSource) && ctx.Err() == nil {
-		tracker.SetActivity("Uma fonte falhou; tentando de novo: " + j.pair.video.name())
+		tracker.SetActivity(i18n.F("A source failed; trying again: %s", j.pair.video.name()))
 		err = transfer.MuxFile(ctx, p.opts.FFmpegBin, j.spec, dst, tracker, j.Rel, progress)
 	}
 	if err == nil {
@@ -530,7 +531,7 @@ func (p *Plan) merge(ctx context.Context, j *Job, dst string, tracker *transfer.
 
 func (p *Plan) finish(j *Job, tracker *transfer.Tracker, status, errMsg string) {
 	size := j.Size()
-	if status == "pulado" {
+	if status == "skipped" {
 		tracker.AddPresent(size)
 	}
 	tracker.UpdateFile(j.Rel, size, size, status, errMsg)
@@ -554,7 +555,7 @@ func waitTurn(ctx context.Context, tracker *transfer.Tracker) error {
 
 func stop(tracker *transfer.Tracker, err error) error {
 	if errors.Is(err, context.Canceled) {
-		tracker.SetStage(transfer.StageCancelled, "Mesclagem cancelada")
+		tracker.SetStage(transfer.StageCancelled, i18n.T("Merge cancelled"))
 	} else {
 		tracker.SetError(err)
 	}
@@ -592,7 +593,7 @@ func (j *Job) Tracks() string {
 	var parts []string
 	if video := j.info[j.pair.video].Video; len(video) > 0 {
 		v := video[0]
-		parts = append(parts, strings.TrimSpace(fmt.Sprintf("vídeo %s %s", v.Codec, resolution(v))))
+		parts = append(parts, strings.TrimSpace(i18n.F("video %s %s", v.Codec, resolution(v))))
 	}
 	for i, t := range j.tracks {
 		lang := t.lang
@@ -607,7 +608,7 @@ func (j *Job) Tracks() string {
 		}
 		s += " " + t.codec
 		if t.from == j.pair.video {
-			s += " (do vídeo)"
+			s += i18n.T(" (of the video)")
 		}
 		if i < len(j.spec.Tracks) && !t.synced { // measured delays: see Sync
 			if d := j.spec.Inputs[j.spec.Tracks[i].Input].Delay; d != 0 {

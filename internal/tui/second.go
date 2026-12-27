@@ -13,6 +13,7 @@ import (
 
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/backup"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/queue"
 	"anicli-tui/internal/transfer"
@@ -175,11 +176,11 @@ func (f *secondFound) known() string {
 	case f.whole == 0:
 		return ""
 	case f.whole < f.containers:
-		return fmt.Sprintf("%d já conferido(s) antes: v lê só o resto.", f.whole)
+		return i18n.F("%d checked before: v only reads the rest.", f.whole)
 	case f.containers == 1:
-		return "✓ Conferido " + ago(time.Since(f.oldest)) + ": está inteiro."
+		return i18n.F("✓ Checked %s: it is whole.", ago(time.Since(f.oldest)))
 	}
-	return "✓ Já conferidos, o primeiro " + ago(time.Since(f.oldest)) + ": estão inteiros."
+	return i18n.F("✓ Checked already, the first %s: they are whole.", ago(time.Since(f.oldest)))
 }
 
 func (m *Model) handleSecondKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -202,7 +203,7 @@ func (m *Model) handleSecondKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		s.replace = !s.replace
 	case (key == "p" || key == "P") && f.canCopy() && f.byDrive:
 		s.through = !s.through
-	case key == "enter", key == "s", key == "S", key == "y", key == "Y":
+	case key == "enter", i18n.Yes(key):
 		switch {
 		case m.settings.SecondCopy == "" && !f.outside:
 			return m, m.editSetting("second_copy")
@@ -219,22 +220,22 @@ func (m *Model) handleSecondKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // first, and goes on where it stopped.
 func (m *Model) startSecond(kind string) {
 	s, f := &m.second, m.second.found
-	what := "tudo o que falta"
+	what := i18n.T("all that is missing")
 	if s.targets != nil {
-		what = fmt.Sprintf("%d contêineres", f.containers)
+		what = i18n.F("%d containers", f.containers)
 		if len(f.items) == 1 {
 			what = strings.TrimSuffix(f.items[0].Entry.Name, ".tar.enc")
 		}
 	}
-	j := queue.Job{Kind: kind, Label: "Conferir " + what, Targets: f.targets}
+	j := queue.Job{Kind: kind, Label: i18n.F("Check %s", what), Targets: f.targets}
 	if kind == queue.Check { // all of them were, so this is about reading them again
 		j.Again = f.whole == f.containers
 	}
-	why := "Para conferir, os contêineres são abertos. Digite a senha deles:"
+	why := i18n.T("To check them, the containers are opened. Type their password:")
 	if kind == queue.Copy {
-		j.Label = "Copiar " + what + " → " + shortPlace(m.settings.SecondCopy)
+		j.Label = i18n.F("Copy %s → %s", what, shortPlace(m.settings.SecondCopy))
 		j.RemoteDir, j.Replace, j.Through, j.Anew = m.settings.SecondCopy, s.replace, s.through, f.gone
-		why = "No caminho, os contêineres são abertos para conferir. Digite a senha deles:"
+		why = i18n.T("On their way, the containers are opened to be checked. Type their password:")
 	}
 	m.queueLong(j, why)
 	for t := range m.selected {
@@ -264,20 +265,20 @@ func (m *Model) checkSecond() {
 	if root == "" || s == nil || s.Have+len(s.Lacks) == 0 {
 		return
 	}
-	from := "são baixados sem guardar nada"
+	from := i18n.T("are downloaded without keeping anything")
 	if !archive.IsRcloneRemotePath(root) {
-		from = "são lidos do disco"
+		from = i18n.T("are read from the disk")
 	}
 	m.openConfirm(confirmState{
-		title: "Conferir a segunda cópia?",
+		title: i18n.T("Check the second copy?"),
 		lines: []string{
-			fmt.Sprintf("Os contêineres de %s (%s) %s até o fim, para ver se ainda estão inteiros e iguais aos do backup.", root, transfer.FormatBytes(s.Size), from),
-			"", "O que já foi conferido e não mudou de data também é lido de novo: discos perdem dados sem avisar.",
-			"", "Pode demorar. Outras transferências passam na frente, e dá para parar e continuar depois.",
+			i18n.F("The containers of %s (%s) %s to their end, to see whether they are still whole and like those of the backup.", root, transfer.FormatBytes(s.Size), from),
+			"", i18n.T("What was checked and has the same date is also read again: disks lose data without telling."),
+			"", i18n.T("It may take long. Other transfers go first, and you can stop and go on later."),
 		},
-		yesLabel: "Conferir",
+		yesLabel: i18n.T("Check##title"),
 		onYes: func() tea.Cmd {
-			m.queueLong(queue.Job{Kind: queue.Check, Label: "Conferir a segunda cópia", Targets: []string{root}, Again: true}, "Para conferir, os contêineres são abertos. Digite a senha deles:")
+			m.queueLong(queue.Job{Kind: queue.Check, Label: i18n.T("Check the second copy"), Targets: []string{root}, Again: true}, i18n.T("To check them, the containers are opened. Type their password:"))
 			return nil
 		},
 	})
@@ -358,28 +359,28 @@ func shortPlace(root string) string {
 
 // room says whether what is copied fits, with the sign it starts with.
 func (f *secondFound) room() string {
-	goes, free := "vão "+transfer.FormatBytes(f.need), transfer.FormatBytes(f.space.Free)
+	goes, free := i18n.F("%s go", transfer.FormatBytes(f.need)), transfer.FormatBytes(f.space.Free)
 	switch {
 	case f.lacks == 0:
-		return "✓ Já está tudo lá"
+		return i18n.T("✓ It is all there already")
 	case f.space.Over():
-		return fmt.Sprintf("✗ Não aceita envios: está acima do limite (%s em uso de %s)", transfer.FormatBytes(f.space.Used), transfer.FormatBytes(f.space.Total))
+		return i18n.F("✗ It takes no uploads: it is over its limit (%s in use of %s)", transfer.FormatBytes(f.space.Used), transfer.FormatBytes(f.space.Total))
 	case f.space.Free < 0 && f.late:
-		return "? Não respondeu quanto espaço tem: " + goes
+		return i18n.F("? It didn't answer about its free space: %s", goes)
 	case f.space.Free < 0:
-		return "? Espaço livre desconhecido: " + goes
+		return i18n.F("? Unknown free space: %s", goes)
 	case f.space.Free >= f.need:
-		return "✓ Cabe: " + goes + " e há " + free + " livres"
+		return i18n.F("✓ It fits: %s and %s are free", goes, free)
 	}
-	return "! Não cabe tudo: " + goes + " e há " + free + " livres. Vai o que couber"
+	return i18n.F("! Not everything fits: %s and %s are free. What fits goes", goes, free)
 }
 
 func (m *Model) viewSecondModal(w, h, boxW, innerW int) string {
-	const title = "Segunda cópia"
+	title := i18n.T("Second copy")
 	s, f, root := &m.second, m.second.found, m.settings.SecondCopy
 	if f == nil {
-		lines := []string{"", styleCyan.Render(m.spin()) + styleMuted.Render(" Vendo o que há ali, e o que já tem segunda cópia…"), ""}
-		return m.renderScrollableModal(w, h, boxW, title, lines, "Esc Voltar", -1)
+		lines := []string{"", styleCyan.Render(m.spin()) + styleMuted.Render(i18n.T(" Looking at what is there, and at what has a second copy already…")), ""}
+		return m.renderScrollableModal(w, h, boxW, title, lines, i18n.T("Esc Back"), -1)
 	}
 	short := h < 28 // the keyboard is open
 	var body []string
@@ -390,10 +391,10 @@ func (m *Model) viewSecondModal(w, h, boxW, innerW int) string {
 		}
 	}
 	if s.targets == nil {
-		add(styleAccent.Render, fmt.Sprintf("Tudo o que não tem segunda cópia: %d contêiner(es) · %s", f.containers, transfer.FormatBytes(f.size)))
-		add(styleDim.Render, "  Primeiro os dos animes com a sua maior nota.")
+		add(styleAccent.Render, i18n.F("All that has no second copy: %d container(s) · %s", f.containers, transfer.FormatBytes(f.size)))
+		add(styleDim.Render, i18n.T("  First those of the anime you rated highest."))
 	} else if len(f.items) > 1 {
-		add(styleRowNormal.Render, fmt.Sprintf("%d contêiner(es) · %s", f.containers, transfer.FormatBytes(f.size)))
+		add(styleRowNormal.Render, i18n.F("%d container(s) · %s", f.containers, transfer.FormatBytes(f.size)))
 	}
 	for _, it := range f.items {
 		if it.Err != nil {
@@ -417,7 +418,7 @@ func (m *Model) viewSecondModal(w, h, boxW, innerW int) string {
 	if s.targets != nil {
 		for i, d := range f.defects {
 			if i == 3 && len(f.defects) > 4 {
-				add(styleRed.Render, fmt.Sprintf("✗ e mais %d com defeito", len(f.defects)-i))
+				add(styleRed.Render, i18n.F("✗ and %d more are damaged", len(f.defects)-i))
 				break
 			}
 			add(styleRed.Render, "✗ "+d)
@@ -431,31 +432,31 @@ func (m *Model) viewSecondModal(w, h, boxW, innerW int) string {
 	say := func(text string) { end = append(end, fateStyle(text).Render(text)) }
 	copies := f.canCopy()
 	hint, buttons := "Esc", []button{}
-	check := button{map[bool]string{false: "v · Só conferir", true: "v · Conferir de novo"}[f.whole == f.containers], false, false}
+	check := button{map[bool]string{false: i18n.T("v · Only check"), true: i18n.T("v · Check again")}[f.whole == f.containers], false, false}
 	switch {
 	case f.containers == 0 && s.targets != nil:
-		add(styleMuted.Render, "Não há contêineres aí.")
+		add(styleMuted.Render, i18n.T("There are no containers there."))
 	case f.outside:
 		blank()
-		add(styleMuted.Render, "Isto não é do backup, então só dá para conferir: ler até o fim e ver se tudo está inteiro.")
+		add(styleMuted.Render, i18n.T("This isn't of the backup, so it can only be checked: read to its end to see whether all of it is whole."))
 		buttons = append(buttons, check)
 	case root == "":
 		blank()
-		add(styleRowNormal.Render, "Ainda não há onde pôr uma segunda cópia. Pode ser um disco externo, ou outro serviço. Se algo acontecer com a conta do backup, é ela que fica.")
-		buttons = append(buttons, button{"Enter · Escolher onde", true, false}, check)
+		add(styleRowNormal.Render, i18n.T("There is no place for a second copy yet. It can be an external disk, or another service. If something happens to the backup's account, this is what is left."))
+		buttons = append(buttons, button{i18n.T("Enter · Choose where"), true, false}, check)
 	default:
-		say(styleAccent.Render("Para " + root))
+		say(styleAccent.Render(i18n.F("To %s", root)))
 		switch {
 		case f.gone:
-			say("! " + f.err.Error() + " Se a pasta foi mesmo esvaziada, Enter copia tudo outra vez.")
+			say(i18n.F("! %s If the folder really was emptied, Enter copies everything again.", f.err))
 		case f.err != nil:
 			say("✗ " + f.err.Error())
 		default:
 			say(f.room())
 		}
 		for _, note := range [][2]string{
-			{m.settings.SecondCopyNote(), "É da mesma conta que o backup: se algo acontecer com ela, vão os dois."},
-			{archive.SecondNote(root), "Fica no mesmo disco que o sistema. O disco externo está montado?"},
+			{m.settings.SecondCopyNote(), i18n.T("It is of the same account as the backup: if something happens to that, both go.")},
+			{archive.SecondNote(root), i18n.T("It is on the same disk as the system. Is the external disk mounted?")},
 		} {
 			switch {
 			case note[0] == "" || !copies:
@@ -467,32 +468,32 @@ func (m *Model) viewSecondModal(w, h, boxW, innerW int) string {
 		}
 		if copies {
 			blank()
-			how := "Cada um é lido até o fim no caminho, para ver se está inteiro."
+			how := i18n.T("Each one is read to its end on its way, to see whether it is whole.")
 			if !archive.IsRcloneRemotePath(root) {
-				how += " O que vai para o disco é relido dele."
+				how += i18n.T(" What goes to the disk is read back from it.")
 			}
 			if f.byDrive {
-				how = "O Google pode copiar direto de uma conta para a outra, sem gastar sua internet. Só que aí ninguém olha se está inteiro por dentro."
+				how = i18n.T("Google can copy directly from one account to the other, without using your connection. But then nobody looks whether it is whole inside.")
 				if s.through {
-					how = "Tudo passa por aqui, para ver se está inteiro: baixa de uma conta e envia para a outra."
+					how = i18n.T("All of it passes through here, to see whether it is whole: downloads from one account and sends to the other.")
 				}
 			}
 			add(styleMuted.Render, how)
 			if s.replace {
-				say("! Se lá um tiver mais coisa do que no backup, é trocado assim mesmo.")
+				say(i18n.T("! If one there has more than in the backup, it is replaced all the same."))
 			} else {
-				add(styleMuted.Render, "Se lá um tiver mais coisa do que no backup, fica como está.")
+				add(styleMuted.Render, i18n.T("If one there has more than in the backup, it stays as it is."))
 			}
-			add(styleMuted.Render, "Dá para parar e continuar depois. Outras transferências passam na frente.")
-			does, toggles := "Enter · Copiar", "t Trocar tudo"
+			add(styleMuted.Render, i18n.T("You can stop and go on later. Other transfers go first."))
+			does, toggles := i18n.T("Enter · Copy"), i18n.T("t Replace")
 			if f.gone {
-				does = "Enter · Copiar tudo"
+				does = i18n.T("Enter · Copy everything")
 			}
 			if s.replace {
-				toggles = "t Manter"
+				toggles = i18n.T("t Keep")
 			}
 			if f.byDrive {
-				toggles += map[bool]string{false: " · p Por aqui", true: " · p Direto"}[s.through]
+				toggles += map[bool]string{false: i18n.T(" · p Through here"), true: i18n.T(" · p Directly")}[s.through]
 			}
 			hint = toggles + " · Esc"
 			buttons = append(buttons, button{does, true, false})
@@ -502,7 +503,7 @@ func (m *Model) viewSecondModal(w, h, boxW, innerW int) string {
 		}
 		end = append(end, "")
 	}
-	buttons = append(buttons, button{"Esc · Voltar", len(buttons) == 0, false})
+	buttons = append(buttons, button{i18n.T("Esc · Back"), len(buttons) == 0, false})
 	return m.renderPinnedModal(w, h, boxW, title, body, append(end, buttonRow(buttons, innerW)...), hint)
 }
 
@@ -540,21 +541,21 @@ func (m *Model) drawSecond(add func(...string), row func(focused bool, c backup.
 	case s == nil:
 		return
 	case root == "":
-		add(styleMuted.Render("Ainda não há uma segunda cópia do backup. Enter escolhe onde: um disco externo, ou outro serviço."))
+		add(styleMuted.Render(i18n.T("There is no second copy of the backup yet. Enter chooses where: an external disk, or another service.")))
 	case b.secondErr != "":
 		add(styleAmber.Render("! " + b.secondErr))
 	}
 	if root != "" {
-		what := "nada ainda"
+		what := i18n.T("nothing yet")
 		if s.Have > 0 {
-			what = fmt.Sprintf("%d contêiner(es) · %s", s.Have, transfer.FormatBytes(s.Size))
+			what = i18n.F("%d container(s) · %s", s.Have, transfer.FormatBytes(s.Size))
 		}
 		if !s.At.IsZero() {
-			what += " · visto " + ago(time.Since(s.At))
+			what += i18n.F(" · seen %s", ago(time.Since(s.At)))
 		}
 		add(styleMuted.Render(root + ": " + what))
 		if len(s.Lacks) > 0 {
-			add(styleMuted.Render(fmt.Sprintf("Faltam %d · %s", len(s.Lacks), transfer.FormatBytes(s.Need))))
+			add(styleMuted.Render(i18n.F("%d missing · %s", len(s.Lacks), transfer.FormatBytes(s.Need))))
 		}
 	}
 	add("")
@@ -562,9 +563,9 @@ func (m *Model) drawSecond(add func(...string), row func(focused bool, c backup.
 	for i, r := range rows {
 		name := strings.TrimSuffix(r.Name, ".tar.enc")
 		if r.damaged != "" {
-			where := "No backup"
+			where := i18n.T("In the backup")
 			if r.there {
-				where = "Na segunda cópia"
+				where = i18n.T("In the second copy")
 			}
 			row(i == cur, r.Container, glyphErr+" "+name)
 			add(styleRed.Render("    " + where + ": " + r.damaged))
@@ -581,7 +582,7 @@ func (m *Model) drawSecond(add func(...string), row func(focused bool, c backup.
 		row(i == cur, r.Container, name)
 		what := transfer.FormatBytes(r.lacks.Need)
 		if r.lacks.Old {
-			what += " · lá há outra versão, ou só uma parte"
+			what += i18n.T(" · another version is there, or only a part")
 		}
 		add(styleDim.Render("    " + what))
 		if i == cur {
@@ -590,7 +591,7 @@ func (m *Model) drawSecond(add func(...string), row func(focused bool, c backup.
 		done(i == cur)
 	}
 	if root != "" && len(rows) == 0 && s.Have > 0 {
-		add(styleGreen.Render(glyphOK + " Todo o backup tem uma segunda cópia."))
+		add(styleGreen.Render(glyphOK + " " + i18n.T("All of the backup has a second copy.")))
 	}
 }
 
@@ -598,13 +599,13 @@ func (m *Model) drawSecond(add func(...string), row func(focused bool, c backup.
 func ago(d time.Duration) string {
 	switch {
 	case d < time.Minute:
-		return "agora"
+		return i18n.T("now")
 	case d < time.Hour:
-		return fmt.Sprintf("há %d min", int(d.Minutes()))
+		return i18n.F("%d min ago", int(d.Minutes()))
 	case d < 48*time.Hour:
-		return fmt.Sprintf("há %d h", int(d.Hours()))
+		return i18n.F("%d h ago", int(d.Hours()))
 	}
-	return fmt.Sprintf("há %d dias", int(d.Hours()/24))
+	return i18n.F("%d days ago", int(d.Hours()/24))
 }
 
 // unmarkContainers takes the marks off targets.

@@ -2,7 +2,6 @@ package nyaa
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/anacrolix/torrent"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/transfer"
 )
 
@@ -106,7 +106,7 @@ type PlaybackFile struct {
 // one chunk round-trip instead of a whole verified piece.
 func (pf *PlaybackFile) Open(ctx context.Context) (io.ReadSeekCloser, error) {
 	if pf == nil || pf.f == nil || pf.sess == nil {
-		return nil, errors.New("arquivo do torrent indisponível")
+		return nil, i18n.Error("the torrent's file isn't available")
 	}
 	r := pf.newReader()
 	if err := pf.acquire(r); err != nil {
@@ -130,7 +130,7 @@ func (pf *PlaybackFile) Look(ctx context.Context) (io.ReadCloser, error) {
 	short := pf.pb.closed || pf.pb.reach != reachAll
 	pf.pb.mu.Unlock()
 	if short {
-		return nil, errors.New("o espaço que há é para o que está tocando")
+		return nil, i18n.Error("the room there is belongs to what is playing")
 	}
 	r := pf.sess.newSessionReader(ctx, pf.f)
 	r.SetResponsive()
@@ -358,7 +358,7 @@ const (
 // session and returns the selected files ready for streaming.
 func OpenPlayback(ctx context.Context, groups []GroupedTarget, opts PlaybackOptions) (*Playback, error) {
 	if len(groups) == 0 {
-		return nil, errors.New("nenhum torrent para reproduzir")
+		return nil, i18n.Error("no torrent to play")
 	}
 	stageDir, _, err := transfer.CreateReencodeTempDir(transfer.ReencodeOptions{
 		TempDir:         opts.TempDir,
@@ -408,7 +408,7 @@ func OpenPlayback(ctx context.Context, groups []GroupedTarget, opts PlaybackOpti
 	}
 	if len(pb.Files) == 0 {
 		pb.Close()
-		return nil, errors.New("nenhum arquivo selecionado no torrent")
+		return nil, i18n.Error("no file selected in the torrent")
 	}
 	go pb.watch(playRoomEvery)
 	return pb, nil
@@ -506,14 +506,14 @@ func (p *Playback) lookSoon() {
 // room is what still fits where the files go.
 func (p *Playback) room() transfer.Room { return transfer.RoomAt(p.sess.StageDir) }
 
-func (p *Playback) noRoom(need int64, room transfer.Room) *transfer.NoRoomError {
-	return &transfer.NoRoomError{Dir: filepath.Dir(p.sess.StageDir), Need: need, Room: room}
+func (p *Playback) noRoom(what string, need int64, room transfer.Room) *transfer.NoRoomError {
+	return &transfer.NoRoomError{What: what, Dir: filepath.Dir(p.sess.StageDir), Need: need, Room: room}
 }
 
 // hint tells what would be enough to play an episode that needs need bytes.
 func (p *Playback) hint(need int64) string {
 	if least := leastRoom(); p.parts && need > least {
-		return fmt.Sprintf(". Com %s livres já tocaria, apagando o que passou", transfer.FormatBytes(least))
+		return i18n.F(". With %s free it would play, deleting what was watched", transfer.FormatBytes(least))
 	}
 	return ""
 }
@@ -536,16 +536,17 @@ func (p *Playback) CheckRoom(files []*PlaybackFile) (warning string, err error) 
 	if large == 0 {
 		return "", nil
 	}
-	full, hint := p.noRoom(least.Size, room), p.hint(least.Size)
+	full, hint := p.noRoom(least.name(), least.Size, room), p.hint(least.Size)
 	switch {
 	case len(files) == 1:
-		return "", fmt.Errorf("%s %w%s", least.name(), full, hint)
+		return "", fmt.Errorf("%w%s", full, hint)
 	case large == len(files):
-		return "", fmt.Errorf("o menor dos %d arquivos %w%s", large, full, hint)
+		full.What = i18n.F("the smallest of the %d files", large)
+		return "", fmt.Errorf("%w%s", full, hint)
 	case large == 1:
-		return least.name() + " " + full.Error() + hint, nil
+		return full.Error() + hint, nil
 	}
-	return fmt.Sprintf("%d de %d arquivos não cabem em %s: o menor deles tem %s e %s%s", large, len(files), full.Dir, transfer.FormatBytes(least.Size), room, hint), nil
+	return i18n.F("%d of %d files don't fit in %s: the smallest of them has %s, and %s%s", large, len(files), full.Dir, transfer.FormatBytes(least.Size), room, hint), nil
 }
 
 // tooLarge is the error for a file that can't be played for lack of room, not
@@ -565,9 +566,9 @@ func (p *Playback) tooLarge(pf *PlaybackFile) error {
 	if room.Fits(need-others) || p.parts && room.Fits(leastRoom()-others-pf.BytesCompleted()) {
 		return nil
 	}
-	err := fmt.Errorf("%s %w", pf.name(), p.noRoom(need, room))
+	err := error(p.noRoom(pf.name(), need, room))
 	if others > 0 {
-		err = fmt.Errorf("%w, mais %s dos outros arquivos", err, transfer.FormatBytes(others))
+		err = i18n.Errorf("%w, plus %s of the other files", err, transfer.FormatBytes(others))
 	}
 	return fmt.Errorf("%w%s", err, p.hint(need))
 }
@@ -649,7 +650,7 @@ func (p *Playback) fit() {
 	var stopped *error
 	if missing() > 0 {
 		if room := p.makeRoom(missing); need > 0 && (cut || !room.Fits(need)) {
-			reach, moving, note = reachNext, p.parts, "disco quase cheio: só vem o trecho que toca"
+			reach, moving, note = reachNext, p.parts, i18n.T("disk nearly full: only the stretch being played is fetched")
 			full := !room.Fits(playRoomLeft)
 			if moving {
 				st := p.move(played, room)
@@ -657,13 +658,13 @@ func (p *Playback) fit() {
 				case st.all:
 					note = ""
 				case st.each >= playStretch:
-					note = "não cabe inteiro: o que já passou é apagado"
+					note = i18n.T("it doesn't fit whole: what was played is deleted")
 				}
 			}
 			if full {
 				room = p.room()
 				reach, note = reachNone, ""
-				err := fmt.Errorf("disco quase cheio: só toca o que já baixou. Falta baixar %s em %s e %s", transfer.FormatBytes(need), p.noRoom(need, room).Dir, room)
+				err := i18n.Errorf("disk nearly full: only what was downloaded plays. %s still to download in %s, and %s", transfer.FormatBytes(need), p.noRoom("", need, room).Dir, room)
 				stopped = &err
 			}
 		}

@@ -15,6 +15,7 @@ import (
 	"anicli-tui/internal/albums"
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
@@ -291,9 +292,9 @@ func (m *Model) peekCard(h, innerW int) []string {
 	if a, ok := m.peekAlbums[row.albumDir()]; ok {
 		name = path.Base(row.albumDir())
 		if a.songs > 0 {
-			about = fmt.Sprintf("%d músicas", a.songs)
+			about = i18n.F("%d songs", a.songs)
 			if a.songs == 1 {
-				about = "1 música"
+				about = i18n.T("1 song")
 			}
 		}
 	}

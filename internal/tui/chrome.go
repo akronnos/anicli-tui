@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
@@ -35,7 +36,7 @@ type frameInfo struct {
 	tabSlots   []tabSlot
 	selBadge   [2]int // header "● N" chip x-range (x1 == 0: none)
 	muxBadge   [2]int // header "mux" chip x-range (x1 == 0: none)
-	relBadge   [2]int // header "saiu" chip x-range (x1 == 0: none)
+	relBadge   [2]int // header "out" chip x-range (x1 == 0: none)
 	miniY      int
 	footerY    int
 	footerHits []hitZone
@@ -46,7 +47,7 @@ type frameInfo struct {
 	listW   int
 	listIdx []int // item index per drawn list line (-1 = decoration)
 
-	inputRow int // body-relative row of the Buscar input (-1 none)
+	inputRow int // body-relative row of the Search input (-1 none)
 	pillsRow int // body-relative row of the MAL status pills (-1 none)
 	pills    []malStatusPillSlot
 
@@ -254,9 +255,9 @@ func (m *Model) viewHeader(w int) string {
 	}
 	if n := m.releases.news; n > 0 && m.modal != ModalReleases { // releases that were waited for came out
 		x0 := ansi.StringWidth(left) + 1
-		label := " saiu "
+		label := i18n.T(" out ##release")
 		if n > 1 {
-			label = fmt.Sprintf(" saíram %d ", n)
+			label = i18n.F(" %d out ##releases", n)
 		}
 		chip := styleBadgeSel.Render(label)
 		left += bar.Render(" ") + chip
@@ -295,9 +296,9 @@ type tabSlot struct {
 }
 
 var (
-	tabLabelsFull  = []string{"1 Acervo", "2 Buscar", "3 Catálogo", "4 MAL", "5 Listas", "6 Remoto", "7 Local", "8 Transf.", "9 Config."}
-	tabLabelsShort = []string{"1Arq", "2Bus", "3Cat", "4MAL", "5Lst", "6Rem", "7Loc", "8Trf", "9Cfg"}
-	tabLabelsTiny  = []string{"1Ac", "2Bs", "3Ct", "4ML", "5Ls", "6Rm", "7Lc", "8Tr", "9Cf"}
+	tabLabelsFull  = []i18n.Text{"1 Browse", "2 Search", "3 Catalog", "4 MAL", "5 Lists", "6 Remote", "7 Local", "8 Transf.", "9 Settings"}
+	tabLabelsShort = []i18n.Text{"1Brw", "2Src", "3Cat", "4MAL", "5Lst", "6Rem", "7Loc", "8Trf", "9Set"}
+	tabLabelsTiny  = []i18n.Text{"1Br", "2Se", "3Ct", "4ML", "5Ls", "6Rm", "7Lc", "8Tr", "9St"}
 )
 
 // computeTabSlots picks the richest label set that fits w. The active tab
@@ -305,7 +306,7 @@ var (
 // are, even on narrow screens.
 func (m *Model) computeTabSlots(w int) []tabSlot {
 	type variant struct {
-		labels     []string
+		labels     []i18n.Text
 		activeFull bool
 		pad, gap   int
 		margin     int
@@ -322,9 +323,9 @@ func (m *Model) computeTabSlots(w int) []tabSlot {
 		slots := make([]tabSlot, tabCount)
 		x := v.margin
 		for i := 0; i < tabCount; i++ {
-			lbl := v.labels[i]
+			lbl := i18n.T(v.labels[i])
 			if v.activeFull && Tab(i) == m.tab {
-				lbl = tabLabelsFull[i]
+				lbl = i18n.T(tabLabelsFull[i])
 			}
 			cw := ansi.StringWidth(lbl) + v.pad*2
 			slots[i] = tabSlot{tab: Tab(i), label: lbl, start: x, end: x + cw, pad: v.pad}
@@ -381,12 +382,12 @@ func (m *Model) textInputFocused() bool {
 
 func (m *Model) footerBinds() []keyBind {
 	if m.modal != ModalNone {
-		return []keyBind{kb("esc", "Esc", "Fechar", "")}
+		return []keyBind{kb("esc", "Esc", i18n.T("Close"), "")}
 	}
 	if m.textInputFocused() {
-		out := []keyBind{kb("enter", "Enter", "Confirmar", ""), kb("esc", "Esc", "Cancelar", "")}
+		out := []keyBind{kb("enter", "Enter", i18n.T("Confirm"), ""), kb("esc", "Esc", i18n.T("Cancel"), "")}
 		if m.tab == TabSearch && m.gSearchFocused {
-			out = append(out, kb("down", "↓", "Resultados", ""), kb("ctrl+s", "Ctrl+S", "Fonte", ""))
+			out = append(out, kb("down", "↓", i18n.T("Results"), ""), kb("ctrl+s", "Ctrl+S", i18n.T("Source"), ""))
 		}
 		return out
 	}
@@ -447,7 +448,7 @@ func (m *Model) viewFooter(w, h int, statusRow bool) []string {
 	binds := m.footerBinds()
 	trailing := []keyBind{}
 	if m.modal == ModalNone && !m.textInputFocused() {
-		trailing = append(trailing, kb("?", "?", "Ajuda", ""))
+		trailing = append(trailing, kb("?", "?", i18n.T("Help"), ""))
 		if w >= 60 {
 			trailing = append([]keyBind{kb("ctrl+p", "^P", "Cmds", "")}, trailing...)
 		}
@@ -458,7 +459,7 @@ func (m *Model) viewFooter(w, h int, statusRow bool) []string {
 	}
 	itemText := func(b keyBind) (string, string) {
 		k := b.disp
-		if w < 60 && k == "Espaço" {
+		if w < 60 && b.key == " " {
 			k = "␣"
 		}
 		if w < 60 && k == "Enter" {
@@ -530,7 +531,7 @@ func (m *Model) viewFooter(w, h int, statusRow bool) []string {
 }
 
 // viewMiniTransferBar shows the most relevant active job on every tab; tapping
-// it opens Transferências.
+// it opens Transfers.
 func (m *Model) viewMiniTransferBar(w int) string {
 	m.jobsMu.Lock()
 	var active *TransferJob
@@ -774,24 +775,24 @@ func (m *Model) viewInspector(w, h int) string {
 		if room := bodyH - len(top) - 1; len(about) > 0 && room > 1 {
 			top = append(top, "")
 			if len(about) > room {
-				about = append(about[:room-1], "… (I mostra tudo)")
+				about = append(about[:room-1], i18n.T("… (I shows it all)"))
 			}
 			for _, l := range about {
 				top = append(top, styleMuted.Render(l))
 			}
 		}
 	} else {
-		top = append(top, styleMuted.Render("Nada em foco."))
+		top = append(top, styleMuted.Render(i18n.T("Nothing in focus.")))
 	}
 
 	// Selection summary.
 	var sel []string
 	if n := len(m.selected); n > 0 && m.tab != TabSettings && m.tab != TabTransfers {
-		sel = append(sel, styleSection.Render(fmt.Sprintf("Seleção · %d", n))+styleDim.Render("  e gerenciar"))
+		sel = append(sel, styleSection.Render(i18n.F("Selection · %d", n))+styleDim.Render(i18n.T("  e manages it")))
 		list := m.selectedList()
 		for i, s := range list {
 			if i >= 3 {
-				sel = append(sel, styleDim.Render(fmt.Sprintf("  +%d mais…", len(list)-i)))
+				sel = append(sel, styleDim.Render(i18n.F("  +%d more…", len(list)-i)))
 				break
 			}
 			badge, lbl, _ := paths.FormatTargetDisplay(s)
@@ -806,7 +807,7 @@ func (m *Model) viewInspector(w, h int) string {
 	var acts []string
 	binds := m.contextBinds()
 	if len(binds) > 0 {
-		acts = append(acts, styleSection.Render("Ações"))
+		acts = append(acts, styleSection.Render(i18n.T("Actions")))
 		keyW := 0
 		for _, b := range binds {
 			keyW = max(keyW, ansi.StringWidth(b.disp))
@@ -826,7 +827,7 @@ func (m *Model) viewInspector(w, h int) string {
 	if room := bodyH - len(lines) - 1; room >= 3 && len(acts) > 0 {
 		lines = append(lines, "")
 		if len(acts) > room {
-			acts = append(acts[:room-1], styleDim.Render("  Ctrl+P: todos os comandos"))
+			acts = append(acts[:room-1], styleDim.Render(i18n.T("  Ctrl+P: all the commands")))
 		}
 		lines = append(lines, acts...)
 	}
@@ -836,9 +837,9 @@ func (m *Model) viewInspector(w, h int) string {
 	for len(lines) < bodyH {
 		lines = append(lines, "")
 	}
-	title := "Detalhes"
+	title := i18n.T("Details")
 	if m.tab == TabSettings {
-		title = "Opção"
+		title = i18n.T("Option")
 	}
 	return strings.Join(drawBox(w, title, "", "", lines, colorBorder, 1), "\n")
 }
@@ -983,10 +984,10 @@ type loginOption struct {
 
 func loginOptions() []loginOption {
 	return []loginOption{
-		{"enter", "Entrar com Discord", "Conta usada no Anitsu (OAuth2)"},
-		{"w", "World Cloud", "Catálogo público, sem login"},
-		{"y", "Restaurar Sync", "Baixar listas/sessões via rclone"},
-		{"q", "Sair", ""},
+		{"enter", i18n.T("Sign in with Discord"), i18n.T("The account you use on Anitsu (OAuth2)")},
+		{"w", "World Cloud", i18n.T("Public catalog, no login")},
+		{"y", i18n.T("Restore Sync"), i18n.T("Get lists/sessions with rclone")},
+		{"q", i18n.T("Quit"), ""},
 	}
 }
 
@@ -996,12 +997,12 @@ func (m *Model) viewLogin(w, h int) string {
 	var lines []string
 	lines = append(lines,
 		lipgloss.NewStyle().Bold(true).Foreground(colorAccent).Render("✦ aniCLI"),
-		styleMuted.Render("Anitsu Cloud no terminal"),
+		styleMuted.Render(i18n.T("Anitsu Cloud in the terminal")),
 		"",
 	)
 	switch {
 	case m.authLoading:
-		lines = append(lines, styleCyan.Render(m.spin()+" Verificando sessão salva…"))
+		lines = append(lines, styleCyan.Render(i18n.F("%s Checking the saved session…", m.spin())))
 	case m.loginURL == "":
 		for i, op := range loginOptions() {
 			focused := i == m.loginCur
@@ -1024,7 +1025,7 @@ func (m *Model) viewLogin(w, h int) string {
 		}
 	default:
 		if h >= 16 {
-			lines = append(lines, styleCyan.Render("Abra o link de autorização:"))
+			lines = append(lines, styleCyan.Render(i18n.T("Open the link to authorise it:")))
 			for _, ln := range strings.Split(wrapHard(m.loginURL, innerW), "\n") {
 				lines = append(lines, styleRowNormal.Render(ln))
 			}
@@ -1035,14 +1036,14 @@ func (m *Model) viewLogin(w, h int) string {
 				lines = append(lines, styleMuted.Render(ln))
 			}
 		}
-		lines = append(lines, wrapStyled(styleRowNormal.Render("Retorno manual (URL ou código):"), innerW)...)
+		lines = append(lines, wrapStyled(styleRowNormal.Render(i18n.T("Return by hand (URL or code):")), innerW)...)
 		m.loginInput.Width = max(12, innerW-3)
 		lines = append(lines, inputView(m.loginInput))
 	}
 
-	hint := "↑↓ Escolher · Enter"
+	hint := i18n.T("↑↓ Choose · Enter")
 	if m.loginURL != "" {
-		hint = "Enter Confirmar · Esc Sair"
+		hint = i18n.T("Enter Confirm · Esc Quit")
 	}
 	// Keep the bottom (input + hint) visible even on tiny terminals.
 	padV := modalPadV(h)

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/paths"
 )
@@ -31,11 +32,11 @@ func StartHTTPReadSeekerServer(
 	openRS func(ctx context.Context) (io.ReadSeeker, error),
 ) (mediaURL string, closeFn func(), err error) {
 	if openRS == nil {
-		return "", nil, errors.New("fonte ReadSeeker nil para servidor HTTP loopback")
+		return "", nil, i18n.Error("nil ReadSeeker source for the loopback HTTP server")
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return "", nil, fmt.Errorf("iniciar listener HTTP loopback: %w", err)
+		return "", nil, i18n.Errorf("start loopback HTTP listener: %w", err)
 	}
 
 	var tokBuf [12]byte
@@ -125,7 +126,7 @@ func StartHTTPReadSeekerServer(
 // propagate immediately into range fetches.
 func StartReaderAtHTTPInput(ctx context.Context, filename string, ra io.ReaderAt, size int64) (string, func(), error) {
 	if ra == nil {
-		return "", nil, errors.New("ReaderAt nil para servidor HTTP")
+		return "", nil, i18n.Error("nil ReaderAt for the HTTP server")
 	}
 	cra, isCtxRA := ra.(inspect.ContextReaderAt)
 	return StartHTTPReadSeekerServer(ctx, filename, size, func(reqCtx context.Context) (io.ReadSeeker, error) {
@@ -155,7 +156,7 @@ func StartStreamHTTPInput(
 	openAt func(reqCtx context.Context, offset int64) (io.ReadCloser, error),
 ) (string, func(), error) {
 	if openAt == nil {
-		return "", nil, errors.New("função openAt nil para entrada HTTP")
+		return "", nil, i18n.Error("nil openAt function for the HTTP input")
 	}
 	return StartHTTPReadSeekerServer(ctx, filename, totalSize, func(reqCtx context.Context) (io.ReadSeeker, error) {
 		return NewSeekableStreamReader(reqCtx, totalSize, 512*1024, openAt), nil
@@ -167,12 +168,12 @@ func StartStreamHTTPInput(
 // with automatic Range repositioning on seeks.
 func StartRemoteHTTPInput(ctx context.Context, client *anitsu.Client, remotePath string, totalSize int64) (string, func(), error) {
 	if client == nil {
-		return "", nil, errors.New("cliente Anitsu nil para entrada HTTP")
+		return "", nil, i18n.Error("nil Anitsu client for the HTTP input")
 	}
 	if totalSize <= 0 {
 		pr, err := client.Probe(ctx, remotePath)
 		if err != nil {
-			return "", nil, fmt.Errorf("probe entrada HTTP %s: %w", remotePath, err)
+			return "", nil, i18n.Errorf("probe HTTP input %s: %w", remotePath, err)
 		}
 		totalSize = pr.Total
 	}
@@ -256,14 +257,14 @@ func (r *remoteRangeReadSeeker) Seek(offset int64, whence int) (int64, error) {
 		next = r.pos + offset
 	case io.SeekEnd:
 		if r.size < 0 {
-			return 0, errors.New("tamanho desconhecido para SeekEnd")
+			return 0, i18n.Error("unknown size for SeekEnd")
 		}
 		next = r.size + offset
 	default:
-		return 0, errors.New("whence inválido")
+		return 0, i18n.Error("invalid whence")
 	}
 	if next < 0 {
-		return 0, errors.New("offset negativo em remoteRangeReadSeeker")
+		return 0, i18n.Error("negative offset in remoteRangeReadSeeker")
 	}
 	r.pos = next
 	return r.pos, nil

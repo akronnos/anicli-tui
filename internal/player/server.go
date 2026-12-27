@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/traffic"
 	"anicli-tui/internal/transfer"
@@ -228,7 +229,7 @@ func Serve(ctx context.Context, lib *Library, opts ServeOptions) (*Session, erro
 		if lib != nil {
 			lib.Close()
 		}
-		return nil, errors.New("nenhum arquivo de vídeo ou áudio para reproduzir")
+		return nil, i18n.Error("no video or audio file to play")
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -236,7 +237,7 @@ func Serve(ctx context.Context, lib *Library, opts ServeOptions) (*Session, erro
 	ln, err := Listen(opts.Bind, opts.Port, opts.ShareIP)
 	if err != nil {
 		lib.Close()
-		return nil, fmt.Errorf("iniciar servidor do player: %w", err)
+		return nil, i18n.Errorf("start the player's server: %w", err)
 	}
 
 	var tok [16]byte
@@ -312,7 +313,7 @@ func parseBind(bind string) (host string, wildcard, explicit bool) {
 	switch b {
 	case "", "local", "localhost", "loopback", "127.0.0.1":
 		return "127.0.0.1", false, false
-	case "lan", "rede", "all", "*", "0.0.0.0":
+	case "lan", "all", "*", "0.0.0.0":
 		return "0.0.0.0", true, false
 	case "::", "[::]":
 		return "::", true, false
@@ -715,7 +716,7 @@ func (s *Session) servePlaylist(w http.ResponseWriter, r *http.Request) {
 func (s *Session) serveIndex(w http.ResponseWriter, r *http.Request) {
 	base := html.EscapeString(s.requestBase(r))
 	var b strings.Builder
-	b.WriteString(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">` +
+	b.WriteString(`<!DOCTYPE html><html lang="` + i18n.T("en##html") + `"><head><meta charset="utf-8">` +
 		`<meta name="viewport" content="width=device-width, initial-scale=1">` +
 		`<title>aniCLI ▶</title><style>body{font-family:system-ui,sans-serif;margin:1rem;line-height:1.45}` +
 		`a{word-break:break-all}li{margin:.35rem 0}small{color:#777}</style></head><body><h1>aniCLI ▶</h1>`)

@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"anicli-tui/internal/i18n"
 )
 
 // Filter picks anime out of the catalog by what MyAnimeList says of them.
@@ -34,7 +36,7 @@ func (y Years) label() string {
 	if y.From == y.To {
 		return strconv.Itoa(y.From)
 	}
-	return fmt.Sprintf("%d a %d", y.From, y.To)
+	return i18n.F("%d to %d", y.From, y.To)
 }
 
 // ParseYears reads "2015" and "2010-2019".
@@ -46,7 +48,7 @@ func ParseYears(text string) (Years, error) {
 	a, err := strconv.Atoi(strings.TrimSpace(from))
 	b, err2 := strconv.Atoi(strings.TrimSpace(to))
 	if err != nil || err2 != nil || a < 1900 || b > 2100 || a > b {
-		return Years{}, fmt.Errorf("ano inválido %q (ex.: 2015 ou 2010-2019)", text)
+		return Years{}, i18n.Errorf("invalid year %q (e.g. 2015 or 2010-2019)", text)
 	}
 	return Years{a, b}, nil
 }
@@ -152,7 +154,7 @@ func (f Filter) String() string {
 	}
 	either := func(list []string) {
 		if len(list) > 0 {
-			out = append(out, strings.Join(list, " ou "))
+			out = append(out, strings.Join(list, i18n.T(" or ")))
 		}
 	}
 	either(f.Studios)
@@ -166,21 +168,21 @@ func (f Filter) String() string {
 	either(types)
 	either(years)
 	if f.Score > 0 {
-		out = append(out, "nota "+scoreLabel(f.Score))
+		out = append(out, i18n.F("score %s", scoreLabel(f.Score)))
 	}
 	switch f.Order {
 	case ByScore:
-		out = append(out, "por nota")
+		out = append(out, i18n.T("by score"))
 	case ByYear:
-		out = append(out, "por ano")
+		out = append(out, i18n.T("by year"))
 	case ByFame:
-		out = append(out, "por popularidade")
+		out = append(out, i18n.T("by popularity"))
 	}
 	return strings.Join(out, " · ")
 }
 
 func scoreLabel(s float64) string {
-	return strconv.FormatFloat(s, 'f', -1, 64) + " ou mais"
+	return i18n.F("%s or more", strconv.FormatFloat(s, 'f', -1, 64))
 }
 
 // Kind is one of the things that a filter asks for.
@@ -196,7 +198,7 @@ const (
 )
 
 func (k Kind) String() string {
-	return [...]string{"Gênero", "Estúdio", "Tipo", "Ano", "Nota", "Ordem"}[k]
+	return [...]string{i18n.T("Genre"), i18n.T("Studio"), i18n.T("Type"), i18n.T("Year"), i18n.T("Score"), i18n.T("Order")}[k]
 }
 
 // Choice is something that a filter may ask for.
@@ -212,10 +214,10 @@ type Choice struct {
 func (f Filter) Choices(entries []Entry, k Kind) []Choice {
 	if k == Sorting {
 		return []Choice{
-			{Value: string(AsGiven), Label: "Título", On: f.Order == AsGiven},
-			{Value: string(ByScore), Label: "Nota", On: f.Order == ByScore},
-			{Value: string(ByYear), Label: "Mais novos", On: f.Order == ByYear},
-			{Value: string(ByFame), Label: "Mais populares no MyAnimeList", On: f.Order == ByFame},
+			{Value: string(AsGiven), Label: i18n.T("Title"), On: f.Order == AsGiven},
+			{Value: string(ByScore), Label: i18n.T("Score"), On: f.Order == ByScore},
+			{Value: string(ByYear), Label: i18n.T("Newest"), On: f.Order == ByYear},
+			{Value: string(ByFame), Label: i18n.T("Most popular on MyAnimeList"), On: f.Order == ByFame},
 		}
 	}
 	rest := f.without(k)

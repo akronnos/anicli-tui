@@ -10,6 +10,7 @@ import (
 
 	"anicli-tui/internal/appsync"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 )
 
 type msgAppSyncDone struct {
@@ -21,11 +22,9 @@ type msgAppSyncDone struct {
 
 func newAppSyncInputs() (remoteIn, passIn textinput.Model) {
 	remoteIn = textinput.New()
-	remoteIn.Placeholder = "gdrive:AnitsuSync (vazio = Remoto/.anicli)"
 	remoteIn.CharLimit = 256
 
 	passIn = textinput.New()
-	passIn.Placeholder = "(vazio = ENV/padrão)"
 	passIn.EchoMode = textinput.EchoPassword
 	passIn.EchoCharacter = '•'
 	passIn.CharLimit = 256
@@ -48,13 +47,13 @@ func (m *Model) syncModeAt(idx int) appsync.Mode {
 func syncModeLabel(idx int) string {
 	switch idx {
 	case 1:
-		return "Push ↑ (local -> nuvem)"
+		return i18n.T("Push ↑ (local -> cloud)")
 	case 2:
-		return "Pull ↓ (nuvem -> local)"
+		return i18n.T("Pull ↓ (cloud -> local)")
 	case 3:
-		return "Status (somente leitura)"
+		return i18n.T("Status (read-only)")
 	default:
-		return "Merge 3-vias (recomendado)"
+		return i18n.T("3-way merge (recommended)")
 	}
 }
 
@@ -74,13 +73,13 @@ func (m *Model) syncConflictAt(idx int) appsync.ConflictPolicy {
 func syncConflictLabel(idx int) string {
 	switch idx {
 	case 1:
-		return "Local vence"
+		return i18n.T("Local wins")
 	case 2:
-		return "Remoto vence"
+		return i18n.T("Remote wins")
 	case 3:
-		return "Manter cópia (.conflict)"
+		return i18n.T("Keep a copy (.conflict)")
 	default:
-		return "Mesclar listas + campos"
+		return i18n.T("Merge lists + fields")
 	}
 }
 
@@ -106,9 +105,9 @@ func (m *Model) openAppSyncModal(preferPull bool) {
 
 	m.syncRemoteIn.SetValue(m.settings.SyncRemote)
 	if m.settings.DefaultRemote != "" {
-		m.syncRemoteIn.Placeholder = "(vazio = " + m.settings.DefaultRemote + "/.anicli)"
+		m.syncRemoteIn.Placeholder = i18n.F("(empty = %s/.anicli)", m.settings.DefaultRemote)
 	} else {
-		m.syncRemoteIn.Placeholder = "ex.: gdrive:AnitsuSync"
+		m.syncRemoteIn.Placeholder = i18n.T("e.g. gdrive:AnitsuSync")
 	}
 	m.syncPassIn.SetValue("")
 
@@ -214,13 +213,13 @@ func (m *Model) handleAppSyncModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		pass := m.effectiveRemotePassword(m.syncPassIn.Value())
 		if pass == "" {
-			m.syncErr = "Informe uma senha (ou defina ANICLI_PASSWORD / senha padrão)"
+			m.syncErr = i18n.T("Give a password (or set ANICLI_PASSWORD / a default password)")
 			m.syncFocus = 1
 			m.syncAppSyncFocus()
 			return m, nil
 		}
 		if !m.syncLists && !m.syncSettings && !m.syncSessions && !m.syncWatched && !m.syncReleases && !m.syncStats {
-			m.syncErr = "Marque ao menos um dos itens"
+			m.syncErr = i18n.T("Mark at least one of the items")
 			m.syncFocus = 3
 			m.syncAppSyncFocus()
 			return m, nil
@@ -277,7 +276,7 @@ func (m *Model) handleAppSyncDone(msg msgAppSyncDone) tea.Cmd {
 	m.readSyncStatus()
 	if msg.err != nil {
 		m.syncErr = msg.err.Error()
-		m.setToast("Sync falhou: "+msg.err.Error(), true)
+		m.setToast(i18n.F("Sync failed: %s", msg.err), true)
 		return nil
 	}
 	m.syncErr = ""
@@ -298,7 +297,7 @@ func (m *Model) handleAppSyncDone(msg msgAppSyncDone) tea.Cmd {
 	push, pull, merge, delLoc, delRem, same := msg.report.SummaryCounts()
 	done := fmt.Sprintf("Sync ok (↑%d ↓%d ⇄%d -%d =%d)", push, pull, merge, delLoc+delRem, same)
 	if was != "" && m.auto.whyNot == "" {
-		done += ". Daqui em diante ele acontece sozinho"
+		done += i18n.T(". From now on it happens by itself")
 	}
 	m.setToast(done, false)
 	if !m.loggedIn && msg.report.Pulled {
@@ -311,7 +310,10 @@ func (m *Model) handleAppSyncDone(msg msgAppSyncDone) tea.Cmd {
 func (m *Model) takeSettings(s config.Settings) {
 	before := m.settings.Remotes()
 	m.settings, m.asSaved = s, s.Clone()
-	applySettings(s)
+	spoke := i18n.Lang()
+	if applySettings(s); i18n.Lang() != spoke {
+		m.writeExamples()
+	}
 	m.readSyncStatus()
 	if len(before) > 0 && !slices.Equal(before, s.Remotes()) {
 		m.remotesChanged()
@@ -340,26 +342,26 @@ func (m *Model) viewAppSyncModal(w, h, boxW, innerW int) string {
 	m.syncPassIn.Width = max(14, innerW-3)
 
 	lines := []string{
-		lbl(0, "Remoto sync (vazio = Remoto/.anicli):"),
+		lbl(0, i18n.T("Sync remote (empty = Remote/.anicli):")),
 		inputView(m.syncRemoteIn),
-		lbl(1, "Senha .tar.enc (vazio = ENV/padrão):"),
+		lbl(1, i18n.T(".tar.enc password (empty = ENV/default):")),
 		inputView(m.syncPassIn),
-		lbl(2, "Modo: "+syncModeLabel(m.syncModeIdx)),
-		lbl(3, chk(m.syncLists)+" Listas salvas (Espaço)"),
-		lbl(4, chk(m.syncSettings)+" Config portáteis (Espaço)"),
-		lbl(5, chk(m.syncSessions)+" Sessões Anitsu & MAL (Espaço)"),
-		lbl(6, chk(m.syncWatched)+" O que você assistiu (Espaço)"),
-		lbl(7, chk(m.syncReleases)+" Lançamentos esperados (Espaço)"),
-		lbl(8, chk(m.syncStats)+" Estatísticas (Espaço)"),
+		lbl(2, i18n.F("Mode: %s", syncModeLabel(m.syncModeIdx))),
+		lbl(3, i18n.F("%s Saved lists (Space)", chk(m.syncLists))),
+		lbl(4, i18n.F("%s Portable settings (Space)", chk(m.syncSettings))),
+		lbl(5, i18n.F("%s Anitsu & MAL sessions (Space)", chk(m.syncSessions))),
+		lbl(6, i18n.F("%s What you watched (Space)", chk(m.syncWatched))),
+		lbl(7, i18n.F("%s Awaited releases (Space)", chk(m.syncReleases))),
+		lbl(8, i18n.F("%s Statistics (Space)", chk(m.syncStats))),
 	}
 
 	switch m.syncModeIdx {
 	case 0:
-		lines = append(lines, lbl(9, "Conflitos: "+syncConflictLabel(m.syncConflictIdx)))
+		lines = append(lines, lbl(9, i18n.F("Conflicts: %s", syncConflictLabel(m.syncConflictIdx))))
 	case 1, 2:
-		lines = append(lines, lbl(9, chk(m.syncForce)+" Forçar sobrescrita (--force)"))
+		lines = append(lines, lbl(9, i18n.F("%s Force overwriting (--force)", chk(m.syncForce))))
 	default:
-		lines = append(lines, lbl(9, "Conflitos: somente visualização"))
+		lines = append(lines, lbl(9, i18n.T("Conflicts: only shown")))
 	}
 
 	focusLine := m.syncFocus + 2 // the first two have a line of their own to type in
@@ -367,28 +369,28 @@ func (m *Model) viewAppSyncModal(w, h, boxW, innerW int) string {
 		focusLine = 1 + 2*m.syncFocus
 	}
 
-	lines = append(lines, styleMuted.Render("  Automático: "+m.autoSyncLabel()))
+	lines = append(lines, styleMuted.Render(i18n.F("  Automatic: %s", m.autoSyncLabel())))
 
 	if m.syncLoading {
-		lines = append(lines, "", styleCyan.Render("Sincronizando .tar.enc via rclone..."))
+		lines = append(lines, "", styleCyan.Render(i18n.T("Syncing .tar.enc with rclone...")))
 	} else if m.syncErr != "" {
-		lines = append(append(lines, ""), wrapped(styleRed, "Erro: "+m.syncErr, innerW, 0)...)
+		lines = append(append(lines, ""), wrapped(styleRed, i18n.F("Error: %s", m.syncErr), innerW, 0)...)
 	} else if m.syncReport != nil {
 		lines = append(lines, "")
 		lines = append(lines, formatSyncReportLines(*m.syncReport, innerW)...)
 	}
 
-	footer := "[Enter] Executar · [Tab] Campo · [Espaço] Alt · [Esc]"
-	return m.renderScrollableModal(w, h, boxW, "Sync Criptografado (rclone)", lines, footer, focusLine)
+	footer := i18n.T("[Enter] Run · [Tab] Field · [Space] Change · [Esc]")
+	return m.renderScrollableModal(w, h, boxW, i18n.T("Encrypted Sync (rclone)"), lines, footer, focusLine)
 }
 
 func formatSyncReportLines(rep appsync.Report, innerW int) []string {
 	push, pull, merge, delLoc, delRem, same := rep.SummaryCounts()
-	state := "novo no remoto"
+	state := i18n.T("new on the remote")
 	if rep.RemoteExists {
-		state = "remoto ok"
+		state = i18n.T("remote ok")
 		if !rep.RemoteUpdatedAt.IsZero() {
-			state = rep.RemoteUpdatedAt.Local().Format("02/01 15:04")
+			state = rep.RemoteUpdatedAt.Local().Format(i18n.T("Jan 2 15:04"))
 		}
 	}
 	head := fmt.Sprintf("%s · ↑%d ↓%d ⇄%d -%d =%d", state, push, pull, merge, delLoc+delRem, same)

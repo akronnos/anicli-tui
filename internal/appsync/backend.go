@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -15,12 +14,13 @@ import (
 
 	"anicli-tui/internal/childproc"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/transfer"
 )
 
 const SyncArchiveFilename = "anicli-sync.tar.enc"
 
-var ErrRemoteNotFound = errors.New("pacote de sync ainda não existe no remoto")
+var ErrRemoteNotFound = i18n.Error("there is no sync package on the remote yet")
 
 type RemoteStat struct {
 	Size    int64
@@ -69,7 +69,7 @@ func ResolveSyncTarget(s config.Settings, override string) (remoteTarget, displa
 		dir := transfer.JoinRclonePath(defaultRem, ".anicli")
 		return transfer.JoinRclonePath(dir, SyncArchiveFilename), dir, nil
 	}
-	return "", "", errors.New("remoto de sync não configurado (defina `sync_remote`, `default_remote` ou passe `--remote`)")
+	return "", "", i18n.Error("no sync remote is set (set `sync_remote` or `default_remote`, or pass `--remote`)")
 }
 
 // ProbeSyncTarget resolves the primary target and checks whether it exists on
@@ -163,7 +163,7 @@ func (b *RcloneBackend) bin() (string, error) {
 		bin = "rclone"
 	}
 	if _, err := exec.LookPath(bin); err != nil {
-		return "", fmt.Errorf("executável `%s` não encontrado no PATH: instale o rclone primeiro", bin)
+		return "", i18n.Errorf("`%s` wasn't found in PATH: install rclone first", bin)
 	}
 	return bin, nil
 }
@@ -178,7 +178,7 @@ func (b *RcloneBackend) Stat(ctx context.Context, target string) (RemoteStat, er
 			return RemoteStat{}, err
 		}
 		if info.IsDir() {
-			return RemoteStat{}, fmt.Errorf("%q é um diretório, esperado arquivo", target)
+			return RemoteStat{}, i18n.Errorf("%q is a directory, a file was expected", target)
 		}
 		data, err := os.ReadFile(target)
 		if err != nil {
@@ -208,9 +208,9 @@ func (b *RcloneBackend) Stat(ctx context.Context, target string) (RemoteStat, er
 			return RemoteStat{}, ErrRemoteNotFound
 		}
 		if msg != "" {
-			return RemoteStat{}, fmt.Errorf("rclone lsjson --stat falhou: %w (%s)", err, msg)
+			return RemoteStat{}, i18n.Errorf("rclone lsjson --stat failed: %w (%s)", err, msg)
 		}
-		return RemoteStat{}, fmt.Errorf("rclone lsjson --stat falhou: %w", err)
+		return RemoteStat{}, i18n.Errorf("rclone lsjson --stat failed: %w", err)
 	}
 
 	raw := bytes.TrimSpace(stdout.Bytes())
@@ -224,10 +224,10 @@ func (b *RcloneBackend) Stat(ctx context.Context, target string) (RemoteStat, er
 		Hashes  map[string]string `json:"Hashes"`
 	}
 	if err := json.Unmarshal(raw, &item); err != nil {
-		return RemoteStat{}, fmt.Errorf("decodificar resposta rclone lsjson --stat: %w", err)
+		return RemoteStat{}, i18n.Errorf("decode the answer of rclone lsjson --stat: %w", err)
 	}
 	if item.IsDir {
-		return RemoteStat{}, fmt.Errorf("%q é uma pasta no remoto", target)
+		return RemoteStat{}, i18n.Errorf("%q is a folder on the remote", target)
 	}
 	return RemoteStat{
 		Size:    item.Size,
@@ -269,9 +269,9 @@ func (b *RcloneBackend) Download(ctx context.Context, target string) ([]byte, er
 			return nil, ErrRemoteNotFound
 		}
 		if msg != "" {
-			return nil, fmt.Errorf("rclone cat falhou: %w (%s)", err, msg)
+			return nil, i18n.Errorf("rclone cat failed: %w (%s)", err, msg)
 		}
-		return nil, fmt.Errorf("rclone cat falhou: %w", err)
+		return nil, i18n.Errorf("rclone cat failed: %w", err)
 	}
 	return stdout.Bytes(), nil
 }
@@ -355,7 +355,7 @@ func parseRcloneTime(raw string) time.Time {
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("criar diretório %s: %w", dir, err)
+		return i18n.Errorf("create directory %s: %w", dir, err)
 	}
 	tmp, err := os.CreateTemp(dir, ".sync-*")
 	if err != nil {

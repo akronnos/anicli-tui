@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -18,6 +17,7 @@ import (
 	"golang.org/x/term"
 
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/releases"
 	"anicli-tui/internal/seasons"
 	"anicli-tui/internal/watch"
@@ -31,9 +31,9 @@ type relWish struct {
 }
 
 func (f *relWish) register(cmd *cobra.Command) {
-	cmd.Flags().BoolVar(&f.web, "web", false, "Uma versão WEB completa também serve")
-	cmd.Flags().BoolVar(&f.every, "any", false, "Também serve em disco (BDMV), sem legendas ou com legendas em outro idioma")
-	cmd.Flags().StringVar(&f.words, "words", "", "O que o título deve ter, ou não ter: \"dual 1080p -remux\"")
+	cmd.Flags().BoolVar(&f.web, "web", false, i18n.T("A complete WEB version will do too"))
+	cmd.Flags().BoolVar(&f.every, "any", false, i18n.T("One on disc (BDMV) will do too, without subtitles or with subtitles in another language"))
+	cmd.Flags().StringVar(&f.words, "words", "", i18n.T("What the title must have, or not have: \"dual 1080p -remux\""))
 }
 
 // apply sets on w what was asked for on the command line.
@@ -52,22 +52,22 @@ func (f *relWish) apply(cmd *cobra.Command, w *releases.Wait) {
 func newReleasesCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
-		Use:     "releases",
-		Aliases: []string{"lancamentos", "lançamentos"},
-		Short:   "Espera o BD de uma temporada ou de um filme, e avisa quando sair",
-		Long: "Uma lista do que você espera sair: o BD de uma temporada, ou de um filme. O\n" +
-			"aniCLI procura no Nyaa e no AnimeTosho, a cada 6 horas com a TUI aberta (L), ou\n" +
-			"com `check`. Só um BD completo, com legendas em inglês ou português, conta como\n" +
-			"lançado; volumes, discos e o resto aparecem com o motivo de não servirem.\n\n" +
-			"  anicli releases                          lista, primeiro o que já saiu\n" +
-			"  anicli releases add mushoku tensei 3     espera (procura o nome no AniList)\n" +
-			"  anicli releases add mal:59193 --web      pelo número no MyAnimeList; WEB serve\n" +
-			"  anicli releases show 1                   o que saiu do 1º da lista\n" +
-			"  anicli releases check                    procura agora (serve para o cron)\n" +
-			"  anicli releases set 1 --words \"dual\"     muda o que serve\n" +
-			"  anicli releases got 1                    você já tem: não procura mais\n" +
-			"  anicli releases rm 1                     tira da lista\n" +
-			"  anicli releases suggest                  sugere, pelo que falta no seu backup",
+		Use:   "releases",
+		Short: i18n.T("Wait for the BD of a season or a film, and tell when it is out"),
+		Long: i18n.T("A list of what you are waiting for: the BD of a season, or of a film. aniCLI looks\n" +
+			"on Nyaa and AnimeTosho, every 6 hours with the TUI open (L), or with `check`. Only a\n" +
+			"complete BD with English or Portuguese subtitles counts as out; volumes, discs and the\n" +
+			"rest are shown with the reason why they won't do.\n" +
+			"\n" +
+			"  anicli releases                          the list, first what is out\n" +
+			"  anicli releases add mushoku tensei 3     waits (looks the name up on AniList)\n" +
+			"  anicli releases add mal:59193 --web      by its MyAnimeList number; WEB will do\n" +
+			"  anicli releases show 1                   what is out of the 1st of the list\n" +
+			"  anicli releases check                    looks now (works in cron)\n" +
+			"  anicli releases set 1 --words \"dual\"     changes what will do\n" +
+			"  anicli releases got 1                    you have it: not looked for any more\n" +
+			"  anicli releases rm 1                     takes it off the list\n" +
+			"  anicli releases suggest                  suggests, by what your backup lacks"),
 		Args:              cobra.NoArgs,
 		PersistentPreRun:  func(cmd *cobra.Command, _ []string) { syncBefore(cmd.Context()) },
 		PersistentPostRun: func(cmd *cobra.Command, _ []string) { syncAfter(cmd.Context()) },
@@ -82,7 +82,7 @@ func newReleasesCmd() *cobra.Command {
 				return writeReleases(out, list)
 			}
 			if len(list) == 0 {
-				fmt.Fprintln(out, "Nada ainda. Exemplo: anicli releases add mushoku tensei 3")
+				fmt.Fprintln(out, i18n.T("Nothing yet. Example: anicli releases add mushoku tensei 3"))
 				return nil
 			}
 			now := time.Now()
@@ -92,12 +92,12 @@ func newReleasesCmd() *cobra.Command {
 			return store.Saw(list)
 		},
 	}
-	cmd.PersistentFlags().BoolVar(&asJSON, "json", false, "Saída estruturada em JSON")
+	cmd.PersistentFlags().BoolVar(&asJSON, "json", false, i18n.T("Structured output in JSON"))
 
 	var addWish, setWish relWish
 	add := &cobra.Command{
-		Use:   "add <nome, mal:número ou link do MyAnimeList>",
-		Short: "Espera o BD de uma temporada ou de um filme",
+		Use:   i18n.T("add <name, mal:number or MyAnimeList link>"),
+		Short: i18n.T("Wait for the BD of a season or a film"),
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, out := cmd.Context(), cmd.OutOrStdout()
@@ -113,15 +113,15 @@ func newReleasesCmd() *cobra.Command {
 				return err
 			}
 			if !added {
-				fmt.Fprintf(out, "%s já está na lista.\n", w.Name())
+				i18n.Fprintf(out, "%s is on the list already.\n", w.Name())
 				if list, err := store.List(); err == nil && cmd.Flags().NFlag() > 0 {
 					i := slices.IndexFunc(list, func(o releases.Wait) bool { return o.ID == w.ID })
-					fmt.Fprintf(out, "Para mudar o que serve: anicli releases set %d …\n", i+1)
+					i18n.Fprintf(out, "To change what will do: anicli releases set %d …\n", i+1)
 				}
 				return nil
 			}
 			if !asJSON {
-				fmt.Fprintf(out, "Esperando: %s (serve: %s)\n", w.Name(), w.Wants())
+				i18n.Fprintf(out, "Waiting for: %s (will do: %s)\n", w.Name(), w.Wants())
 			}
 			return checkReleases(ctx, out, cmd.ErrOrStderr(), []string{w.ID}, asJSON)
 		},
@@ -129,45 +129,45 @@ func newReleasesCmd() *cobra.Command {
 	addWish.register(add)
 
 	set := &cobra.Command{
-		Use:   "set <n|nome>",
-		Short: "Muda o que serve: --web, --any, --words",
+		Use:   i18n.T("set <n|name>"),
+		Short: i18n.T("Change what will do: --web, --any, --words"),
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !cmd.Flags().Changed("web") && !cmd.Flags().Changed("any") && !cmd.Flags().Changed("words") {
-				return errors.New("diga o que mudar: --web, --any (use --web=false para desfazer) ou --words")
+				return i18n.Error("say what to change: --web, --any (use --web=false to undo) or --words")
 			}
-			return changeWait(cmd.OutOrStdout(), args, func(w *releases.Wait) { setWish.apply(cmd, w) }, func(w releases.Wait) string { return "serve " + w.Wants() })
+			return changeWait(cmd.OutOrStdout(), args, func(w *releases.Wait) { setWish.apply(cmd, w) }, func(w releases.Wait) string { return i18n.F("now waits for %s", w.Wants()) })
 		},
 	}
 	setWish.register(set)
 
 	var again bool
 	got := &cobra.Command{
-		Use:   "got <n|nome>",
-		Short: "Marca como seu: não é mais procurado (--undo volta a esperar)",
+		Use:   i18n.T("got <n|name>"),
+		Short: i18n.T("Mark it as yours: not looked for any more (--undo waits for it again)"),
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			state, text := releases.Got, "você já tem, não é mais procurado"
+			state, text := releases.Got, i18n.T("you have it, not looked for any more")
 			if again {
-				state, text = releases.Waiting, "volta a ser esperado"
+				state, text = releases.Waiting, i18n.T("waited for again")
 			}
 			return changeWait(cmd.OutOrStdout(), args, func(w *releases.Wait) { w.State = state }, func(releases.Wait) string { return text })
 		},
 	}
-	got.Flags().BoolVar(&again, "undo", false, "Voltar a esperar")
+	got.Flags().BoolVar(&again, "undo", false, i18n.T("Wait for it again"))
 
 	rm := &cobra.Command{
-		Use:   "rm <n|nome>",
-		Short: "Tira da lista",
+		Use:   i18n.T("rm <n|name>"),
+		Short: i18n.T("Take off the list"),
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return changeWait(cmd.OutOrStdout(), args, func(w *releases.Wait) { w.State = releases.Gone }, func(releases.Wait) string { return "saiu da lista" })
+			return changeWait(cmd.OutOrStdout(), args, func(w *releases.Wait) { w.State = releases.Gone }, func(releases.Wait) string { return i18n.T("is off the list") })
 		},
 	}
 
 	show := &cobra.Command{
-		Use:   "show <n|nome>",
-		Short: "Mostra o que saiu de um deles, e como baixar",
+		Use:   i18n.T("show <n|name>"),
+		Short: i18n.T("Show what is out of one of them, and how to download it"),
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			store := releases.Open()
@@ -185,11 +185,11 @@ func newReleasesCmd() *cobra.Command {
 	}
 
 	check := &cobra.Command{
-		Use:   "check [n|nome]",
-		Short: "Procura agora o que saiu, e diz o que é novo",
-		Long: "Procura agora, no Nyaa e no AnimeTosho, o que você espera, e diz o que saiu\n" +
-			"desde a última vez, com um som (no Termux, uma notificação). Sem novidade, não\n" +
-			"escreve nada na saída: serve para o cron, ou para o agendador do Termux.",
+		Use:   i18n.T("check [n|name]"),
+		Short: i18n.T("Look now for what is out, and tell what is new"),
+		Long: i18n.T(`Looks now, on Nyaa and AnimeTosho, for what you are waiting for, and tells what came out
+since the last time, with a sound (in Termux, a notification). With no news it writes
+nothing to its output: good for cron, or for Termux's scheduler.`),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var ids []string
 			if len(args) > 0 {
@@ -207,7 +207,7 @@ func newReleasesCmd() *cobra.Command {
 }
 
 func printWait(out io.Writer, n int, w releases.Wait, now time.Time) {
-	fmt.Fprintf(out, "%2d. %s\n    %s%s\n", n, w.Name(), w.Status(now), mark(len(w.New()) > 0, " · novo"))
+	fmt.Fprintf(out, "%2d. %s\n    %s%s\n", n, w.Name(), w.Status(now), mark(len(w.New()) > 0, i18n.T(" · new")))
 	if rs := w.Out(); w.State == releases.Waiting && len(rs) > 0 {
 		fmt.Fprintf(out, "    %s\n", rs[0].About(now))
 	}
@@ -224,9 +224,11 @@ func mark(on bool, text string) string {
 }
 
 func printWaitReleases(out io.Writer, w releases.Wait, now time.Time) {
-	fmt.Fprintf(out, "%s\nServe: %s\n", w.Name(), w.Wants())
+	i18n.Fprintf(out, `%s
+Will do: %s
+`, w.Name(), w.Wants())
 	if !w.Checked.IsZero() {
-		fmt.Fprintf(out, "Procurado %s\n", watch.Ago(w.Checked, now))
+		i18n.Fprintf(out, "Looked for %s\n", watch.Ago(w.Checked, now))
 	}
 	if len(w.Found) == 0 {
 		fmt.Fprintf(out, "%s\n", w.Status(now))
@@ -236,9 +238,9 @@ func printWaitReleases(out io.Writer, w releases.Wait, now time.Time) {
 	for _, r := range w.Found {
 		why := w.Why(r)
 		if why != "" {
-			why = "não serve: " + why
+			why = i18n.F("won't do: %s", why)
 		} else if slices.ContainsFunc(fresh, func(n releases.Release) bool { return n.Key == r.Key }) {
-			why = "novo"
+			why = i18n.T("new")
 		}
 		fmt.Fprintf(out, "\n%s\n  %s%s\n  anicli download %q\n", r.Title, r.About(now), mark(why != "", " · "+why), r.Target)
 	}
@@ -267,9 +269,9 @@ func pickWait(store *releases.Store, args []string) (releases.Wait, error) {
 	case 1:
 		return found[0], nil
 	case 0:
-		return releases.Wait{}, fmt.Errorf("%q não está na lista (veja `anicli releases`)", arg)
+		return releases.Wait{}, i18n.Errorf("%q isn't on the list (see `anicli releases`)", arg)
 	}
-	return releases.Wait{}, fmt.Errorf("%q é mais de um da lista: diga o número (veja `anicli releases`)", arg)
+	return releases.Wait{}, i18n.Errorf("%q is more than one of the list: give the number (see `anicli releases`)", arg)
 }
 
 func changeWait(out io.Writer, args []string, change func(*releases.Wait), said func(releases.Wait) string) error {
@@ -295,7 +297,7 @@ func findAnime(ctx context.Context, arg string, in io.Reader, out io.Writer) ([]
 		id, _ := strconv.ParseInt(m[1], 10, 64)
 		family, at, err := seasons.Family(ctx, id)
 		if len(family) == 0 && err == nil {
-			err = fmt.Errorf("o AniList não conhece o anime %d do MyAnimeList", id)
+			err = i18n.Errorf("AniList doesn't know anime %d of MyAnimeList", id)
 		}
 		if len(family) > 0 {
 			err = nil // as it was told before
@@ -309,7 +311,7 @@ func findAnime(ctx context.Context, arg string, in io.Reader, out io.Writer) ([]
 	found = slices.DeleteFunc(found, func(a seasons.Anime) bool { return a.Format == "MUSIC" })
 	found = found[:min(len(found), 9)]
 	if len(found) == 0 {
-		return nil, time.Time{}, fmt.Errorf("nada com o nome %q no AniList", arg)
+		return nil, time.Time{}, i18n.Errorf("nothing is called %q on AniList", arg)
 	}
 	at := 0
 	if len(found) > 1 {
@@ -321,17 +323,17 @@ func findAnime(ctx context.Context, arg string, in io.Reader, out io.Writer) ([]
 			fmt.Fprintf(out, "%2d. %s\n    %s%s\n", i+1, a.Title, a.About(), id)
 		}
 		if f, ok := in.(*os.File); ok && !term.IsTerminal(int(f.Fd())) {
-			return nil, time.Time{}, errors.New("mais de um anime tem esse nome: diga qual, com mal:número")
+			return nil, time.Time{}, i18n.Error("more than one anime has that name: say which, with mal:number")
 		}
-		fmt.Fprint(out, "Qual deles? [1] ")
+		fmt.Fprint(out, i18n.T("Which one? [1] "))
 		line, err := bufio.NewReader(in).ReadString('\n')
 		if err != nil && line == "" {
-			return nil, time.Time{}, errors.New("nada escolhido")
+			return nil, time.Time{}, i18n.Error("nothing was chosen")
 		}
 		if line = strings.TrimSpace(line); line != "" {
 			n, err := strconv.Atoi(line)
 			if err != nil || n < 1 || n > len(found) {
-				return nil, time.Time{}, fmt.Errorf("%q não é um número da lista", line)
+				return nil, time.Time{}, i18n.Errorf("%q isn't a number of the list", line)
 			}
 			at = n - 1
 		}
@@ -357,7 +359,7 @@ func checkReleases(ctx context.Context, out, errOut io.Writer, ids []string, asJ
 	opts := releases.Options{NyaaURL: settings.NyaaBaseURL, Pause: releasePause}
 	if status.tty { // else it is run by the clock, which would mail that each time
 		opts.OnStep = func(s releases.Step) {
-			status.Set(fmt.Sprintf("Procurando %d de %d: %s", s.Done+1, s.Total, s.Wait.Name()))
+			status.Set(i18n.F("Looking for %d of %d: %s", s.Done+1, s.Total, s.Wait.Name()))
 		}
 	}
 	if ids != nil {
@@ -368,14 +370,14 @@ func checkReleases(ctx context.Context, out, errOut io.Writer, ids []string, asJ
 	if len(news) > 0 && !asJSON {
 		now := time.Now()
 		for _, n := range news {
-			fmt.Fprintf(out, "Saiu: %s\n", n.Wait.Name())
+			i18n.Fprintf(out, "Out: %s\n", n.Wait.Name())
 			for _, r := range n.Releases {
 				fmt.Fprintf(out, "  %s\n  %s\n  anicli download %q\n", r.Title, r.About(now), r.Target)
 			}
 		}
 	}
 	if i := slices.IndexFunc(news, func(n releases.News) bool { return !n.First }); i >= 0 {
-		sound("Saiu: "+news[i].Wait.Name(), news[i].Releases[0].About(time.Now()))
+		sound(i18n.F("Out: %s", news[i].Wait.Name()), news[i].Releases[0].About(time.Now()))
 	}
 	if err != nil {
 		return err
@@ -400,7 +402,7 @@ func checkReleases(ctx context.Context, out, errOut io.Writer, ids []string, asJ
 		}
 	}
 	if silent > 0 && silent == len(asked) {
-		return errors.New("nenhum site respondeu")
+		return i18n.Error("no site answered")
 	}
 	if ids == nil {
 		return nil
@@ -425,7 +427,7 @@ var releasePause time.Duration
 func gotReleases(out io.Writer, targets []string) {
 	got, _ := releases.Open().GotBy(targets)
 	for _, w := range got {
-		fmt.Fprintf(out, "Você já tem %s: não é mais procurado (anicli releases).\n", w.Name())
+		i18n.Fprintf(out, "You have %s: not looked for any more (anicli releases).\n", w.Name())
 	}
 }
 

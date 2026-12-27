@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +14,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/queue"
 	"anicli-tui/internal/releases"
 	"anicli-tui/internal/seasons"
@@ -295,7 +295,7 @@ func (m *Model) onReleases(msg msgReleases) tea.Cmd {
 	case msg.err != nil:
 		m.setToast(msg.err.Error(), !errors.Is(msg.err, releases.ErrChecking))
 	case len(queued) == 0:
-		m.setToast("Nada novo por enquanto", false)
+		m.setToast(i18n.T("Nothing new for now"), false)
 	}
 	return m.searchReleases(queued, true)
 }
@@ -303,15 +303,15 @@ func (m *Model) onReleases(msg msgReleases) tea.Cmd {
 // tellReleases says what came out. There is no sound for what was out already
 // when the user began to wait for it.
 func (m *Model) tellReleases(news []releases.News) {
-	title, text := "Saiu: "+news[0].Wait.Name(), news[0].Releases[0].About(time.Now())
+	title, text := i18n.F("Out: %s", news[0].Wait.Name()), news[0].Releases[0].About(time.Now())
 	if len(news) > 1 {
 		names := make([]string, len(news))
 		for i, n := range news {
 			names[i] = n.Wait.Name()
 		}
-		title, text = fmt.Sprintf("Saíram %d lançamentos que você espera", len(news)), strings.Join(names, ", ")
+		title, text = i18n.F("%d releases that you wait for are out", len(news)), strings.Join(names, ", ")
 	}
-	where := " · L mostra"
+	where := i18n.T(" · L shows them")
 	if m.modal == ModalReleases {
 		where = ""
 	}
@@ -353,14 +353,14 @@ func (m *Model) tellBrought() {
 	r.mu.Unlock()
 	if len(names) > 0 {
 		m.refreshReleases()
-		m.setToast("Você já tem "+strings.Join(names, ", ")+": não é mais procurado (L)", false)
+		m.setToast(i18n.F("You have %s: not looked for any more (L)", strings.Join(names, ", ")), false)
 	}
 }
 
 // releasesLabel is what the settings show about the searches.
 func (m *Model) releasesLabel() string {
 	if !m.settings.ReleaseChecks {
-		return "Não"
+		return i18n.T("No")
 	}
 	var last time.Time
 	for _, w := range m.releases.waits {
@@ -369,9 +369,9 @@ func (m *Model) releasesLabel() string {
 		}
 	}
 	if last.IsZero() {
-		return "Sim"
+		return i18n.T("Yes")
 	}
-	return "Sim (última vez: " + watch.Ago(last, time.Now()) + ")"
+	return i18n.F("Yes (last time: %s)", watch.Ago(last, time.Now()))
 }
 
 // --- Keys ---
@@ -450,9 +450,9 @@ func (m *Model) handleReleasesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if r.words.Placeholder == "" {
 			r.words = textinput.New()
 			r.words.Prompt = ""
-			r.words.Placeholder = "tanto faz"
 			r.words.CharLimit = 80
 		}
+		r.words.Placeholder = i18n.T("any##filter")
 		r.words.SetValue(w.Words)
 		r.words.CursorEnd()
 		r.words.Blur()
@@ -464,7 +464,7 @@ func (m *Model) handleReleasesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if err := r.store.Change(w.ID, func(w *releases.Wait) { w.State = releases.Gone }); err != nil {
 			m.setToast(err.Error(), true)
 		} else {
-			m.setToast(w.Name()+" saiu da lista; a põe de volta", false)
+			m.setToast(i18n.F("%s is off the list; a puts it back", w.Name()), false)
 		}
 		r.view, m.modalScroll = relList, 0
 		m.refreshReleases()
@@ -486,7 +486,7 @@ func (m *Model) handleReleasesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 		if len(ids) == 0 {
-			m.setToast("Você já tem tudo o que está na lista", false)
+			m.setToast(i18n.T("You have everything on the list already"), false)
 		}
 		return m, m.searchReleases(ids, true)
 	}
@@ -496,9 +496,9 @@ func (m *Model) handleReleasesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // toggleGot marks w as something that the user has, or waits for it again.
 func (m *Model) toggleGot(w releases.Wait) {
 	r := &m.releases
-	to, text := releases.Got, ": você já tem; não é mais procurado"
+	to, text := releases.Got, i18n.T(": you have it; not looked for any more")
 	if w.State == releases.Got {
-		to, text = releases.Waiting, " volta a ser esperado"
+		to, text = releases.Waiting, i18n.T(" is waited for again")
 	}
 	if err := r.store.Change(w.ID, func(w *releases.Wait) { w.State = to }); err != nil {
 		m.setToast(err.Error(), true)
@@ -518,7 +518,7 @@ func (m *Model) handleRelOneKey(key string, w releases.Wait) tea.Cmd {
 		return nil
 	case "r":
 		if w.State != releases.Waiting {
-			m.setToast("Você já tem; t volta a esperar", false)
+			m.setToast(i18n.T("You have it; t waits for it again"), false)
 			return nil
 		}
 		return m.searchReleases([]string{w.ID}, true)
@@ -621,9 +621,9 @@ func (m *Model) openRelAdd() tea.Cmd {
 	if a.in.Placeholder == "" {
 		a.in = textinput.New()
 		a.in.Prompt = ""
-		a.in.Placeholder = "Nome do anime ou do filme"
 		a.in.CharLimit = 120
 	}
+	a.in.Placeholder = i18n.T("Name of the anime or film")
 	a.in.SetValue("")
 	a.in.Focus()
 	a.of, a.asked, a.found, a.cur, a.err, a.busy, a.adding = "", "", nil, 0, "", false, false
@@ -707,7 +707,7 @@ func (m *Model) onReleaseAnime(msg msgReleaseAnime) {
 	}
 	a.busy, a.found, a.cur = false, msg.found, msg.at
 	if msg.err != nil {
-		a.err = "O AniList não respondeu: " + strings.TrimPrefix(msg.err.Error(), "AniList: ")
+		a.err = i18n.F("AniList didn't answer: %s", strings.TrimPrefix(msg.err.Error(), "AniList: "))
 	}
 }
 
@@ -781,16 +781,16 @@ func (m *Model) onReleaseAdded(msg msgReleaseAdded) tea.Cmd {
 		r.cur = i
 	}
 	if !msg.added {
-		m.setToast(msg.wait.Name()+" já está na lista", false)
+		m.setToast(i18n.F("%s is on the list already", msg.wait.Name()), false)
 		return nil
 	}
-	m.setToast("Esperando o BD de "+msg.wait.Name()+" · e muda o que serve", false)
+	m.setToast(i18n.F("Waiting for the BD of %s · e changes what will do", msg.wait.Name()), false)
 	return m.searchReleases([]string{msg.wait.ID}, true)
 }
 
 // --- Drawing ---
 
-const relTitle = "Lançamentos esperados"
+const relTitle i18n.Text = "Awaited releases"
 
 func (m *Model) viewReleasesModal(w, h, boxW, innerW int) string {
 	r := &m.releases
@@ -804,12 +804,12 @@ func (m *Model) viewReleasesModal(w, h, boxW, innerW int) string {
 	case relSuggest:
 		return m.viewRelSuggest(w, h, boxW)
 	}
-	title := relTitle
+	title := i18n.T(relTitle)
 	if r.busy {
 		title = m.spin() + " " + title
 	}
 	if r.help {
-		return m.renderListModal(w, h, boxW, title, keyLines(r.keys()), "? Voltar à lista · Esc", inView{first: -1})
+		return m.renderListModal(w, h, boxW, title, keyLines(r.keys()), i18n.T("? Back to the list · Esc"), inView{first: -1})
 	}
 	if r.view == relOne && r.focus() != nil {
 		return m.viewRelOne(w, h, boxW, innerW, title)
@@ -839,30 +839,30 @@ func keyLine(keys [][2]string) string {
 // keys says what can be done in the window.
 func (r *releasesState) keys() [][2]string {
 	if r.view == relOne {
-		got := [2]string{"t", "já tenho"}
+		got := [2]string{"t", i18n.T("I have it")}
 		if w := r.focus(); w != nil && w.State == releases.Got {
-			got[1] = "volta a esperar"
+			got[1] = i18n.T("waits again")
 		}
 		if len(r.rows()) == 0 {
-			return [][2]string{{"r", "procura agora"}, {"e", "o que serve"}, got, {"x", "tira da lista"}}
+			return [][2]string{{"r", i18n.T("looks now")}, {"e", i18n.T("what will do")}, got, {"x", i18n.T("takes off the list")}}
 		}
-		return [][2]string{{"Enter", "arquivos"}, {"d", "baixa"}, {"s", "envia"}, {"P", "assiste"}, {"i", "vídeo"}, {"F", "compara"}, {"Espaço", "marca"},
-			{"w", "salva em lista"}, {"r", "procura agora"}, {"e", "o que serve"}, got}
+		return [][2]string{{"Enter", i18n.T("files")}, {"d", i18n.T("downloads")}, {"s", i18n.T("sends")}, {"P", i18n.T("watches")}, {"i", i18n.T("video")}, {"F", i18n.T("compares")}, {i18n.T("Space"), i18n.T("marks")},
+			{"w", i18n.T("saves in a list")}, {"r", i18n.T("looks now")}, {"e", i18n.T("what will do")}, got}
 	}
 	if r.view == relSuggest {
-		return [][2]string{{"Enter", "espera"}, {"Espaço", "marca"}, {"a", "todas"}, {"x", "não sugere mais"}, {"D", "backup"}}
+		return [][2]string{{"Enter", i18n.T("waits")}, {i18n.T("Space"), i18n.T("marks")}, {"a", i18n.T("all##preset subtitles")}, {"x", i18n.T("doesn't suggest it any more")}, {"D", "backup"}}
 	}
 	if len(r.waits) == 0 {
-		return [][2]string{{"a", "espera um lançamento"}}
+		return [][2]string{{"a", i18n.T("waits for a release")}}
 	}
-	return [][2]string{{"a", "adiciona"}, {"s", "sugestões"}, {"Enter", "o que saiu"}, {"e", "o que serve"}, {"t", "já tenho"}, {"x", "tira da lista"}, {"r", "procura agora"}}
+	return [][2]string{{"a", i18n.T("adds")}, {"s", i18n.T("suggestions")}, {"Enter", i18n.T("what is out")}, {"e", i18n.T("what will do")}, {"t", i18n.T("I have it")}, {"x", i18n.T("takes off the list")}, {"r", i18n.T("looks now")}}
 }
 
 // hint is for the edge of the window: acts, and how to see the other keys
 // when they aren't on the screen.
 func (r *releasesState) hint(acts ...string) string {
 	if r.short {
-		acts = append(acts, "? Mais")
+		acts = append(acts, i18n.T("? More"))
 	}
 	return strings.Join(append(acts, "Esc"), " · ")
 }
@@ -876,16 +876,16 @@ func (m *Model) viewRelList(w, h, boxW int, title string) string {
 	}
 	if len(r.waits) == 0 {
 		lines = append(lines,
-			styleRowNormal.Render("O BD de uma temporada ou de um filme pode levar meses para sair. Ponha aqui o que você espera: o aniCLI procura no Nyaa e no AnimeTosho e avisa quando sair."),
+			styleRowNormal.Render(i18n.T("The BD of a season or film may take months to come out. Put here what you are waiting for: aniCLI looks on Nyaa and AnimeTosho and tells you when it is out.")),
 			"",
-			styleMuted.Render("a mostra as temporadas e os filmes do anime em foco, e procura qualquer outro pelo nome. s sugere, pelo que falta no seu backup."))
-		return m.renderListModal(w, h, boxW, title, lines, "a Adicionar · Esc", inView{first: -1, head: r.suggestLine()})
+			styleMuted.Render(i18n.T("a shows the seasons and films of the anime in focus, and searches any other by name. s suggests, by what your backup lacks.")))
+		return m.renderListModal(w, h, boxW, title, lines, i18n.T("a Add · Esc"), inView{first: -1, head: r.suggestLine()})
 	}
 	if !r.short {
 		lines = append(lines, keyLine(r.keys()), "")
 	}
 	if !m.settings.ReleaseChecks {
-		lines = append(lines, styleMuted.Render("O aniCLI só procura com r: “Procurar lançamentos” está desligado em 9 Config."), "")
+		lines = append(lines, styleMuted.Render(i18n.T("aniCLI only looks with r: “Look for releases” is off in 9 Settings.")), "")
 	}
 	keep := inView{first: -1, top: r.cur == 0, head: r.suggestLine()}
 	for i, wait := range r.waits {
@@ -909,7 +909,7 @@ func (m *Model) viewRelList(w, h, boxW int, title string) string {
 			lines = append(lines, "")
 		}
 	}
-	return m.renderListModal(w, h, boxW, title, lines, r.hint("↵ Ver", "a Adicionar"), keep)
+	return m.renderListModal(w, h, boxW, title, lines, r.hint(i18n.T("↵ See"), i18n.T("a Add")), keep)
 }
 
 // relStatus says how far w is, under its name.
@@ -917,7 +917,7 @@ func (m *Model) relStatus(w releases.Wait, now time.Time) []string {
 	r := &m.releases
 	line := func(st lipgloss.Style, text string) []string { return []string{st.Render("  " + text)} }
 	if s := r.step.Load(); r.busy && s != nil && s.Wait.ID == w.ID {
-		return line(styleCyan, "Procurando…")
+		return line(styleCyan, i18n.T("Looking…"))
 	}
 	out := w.Out()
 	fresh := 0
@@ -933,7 +933,7 @@ func (m *Model) relStatus(w releases.Wait, now time.Time) []string {
 	case len(out) > 0:
 		status := styleGreen.Render("  " + text)
 		if fresh > 0 {
-			status += styleAmber.Render(" · novo")
+			status += styleAmber.Render(i18n.T(" · new"))
 		}
 		return []string{status, styleMuted.Render("  " + out[0].About(now))}
 	case len(w.Found) > 0:
@@ -943,12 +943,12 @@ func (m *Model) relStatus(w releases.Wait, now time.Time) []string {
 }
 
 func relDetails(w releases.Wait, now time.Time) []string {
-	out := []string{styleDim.Render("  Serve: " + w.Wants())}
+	out := []string{styleDim.Render(i18n.F("  Will do: %s", w.Wants()))}
 	if w.State == releases.Got {
 		return out
 	}
 	if !w.Checked.IsZero() {
-		out = append(out, styleDim.Render("  Procurado "+watch.Ago(w.Checked, now)))
+		out = append(out, styleDim.Render(i18n.F("  Looked for %s", watch.Ago(w.Checked, now))))
 	}
 	if w.Trouble != "" {
 		out = append(out, styleAmber.Render("  "+w.Trouble))
@@ -977,12 +977,12 @@ func (m *Model) viewRelOne(w, h, boxW, innerW int, title string) string {
 	for i, row := range rows {
 		switch {
 		case i == 0 && out > 0:
-			lines = append(lines, styleSection.Render(fmt.Sprintf("O que serve (%d)", out)))
+			lines = append(lines, styleSection.Render(i18n.F("What will do (%d)", out)))
 		case i == out:
 			if i > 0 {
 				lines = append(lines, "")
 			}
-			lines = append(lines, styleSection.Render(fmt.Sprintf("Não serve (%d)", len(rows)-out)))
+			lines = append(lines, styleSection.Render(i18n.F("Won't do (%d)", len(rows)-out)))
 		}
 		name := row.Title
 		if r.marked[row.Target] {
@@ -992,7 +992,7 @@ func (m *Model) viewRelOne(w, h, boxW, innerW int, title string) string {
 		if row.why != "" {
 			about = styleAmber.Render("    "+row.why) + styleMuted.Render(" · "+row.About(now))
 		} else if r.fresh[row.Key] {
-			about = styleAmber.Render("    novo") + styleMuted.Render(" · "+row.About(now))
+			about = styleAmber.Render(i18n.T("    new")) + styleMuted.Render(" · "+row.About(now))
 		}
 		if i == r.at { // whole: nothing else shows the title
 			keep.first = len(lines)
@@ -1002,9 +1002,9 @@ func (m *Model) viewRelOne(w, h, boxW, innerW int, title string) string {
 			lines = append(lines, styleRowNormal.Render(truncW("  "+name, innerW)), about)
 		}
 	}
-	acts := []string{"d Baixar", "s Enviar"}
+	acts := []string{i18n.T("d Download"), i18n.T("s Send")}
 	if len(rows) == 0 {
-		acts = []string{"r Procurar"}
+		acts = []string{i18n.T("r Look")}
 	}
 	return m.renderListModal(w, h, boxW, title, lines, r.hint(acts...), keep)
 }
@@ -1021,8 +1021,8 @@ func (m *Model) viewRelEdit(w, h, boxW, innerW int) string {
 		}
 		return "[ ] " + text
 	}
-	fields := []string{box(wait.Web, "Uma versão WEB completa também"), box(wait.Every, "Também disco (BDMV), sem legendas ou com legendas em outro idioma")}
-	lines := []string{styleAccent.Render(wait.Name()), "", styleMuted.Render("Um BD completo, com legendas em inglês ou português, sempre serve. Serve também?"), ""}
+	fields := []string{box(wait.Web, i18n.T("A complete WEB version too")), box(wait.Every, i18n.T("Discs too (BDMV), without subtitles or with subtitles in another language"))}
+	lines := []string{styleAccent.Render(wait.Name()), "", styleMuted.Render(i18n.T("A complete BD with English or Portuguese subtitles always will do. Will these do too?")), ""}
 	keep := inView{first: -1, top: true}
 	for i, f := range fields {
 		if i == r.field {
@@ -1033,18 +1033,18 @@ func (m *Model) viewRelEdit(w, h, boxW, innerW int) string {
 		}
 	}
 	r.words.Width = max(8, innerW-4)
-	label := styleRowNormal.Render("  Só se tiver:")
+	label := styleRowNormal.Render(i18n.T("  Only if it has:"))
 	if r.field == 2 {
-		label = styleAccent.Render("› Só se tiver:")
+		label = styleAccent.Render(i18n.T("› Only if it has:"))
 		keep.first, keep.last = len(lines)+1, len(lines)+3
 	}
 	lines = append(lines, "", label, "  "+inputView(r.words),
-		styleDim.Render("  Ex.: dual 1080p -remux. O sinal de menos é para o que não pode ter. Vale qualquer palavra do título, e também hevc, 4k, pt-br, seadex."))
-	hint := "␣ Muda · ↑↓ · Esc Pronto"
+		styleDim.Render(i18n.T("  E.g. dual 1080p -remux. The minus sign is for what it can't have. Any word of the title will do, and also hevc, 4k, pt-br, seadex.")))
+	hint := i18n.T("␣ Change · ↑↓ · Esc Done")
 	if r.field == 2 {
-		hint = "↵ Pronto · ↑↓ · Esc"
+		hint = i18n.T("↵ Done · ↑↓ · Esc")
 	}
-	return m.renderListModal(w, h, boxW, "O que serve", lines, hint, keep)
+	return m.renderListModal(w, h, boxW, i18n.T("What will do"), lines, hint, keep)
 }
 
 func (m *Model) viewRelAdd(w, h, boxW, innerW int) string {
@@ -1054,17 +1054,17 @@ func (m *Model) viewRelAdd(w, h, boxW, innerW int) string {
 	keep := inView{first: -1, head: []string{inputView(a.in), dividerLine(innerW)}, top: a.cur == 0, fill: true}
 	var lines []string
 	if a.asked == "" && a.of != "" {
-		lines = append(lines, styleMuted.Render("Do anime em foco, "+a.of+":"))
+		lines = append(lines, styleMuted.Render(i18n.F("Of the anime in focus, %s:", a.of)))
 	}
 	switch {
 	case a.busy:
-		lines = append(lines, styleCyan.Render(m.spin())+styleMuted.Render(" Perguntando ao AniList…"))
+		lines = append(lines, styleCyan.Render(m.spin())+styleMuted.Render(i18n.T(" Asking AniList…")))
 	case a.err != "":
 		lines = append(lines, styleRed.Render(a.err))
 	case len(a.found) == 0 && a.asked != "":
-		lines = append(lines, styleMuted.Render("Nada com esse nome no AniList."))
+		lines = append(lines, styleMuted.Render(i18n.T("Nothing has that name on AniList.")))
 	case len(a.found) == 0 && a.of == "":
-		lines = append(lines, styleMuted.Render("Digite o nome e aperte Enter. O da temporada ajuda: “classroom of the elite 4”."))
+		lines = append(lines, styleMuted.Render(i18n.T("Type the name and press Enter. That of the season helps: “classroom of the elite 4”.")))
 	}
 	waits := make(map[int64]bool)
 	for _, w := range r.waits {
@@ -1075,7 +1075,7 @@ func (m *Model) viewRelAdd(w, h, boxW, innerW int) string {
 	for i, an := range a.found {
 		about := an.About()
 		if waits[an.AniList] {
-			about = glyphOK + " na lista · " + about
+			about = glyphOK + " " + i18n.F("on the list · %s", about)
 		}
 		mark, st := "  ", styleRowNormal
 		if i == a.cur {
@@ -1084,12 +1084,12 @@ func (m *Model) viewRelAdd(w, h, boxW, innerW int) string {
 		}
 		lines = append(lines, st.Render(mark+an.Title), styleMuted.Render("  "+about))
 	}
-	hint := "↵ Esperar · ↑↓ · Esc Voltar"
+	hint := i18n.T("↵ Wait · ↑↓ · Esc Back")
 	switch typed := strings.TrimSpace(a.in.Value()); {
 	case a.adding:
-		hint = m.spin() + " Adicionando… · Esc"
+		hint = i18n.F("%s Adding… · Esc", m.spin())
 	case typed != "" && typed != a.asked || len(a.found) == 0:
-		hint = "↵ Procurar · Esc Voltar"
+		hint = i18n.T("↵ Look up · Esc Back")
 	}
-	return m.renderListModal(w, h, boxW, "Esperar o lançamento de", lines, hint, keep)
+	return m.renderListModal(w, h, boxW, i18n.T("Wait for the release of"), lines, hint, keep)
 }

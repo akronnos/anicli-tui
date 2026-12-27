@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
@@ -360,7 +361,7 @@ func seal(ctx context.Context, name, file string, tracker *transfer.Tracker) (st
 	if at < 0 {
 		return name, nil
 	}
-	tracker.SetActivity("Calculando o checksum…")
+	tracker.SetActivity(i18n.T("Computing the checksum…"))
 	defer tracker.ClearActivity("")
 	f, err := os.Open(file)
 	if err != nil {

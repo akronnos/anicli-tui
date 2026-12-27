@@ -2,7 +2,6 @@ package cli
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -18,6 +17,7 @@ import (
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/queue"
 	"anicli-tui/internal/transfer"
@@ -27,7 +27,7 @@ func newRemoteCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "remote",
 		Aliases: []string{"backups", "archives"},
-		Short:   "Lista, inspeciona (peek), restaura (tudo ou em parte), baixa extras, move e junta arquivos .tar.enc do remoto rclone",
+		Short:   i18n.T("List, look into (peek), restore (all or a part), get extras for, move and join .tar.enc files of the rclone remote"),
 	}
 	cmd.AddCommand(
 		newRemoteLsCmd(),
@@ -48,9 +48,9 @@ func newRemoteLsCmd() *cobra.Command {
 		jsonOut    bool
 	)
 	cmd := &cobra.Command{
-		Use:     "ls [caminho-remoto]",
+		Use:     i18n.T("ls [remote-path]"),
 		Aliases: []string{"list"},
-		Short:   "Lista contêineres .tar.enc disponíveis no remoto rclone",
+		Short:   i18n.T("List the .tar.enc containers of the rclone remote"),
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -66,7 +66,7 @@ func newRemoteLsCmd() *cobra.Command {
 				dir = settings.DefaultRemote
 			}
 			if dir == "" {
-				return errors.New("remoto não especificado: informe um caminho, use `--remote` ou configure `anicli config set default_remote gdrive:pasta`")
+				return i18n.Error("no remote was given: name a path, use `--remote`, or set `anicli config set default_remote gdrive:folder`")
 			}
 
 			entries, err := archive.ListRemote(ctx, archive.ListOptions{
@@ -82,7 +82,7 @@ func newRemoteLsCmd() *cobra.Command {
 				return err
 			}
 			if warning != "" {
-				fmt.Fprintf(os.Stderr, "Aviso: %s\n", warning)
+				i18n.Fprintf(os.Stderr, "Warning: %s\n", warning)
 			}
 
 			if jsonOut {
@@ -92,7 +92,7 @@ func newRemoteLsCmd() *cobra.Command {
 			}
 
 			if len(entries) == 0 {
-				fmt.Printf("Nenhum arquivo .tar.enc encontrado em %s.\n", dir)
+				i18n.Printf("No .tar.enc file found in %s.\n", dir)
 				return nil
 			}
 
@@ -103,14 +103,14 @@ func newRemoteLsCmd() *cobra.Command {
 			_, _, ours := archive.BackupRemoteOf(dir)
 			spread := !alone && ours && len(archive.BackupRemotes()) > 1
 			if spread {
-				fmt.Printf("Backup em %s (%d item(ns))\n", strings.Join(archive.BackupRemotes(), " + "), len(entries))
+				i18n.Printf("Backup on %s (%d item(s))\n", strings.Join(archive.BackupRemotes(), " + "), len(entries))
 			} else {
-				fmt.Printf("Remoto: %s (%d item(ns))\n", dir, len(entries))
+				i18n.Printf("Remote: %s (%d item(s))\n", dir, len(entries))
 			}
 			for _, e := range entries {
 				mod := ""
 				if !e.ModTime.IsZero() {
-					mod = e.ModTime.Local().Format("02/01/06 15:04")
+					mod = e.ModTime.Local().Format(i18n.T("2006-01-02 15:04##short"))
 				}
 				if spread && !e.IsDir {
 					mod += "  " + strings.Join(e.Remotes(), " + ")
@@ -122,26 +122,26 @@ func newRemoteLsCmd() *cobra.Command {
 						archCount++
 						totalSize += e.TotalSize()
 					}
-					tag := "[ARQ]"
+					tag := i18n.T("[FILE]")
 					if e.IsArchive {
 						tag = "[ENC]"
 					}
 					if n := len(e.Parts); n > 0 {
-						mod += fmt.Sprintf("  (%d partes)", n+1)
+						mod += i18n.F("  (%d parts)", n+1)
 					}
 					fmt.Printf("  %s  %-44s %10s  %s\n", tag, e.RelPath, transfer.FormatBytes(e.TotalSize()), strings.TrimSpace(mod))
 				}
 			}
 			if archCount > 0 {
-				fmt.Printf("Total: %d contêiner(es) .tar.enc (%s)\n", archCount, transfer.FormatBytes(totalSize))
+				i18n.Printf("Total: %d .tar.enc container(s) (%s)\n", archCount, transfer.FormatBytes(totalSize))
 			}
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&remoteDir, "remote", "r", "", "Diretório remoto rclone (padrão: default_remote)")
-	cmd.Flags().BoolVarP(&recursive, "recursive", "R", false, "Listar subpastas recursivamente")
-	cmd.Flags().BoolVarP(&includeAll, "all", "a", false, "Incluir arquivos que não sejam .tar.enc")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Saída em JSON")
+	cmd.Flags().StringVarP(&remoteDir, "remote", "r", "", i18n.T("rclone remote directory (default: default_remote)"))
+	cmd.Flags().BoolVarP(&recursive, "recursive", "R", false, i18n.T("List subfolders too"))
+	cmd.Flags().BoolVarP(&includeAll, "all", "a", false, i18n.T("Include files that aren't .tar.enc"))
+	cmd.Flags().BoolVar(&jsonOut, "json", false, i18n.T("JSON output"))
 	return cmd
 }
 
@@ -155,9 +155,9 @@ func newRemotePeekCmd() *cobra.Command {
 		jsonOut       bool
 	)
 	cmd := &cobra.Command{
-		Use:     "peek <arquivo.tar.enc>",
+		Use:     i18n.T("peek <file.tar.enc>"),
 		Aliases: []string{"index", "cat-index"},
-		Short:   "Inspeciona o conteúdo de um .tar.enc remoto sem baixar o arquivo inteiro",
+		Short:   i18n.T("Look into a remote .tar.enc without downloading the whole file"),
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -169,14 +169,14 @@ func newRemotePeekCmd() *cobra.Command {
 			pass, err := config.ResolvePassword(settings, config.PasswordOptions{
 				AskInteractive: askPassword,
 				FromStdin:      passwordStdin,
-				PromptLabel:    "Senha do contêiner .tar.enc",
+				PromptLabel:    i18n.T("Password of the .tar.enc container"),
 			})
 			if err != nil {
 				return err
 			}
 
 			if !jsonOut {
-				fmt.Fprintf(os.Stderr, "Lendo índice de %s (acesso aleatório AES-CBC)…\n", target)
+				i18n.Fprintf(os.Stderr, "Reading the index of %s (AES-CBC random access)…\n", target)
 			}
 			idx, err := archive.Peek(ctx, target, archive.PeekOptions{
 				Password:    pass,
@@ -184,7 +184,7 @@ func newRemotePeekCmd() *cobra.Command {
 				RcloneFlags: settings.RcloneFlags,
 				OnEntry: func(count int, entry crypto.TarEntryMeta) {
 					if !jsonOut && count%25 == 0 {
-						fmt.Fprintf(os.Stderr, "  %d arquivo(s) descoberto(s)…\n", count)
+						i18n.Fprintf(os.Stderr, "  %d file(s) found…\n", count)
 					}
 				},
 			})
@@ -249,7 +249,7 @@ func newRemotePeekCmd() *cobra.Command {
 					if label != "/" {
 						label += "/"
 					}
-					fmt.Printf("  [DIR]  %4d arq  %10s  %s\n", ag.files, transfer.FormatBytes(ag.bytes), label)
+					i18n.Printf("  [DIR]  %4d files  %10s  %s\n", ag.files, transfer.FormatBytes(ag.bytes), label)
 				}
 			} else {
 				for _, e := range entries {
@@ -263,22 +263,22 @@ func newRemotePeekCmd() *cobra.Command {
 				}
 			}
 			for _, w := range idx.Warnings {
-				fmt.Fprintln(os.Stderr, "Aviso: "+w)
+				fmt.Fprintln(os.Stderr, i18n.F("Warning: %s", w))
 			}
-			fmt.Printf("\nContêiner: %s", idx.Name)
+			i18n.Printf("\nContainer: %s", idx.Name)
 			if n := len(idx.Parts); n > 0 {
-				fmt.Printf(" (%d partes)", n+1)
+				i18n.Printf(" (%d parts)", n+1)
 			}
 			fmt.Println()
-			fmt.Printf("Arquivos:  %d", shownFiles)
+			i18n.Printf("Files:     %d", shownFiles)
 			if len(filters) > 0 {
-				fmt.Printf(" de %d", idx.TotalFiles)
+				i18n.Printf(" of %d", idx.TotalFiles)
 			}
 			idxTag := ""
 			if idx.EmbeddedIndex {
-				idxTag = " [índice embutido]"
+				idxTag = i18n.T(" [index inside]")
 			}
-			fmt.Printf("  •  Conteúdo: %s  •  Criptografado: %s  •  Tempo: %s%s\n",
+			i18n.Printf("  •  Content: %s  •  Encrypted: %s  •  Time: %s%s\n",
 				transfer.FormatBytes(shownBytes),
 				transfer.FormatBytes(idx.TotalCipherSize()),
 				transfer.FormatElapsed(idx.Duration),
@@ -287,12 +287,12 @@ func newRemotePeekCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&remoteDir, "remote", "r", "", "Diretório remoto rclone base (padrão: default_remote)")
-	cmd.Flags().StringArrayVarP(&filters, "match", "m", nil, "Filtrar entradas por caminho, pasta ou glob (repetível)")
-	cmd.Flags().BoolVarP(&dirsOnly, "dirs", "d", false, "Mostrar resumo por pastas em vez de listar todos os arquivos")
-	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha interativamente")
-	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Saída em JSON")
+	cmd.Flags().StringVarP(&remoteDir, "remote", "r", "", i18n.T("Base rclone remote directory (default: default_remote)"))
+	cmd.Flags().StringArrayVarP(&filters, "match", "m", nil, i18n.T("Filter entries by path, folder or glob (repeatable)"))
+	cmd.Flags().BoolVarP(&dirsOnly, "dirs", "d", false, i18n.T("Show a summary by folder instead of listing all the files"))
+	cmd.Flags().BoolVar(&askPassword, "ask-password", false, i18n.T("Ask for the password"))
+	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, i18n.T("Read the password from the first line of stdin"))
+	cmd.Flags().BoolVar(&jsonOut, "json", false, i18n.T("JSON output"))
 	return cmd
 }
 
@@ -309,9 +309,9 @@ func newRemoteRestoreCmd() *cobra.Command {
 		extras        cliExtrasFlags
 	)
 	cmd := &cobra.Command{
-		Use:     "restore <arquivo.tar.enc> [caminhos-ou-globs...]",
+		Use:     i18n.T("restore <file.tar.enc> [paths-or-globs...]"),
 		Aliases: []string{"extract", "pull"},
-		Short:   "Restaura um contêiner .tar.enc do remoto (total ou parcial via leitura de intervalos)",
+		Short:   i18n.T("Restore a .tar.enc container of the remote (all of it, or a part by reading ranges)"),
 		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -333,7 +333,7 @@ func newRemoteRestoreCmd() *cobra.Command {
 			pass, err := config.ResolvePassword(settings, config.PasswordOptions{
 				AskInteractive: askPassword,
 				FromStdin:      passwordStdin,
-				PromptLabel:    "Senha do contêiner .tar.enc",
+				PromptLabel:    i18n.T("Password of the .tar.enc container"),
 			})
 			if err != nil {
 				return err
@@ -375,32 +375,32 @@ func newRemoteRestoreCmd() *cobra.Command {
 				return hintWhatFits(err, whatFits)
 			}
 
-			mode := "completa"
+			mode := i18n.T("Full##restore")
 			if res.Partial {
-				mode = "parcial"
+				mode = i18n.T("Partial##restore")
 			}
 			avg := snap.AvgSpeedBPS
 			if avg <= 0 && res.Duration.Seconds() > 0 && res.Bytes > 0 {
 				avg = float64(res.Bytes) / res.Duration.Seconds()
 			}
-			fmt.Printf("Restauração %s concluída: %d arquivo(s) (%s em %s • média %s)",
+			i18n.Printf("%s restore done: %d file(s) (%s in %s • average %s)",
 				mode, res.Files, transfer.FormatBytes(res.Bytes),
 				transfer.FormatElapsed(res.Duration), transfer.FormatSpeed(avg),
 			)
 			if res.Skipped > 0 {
-				fmt.Printf(", %d já existente(s) pulado(s)", res.Skipped)
+				i18n.Printf(", %d existing one(s) skipped", res.Skipped)
 			}
-			fmt.Printf(" em %s.\n", res.DestDir)
+			i18n.Printf(" in %s.\n", res.DestDir)
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&remoteDir, "remote", "r", "", "Diretório remoto rclone base (padrão: default_remote)")
-	cmd.Flags().StringVarP(&outDir, "out", "o", "", "Diretório de destino (padrão: download_dir configurado)")
-	cmd.Flags().StringArrayVar(&only, "only", nil, "Restaurar apenas caminhos, pastas ou globs específicos (repetível)")
-	cmd.Flags().BoolVar(&force, "force", false, "Sobrescrever arquivos já existentes com mesmo tamanho")
-	cmd.Flags().BoolVar(&whatFits, "what-fits", false, whatFitsUsage)
-	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha interativamente")
-	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
+	cmd.Flags().StringVarP(&remoteDir, "remote", "r", "", i18n.T("Base rclone remote directory (default: default_remote)"))
+	cmd.Flags().StringVarP(&outDir, "out", "o", "", i18n.T("Destination directory (default: the download_dir that is set)"))
+	cmd.Flags().StringArrayVar(&only, "only", nil, i18n.T("Restore only certain paths, folders or globs (repeatable)"))
+	cmd.Flags().BoolVar(&force, "force", false, i18n.T("Overwrite files that exist with the same size"))
+	cmd.Flags().BoolVar(&whatFits, "what-fits", false, i18n.T(whatFitsUsage))
+	cmd.Flags().BoolVar(&askPassword, "ask-password", false, i18n.T("Ask for the password"))
+	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, i18n.T("Read the password from the first line of stdin"))
 	reencFlags.register(cmd)
 	extras.register(cmd)
 	return cmd
@@ -414,9 +414,9 @@ func newRemoteExtrasCmd() *cobra.Command {
 		extras    cliExtrasFlags
 	)
 	cmd := &cobra.Command{
-		Use:     "extras <alvos-remotos...>",
+		Use:     i18n.T("extras <remote-targets...>"),
 		Aliases: []string{"ost", "cover", "covers"},
-		Short:   "Baixa capa (cover.jpg) e/ou OST para animes remotos (.tar.enc ou pastas rclone)",
+		Short:   i18n.T("Get the cover (cover.jpg) and/or OST of remote anime (.tar.enc or rclone folders)"),
 		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -450,7 +450,7 @@ func newRemoteExtrasCmd() *cobra.Command {
 				includeOST = false
 			}
 			if !includeCovers && !includeOST {
-				return errors.New("nenhum extra selecionado (capa e OST desativados)")
+				return i18n.Error("no extra was selected (cover and OST are off)")
 			}
 
 			resolvedTargets := make([]string, 0, len(args))
@@ -481,7 +481,7 @@ func newRemoteExtrasCmd() *cobra.Command {
 			}
 
 			pr := NewProgressRenderer(os.Stderr)
-			tracker := transfer.NewTracker("Extras remotos", pr.Update)
+			tracker := transfer.NewTracker(i18n.T("Remote extras"), pr.Update)
 			saved, err := transfer.DownloadExtrasOnly(ctx, client, resolvedTargets, transfer.PlanExtrasOptions{
 				Client:        client,
 				Catalog:       catEntries,
@@ -498,13 +498,13 @@ func newRemoteExtrasCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Printf("%d arquivo(s) de extras salvo(s) em %s.\n", saved, dest)
+			i18n.Printf("%d extra file(s) saved in %s.\n", saved, dest)
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&remoteDir, "remote", "r", "", "Diretório remoto rclone base (padrão: default_remote)")
-	cmd.Flags().StringVarP(&outDir, "out", "o", "", "Diretório de destino local (padrão: download_dir configurado)")
-	cmd.Flags().BoolVar(&refresh, "refresh", false, "Atualizar catálogo antes de buscar capas")
+	cmd.Flags().StringVarP(&remoteDir, "remote", "r", "", i18n.T("Base rclone remote directory (default: default_remote)"))
+	cmd.Flags().StringVarP(&outDir, "out", "o", "", i18n.T("Local destination directory (default: the download_dir that is set)"))
+	cmd.Flags().BoolVar(&refresh, "refresh", false, i18n.T("Fetch the catalog again before looking for covers"))
 	extras.register(cmd)
 	return cmd
 }
@@ -515,16 +515,18 @@ func newRemoteMoveCmd() *cobra.Command {
 		noTrash bool
 	)
 	cmd := &cobra.Command{
-		Use:     "move <arquivo.tar.enc|pasta>... --to <remoto>",
+		Use:     i18n.T("move <file.tar.enc|folder>... --to <remote>"),
 		Aliases: []string{"mv"},
-		Short:   "Move contêineres (com todas as partes) ou pastas para outro remoto do backup",
-		Long: "Leva um contêiner inteiro, ou uma pasta, para o mesmo lugar em outro dos remotos do\n" +
-			"backup (`anicli remotes`). Não precisa da senha: os arquivos vão como estão.\n\n" +
-			"Cada arquivo é copiado, conferido e só então apagado de onde estava, então nada fica\n" +
-			"faltando no meio do caminho. Se parar, o mesmo comando continua: os arquivos que já\n" +
-			"foram não vão de novo (o que estava indo recomeça).\n\n" +
-			"No Google Drive os originais vão para a lixeira, que ainda ocupa espaço até ser\n" +
-			"esvaziada (na TUI: o, depois e); com --no-trash são apagados de vez.",
+		Short:   i18n.T("Move containers (with all their parts) or folders to another remote of the backup"),
+		Long: i18n.T("Takes a whole container, or a folder, to the same place on another of the backup's\n" +
+			"remotes (`anicli remotes`). It needs no password: the files go as they are.\n" +
+			"\n" +
+			"Each file is copied, checked and only then deleted from where it was, so nothing is\n" +
+			"missing midway. If it stops, the same command goes on: files that went don't go again\n" +
+			"(the one on its way starts over).\n" +
+			"\n" +
+			"On Google Drive the originals go to the trash, which still takes up space until it is\n" +
+			"emptied (in the TUI: o, then e); with --no-trash they are deleted for good."),
 		Example: "  anicli remote move Frieren.tar.enc --to gdrive2:Animes\n" +
 			"  anicli remote move \"Letra F/Frieren.tar.enc\" \"Letra S\" --to gdrive2",
 		Args: cobra.MinimumNArgs(1),
@@ -539,7 +541,7 @@ func newRemoteMoveCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return eachContainer(cmd, args, settings, "movidos", func(target string, tracker *transfer.Tracker) error {
+			return eachContainer(cmd, args, settings, i18n.T("moved##many"), func(target string, tracker *transfer.Tracker) error {
 				return archive.Move(ctx, target, archive.MoveOptions{
 					DeleteOptions:  queue.DeleteOptions(settings, noTrash),
 					To:             dest,
@@ -549,8 +551,8 @@ func newRemoteMoveCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&to, "to", "", "Remoto do backup para onde vai (o começo do nome basta)")
-	cmd.Flags().BoolVar(&noTrash, "no-trash", false, "Apagar os originais de vez, sem passar pela lixeira do Google Drive")
+	cmd.Flags().StringVar(&to, "to", "", i18n.T("Remote of the backup to move to (the beginning of its name is enough)"))
+	cmd.Flags().BoolVar(&noTrash, "no-trash", false, i18n.T("Delete the originals for good, without Google Drive's trash"))
 	_ = cmd.MarkFlagRequired("to")
 	return cmd
 }
@@ -577,7 +579,7 @@ func eachContainer(cmd *cobra.Command, args []string, settings config.Settings, 
 		}
 	}
 	if failed > 0 {
-		return fmt.Errorf("%d de %d não foram %s", failed, len(args), done)
+		return i18n.Errorf("%d of %d weren't %s", failed, len(args), done)
 	}
 	return nil
 }
@@ -590,17 +592,19 @@ func newRemoteJoinCmd() *cobra.Command {
 		passwordStdin bool
 	)
 	cmd := &cobra.Command{
-		Use:     "join <arquivo.tar.enc>...",
-		Aliases: []string{"juntar", "compact"},
-		Short:   "Junta em um arquivo só um contêiner que está em partes",
-		Long: "O que é acrescentado a um contêiner fica em arquivos ao lado dele (Show.part2.tar.enc).\n" +
-			"Isto faz de todos um arquivo só, sem as cópias que foram trocadas por mais novas.\n\n" +
-			"Tudo passa por aqui: o contêiner inteiro é baixado e enviado. Precisa da senha, e de\n" +
-			"espaço livre no remoto para o arquivo novo. Ele só toma o lugar dos antigos depois de\n" +
-			"conferido. Se parar antes disso, o contêiner fica como estava; se parar depois, o mesmo\n" +
-			"comando termina sem enviar de novo.\n\n" +
-			"No Google Drive os antigos vão para a lixeira, que ainda ocupa espaço até ser\n" +
-			"esvaziada (na TUI: o, depois e); com --no-trash são apagados de vez.",
+		Use:     i18n.T("join <file.tar.enc>..."),
+		Aliases: []string{"compact"},
+		Short:   i18n.T("Join a container that is in parts into a single file"),
+		Long: i18n.T(`What is added to a container goes into files beside it (Show.part2.tar.enc). This makes a
+single file of them all, without the copies that newer ones replaced.
+
+All of it passes through here: the whole container is downloaded and sent. It needs the
+password, and free space on the remote for the new file, which only takes the place of the
+old ones once it is checked. If it stops before that, the container stays as it was; if it
+stops after, the same command finishes without sending again.
+
+On Google Drive the old ones go to the trash, which still takes up space until it is
+emptied (in the TUI: o, then e); with --no-trash they are deleted for good.`),
 		Example: "  anicli remote join Frieren.tar.enc\n" +
 			"  anicli remote join \"Letra F/Frieren.tar.enc\" --to gdrive2 --no-trash",
 		Args: cobra.MinimumNArgs(1),
@@ -619,12 +623,12 @@ func newRemoteJoinCmd() *cobra.Command {
 			pass, err := config.ResolvePassword(settings, config.PasswordOptions{
 				AskInteractive: askPassword,
 				FromStdin:      passwordStdin,
-				PromptLabel:    "Senha dos contêineres .tar.enc",
+				PromptLabel:    i18n.T("Password of the .tar.enc containers"),
 			})
 			if err != nil {
 				return err
 			}
-			return eachContainer(cmd, args, settings, "juntados", func(target string, tracker *transfer.Tracker) error {
+			return eachContainer(cmd, args, settings, i18n.T("joined##many"), func(target string, tracker *transfer.Tracker) error {
 				return archive.Join(ctx, target, archive.JoinOptions{
 					DeleteOptions:  queue.DeleteOptions(settings, noTrash),
 					Password:       pass,
@@ -635,10 +639,10 @@ func newRemoteJoinCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&to, "to", "", "Deixar o arquivo novo em outro remoto do backup (o começo do nome basta)")
-	cmd.Flags().BoolVar(&noTrash, "no-trash", false, "Apagar os antigos de vez, sem passar pela lixeira do Google Drive")
-	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha interativamente")
-	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
+	cmd.Flags().StringVar(&to, "to", "", i18n.T("Leave the new file on another remote of the backup (the beginning of its name is enough)"))
+	cmd.Flags().BoolVar(&noTrash, "no-trash", false, i18n.T("Delete the old ones for good, without Google Drive's trash"))
+	cmd.Flags().BoolVar(&askPassword, "ask-password", false, i18n.T("Ask for the password"))
+	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, i18n.T("Read the password from the first line of stdin"))
 	return cmd
 }
 
@@ -647,7 +651,7 @@ func newRemoteJoinCmd() *cobra.Command {
 func backupRemote(name string) (string, error) {
 	all := archive.BackupRemotes()
 	if len(all) < 2 {
-		return "", errors.New("o backup está em um remoto só: adicione outro com `anicli remotes add gdrive2:Animes`")
+		return "", i18n.Error("the backup is on a single remote: add another with `anicli remotes add gdrive2:Animes`")
 	}
 	if name = strings.TrimSpace(name); name != "" {
 		for _, is := range []func(string) bool{
@@ -660,5 +664,5 @@ func backupRemote(name string) (string, error) {
 			}
 		}
 	}
-	return "", fmt.Errorf("%q não é um dos remotos do backup: %s", name, strings.Join(all, ", "))
+	return "", i18n.Errorf("%q isn't one of the backup's remotes: %s", name, strings.Join(all, ", "))
 }

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/childproc"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
@@ -83,7 +84,7 @@ func resolveRcloneBin(bin string) (string, error) {
 		bin = "rclone"
 	}
 	if _, err := exec.LookPath(bin); err != nil {
-		return "", fmt.Errorf("executável `%s` não encontrado no PATH: instale o rclone primeiro", bin)
+		return "", i18n.Errorf("`%s` wasn't found in PATH: install rclone first", bin)
 	}
 	return bin, nil
 }
@@ -356,14 +357,14 @@ func listViaLsjson(ctx context.Context, rcloneBin string, flags []string, remote
 			return nil, ctx.Err()
 		}
 		if msg := lastReason(stderr.String()); msg != "" {
-			return nil, fmt.Errorf("rclone lsjson falhou: %w (%s)", err, msg)
+			return nil, i18n.Errorf("rclone lsjson failed: %w (%s)", err, msg)
 		}
-		return nil, fmt.Errorf("rclone lsjson falhou: %w", err)
+		return nil, i18n.Errorf("rclone lsjson failed: %w", err)
 	}
 
 	var rawItems []rcloneLSJSONItem
 	if err := json.Unmarshal(stdout.Bytes(), &rawItems); err != nil {
-		return nil, fmt.Errorf("decodificar saída do rclone lsjson: %w", err)
+		return nil, i18n.Errorf("decode the output of rclone lsjson: %w", err)
 	}
 	return rawItems, nil
 }
@@ -376,7 +377,7 @@ func listViaLsjson(ctx context.Context, rcloneBin string, flags []string, remote
 func ListRemote(ctx context.Context, opts ListOptions) ([]RemoteEntry, error) {
 	remoteDir := strings.TrimSpace(opts.RemoteDir)
 	if remoteDir == "" {
-		return nil, errors.New("caminho remoto rclone não configurado (use --remote ou `anicli config set default_remote gdrive:pasta`)")
+		return nil, i18n.Error("no rclone remote path is set (use --remote, or `anicli config set default_remote gdrive:folder`)")
 	}
 	rcloneBin, err := resolveRcloneBin(opts.RcloneBin)
 	if err != nil {
@@ -503,9 +504,9 @@ func runRcloneSimple(ctx context.Context, rcloneBin string, rcloneFlags []string
 			return ctx.Err()
 		}
 		if msg := lastReason(stderr.String()); msg != "" {
-			return fmt.Errorf("rclone %s falhou: %w (%s)", args[0], err, msg)
+			return i18n.Errorf("rclone %s failed: %w (%s)", args[0], err, msg)
 		}
-		return fmt.Errorf("rclone %s falhou: %w", args[0], err)
+		return i18n.Errorf("rclone %s failed: %w", args[0], err)
 	}
 	return nil
 }
@@ -523,7 +524,7 @@ func lastReason(stderr string) string {
 func MakeRemoteDir(ctx context.Context, targetDir, rcloneBin string, rcloneFlags []string) error {
 	target := strings.TrimSpace(targetDir)
 	if target == "" {
-		return errors.New("nome da pasta remota vazio")
+		return i18n.Error("empty remote folder name")
 	}
 	return runRcloneSimple(ctx, rcloneBin, rcloneFlags, "mkdir", target)
 }
@@ -533,7 +534,7 @@ func MakeRemoteDir(ctx context.Context, targetDir, rcloneBin string, rcloneFlags
 func StatRemote(ctx context.Context, rcloneBin string, rcloneFlags []string, target string) (RemoteEntry, error) {
 	target = strings.TrimSpace(target)
 	if target == "" {
-		return RemoteEntry{}, errors.New("arquivo de destino vazio")
+		return RemoteEntry{}, i18n.Error("empty destination file")
 	}
 	if info, ok := isLocalRegularFile(target); ok {
 		return RemoteEntry{
@@ -565,17 +566,17 @@ func StatRemote(ctx context.Context, rcloneBin string, rcloneFlags []string, tar
 		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg != "" {
-			return RemoteEntry{}, fmt.Errorf("rclone lsjson --stat falhou: %w (%s)", err, msg)
+			return RemoteEntry{}, i18n.Errorf("rclone lsjson --stat failed: %w (%s)", err, msg)
 		}
-		return RemoteEntry{}, fmt.Errorf("rclone lsjson --stat falhou: %w", err)
+		return RemoteEntry{}, i18n.Errorf("rclone lsjson --stat failed: %w", err)
 	}
 
 	var it rcloneLSJSONItem
 	if err := json.Unmarshal(stdout.Bytes(), &it); err != nil {
-		return RemoteEntry{}, fmt.Errorf("decodificar stat do rclone: %w", err)
+		return RemoteEntry{}, i18n.Errorf("decode rclone's stat: %w", err)
 	}
 	if it.IsDir {
-		return RemoteEntry{}, fmt.Errorf("%q é uma pasta, não um arquivo .tar.enc", target)
+		return RemoteEntry{}, i18n.Errorf("%q is a folder, not a .tar.enc file", target)
 	}
 	name := it.Name
 	if name == "" {
@@ -785,7 +786,7 @@ func openRemoteSourceForMode(ctx context.Context, target, rcloneBin string, rclo
 func openRemoteSourceWithProbe(ctx context.Context, target, rcloneBin string, rcloneFlags []string, knownSize int64, mode openMode, probeBytes int64) (*RemoteSource, error) {
 	target = strings.TrimSpace(target)
 	if target == "" {
-		return nil, errors.New("arquivo alvo vazio")
+		return nil, i18n.Error("empty target file")
 	}
 
 	if info, ok := isLocalRegularFile(target); ok {
@@ -1044,7 +1045,7 @@ func startServeHTTP(ctx context.Context, parent, bin string, flags []string, mod
 	case u, ok := <-addrCh:
 		if !ok || u == "" {
 			p.stop()
-			return nil, errors.New("rclone serve http não retornou URL")
+			return nil, i18n.Error("rclone serve http returned no URL")
 		}
 		p.baseURL, p.httpCli = u, newLoopbackHTTPClient()
 		return p, nil
@@ -1053,7 +1054,7 @@ func startServeHTTP(ctx context.Context, parent, bin string, flags []string, mod
 		return nil, ctx.Err()
 	case <-timer.C:
 		p.stop()
-		return nil, errors.New("timeout aguardando rclone serve http")
+		return nil, i18n.Error("timeout waiting for rclone serve http")
 	}
 }
 
@@ -1325,7 +1326,7 @@ func (s *RemoteSource) tryStartLoopbackServe(ctx context.Context, mode openMode,
 	_ = s.tryServe(ctx, mode, probeBytes)
 }
 
-var errNoServer = errors.New("o rclone não iniciou")
+var errNoServer = i18n.Error("rclone didn't start")
 
 // tryServe has s read through the rclone of mode, or says why it can't be:
 // errNoServer if there is none.
@@ -1445,7 +1446,7 @@ func probeRangeSuffix(ctx context.Context, cli *http.Client, fileURL string, n i
 		}
 	}
 	if total == 0 || int64(len(body)) > n {
-		return nil, 0, 0, errors.New("resposta inesperada do rclone")
+		return nil, 0, 0, i18n.Error("unexpected answer from rclone")
 	}
 	return body, start, total, nil
 }
@@ -1453,7 +1454,7 @@ func probeRangeSuffix(ctx context.Context, cli *http.Client, fileURL string, n i
 // getRange asks for a range of fileURL, whose body is to be closed.
 func getRange(ctx context.Context, cli *http.Client, fileURL, spec string) (*http.Response, error) {
 	if cli == nil || fileURL == "" {
-		return nil, errors.New("sem rclone que sirva o arquivo")
+		return nil, i18n.Error("no rclone to serve the file")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
 	if err != nil {
@@ -1516,7 +1517,7 @@ func rangeSlice(ctx context.Context, cli *http.Client, fileURL string, start, en
 	return body, resp.Header.Get("Last-Modified"), nil
 }
 
-var errReplaced = errors.New("o arquivo foi trocado por outro enquanto era lido: tente de novo")
+var errReplaced = i18n.Error("the file was replaced by another while it was being read: try again")
 
 // stillThat makes sure that what is there now, with this size and date, is the
 // file that s was opened with, and not one that took its name since. That one
@@ -1726,7 +1727,7 @@ func (s *RemoteSource) ReadAtContext(ctx context.Context, p []byte, off int64) (
 		return 0, ctx.Err()
 	}
 	if off < 0 {
-		return 0, errors.New("offset negativo")
+		return 0, i18n.Error("negative offset")
 	}
 	if len(p) == 0 {
 		return 0, nil
@@ -1940,7 +1941,7 @@ const catAfter = 2
 // for.
 func (s *RemoteSource) OpenRangeStream(ctx context.Context, off, length int64, tracker *transfer.Tracker) (io.ReadCloser, error) {
 	if off < 0 || length < 0 || off+length > s.size {
-		return nil, fmt.Errorf("o arquivo agora só tem %s", transfer.FormatBytes(s.size))
+		return nil, i18n.Errorf("the file only has %s now", transfer.FormatBytes(s.size))
 	}
 	if length == 0 {
 		return io.NopCloser(bytes.NewReader(nil)), nil
@@ -2096,7 +2097,7 @@ func (r *resumableRangeReader) Read(p []byte) (int, error) {
 					return 0, err
 				}
 				if r.tracker != nil {
-					r.retryMsg = fmt.Sprintf("↻ Reconectando stream remoto (%d/%d)…", r.errCount, maxErrs)
+					r.retryMsg = i18n.F("↻ Reconnecting remote stream (%d/%d)…", r.errCount, maxErrs)
 					r.tracker.SetActivity(r.retryMsg)
 				}
 				transfer.SleepTransferBackoff(r.ctx, r.errCount-1)
@@ -2147,16 +2148,16 @@ func (r *resumableRangeReader) Read(p []byte) (int, error) {
 		r.errCount++
 		if r.errCount >= maxErrs || r.errCount >= goneErrs && isGone(why) {
 			if why == nil || errors.Is(why, io.EOF) {
-				return 0, fmt.Errorf("stream remoto incompleto: %d/%d bytes", r.readSoFar, r.total)
+				return 0, i18n.Errorf("incomplete remote stream: %d/%d bytes", r.readSoFar, r.total)
 			}
 			return 0, why
 		}
 		if r.tracker != nil {
-			reason := "retomando"
+			reason := i18n.T("resuming")
 			if errors.Is(err, transfer.ErrReadIdleTimeout) {
-				reason = "conexão estagnada"
+				reason = i18n.T("stalled connection")
 			}
-			r.retryMsg = fmt.Sprintf("↻ Stream remoto (%s %d/%d)…", reason, r.errCount, maxErrs)
+			r.retryMsg = i18n.F("↻ Remote stream (%s %d/%d)…", reason, r.errCount, maxErrs)
 			r.tracker.SetActivity(r.retryMsg)
 		}
 		transfer.SleepTransferBackoff(r.ctx, r.errCount-1)
@@ -2185,7 +2186,7 @@ func (s *RemoteSource) openRcloneCatStream(ctx context.Context, off, length int6
 		return nil, err
 	}
 	if err := childproc.Start(cmd); err != nil {
-		return nil, fmt.Errorf("iniciar rclone cat: %w", err)
+		return nil, i18n.Errorf("start rclone cat: %w", err)
 	}
 
 	cs := &cmdReadCloser{
@@ -2278,9 +2279,9 @@ func (c *cmdReadCloser) Close() error {
 			summary := lastReason(strings.Join(c.stderrLines, "\n"))
 			c.stderrMu.Unlock()
 			if summary != "" {
-				c.waitErr = fmt.Errorf("rclone cat falhou: %w (%s)", err, summary)
+				c.waitErr = i18n.Errorf("rclone cat failed: %w (%s)", err, summary)
 			} else {
-				c.waitErr = fmt.Errorf("rclone cat falhou: %w", err)
+				c.waitErr = i18n.Errorf("rclone cat failed: %w", err)
 			}
 		}
 	})

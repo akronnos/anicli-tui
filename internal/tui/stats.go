@@ -6,6 +6,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/stats"
 )
 
@@ -123,9 +124,9 @@ var statsInk = stats.Ink{
 
 func (m *Model) viewStatsModal(w, h, boxW, innerW int) string {
 	s := &m.stats
-	const title, hint = "Estatísticas", "←→ Página · ↑↓ Rolar · Esc"
+	title, hint := i18n.T("Statistics"), i18n.T("←→ Page · ↑↓ Scroll · Esc")
 	if s.pages == nil {
-		return m.renderListModal(w, h, boxW, title, []string{styleCyan.Render(m.spin()) + styleMuted.Render(" Contando…")}, hint, inView{first: -1})
+		return m.renderListModal(w, h, boxW, title, []string{styleCyan.Render(m.spin()) + styleMuted.Render(i18n.T(" Counting…"))}, hint, inView{first: -1})
 	}
 	page := s.pages[s.cur]
 	var head, lines []string

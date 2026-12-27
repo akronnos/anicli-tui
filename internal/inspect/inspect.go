@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -18,6 +17,7 @@ import (
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/childproc"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 )
 
@@ -95,7 +95,7 @@ func ResolveFirstVideo(ctx context.Context, client *anitsu.Client, remotePath st
 		// Not a directory -> treat as file and probe size.
 		pr, perr := client.Probe(ctx, remotePath)
 		if perr != nil {
-			return "", 0, fmt.Errorf("inspecionar %q: %w", remotePath, perr)
+			return "", 0, i18n.Errorf("inspect %q: %w", remotePath, perr)
 		}
 		return remotePath, pr.Total, nil
 	}
@@ -132,7 +132,7 @@ func ResolveFirstVideo(ctx context.Context, client *anitsu.Client, remotePath st
 			}
 		}
 	}
-	return "", 0, fmt.Errorf("nenhum arquivo de vídeo encontrado em %q", remotePath)
+	return "", 0, i18n.Errorf("no video file found in %q", remotePath)
 }
 
 // InspectLocal inspects a local video file using ffprobe (or native MKV fallback).
@@ -181,7 +181,7 @@ func InspectLocalWithFFprobe(ctx context.Context, filePath, ffprobeBin string) (
 	n, _ := io.ReadFull(f, buf)
 	info, err := ParseMKVHeader(buf[:n], st.Size())
 	if err != nil {
-		return VideoInfo{}, fmt.Errorf("ffprobe não disponível e parser nativo falhou: %w", err)
+		return VideoInfo{}, i18n.Errorf("ffprobe isn't available, and the native parser failed: %w", err)
 	}
 	info.Target = filePath
 	return info, nil
@@ -271,7 +271,7 @@ func InspectRemoteFile(ctx context.Context, client *anitsu.Client, videoPath str
 	}
 	resp, err := client.OpenDownload(ctx, videoPath, 0, end)
 	if err != nil {
-		return VideoInfo{}, fmt.Errorf("ler cabeçalho remoto: %w", err)
+		return VideoInfo{}, i18n.Errorf("read remote header: %w", err)
 	}
 	defer resp.Body.Close()
 	buf, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
@@ -280,7 +280,7 @@ func InspectRemoteFile(ctx context.Context, client *anitsu.Client, videoPath str
 	}
 	info, err := ParseMKVHeader(buf, size)
 	if err != nil {
-		return VideoInfo{}, fmt.Errorf("inspeção nativa requer MKV ou `ffprobe` instalado: %w", err)
+		return VideoInfo{}, i18n.Errorf("native inspection needs an MKV, or `ffprobe` installed: %w", err)
 	}
 	info.Target = videoPath
 	return info, nil
@@ -456,7 +456,7 @@ func runFFprobe(ctx context.Context, ffprobeBin, input, targetLabel string, know
 
 	var raw ffprobeOut
 	if err := json.Unmarshal(stdout.Bytes(), &raw); err != nil {
-		return VideoInfo{}, fmt.Errorf("decodificar saída ffprobe: %w", err)
+		return VideoInfo{}, i18n.Errorf("decode ffprobe's output: %w", err)
 	}
 
 	info := VideoInfo{
@@ -548,7 +548,7 @@ func runFFprobe(ctx context.Context, ffprobeBin, input, targetLabel string, know
 	}
 
 	if len(info.Video) == 0 && len(info.Audio) == 0 && len(info.Subtitles) == 0 {
-		return info, errors.New("nenhuma faixa de mídia detectada")
+		return info, i18n.Error("no media track found")
 	}
 	info.Score = Evaluate(info)
 	return info, nil

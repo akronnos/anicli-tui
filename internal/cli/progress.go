@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/term"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/notify"
 	"anicli-tui/internal/tally"
 	"anicli-tui/internal/transfer"
@@ -112,7 +113,7 @@ func (p *ProgressRenderer) Update(snap transfer.Snapshot) {
 			fmt.Fprintf(p.out, "\r\x1b[%dA\x1b[J", p.lastRows)
 			p.lastRows = 0
 		}
-		fmt.Fprintln(p.out, "Aviso: "+snap.Caution)
+		fmt.Fprintln(p.out, i18n.F("Warning: %s", snap.Caution))
 	}
 
 	w := p.terminalWidth()
@@ -158,7 +159,7 @@ func (p *ProgressRenderer) Finish(snap transfer.Snapshot) {
 	}
 	_ = p.meter.Note(tally.Open(), snap.Work, true)
 	for _, w := range snap.Warnings {
-		fmt.Fprintln(p.out, "Aviso: "+w)
+		fmt.Fprintln(p.out, i18n.F("Warning: %s", w))
 	}
 }
 
@@ -190,7 +191,7 @@ func FormatProgressLines(snap transfer.Snapshot, width int) []string {
 		l1 := truncateStr(fmt.Sprintf("[%s] %3.0f%% %s", bar, pct, speedStr), width)
 		var l2 string
 		if snap.Stage == transfer.StageDone {
-			l2 = truncateStr(fmt.Sprintf("%s • %s • %s • Méd %s", filesStr, transfer.FormatBytes(snap.DoneBytes), elapsedStr, avgStr), width)
+			l2 = truncateStr(i18n.F("%s • %s • %s • Avg %s", filesStr, transfer.FormatBytes(snap.DoneBytes), elapsedStr, avgStr), width)
 		} else {
 			l2 = truncateStr(fmt.Sprintf("%s • %s • %s ETA %s", filesStr, bytesStr, elapsedStr, etaStr), width)
 		}
@@ -200,7 +201,7 @@ func FormatProgressLines(snap transfer.Snapshot, width int) []string {
 		} else if snap.CurrentFile != "" && snap.Stage != transfer.StageDone {
 			lines = append(lines, truncateStr("› "+snap.CurrentFile, width))
 		} else if snap.Message != "" {
-			lines = append(lines, truncateStr(string(snap.Stage)+": "+snap.Message, width))
+			lines = append(lines, truncateStr(i18n.T(snap.Stage)+": "+snap.Message, width))
 		}
 		return lines
 	}
@@ -213,11 +214,11 @@ func FormatProgressLines(snap transfer.Snapshot, width int) []string {
 	bar := renderBar(pct, barW)
 	var l1 string
 	if snap.Stage == transfer.StageDone {
-		l1 = truncateStr(fmt.Sprintf("[%s] %5.1f%% | %s | Méd %s | Tempo %s | %s arq", bar, pct, transfer.FormatBytes(snap.DoneBytes), avgStr, elapsedStr, filesStr), width)
+		l1 = truncateStr(i18n.F("[%s] %5.1f%% | %s | Avg %s | Time %s | %s files", bar, pct, transfer.FormatBytes(snap.DoneBytes), avgStr, elapsedStr, filesStr), width)
 	} else {
-		l1 = truncateStr(fmt.Sprintf("[%s] %5.1f%% | %s | %s (méd %s) | %s | ETA %s | %s arq", bar, pct, bytesStr, speedStr, avgStr, elapsedStr, etaStr, filesStr), width)
+		l1 = truncateStr(i18n.F("[%s] %5.1f%% | %s | %s (avg %s) | %s | ETA %s | %s files", bar, pct, bytesStr, speedStr, avgStr, elapsedStr, etaStr, filesStr), width)
 	}
-	info := string(snap.Stage)
+	info := i18n.T(snap.Stage)
 	if snap.Activity != "" && snap.Stage != transfer.StageDone {
 		info += ": " + snap.Activity
 	} else if snap.CurrentFile != "" && snap.Stage != transfer.StageDone {
@@ -226,7 +227,7 @@ func FormatProgressLines(snap transfer.Snapshot, width int) []string {
 		info += ": " + snap.Message
 	}
 	if snap.ActiveWorkers > 0 && snap.Stage != transfer.StageDone {
-		info += fmt.Sprintf(" (%d conexões)", snap.ActiveWorkers)
+		info += i18n.F(" (%d connections)", snap.ActiveWorkers)
 	}
 	return []string{l1, truncateStr(info, width)}
 }

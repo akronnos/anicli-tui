@@ -3,8 +3,6 @@ package transfer
 import (
 	"cmp"
 	"context"
-	"errors"
-	"fmt"
 	"maps"
 	"os"
 	"path"
@@ -16,6 +14,7 @@ import (
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/seasons"
 )
@@ -232,9 +231,9 @@ func attachCovers(ctx context.Context, plan paths.Plan, at []animeAt, opts PlanE
 	}
 	arts := uncovered(artworkFor(ctx, at, files), files)
 	if opts.OnStatus != nil && len(arts) == 1 {
-		opts.OnStatus("Baixando capa de " + arts[0].dir + "...")
+		opts.OnStatus(i18n.F("Downloading the cover of %s...", arts[0].dir))
 	} else if opts.OnStatus != nil && len(arts) > 1 {
-		opts.OnStatus(fmt.Sprintf("Baixando %d capa(s)...", len(arts)))
+		opts.OnStatus(i18n.F("Downloading %d cover(s)...", len(arts)))
 	}
 	plan.Items = append(plan.Items, fetchArtwork(ctx, arts)...)
 	return plan
@@ -277,7 +276,7 @@ func BuildPlanWithCovers(
 	})
 	arts = uncovered(arts, remotePaths)
 	if onStatus != nil && len(arts) > 0 {
-		onStatus(fmt.Sprintf("Baixando %d capa(s)...", len(arts)))
+		onStatus(i18n.F("Downloading %d cover(s)...", len(arts)))
 	}
 	covers := fetchArtwork(ctx, arts)
 	if len(covers) == 0 {
@@ -289,9 +288,9 @@ func BuildPlanWithCovers(
 // CoversSaved says how DownloadCoversOnly ended.
 func CoversSaved(n int, destDir string) string {
 	if n == 0 {
-		return "Nada a salvar: os álbuns já têm capa"
+		return i18n.T("Nothing to save: the albums have covers already")
 	}
-	return fmt.Sprintf("%d capa(s) salva(s) em %s", n, destDir)
+	return i18n.F("%d cover(s) saved in %s", n, destDir)
 }
 
 // DownloadCoversOnly fetches cover images standalone for the given remote paths
@@ -452,9 +451,9 @@ func DownloadCoversOnly(
 	case err != nil:
 		return 0, err
 	case failed != nil:
-		return 0, fmt.Errorf("nenhuma capa salva: %w", failed)
+		return 0, i18n.Errorf("no cover saved: %w", failed)
 	case !covered:
-		return 0, errors.New("nenhuma capa encontrada para os caminhos informados")
+		return 0, i18n.Error("no cover found for the given paths")
 	}
 	return 0, nil
 }

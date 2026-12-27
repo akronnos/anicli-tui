@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/childproc"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/transfer"
 )
 
@@ -41,13 +42,13 @@ func (t Trash) now(ctx context.Context, opts DeleteOptions) (trashNow, error) {
 	out, err := askGoogle(ctx, opts, "backend", "query", spec, "trashed=true")
 	if err != nil {
 		if strings.Contains(err.Error(), "command not found") {
-			err = errors.New("este rclone é antigo demais para mexer em uma coisa só da lixeira: atualize-o (rclone selfupdate)")
+			err = i18n.Error("this rclone is too old to touch a single thing in the trash: update it (rclone selfupdate)")
 		}
 		return nil, err
 	}
 	var all []trashed
 	if err := json.Unmarshal(out, &all); err != nil {
-		return nil, fmt.Errorf("entender o que há na lixeira: %w", err)
+		return nil, i18n.Errorf("make out what is in the trash: %w", err)
 	}
 	now := make(trashNow, len(all))
 	for _, x := range all {
@@ -85,7 +86,7 @@ func googleSays(log string) string {
 		return "rclone: " + lastReason(log)
 	}
 	says := reGoogleCode.ReplaceAllString(strings.TrimSpace(m[1]), "")
-	return "o Google respondeu: " + strings.TrimRight(says, ".")
+	return i18n.F("Google answered: %s", strings.TrimRight(says, "."))
 }
 
 // up lists something of the trash and the folders it is in that are there too,
@@ -111,7 +112,7 @@ func (t Trash) folder(id string) string {
 }
 
 // errNotInTrash says that what was chosen in a trash is gone from it.
-var errNotInTrash = errors.New("não está mais na lixeira")
+var errNotInTrash = i18n.Error("it isn't in the trash any more")
 
 // Untrash is what it takes to bring files of a trash back to where they were.
 type Untrash struct {
@@ -170,7 +171,7 @@ func (t Trash) FindUntrash(ctx context.Context, files []RemoteEntry, opts Delete
 			continue
 		}
 		if slices.ContainsFunc(places[:i], func(o place) bool { return o.rel == p.rel && o.id != p.id }) {
-			u.Errs[i] = fmt.Errorf("há mais de um %s na lixeira, e só um pode voltar: escolha qual", path.Base(p.rel))
+			u.Errs[i] = i18n.Errorf("there is more than one %s in the trash, and only one can come back: choose which", path.Base(p.rel))
 			places[i] = place{}
 			continue
 		}
@@ -198,9 +199,9 @@ func (t Trash) takes(ctx context.Context, rel string, f RemoteEntry, opts Delete
 	case err != nil:
 		return err
 	case rel == f.RelPath:
-		return fmt.Errorf("já há outro %s no lugar dele: apague ou mova o de lá antes", f.Name)
+		return i18n.Errorf("there already is another %s in its place: delete or move that one first", f.Name)
 	}
-	return fmt.Errorf("a pasta em que estava, %s, também está na lixeira, e já há outra no lugar dela: dá para restaurar pelo site, drive.google.com, e juntar as duas lá", rel)
+	return i18n.Errorf("the folder it was in, %s, is in the trash too, and there already is another in its place: you can restore it on the website, drive.google.com, and join the two there", rel)
 }
 
 // along is what comes back for being in a folder that does.
@@ -255,7 +256,7 @@ func (u *Untrash) Run(ctx context.Context, opts DeleteOptions) []error {
 	}
 	for i, ids := range u.needs {
 		if errs[i] == nil && slices.ContainsFunc(ids, func(id string) bool { return now[id].Itself }) {
-			errs[i] = cmp.Or(ctx.Err(), why, errors.New("o Google não deixou restaurar"))
+			errs[i] = cmp.Or(ctx.Err(), why, i18n.Error("Google didn't allow the restore"))
 		}
 	}
 	return errs
@@ -290,7 +291,7 @@ func (t Trash) untrash(ctx context.Context, folder string, ids map[string]bool, 
 	}
 	says.Close()
 	if err != nil {
-		return fmt.Errorf("iniciar o rclone: %w", err)
+		return i18n.Errorf("couldn't start rclone: %w", err)
 	}
 	var log strings.Builder // when it goes wrong
 	asked, left, over := "", len(ids), false
@@ -328,7 +329,7 @@ func (t Trash) untrash(ctx context.Context, folder string, ids map[string]bool, 
 	case err != nil && !over:
 		return fmt.Errorf("rclone backend untrash: %w", err)
 	case left > 0:
-		return errors.New("o rclone não achou na lixeira tudo o que tinha de voltar")
+		return i18n.Error("rclone didn't find in the trash all that had to come back")
 	}
 	return nil
 }
@@ -382,7 +383,7 @@ func (t Trash) Delete(ctx context.Context, files []RemoteEntry, opts DeleteOptio
 		// date have to tell it from the others there.
 		for _, o := range now {
 			if o.ID != x.ID && o.Name == x.Name && o.Size == x.Size && slices.Equal(o.In, x.In) && o.ModTime.Sub(x.ModTime).Abs() <= 2*sameDate && !chosen(o.ID) {
-				errs[i] = fmt.Errorf("há outro %s igual na lixeira, do mesmo tamanho e data: escolha os dois", f.Name)
+				errs[i] = i18n.Errorf("there is another %s just like it in the trash, with the same size and date: choose both", f.Name)
 				return
 			}
 		}
@@ -397,7 +398,7 @@ func (t Trash) Delete(ctx context.Context, files []RemoteEntry, opts DeleteOptio
 	}
 	for i, f := range files {
 		if _, in := now[f.ID]; in && errs[i] == nil {
-			errs[i] = cmp.Or(ctx.Err(), errors.New("o Google não deixou apagar"))
+			errs[i] = cmp.Or(ctx.Err(), i18n.Error("Google didn't allow the deletion"))
 		} else if !in && !errors.Is(errs[i], errNotInTrash) {
 			errs[i] = nil
 		}

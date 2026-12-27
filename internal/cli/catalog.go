@@ -15,19 +15,20 @@ import (
 	"golang.org/x/term"
 
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/i18n"
 )
 
 // reading says on the terminal that a catalog is being read, which takes
 // seconds, and most of a minute the first time for World Cloud's.
 func reading(what string) (onProgress func(done, total int), end func()) {
 	status := newStatusLine(os.Stderr)
-	status.Set("Lendo o catálogo do " + what + "…")
+	status.Set(i18n.F("Reading the %s catalog…", what))
 	var mu sync.Mutex
 	return func(done, total int) {
 		mu.Lock()
 		defer mu.Unlock()
 		if status.tty {
-			status.Set(fmt.Sprintf("Lendo o catálogo do %s: %d de %d", what, done, total))
+			status.Set(i18n.F("Reading the %s catalog: %d of %d", what, done, total))
 		}
 	}, status.Clear
 }
@@ -60,31 +61,33 @@ func newCatalogCmd() *cobra.Command {
 		limit                           int
 	)
 	cmd := &cobra.Command{
-		Use:   "catalog [busca]",
-		Short: "Lista o catálogo de animes, por gênero, estúdio, ano, nota… (Anitsu / World Cloud)",
-		Long: "Lista o catálogo de animes com o que o MyAnimeList diz deles.\n\n" +
-			"Os gêneros são aceitos em português ou inglês, e incluem temas (Escola, Isekai,\n" +
-			"Viagem no tempo) e públicos (Shounen, Josei). Vários --genre pedem todos eles;\n" +
-			"vários --studio, --type ou --year, qualquer um. Um pedaço do nome do estúdio basta.\n\n" +
-			"Na TUI: f na aba 3 Catálogo, e I para a sinopse.",
-		Example: "  anicli catalog --genre comédia --genre romance --score 8 --sort nota\n" +
-			"  anicli catalog --studio ghibli --synopsis\n" +
-			"  anicli catalog --type filme --year 2015-2019\n" +
-			"  anicli catalog --genres\n" +
-			"  anicli catalog info frieren",
+		Use:   i18n.T("catalog [search]"),
+		Short: i18n.T("List the anime catalog, by genre, studio, year, score… (Anitsu / World Cloud)"),
+		Long: i18n.T(`Lists the anime catalog with what MyAnimeList says of each.
+
+Genres are taken in English or Portuguese, and include themes (School, Isekai, Time
+Travel) and audiences (Shounen, Josei). Several --genre ask for all of them; several
+--studio, --type or --year, for any. A part of the studio's name is enough.
+
+In the TUI: f in tab 3 Catalog, and I for the synopsis.`),
+		Example: i18n.T(`  anicli catalog --genre comedy --genre romance --score 8 --sort score
+  anicli catalog --studio ghibli --synopsis
+  anicli catalog --type movie --year 2015-2019
+  anicli catalog --genres
+  anicli catalog info frieren`),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var f catalog.Filter
 			for _, g := range genres {
 				v, ok := catalog.ParseGenre(g)
 				if !ok {
-					return fmt.Errorf("gênero desconhecido %q (veja: anicli catalog --genres)", g)
+					return i18n.Errorf("unknown genre %q (see: anicli catalog --genres)", g)
 				}
 				f.Genres = append(f.Genres, v)
 			}
 			for _, t := range types {
 				v, ok := catalog.ParseType(t)
 				if !ok {
-					return fmt.Errorf("tipo desconhecido %q (tv, filme, ova, ona, especial, clipe)", t)
+					return i18n.Errorf("unknown type %q (tv, movie, ova, ona, special, clip)", t)
 				}
 				f.Types = append(f.Types, v)
 			}
@@ -97,15 +100,15 @@ func newCatalogCmd() *cobra.Command {
 			}
 			f.Score = score
 			switch catalog.Normalize(sorted) {
-			case "", "titulo", "title":
-			case "nota", "score":
+			case "", "title":
+			case "score":
 				f.Order = catalog.ByScore
-			case "ano", "novos", "year":
+			case "year":
 				f.Order = catalog.ByYear
-			case "popularidade", "populares", "popular", "fame":
+			case "popularity", "popular", "fame":
 				f.Order = catalog.ByFame
 			default:
-				return fmt.Errorf("ordem desconhecida %q (titulo, nota, ano, popularidade)", sorted)
+				return i18n.Errorf("unknown order %q (title, score, year, popularity)", sorted)
 			}
 
 			ctx := cmd.Context()
@@ -136,7 +139,7 @@ func newCatalogCmd() *cobra.Command {
 					}
 				}
 				if len(f.Studios) == n {
-					return fmt.Errorf("nenhum estúdio com %q no nome (veja: anicli catalog --studios)", s)
+					return i18n.Errorf("no studio has %q in its name (see: anicli catalog --studios)", s)
 				}
 			}
 			out := cmd.OutOrStdout()
@@ -155,7 +158,7 @@ func newCatalogCmd() *cobra.Command {
 				return nil
 			}
 			entries = f.Pick(entries)
-			head := fmt.Sprintf("Catálogo: %d anime(s)", len(entries))
+			head := i18n.F("Catalog: %d anime", len(entries))
 			if what := f.String(); what != "" {
 				head += " · " + what
 			}
@@ -166,7 +169,7 @@ func newCatalogCmd() *cobra.Command {
 			}
 			for i, e := range entries {
 				if limit > 0 && i >= limit {
-					fmt.Fprintf(out, "... (mostrando %d de %d; use --limit 0 para todos)\n", limit, len(entries))
+					i18n.Fprintf(out, "... (showing %d of %d; use --limit 0 for all)\n", limit, len(entries))
 					break
 				}
 				fmt.Fprintf(out, "%4d. %s%s\n      %s\n", i+1, e.Title, formatCatalogMeta(e), e.Folder())
@@ -182,19 +185,19 @@ func newCatalogCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&letter, "letter", "", "Filtrar por letra inicial (A-Z ou #)")
-	cmd.Flags().StringArrayVarP(&genres, "genre", "g", nil, "Gênero, tema ou público (repetível: todos eles)")
-	cmd.Flags().StringArrayVar(&studios, "studio", nil, "Estúdio, ou parte do nome (repetível: qualquer um)")
-	cmd.Flags().StringSliceVar(&types, "type", nil, "Tipo: tv, filme, ova, ona, especial (repetível: qualquer um)")
-	cmd.Flags().StringSliceVar(&years, "year", nil, "Ano ou anos: 2015 ou 2010-2019 (repetível: qualquer um)")
-	cmd.Flags().Float64Var(&score, "score", 0, "Nota mínima no MyAnimeList")
-	cmd.Flags().StringVar(&sorted, "sort", "", "Ordem: titulo (padrão), nota, ano, popularidade")
-	cmd.Flags().BoolVar(&synopses, "synopsis", false, "Mostrar também a sinopse (em inglês)")
-	cmd.Flags().BoolVar(&listGenres, "genres", false, "Listar os gêneros e quantos animes têm cada um")
-	cmd.Flags().BoolVar(&listStudios, "studios", false, "Listar os estúdios e quantos animes têm cada um")
-	cmd.Flags().BoolVar(&refresh, "refresh", false, "Forçar atualização do cache do catálogo")
-	cmd.Flags().BoolVar(&worldsubOnly, "worldsub", false, "Listar o catálogo do World Cloud (worldfansub.xyz)")
-	cmd.Flags().IntVar(&limit, "limit", 40, "Máximo de itens exibidos (0 = todos)")
+	cmd.Flags().StringVar(&letter, "letter", "", i18n.T("Filter by first letter (A-Z or #)"))
+	cmd.Flags().StringArrayVarP(&genres, "genre", "g", nil, i18n.T("Genre, theme or audience (repeatable: all of them)"))
+	cmd.Flags().StringArrayVar(&studios, "studio", nil, i18n.T("Studio, or a part of its name (repeatable: any)"))
+	cmd.Flags().StringSliceVar(&types, "type", nil, i18n.T("Type: tv, movie, ova, ona, special (repeatable: any)"))
+	cmd.Flags().StringSliceVar(&years, "year", nil, i18n.T("Year or years: 2015 or 2010-2019 (repeatable: any)"))
+	cmd.Flags().Float64Var(&score, "score", 0, i18n.T("Lowest score on MyAnimeList"))
+	cmd.Flags().StringVar(&sorted, "sort", "", i18n.T("Order: title (default), score, year, popularity"))
+	cmd.Flags().BoolVar(&synopses, "synopsis", false, i18n.T("Show the synopsis too (in English)"))
+	cmd.Flags().BoolVar(&listGenres, "genres", false, i18n.T("List the genres and how many anime each has"))
+	cmd.Flags().BoolVar(&listStudios, "studios", false, i18n.T("List the studios and how many anime each has"))
+	cmd.Flags().BoolVar(&refresh, "refresh", false, i18n.T("Fetch the catalog again, whatever the cache has"))
+	cmd.Flags().BoolVar(&worldsubOnly, "worldsub", false, i18n.T("List World Cloud's catalog (worldfansub.xyz)"))
+	cmd.Flags().IntVar(&limit, "limit", 40, i18n.T("How many items to show at most (0 = all)"))
 	cmd.AddCommand(newCatalogInfoCmd())
 	return cmd
 }
@@ -202,7 +205,7 @@ func newCatalogCmd() *cobra.Command {
 func newCatalogInfoCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "info <anime>",
-		Short: "Mostra do que trata um anime: sinopse (em inglês), gêneros, estúdio, ano e nota",
+		Short: i18n.T("Show what an anime is about: synopsis (in English), genres, studio, year and score"),
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			entries, err := loadCatalog(cmd.Context(), false)
@@ -216,7 +219,7 @@ func newCatalogInfoCmd() *cobra.Command {
 			if i < 0 {
 				hits := catalog.Search(entries, name)
 				if len(hits) == 0 {
-					return fmt.Errorf("nenhum anime com o nome %q no catálogo", name)
+					return i18n.Errorf("no anime is called %q in the catalog", name)
 				}
 				entries, i = hits, 0
 			}
@@ -224,11 +227,11 @@ func newCatalogInfoCmd() *cobra.Command {
 			out := cmd.OutOrStdout()
 			fmt.Fprintf(out, "%s%s\n", e.Title, formatCatalogMeta(e))
 			for _, l := range [][2]string{
-				{"Outros nomes", strings.Join(slices.DeleteFunc(e.AllTitles(), func(t string) bool { return t == e.Title }), " · ")},
-				{"Tipo", catalog.TypeLabel(e.Type)},
-				{"Gêneros", strings.Join(e.GenreLabels(), ", ")},
-				{"Estúdio", strings.Join(e.Studios, ", ")},
-				{"Pasta", e.Folder()},
+				{i18n.T("Other names"), strings.Join(slices.DeleteFunc(e.AllTitles(), func(t string) bool { return t == e.Title }), " · ")},
+				{i18n.T("Type"), catalog.TypeLabel(e.Type)},
+				{i18n.T("Genres"), strings.Join(e.GenreLabels(), ", ")},
+				{i18n.T("Studio"), strings.Join(e.Studios, ", ")},
+				{i18n.T("Folder"), e.Folder()},
 			} {
 				if l[1] != "" {
 					printText(cmd, l[0]+": "+l[1], "")

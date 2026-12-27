@@ -2,7 +2,6 @@ package library
 
 import (
 	"context"
-	"errors"
 	"io/fs"
 	"path"
 	"slices"
@@ -12,6 +11,7 @@ import (
 	"time"
 	"unicode"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/player"
 )
 
@@ -47,6 +47,7 @@ type child struct {
 	*entry
 	name string    // as shown
 	real string    // as the source calls it
+	also string    // another name that opens it
 	mod  time.Time // zero = unknown
 }
 
@@ -59,7 +60,7 @@ type listing struct {
 	err   error
 }
 
-var errSlow = errors.New("está demorando: abra de novo daqui a pouco")
+var errSlow = i18n.Error("this is taking long: open it again in a moment")
 
 const (
 	// listTimeout bounds one listing. It outlives the request that asked for
@@ -138,7 +139,7 @@ func (e *entry) refresh(c *listing) {
 // find returns the child shown as name. A listing from before is asked
 // first, so playing on doesn't depend on the source being quick.
 func (e *entry) find(ctx context.Context, name string) (child, error) {
-	return e.search(ctx, func(k child) bool { return k.name == name })
+	return e.search(ctx, func(k child) bool { return k.name == name || k.also == name && name != "" })
 }
 
 // findReal returns the child the source calls name.

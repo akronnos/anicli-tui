@@ -14,13 +14,14 @@ import (
 	"github.com/spf13/cobra"
 
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/stats"
 	"anicli-tui/internal/watch"
 )
 
 const (
-	allPages  = "tudo"
+	allPages  = "all"
 	widestOut = 100 // columns
 )
 
@@ -32,23 +33,24 @@ var statsList = func(ctx context.Context) ([]mal.MatchedAnime, error) {
 func newStatsCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
-		Use:     "stats [página]",
-		Aliases: []string{"estatisticas", "estatísticas"},
-		Short:   "Mostra as estatísticas: a sua lista, o que você assistiu, o backup e as transferências",
-		Long: "Sem dizer a página, mostra o resumo. As páginas são:\n\n" +
-			"  resumo          um pouco de cada\n" +
-			"  lista           a sua lista do MAL: situação, notas, tipos, épocas e o que falta ver\n" +
-			"  gostos          gêneros e estúdios que você mais vê, e os das suas maiores notas\n" +
-			"  vistos          o que você viu com o aniCLI: horas por dia, sequências e animes\n" +
-			"  backup          os maiores animes, qualidade, codec e quem lançou\n" +
-			"  transferencias  o que foi baixado e enviado, a que velocidade, e os re-encodes\n" +
-			"  tudo            todas\n\n" +
-			"O que você viu e transferiu conta em todos os dispositivos que sincronizam (veja\n" +
-			"`anicli sync`), desde que o aniCLI passou a contar. O backup é como foi lido da última\n" +
-			"vez: `anicli backup` lê de novo. Só a sua lista é pedida ao MyAnimeList.",
-		Example: `  anicli stats
-  anicli stats gostos
-  anicli stats tudo --json`,
+		Use:   i18n.T("stats [page]"),
+		Short: i18n.T("Show statistics: your list, what you watched, the backup and the transfers"),
+		Long: i18n.T("Shows the summary if you don't name a page. The pages are:\n" +
+			"\n" +
+			"  summary         a bit of each\n" +
+			"  list            your MAL list: status, scores, types, eras and what is left to watch\n" +
+			"  tastes          genres and studios you watch most, and those you rate highest\n" +
+			"  watched         what you watched with aniCLI: hours a day, streaks and anime\n" +
+			"  backup          the largest anime, quality, codec and who released them\n" +
+			"  transfers       what was downloaded and sent, how fast, and the re-encodes\n" +
+			"  all             all of them\n" +
+			"\n" +
+			"What you watched and transferred counts on all the devices that sync (see `anicli sync`),\n" +
+			"since aniCLI began to count. The backup is as it was read last: `anicli backup` reads it\n" +
+			"again. Only your list is asked of MyAnimeList."),
+		Example: i18n.T(`  anicli stats
+  anicli stats tastes
+  anicli stats all --json`),
 		Args:             cobra.MaximumNArgs(1),
 		ValidArgs:        append(slices.Clone(stats.Keys), allPages),
 		PersistentPreRun: func(cmd *cobra.Command, _ []string) { syncBefore(cmd.Context()) },
@@ -75,16 +77,16 @@ func newStatsCmd() *cobra.Command {
 			}
 			printStats(out, st, pages)
 			if len(args) == 0 {
-				fmt.Fprintf(out, "\nMais: anicli stats %s ou %s\n", strings.Join(stats.Keys[1:], ", "), allPages)
+				i18n.Fprintf(out, "\nMore: anicli stats %s or %s\n", strings.Join(stats.Keys[1:], ", "), allPages)
 			}
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&asJSON, "json", false, "Todas as páginas em JSON")
+	cmd.Flags().BoolVar(&asJSON, "json", false, i18n.T("All the pages as JSON"))
 	return cmd
 }
 
-// statsPages are the pages that name asks for: "transf" will do.
+// statsPages are the pages that name asks for: "trans" will do.
 func statsPages(name string) ([]string, error) {
 	asked := catalog.Normalize(name)
 	if asked == allPages {
@@ -95,7 +97,7 @@ func statsPages(name string) ([]string, error) {
 			return stats.Keys[i : i+1], nil
 		}
 	}
-	return nil, fmt.Errorf("não há a página %q: use %s ou %s", name, strings.Join(stats.Keys, ", "), allPages)
+	return nil, i18n.Errorf("there is no page %q: use %s or %s", name, strings.Join(stats.Keys, ", "), allPages)
 }
 
 // readStats works out what pages take. What they have no use for isn't asked
@@ -105,14 +107,14 @@ func readStats(ctx context.Context, warn io.Writer, pages []string, quiet bool) 
 		list    []mal.MatchedAnime
 		entries []catalog.Entry
 	)
-	if slices.ContainsFunc(pages, func(k string) bool { return k != "vistos" && k != "transferencias" }) {
+	if slices.ContainsFunc(pages, func(k string) bool { return k != "watched" && k != "transfers" }) {
 		progress := newLineProgress(os.Stderr, quiet)
-		progress("Lendo a sua lista do MyAnimeList")
+		progress(i18n.T("Reading your MyAnimeList list"))
 		var err error
 		list, err = statsList(ctx)
 		progress("")
 		if err != nil && !errors.Is(err, mal.ErrNoSession) { // the pages speak of that one
-			fmt.Fprintf(warn, "Aviso: sem a lista do MyAnimeList: %v\n", err)
+			i18n.Fprintf(warn, "Warning: without the MyAnimeList list: %v\n", err)
 		}
 		entries = matchingEntries(ctx, false)
 	}

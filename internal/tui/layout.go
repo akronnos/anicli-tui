@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"fmt"
 	"path"
 	"strings"
 
@@ -9,12 +8,12 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 )
 
 func newSelectionLayoutInput() textinput.Model {
 	in := textinput.New()
-	in.Placeholder = "Ex.: Temporada 1 ou Anime/Extras"
 	in.CharLimit = 512
 	return in
 }
@@ -124,7 +123,7 @@ func (m *Model) startLayoutMkdirPrompt(parentFolder string) {
 	m.selLayoutOp = "mkdir"
 	m.selLayoutOpCtx = paths.CleanDestOverride(parentFolder)
 	m.selLayoutIn.SetValue("")
-	m.selLayoutIn.Placeholder = "Ex.: Extras ou Season 1/Extras"
+	m.selLayoutIn.Placeholder = i18n.T("E.g. Extras or Season 1/Extras")
 	m.selLayoutIn.Focus()
 }
 
@@ -137,7 +136,7 @@ func (m *Model) startLayoutRenameFolderPrompt(oldFolder string) {
 	m.selLayoutOp = "rename"
 	m.selLayoutOpCtx = cleanOld
 	m.selLayoutIn.SetValue(path.Base(cleanOld))
-	m.selLayoutIn.Placeholder = "Novo nome ou caminho (com /)"
+	m.selLayoutIn.Placeholder = i18n.T("New name or path (with /)")
 	m.selLayoutIn.CursorEnd()
 	m.selLayoutIn.Focus()
 }
@@ -147,7 +146,7 @@ func (m *Model) startLayoutWrapPrompt() {
 	m.selLayoutOpCtx = ""
 	tree := paths.BuildLayoutTree(m.activeLayoutTargets())
 	m.selLayoutIn.SetValue(tree.CommonRoot)
-	m.selLayoutIn.Placeholder = "Ex.: No Game No Life"
+	m.selLayoutIn.Placeholder = i18n.T("E.g. No Game No Life")
 	m.selLayoutIn.CursorEnd()
 	m.selLayoutIn.Focus()
 }
@@ -250,7 +249,7 @@ func (m *Model) handleSelectionLayoutKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				if created != "" {
 					m.selLayoutMode = true
 					m.focusLayoutFolderNode(created)
-					m.setToast("Pasta criada: "+created, false)
+					m.setToast(i18n.F("Folder created: %s", created), false)
 				}
 			case "rename":
 				next, changed := paths.LayoutRenameFolder(targets, opCtx, val)
@@ -260,13 +259,13 @@ func (m *Model) handleSelectionLayoutKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					m.focusLayoutFolderNode(resolvedNew)
 				}
 				if changed > 0 {
-					m.setToast(fmt.Sprintf("Pasta renomeada (%d item(ns)): %s", changed, resolvedNew), false)
+					m.setToast(i18n.F("Folder renamed (%d item(s)): %s", changed, resolvedNew), false)
 				}
 			case "wrap":
 				next, changed := paths.LayoutWrapAll(targets, val)
 				m.applyLayoutTargets(next)
 				m.focusLayoutFolderNode(paths.CleanDestOverride(val))
-				m.setToast(fmt.Sprintf("Lote agrupado em %s (%d item(ns))", paths.CleanDestOverride(val), changed), false)
+				m.setToast(i18n.F("All grouped in %s (%d item(s))", paths.CleanDestOverride(val), changed), false)
 			}
 			return m, nil
 		default:
@@ -353,13 +352,13 @@ func (m *Model) handleSelectionLayoutKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			next, changed := paths.LayoutUnwrapFolder(targets, curNode.FolderPath)
 			m.applyLayoutTargets(next)
 			if changed > 0 {
-				m.setToast(fmt.Sprintf("Subpasta desaninhada (%d item(ns))", changed), false)
+				m.setToast(i18n.F("Subfolder taken out (%d item(s))", changed), false)
 			}
 		} else if curNode.FolderPath != "" {
 			next, changed := paths.LayoutUnwrapFolder(targets, curNode.FolderPath)
 			m.applyLayoutTargets(next)
 			if changed > 0 {
-				m.setToast(fmt.Sprintf("Subpasta desaninhada (%d item(ns))", changed), false)
+				m.setToast(i18n.F("Subfolder taken out (%d item(s))", changed), false)
 			}
 		}
 		return m, nil
@@ -375,35 +374,35 @@ func (m *Model) handleSelectionLayoutKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			cleaned := applyTargetDestOverride(curNode.RawTarget, "")
 			next := replaceTargetSliceEntry(targets, curNode.RawTarget, cleaned)
 			m.applyLayoutTargets(next)
-			m.setToast("Destino padrão restaurado", false)
+			m.setToast(i18n.T("Back to the default destination"), false)
 			return m, nil
 		}
 		next, changed := paths.LayoutResetFolder(targets, folderToReset)
 		m.applyLayoutTargets(next)
 		if changed > 0 {
-			m.setToast(fmt.Sprintf("Layout restaurado (%d ajuste(s))", changed), false)
+			m.setToast(i18n.F("Layout restored (%d change(s))", changed), false)
 		}
 		return m, nil
 	case "x", "delete", "backspace":
 		if curNode.IsEmptyDir && curNode.RawTarget != "" {
 			next := removeTargetSliceEntry(targets, curNode.RawTarget)
 			m.applyLayoutTargets(next)
-			m.setToast("Pasta vazia removida: "+curNode.Name, false)
+			m.setToast(i18n.F("Empty folder removed: %s", curNode.Name), false)
 			return m, nil
 		}
 		if !curNode.IsFolder && curNode.RawTarget != "" {
 			if m.selLayoutReturnModal != ModalNone && len(targets) <= 1 {
-				m.setToast("Mantenha ao menos 1 alvo no lote", true)
+				m.setToast(i18n.T("Keep at least 1 target"), true)
 				return m, nil
 			}
 			next := removeTargetSliceEntry(targets, curNode.RawTarget)
 			m.applyLayoutTargets(next)
-			m.setToast("Removido do lote: "+curNode.Name, false)
+			m.setToast(i18n.F("Taken out: %s", curNode.Name), false)
 		} else if curNode.IsFolder && !curNode.IsRoot {
 			next, changed := paths.LayoutResetFolder(targets, curNode.FolderPath)
 			if changed > 0 {
 				m.applyLayoutTargets(next)
-				m.setToast("Customização removida desta pasta", false)
+				m.setToast(i18n.T("This folder is back to normal"), false)
 			}
 		}
 		return m, nil
@@ -438,16 +437,16 @@ func (m *Model) viewSelectionLayoutModal(w, h, boxW, innerW int) string {
 	focusLine, lastLine := -1, -1 // of the row in focus
 
 	if tree.ContainerName != "" {
-		contInfo := "Contêiner: " + tree.ContainerName
+		contInfo := i18n.F("Container: %s", tree.ContainerName)
 		if tree.Bucket != "" {
 			contInfo += " · " + tree.Bucket
 		}
 		lines = append(lines, styleCyan.Render(contInfo))
 	} else {
-		lines = append(lines, styleCyan.Render("Contêiner: (pasta automática no stream)"))
+		lines = append(lines, styleCyan.Render(i18n.T("Container: (the stream names the folder)")))
 	}
 	if tree.CustomCount > 0 {
-		lines = append(lines, styleGreen.Render(fmt.Sprintf("%d pasta(s)/item(ns) personalizado(s)", tree.CustomCount)))
+		lines = append(lines, styleGreen.Render(i18n.F("%d folder(s)/item(s) changed", tree.CustomCount)))
 	}
 
 	if m.selLayoutOp != "" {
@@ -455,15 +454,15 @@ func (m *Model) viewSelectionLayoutModal(w, h, boxW, innerW int) string {
 		var prompt string
 		switch m.selLayoutOp {
 		case "mkdir":
-			where := "raiz"
+			where := i18n.T("root")
 			if m.selLayoutOpCtx != "" {
 				where = m.selLayoutOpCtx
 			}
-			prompt = "Nova pasta em " + where + ":"
+			prompt = i18n.F("New folder in %s:", where)
 		case "rename":
-			prompt = "Renomear \"" + path.Base(m.selLayoutOpCtx) + "\" para:"
+			prompt = i18n.F("Rename \"%s\" to:", path.Base(m.selLayoutOpCtx))
 		case "wrap":
-			prompt = "Pasta raiz para todo o lote:"
+			prompt = i18n.T("Root folder for all of it:")
 		}
 		for _, pl := range wrapName(prompt, innerW) {
 			lines = append(lines, styleAccent.Render(pl))
@@ -474,8 +473,8 @@ func (m *Model) viewSelectionLayoutModal(w, h, boxW, innerW int) string {
 	lines = append(lines, dividerLine(innerW))
 
 	if len(targets) == 0 {
-		lines = append(lines, styleMuted.Render("Nenhum item ou pasta no lote."))
-		lines = append(lines, styleDim.Render("Pressione 'n' para criar pasta ou Tab para Lista."))
+		lines = append(lines, styleMuted.Render(i18n.T("No item or folder here.")))
+		lines = append(lines, styleDim.Render(i18n.T("Press 'n' to create a folder or Tab for the List.")))
 	} else {
 		names := make([]string, len(tree.Nodes))
 		for i, node := range tree.Nodes {
@@ -533,20 +532,20 @@ func (m *Model) viewSelectionLayoutModal(w, h, boxW, innerW int) string {
 		}
 	}
 
-	title := fmt.Sprintf("Layout de Pastas (%d)", len(targets))
-	footer := "n:NovaPasta r:Renom m:Mover u:Subir W:Agrup R:Pad L:Lista Esc"
+	title := i18n.F("Folder Layout (%d)", len(targets))
+	footer := i18n.T("n:NewFolder r:Rename m:Move u:Up W:Group R:Def L:List Esc")
 	if m.selLayoutReturnModal != ModalNone {
-		footer = "n:NovaPasta r:Renom m:Mover u:Subir W:Agrup R:Pad Esc:Aplicar"
+		footer = i18n.T("n:NewFolder r:Rename m:Move u:Up W:Group R:Def Esc:Apply")
 	}
 	if innerW < 56 {
 		if m.selLayoutReturnModal != ModalNone {
-			footer = "n:Pasta r:Ren m:Mov u:Sub W:Grp Esc:Ok"
+			footer = i18n.T("n:Dir r:Ren m:Mov u:Up W:Grp Esc:Ok")
 		} else {
-			footer = "n:Pasta r:Ren m:Mov u:Sub L:Lst Esc"
+			footer = i18n.T("n:Dir r:Ren m:Mov u:Up L:Lst Esc")
 		}
 	}
 	if m.selLayoutOp != "" {
-		footer = "[Enter] Confirmar · [Esc] Cancelar"
+		footer = i18n.T("[Enter] Confirm · [Esc] Cancel")
 	}
 	return m.renderListModal(w, h, boxW, title, lines, footer, inView{first: focusLine, last: max(focusLine, lastLine)})
 }

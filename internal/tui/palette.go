@@ -8,6 +8,8 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
+
+	"anicli-tui/internal/i18n"
 )
 
 // Command palette (Ctrl+P or ':') — fuzzy search over every action available
@@ -23,7 +25,6 @@ type paletteEntry struct {
 
 func newPaletteInput() textinput.Model {
 	in := textinput.New()
-	in.Placeholder = "Digite um comando (ex.: baixar, nyaa, sync)"
 	in.Prompt = "› "
 	in.PromptStyle = styleAccent
 	in.CharLimit = 80
@@ -44,7 +45,7 @@ func (m *Model) paletteEntries() []paletteEntry {
 			})
 		}
 	}
-	add(tabNames[m.tab], m.contextBinds())
+	add(i18n.T(tabNames[m.tab]), m.contextBinds())
 	global := globalBinds()
 	filtered := global[:0:0]
 	for _, b := range global {
@@ -52,8 +53,8 @@ func (m *Model) paletteEntries() []paletteEntry {
 			filtered = append(filtered, b)
 		}
 	}
-	add("Global", filtered)
-	add("Abas", tabJumpBinds())
+	add(i18n.T("Global"), filtered)
+	add(i18n.T("Tabs"), tabJumpBinds())
 	return out
 }
 
@@ -194,7 +195,7 @@ func (m *Model) viewPaletteModal(w, h, boxW, innerW int) string {
 	avail := max(1, h-2-padV*2-len(lines))
 
 	if len(m.paletteVis) == 0 {
-		lines = append(lines, styleMuted.Render("Nenhum comando encontrado."))
+		lines = append(lines, styleMuted.Render(i18n.T("No command found.")))
 	}
 	keyW := 0
 	for _, e := range m.paletteVis {
@@ -231,5 +232,5 @@ func (m *Model) viewPaletteModal(w, h, boxW, innerW int) string {
 		lines = append(lines, row...)
 	}
 	badge := fmt.Sprintf("%d/%d", min(len(m.paletteVis), m.paletteCur+1), len(m.paletteVis))
-	return m.renderModalBox(w, h, boxW, "Comandos", badge, lines, "↑↓ Navegar · Enter Executar · Esc")
+	return m.renderModalBox(w, h, boxW, i18n.T("Commands"), badge, lines, i18n.T("↑↓ Navigate · Enter Run · Esc"))
 }

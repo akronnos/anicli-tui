@@ -9,6 +9,7 @@ import (
 
 	"anicli-tui/internal/appsync"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/queue"
 	"anicli-tui/internal/watch"
 )
@@ -110,7 +111,7 @@ func (m *Model) onAutoSynced(msg msgAutoSynced) tea.Cmd {
 		text := msg.err.Error()
 		if text != a.told && !queue.Retryable(msg.err) && !errors.Is(msg.err, context.Canceled) && m.statusMsg == "" {
 			a.told = text
-			m.setToast("Sync automático: "+text, true)
+			m.setToast(i18n.F("Automatic sync: %s", text), true)
 		}
 		return nil
 	}
@@ -119,7 +120,7 @@ func (m *Model) onAutoSynced(msg msgAutoSynced) tea.Cmd {
 		return nil
 	}
 	if what := msg.report.Brought(); what != "" && m.statusMsg == "" {
-		m.setToast("Veio de outro aparelho: "+what, false)
+		m.setToast(i18n.F("Came from another device: %s", what), false)
 	}
 	return m.takeSynced()
 }
@@ -133,36 +134,36 @@ func (m *Model) readSyncStatus() {
 func (m *Model) autoSyncLabel() string {
 	switch a := &m.auto; {
 	case !m.settings.AutoSync:
-		return "Não"
+		return i18n.T("No")
 	case a.whyNot != "":
-		return "Sim (" + a.whyNot + ")"
+		return i18n.F("Yes (%s)", a.whyNot)
 	default:
-		return "Sim (último: " + watch.Ago(a.last, time.Now()) + ")"
+		return i18n.F("Yes (last: %s)", watch.Ago(a.last, time.Now()))
 	}
 }
 
 func (m *Model) toggleAutoSync() {
 	m.settings.AutoSync = !m.settings.AutoSync
-	msg := "Sync só quando você pedir, com Y"
+	msg := i18n.T("Syncs only when you ask, with Y")
 	if m.settings.AutoSync {
-		msg = "Sync automático ligado"
+		msg = i18n.T("Automatic sync is on")
 	}
 	m.saveSettings(msg)
 }
 
 func (m *Model) handleLeavingKey(key string) tea.Cmd {
 	switch key {
-	case "enter", " ", "esc", "q", "s", "S", "y", "Y":
+	case "enter", " ", "esc", "q", "y", "Y", "s", "S":
 		return tea.Quit
 	}
 	return nil
 }
 
 func (m *Model) viewLeavingModal(w, h, boxW, innerW int) string {
-	body := []string{styleRowNormal.Render("O que mudou aqui (listas, configurações, episódios vistos) vai para os seus outros aparelhos. Leva alguns segundos."),
-		"", styleMuted.Render("Se fechar já, vai da próxima vez que você abrir o aniCLI.")}
-	end := buttonRow([]button{{"Fechar já", true, false}}, innerW)
-	return m.renderPinnedModal(w, h, min(boxW, 60), m.spin()+" Sincronizando antes de fechar", body, end, "Enter")
+	body := []string{styleRowNormal.Render(i18n.T("What changed here (lists, settings, watched episodes) goes to your other devices. It takes a few seconds.")),
+		"", styleMuted.Render(i18n.T("If you close now, it goes the next time you open aniCLI."))}
+	end := buttonRow([]button{{i18n.T("Close now"), true, false}}, innerW)
+	return m.renderPinnedModal(w, h, min(boxW, 60), i18n.F("%s Syncing before it closes", m.spin()), body, end, "Enter")
 }
 
 // takeSynced has the TUI go by what a sync changed on this device.

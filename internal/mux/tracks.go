@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/transfer"
 )
@@ -52,9 +53,9 @@ func tracksOf(kind transfer.MuxTrackKind, info inspect.VideoInfo) []track {
 
 func kindName(kind transfer.MuxTrackKind) string {
 	if kind == transfer.MuxSubtitle {
-		return "legenda"
+		return i18n.T("subtitle")
 	}
-	return "áudio"
+	return i18n.T("audio")
 }
 
 // describe fills in what f's name tells.
@@ -76,13 +77,13 @@ func (j *Job) probe(ctx context.Context) {
 	for _, f := range j.files() {
 		info, err := f.probe(ctx)
 		if err != nil {
-			j.read = fmt.Errorf("ler %s: %w", f.name(), err)
+			j.read = i18n.Errorf("read %s: %w", f.name(), err)
 			return
 		}
 		j.info[f] = info
 	}
 	if len(j.info[j.pair.video].Video) == 0 {
-		j.read = fmt.Errorf("%s não tem faixa de vídeo", j.pair.video.name())
+		j.read = i18n.Errorf("%s has no video track", j.pair.video.name())
 	}
 }
 
@@ -136,7 +137,7 @@ func (j *Job) found(kind transfer.MuxTrackKind, src TrackSource) []foundTrack {
 					ft.lang, ft.relabel = langs[0], true
 				}
 				if !f.standalone {
-					ft.note = fmt.Sprintf("a única faixa de %s não informa o idioma; usada como %s", f.name(), strings.Join(langs, "/"))
+					ft.note = i18n.F("the only track of %s doesn't say its language; used as %s", f.name(), strings.Join(langs, "/"))
 				}
 			}
 			ft.id = TrackID{Source: f.src, Lang: ft.lang, Title: ft.title, Forced: ft.forced}
@@ -170,7 +171,7 @@ func (j *Job) pick(kind transfer.MuxTrackKind, all []foundTrack, src TrackSource
 			if len(langs) == 0 || t.sole || slices.Contains(langs, t.lang) {
 				out = append(out, t)
 			}
-			if l := nonEmpty(t.lang, "sem idioma"); !slices.Contains(have, l) {
+			if l := nonEmpty(t.lang, i18n.T("no language##track")); !slices.Contains(have, l) {
 				have = append(have, l)
 			}
 		}
@@ -221,7 +222,7 @@ func (j *Job) keep(kind transfer.MuxTrackKind, all []foundTrack, langs []string)
 		if len(langs) == 0 || t.sole || slices.Contains(langs, t.lang) {
 			out = append(out, t)
 		}
-		if l := nonEmpty(t.lang, "sem idioma"); !slices.Contains(have, l) {
+		if l := nonEmpty(t.lang, i18n.T("no language##track")); !slices.Contains(have, l) {
 			have = append(have, l)
 		}
 	}
@@ -263,7 +264,7 @@ func (j *Job) build(opts Options, choice Choice) error {
 		return err
 	}
 	if choice == (Choice{}) && !slices.ContainsFunc(j.tracks, func(t foundTrack) bool { return t.id.Source > 0 }) {
-		return fmt.Errorf("as fontes não têm nada do que foi pedido: %s", strings.Join(j.notes, "; "))
+		return i18n.Errorf("the sources have nothing of what was asked for: %s", strings.Join(j.notes, "; "))
 	}
 	j.spec = b.spec
 	return nil
@@ -417,9 +418,9 @@ func releaseTag(name string) string {
 
 func missingLang(f *file, kind transfer.MuxTrackKind, langs, have []string) error {
 	if len(have) == 0 {
-		return fmt.Errorf("%s não tem faixa de %s", f.name(), kindName(kind))
+		return i18n.Errorf("%s has no %s track", f.name(), kindName(kind))
 	}
-	return fmt.Errorf("%s não tem %s em %s (tem: %s)", f.name(), kindName(kind), strings.Join(langs, "/"), strings.Join(have, ", "))
+	return i18n.Errorf("%s has no %s in %s (it has: %s)", f.name(), kindName(kind), strings.Join(langs, "/"), strings.Join(have, ", "))
 }
 
 func (b *specBuilder) compareDurations(kind transfer.MuxTrackKind, f *file) {
@@ -429,12 +430,12 @@ func (b *specBuilder) compareDurations(kind transfer.MuxTrackKind, f *file) {
 	}
 	if f.standalone && kind == transfer.MuxSubtitle {
 		if s > v+durationSlack {
-			b.job.note(fmt.Sprintf("a legenda %s vai até %s, depois do fim do vídeo (%s): confira a sincronia", f.name(), clock(s), clock(v)))
+			b.job.note(i18n.F("the subtitle %s goes on to %s, after the end of the video (%s): check the sync", f.name(), clock(s), clock(v)))
 		}
 		return
 	}
 	if math.Abs(v-s) >= durationSlack {
-		b.job.note(fmt.Sprintf("%s dura %s e o vídeo %s: confira a sincronia (cortes diferentes não se acertam só com atraso)", f.name(), clock(s), clock(v)))
+		b.job.note(i18n.F("%s lasts %s and the video %s: check the sync (different cuts can't be fixed with a delay alone)", f.name(), clock(s), clock(v)))
 	}
 }
 

@@ -3,13 +3,13 @@ package appsync
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math"
 	"slices"
 	"strings"
 	"time"
 
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 )
 
 // Syncs that nobody asks for go where the last one by hand went, and carry
@@ -30,17 +30,17 @@ func (e errNotReady) Error() string { return string(e) }
 // automatic gives the options of a sync that nobody asked for.
 func automatic(s config.Settings, st SyncState) (Options, error) {
 	if !s.AutoSync {
-		return Options{}, errNotReady("desligado")
+		return Options{}, errNotReady(i18n.T("off"))
 	}
 	target, _, err := ResolveSyncTarget(s, "")
 	if err != nil {
-		return Options{}, errNotReady("falta o remoto do sync")
+		return Options{}, errNotReady(i18n.T("the sync remote is missing"))
 	}
 	if st.LastSyncAt.IsZero() || st.RemoteTarget != target && st.RemoteTarget != hiddenSubdirFallback(target) {
-		return Options{}, errNotReady("começa depois do primeiro sync feito à mão")
+		return Options{}, errNotReady(i18n.T("starts after the first sync done by hand"))
 	}
 	if effectivePassword(s) == "" {
-		return Options{}, errNotReady("falta a senha padrão")
+		return Options{}, errNotReady(i18n.T("the default password is missing"))
 	}
 	return Options{
 		Mode:            ModeMerge,
@@ -229,18 +229,15 @@ func (r Report) Brought() string {
 			settings = true
 		default:
 			if i := slices.IndexFunc(sums, func(s sum) bool { return s.kind == it.Kind }); i >= 0 && sums[i].brief != "" {
-				what = append(what, sums[i].brief)
+				what = append(what, i18n.T(sums[i].brief))
 			}
 		}
 	}
 	if lists > 0 {
-		what = append(what, fmt.Sprintf("%d lista(s)", lists))
+		what = append(what, i18n.F("%d list(s)", lists))
 	}
 	if settings {
-		what = append(what, "configurações")
+		what = append(what, i18n.T("settings"))
 	}
-	if n := len(what); n > 1 {
-		return strings.Join(what[:n-1], ", ") + " e " + what[n-1]
-	}
-	return strings.Join(what, "")
+	return i18n.And(what...)
 }

@@ -10,6 +10,7 @@ import (
 
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
 )
@@ -57,7 +58,7 @@ func (m *Model) openNyaaSearch() tea.Cmd {
 	m.filterActive = false
 	m.filterInput.Blur()
 	m.initNyaaDefaultsFromSettings()
-	m.gSearchInput.Placeholder = "Buscar no Nyaa ou colar magnet:/URL..."
+	m.gSearchInput.Placeholder = i18n.T(m.searchExample())
 	m.gSearchFocused = true
 	m.gSearchInput.Focus()
 	if m.nyaaTitleCache == nil {
@@ -71,11 +72,11 @@ func (m *Model) setSearchSource(src int) tea.Cmd {
 		return nil
 	}
 	m.searchSource = src
+	m.gSearchInput.Placeholder = i18n.T(m.searchExample())
 	if isTorrentSearchSource(src) {
 		m.lastTorrentSource = src
 	}
 	if src == searchTosho {
-		m.gSearchInput.Placeholder = toshoPlaceholder
 		if m.tosho.page < 1 {
 			m.tosho.page = 1
 		}
@@ -87,7 +88,6 @@ func (m *Model) setSearchSource(src int) tea.Cmd {
 	}
 	if src == searchNyaa {
 		m.initNyaaDefaultsFromSettings()
-		m.gSearchInput.Placeholder = "Buscar no Nyaa ou colar magnet:/URL..."
 		if m.nyaaTitleCache == nil {
 			m.nyaaTitleCache = make(map[string]string)
 		}
@@ -96,7 +96,6 @@ func (m *Model) setSearchSource(src int) tea.Cmd {
 			return m.cmdNyaaSearch(q)
 		}
 	} else {
-		m.gSearchInput.Placeholder = "Ex.: re:zero, 86, frieren..."
 		if q := strings.TrimSpace(m.gSearchInput.Value()); q != "" {
 			m.gSearchQuery = q
 			m.rebuildGlobalSearch()
@@ -377,7 +376,7 @@ func (m *Model) handleNyaaListKey(key string) (tea.Model, tea.Cmd) {
 		}
 	case "c":
 		m.clearSelection()
-		m.setToast("Seleção limpa", false)
+		m.setToast(i18n.T("Selection cleared"), false)
 	case "i":
 		if len(m.nyaaItems) > 0 && m.nyaaCur < len(m.nyaaItems) {
 			it := m.nyaaItems[m.nyaaCur]
@@ -422,7 +421,7 @@ func (m *Model) viewNyaaSearchList(w, h int) string {
 	metaLine := fmt.Sprintf("%s · %s · %s · p%d", catLbl, fltLbl, srtLbl, max(1, m.nyaaPage))
 	switch {
 	case m.nyaaLoading:
-		topLines = append(topLines, " "+styleCyan.Render(m.spin())+styleMuted.Render(truncW(" Buscando no Nyaa… "+metaLine, w-4)))
+		topLines = append(topLines, " "+styleCyan.Render(m.spin())+styleMuted.Render(truncW(i18n.F(" Searching Nyaa… %s", metaLine), w-4)))
 	case m.nyaaErr != "":
 		topLines = append(topLines, noteLines(styleRed, glyphErr+" "+m.nyaaErr, w)...)
 	default:
@@ -439,7 +438,7 @@ func (m *Model) viewNyaaSearchList(w, h int) string {
 		it := m.nyaaItems[m.nyaaCur]
 		tag := fmt.Sprintf("%s · S:%d L:%d", it.SizeText, it.Seeders, it.Leechers)
 		if it.Trusted {
-			tag = "★ Confiável · " + tag
+			tag = i18n.F("★ Trusted · %s", tag)
 		}
 		cleanDir := "→ " + nyaa.ExtractCleanAnimeTitle(it.Title) + "/"
 		if it.ViewURL != "" {
@@ -468,10 +467,10 @@ func (m *Model) viewNyaaSearchList(w, h int) string {
 	switch {
 	case len(m.nyaaItems) == 0 && !m.nyaaLoading && m.nyaaErr == "":
 		lb.text("")
-		lb.note(styleMuted, "Digite anime/release e Enter (ou cole magnet:/URL).", w)
-		lb.note(styleDim, "t: voltar à busca Anitsu · Ctrl+S: AnimeTosho", w)
+		lb.note(styleMuted, i18n.T("Type an anime/release and Enter (or paste a magnet:/URL)."), w)
+		lb.note(styleDim, i18n.T("t: back to the Anitsu search · Ctrl+S: AnimeTosho"), w)
 	case m.nyaaLoading && len(m.nyaaItems) == 0:
-		lb.text(" " + styleCyan.Render(m.spin()) + styleMuted.Render(" Consultando torrents no Nyaa…"))
+		lb.text(" " + styleCyan.Render(m.spin()) + styleMuted.Render(i18n.T(" Asking Nyaa for torrents…")))
 	default:
 		end := min(len(m.nyaaItems), m.nyaaOff+visibleRows)
 		for i := m.nyaaOff; i < end; i++ {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/transfer"
 )
 
@@ -248,9 +249,11 @@ const (
 	perMonth
 )
 
-func (p period) String() string { return []string{"por dia", "por semana", "por mês"}[p] }
+func (p period) String() string {
+	return []string{i18n.T("by day"), i18n.T("by week"), i18n.T("by month")}[p]
+}
 func (p period) current() string {
-	return []string{"Hoje", "Nesta semana", "Neste mês"}[p]
+	return []string{i18n.T("Today"), i18n.T("This week"), i18n.T("This month")}[p]
 }
 
 // start is the first day of the one that at is in.
@@ -271,20 +274,20 @@ func (p period) before(start time.Time) time.Time { return p.start(start.AddDate
 type column struct {
 	value float64
 	short string // "24", "D"
-	when  string // "em 24/12", "na semana de 20/12", "em dezembro de 2026"
+	when  string // "on Dec 24", "in the week of Dec 20", "in December 2026"
 	under string // the month that it is in, or the year
 }
 
 func (p period) column(start time.Time) column {
-	month := months[start.Month()-1]
+	month := i18n.T(months[start.Month()-1])
 	switch p {
 	case perMonth:
 		year := strconv.Itoa(start.Year())
-		return column{short: strings.ToUpper(month[:1]), when: "em " + month + " de " + year, under: year}
+		return column{short: strings.ToUpper(month[:1]), when: i18n.F("in %s %s", month, year), under: year}
 	case perWeek:
-		return column{short: start.Format("02"), when: "na semana de " + start.Format("02/01"), under: month[:3]}
+		return column{short: start.Format("02"), when: i18n.F("in the week of %s", start.Format(i18n.T("Jan 2##day"))), under: month[:3]}
 	}
-	return column{short: start.Format("02"), when: "em " + start.Format("02/01"), under: month[:3]}
+	return column{short: start.Format("02"), when: i18n.F("on %s", start.Format(i18n.T("Jan 2##day"))), under: month[:3]}
 }
 
 // columns are those that end at until: all of them, or the last n months.
@@ -364,7 +367,7 @@ func (t timeline) scaled(w int, ink Ink, most float64) []string {
 		under = left(under, at) + c.under
 	}
 	out = append(out, paint(ink.Muted, strings.TrimRight(names, " ")), paint(ink.Muted, under))
-	said := "Mais: " + t.write(top.value) + " " + top.when + "."
+	said := i18n.F("Most: %s %s.", t.write(top.value), top.when)
 	if last != top {
 		said += " " + per.current() + ": " + t.write(last.value) + "."
 	}
@@ -384,7 +387,7 @@ func (t together) draw(w int, ink Ink) (out []string) {
 	}
 	for _, l := range t {
 		if len(out) > 0 {
-			out, l.title = append(out, ""), l.title+" (mesma escala)"
+			out, l.title = append(out, ""), i18n.F("%s (same scale)", l.title)
 		}
 		out = append(out, l.scaled(w, ink, most)...)
 	}
@@ -411,10 +414,10 @@ type calendar struct {
 }
 
 var (
-	months   = []string{"janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"}
-	weekdays = []string{"dom", "seg", "ter", "qua", "qui", "sex", "sáb"}
+	months   = []i18n.Text{"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"}
+	weekdays = []i18n.Text{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
 	shades   = []string{"░", "▒", "▓", "█"}
-	shadeOf  = []string{"1 h", "2 h", "4 h", "mais"} // up to
+	shadeOf  = []i18n.Text{"1 h", "2 h", "4 h", "more##hours"} // up to
 )
 
 // shade is which of the shades so many hours have.
@@ -444,7 +447,7 @@ func (c calendar) draw(w int, ink Ink) []string {
 	for week := range weeks {
 		for d := range 7 {
 			if at := first.AddDate(0, 0, week*7+d); at.Day() == 1 {
-				if name := months[at.Month()-1][:3]; names+week*2+len(name) <= w {
+				if name := i18n.T(months[at.Month()-1])[:3]; names+week*2+len(name) <= w {
 					above = left(above, week*2) + name
 				}
 			}
@@ -452,7 +455,7 @@ func (c calendar) draw(w int, ink Ink) []string {
 	}
 	out = append(out, paint(ink.Muted, strings.Repeat(" ", names)+above))
 	for d, name := range weekdays {
-		line := paint(ink.Muted, name) + " "
+		line := paint(ink.Muted, i18n.T(name)) + " "
 		for week := range weeks {
 			at := first.AddDate(0, 0, week*7+d)
 			if at.After(day) {
@@ -470,35 +473,28 @@ func (c calendar) draw(w int, ink Ink) []string {
 		}
 		out = append(out, line)
 	}
-	legend := "Até:"
+	legend := i18n.T("Up to:")
 	wide := width(legend)
 	legend = paint(ink.Muted, legend)
 	for i, s := range shades {
-		if wide += 3 + width(shadeOf[i]); wide > w {
-			out, legend, wide = append(out, legend), "", 2+width(shadeOf[i])
+		if wide += 3 + width(i18n.T(shadeOf[i])); wide > w {
+			out, legend, wide = append(out, legend), "", 2+width(i18n.T(shadeOf[i]))
 		} else {
 			legend += " "
 		}
-		legend += paint(ink.Bar, s) + " " + paint(ink.Muted, shadeOf[i])
+		legend += paint(ink.Bar, s) + " " + paint(ink.Muted, i18n.T(shadeOf[i]))
 	}
 	return append(out, legend)
 }
 
-// whole writes 2439 as "2.439".
-func whole(n int) string {
-	s := strconv.Itoa(n)
-	for i := len(s) - 3; i > 0; i -= 3 {
-		s = s[:i] + "." + s[i:]
-	}
-	return s
-}
+func whole(n int) string { return i18n.Whole(n) }
 
-// decimal writes 8.27 as "8,3".
+// decimal writes 8.27 as "8.3".
 func decimal(f float64) string {
-	return strings.Replace(strconv.FormatFloat(f, 'f', 1, 64), ".", ",", 1)
+	return i18n.Decimal(strconv.FormatFloat(f, 'f', 1, 64))
 }
 
-func size(b int64) string { return strings.Replace(transfer.FormatBytes(b), ".", ",", 1) }
+func size(b int64) string { return i18n.Decimal(transfer.FormatBytes(b)) }
 
 func speed(bps float64) string { return size(int64(bps)) + "/s" }
 
@@ -519,12 +515,12 @@ func hours(h float64) string {
 // days writes how many days so many hours are.
 func days(h float64) string {
 	if h/24 >= 100 {
-		return whole(int(math.Round(h/24))) + " dias"
+		return i18n.F("%s days", whole(int(math.Round(h/24))))
 	}
-	if d := decimal(h / 24); d != "1,0" {
-		return strings.TrimSuffix(d, ",0") + " dias"
+	if d := strconv.FormatFloat(h/24, 'f', 1, 64); d != "1.0" {
+		return i18n.F("%s days", i18n.Decimal(strings.TrimSuffix(d, ".0")))
 	}
-	return "1 dia"
+	return i18n.T("1 day")
 }
 
 // count writes "1 anime", "108 animes".
@@ -535,19 +531,19 @@ func count(n int, one, more string) string {
 	return whole(n) + " " + more
 }
 
-// onDay writes "2026-12-24" as "24/12/26".
+// onDay writes a date of the data, "2026-12-24", as the user reads them.
 func onDay(date string) string {
 	t, err := time.Parse(time.DateOnly, date)
 	if err != nil {
 		return date
 	}
-	return t.Format("02/01/06")
+	return t.Format(i18n.T("2006-01-02##day"))
 }
 
-// among writes "a, b e c".
+// among writes "a, b and c".
 func among(of []string) string {
 	if len(of) < 2 {
 		return strings.Join(of, "")
 	}
-	return strings.Join(of[:len(of)-1], ", ") + " e " + of[len(of)-1]
+	return strings.Join(of[:len(of)-1], ", ") + i18n.T(" and ") + of[len(of)-1]
 }

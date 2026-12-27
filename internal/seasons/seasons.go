@@ -27,6 +27,7 @@ import (
 
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 )
 
@@ -709,7 +710,7 @@ var client = &http.Client{Timeout: 15 * time.Second}
 // errBusy is AniList's answer to too many requests.
 type errBusy struct{ after time.Duration }
 
-func (errBusy) Error() string { return "AniList: pedidos demais por agora" }
+func (errBusy) Error() string { return i18n.T("AniList: too many requests for now") }
 
 // fetchPatiently is fetch that, with wait, asks again when AniList has had
 // too many requests.
@@ -783,7 +784,7 @@ func getPage(ctx context.Context, query string, variables map[string]any) ([]med
 		return nil, fmt.Errorf("AniList: %w", err)
 	}
 	if answer.Data.Page == nil {
-		return nil, errors.New("AniList: resposta incompleta")
+		return nil, i18n.Error("AniList: incomplete answer")
 	}
 	return answer.Data.Page.Media, nil
 }

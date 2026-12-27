@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"anicli-tui/internal/childproc"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
@@ -101,7 +102,7 @@ func (d Found) same(o Found) bool {
 }
 
 // ErrChanged says that something isn't what it was when it was looked up.
-var ErrChanged = errors.New("mudou depois que você abriu esta janela, então nada foi apagado: confira de novo")
+var ErrChanged = i18n.Error("it changed after you opened this window, so nothing was deleted: look at it again")
 
 // FindDeletions looks up what goes with each of targets.
 func FindDeletions(ctx context.Context, targets []string, opts DeleteOptions) []Found {
@@ -115,23 +116,23 @@ func findDeletions(ctx context.Context, targets []string, opts DeleteOptions, fr
 
 // purpose is what something is looked up for.
 type purpose struct {
-	verb, order string // as the errors say it: "apagar", "apague"
-	anywhere    bool   // it may be on another of the backup's remotes by now
-	left        bool   // what is left of a container stands for it
-	harmless    bool   // whatever is in a folder may stay in it
+	verb, order i18n.Text // as the errors say it
+	anywhere    bool      // it may be on another of the backup's remotes by now
+	left        bool      // what is left of a container stands for it
+	harmless    bool      // whatever is in a folder may stay in it
 }
 
 var (
-	toDelete = purpose{verb: "apagar", order: "apague"}
-	toMove   = purpose{verb: "mover", order: "mova", anywhere: true}
-	toJoin   = purpose{verb: "juntar", order: "junte", anywhere: true, left: true}
+	toDelete = purpose{verb: "delete##verb", order: "delete##order"}
+	toMove   = purpose{verb: "move##verb", order: "move##order", anywhere: true}
+	toJoin   = purpose{verb: "join##verb", order: "join##order", anywhere: true, left: true}
 )
 
 func find(ctx context.Context, targets []string, opts DeleteOptions, to purpose, fresh bool) []Found {
 	list := func(dir string, inside bool) ([]RemoteEntry, error) {
 		entries, err := ListRemote(ctx, ListOptions{RemoteDir: dir, Recursive: inside, IncludeAll: true, RcloneBin: opts.RcloneBin, RcloneFlags: opts.RcloneFlags, Fresh: fresh})
 		if p := (*PartialError)(nil); errors.As(err, &p) { // it may have parts of a container
-			return nil, fmt.Errorf("não dá para %s sem ver todos os remotos do backup: %w", to.verb, p)
+			return nil, i18n.Errorf("can't %s without seeing all the remotes of the backup: %w", i18n.T(to.verb), p)
 		}
 		return entries, err
 	}
@@ -181,7 +182,7 @@ func find(ctx context.Context, targets []string, opts DeleteOptions, to purpose,
 			})
 		}
 		if at < 0 {
-			d.Err = fmt.Errorf("%s não está mais lá", name)
+			d.Err = i18n.Errorf("%s isn't there any more", name)
 			return
 		}
 		d.Entry = l.entries[at]
@@ -203,10 +204,10 @@ func find(ctx context.Context, targets []string, opts DeleteOptions, to purpose,
 }
 
 // protectedError says that a folder must stay.
-type protectedError string
+type protectedError i18n.Text
 
 func (order protectedError) Error() string {
-	return "é a pasta do backup, ou algo de que o aniCLI precisa está dentro dela: " + string(order) + " o que há nela, e não ela"
+	return i18n.F("it is the folder of the backup, or something that aniCLI needs is in it: %s what is in it, not the folder", i18n.T(i18n.Text(order)))
 }
 
 // protects reports whether a folder has inside it what can't go.
@@ -259,7 +260,7 @@ func remove(ctx context.Context, d Found, opts DeleteOptions) error {
 	defer unlock()
 	partly := func(err error) error {
 		if err != nil && len(d.Files()) > 1 {
-			return fmt.Errorf("%w; uma parte pode ter sido apagada", err)
+			return i18n.Errorf("%w; a part of it may have been deleted", err)
 		}
 		return err
 	}
@@ -325,7 +326,7 @@ func (d Found) lockNow() (unlock func(), err error) {
 		free, ok := tryLockContainer(place)
 		if !ok {
 			unlock()
-			return nil, fmt.Errorf("%s está sendo enviado ou movido agora", name)
+			return nil, i18n.Errorf("%s is being sent or moved now", name)
 		}
 		held = append(held, free)
 	}

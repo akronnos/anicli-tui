@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/tosho"
@@ -27,14 +28,15 @@ func newToshoCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "tosho",
 		Aliases: []string{"animetosho", "at"},
-		Short:   "Busca, inspeciona, baixa e transmite releases do AnimeTosho (animetosho.net) para .tar.enc",
-		Long: "Integração com o AnimeTosho (espelho de Nyaa, TokyoTosho, AniDex, nekoBT e AniTracker),\n" +
-			"usando o motor BitTorrent embutido. Releases viram alvos `tosho:<id>`:\n" +
-			"  • `anicli tosho search <termo>`   Busca releases (aid:<n> filtra por anime AniDB)\n" +
-			"  • `anicli tosho peek <id|link>`   Lista os arquivos e tamanhos internos\n" +
-			"  • `anicli tosho download <id>...` Baixa para Downloads/<Anime>/\n" +
-			"  • `anicli tosho stream <id>...`   Transmite para Google Drive em .tar.enc\n\n" +
-			"Os alvos `tosho:<id>` também funcionam em `download`, `stream`, `play`, `size` e listas.",
+		Short:   i18n.T("Search, inspect, download and stream AnimeTosho releases (animetosho.net) to .tar.enc"),
+		Long: i18n.T("AnimeTosho (a mirror of Nyaa, TokyoTosho, AniDex, nekoBT and AniTracker) inside aniCLI,\n" +
+			"with its own BitTorrent engine. Releases become targets `tosho:<id>`:\n" +
+			"  • `anicli tosho search <term>`    Searches releases (aid:<n> filters by AniDB anime)\n" +
+			"  • `anicli tosho peek <id|link>`   Lists the files inside and their sizes\n" +
+			"  • `anicli tosho download <id>...` Downloads to Downloads/<Anime>/\n" +
+			"  • `anicli tosho stream <id>...`   Streams to Google Drive as .tar.enc\n" +
+			"\n" +
+			"Targets `tosho:<id>` also work in `download`, `stream`, `play`, `size` and lists."),
 	}
 	cmd.AddCommand(
 		newToshoSearchCmd(),
@@ -53,13 +55,13 @@ func newToshoSearchCmd() *cobra.Command {
 		jsonOut bool
 	)
 	cmd := &cobra.Command{
-		Use:     "search [termo...]",
+		Use:     i18n.T("search [term...]"),
 		Aliases: []string{"s", "find"},
-		Short:   "Pesquisa releases no AnimeTosho (sem termo: as mais recentes)",
+		Short:   i18n.T("Search releases on AnimeTosho (without a term: the latest)"),
 		Args:    cobra.MinimumNArgs(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !jsonOut {
-				fmt.Fprintln(os.Stderr, "Consultando o AnimeTosho (a busca pode levar até ~30 s)…")
+				fmt.Fprintln(os.Stderr, i18n.T("Asking AnimeTosho (a search may take up to ~30 s)…"))
 			}
 			res, err := tosho.Search(cmd.Context(), tosho.SearchOptions{
 				Query:   strings.Join(args, " "),
@@ -77,13 +79,13 @@ func newToshoSearchCmd() *cobra.Command {
 			}
 			scope := fmt.Sprintf("%q", res.Query)
 			if res.AniDBID > 0 {
-				scope += fmt.Sprintf(" (anime AniDB %d)", res.AniDBID)
+				scope += i18n.F(" (AniDB anime %d)", res.AniDBID)
 			}
 			if len(res.Items) == 0 {
-				fmt.Printf("Nenhum resultado no AnimeTosho para %s.\n", scope)
+				i18n.Printf("No result on AnimeTosho for %s.\n", scope)
 				return nil
 			}
-			fmt.Printf("AnimeTosho [%s · pág %d] (%d resultado(s)):\n", tosho.SortLabel(res.Sort), res.Page, len(res.Items))
+			i18n.Printf("AnimeTosho [%s · page %d] (%d result(s)):\n", tosho.SortLabel(res.Sort), res.Page, len(res.Items))
 			for _, it := range res.Items {
 				badge := "  "
 				if it.SeaDex {
@@ -94,15 +96,15 @@ func newToshoSearchCmd() *cobra.Command {
 					nonEmpty(it.Origin, "-"), it.Title)
 			}
 			if res.HasNextPage {
-				fmt.Printf("\nUse --page %d para a próxima página; `tosho peek <id>` lista os arquivos; alvo: `tosho:<id>`.\n", res.Page+1)
+				i18n.Printf("\nUse --page %d for the next page; `tosho peek <id>` lists the files; target: `tosho:<id>`.\n", res.Page+1)
 			}
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&sortBy, "sort", "s", "", "Ordenar: recentes (padrão), seeders (na página), size-d, size-a, date-a")
-	cmd.Flags().Int64Var(&aid, "aid", 0, "Só releases deste anime (ID do AniDB)")
-	cmd.Flags().IntVarP(&page, "page", "p", 1, "Página de resultados (75 por página)")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Saída em JSON")
+	cmd.Flags().StringVarP(&sortBy, "sort", "s", "", i18n.T("Sort: date-d (default), seeders (within the page), size-d, size-a, date-a"))
+	cmd.Flags().Int64Var(&aid, "aid", 0, i18n.T("Only releases of this anime (AniDB ID)"))
+	cmd.Flags().IntVarP(&page, "page", "p", 1, i18n.T("Page of results (75 per page)"))
+	cmd.Flags().BoolVar(&jsonOut, "json", false, i18n.T("JSON output"))
 	return cmd
 }
 
@@ -110,7 +112,7 @@ func newToshoPeekCmd() *cobra.Command {
 	var jsonOut bool
 	cmd := &cobra.Command{
 		Use:   "peek <id|link>",
-		Short: "Lista arquivos e tamanhos dentro de uma release do AnimeTosho",
+		Short: i18n.T("List the files inside an AnimeTosho release and their sizes"),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			settings, _ := config.Load()
@@ -126,18 +128,18 @@ func newToshoPeekCmd() *cobra.Command {
 			}
 			fmt.Printf("Torrent:    %s\n", meta.Title)
 			if ts, ok := paths.ParseToshoSource(src); ok && ts.ID > 0 {
-				fmt.Printf("AnimeTosho: %s  (alvo: %s)\n", tosho.ViewURL(ts.ID), ts.Canonical())
+				i18n.Printf("AnimeTosho: %s  (target: %s)\n", tosho.ViewURL(ts.ID), ts.Canonical())
 			}
 			fmt.Printf("Anime dir:  %s/\n", nyaa.ExtractCleanAnimeTitle(meta.Title))
 			fmt.Printf("InfoHash:   %s\n", meta.InfoHash)
-			fmt.Printf("Tamanho:    %s (%d arquivo(s))\n", transfer.FormatBytes(meta.TotalSize), len(meta.Files))
+			i18n.Printf("Size:       %s (%d file(s))\n", transfer.FormatBytes(meta.TotalSize), len(meta.Files))
 			for i, f := range meta.Files {
 				fmt.Printf("  %3d. [%9s]  %s\n", i+1, transfer.FormatBytes(f.Size), f.Path)
 			}
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Saída em JSON")
+	cmd.Flags().BoolVar(&jsonOut, "json", false, i18n.T("JSON output"))
 	return cmd
 }
 

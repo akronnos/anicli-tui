@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/text/encoding/charmap"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/player"
 )
 
@@ -35,16 +36,16 @@ func stageSubtitle(ctx context.Context, it player.Item, dir string, n int) (stri
 		return "", err
 	}
 	if len(data) > maxSubtitleBytes {
-		return "", fmt.Errorf("%s é grande demais para uma legenda", it.Name)
+		return "", i18n.Errorf("%s is too large for a subtitle", it.Name)
 	}
 	if it.Size > 0 && int64(len(data)) != it.Size {
-		return "", fmt.Errorf("%s veio incompleto (%d de %d bytes)", it.Name, len(data), it.Size)
+		return "", i18n.Errorf("%s came incomplete (%d of %d bytes)", it.Name, len(data), it.Size)
 	}
 	ext := strings.ToLower(filepath.Ext(it.Name))
 	utf16 := bytes.HasPrefix(data, []byte{0xff, 0xfe}) || bytes.HasPrefix(data, []byte{0xfe, 0xff})
 	if ext != ".sup" && !utf16 && !utf8.Valid(data) {
 		if data, err = charmap.Windows1252.NewDecoder().Bytes(data); err != nil {
-			return "", fmt.Errorf("converter %s para UTF-8: %w", it.Name, err)
+			return "", i18n.Errorf("convert %s to UTF-8: %w", it.Name, err)
 		}
 	}
 	p := filepath.Join(dir, fmt.Sprintf("sub-%d%s", n, ext))

@@ -5,10 +5,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"anicli-tui/internal/i18n"
 )
 
-var kindLabels = map[string]string{
-	"ova": "OVA", "sp": "Especial", "movie": "Filme", "pv": "PV", "cm": "CM",
+var kindLabels = map[string]i18n.Text{
+	"ova": "OVA", "sp": "Special", "movie": "Movie", "pv": "PV", "cm": "CM",
 	"menu": "Menu", "ncop": "NCOP", "nced": "NCED",
 }
 
@@ -21,15 +23,15 @@ func (e Episode) Extra() bool {
 	return true
 }
 
-// Label names an episode: "ep 5", "T2 ep 3", "OVA 2", or else its file.
+// Label names an episode: "ep 5", "S2 ep 3", "OVA 2", or else its file.
 func (e Episode) Label() string {
 	season := ""
 	if e.Season > 1 {
-		season = "T" + strconv.Itoa(e.Season) + " "
+		season = i18n.T("S##season") + strconv.Itoa(e.Season) + " "
 	}
 	switch {
 	case e.Kind != "":
-		return strings.TrimSpace(season + kindLabels[e.Kind] + " " + e.Number)
+		return strings.TrimSpace(season + i18n.T(kindLabels[e.Kind]) + " " + e.Number)
 	case e.Number != "":
 		return season + "ep " + e.Number
 	}
@@ -44,16 +46,16 @@ func (c Continue) Status() string {
 		if n, ok := e.Num(); ok {
 			next := e
 			next.Number = strconv.Itoa(n + 1)
-			return "Próximo: " + next.Label()
+			return i18n.F("Next: %s", next.Label())
 		}
-		return "Visto: " + e.Label() + ". Segue o próximo da pasta"
+		return i18n.F("Watched: %s. The next one in the folder follows", e.Label())
 	}
 	if e.next() {
-		return "Próximo: " + e.Label()
+		return i18n.F("Next: %s", e.Label())
 	}
-	out := "Parou no " + e.Label()
+	out := i18n.F("Stopped at %s", e.Label())
 	if e.Duration > 0 && e.Position >= 60 {
-		out += fmt.Sprintf(", aos %d de %d min", int(e.Position/60), int(e.Duration/60+0.5))
+		out += i18n.F(", at %d of %d min", int(e.Position/60), int(e.Duration/60+0.5))
 	}
 	return out
 }
@@ -63,30 +65,30 @@ func Ago(t, now time.Time) string {
 	d := now.Sub(t)
 	switch {
 	case d < time.Minute:
-		return "agora"
+		return i18n.T("now")
 	case d < time.Hour:
-		return fmt.Sprintf("há %d min", int(d.Minutes()))
+		return i18n.F("%d min ago", int(d.Minutes()))
 	case d < 24*time.Hour:
-		return fmt.Sprintf("há %d h", int(d.Hours()))
+		return i18n.F("%d h ago", int(d.Hours()))
 	case d < 48*time.Hour:
-		return "ontem"
+		return i18n.T("yesterday")
 	case d < 30*24*time.Hour:
-		return fmt.Sprintf("há %d dias", int(d.Hours()/24))
+		return i18n.F("%d days ago", int(d.Hours()/24))
 	}
-	return t.Local().Format("02/01/06")
+	return t.Local().Format(i18n.T("2006-01-02##day"))
 }
 
 // Describe says what a proposal would change on MAL.
 func (p Proposal) Describe() string {
 	total := ""
 	if p.Node.NumEpisodes > 0 {
-		total = " de " + strconv.Itoa(p.Node.NumEpisodes)
+		total = i18n.F(" of %d", p.Node.NumEpisodes)
 	}
 	switch {
 	case !p.InList:
-		return fmt.Sprintf("pôr %s na lista com %d%s visto(s)", p.Node.Title, p.To, total)
+		return i18n.F("put %s on the list with %d%s watched", p.Node.Title, p.To, total)
 	case p.Status == "completed":
-		return fmt.Sprintf("%s: %d → %d%s, completo", p.Node.Title, p.From, p.To, total)
+		return i18n.F("%s: %d → %d%s, completed", p.Node.Title, p.From, p.To, total)
 	}
 	return fmt.Sprintf("%s: %d → %d%s", p.Node.Title, p.From, p.To, total)
 }

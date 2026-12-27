@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
@@ -166,59 +167,59 @@ func (s *roomSeen) line() (string, lipgloss.Style) {
 	if s.temp != "" {
 		return s.tempLine()
 	}
-	need := "são "
+	need := i18n.T("it takes ")
 	switch {
 	case s.about:
-		need += "cerca de "
+		need += i18n.T("about ")
 	case s.upTo:
-		need += "até "
+		need += i18n.T("up to ")
 	}
 	need += transfer.FormatBytes(s.need)
-	place := "há lugar para " + transfer.FormatBytes(s.room.Bytes)
+	place := i18n.F("there is room for %s", transfer.FormatBytes(s.room.Bytes))
 	switch {
 	case !s.upTo && s.files == 0:
-		return "✓ Já está tudo lá", styleGreen
+		return i18n.T("✓ It is all there already"), styleGreen
 	case s.room.Bytes < 0 && s.need == 0:
-		return "? Espaço livre desconhecido", styleMuted
+		return i18n.T("? Unknown free space"), styleMuted
 	case s.room.Bytes < 0:
-		return "? Espaço livre desconhecido: " + need, styleMuted
+		return i18n.F("? Unknown free space: %s", need), styleMuted
 	case s.need == 0:
-		return "Lá " + place, styleMuted
+		return i18n.F("There is room for %s there", transfer.FormatBytes(s.room.Bytes)), styleMuted
 	case s.room.Fits(s.need):
-		return "✓ Cabe: " + need + " e " + place, styleGreen
+		return i18n.F("✓ It fits: %s and %s", need, place), styleGreen
 	case s.upTo:
-		return fmt.Sprintf("! Pode não caber tudo: %s e %s. Vem o que couber", need, s.room), styleAmber
+		return i18n.F("! Maybe not everything fits: %s and %s. What fits comes", need, s.room), styleAmber
 	case s.fit == 0:
-		return fmt.Sprintf("✗ Não cabe: %s e %s", need, s.room), styleRed
+		return i18n.F("✗ It doesn't fit: %s and %s", need, s.room), styleRed
 	case s.fit == 1:
-		return fmt.Sprintf("! Não cabe tudo: %s e %s. Só vem 1 arquivo, de %d", need, s.room, s.files), styleAmber
+		return i18n.F("! Not everything fits: %s and %s. Only 1 file comes, of %d", need, s.room, s.files), styleAmber
 	}
-	return fmt.Sprintf("! Não cabe tudo: %s e %s. Só vêm %d arquivos, de %d", need, s.room, s.fit, s.files), styleAmber
+	return i18n.F("! Not everything fits: %s and %s. Only %d files come, of %d", need, s.room, s.fit, s.files), styleAmber
 }
 
 // tempLine is line for temporary files, without which nothing is sent.
 func (s *roomSeen) tempLine() (string, lipgloss.Style) {
 	switch free := transfer.FormatBytes(s.room.Bytes); {
 	case s.room.Bytes < 0 && s.need == 0:
-		return "Temporários em " + s.temp, styleMuted
+		return i18n.F("Temporary files in %s", s.temp), styleMuted
 	case s.room.Bytes < 0:
-		return fmt.Sprintf("Temporários: até %s em %s", transfer.FormatBytes(s.need), s.temp), styleMuted
+		return i18n.F("Temporary files: up to %s in %s", transfer.FormatBytes(s.need), s.temp), styleMuted
 	case s.need == 0:
-		return "Temporários: há lugar para " + free, styleMuted
+		return i18n.F("Temporary files: there is room for %s", free), styleMuted
 	case s.room.Fits(s.need):
-		return fmt.Sprintf("✓ Temporários: até %s, e há lugar para %s", transfer.FormatBytes(s.need), free), styleGreen
+		return i18n.F("✓ Temporary files: up to %s, and there is room for %s", transfer.FormatBytes(s.need), free), styleGreen
 	}
-	return fmt.Sprintf("! Temporários: até %s em %s, e %s. Se não couberem, nada é enviado", transfer.FormatBytes(s.need), s.temp, s.room), styleAmber
+	return i18n.F("! Temporary files: up to %s in %s, and %s. If they don't fit, nothing is sent", transfer.FormatBytes(s.need), s.temp, s.room), styleAmber
 }
 
 // roomLines is that, for the open window.
 func (m *Model) roomLines(innerW int) []string {
 	if m.room.seen == nil {
-		return []string{styleMuted.Render(m.spin() + " Vendo o espaço livre")}
+		return []string{styleMuted.Render(i18n.F("%s Looking at the free space", m.spin()))}
 	}
 	text, st := m.room.seen.line()
 	if m.modal == ModalDownload && m.dlSizing || m.modal == ModalStream && m.streamSizeLoading {
-		text = m.spin() + " Somando o tamanho. " + text
+		text = i18n.F("%s Adding up the size. %s", m.spin(), text)
 	}
 	return wrapped(st, text, innerW, 0)
 }
@@ -231,7 +232,7 @@ func (m *Model) roomVerdict() (whatFits bool, no string) {
 		return false, "" // the job looks for itself
 	}
 	if !s.upTo && s.fit == 0 {
-		return false, "Nada cabe lá: libere espaço ou escolha outra pasta"
+		return false, i18n.T("Nothing fits there: free some space or choose another folder")
 	}
 	return true, ""
 }

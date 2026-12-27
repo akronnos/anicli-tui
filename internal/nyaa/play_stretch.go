@@ -3,7 +3,6 @@ package nyaa
 import (
 	"cmp"
 	"context"
-	"errors"
 	"io"
 	"iter"
 	"math"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/anacrolix/torrent"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/transfer"
 )
 
@@ -149,7 +149,7 @@ func (r *playReader) Seek(off int64, whence int) (int64, error) {
 		off += r.pf.Size
 	}
 	if off < 0 {
-		return 0, errors.New("posição antes do início do arquivo")
+		return 0, i18n.Error("position before the start of the file")
 	}
 	if off != r.pos {
 		r.pos, r.put = off, true

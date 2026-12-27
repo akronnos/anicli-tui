@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"hash"
 	"io"
 	"os"
@@ -21,6 +20,7 @@ import (
 
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/i18n"
 )
 
 // Finding is what reading a container file to its end told.
@@ -82,7 +82,7 @@ func (in *inspector) look(r io.Reader, password string) {
 	dec, err := crypto.NewDecryptReader(r, password)
 	if err != nil {
 		if errors.Is(err, crypto.ErrInvalidHeader) {
-			in.f.Defect = "não é um contêiner, ou perdeu o começo"
+			in.f.Defect = i18n.T("it isn't a container, or it lost its beginning")
 		}
 		return
 	}
@@ -94,9 +94,9 @@ func (in *inspector) look(r io.Reader, password string) {
 	last := "" // the file that was read last
 	after := func(what string) string {
 		if last == "" {
-			return what + " no começo"
+			return i18n.F("%s at the beginning", what)
 		}
-		return what + " depois de " + last
+		return i18n.F("%s after %s", what, last)
 	}
 	for {
 		hdr, err := tr.Next()
@@ -107,9 +107,9 @@ func (in *inspector) look(r io.Reader, password string) {
 			switch {
 			case !in.f.Opens: // it is most likely another password
 			case errors.Is(err, tar.ErrHeader):
-				in.f.Defect = after("está quebrado")
+				in.f.Defect = after(i18n.T("it is broken"))
 			default:
-				in.f.Defect = after("está cortado")
+				in.f.Defect = after(i18n.T("it is cut"))
 			}
 			return
 		}
@@ -125,7 +125,7 @@ func (in *inspector) look(r io.Reader, password string) {
 		}
 		last = path.Base(hdr.Name)
 		if _, err := io.Copy(io.Discard, tr); err != nil {
-			in.f.Defect = last + " está cortado, e falta o que vinha depois"
+			in.f.Defect = i18n.F("%s is cut, and what came after it is missing", last)
 			return
 		}
 		sizes[entryKey(hdr.Name)] = hdr.Size
@@ -133,12 +133,12 @@ func (in *inspector) look(r io.Reader, password string) {
 	}
 	for _, e := range listed {
 		if n, there := sizes[entryKey(e.Path)]; !e.IsDir && (!there || n != e.Size) {
-			in.f.Defect = "falta " + path.Base(e.Path)
+			in.f.Defect = i18n.F("%s is missing", path.Base(e.Path))
 			return
 		}
 	}
 	if _, err := io.Copy(io.Discard, plain); err != nil || plain.zeros < tarTrailer {
-		in.f.Defect = after("está cortado")
+		in.f.Defect = after(i18n.T("it is cut"))
 	}
 }
 
@@ -249,7 +249,7 @@ func noteOther(f RemoteEntry, found Finding) error {
 		return err
 	}
 	if err := config.WriteFileSecure(checkedPath(), raw); err != nil {
-		return fmt.Errorf("guardar o que foi conferido: %w", err)
+		return i18n.Errorf("save what was checked: %w", err)
 	}
 	return nil
 }

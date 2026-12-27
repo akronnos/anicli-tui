@@ -9,9 +9,11 @@ import (
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
+
+	"anicli-tui/internal/i18n"
 )
 
-var errNotTerminal = errors.New("não é um terminal")
+var errNotTerminal = i18n.Error("not a terminal")
 
 // QueryTerminal writes queries (see GraphicsQueries) to out and collects
 // the answers from in, which is in raw mode meanwhile (no echo). It returns

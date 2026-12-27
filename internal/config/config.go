@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"golang.org/x/term"
+
+	"anicli-tui/internal/i18n"
 )
 
 const (
@@ -95,6 +97,9 @@ type Settings struct {
 	// get, if they have none (player.Streams.CoverSongs); absent = on. Never
 	// synced.
 	SongCovers bool `json:"song_covers"`
+	// Language is that of what aniCLI says, "" for English (package i18n).
+	// Each device has its own: it is never synced.
+	Language string `json:"language,omitempty"`
 	// Sound is made when a transfer ends (package notify); absent = on.
 	// Each device has its own: it is never synced.
 	Sound bool `json:"sound"`
@@ -279,7 +284,7 @@ func (s Settings) Clamped() Settings {
 	switch strings.ToLower(s.PlayerBind) {
 	case "local", "localhost", "loopback", "127.0.0.1":
 		s.PlayerBind = ""
-	case "lan", "rede", "0.0.0.0", "all", "*":
+	case "lan", "0.0.0.0", "all", "*":
 		s.PlayerBind = "lan"
 	}
 	if s.PlayerPort < 0 || s.PlayerPort > 65535 {
@@ -426,35 +431,35 @@ func ListsDir() string {
 func WriteFileSecure(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("criar diretório %s: %w", dir, err)
+		return i18n.Errorf("create directory %s: %w", dir, err)
 	}
 	tmp, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {
-		return fmt.Errorf("criar arquivo temporário: %w", err)
+		return i18n.Errorf("create temporary file: %w", err)
 	}
 	tmpName := tmp.Name()
 	if err := tmp.Chmod(0o600); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
-		return fmt.Errorf("definir permissão 0600: %w", err)
+		return i18n.Errorf("set permission 0600: %w", err)
 	}
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
-		return fmt.Errorf("gravar arquivo: %w", err)
+		return i18n.Errorf("write file: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
-		return fmt.Errorf("sincronizar arquivo: %w", err)
+		return i18n.Errorf("sync file: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpName)
-		return fmt.Errorf("fechar arquivo: %w", err)
+		return i18n.Errorf("close file: %w", err)
 	}
 	if err := os.Rename(tmpName, path); err != nil {
 		_ = os.Remove(tmpName)
-		return fmt.Errorf("mover arquivo para %s: %w", path, err)
+		return i18n.Errorf("move file to %s: %w", path, err)
 	}
 	return nil
 }
@@ -486,11 +491,11 @@ func Load() (Settings, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return def, nil
 		}
-		return def, fmt.Errorf("ler configurações: %w", err)
+		return def, i18n.Errorf("read settings: %w", err)
 	}
 	s := def
 	if err := json.Unmarshal(raw, &s); err != nil {
-		return def, fmt.Errorf("decodificar configurações: %w", err)
+		return def, i18n.Errorf("decode settings: %w", err)
 	}
 	return s.Clamped(), nil
 }
@@ -499,7 +504,7 @@ func Save(s Settings) error {
 	s = s.Clamped()
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
-		return fmt.Errorf("serializar configurações: %w", err)
+		return i18n.Errorf("serialize settings: %w", err)
 	}
 	data = append(data, '\n')
 	if _, err := os.Stat(SettingsPath()); errors.Is(err, os.ErrNotExist) {
@@ -568,11 +573,11 @@ func ResolvePassword(s Settings, opts PasswordOptions) (string, error) {
 		r := bufio.NewReader(stdin)
 		line, err := r.ReadString('\n')
 		if err != nil && !errors.Is(err, io.EOF) {
-			return "", fmt.Errorf("ler senha via stdin: %w", err)
+			return "", i18n.Errorf("read password from stdin: %w", err)
 		}
 		pass := strings.TrimRight(line, "\r\n")
 		if pass == "" {
-			return "", errors.New("senha vazia recebida via stdin")
+			return "", i18n.Error("empty password received from stdin")
 		}
 		return pass, nil
 	}
@@ -591,7 +596,7 @@ func ResolvePassword(s Settings, opts PasswordOptions) (string, error) {
 
 	label := opts.PromptLabel
 	if label == "" {
-		label = "Senha de criptografia"
+		label = i18n.T("Encryption password")
 	}
 	return PromptPassword(label, opts.Confirm, stderr)
 }
@@ -602,27 +607,27 @@ func PromptPassword(label string, confirm bool, stderr io.Writer) (string, error
 	}
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
-		return "", fmt.Errorf("terminal não interativo: defina %s, configure uma senha padrão com `anicli config set-password` ou use `--password-stdin`", EnvPasswordVar)
+		return "", i18n.Errorf("not an interactive terminal: set %s, set a default password with `anicli config set-password`, or use `--password-stdin`", EnvPasswordVar)
 	}
 	fmt.Fprintf(stderr, "%s: ", label)
 	b1, err := term.ReadPassword(fd)
 	fmt.Fprintln(stderr)
 	if err != nil {
-		return "", fmt.Errorf("ler senha: %w", err)
+		return "", i18n.Errorf("read password: %w", err)
 	}
 	p1 := string(b1)
 	if p1 == "" {
-		return "", errors.New("a senha não pode ficar vazia")
+		return "", i18n.Error("the password can't be empty")
 	}
 	if confirm {
-		fmt.Fprintf(stderr, "Confirmar %s: ", strings.ToLower(label))
+		i18n.Fprintf(stderr, "Confirm %s: ", strings.ToLower(label))
 		b2, err := term.ReadPassword(fd)
 		fmt.Fprintln(stderr)
 		if err != nil {
-			return "", fmt.Errorf("ler confirmação de senha: %w", err)
+			return "", i18n.Errorf("read password confirmation: %w", err)
 		}
 		if p1 != string(b2) {
-			return "", errors.New("as senhas não coincidem")
+			return "", i18n.Error("the passwords don't match")
 		}
 	}
 	return p1, nil

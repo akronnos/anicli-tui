@@ -3,7 +3,6 @@ package mal
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/i18n"
 )
 
 const (
@@ -42,20 +42,20 @@ var EditableStatuses = []string{
 	StatusDropped,
 }
 
-func StatusLabelPT(status string) string {
+func StatusLabel(status string) string {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case StatusWatching:
-		return "Assistindo"
+		return i18n.T("Watching")
 	case StatusCompleted:
-		return "Completo"
+		return i18n.T("Completed")
 	case StatusPlanToWatch:
-		return "Planejo Ver"
+		return i18n.T("Plan to Watch")
 	case StatusOnHold:
-		return "Em Pausa"
+		return i18n.T("On Hold")
 	case StatusDropped:
-		return "Dropado"
+		return i18n.T("Dropped")
 	default:
-		return "Todos"
+		return i18n.T("All")
 	}
 }
 
@@ -76,24 +76,23 @@ func StatusShortTag(status string) string {
 	}
 }
 
-// ParseStatus accepts English MAL codes or friendly aliases (ptw, watching,
-// assistindo, completo, etc.).
+// ParseStatus accepts MAL codes or friendly aliases (ptw, done, hold...).
 func ParseStatus(in string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(in)) {
-	case "", "all", "todos":
+	case "", "all":
 		return StatusAll, nil
-	case "watching", "watch", "w", "assistindo":
+	case "watching", "watch", "w":
 		return StatusWatching, nil
-	case "completed", "complete", "done", "c", "ok", "completo", "completos":
+	case "completed", "complete", "done", "c", "ok":
 		return StatusCompleted, nil
-	case "plan_to_watch", "ptw", "p", "planejo", "planejover", "plan":
+	case "plan_to_watch", "ptw", "p", "plan":
 		return StatusPlanToWatch, nil
-	case "on_hold", "onhold", "hold", "h", "pausa", "empausa":
+	case "on_hold", "onhold", "hold", "h":
 		return StatusOnHold, nil
-	case "dropped", "drop", "d", "dropado", "dropados":
+	case "dropped", "drop", "d":
 		return StatusDropped, nil
 	default:
-		return "", fmt.Errorf("status MAL inválido %q (use: watching, plan_to_watch, completed, on_hold, dropped)", in)
+		return "", i18n.Errorf("invalid MAL status %q (use: watching, plan_to_watch, completed, on_hold, dropped)", in)
 	}
 }
 
@@ -231,7 +230,7 @@ func (m MatchedAnime) AnitsuFolder() string {
 }
 
 // Index provides O(1) lookup of a user's MAL status by MAL ID or Anitsu folder
-// path so Catálogo and Buscar can render inline MAL badges effortlessly.
+// path so Catalog and Search can render inline MAL badges effortlessly.
 type Index struct {
 	ByMALID  map[int64]UserAnimeItem
 	ByFolder map[string]UserAnimeItem
@@ -302,7 +301,7 @@ func (idx Index) Lookup(malID int64, folderPath string) (UserAnimeItem, bool) {
 	return UserAnimeItem{}, false
 }
 
-// FormatInlineBadge renders a compact status badge for Catálogo/Buscar rows,
+// FormatInlineBadge renders a compact status badge for Catalog/Search rows,
 // e.g. "[PTW]", "[ASS 5/12 ★9]", "[OK ★8]".
 func FormatInlineBadge(it UserAnimeItem) string {
 	tag := StatusShortTag(it.ListStatus.Status)
@@ -375,7 +374,7 @@ func (c *Client) ensureAccessToken(ctx context.Context, forceRefresh bool) (stri
 		if !forceRefresh && c.token.AccessToken != "" {
 			return c.token.AccessToken, nil
 		}
-		return "", errors.New("token MAL expirado; execute `anicli mal login` novamente")
+		return "", i18n.Error("MAL token expired; run `anicli mal login` again")
 	}
 	refreshed, err := RefreshToken(ctx, c.oauthBase, c.clientID, c.clientSecret, c.token)
 	if err != nil {
@@ -410,7 +409,7 @@ func (c *Client) doRequest(ctx context.Context, method, fullURL, formBody string
 		}
 		resp, err := c.http.Do(req)
 		if err != nil {
-			return nil, fmt.Errorf("requisição MAL falhou: %w", err)
+			return nil, i18n.Errorf("MAL request failed: %w", err)
 		}
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
 		_ = resp.Body.Close()
@@ -441,7 +440,7 @@ func (c *Client) doRequest(ctx context.Context, method, fullURL, formBody string
 		}
 		return raw, nil
 	}
-	return nil, errors.New("sessão MAL expirada")
+	return nil, i18n.Error("MAL session expired")
 }
 
 func (c *Client) GetMe(ctx context.Context) (UserProfile, error) {
@@ -451,7 +450,7 @@ func (c *Client) GetMe(ctx context.Context) (UserProfile, error) {
 	}
 	var prof UserProfile
 	if err := json.Unmarshal(raw, &prof); err != nil {
-		return UserProfile{}, fmt.Errorf("decodificar perfil MAL: %w", err)
+		return UserProfile{}, i18n.Errorf("decode MAL profile: %w", err)
 	}
 	return prof, nil
 }
@@ -487,7 +486,7 @@ func (c *Client) GetUserAnimeList(ctx context.Context, statusFilter, sortBy stri
 			} `json:"paging"`
 		}
 		if err := json.Unmarshal(raw, &resp); err != nil {
-			return nil, fmt.Errorf("decodificar lista MAL: %w", err)
+			return nil, i18n.Errorf("decode MAL list: %w", err)
 		}
 		all = append(all, resp.Data...)
 		nextURL = resp.Paging.Next
@@ -497,7 +496,7 @@ func (c *Client) GetUserAnimeList(ctx context.Context, statusFilter, sortBy stri
 
 func (c *Client) UpdateAnimeStatus(ctx context.Context, malID int64, input UpdateInput) (ListStatus, error) {
 	if malID <= 0 {
-		return ListStatus{}, errors.New("MAL ID inválido")
+		return ListStatus{}, i18n.Error("invalid MAL ID")
 	}
 	form := url.Values{}
 	if strings.TrimSpace(input.Status) != "" {
@@ -521,7 +520,7 @@ func (c *Client) UpdateAnimeStatus(ctx context.Context, malID int64, input Updat
 		form.Set("num_watched_episodes", strconv.Itoa(ep))
 	}
 	if len(form) == 0 {
-		return ListStatus{}, errors.New("nenhum campo informado para atualizar no MAL")
+		return ListStatus{}, i18n.Error("nothing was given to update on MAL")
 	}
 
 	endpoint := fmt.Sprintf("%s/anime/%d/my_list_status", c.apiBase, malID)
@@ -531,14 +530,14 @@ func (c *Client) UpdateAnimeStatus(ctx context.Context, malID int64, input Updat
 	}
 	var st ListStatus
 	if err := json.Unmarshal(raw, &st); err != nil {
-		return ListStatus{}, fmt.Errorf("decodificar resposta MAL update: %w", err)
+		return ListStatus{}, i18n.Errorf("decode MAL update answer: %w", err)
 	}
 	return st, nil
 }
 
 func (c *Client) DeleteAnimeStatus(ctx context.Context, malID int64) error {
 	if malID <= 0 {
-		return errors.New("MAL ID inválido")
+		return i18n.Error("invalid MAL ID")
 	}
 	endpoint := fmt.Sprintf("%s/anime/%d/my_list_status", c.apiBase, malID)
 	_, err := c.doRequest(ctx, http.MethodDelete, endpoint, "")

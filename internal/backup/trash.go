@@ -40,7 +40,7 @@ func Emptied(ctx context.Context, cs []Container, t archive.Trash, es []archive.
 	order := make([]int, len(es))
 	for i, e := range es {
 		order[i], gone[i] = i, e
-		gone[i].RemotePath = fmt.Sprintf("lixeira %d: %s", i, e.RemotePath) // the backup, or the trash, may have another at the same place
+		gone[i].RemotePath = fmt.Sprintf("trash %d: %s", i, e.RemotePath) // the backup, or the trash, may have another at the same place
 		loose[i] = Loose(gone[i], nil)
 		loose[i].Read = false
 	}

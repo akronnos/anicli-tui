@@ -23,6 +23,7 @@ import (
 
 	"anicli-tui/internal/childproc"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/paths"
 )
@@ -151,7 +152,7 @@ func createReencodeTempDirWithRanker(
 		return d, avail, nil
 	}
 
-	lastErr := errors.New("nenhum diretório temporário gravável encontrado")
+	lastErr := i18n.Error("no writable temporary directory found")
 	for _, parent := range reencodeTempParents(opts, spaceFn) {
 		d, av, err := tryDir(parent)
 		if err == nil {
@@ -259,7 +260,7 @@ func ResolveFFmpeg(bin string) (string, error) {
 	}
 	resolved, err := exec.LookPath(bin)
 	if err != nil {
-		return "", fmt.Errorf("executável `%s` não encontrado no PATH: instale o ffmpeg para usar re-encode", bin)
+		return "", i18n.Errorf("`%s` wasn't found in PATH: install ffmpeg to re-encode", bin)
 	}
 	return resolved, nil
 }
@@ -592,7 +593,7 @@ func (r ffmpegRun) keepSourceVideoUnlessSmaller(ctx context.Context, dstPath str
 	copyOpts.VideoCodec = "copy"
 	copyOpts.ExtraArgs = withoutFilters(opts.ExtraArgs, false)
 	tmp := dstPath + ".copy"
-	err := r.run(ctx, buildFFmpegArgs(r.src, tmp, copyOpts), tmp, "ffmpeg (cópia)")
+	err := r.run(ctx, buildFFmpegArgs(r.src, tmp, copyOpts), tmp, i18n.T("ffmpeg (copy)"))
 	if err == nil {
 		// With audio converted too, the source's size says little about
 		// what the video alone saved: converting the audio may have grown
@@ -611,11 +612,11 @@ func (r ffmpegRun) keepSourceVideoUnlessSmaller(ctx context.Context, dstPath str
 			_ = os.Remove(dstPath)
 			return ctx.Err()
 		}
-		r.notify(fmt.Sprintf("ffmpeg: o re-encode de %s não ficou menor (%s → %s), mas copiar o vídeo original falhou; mantido o re-encode (%v)",
+		r.notify(i18n.F("ffmpeg: re-encoding %s didn't make it smaller (%s → %s), but copying the original video failed; the re-encode was kept (%v)",
 			r.label, FormatBytes(srcSize), FormatBytes(outSize), err))
 		return nil
 	}
-	r.notify(fmt.Sprintf("ffmpeg: o re-encode de %s não ficou menor (%s → %s); mantido o vídeo original",
+	r.notify(i18n.F("ffmpeg: re-encoding %s didn't make it smaller (%s → %s); the original video was kept",
 		r.label, FormatBytes(srcSize), FormatBytes(outSize)))
 	return nil
 }
@@ -641,7 +642,7 @@ func (r ffmpegRun) keepSourceAudioUnlessSmaller(ctx context.Context, dstPath str
 	copyOpts.AudioCodec = "copy"
 	copyOpts.ExtraArgs = withoutFilters(opts.ExtraArgs, true)
 	tmp := dstPath + ".copy"
-	err := r.run(ctx, buildFFmpegArgs(r.src, tmp, copyOpts), tmp, "ffmpeg (cópia)")
+	err := r.run(ctx, buildFFmpegArgs(r.src, tmp, copyOpts), tmp, i18n.T("ffmpeg (copy)"))
 	if err == nil {
 		err = os.Rename(tmp, dstPath)
 	}
@@ -651,11 +652,11 @@ func (r ffmpegRun) keepSourceAudioUnlessSmaller(ctx context.Context, dstPath str
 			_ = os.Remove(dstPath)
 			return ctx.Err()
 		}
-		r.notify(fmt.Sprintf("ffmpeg: converter o áudio de %s não o deixou menor (%s → %s), mas copiar o original falhou; mantida a conversão (%v)",
+		r.notify(i18n.F("ffmpeg: converting the audio of %s didn't make it smaller (%s → %s), but copying the original failed; the conversion was kept (%v)",
 			r.label, FormatBytes(srcSize), FormatBytes(outSize), err))
 		return nil
 	}
-	r.notify(fmt.Sprintf("ffmpeg: converter o áudio de %s não o deixou menor (%s → %s); mantido o áudio original",
+	r.notify(i18n.F("ffmpeg: converting the audio of %s didn't make it smaller (%s → %s); the original audio was kept",
 		r.label, FormatBytes(srcSize), FormatBytes(outSize)))
 	return nil
 }
@@ -873,7 +874,7 @@ var lookEvery = 5 * time.Second
 func (r ffmpegRun) fits(dir string, size int64, share float64) error {
 	room := RoomAt(dir)
 	if room.Scarce() {
-		return fmt.Errorf("ffmpeg (%s): sem espaço em disco em %s (%s): %w", r.label, dir, room, syscall.ENOSPC)
+		return i18n.Errorf("ffmpeg (%s): no disk space in %s (%s): %w", r.label, dir, room, syscall.ENOSPC)
 	}
 	if r.look != nil {
 		if err := r.look(size, share); err != nil {
@@ -945,15 +946,15 @@ func (r ffmpegRun) run(ctx context.Context, args []string, dstPath, tag string) 
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return fmt.Errorf("abrir saída de progresso ffmpeg: %w", err)
+		return i18n.Errorf("open ffmpeg's progress output: %w", err)
 	}
 	var stderrLog ffmpegStderr
 	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
-		return fmt.Errorf("abrir stderr ffmpeg: %w", err)
+		return i18n.Errorf("open ffmpeg's stderr: %w", err)
 	}
 	if err := childproc.Start(cmd); err != nil {
-		return fmt.Errorf("iniciar ffmpeg: %w", err)
+		return i18n.Errorf("start ffmpeg: %w", err)
 	}
 	if cmd.Process != nil {
 		lowerProcessPriority(cmd.Process.Pid)
@@ -1080,7 +1081,7 @@ func (r ffmpegRun) run(ctx context.Context, args []string, dstPath, tag string) 
 			return full
 		}
 		if stderrLog.noSpace || isFFmpegNoSpaceError(waitErr, msg) {
-			return fmt.Errorf("ffmpeg (%s): sem espaço em disco em %s (%s): %w (%s)", actBase, outDir, RoomAt(outDir), waitErr, msg)
+			return i18n.Errorf("ffmpeg (%s): no disk space in %s (%s): %w (%s)", actBase, outDir, RoomAt(outDir), waitErr, msg)
 		}
 		if msg != "" {
 			return fmt.Errorf("ffmpeg (%s): %w (%s)", actBase, waitErr, msg)
@@ -1098,14 +1099,14 @@ func (r ffmpegRun) run(ctx context.Context, args []string, dstPath, tag string) 
 		_ = os.Remove(dstPath)
 		at := formatMediaClock(outSecs)
 		if durationSec > 0 {
-			at += " de " + formatMediaClock(int64(durationSec))
+			at = i18n.F("%s of %s", at, formatMediaClock(int64(durationSec)))
 		}
-		return fmt.Errorf("ffmpeg (%s): a leitura da entrada falhou em %s; vídeo incompleto descartado (%s)", actBase, at, inputErr)
+		return i18n.Errorf("ffmpeg (%s): reading the input failed at %s; the incomplete video was discarded (%s)", actBase, at, inputErr)
 	}
 	info, statErr := os.Stat(dstPath)
 	if statErr != nil || info.Size() == 0 {
 		_ = os.Remove(dstPath)
-		return fmt.Errorf("ffmpeg não gerou saída válida para %s", actBase)
+		return i18n.Errorf("ffmpeg gave no valid output for %s", actBase)
 	}
 	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 )
 
 // PresetSources returns what the preset p takes from the given targets. When
@@ -39,21 +40,21 @@ func presetTracks(t config.MuxTracks, targets []string, optional bool) TrackSour
 
 // DescribePreset says in a sentence what p does.
 func DescribePreset(p config.MuxPreset) string {
-	from := "da fonte"
+	from := i18n.T("from the source")
 	if p.SameSource {
-		from = "da mesma fonte"
+		from = i18n.T("from the same source")
 	}
 	side := func(t config.MuxTracks, all string) string {
 		s := langNames(t.Langs, all) + " " + from
 		if t.Keep {
-			s += " + " + langNames(t.KeepLangs, all) + " do vídeo"
+			s += i18n.F(" + the video's %s", langNames(t.KeepLangs, all))
 		}
 		if t.Default != "" {
-			s += " (padrão " + nonEmpty(normLang(t.Default), t.Default) + ")"
+			s += i18n.F(" (default %s)", nonEmpty(normLang(t.Default), t.Default))
 		}
 		return s
 	}
-	return "Áudio: " + side(p.Audio, "todos") + ". Legendas: " + side(p.Subs, "todas") + "."
+	return i18n.F("Audio: %s. Subtitles: %s.", side(p.Audio, i18n.T("all##preset audio")), side(p.Subs, i18n.T("all##preset subtitles")))
 }
 
 func langNames(langs []string, all string) string {

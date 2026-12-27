@@ -89,7 +89,7 @@ func MergeSearch(query string, localHits []Entry, serverHits []ServerHit) []Unif
 		seen[k] = struct{}{}
 		kind := strings.TrimSpace(r.Kind)
 		if kind == "" {
-			kind = "pasta"
+			kind = "dir"
 		}
 		hit := UnifiedHit{
 			Name: strings.TrimSpace(r.Name),

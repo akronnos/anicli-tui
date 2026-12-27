@@ -13,6 +13,7 @@ import (
 
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 )
 
 // remotesState is the window with the remotes the backup is spread over.
@@ -45,9 +46,9 @@ func (m *Model) openRemotes() tea.Cmd {
 	if r.in.Placeholder == "" {
 		r.in = textinput.New()
 		r.in.Prompt = ""
-		r.in.Placeholder = "ex.: gdrive2:Animes"
 		r.in.CharLimit = 256
 	}
+	r.in.Placeholder = i18n.T("e.g. gdrive2:Animes")
 	if len(m.settings.Remotes()) == 0 {
 		m.addRemoteInput()
 		return nil
@@ -97,9 +98,9 @@ func (m *Model) spaceFn() func(ctx context.Context, remote string) (archive.Spac
 func roomOf(s archive.Space, err error) remoteRoom {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		return remoteRoom{said: "não respondeu"}
+		return remoteRoom{said: i18n.T("didn't answer")}
 	case err != nil:
-		return remoteRoom{said: "espaço livre desconhecido"}
+		return remoteRoom{said: i18n.T("the free space is unknown")}
 	}
 	return remoteRoom{s.String(), s.Trashed}
 }
@@ -112,7 +113,7 @@ func (m *Model) changeRemotes(change func(*config.Settings, string) error, r, do
 		return false
 	}
 	if next.SyncRemote != "" && next.SyncRemote != m.settings.SyncRemote {
-		done += " · o sync continua em " + next.SyncRemote
+		done += i18n.F(" · the sync stays on %s", next.SyncRemote)
 	}
 	m.settings = next
 	m.saveSettings(done)
@@ -140,7 +141,7 @@ func (m *Model) handleRemotesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		case "enter":
 			val := strings.TrimSpace(r.in.Value())
-			if m.changeRemotes((*config.Settings).AddRemote, val, val+" agora faz parte do backup") {
+			if m.changeRemotes((*config.Settings).AddRemote, val, i18n.F("%s is now part of the backup", val)) {
 				r.adding, r.cur = false, len(all)
 				return m, m.cmdRemoteRoom()
 			}
@@ -173,7 +174,7 @@ func (m *Model) handleRemotesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter", " ":
 		if focused == "" {
 			m.addRemoteInput()
-		} else if r.cur > 0 && m.changeRemotes((*config.Settings).SetDefaultRemote, focused, "Os animes novos vão para "+focused) {
+		} else if r.cur > 0 && m.changeRemotes((*config.Settings).SetDefaultRemote, focused, i18n.F("New anime go to %s", focused)) {
 			r.cur = 0
 		}
 	case "e", "E":
@@ -185,12 +186,12 @@ func (m *Model) handleRemotesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			break
 		}
 		m.openConfirm(confirmState{
-			title:    "Tirar do backup?",
-			lines:    []string{focused, "Os arquivos continuam lá, mas deixam de aparecer no Remoto e na biblioteca."},
-			yesLabel: "Tirar",
+			title:    i18n.T("Take it off the backup?"),
+			lines:    []string{focused, i18n.T("Its files stay there, but aren't shown in Remote and in the library any more.")},
+			yesLabel: i18n.T("Take off"),
 			danger:   true,
 			onYes: func() tea.Cmd {
-				if m.changeRemotes((*config.Settings).RemoveRemote, focused, focused+" saiu do backup") {
+				if m.changeRemotes((*config.Settings).RemoveRemote, focused, i18n.F("%s is off the backup", focused)) {
 					r.cur = min(r.cur, len(m.settings.Remotes()))
 				}
 				return nil
@@ -204,7 +205,7 @@ func (m *Model) viewRemotesModal(w, h, boxW, innerW int) string {
 	r := &m.remotes
 	all := m.settings.Remotes()
 	lines := []string{
-		styleMuted.Render("Os remotos em que o backup está. Mais de um soma o espaço, e eles aparecem juntos no Remoto e na biblioteca."),
+		styleMuted.Render(i18n.T("The remotes that the backup is on. More than one adds up their space, and they are shown together in Remote and in the library.")),
 		"",
 	}
 	keep := inView{first: -1, top: r.cur == 0 && !r.adding}
@@ -223,31 +224,31 @@ func (m *Model) viewRemotesModal(w, h, boxW, innerW int) string {
 		}
 		row(i, star+remote)
 		room := r.room[remote]
-		lines = append(lines, styleDim.Render("    "+nonEmptyStr(room.said, "vendo o espaço…")))
+		lines = append(lines, styleDim.Render("    "+nonEmptyStr(room.said, i18n.T("looking at the space…"))))
 		if at, ok := r.emptied[remote]; ok && room.trash > 0 {
-			lines = append(lines, styleDim.Render("    lixeira esvaziada às "+at.Format("15:04")+": o Google libera o espaço aos poucos"))
+			lines = append(lines, styleDim.Render(i18n.F("    trash emptied at %s: Google frees the space little by little", at.Format("15:04"))))
 		}
 		if !r.adding && r.cur == i {
 			if room.trash > 0 {
-				lines = append(lines, "    "+styleKey.Render("e")+styleMuted.Render(" Abrir a lixeira"))
+				lines = append(lines, "    "+styleKey.Render("e")+styleMuted.Render(i18n.T(" Opening the trash")))
 			}
 			keep.last = len(lines) - 1
 		}
 	}
-	hint := "↵ Padrão · a Novo · x Tirar · Esc"
+	hint := i18n.T("↵ Default · a New · x Take off · Esc")
 	if r.adding {
 		r.in.Width = max(12, innerW-3)
-		lines = append(lines, "", styleAccent.Render("› Novo remoto (remoto:pasta):"))
+		lines = append(lines, "", styleAccent.Render(i18n.T("› New remote (remote:folder):")))
 		keep.first, keep.last = len(lines), len(lines)+1
-		lines = append(lines, inputView(r.in), styleDim.Render("Ele precisa existir no rclone (rclone config). A pasta é criada no primeiro envio."))
-		hint = "↵ Adicionar · Esc Voltar"
+		lines = append(lines, inputView(r.in), styleDim.Render(i18n.T("It has to exist in rclone (rclone config). The folder is created with the first upload.")))
+		hint = i18n.T("↵ Add · Esc Back")
 	} else {
-		row(len(all), "＋ Adicionar remoto")
+		row(len(all), i18n.T("＋ Add a remote"))
 	}
 	if len(all) > 1 {
-		lines = append(lines, "", styleMuted.Render("★ recebe os animes novos. O que falta de um anime que já está no backup vai para onde ele está. Ao enviar, dá para escolher outro."))
+		lines = append(lines, "", styleMuted.Render(i18n.T("★ gets the new anime. What an anime of the backup lacks goes to where it is. Another can be chosen when sending.")))
 	}
-	return m.renderListModal(w, h, boxW, "Remotos do backup", lines, hint, keep)
+	return m.renderListModal(w, h, boxW, i18n.T("Remotes of the backup"), lines, hint, keep)
 }
 
 // --- The destination of an upload ---
@@ -263,7 +264,7 @@ func (m *Model) resetDestination(in *textinput.Model) {
 		in.SetValue(m.settings.DefaultRemote)
 		return
 	}
-	in.Placeholder = "(automático: " + m.settings.DefaultRemote + ")"
+	in.Placeholder = i18n.F("(automatic: %s)", m.settings.DefaultRemote)
 	in.SetValue("")
 }
 
@@ -295,9 +296,9 @@ func (m *Model) cycleDestination(in *textinput.Model, key string) bool {
 
 func (m *Model) destinationLabel() string {
 	if m.spread() {
-		return "Destino (←→ escolhe):"
+		return i18n.T("Destination (←→ chooses):")
 	}
-	return "Destino rclone (remote:pasta):"
+	return i18n.T("rclone destination (remote:folder):")
 }
 
 // destinationHint explains the choice made, when there is one.
@@ -306,9 +307,9 @@ func (m *Model) destinationHint(in textinput.Model) string {
 		return ""
 	}
 	if _, chosen := m.destination(in); chosen {
-		return "Vai para este, mesmo que o anime esteja em outro"
+		return i18n.T("Goes to this one, even if the anime is on another")
 	}
-	return "Anime que já está no backup vai para onde ele está"
+	return i18n.T("An anime of the backup goes to where it is")
 }
 
 // remoteTag names the remotes an entry is on, if that isn't obvious: when

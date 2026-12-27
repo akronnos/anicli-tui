@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base32"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +20,7 @@ import (
 	"golang.org/x/net/html"
 
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/once"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/tosho"
@@ -30,40 +30,40 @@ const defaultHTTPTimeout = 25 * time.Second
 
 type CategoryOption struct {
 	ID    string
-	Label string
+	Label i18n.Text
 }
 
 type FilterOption struct {
 	ID    string
-	Label string
+	Label i18n.Text
 }
 
 type SortOption struct {
 	ID    string
-	Label string
+	Label i18n.Text
 }
 
 var (
 	CategoryOptions = []CategoryOption{
-		{ID: "1_0", Label: "Anime (Todos)"},
-		{ID: "1_2", Label: "Anime - Inglês"},
-		{ID: "1_3", Label: "Anime - Não-Inglês"},
+		{ID: "1_0", Label: "Anime (All)"},
+		{ID: "1_2", Label: "Anime - English"},
+		{ID: "1_3", Label: "Anime - Non-English"},
 		{ID: "1_4", Label: "Anime - Raw"},
-		{ID: "2_0", Label: "Áudio / OST (Todos)"},
-		{ID: "2_1", Label: "Áudio Lossless"},
-		{ID: "0_0", Label: "Todas Categorias"},
+		{ID: "2_0", Label: "Audio / OST (All)"},
+		{ID: "2_1", Label: "Lossless Audio"},
+		{ID: "0_0", Label: "All Categories"},
 	}
 
 	FilterOptions = []FilterOption{
-		{ID: "0", Label: "Todos"},
-		{ID: "1", Label: "Sem remakes"},
-		{ID: "2", Label: "Confiáveis"},
+		{ID: "0", Label: "All##nyaa filter"},
+		{ID: "1", Label: "No remakes"},
+		{ID: "2", Label: "Trusted"},
 	}
 
 	SortOptions = []SortOption{
 		{ID: "seeders", Label: "Seeders"},
-		{ID: "id", Label: "Data"},
-		{ID: "size", Label: "Tamanho"},
+		{ID: "id", Label: "Date"},
+		{ID: "size", Label: "Size"},
 		{ID: "downloads", Label: "Downloads"},
 	}
 )
@@ -159,7 +159,7 @@ var (
 func CategoryLabel(id string) string {
 	for _, c := range CategoryOptions {
 		if c.ID == id {
-			return c.Label
+			return i18n.T(c.Label)
 		}
 	}
 	return id
@@ -168,7 +168,7 @@ func CategoryLabel(id string) string {
 func FilterLabel(id string) string {
 	for _, f := range FilterOptions {
 		if f.ID == id {
-			return f.Label
+			return i18n.T(f.Label)
 		}
 	}
 	return id
@@ -177,7 +177,7 @@ func FilterLabel(id string) string {
 func SortLabel(id string) string {
 	for _, s := range SortOptions {
 		if s.ID == id {
-			return s.Label
+			return i18n.T(s.Label)
 		}
 	}
 	return id
@@ -219,7 +219,7 @@ func Search(ctx context.Context, opts SearchOptions) (SearchResult, error) {
 
 	u, err := url.Parse(base + "/")
 	if err != nil {
-		return SearchResult{}, fmt.Errorf("URL base Nyaa inválida: %w", err)
+		return SearchResult{}, i18n.Errorf("invalid Nyaa base URL: %w", err)
 	}
 	q := u.Query()
 	q.Set("f", flt)
@@ -247,16 +247,16 @@ func Search(ctx context.Context, opts SearchOptions) (SearchResult, error) {
 
 	resp, err := hc.Do(req)
 	if err != nil {
-		return SearchResult{}, fmt.Errorf("buscar no Nyaa (%s): %w", base, err)
+		return SearchResult{}, i18n.Errorf("search Nyaa (%s): %w", base, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return SearchResult{}, fmt.Errorf("Nyaa retornou %w", &tosho.HTTPError{Code: resp.StatusCode, URL: u.String()})
+		return SearchResult{}, i18n.Errorf("Nyaa returned %w", &tosho.HTTPError{Code: resp.StatusCode, URL: u.String()})
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return SearchResult{}, fmt.Errorf("ler resposta do Nyaa: %w", err)
+		return SearchResult{}, i18n.Errorf("read Nyaa's answer: %w", err)
 	}
 
 	items, hasNext, err := ParseSearchHTML(body, base)
@@ -275,7 +275,7 @@ func Search(ctx context.Context, opts SearchOptions) (SearchResult, error) {
 func ParseSearchHTML(htmlBytes []byte, baseURL string) ([]TorrentItem, bool, error) {
 	doc, err := html.Parse(bytes.NewReader(htmlBytes))
 	if err != nil {
-		return nil, false, fmt.Errorf("analisar HTML do Nyaa: %w", err)
+		return nil, false, i18n.Errorf("parse Nyaa's HTML: %w", err)
 	}
 	base := normalizeBaseURL(baseURL)
 
@@ -412,7 +412,7 @@ func ParseSource(raw, baseURL string) (SourceSpec, error) {
 		s = strings.TrimSpace(pt.NyaaSource)
 	}
 	if s == "" {
-		return SourceSpec{}, errors.New("alvo Nyaa vazio")
+		return SourceSpec{}, i18n.Error("empty Nyaa target")
 	}
 	if ts, ok := paths.ParseToshoSource(s); ok {
 		spec := SourceSpec{Kind: SourceTosho, ToshoID: ts.ID, ViewURL: ts.Link}
@@ -424,7 +424,7 @@ func ParseSource(raw, baseURL string) (SourceSpec, error) {
 		return spec, nil
 	}
 	if paths.HasToshoPrefix(s) {
-		return SourceSpec{}, fmt.Errorf("origem AnimeTosho não reconhecida: %q (use tosho:<id> ou o link da release)", raw)
+		return SourceSpec{}, i18n.Errorf("AnimeTosho source not recognised: %q (use tosho:<id> or the release's link)", raw)
 	}
 	base := normalizeBaseURL(baseURL)
 	low := strings.ToLower(s)
@@ -485,7 +485,7 @@ func ParseSource(raw, baseURL string) (SourceSpec, error) {
 			InfoHash: ih,
 		}, nil
 	}
-	return SourceSpec{}, fmt.Errorf("origem Nyaa/torrent não reconhecida: %q", raw)
+	return SourceSpec{}, i18n.Errorf("Nyaa/torrent source not recognised: %q", raw)
 }
 
 type MetaOptions struct {
@@ -513,7 +513,7 @@ func fetchTorrentMeta(ctx context.Context, rawSource string, opts MetaOptions) (
 	case SourceTorrentFile:
 		raw, rerr := os.ReadFile(spec.LocalFile)
 		if rerr != nil {
-			return TorrentMeta{}, fmt.Errorf("ler arquivo .torrent %s: %w", spec.LocalFile, rerr)
+			return TorrentMeta{}, i18n.Errorf("read .torrent file %s: %w", spec.LocalFile, rerr)
 		}
 		return metaFromTorrentBytes(raw, rawSource, "")
 
@@ -535,7 +535,7 @@ func fetchTorrentMeta(ctx context.Context, rawSource string, opts MetaOptions) (
 				return fetchMagnetMetaViaSwarm(ctx, spec.Magnet, title, rawSource, opts.MagnetTimeout)
 			}
 		}
-		return TorrentMeta{}, fmt.Errorf("baixar .torrent (%s): %w", spec.TorrentURL, ferr)
+		return TorrentMeta{}, i18n.Errorf("download .torrent (%s): %w", spec.TorrentURL, ferr)
 
 	case SourceMagnet:
 		if m, _, known := knownMagnet(spec, rawSource); known {
@@ -546,7 +546,7 @@ func fetchTorrentMeta(ctx context.Context, rawSource string, opts MetaOptions) (
 	case SourceTosho:
 		return fetchToshoMeta(ctx, spec, rawSource, opts)
 	}
-	return TorrentMeta{}, errors.New("origem torrent não suportada")
+	return TorrentMeta{}, i18n.Error("torrent source not supported")
 }
 
 // fetchToshoMeta reads an AnimeTosho release's .torrent (stored by
@@ -575,17 +575,17 @@ func fetchToshoMeta(ctx context.Context, spec SourceSpec, rawSource string, opts
 	if mag, title, merr := tosho.Magnet(ctx, opts.HTTPClient, id); merr == nil && mag != "" {
 		return fetchMagnetMetaViaSwarm(ctx, mag, title, rawSource, opts.MagnetTimeout)
 	}
-	return TorrentMeta{}, fmt.Errorf("baixar .torrent do AnimeTosho (%s): %w", torrentURL, ferr)
+	return TorrentMeta{}, i18n.Errorf("download .torrent from AnimeTosho (%s): %w", torrentURL, ferr)
 }
 
 func metaFromTorrentBytes(raw []byte, rawSource, torrentURL string) (TorrentMeta, error) {
 	mi, err := metainfo.Load(bytes.NewReader(raw))
 	if err != nil {
-		return TorrentMeta{}, fmt.Errorf("decodificar metainfo .torrent: %w", err)
+		return TorrentMeta{}, i18n.Errorf("decode .torrent metainfo: %w", err)
 	}
 	info, err := mi.UnmarshalInfo()
 	if err != nil {
-		return TorrentMeta{}, fmt.Errorf("ler info do .torrent: %w", err)
+		return TorrentMeta{}, i18n.Errorf("read the .torrent's info: %w", err)
 	}
 	ih := mi.HashInfoBytes().HexString()
 	m := mi.Magnet(nil, &info)

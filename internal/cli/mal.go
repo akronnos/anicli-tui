@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -18,6 +17,7 @@ import (
 	"anicli-tui/internal/auth"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/lists"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/paths"
@@ -40,7 +40,7 @@ func requireMALClient() (*mal.Client, config.Settings, error) {
 func newMALCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "mal",
-		Short: "Integração com conta MyAnimeList (OAuth2, lista, sync com Anitsu, download/stream e edição)",
+		Short: i18n.T("MyAnimeList account (OAuth2, list, matching with Anitsu, download/stream and editing)"),
 	}
 	cmd.AddCommand(
 		newMALLoginCmd(),
@@ -65,7 +65,7 @@ func newMALLoginCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "login",
-		Short: "Conecta sua conta MyAnimeList via OAuth2 PKCE (com fallback manual para Termux/SSH)",
+		Short: i18n.T("Connect your MyAnimeList account with OAuth2 PKCE (by hand in Termux/SSH)"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			settings, err := config.Load()
@@ -87,11 +87,11 @@ func newMALLoginCmd() *cobra.Command {
 			}
 
 			if strings.TrimSpace(clientID) == "" {
-				fmt.Println("Para conectar sua conta MyAnimeList, crie um Client ID gratuito:")
-				fmt.Println("  1. Acesse: https://myanimelist.net/apiconfig")
-				fmt.Println("  2. Clique em 'Create ID' (App Type: other)")
+				fmt.Println(i18n.T("To connect your MyAnimeList account, create a free Client ID:"))
+				fmt.Println(i18n.T("  1. Open: https://myanimelist.net/apiconfig"))
+				fmt.Println(i18n.T("  2. Click 'Create ID' (App Type: other)"))
 				fmt.Printf("  3. App Redirect URL: %s\n\n", redirectURI)
-				fmt.Print("Cole seu MAL Client ID (ou defina ANICLI_MAL_CLIENT_ID): ")
+				fmt.Print(i18n.T("Paste your MAL Client ID (or set ANICLI_MAL_CLIENT_ID): "))
 				sc := bufio.NewScanner(os.Stdin)
 				if sc.Scan() {
 					clientID = strings.TrimSpace(sc.Text())
@@ -121,23 +121,23 @@ func newMALLoginCmd() *cobra.Command {
 				defer cb.Close()
 			}
 
-			fmt.Println("\nAbra a URL abaixo para autorizar sua conta MyAnimeList:")
+			fmt.Println(i18n.T("\nOpen the URL below to authorise your MyAnimeList account:"))
 			fmt.Println()
 			fmt.Println("  " + authURL)
 			fmt.Println()
 
 			if !noBrowser {
 				if err := auth.OpenBrowser(authURL); err != nil {
-					fmt.Fprintf(os.Stderr, "Aviso: %v\n", err)
+					i18n.Fprintf(os.Stderr, "Warning: %v\n", err)
 				}
 			}
 
 			if cbErr != nil {
-				fmt.Fprintf(os.Stderr, "Aviso: %v\n", cbErr)
-				fmt.Println("Após autorizar no navegador, cole aqui a URL de retorno ou o código:")
+				i18n.Fprintf(os.Stderr, "Warning: %v\n", cbErr)
+				fmt.Println(i18n.T("Once you authorised it in the browser, paste the return URL or the code here:"))
 			} else {
-				fmt.Printf("Aguardando retorno automático em %s ...\n", redirectURI)
-				fmt.Println("(Em SSH/Termux/headless, cole a URL final ou o `code` e pressione Enter)")
+				i18n.Printf("Waiting for the return at %s ...\n", redirectURI)
+				fmt.Println(i18n.T("(Over SSH/Termux/headless, paste the final URL or the `code` and press Enter)"))
 			}
 
 			manualCh := make(chan string, 1)
@@ -176,7 +176,7 @@ func newMALLoginCmd() *cobra.Command {
 				case raw := <-manualCh:
 					extracted, gotState, err := mal.ExtractCodeFromInput(raw)
 					if err != nil {
-						fmt.Fprintf(os.Stderr, "Entrada inválida: %v. Tente novamente:\n", err)
+						i18n.Fprintf(os.Stderr, "Invalid input: %v. Try again:\n", err)
 						go func() {
 							sc := bufio.NewScanner(os.Stdin)
 							if sc.Scan() {
@@ -188,13 +188,13 @@ func newMALLoginCmd() *cobra.Command {
 						continue
 					}
 					if gotState != "" && gotState != state {
-						fmt.Fprintln(os.Stderr, "Aviso: parâmetro state diferente do esperado; continuando com o código informado.")
+						fmt.Fprintln(os.Stderr, i18n.T("Warning: the state parameter isn't the expected one; going on with the given code."))
 					}
 					code = extracted
 				}
 			}
 
-			fmt.Println("Trocando código por token MAL...")
+			fmt.Println(i18n.T("Trading the code for a MAL token..."))
 			tok, err := mal.ExchangeCode(ctx, mal.DefaultOAuthBase, clientID, clientSecret, redirectURI, code, verifier)
 			if err != nil {
 				return err
@@ -207,26 +207,26 @@ func newMALLoginCmd() *cobra.Command {
 			if err := mal.SaveToken(tok); err != nil {
 				return err
 			}
-			fmt.Printf("MyAnimeList conectado com sucesso! Usuário: @%s\n", nonEmpty(tok.Username, "MAL"))
+			i18n.Printf("MyAnimeList connected! User: @%s\n", nonEmpty(tok.Username, "MAL"))
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&clientID, "client-id", "", "MAL API v2 Client ID (salvo na configuração 0600)")
-	cmd.Flags().StringVar(&clientSecret, "client-secret", "", "MAL Client Secret (opcional; apenas para App Type Web)")
-	cmd.Flags().StringVar(&redirectURI, "redirect-uri", "", "URL de redirecionamento cadastrada no MAL (padrão: http://localhost:3001/mal/callback)")
-	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "Não tentar abrir o navegador automaticamente")
+	cmd.Flags().StringVar(&clientID, "client-id", "", i18n.T("MAL API v2 Client ID (saved in the settings, 0600)"))
+	cmd.Flags().StringVar(&clientSecret, "client-secret", "", i18n.T("MAL Client Secret (optional; only for App Type Web)"))
+	cmd.Flags().StringVar(&redirectURI, "redirect-uri", "", i18n.T("Redirect URL registered on MAL (default: http://localhost:3001/mal/callback)"))
+	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, i18n.T("Don't try to open the browser"))
 	return cmd
 }
 
 func newMALLogoutCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "logout",
-		Short: "Desconecta a conta MyAnimeList salva localmente",
+		Short: i18n.T("Disconnect the MyAnimeList account saved on this device"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := mal.ClearToken(); err != nil {
 				return err
 			}
-			fmt.Println("Sessão MyAnimeList removida.")
+			fmt.Println(i18n.T("MyAnimeList session removed."))
 			return nil
 		},
 	}
@@ -235,15 +235,15 @@ func newMALLogoutCmd() *cobra.Command {
 func newMALStatusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
-		Short: "Mostra o perfil conectado do MyAnimeList e estatísticas da sua lista",
+		Short: i18n.T("Show the connected MyAnimeList profile and statistics of your list"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mc, settings, err := requireMALClient()
 			if err != nil {
-				fmt.Printf("MyAnimeList: desconectado (%v)\n", err)
+				i18n.Printf("MyAnimeList: not connected (%v)\n", err)
 				if cid := settings.EffectiveMALClientID(); cid != "" {
-					fmt.Println("Client ID:   configurado")
+					fmt.Println(i18n.T("Client ID:   set"))
 				} else {
-					fmt.Println("Client ID:   não configurado (crie grátis em https://myanimelist.net/apiconfig)")
+					fmt.Println(i18n.T("Client ID:   not set (create one for free at https://myanimelist.net/apiconfig)"))
 				}
 				return nil
 			}
@@ -252,15 +252,15 @@ func newMALStatusCmd() *cobra.Command {
 				return err
 			}
 			tok := mc.CurrentToken()
-			expStr := "desconhecida"
+			expStr := i18n.T("unknown##expiry")
 			if tok.ExpiresAt > 0 {
-				expStr = time.Unix(tok.ExpiresAt, 0).Local().Format("02/01/2006 15:04")
+				expStr = time.Unix(tok.ExpiresAt, 0).Local().Format(i18n.T("2006-01-02 15:04"))
 			}
 			st := prof.Statistics
 			fmt.Printf("MyAnimeList:  @%s (ID %d)\n", prof.Name, prof.ID)
-			fmt.Printf("Token expira: %s (renovação automática)\n", expStr)
-			fmt.Printf("Total animes: %d (Nota média: %.2f • %d episódios)\n", st.NumItems, st.MeanScore, st.NumEpisodes)
-			fmt.Printf("  Assistindo: %d  |  Planejo Ver: %d  |  Completos: %d  |  Pausa: %d  |  Drop: %d\n",
+			i18n.Printf("Token expires: %s (renewed by itself)\n", expStr)
+			i18n.Printf("Total anime: %d (Mean score: %.2f • %d episodes)\n", st.NumItems, st.MeanScore, st.NumEpisodes)
+			i18n.Printf("  Watching: %d  |  Plan to Watch: %d  |  Completed: %d  |  On Hold: %d  |  Dropped: %d\n",
 				st.NumItemsWatching, st.NumItemsPlanToWatch, st.NumItemsCompleted, st.NumItemsOnHold, st.NumItemsDropped)
 			return nil
 		},
@@ -361,7 +361,7 @@ func newMALListCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "Lista animes da sua conta MAL cruzados com o acervo Anitsu",
+		Short: i18n.T("List the anime of your MAL account, matched with Anitsu's"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			matched, err := loadMatchedMAL(cmd.Context(), status, sortBy, availableOnly, forceRefresh, !noRelations)
 			if err != nil {
@@ -389,16 +389,16 @@ func newMALListCmd() *cobra.Command {
 				enc.SetIndent("", "  ")
 				return enc.Encode(viewList)
 			}
-			fmt.Printf("MAL [%s]: %d anime(s) (%d disponíveis no Anitsu)\n",
-				mal.StatusLabelPT(status), len(matched), availCount)
+			i18n.Printf("MAL [%s]: %d anime (%d available on Anitsu)\n",
+				mal.StatusLabel(status), len(matched), availCount)
 			if status == "all" || status == "" {
-				fmt.Printf("  Assistindo: %d | Planejo Ver: %d | Completos: %d | Pausa: %d | Drop: %d\n",
+				i18n.Printf("  Watching: %d | Plan to Watch: %d | Completed: %d | On Hold: %d | Dropped: %d\n",
 					counts[mal.StatusWatching], counts[mal.StatusPlanToWatch], counts[mal.StatusCompleted],
 					counts[mal.StatusOnHold], counts[mal.StatusDropped])
 			}
 			for i, m := range viewList {
 				if limit > 0 && i >= limit {
-					fmt.Printf("... (mostrando %d de %d; use --limit 0 para todos)\n", limit, len(viewList))
+					i18n.Printf("... (showing %d of %d; use --limit 0 for all)\n", limit, len(viewList))
 					break
 				}
 				it := m.Item
@@ -419,7 +419,7 @@ func newMALListCmd() *cobra.Command {
 				if m.AvailableInAnitsu() {
 					extra := ""
 					if m.IsFranchiseMatch() {
-						extra = " (pasta da franquia)"
+						extra = i18n.T(" (folder of the franchise)")
 					}
 					fmt.Printf("     %s%s\n", m.AnitsuFolder(), extra)
 				}
@@ -427,22 +427,22 @@ func newMALListCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&status, "status", "s", "all", "Filtrar status (all, watching, plan_to_watch, completed, on_hold, dropped)")
-	cmd.Flags().StringVar(&sortBy, "sort", "list_updated_at", "Ordenação MAL (list_updated_at, list_score, anime_title, anime_start_date)")
-	cmd.Flags().BoolVarP(&availableOnly, "available-only", "a", false, "Mostrar apenas animes encontrados no acervo Anitsu")
-	cmd.Flags().BoolVar(&unmatchedOnly, "unmatched", false, "Mostrar apenas animes ainda não encontrados no Anitsu")
-	cmd.Flags().BoolVar(&noRelations, "no-relations", false, "Não consultar relações do MAL para ligar sequências/especiais")
-	cmd.Flags().BoolVar(&forceRefresh, "refresh", false, "Atualizar catálogo e índice de pastas da nuvem Anitsu")
-	cmd.Flags().IntVar(&limit, "limit", 50, "Máximo de itens exibidos (0 = todos)")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "Exibir em JSON")
+	cmd.Flags().StringVarP(&status, "status", "s", "all", i18n.T("Filter by status (all, watching, plan_to_watch, completed, on_hold, dropped)"))
+	cmd.Flags().StringVar(&sortBy, "sort", "list_updated_at", i18n.T("MAL order (list_updated_at, list_score, anime_title, anime_start_date)"))
+	cmd.Flags().BoolVarP(&availableOnly, "available-only", "a", false, i18n.T("Show only anime found on Anitsu"))
+	cmd.Flags().BoolVar(&unmatchedOnly, "unmatched", false, i18n.T("Show only anime not found on Anitsu yet"))
+	cmd.Flags().BoolVar(&noRelations, "no-relations", false, i18n.T("Don't ask MAL for relations to link sequels/specials"))
+	cmd.Flags().BoolVar(&forceRefresh, "refresh", false, i18n.T("Fetch the catalog and the folder index of the Anitsu cloud again"))
+	cmd.Flags().IntVar(&limit, "limit", 50, i18n.T("How many items to show at most (0 = all)"))
+	cmd.Flags().BoolVar(&asJSON, "json", false, i18n.T("Show as JSON"))
 	return cmd
 }
 
 func newMALExportCmd() *cobra.Command {
 	var status string
 	cmd := &cobra.Command{
-		Use:   "export <nome-ou-arquivo-lista>",
-		Short: "Exporta animes da sua lista MAL disponíveis no Anitsu para uma lista de downloads aniCLI",
+		Use:   i18n.T("export <list-name-or-file>"),
+		Short: i18n.T("Export the anime of your MAL list that Anitsu has to an aniCLI download list"),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			matched, err := loadMatchedMAL(cmd.Context(), status, "anime_title", true, false, true)
@@ -451,17 +451,17 @@ func newMALExportCmd() *cobra.Command {
 			}
 			folders := uniqueMatchedFolders(matched)
 			if len(folders) == 0 {
-				return fmt.Errorf("nenhum anime em MAL [%s] foi encontrado no acervo Anitsu", mal.StatusLabelPT(status))
+				return i18n.Errorf("no anime of MAL [%s] was found on Anitsu", mal.StatusLabel(status))
 			}
 			savedPath, err := lists.Save(args[0], folders)
 			if err != nil {
 				return err
 			}
-			fmt.Printf("Exportados %d pasta(s) de MAL [%s] para %s.\n", len(folders), mal.StatusLabelPT(status), savedPath)
+			i18n.Printf("Exported %d folder(s) of MAL [%s] to %s.\n", len(folders), mal.StatusLabel(status), savedPath)
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&status, "status", "s", "plan_to_watch", "Status MAL para exportar (plan_to_watch, watching, completed, on_hold, dropped, all)")
+	cmd.Flags().StringVarP(&status, "status", "s", "plan_to_watch", i18n.T("MAL status to export (plan_to_watch, watching, completed, on_hold, dropped, all)"))
 	return cmd
 }
 
@@ -478,7 +478,7 @@ func newMALDownloadCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "download",
-		Short: "Baixa localmente todos os animes de um status da sua lista MAL disponíveis no Anitsu",
+		Short: i18n.T("Download all the anime of a status of your MAL list that Anitsu has"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			client, settings, err := requireClient(ctx)
@@ -491,10 +491,10 @@ func newMALDownloadCmd() *cobra.Command {
 			}
 			targets := uniqueMatchedFolders(matched)
 			if len(targets) == 0 {
-				return fmt.Errorf("nenhum anime em MAL [%s] disponível no Anitsu", mal.StatusLabelPT(status))
+				return i18n.Errorf("no anime of MAL [%s] is available on Anitsu", mal.StatusLabel(status))
 			}
-			fmt.Fprintf(os.Stderr, "MAL [%s]: %d anime(s) encontrados no Anitsu. Mapeando arquivos...\n",
-				mal.StatusLabelPT(status), len(targets))
+			i18n.Fprintf(os.Stderr, "MAL [%s]: %d anime found on Anitsu. Mapping files...\n",
+				mal.StatusLabel(status), len(targets))
 
 			if outDir == "" {
 				outDir = settings.DownloadDir
@@ -509,7 +509,7 @@ func newMALDownloadCmd() *cobra.Command {
 			reenc := reencFlags.resolve(cmd, settings)
 
 			files, err := client.ResolveTargets(ctx, targets, func(n int) {
-				fmt.Fprintf(os.Stderr, "\rItens descobertos: %d", n)
+				i18n.Fprintf(os.Stderr, "Items found: %d", n)
 			})
 			fmt.Fprintln(os.Stderr)
 			if err != nil {
@@ -541,7 +541,7 @@ func newMALDownloadCmd() *cobra.Command {
 			if err != nil {
 				return hintWhatFits(err, whatFits)
 			}
-			fmt.Printf("Download concluído: %d arquivo(s) (%s em %s • média %s) em %s\n",
+			i18n.Printf("Download done: %d file(s) (%s in %s • average %s) in %s\n",
 				snap.DoneFiles,
 				transfer.FormatBytes(snap.DoneBytes),
 				transfer.FormatElapsed(snap.Elapsed),
@@ -551,14 +551,14 @@ func newMALDownloadCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&status, "status", "s", "plan_to_watch", "Status MAL para baixar (plan_to_watch, watching, completed, ...)")
-	cmd.Flags().StringVarP(&outDir, "out", "o", "", "Diretório de destino local")
+	cmd.Flags().StringVarP(&status, "status", "s", "plan_to_watch", i18n.T("MAL status to download (plan_to_watch, watching, completed, ...)"))
+	cmd.Flags().StringVarP(&outDir, "out", "o", "", i18n.T("Local destination directory"))
 	extras.register(cmd)
 	reencFlags.register(cmd)
-	cmd.Flags().IntVarP(&threads, "threads", "t", 0, "Threads HTTP Range por arquivo")
-	cmd.Flags().IntVarP(&concurrency, "concurrency", "c", 0, "Arquivos simultâneos")
-	cmd.Flags().BoolVar(&force, "force", false, "Sobrescrever existentes")
-	cmd.Flags().BoolVar(&whatFits, "what-fits", false, whatFitsUsage)
+	cmd.Flags().IntVarP(&threads, "threads", "t", 0, i18n.T("HTTP Range threads per file"))
+	cmd.Flags().IntVarP(&concurrency, "concurrency", "c", 0, i18n.T("Files at the same time"))
+	cmd.Flags().BoolVar(&force, "force", false, i18n.T("Overwrite those that exist"))
+	cmd.Flags().BoolVar(&whatFits, "what-fits", false, i18n.T(whatFitsUsage))
 	return cmd
 }
 
@@ -580,7 +580,7 @@ func newMALStreamCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "stream",
-		Short: "Transmite animes da sua lista MAL direto para Google Drive (.tar.enc via rclone)",
+		Short: i18n.T("Stream anime of your MAL list directly to Google Drive (.tar.enc with rclone)"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			policy, err := ifExists.resolve(cmd)
 			if err != nil {
@@ -596,12 +596,12 @@ func newMALStreamCmd() *cobra.Command {
 				remoteDir = settings.DefaultRemote
 			}
 			if strings.TrimSpace(remoteDir) == "" {
-				return errors.New("defina `--remote` ou `anicli config set default_remote gdrive:pasta`")
+				return i18n.Error("set `--remote`, or `anicli config set default_remote gdrive:folder`")
 			}
 			pass, err := config.ResolvePassword(settings, config.PasswordOptions{
 				AskInteractive: askPassword,
 				FromStdin:      passwordStdin,
-				PromptLabel:    "Senha do contêiner (.tar.enc)",
+				PromptLabel:    i18n.T("Password of the container (.tar.enc)"),
 			})
 			if err != nil {
 				return err
@@ -612,7 +612,7 @@ func newMALStreamCmd() *cobra.Command {
 			}
 			targets := uniqueMatchedFolders(matched)
 			if len(targets) == 0 {
-				return fmt.Errorf("nenhum anime em MAL [%s] disponível no Anitsu", mal.StatusLabelPT(status))
+				return i18n.Errorf("no anime of MAL [%s] is available on Anitsu", mal.StatusLabel(status))
 			}
 
 			if threads <= 0 {
@@ -641,7 +641,7 @@ func newMALStreamCmd() *cobra.Command {
 			}
 
 			for idx, batch := range batches {
-				fmt.Fprintf(os.Stderr, "\n[%d/%d] Mapeando: %s\n", idx+1, len(batches), batch[0])
+				i18n.Fprintf(os.Stderr, "\n[%d/%d] Mapping: %s\n", idx+1, len(batches), batch[0])
 				files, err := client.ResolveTargets(ctx, batch, nil)
 				if err != nil {
 					return err
@@ -686,19 +686,19 @@ func newMALStreamCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&status, "status", "s", "plan_to_watch", "Status MAL para transmitir")
-	cmd.Flags().BoolVar(&perEntry, "per-entry", true, "Um contêiner .tar.enc separado por anime (use --per-entry=false para combinar)")
-	cmd.Flags().StringVarP(&containerName, "container", "n", "", "Nome do contêiner (quando combinado)")
-	cmd.Flags().StringVarP(&remoteDir, "remote", "r", "", "Destino rclone (ex.: gdrive:Animes)")
+	cmd.Flags().StringVarP(&status, "status", "s", "plan_to_watch", i18n.T("MAL status to stream"))
+	cmd.Flags().BoolVar(&perEntry, "per-entry", true, i18n.T("A separate .tar.enc container per anime (use --per-entry=false to combine them)"))
+	cmd.Flags().StringVarP(&containerName, "container", "n", "", i18n.T("Container name (when combined)"))
+	cmd.Flags().StringVarP(&remoteDir, "remote", "r", "", i18n.T("rclone destination (e.g. gdrive:Animes)"))
 	extras.register(cmd)
 	reencFlags.register(cmd)
-	cmd.Flags().IntVarP(&threads, "threads", "t", 0, "Threads HTTP Range")
-	cmd.Flags().IntVar(&ramMB, "ram-mb", 0, "Limite RAM em MiB")
-	cmd.Flags().StringVar(&driveChunkSize, "drive-chunk-size", "", "Chunk Google Drive")
-	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar senha interativamente")
-	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler senha via stdin")
+	cmd.Flags().IntVarP(&threads, "threads", "t", 0, i18n.T("HTTP Range threads"))
+	cmd.Flags().IntVar(&ramMB, "ram-mb", 0, i18n.T("RAM limit in MiB"))
+	cmd.Flags().StringVar(&driveChunkSize, "drive-chunk-size", "", i18n.T("Google Drive chunk"))
+	cmd.Flags().BoolVar(&askPassword, "ask-password", false, i18n.T("Ask for a password"))
+	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, i18n.T("Read a password from stdin"))
 	ifExists.register(cmd)
-	cmd.Flags().BoolVar(&flat, "flat", false, "Enviar direto na pasta remota sem subpasta Anitsu (0-9 / Letra X)")
+	cmd.Flags().BoolVar(&flat, "flat", false, i18n.T("Send directly to the remote folder, without Anitsu's subfolder (0-9 / Letra X)"))
 	return cmd
 }
 
@@ -722,7 +722,7 @@ func resolveMALIDArg(ctx context.Context, arg string) (int64, string, error) {
 			}
 		}
 	}
-	return 0, "", fmt.Errorf("não foi possível encontrar o MAL ID para %q (informe o número do MAL ID ou atualize o catálogo com `anicli catalog --refresh`)", arg)
+	return 0, "", i18n.Errorf("couldn't find the MAL ID of %q (give the number of the MAL ID, or update the catalog with `anicli catalog --refresh`)", arg)
 }
 
 func newMALUpdateCmd() *cobra.Command {
@@ -732,8 +732,8 @@ func newMALUpdateCmd() *cobra.Command {
 		episodes int
 	)
 	cmd := &cobra.Command{
-		Use:   "update <mal-id-ou-titulo>",
-		Short: "Atualiza status, nota (0–10) ou episódios assistidos no MyAnimeList",
+		Use:   i18n.T("update <mal-id-or-title>"),
+		Short: i18n.T("Update the status, score (0–10) or watched episodes on MyAnimeList"),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -749,7 +749,7 @@ func newMALUpdateCmd() *cobra.Command {
 			if cmd.Flags().Changed("status") {
 				parsed, err := mal.ParseStatus(status)
 				if err != nil || parsed == "" {
-					return fmt.Errorf("status inválido: %q", status)
+					return i18n.Errorf("invalid status: %q", status)
 				}
 				input.Status = parsed
 			}
@@ -763,21 +763,21 @@ func newMALUpdateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Printf("MAL atualizado (%s • #%d): %s | ★%d | %d ep(s)\n",
-				label, malID, mal.StatusLabelPT(st.Status), st.Score, st.NumEpisodesWatched)
+			i18n.Printf("MAL updated (%s • #%d): %s | ★%d | %d ep(s)\n",
+				label, malID, mal.StatusLabel(st.Status), st.Score, st.NumEpisodesWatched)
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&status, "status", "s", "", "Novo status (watching, plan_to_watch, completed, on_hold, dropped)")
-	cmd.Flags().IntVar(&score, "score", 0, "Nota de 0 a 10")
-	cmd.Flags().IntVarP(&episodes, "episodes", "e", 0, "Episódios assistidos")
+	cmd.Flags().StringVarP(&status, "status", "s", "", i18n.T("New status (watching, plan_to_watch, completed, on_hold, dropped)"))
+	cmd.Flags().IntVar(&score, "score", 0, i18n.T("Score from 0 to 10"))
+	cmd.Flags().IntVarP(&episodes, "episodes", "e", 0, i18n.T("Episodes watched"))
 	return cmd
 }
 
 func newMALDeleteCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "delete <mal-id-ou-titulo>",
-		Short: "Remove um anime da sua lista do MyAnimeList",
+		Use:   i18n.T("delete <mal-id-or-title>"),
+		Short: i18n.T("Remove an anime from your MyAnimeList list"),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -792,7 +792,7 @@ func newMALDeleteCmd() *cobra.Command {
 			if err := mc.DeleteAnimeStatus(ctx, malID); err != nil {
 				return err
 			}
-			fmt.Printf("Removido da sua lista MAL: %s (#%d).\n", label, malID)
+			i18n.Printf("Removed from your MAL list: %s (#%d).\n", label, malID)
 			return nil
 		},
 	}

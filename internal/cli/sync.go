@@ -15,6 +15,7 @@ import (
 
 	"anicli-tui/internal/appsync"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/queue"
 	"anicli-tui/internal/watch"
 )
@@ -40,13 +41,13 @@ func newSyncCmd() *cobra.Command {
 	var flags syncCLIOpts
 	cmd := &cobra.Command{
 		Use:   "sync",
-		Short: "Sincroniza listas, configurações, sessões e o que você assistiu, criptografados (.tar.enc), via rclone",
-		Long: "Sincroniza dados do aplicativo (listas, preferências portáteis em settings.json,\n" +
-			"sessão Anitsu, token MyAnimeList e o que você assistiu) usando um pacote\n" +
-			"AES-256-CBC (.tar.enc) no remoto configurado (`sync_remote` ou\n" +
-			"`<default_remote>/.anicli`).\n\n" +
-			"O que você assistiu nunca é sobrescrito, nem com --force: o de cada dispositivo é\n" +
-			"somado ao dos outros, e de cada episódio vale o que aconteceu por último.",
+		Short: i18n.T("Sync lists, settings, sessions and what you watched, encrypted (.tar.enc), with rclone"),
+		Long: i18n.T("Syncs the app's data (lists, portable settings in settings.json, the Anitsu session, the\n" +
+			"MyAnimeList token and what you watched) in an AES-256-CBC package (.tar.enc) on the\n" +
+			"remote that is set (`sync_remote` or `<default_remote>/.anicli`).\n" +
+			"\n" +
+			"What you watched is never overwritten, not even with --force: that of each device is\n" +
+			"added to that of the others, and for each episode what happened last counts."),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runSyncCLI(cmd.Context(), appsync.ModeMerge, flags)
 		},
@@ -54,10 +55,10 @@ func newSyncCmd() *cobra.Command {
 	bindSyncFlags(cmd, &flags, true, true)
 
 	cmd.AddCommand(
-		newSyncSubCmd("status", []string{"diff", "check"}, "Mostra diferenças locais/remotas sem alterar arquivos", appsync.ModeStatus, false, false),
-		newSyncSubCmd("merge", []string{"run"}, "Sincronização bidirecional 3-vias (padrão)", appsync.ModeMerge, true, true),
-		newSyncSubCmd("push", nil, "Envia listas, configurações, sessões e o que você assistiu para o remoto", appsync.ModePush, false, true),
-		newSyncSubCmd("pull", nil, "Baixa listas, configurações, sessões e o que você assistiu do remoto", appsync.ModePull, false, true),
+		newSyncSubCmd("status", []string{"diff", "check"}, i18n.T("Show the local/remote differences without changing files"), appsync.ModeStatus, false, false),
+		newSyncSubCmd("merge", []string{"run"}, i18n.T("Sync both ways, 3-way (default)"), appsync.ModeMerge, true, true),
+		newSyncSubCmd("push", nil, i18n.T("Send lists, settings, sessions and what you watched to the remote"), appsync.ModePush, false, true),
+		newSyncSubCmd("pull", nil, i18n.T("Get lists, settings, sessions and what you watched from the remote"), appsync.ModePull, false, true),
 	)
 	return cmd
 }
@@ -78,26 +79,26 @@ func newSyncSubCmd(use string, aliases []string, short string, mode appsync.Mode
 }
 
 func bindSyncFlags(cmd *cobra.Command, f *syncCLIOpts, withConflict, withForce bool) {
-	cmd.Flags().StringVarP(&f.remoteDir, "remote", "r", "", "Remoto rclone para sync (padrão: sync_remote ou default_remote/.anicli)")
+	cmd.Flags().StringVarP(&f.remoteDir, "remote", "r", "", i18n.T("rclone remote for the sync (default: sync_remote or default_remote/.anicli)"))
 	if withConflict {
-		cmd.Flags().StringVar(&f.conflict, "conflict", "merge", "Política de conflito: merge, local, remote ou keep-both")
+		cmd.Flags().StringVar(&f.conflict, "conflict", "merge", i18n.T("What wins in a conflict: merge, local, remote or keep-both"))
 	}
-	cmd.Flags().BoolVar(&f.noSettings, "no-settings", false, "Não sincronizar configurações")
-	cmd.Flags().BoolVar(&f.noLists, "no-lists", false, "Não sincronizar listas salvas")
-	cmd.Flags().BoolVar(&f.noSessions, "no-sessions", false, "Não sincronizar sessões (Anitsu / MAL)")
-	cmd.Flags().BoolVar(&f.noWatched, "no-watched", false, "Não sincronizar o que você assistiu")
-	cmd.Flags().BoolVar(&f.noReleases, "no-releases", false, "Não sincronizar os lançamentos esperados")
-	cmd.Flags().BoolVar(&f.noStats, "no-stats", false, "Não sincronizar as estatísticas")
+	cmd.Flags().BoolVar(&f.noSettings, "no-settings", false, i18n.T("Don't sync settings"))
+	cmd.Flags().BoolVar(&f.noLists, "no-lists", false, i18n.T("Don't sync saved lists"))
+	cmd.Flags().BoolVar(&f.noSessions, "no-sessions", false, i18n.T("Don't sync sessions (Anitsu / MAL)"))
+	cmd.Flags().BoolVar(&f.noWatched, "no-watched", false, i18n.T("Don't sync what you watched"))
+	cmd.Flags().BoolVar(&f.noReleases, "no-releases", false, i18n.T("Don't sync the awaited releases"))
+	cmd.Flags().BoolVar(&f.noStats, "no-stats", false, i18n.T("Don't sync statistics"))
 	if withForce {
-		cmd.Flags().BoolVar(&f.force, "force", false, "Sobrescrever destino ignorando aviso de divergência")
+		cmd.Flags().BoolVar(&f.force, "force", false, i18n.T("Overwrite the destination, whatever it diverges"))
 	}
 	if cmd.Name() != "status" {
-		cmd.Flags().BoolVar(&f.dryRun, "dry-run", false, "Simular alterações sem gravar em disco ou enviar")
+		cmd.Flags().BoolVar(&f.dryRun, "dry-run", false, i18n.T("Only tell what would change, without writing or sending anything"))
 	}
-	cmd.Flags().BoolVar(&f.jsonOut, "json", false, "Saída estruturada em JSON")
-	cmd.Flags().BoolVar(&f.askPassword, "ask-password", false, "Perguntar a senha interativamente")
-	cmd.Flags().BoolVar(&f.passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
-	cmd.Flags().StringArrayVar(&f.rcloneFlags, "rclone-flag", nil, "Flag extra repassada ao rclone (repetível)")
+	cmd.Flags().BoolVar(&f.jsonOut, "json", false, i18n.T("Structured output in JSON"))
+	cmd.Flags().BoolVar(&f.askPassword, "ask-password", false, i18n.T("Ask for the password"))
+	cmd.Flags().BoolVar(&f.passwordStdin, "password-stdin", false, i18n.T("Read the password from the first line of stdin"))
+	cmd.Flags().StringArrayVar(&f.rcloneFlags, "rclone-flag", nil, i18n.T("Extra flag given to rclone (repeatable)"))
 }
 
 func runSyncCLI(ctx context.Context, mode appsync.Mode, f syncCLIOpts) error {
@@ -121,7 +122,7 @@ func runSyncCLI(ctx context.Context, mode appsync.Mode, f syncCLIOpts) error {
 		AskInteractive: f.askPassword,
 		FromStdin:      f.passwordStdin,
 		Confirm:        confirmNew,
-		PromptLabel:    "Senha do sync (.tar.enc)",
+		PromptLabel:    i18n.T("Password of the sync (.tar.enc)"),
 	})
 	if err != nil {
 		return err
@@ -158,11 +159,11 @@ func runSyncCLI(ctx context.Context, mode appsync.Mode, f syncCLIOpts) error {
 	printSyncReport(rep)
 	switch _, whyNot := appsync.AutomaticStatus(settings); {
 	case mode == appsync.ModeStatus && whyNot == "":
-		fmt.Println("Sync automático: sim")
+		fmt.Println(i18n.T("Automatic sync: on"))
 	case mode == appsync.ModeStatus:
-		fmt.Println("Sync automático: não, " + whyNot)
+		fmt.Println(i18n.F("Automatic sync: off, %s", whyNot))
 	case was != "" && whyNot == "":
-		fmt.Println("Daqui em diante ele acontece sozinho: ao abrir o aniCLI, depois de mudanças e ao fechar.\nPara desligar: anicli config set auto_sync false")
+		fmt.Println(i18n.T("From now on it happens by itself: as aniCLI opens, after changes and as it closes.\nTo turn it off: anicli config set auto_sync false"))
 	}
 	return nil
 }
@@ -177,12 +178,12 @@ func syncBefore(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	status := newStatusLine(os.Stderr)
-	status.Set("Sincronizando…")
+	status.Set(i18n.T("Syncing…"))
 	_, err := appsync.Automatic(ctx, appsync.AWhile)
 	status.Clear()
 	if err != nil && !errors.Is(err, context.Canceled) {
 		why, _, _ := strings.Cut(err.Error(), "\n")
-		fmt.Fprintf(os.Stderr, "Aviso: não deu para sincronizar, e o que mudou em outro aparelho pode faltar (%s)\n", why)
+		i18n.Fprintf(os.Stderr, "Warning: couldn't sync, so what changed on another device may be missing (%s)\n", why)
 	}
 }
 
@@ -199,11 +200,11 @@ func syncAfter(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	status := newStatusLine(os.Stderr)
-	status.Set("Sincronizando (Ctrl+C deixa para depois)…")
+	status.Set(i18n.T("Syncing (Ctrl+C leaves it for later)…"))
 	_, err := appsync.Automatic(ctx, appsync.Never)
 	status.Clear()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Não deu para sincronizar: fica para a próxima vez.")
+		fmt.Fprintln(os.Stderr, i18n.T("Couldn't sync: it waits for the next time."))
 	}
 }
 
@@ -223,9 +224,9 @@ func keepSynced(ctx context.Context, store *watch.Store, say chan<- string) {
 			return
 		case err != nil && !queue.Retryable(err) && err.Error() != told:
 			told = err.Error()
-			text = "Aviso: sync automático: " + told
+			text = i18n.F("Warning: automatic sync: %s", told)
 		case rep != nil && rep.Brought() != "":
-			text = "Veio de outro aparelho: " + rep.Brought()
+			text = i18n.F("Came from another device: %s", rep.Brought())
 		}
 		if text != "" {
 			select {
@@ -243,11 +244,11 @@ func keepSynced(ctx context.Context, store *watch.Store, say chan<- string) {
 }
 
 func printSyncReport(rep appsync.Report) {
-	statusLabel := "inexistente no remoto"
+	statusLabel := i18n.T("not on the remote")
 	if rep.RemoteExists {
-		statusLabel = "presente no remoto"
+		statusLabel = i18n.T("on the remote")
 		if !rep.RemoteUpdatedAt.IsZero() {
-			statusLabel = rep.RemoteUpdatedAt.Local().Format("02/01/06 15:04")
+			statusLabel = rep.RemoteUpdatedAt.Local().Format(i18n.T("2006-01-02 15:04##short"))
 			if rep.RemoteHost != "" {
 				statusLabel += " (" + rep.RemoteHost + ")"
 			}
@@ -264,11 +265,11 @@ func printSyncReport(rep appsync.Report) {
 	}
 	push, pull, merge, delLoc, delRem, same := rep.SummaryCounts()
 	if rep.DryRun || rep.Mode == appsync.ModeStatus {
-		fmt.Printf("Resumo (preview): push=%d pull=%d merge=%d del-local=%d del-remoto=%d iguais=%d\n",
+		i18n.Printf("Summary (preview): push=%d pull=%d merge=%d del-local=%d del-remote=%d same=%d\n",
 			push, pull, merge, delLoc, delRem, same)
 		return
 	}
-	fmt.Printf("Concluído: localAtualizado=%v remotoEnviado=%v | push=%d pull=%d merge=%d del=%d iguais=%d\n",
+	i18n.Printf("Done: localUpdated=%v remoteSent=%v | push=%d pull=%d merge=%d del=%d same=%d\n",
 		rep.Pulled, rep.Pushed, push, pull, merge, delLoc+delRem, same)
 }
 
@@ -279,7 +280,7 @@ func syncActionBadge(a appsync.ActionKind) string {
 	case appsync.ActionPull:
 		return "[↓ PULL]"
 	case appsync.ActionMerge:
-		return "[⇄ MERG]"
+		return i18n.T("[⇄ MERG]")
 	case appsync.ActionDeleteLocal:
 		return "[- LOC ]"
 	case appsync.ActionDeleteRemote:
@@ -287,6 +288,6 @@ func syncActionBadge(a appsync.ActionKind) string {
 	case appsync.ActionConflict:
 		return "[! CONF]"
 	default:
-		return "[= IGUA]"
+		return i18n.T("[= SAME]")
 	}
 }

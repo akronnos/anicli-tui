@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/childproc"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/traffic"
 	"anicli-tui/internal/transfer"
 )
@@ -113,9 +114,9 @@ func Move(ctx context.Context, target string, opts MoveOptions) error {
 	case err == nil:
 	case ctx.Err() != nil:
 		err = ctx.Err()
-		msg := "Cancelado: nada saiu do lugar"
+		msg := i18n.T("Cancelled: nothing was moved")
 		if m.moved > 0 {
-			msg = fmt.Sprintf("Cancelado: %d arquivo(s) já em %s, o resto onde estava", m.moved, opts.To)
+			msg = i18n.F("Cancelled: %d file(s) already on %s, the rest where it was", m.moved, opts.To)
 		}
 		opts.Tracker.SetStage(transfer.StageCancelled, msg)
 	default:
@@ -125,7 +126,7 @@ func Move(ctx context.Context, target string, opts MoveOptions) error {
 }
 
 func errTwo(f RemoteEntry, remote string) error {
-	return fmt.Errorf("há dois arquivos %s no backup, e em %s só pode ficar um com esse nome: renomeie ou apague um deles antes, no site do serviço ou com o rclone", f.Name, remote)
+	return i18n.Errorf("there are two files %s in the backup, and on %s only one can have that name: rename or delete one of them first, on the service's website or with rclone", f.Name, remote)
 }
 
 type mover struct {
@@ -147,14 +148,14 @@ func (m *mover) move(ctx context.Context, target string) error {
 	t, name := m.Tracker, path.Base(target)
 	at := slices.IndexFunc(BackupRemotes(), func(r string) bool { return trimSlash(r) == trimSlash(strings.TrimSpace(m.To)) })
 	if at < 0 {
-		return fmt.Errorf("%s não é um dos remotos do backup", m.To)
+		return i18n.Errorf("%s isn't one of the backup's remotes", m.To)
 	}
 	m.To = BackupRemotes()[at]
 	if _, _, ok := BackupRemoteOf(target); !ok {
-		return fmt.Errorf("%s não está em nenhum dos remotos do backup", target)
+		return i18n.Errorf("%s isn't on any of the backup's remotes", target)
 	}
 
-	t.SetStage(transfer.StageScanning, fmt.Sprintf("Procurando %s no backup…", name))
+	t.SetStage(transfer.StageScanning, i18n.F("Looking for %s in the backup…", name))
 	look := func() (Found, error) {
 		d := find(ctx, []string{target}, m.DeleteOptions, toMove, true)[0]
 		return d, cmp.Or(ctx.Err(), d.Err)
@@ -165,7 +166,7 @@ func (m *mover) move(ctx context.Context, target string) error {
 	}
 	for place, c := range d.locks() {
 		unlock, err := lockContainer(ctx, place, func() {
-			t.SetStage(transfer.StageScanning, fmt.Sprintf("Esperando outra transferência de %s terminar…", c))
+			t.SetStage(transfer.StageScanning, i18n.F("Waiting for another transfer of %s to end…", c))
 		})
 		if err != nil {
 			return err
@@ -180,7 +181,7 @@ func (m *mover) move(ctx context.Context, target string) error {
 		return err
 	}
 	for _, f := range docs {
-		t.Warn(f.RelPath + " ficou: é um documento do Google, que só existe na conta dele")
+		t.Warn(i18n.F("%s stayed: it is a Google document, which only exists in its account", f.RelPath))
 	}
 	names, sizes, total := make([]string, len(files)), make([]int64, len(files)), int64(0)
 	for i := range files {
@@ -202,12 +203,12 @@ func (m *mover) move(ctx context.Context, target string) error {
 		return err
 	}
 	t.ResetTransferPhase(names, sizes, total)
-	t.SetStage(transfer.StageMoving, fmt.Sprintf("Movendo %s para %s", d.Entry.Name, m.To))
+	t.SetStage(transfer.StageMoving, i18n.F("Moving %s to %s", d.Entry.Name, m.To))
 	m.through = map[string]string{}
 	for _, f := range files {
 		if err := m.file(ctx, f); err != nil {
 			if ctx.Err() == nil {
-				t.UpdateFile(f.RelPath, -1, 0, "erro", err.Error())
+				t.UpdateFile(f.RelPath, -1, 0, "error", err.Error())
 			}
 			return err
 		}
@@ -222,15 +223,15 @@ func (m *mover) move(ctx context.Context, target string) error {
 		// To the trash, always: for good, Google would take what is in the
 		// trash and was in the folder with it.
 		if err := m.rclone(ctx, "--drive-use-trash=true", "rmdirs", dir); err != nil && !isNotFound(err) {
-			t.Warn(fmt.Sprintf("a pasta vazia %s ficou: %v", dir, err))
+			t.Warn(i18n.F("the empty folder %s stayed: %v", dir, err))
 		}
 	}
-	done := fmt.Sprintf("%s já está em %s", d.Entry.Name, m.To)
+	done := i18n.F("%s is already on %s", d.Entry.Name, m.To)
 	if len(files) > 0 {
-		done = fmt.Sprintf("%d arquivo(s) movido(s) para %s", len(files), m.To)
+		done = i18n.F("%d file(s) moved to %s", len(files), m.To)
 	}
 	if len(m.trashed) > 0 {
-		done += "; os originais estão na lixeira de " + strings.Join(m.trashed, " e de ")
+		done += i18n.F("; the originals are in the trash of %s", strings.Join(m.trashed, i18n.T(" and ##of")))
 	}
 	t.SetStage(transfer.StageDone, done)
 	return nil
@@ -256,7 +257,7 @@ func (opts DeleteOptions) sameEnds(ctx context.Context, a, b string, size, upTo 
 		for part, off := range []int64{0, upTo - n} {
 			buf := ends[i][int64(part)*n:][:n]
 			if got, err := src.ReadAtContext(ctx, buf, off); got < len(buf) {
-				return false, fmt.Errorf("comparar os dois %s: %w", path.Base(a), cmp.Or(err, io.ErrUnexpectedEOF))
+				return false, i18n.Errorf("compare the two %s: %w", path.Base(a), cmp.Or(err, io.ErrUnexpectedEOF))
 			}
 		}
 	}
@@ -287,9 +288,9 @@ func hasRoom(ctx context.Context, target string, need int64, opts DeleteOptions)
 	case err != nil || s.Free < 0 || s.Free >= need:
 		return nil
 	case s.Over():
-		return fmt.Errorf("não cabe em %s: ele está acima do limite (%s em uso de %s) e não aceita envios", to, transfer.FormatBytes(s.Used), transfer.FormatBytes(s.Total))
+		return i18n.Errorf("it doesn't fit on %s: it is over its limit (%s in use of %s) and takes no uploads", to, transfer.FormatBytes(s.Used), transfer.FormatBytes(s.Total))
 	}
-	return fmt.Errorf("não cabe em %s: são %s e há %s livres", to, transfer.FormatBytes(need), transfer.FormatBytes(s.Free))
+	return i18n.Errorf("it doesn't fit on %s: it takes %s, and there are %s free", to, transfer.FormatBytes(need), transfer.FormatBytes(s.Free))
 }
 
 func (m *mover) file(ctx context.Context, f moving) error {
@@ -317,27 +318,27 @@ func (m *mover) file(ctx context.Context, f moving) error {
 	case ctx.Err() != nil:
 		return ctx.Err()
 	case terr != nil:
-		return fmt.Errorf("não deu para conferir a cópia de %s em %s, então o original ficou: %w", f.Name, m.To, terr)
+		return i18n.Errorf("couldn't check the copy of %s on %s, so the original stayed: %w", f.Name, m.To, terr)
 	case there.Size != f.Size:
-		return fmt.Errorf("a cópia de %s em %s tem %s e não %s, então o original ficou", f.Name, m.To, transfer.FormatBytes(there.Size), transfer.FormatBytes(f.Size))
+		return i18n.Errorf("the copy of %s on %s has %s and not %s, so the original stayed", f.Name, m.To, transfer.FormatBytes(there.Size), transfer.FormatBytes(f.Size))
 	case isNotFound(nerr): // gone from there, as after a move in place
 		if !f.copied && !f.inPlace() {
-			m.Tracker.Warn(f.RelPath + " saiu de " + remoteOf(f.RemotePath) + " enquanto era copiado: se foi renomeado, agora há dois")
+			m.Tracker.Warn(i18n.F("%s left %s while it was being copied: if it was renamed, there are two now", f.RelPath, remoteOf(f.RemotePath)))
 		}
 		return nil
 	case nerr != nil:
-		return fmt.Errorf("%s foi copiado para %s, mas não deu para conferir o original, que ficou: %w", f.Name, m.To, nerr)
+		return i18n.Errorf("%s was copied to %s, but the original couldn't be checked and stayed: %w", f.Name, m.To, nerr)
 	case !sameFile(now, f.RemoteEntry):
 		// The old one would be read instead of what replaced it.
 		if err := m.rclone(ctx, "--drive-use-trash=true", "deletefile", f.to); err != nil {
-			return fmt.Errorf("%s mudou enquanto era copiado para %s, e a cópia, que é a antiga, não foi apagada: %w", f.Name, m.To, err)
+			return i18n.Errorf("%s changed while it was being copied to %s, and the copy, which is the old one, wasn't deleted: %w", f.Name, m.To, err)
 		}
-		return fmt.Errorf("%s mudou enquanto era copiado para %s: tente de novo", f.Name, m.To)
+		return i18n.Errorf("%s changed while it was being copied to %s: try again", f.Name, m.To)
 	case there.MD5 != "" && now.MD5 != "" && !strings.EqualFold(there.MD5, now.MD5):
-		return fmt.Errorf("%s de %s e o de %s têm o mesmo tamanho, mas conteúdos diferentes (MD5): um deles deve ter defeito. Nada foi apagado: veja qual abre bem e apague o outro, no site do serviço ou com o rclone", f.Name, remoteOf(f.RemotePath), m.To)
+		return i18n.Errorf("%s of %s and the one of %s have the same size, but different contents (MD5): one of them must be damaged. Nothing was deleted: see which one opens well and delete the other, on the service's website or with rclone", f.Name, remoteOf(f.RemotePath), m.To)
 	}
 	if err := m.rclone(ctx, fmt.Sprintf("--drive-use-trash=%t", !m.Forever), "deletefile", f.RemotePath); err != nil && !isNotFound(err) {
-		return fmt.Errorf("%s já está em %s, mas o original não foi apagado de %s: %w", f.Name, m.To, remoteOf(f.RemotePath), err)
+		return i18n.Errorf("%s is already on %s, but the original wasn't deleted from %s: %w", f.Name, m.To, remoteOf(f.RemotePath), err)
 	}
 	if from := remoteOf(f.RemotePath); !m.Forever && !slices.Contains(m.trashed, from) && HasTrash(ctx, from, m.RcloneBin, m.RcloneFlags) {
 		m.trashed = append(m.trashed, from)
@@ -375,18 +376,18 @@ func (m *mover) copy(ctx context.Context, f moving) error {
 	}
 	from := account(f.RemotePath)
 	if m.through[from] == "" && GoogleMayCopy(ctx, f.RemotePath, f.to, m.RcloneBin, m.RcloneFlags) {
-		m.Tracker.SetActivity("O Google está copiando de uma conta para a outra, sem passar por aqui")
+		m.Tracker.SetActivity(i18n.T("Google is copying from one account to the other, without passing through here"))
 		reason, err := m.run(ctx, f, false, "copyto", "--server-side-across-configs")
 		m.Tracker.ClearActivity("")
 		if err == nil || ctx.Err() != nil {
 			return err
 		}
 		if strings.Contains(reason, "notFound") { // which is no failure: hardly any account sees the other
-			reason = fmt.Sprintf("%s não vê a pasta do backup de %s", account(f.to), from)
+			reason = i18n.F("%s can't see the backup folder of %s", account(f.to), from)
 		} else {
-			reason = "o Google não copiou direto (" + reason + ")"
+			reason = i18n.F("Google didn't copy it directly (%s)", reason)
 		}
-		m.through[from] = "Passando por aqui: " + reason
+		m.through[from] = i18n.F("Passing through here: %s", reason)
 	}
 	m.Tracker.SetActivity(m.through[from])
 	return m.transfer(ctx, f, "copyto", "--server-side-across-configs=false")
@@ -409,13 +410,13 @@ func (m *mover) transfer(ctx context.Context, f moving, command, flag string) er
 	case err == nil || ctx.Err() != nil:
 		return err
 	case strings.Contains(reason, "User rate limit exceeded."): // as rclone tells it from that of requests
-		return fmt.Errorf("o Google só aceita uns 750 GiB de envios por dia em cada conta, e a de %s chegou lá: continue amanhã (%s)", m.To, reason)
+		return i18n.Errorf("Google only takes some 750 GiB of uploads a day in each account, and that of %s got there: go on tomorrow (%s)", m.To, reason)
 	case strings.Contains(reason, "storageQuotaExceeded"):
-		return fmt.Errorf("não cabe em %s: %s", m.To, reason)
+		return i18n.Errorf("it doesn't fit on %s: %s", m.To, reason)
 	case strings.Contains(reason, "immutable file modified"):
-		return fmt.Errorf("já há outro %s em %s", f.Name, m.To)
+		return i18n.Errorf("there already is another %s on %s", f.Name, m.To)
 	}
-	return fmt.Errorf("copiar %s para %s: %w (%s)", f.Name, m.To, err, reason)
+	return i18n.Errorf("copy %s to %s: %w (%s)", f.Name, m.To, err, reason)
 }
 
 // run has rclone do it and tells how far it is, and what rclone says if aloud.
@@ -451,7 +452,7 @@ func (m *mover) run(ctx context.Context, f moving, aloud bool, command, flag str
 		return "", err
 	}
 	if err := childproc.Start(cmd); err != nil {
-		return "", fmt.Errorf("iniciar o rclone: %w", err)
+		return "", i18n.Errorf("couldn't start rclone: %w", err)
 	}
 	ended := make(chan struct{})
 	go m.pauseWith(ctx, cmd, ended)
@@ -498,7 +499,7 @@ func (m *mover) follow(f moving, aloud bool, log io.Reader) (last string) {
 // pauseWith stops cmd while the transfer is paused, which rclone can't do, and
 // when players need the network.
 func (m *mover) pauseWith(ctx context.Context, cmd *exec.Cmd, ended <-chan struct{}) {
-	const cant = "Aqui a pausa vale depois do arquivo que está indo"
+	cant := i18n.T("A pause here comes after the file that is on its way")
 	defer m.Tracker.ClearActivity(cant)
 	var turns traffic.Turns
 	childproc.SuspendWhile(cmd, ended, func() bool {

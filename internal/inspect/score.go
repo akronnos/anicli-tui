@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 )
 
 // ScoreBreakdown details each component contributing to the 0-100 quality score.
@@ -21,7 +22,7 @@ type QualityScore struct {
 	Grade     string // S, A, B, C, D
 	Summary   string // concise PT-BR verdict
 	Breakdown ScoreBreakdown
-	Tags      []string // e.g. ["1080p", "HEVC 10-bit", "FLAC", "ASS+Fontes", "PT-BR", "Dual Áudio"]
+	Tags      []string // e.g. ["1080p", "HEVC 10-bit", "FLAC", "ASS+Fonts", "PT-BR", "Dual Audio"]
 }
 
 // Evaluate computes an anime-oriented quality score (0..100) from VideoInfo.
@@ -195,7 +196,7 @@ func Evaluate(info VideoInfo) QualityScore {
 	b.Audio = bestAudioPts
 	if len(audioLangs) >= 2 || len(info.Audio) >= 2 {
 		b.Audio += 2
-		tags = append(tags, "Dual/Multi Áudio")
+		tags = append(tags, i18n.T("Dual/Multi Audio"))
 	}
 	if hasSurround {
 		b.Audio += 1
@@ -245,13 +246,13 @@ func Evaluate(info VideoInfo) QualityScore {
 	}
 	if hasASS && info.FontCount > 0 {
 		b.Subtitles += 2
-		tags = append(tags, "ASS+Fontes")
+		tags = append(tags, i18n.T("ASS+Fonts"))
 	} else if hasASS {
 		tags = append(tags, "ASS")
 	}
 	if info.ChapterCount > 0 {
 		b.Subtitles += 1
-		tags = append(tags, "Capítulos")
+		tags = append(tags, i18n.T("Chapters"))
 	}
 	if b.Subtitles > 15 {
 		b.Subtitles = 15
@@ -266,19 +267,19 @@ func Evaluate(info VideoInfo) QualityScore {
 	switch {
 	case total >= 90:
 		grade = "S"
-		summary = "Excelente (padrão Blu-ray / arquivamento)"
+		summary = i18n.T("Excellent (Blu-ray standard / archival)")
 	case total >= 78:
 		grade = "A"
-		summary = "Muito boa (alta fidelidade)"
+		summary = i18n.T("Very good (high fidelity)")
 	case total >= 64:
 		grade = "B"
-		summary = "Boa (adequada para assistir/arquivar)"
+		summary = i18n.T("Good (fine to watch or archive)")
 	case total >= 48:
 		grade = "C"
-		summary = "Regular (compressão ou recursos limitados)"
+		summary = i18n.T("Fair (compression or limited features)")
 	default:
 		grade = "D"
-		summary = "Baixa (resolução/bitrate/faixas reduzidos)"
+		summary = i18n.T("Low (reduced resolution/bitrate/tracks)")
 	}
 
 	return QualityScore{

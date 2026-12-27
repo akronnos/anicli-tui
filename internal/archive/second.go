@@ -24,6 +24,7 @@ import (
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/filelock"
 	"anicli-tui/internal/host"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
@@ -52,11 +53,11 @@ type SecondOptions struct {
 }
 
 // TooLarge says why a disk doesn't take some files.
-const TooLarge = "o disco não aceita arquivos de mais de 4 GiB (deve ser FAT32; em exFAT ou NTFS, aceitaria)"
+const TooLarge i18n.Text = "the disk takes no files over 4 GiB (it must be FAT32; with exFAT or NTFS it would)"
 
 // ErrAside says that a transfer of many containers stopped to let others go
 // first. It goes on from there when it is run again.
-var ErrAside = errors.New("deu a vez às outras transferências")
+var ErrAside = i18n.Error("let the other transfers go first")
 
 // Trouble is what didn't go well with some of many containers. The others are
 // done.
@@ -81,20 +82,20 @@ func (t *Trouble) Error() string {
 	say := func(what string, names []string) {
 		if n := len(names); n > 0 {
 			if n > 4 {
-				names = append(slices.Clone(names[:3]), fmt.Sprintf("mais %d", n-3))
+				names = append(slices.Clone(names[:3]), i18n.F("%d more", n-3))
 			}
 			out = append(out, what+strings.Join(names, ", "))
 		}
 	}
-	say("com defeito"+t.where+": ", t.Damaged)
-	say("sem espaço para: ", t.NoRoom)
-	say(TooLarge+": ", t.Large)
-	say("na segunda cópia ficou como estava: ", t.Stayed)
+	say(i18n.F("damaged%s: ", t.where), t.Damaged)
+	say(i18n.T("no room for: "), t.NoRoom)
+	say(i18n.T(TooLarge)+": ", t.Large)
+	say(i18n.T("stayed as it was in the second copy: "), t.Stayed)
 	failed := make([]string, len(t.Failed))
 	for i, err := range t.Failed {
 		failed[i] = err.Error()
 	}
-	say("falhou: ", failed)
+	say(i18n.T("failed: "), failed)
 	if t.Did != "" {
 		out = append(out, t.Did)
 	}
@@ -303,7 +304,7 @@ type SecondGoneError struct {
 }
 
 func (e *SecondGoneError) Error() string {
-	return fmt.Sprintf("em %s havia %d contêiner(es) da segunda cópia, e agora não há nenhum: o disco está ligado?", e.Root, e.Containers)
+	return i18n.F("in %s there were %d container(s) of the second copy, and now there is none: is the disk connected?", e.Root, e.Containers)
 }
 
 // LookAtSecond lists what is at the second place root, and remembers it. A disk
@@ -324,8 +325,8 @@ func LookAtSecond(ctx context.Context, root string, anew bool, opts DeleteOption
 	p := &SecondPlace{Root: root, At: time.Now(), files: make(map[string]placed), checked: CheckedFiles()}
 	entries, err := ListRemote(ctx, ListOptions{RemoteDir: root, Recursive: true, IncludeAll: true, Alone: true, Fresh: true, RcloneBin: opts.RcloneBin, RcloneFlags: opts.RcloneFlags})
 	if err != nil && !isNotFound(err) {
-		if err = fmt.Errorf("ver o que há em %s: %w", root, err); local && !transfer.SameDisk(root, filepath.Dir(root)) {
-			err = fmt.Errorf("use uma pasta do disco só para a segunda cópia, como %s, porque nem tudo dá para ler nele: %w", filepath.Join(root, "Anime"), err)
+		if err = i18n.Errorf("see what is in %s: %w", root, err); local && !transfer.SameDisk(root, filepath.Dir(root)) {
+			err = i18n.Errorf("use a folder of the disk just for the second copy, such as %s, as not everything on it can be read: %w", filepath.Join(root, "Anime"), err)
 		}
 		return nil, err
 	}
@@ -356,14 +357,14 @@ func LookAtSecond(ctx context.Context, root string, anew bool, opts DeleteOption
 // now.
 func attached(root string) error {
 	if drive, ok := windowsDrive(root); ok && transfer.SameDisk(root, "/") {
-		return fmt.Errorf("a unidade %s: do Windows não aparece no Linux: com o disco ligado, rode `sudo mkdir -p /mnt/%s && sudo mount -t drvfs %s: /mnt/%s`",
+		return i18n.Errorf("Windows' drive %s: doesn't show in Linux: with the disk connected, run `sudo mkdir -p /mnt/%s && sudo mount -t drvfs %s: /mnt/%s`",
 			strings.ToUpper(drive), drive, strings.ToUpper(drive), drive)
 	}
 	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	if _, err := os.Stat(filepath.Dir(root)); err != nil {
-		return fmt.Errorf("a pasta %s não existe: ligue o disco, ou crie a pasta", filepath.Dir(root))
+		return i18n.Errorf("the folder %s doesn't exist: connect the disk, or create the folder", filepath.Dir(root))
 	}
 	return nil // it is made once something goes there
 }
@@ -375,7 +376,7 @@ func SecondNote(root string) string {
 	if root == "" || IsRcloneRemotePath(root) || runtime.GOOS != "linux" && runtime.GOOS != "android" || !transfer.SameDisk(root, config.DataDir()) {
 		return ""
 	}
-	return fmt.Sprintf("%s fica no mesmo disco que o sistema: se era para ser um disco externo, ele não está montado aí", root)
+	return i18n.F("%s is on the same disk as the system: if it was meant to be an external disk, that isn't mounted there", root)
 }
 
 // windowsDrive tells which drive of Windows p is on, under WSL.
@@ -394,7 +395,7 @@ func CopyToSecond(ctx context.Context, targets []string, opts SecondOptions) err
 	}
 	opts.Tracker.CountAs(transfer.WayMoved)
 	s := &seconder{SecondOptions: opts, through: map[string]string{}, rows: map[string]string{}}
-	s.trouble.where = " já no backup"
+	s.trouble.where = i18n.T(" already in the backup")
 	err := s.run(ctx, targets)
 	if s.changed {
 		RefreshRemoteListings(context.WithoutCancel(ctx))
@@ -403,7 +404,7 @@ func CopyToSecond(ctx context.Context, targets []string, opts SecondOptions) err
 	case err == nil, errors.Is(err, ErrAside):
 	case ctx.Err() != nil:
 		err = ctx.Err()
-		opts.Tracker.SetStage(transfer.StageCancelled, "Cancelado: "+cmp.Or(s.did(), "nada foi copiado"))
+		opts.Tracker.SetStage(transfer.StageCancelled, i18n.F("Cancelled: %s##neutral", cmp.Or(s.did(), i18n.T("nothing was copied"))))
 	default:
 		opts.Tracker.SetError(err)
 	}
@@ -424,7 +425,7 @@ type seconder struct {
 	unseen      int   // files that nobody looked into
 }
 
-var toCopy = purpose{verb: "copiar", order: "copie", anywhere: true, harmless: true}
+var toCopy = purpose{verb: "copy##verb", order: "copy##order", anywhere: true, harmless: true}
 
 // ContainersOf are the containers in d, without what aniCLI keeps for itself.
 func ContainersOf(d Found) []RemoteEntry {
@@ -440,20 +441,20 @@ func (s *seconder) run(ctx context.Context, targets []string) error {
 	t := s.Tracker
 	s.To = cleanPlace(s.To)
 	if s.To == "" {
-		return errors.New("falta dizer onde fica a segunda cópia: `anicli config set second_copy /mnt/d/Anime` ou outro:pasta")
+		return i18n.Error("where the second copy goes is missing: `anicli config set second_copy /mnt/d/Anime`, or other:folder")
 	}
 	if _, _, in := BackupRemoteOf(s.To); in {
-		return fmt.Errorf("%s é do próprio backup: a segunda cópia precisa ficar em outro lugar", s.To)
+		return i18n.Errorf("%s is part of the backup itself: the second copy has to be somewhere else", s.To)
 	}
 	s.local = !IsRcloneRemotePath(s.To)
 	unlock, err := lockContainer(ctx, s.To, func() {
-		t.SetStage(transfer.StageScanning, "Esperando outra cópia para "+s.To+" terminar…")
+		t.SetStage(transfer.StageScanning, i18n.F("Waiting for another copy to %s to end…", s.To))
 	})
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	t.SetStage(transfer.StageScanning, fmt.Sprintf("Vendo o que já há em %s…", s.To))
+	t.SetStage(transfer.StageScanning, i18n.F("Looking at what is already in %s…", s.To))
 	if s.place, err = LookAtSecond(ctx, s.To, s.Anew, s.DeleteOptions); err != nil {
 		return err
 	}
@@ -462,7 +463,7 @@ func (s *seconder) run(ctx context.Context, targets []string) error {
 		t.Warn(note)
 	}
 
-	t.SetStage(transfer.StageScanning, "Procurando no backup o que copiar…")
+	t.SetStage(transfer.StageScanning, i18n.T("Looking in the backup for what to copy…"))
 	var todo []RemoteEntry
 	seen := make(map[string]bool)
 	for _, d := range find(ctx, targets, s.DeleteOptions, toCopy, false) {
@@ -519,7 +520,7 @@ func (s *seconder) run(ctx context.Context, targets []string) error {
 			failed++
 		}
 		if failed == 3 { // the next ones would too
-			s.trouble.Did = strings.Join(nonEmpty(s.did(), fmt.Sprintf("parou aí, com %d por copiar", len(todo)-i-1)), "; ")
+			s.trouble.Did = strings.Join(nonEmpty(s.did(), i18n.F("it stopped there, with %d left to copy", len(todo)-i-1)), "; ")
 			return &s.trouble
 		}
 	}
@@ -527,13 +528,13 @@ func (s *seconder) run(ctx context.Context, targets []string) error {
 		s.trouble.Did = s.did()
 		return &s.trouble
 	}
-	t.SetStage(transfer.StageDone, cmp.Or(s.did(), "nada a copiar"))
+	t.SetStage(transfer.StageDone, cmp.Or(s.did(), i18n.T("nothing to copy")))
 	return nil
 }
 
 func (s *seconder) damaged(f RemoteEntry, defect string) {
 	s.trouble.Damaged = append(s.trouble.Damaged, fmt.Sprintf("%s (%s)", f.Name, defect))
-	s.Tracker.Warn(fmt.Sprintf("%s tem defeito já no backup: %s", f.Name, defect))
+	s.Tracker.Warn(i18n.F("%s is damaged in the backup already: %s", f.Name, defect))
 }
 
 func (s *seconder) fail(c RemoteEntry, err error) {
@@ -558,7 +559,7 @@ func (s *seconder) row(f RemoteEntry) string {
 // passes shows that files aren't copied, and why.
 func (s *seconder) passes(files []RemoteEntry, why string) {
 	for _, f := range files {
-		s.Tracker.UpdateFile(s.row(f), -1, 0, "pulado", why)
+		s.Tracker.UpdateFile(s.row(f), -1, 0, "skipped", why)
 	}
 }
 
@@ -567,24 +568,24 @@ func nonEmpty(all ...string) []string {
 }
 
 func (s *seconder) saying(i, n int, c RemoteEntry) string {
-	what := "Copiando " + c.Name
+	what := i18n.F("Copying %s", c.Name)
 	if n > 1 {
-		what = fmt.Sprintf("Copiando %d de %d: %s", i+1, n, c.Name)
+		what = i18n.F("Copying %d of %d: %s", i+1, n, c.Name)
 	}
-	return what + " para " + s.To
+	return i18n.F("%s to %s", what, s.To)
 }
 
 // did says what was done so far.
 func (s *seconder) did() string {
 	var out []string
 	if s.copied > 0 {
-		out = append(out, fmt.Sprintf("%d contêiner(es) copiado(s) para %s (%s)", s.copied, s.To, transfer.FormatBytes(s.bytes)))
+		out = append(out, i18n.F("%d container(s) copied to %s (%s)", s.copied, s.To, transfer.FormatBytes(s.bytes)))
 	}
 	if s.had > 0 {
-		out = append(out, fmt.Sprintf("%d já estava(m) lá", s.had))
+		out = append(out, i18n.F("%d already there", s.had))
 	}
 	if s.unseen > 0 {
-		out = append(out, fmt.Sprintf("%d arquivo(s) sem conferir por dentro", s.unseen))
+		out = append(out, i18n.F("%d file(s) not looked into", s.unseen))
 	}
 	return strings.Join(out, "; ")
 }
@@ -616,7 +617,7 @@ func (s *seconder) container(ctx context.Context, c RemoteEntry) error {
 	t := s.Tracker
 	for place, name := range (Found{Entry: c}).locks() {
 		unlock, err := lockContainer(ctx, place, func() {
-			t.SetActivity(fmt.Sprintf("Esperando outra transferência de %s terminar…", name))
+			t.SetActivity(i18n.F("Waiting for another transfer of %s to end…", name))
 		})
 		t.SetActivity("")
 		if err != nil {
@@ -635,11 +636,11 @@ func (s *seconder) container(ctx context.Context, c RemoteEntry) error {
 	for i, f := range files {
 		_, rel, ok := BackupRemoteOf(f.RemotePath)
 		if !ok {
-			s.fail(c, fmt.Errorf("%s não está em nenhum dos remotos do backup", f.RemotePath))
+			s.fail(c, i18n.Errorf("%s isn't on any of the backup's remotes", f.RemotePath))
 			return nil
 		}
 		if slices.ContainsFunc(files[:i], func(o RemoteEntry) bool { _, r, _ := BackupRemoteOf(o.RemotePath); return r == rel }) {
-			s.fail(c, errors.New("há dois arquivos com esse nome no backup, e na segunda cópia só pode ficar um: junte-os antes (J na aba Remoto, ou `anicli remote join`)"))
+			s.fail(c, i18n.Error("there are two files with that name in the backup, and the second copy can only have one: join them first (J in the Remote tab, or `anicli remote join`)"))
 			return nil
 		}
 		g := &going{RemoteEntry: f, rel: rel}
@@ -675,7 +676,7 @@ func (s *seconder) container(ctx context.Context, c RemoteEntry) error {
 			}
 		}
 		if known {
-			stays(c.Name, isDamaged, files...)
+			stays(c.Name, i18n.T(isDamaged), files...)
 			return nil
 		}
 		if !s.Replace {
@@ -699,7 +700,7 @@ func (s *seconder) container(ctx context.Context, c RemoteEntry) error {
 	}
 	if !s.fits(ctx, todo, need) {
 		s.trouble.NoRoom = append(s.trouble.NoRoom, fmt.Sprintf("%s (%s)", c.Name, transfer.FormatBytes(need)))
-		s.passes(files, "não cabe")
+		s.passes(files, i18n.T("doesn't fit"))
 		return nil
 	}
 
@@ -707,7 +708,7 @@ func (s *seconder) container(ctx context.Context, c RemoteEntry) error {
 	for _, g := range todo {
 		if err := s.file(ctx, g); err != nil {
 			if ctx.Err() == nil && !errors.Is(err, ErrAside) {
-				t.UpdateFile(s.row(g.RemoteEntry), -1, 0, "erro", err.Error())
+				t.UpdateFile(s.row(g.RemoteEntry), -1, 0, "error", err.Error())
 			}
 			return err
 		}
@@ -719,7 +720,7 @@ func (s *seconder) container(ctx context.Context, c RemoteEntry) error {
 				return err
 			}
 		}
-		stays(c.Name, isDamaged, files...)
+		stays(c.Name, i18n.T(isDamaged), files...)
 		return nil
 	}
 	settled := false
@@ -728,7 +729,7 @@ func (s *seconder) container(ctx context.Context, c RemoteEntry) error {
 			if err := s.remove(ctx, g.to); err != nil {
 				return err
 			}
-			stays(g.Name, isDamaged, g.RemoteEntry)
+			stays(g.Name, i18n.T(isDamaged), g.RemoteEntry)
 			continue
 		}
 		if err := s.settle(ctx, g); err != nil {
@@ -738,7 +739,7 @@ func (s *seconder) container(ctx context.Context, c RemoteEntry) error {
 	}
 	for _, f := range stale { // what is in them came with the others
 		if err := s.remove(ctx, f.RemotePath); err != nil {
-			return fmt.Errorf("a segunda cópia não precisa mais de %s, e não deu para apagar: %w", f.Name, err)
+			return i18n.Errorf("the second copy doesn't need %s any more, and it couldn't be deleted: %w", f.Name, err)
 		}
 		delete(s.place.files, f.RelPath)
 		s.place.save()
@@ -754,7 +755,7 @@ func (s *seconder) at(rel string) string { return transfer.JoinRclonePath(s.To, 
 
 func some(names []string) string {
 	if n := len(names); n > 3 {
-		return strings.Join(names[:2], ", ") + fmt.Sprintf(" e mais %d", n-2)
+		return strings.Join(names[:2], ", ") + i18n.F(" and %d more", n-2)
 	}
 	return strings.Join(names, ", ")
 }
@@ -810,9 +811,9 @@ func (s *seconder) date(ctx context.Context, target string, mod time.Time) int64
 
 // errBroken is that of a container of the backup that isn't whole, going by its
 // index, or that has another password.
-var errBroken = errors.New("o índice dele no backup está incompleto, ou ele tem outra senha")
+var errBroken = i18n.Error("its index in the backup is incomplete, or it has another password")
 
-const isDamaged, isLocked = "o do backup tem defeito", "o do backup não abre com esta senha"
+const isDamaged, isLocked i18n.Text = "the backup's is damaged", "the backup's can't be opened with this password"
 
 // look reads files of such a container to their end, and tells why they are
 // better not copied over what is there.
@@ -825,7 +826,7 @@ func (s *seconder) look(ctx context.Context, files []RemoteEntry) (why string, e
 		if ok, err := opensWith(ctx, f, s.Password, s.DeleteOptions); err != nil {
 			return "", err
 		} else if !ok {
-			why = cmp.Or(why, isLocked)
+			why = cmp.Or(why, i18n.T(isLocked))
 			continue
 		}
 		found, err := c.file(ctx, f, s.row(f))
@@ -837,7 +838,7 @@ func (s *seconder) look(ctx context.Context, files []RemoteEntry) (why string, e
 		}
 		if found.Defect != "" {
 			s.damaged(f, found.Defect)
-			why = isDamaged
+			why = i18n.T(isDamaged)
 		}
 	}
 	if why == "" {
@@ -851,9 +852,9 @@ func (s *seconder) look(ctx context.Context, files []RemoteEntry) (why string, e
 // only the second place has.
 func (s *seconder) more(ctx context.Context, c RemoteEntry, stale []placed) (string, error) {
 	if s.Password == "" {
-		return "sem a senha não dá para ver se ela tem mais", nil
+		return i18n.T("without the password there is no telling whether it has more"), nil
 	}
-	const looking = "Vendo se a segunda cópia não tem mais do que o backup…"
+	looking := i18n.T("Looking whether the second copy has more than the backup…")
 	s.Tracker.SetActivity(looking)
 	defer s.Tracker.ClearActivity(looking)
 	peek := func(files []RemoteEntry) (*ArchiveIndex, error) {
@@ -868,7 +869,7 @@ func (s *seconder) more(ctx context.Context, c RemoteEntry, stale []placed) (str
 	case broken(err) || err == nil && (len(now.Warnings) > 0 || !complete(now)):
 		return "", errBroken
 	case err != nil:
-		return "", fmt.Errorf("ler o índice dele no backup, para saber se a segunda cópia não tem mais: %w", err)
+		return "", i18n.Errorf("read its index in the backup, to know whether the second copy has more: %w", err)
 	}
 	size := make(map[string]int64)
 	for _, e := range now.Entries {
@@ -888,11 +889,11 @@ func (s *seconder) more(ctx context.Context, c RemoteEntry, stale []placed) (str
 	before, err := peek(theirs)
 	switch {
 	case broken(err):
-		return "a de lá está incompleta ou tem outra senha", nil
+		return i18n.T("the one there is incomplete or has another password"), nil
 	case err != nil:
-		return "", fmt.Errorf("ler o índice dele na segunda cópia: %w", err)
+		return "", i18n.Errorf("read its index in the second copy: %w", err)
 	case len(before.Warnings) > 0:
-		return "lá, " + before.Warnings[0], nil
+		return i18n.F("there, %s", before.Warnings[0]), nil
 	}
 	var only, other []string
 	for _, e := range before.Entries {
@@ -907,12 +908,12 @@ func (s *seconder) more(ctx context.Context, c RemoteEntry, stale []placed) (str
 	}
 	var has []string
 	if len(only) > 0 {
-		has = append(has, "só ela tem "+some(only))
+		has = append(has, i18n.F("only it has %s", some(only)))
 	}
 	if len(other) > 0 {
-		has = append(has, "ela tem outra versão de "+some(other))
+		has = append(has, i18n.F("it has another version of %s", some(other)))
 	}
-	return strings.Join(has, ", e "), nil
+	return strings.Join(has, i18n.T(", and ")), nil
 }
 
 // fits reports whether need bytes fit at the second place, of which some may
@@ -966,12 +967,12 @@ func (s *seconder) file(ctx context.Context, g *going) error {
 			break
 		}
 		if err := s.remove(ctx, g.to); err != nil {
-			return fmt.Errorf("veio com defeito, e não deu para apagar %s: %w", g.to, err)
+			return i18n.Errorf("it came damaged, and %s couldn't be deleted: %w", g.to, err)
 		}
 		if again {
-			return errors.New("o que veio não é o que o serviço diz ter (MD5), duas vezes seguidas: tente mais tarde")
+			return i18n.Error("what came isn't what the service says it has (MD5), twice in a row: try later")
 		}
-		s.Tracker.Warn(g.Name + " veio com defeito, então precisou vir de novo")
+		s.Tracker.Warn(i18n.F("%s came damaged, so it had to come again", g.Name))
 	}
 	s.bytes += g.Size
 	if g.found.Defect != "" {
@@ -1009,10 +1010,10 @@ func (s *seconder) settle(ctx context.Context, g *going) error {
 		s.changed = true
 		if g.to != dest {
 			if err := s.remove(ctx, dest); err != nil {
-				return fmt.Errorf("apagar o antigo da segunda cópia: %w", err)
+				return i18n.Errorf("delete the old one from the second copy: %w", err)
 			}
 			if err := s.rename(ctx, g.to, dest); err != nil {
-				return fmt.Errorf("o novo está inteiro em %s, mas não ficou com o nome dele: %w", path.Base(g.to), err)
+				return i18n.Errorf("the new one is whole in %s, but didn't get its name: %w", path.Base(g.to), err)
 			}
 		}
 	}
@@ -1084,7 +1085,7 @@ func (s *seconder) send(ctx context.Context, g *going) error {
 		if err := s.direct(ctx, g); err == nil || ctx.Err() != nil {
 			return cmp.Or(ctx.Err(), err)
 		}
-		s.through[from] = "Passando por aqui: o Google não copiou direto"
+		s.through[from] = i18n.T("Passing through here: Google didn't copy it directly")
 	}
 	s.Tracker.SetActivity(s.through[from])
 	src, err := OpenRemoteStreamSource(ctx, g.RemotePath, s.RcloneBin, s.RcloneFlags, g.Size)
@@ -1131,7 +1132,7 @@ func (r *rowProgress) Write(p []byte) (int, error) {
 // direct has Google copy g from one account to the other by itself. Nobody
 // looks into it then, but Google tells whether the copy is the same.
 func (s *seconder) direct(ctx context.Context, g *going) error {
-	const doing = "O Google está copiando direto, sem passar por aqui"
+	doing := i18n.T("Google is copying it directly, without passing through here")
 	s.Tracker.SetActivity(doing)
 	defer s.Tracker.ClearActivity(doing)
 	m := mover{MoveOptions: MoveOptions{DeleteOptions: s.DeleteOptions, To: s.To, DriveChunkSize: s.DriveChunkSize, Tracker: s.Tracker}}
@@ -1142,7 +1143,7 @@ func (s *seconder) direct(ctx context.Context, g *going) error {
 	}
 	there, err := m.stat(ctx, g.to, withMD5...)
 	if err == nil && there.Size != g.Size {
-		err = fmt.Errorf("a cópia tem %s e não %s", transfer.FormatBytes(there.Size), transfer.FormatBytes(g.Size))
+		err = i18n.Errorf("the copy has %s and not %s", transfer.FormatBytes(there.Size), transfer.FormatBytes(g.Size))
 	}
 	g.found = Finding{MD5: there.MD5}
 	return err

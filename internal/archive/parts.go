@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
@@ -246,7 +247,7 @@ func peekWithParts(ctx context.Context, target string, opts PeekOptions, listed 
 		return nil, ctx.Err()
 	}
 	if err != nil {
-		base.Warnings = append(base.Warnings, fmt.Sprintf("não deu para ver se %s tem mais partes: %v", base.Name, err))
+		base.Warnings = append(base.Warnings, i18n.F("couldn't see whether %s has more parts: %v", base.Name, err))
 	}
 	if len(files) == 0 {
 		return base, nil
@@ -278,7 +279,7 @@ func peekWithParts(ctx context.Context, target string, opts PeekOptions, listed 
 		case err == nil, errors.Is(err, crypto.ErrInvalidPadding), errors.Is(err, crypto.ErrInvalidHeader):
 			// One bad file, such as an upload cut short, must not take the
 			// rest of the backup with it.
-			warnings = append(warnings, f.Name+" ficou de fora: está incompleto ou tem outra senha")
+			warnings = append(warnings, i18n.F("%s was left out: it is incomplete or has another password", f.Name))
 		default:
 			return nil, fmt.Errorf("%s: %w", f.Name, err)
 		}
@@ -402,7 +403,7 @@ func openContainer(ctx context.Context, target string, opts containerOptions) (*
 	return c, nil
 }
 
-var errContainerChanged = errors.New("o contêiner mudou durante a abertura; tente novamente")
+var errContainerChanged = i18n.Error("the container changed while it was being opened; try again")
 
 // usable reports whether idx has the keys to read its files, which an index
 // decoded from JSON lacks.

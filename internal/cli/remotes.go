@@ -12,22 +12,24 @@ import (
 
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 )
 
 func newRemotesCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "remotes",
-		Aliases: []string{"remotos"},
-		Short:   "Mostra e muda os remotos em que o backup está (mais de um soma o espaço)",
-		Long: "O backup pode ficar em vários remotos do rclone, para somar o espaço deles: outra\n" +
-			"conta, outro serviço ou outra pasta. Todos têm a mesma estrutura (0-9, Letra A..Z)\n" +
-			"e aparecem juntos na aba Remoto, na biblioteca e em `anicli remote ls`.\n\n" +
-			"  - Um anime novo vai para o remoto padrão.\n" +
-			"  - O que falta de um anime que já está no backup vai para onde ele está.\n" +
-			"  - --remote (ou o destino na janela de envio) escolhe outro só para aquele envio;\n" +
-			"    as partes de um anime podem ficar em remotos diferentes e abrem como uma só.\n" +
-			"  - `anicli remote move` leva um anime que já está no backup para outro remoto.\n\n" +
-			"Os remotos precisam existir no rclone (`rclone config`).",
+		Use:   "remotes",
+		Short: i18n.T("Show and change the remotes that the backup is on (more than one adds up their space)"),
+		Long: i18n.T("The backup can be on several rclone remotes, to add up their space: another account,\n" +
+			"another service or another folder. They all have the same structure (0-9, Letra A..Z)\n" +
+			"and are shown together in the Remote tab, in the library and in `anicli remote ls`.\n" +
+			"\n" +
+			"  - A new anime goes to the default remote.\n" +
+			"  - What an anime of the backup lacks goes to where it is.\n" +
+			"  - --remote (or the destination in the upload window) picks another for that upload\n" +
+			"    alone; the parts of an anime can be on different remotes and open as one.\n" +
+			"  - `anicli remote move` takes an anime of the backup to another remote.\n" +
+			"\n" +
+			"The remotes have to exist in rclone (`rclone config`)."),
 		Example: "  anicli remotes\n" +
 			"  anicli remotes add gdrive2:Animes\n" +
 			"  anicli remotes default gdrive2:Animes\n" +
@@ -39,7 +41,7 @@ func newRemotesCmd() *cobra.Command {
 				return err
 			}
 			if s.DefaultRemote == "" {
-				fmt.Fprintln(cmd.OutOrStdout(), "Nenhum remoto configurado: `anicli remotes add gdrive:Animes`")
+				fmt.Fprintln(cmd.OutOrStdout(), i18n.T("No remote is set: `anicli remotes add gdrive:Animes`"))
 				return nil
 			}
 			printRemotes(cmd.Context(), cmd.OutOrStdout(), s)
@@ -48,7 +50,7 @@ func newRemotesCmd() *cobra.Command {
 	}
 	change := func(use, short, done string, aliases []string, apply func(*config.Settings, string) error) *cobra.Command {
 		return &cobra.Command{
-			Use:     use + " <remoto:pasta>",
+			Use:     i18n.F("%s <remote:folder>", use),
 			Aliases: aliases,
 			Short:   short,
 			Args:    cobra.ExactArgs(1),
@@ -66,16 +68,16 @@ func newRemotesCmd() *cobra.Command {
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), done+"\n", args[0])
 				if s.DefaultRemote != "" {
-					fmt.Fprintf(cmd.OutOrStdout(), "Padrão: %s\n", s.DefaultRemote)
+					i18n.Fprintf(cmd.OutOrStdout(), "Default: %s\n", s.DefaultRemote)
 				}
 				if s.SyncRemote != "" && s.SyncRemote != sync {
-					fmt.Fprintf(cmd.OutOrStdout(), "O sync continua em %s (muda com `anicli config set sync_remote`).\n", s.SyncRemote)
+					i18n.Fprintf(cmd.OutOrStdout(), "The sync stays on %s (change it with `anicli config set sync_remote`).\n", s.SyncRemote)
 				}
 				return nil
 			},
 		}
 	}
-	add := change("add", "Põe mais um remoto no backup", "%s agora faz parte do backup.", nil, (*config.Settings).AddRemote)
+	add := change("add", i18n.T("Add one more remote to the backup"), i18n.T("%s is now part of the backup."), nil, (*config.Settings).AddRemote)
 	save := add.RunE
 	add.RunE = func(cmd *cobra.Command, args []string) error {
 		s, _ := config.Load()
@@ -87,14 +89,14 @@ func newRemotesCmd() *cobra.Command {
 			return err
 		}
 		if err != nil && !archive.IsRemoteNotFound(err) {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Aviso: ele não respondeu agora: %v\n", err)
+			i18n.Fprintf(cmd.ErrOrStderr(), "Warning: it didn't answer just now: %v\n", err)
 		}
 		return nil
 	}
 	cmd.AddCommand(
 		add,
-		change("rm", "Tira um remoto do backup (os arquivos continuam lá)", "%s não faz mais parte do backup; os arquivos continuam lá.", []string{"remove", "del"}, (*config.Settings).RemoveRemote),
-		change("default", "Escolhe para onde vão os animes novos", "Os animes novos vão para %s.", []string{"padrao"}, (*config.Settings).SetDefaultRemote),
+		change("rm", i18n.T("Take a remote off the backup (its files stay there)"), i18n.T("%s isn't part of the backup any more; its files stay there."), []string{"remove", "del"}, (*config.Settings).RemoveRemote),
+		change("default", i18n.T("Pick where new anime go"), i18n.T("New anime go to %s."), nil, (*config.Settings).SetDefaultRemote),
 	)
 	return cmd
 }
@@ -111,9 +113,9 @@ func printRemotes(ctx context.Context, out io.Writer, s config.Settings) {
 			space, err := archive.RemoteSpace(ctx, r, s.RcloneBin, s.RcloneFlags)
 			switch {
 			case errors.Is(err, context.DeadlineExceeded), ctx.Err() != nil:
-				room[i] = "não respondeu"
+				room[i] = i18n.T("didn't answer")
 			case err != nil:
-				room[i] = "espaço livre desconhecido"
+				room[i] = i18n.T("the free space is unknown")
 			default:
 				room[i] = space.String()
 			}
@@ -128,6 +130,6 @@ func printRemotes(ctx context.Context, out io.Writer, s config.Settings) {
 		fmt.Fprintf(out, "%s %-32s %s\n", mark, r, room[i])
 	}
 	if len(remotes) > 1 {
-		fmt.Fprintln(out, "(* padrão: recebe os animes novos)")
+		fmt.Fprintln(out, i18n.T("(* default: gets the new anime)"))
 	}
 }

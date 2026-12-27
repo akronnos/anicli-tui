@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/termimg"
 )
 
@@ -122,7 +123,7 @@ func (c *covered) Seek(off int64, whence int) (int64, error) {
 		off += c.size + Room
 	}
 	if off < 0 {
-		return 0, errors.New("offset negativo")
+		return 0, i18n.Error("negative offset")
 	}
 	c.pos = off
 	return off, nil

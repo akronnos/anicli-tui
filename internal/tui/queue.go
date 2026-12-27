@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"slices"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/queue"
 	"anicli-tui/internal/tally"
 	"anicli-tui/internal/traffic"
@@ -92,7 +92,7 @@ func (m *Model) keep(j queue.Job) queue.Job {
 	}
 	added, err := m.queue.Add(j)
 	if err != nil {
-		m.setToast("Fila: não deu para guardar "+j.Label+" para depois de fechar: "+err.Error(), true)
+		m.setToast(i18n.F("Queue: couldn't keep %s for after closing: %s", j.Label, err), true)
 		return j
 	}
 	return added
@@ -106,7 +106,7 @@ func (m *Model) shelve(j queue.Job) *TransferJob {
 	m.jobsMu.Lock()
 	tj.left = true
 	m.jobsMu.Unlock()
-	tj.Tracker.SetStage(transfer.StageIdle, "Falta a senha")
+	tj.Tracker.SetStage(transfer.StageIdle, i18n.T("The password is missing"))
 	return tj
 }
 
@@ -256,28 +256,28 @@ func (m *Model) offerLeft() {
 		m.jobsMu.Lock()
 		tj.left = true
 		m.jobsMu.Unlock()
-		msg := "Ficou da última vez"
+		msg := i18n.T("Left from last time")
 		if j.Failed() {
-			msg += " · falhou: " + j.Error
+			msg += i18n.F(" · failed: %s", j.Error)
 		}
 		tj.Tracker.SetStage(transfer.StageIdle, msg)
 		jobs[i] = tj
 	}
-	lines := []string{fmt.Sprintf("%d transferência(s) ficaram pela metade da última vez:", len(left))}
+	lines := []string{i18n.F("%d transfer(s) were left unfinished last time:", len(left))}
 	for i, j := range left {
 		if i == 4 && len(left) > 5 {
-			lines = append(lines, fmt.Sprintf("… e mais %d", len(left)-4))
+			lines = append(lines, i18n.F("… and %d more", len(left)-4))
 			break
 		}
 		lines = append(lines, "• "+j.Label)
 	}
-	lines = append(lines, "", "Elas continuam de onde pararam: o que já foi feito é pulado.",
-		"Depois: ficam na aba 8, onde r retoma e x descarta.")
+	lines = append(lines, "", i18n.T("They go on from where they stopped: what was done is skipped."),
+		i18n.T("Later: they stay in tab 8, where r resumes and x discards."))
 	m.openConfirm(confirmState{
-		title:    "Retomar transferências?",
+		title:    i18n.T("Resume transfers?"),
 		lines:    lines,
-		yesLabel: "Retomar",
-		noLabel:  "Depois",
+		yesLabel: i18n.T("Resume"),
+		noLabel:  i18n.T("Later"),
 		focusYes: true,
 		onYes: func() tea.Cmd {
 			m.retry(jobs)
@@ -328,7 +328,7 @@ func (m *Model) retryJob(old *TransferJob, manual bool) {
 		got, err := m.queue.Claim(spec.ID)
 		switch {
 		case err != nil:
-			m.setToast("Fila: "+err.Error(), true)
+			m.setToast(i18n.F("Queue: %s", err), true)
 		case len(got) == 1:
 			spec.Owner = got[0].Owner
 		default: // another aniCLI has it, or it was dropped
@@ -336,7 +336,7 @@ func (m *Model) retryJob(old *TransferJob, manual bool) {
 				m.jobsMu.Lock()
 				old.Done, old.left = true, false
 				m.jobsMu.Unlock()
-				old.Tracker.SetStage(transfer.StageCancelled, "Outro aniCLI já está com esta transferência")
+				old.Tracker.SetStage(transfer.StageCancelled, i18n.T("Another aniCLI already has this transfer"))
 				return
 			}
 			spec.ID = ""
@@ -363,7 +363,7 @@ func (m *Model) retryJob(old *TransferJob, manual bool) {
 	}
 	nj := m.queueSaved(at, spec, pass, src, nil)
 	if !manual {
-		nj.Tracker.Warn(fmt.Sprintf("Tentativa %d de %d: a anterior falhou (%s)", spec.Attempts+1, len(queue.Delays)+1, spec.Error))
+		nj.Tracker.Warn(i18n.F("Try %d of %d: the last one failed (%s)", spec.Attempts+1, len(queue.Delays)+1, spec.Error))
 	}
 }
 
@@ -372,19 +372,19 @@ func (m *Model) retryJob(old *TransferJob, manual bool) {
 func (m *Model) jobNote(j *TransferJob, now time.Time) string {
 	switch {
 	case j.Running && !j.Done && !j.Tracker.IsPaused() && traffic.StandingBack():
-		return "Devagar: o player espera dados"
+		return i18n.T("Slowly: the player waits for data")
 	case j.saved == nil || j.Running:
 		return ""
 	case j.saved.NoRoom && (j.left || j.Done && j.Tracker.Snapshot().Stage == transfer.StageError):
-		return "Fica guardada: r traz o que couber · x descarta"
+		return i18n.T("It is kept: r brings what fits · x discards")
 	case j.saved.Gone && j.Done && j.Tracker.Snapshot().Stage == transfer.StageError:
-		return "Fica guardada: com o disco ligado, r tenta de novo · x descarta"
+		return i18n.T("It is kept: with the disk connected, r tries again · x discards")
 	case j.left:
-		return "Não começa sozinha: r retoma · x descarta"
+		return i18n.T("It doesn't start by itself: r resumes · x discards")
 	case !j.Done && !j.retryAt.IsZero():
-		return fmt.Sprintf("↻ Nova tentativa %s (%d de %d) · r tenta agora", soon(j.retryAt.Sub(now)), j.saved.Attempts, len(queue.Delays))
+		return i18n.F("↻ Next try %s (%d of %d) · r tries now", soon(j.retryAt.Sub(now)), j.saved.Attempts, len(queue.Delays))
 	case j.Done && j.Tracker.Snapshot().Stage == transfer.StageError:
-		return "Fica guardada: r tenta de novo · x descarta"
+		return i18n.T("It is kept: r tries again · x discards")
 	}
 	return ""
 }
@@ -392,11 +392,11 @@ func (m *Model) jobNote(j *TransferJob, now time.Time) string {
 func soon(d time.Duration) string {
 	switch {
 	case d < 5*time.Second:
-		return "agora"
+		return i18n.T("now")
 	case d < time.Minute:
-		return fmt.Sprintf("em %d s", int(d.Seconds()))
+		return i18n.F("in %d s", int(d.Seconds()))
 	}
-	return fmt.Sprintf("em %d min", int(d.Minutes()+0.99))
+	return i18n.F("in %d min", int(d.Minutes()+0.99))
 }
 
 // queuePassState asks for the password of transfers that were sent with
@@ -411,7 +411,7 @@ func (m *Model) openQueuePass(jobs []*TransferJob) {
 	in := textinput.New()
 	in.EchoMode = textinput.EchoPassword
 	in.EchoCharacter = '•'
-	in.Placeholder = "Senha do .tar.enc"
+	in.Placeholder = i18n.T("Password of the .tar.enc")
 	in.Focus()
 	m.queuePass = queuePassState{jobs: jobs, in: in}
 	m.modal = ModalQueuePass
@@ -422,12 +422,12 @@ func (m *Model) handleQueuePassKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
 		m.modal = ModalNone
-		m.setToast("Ficam na aba 8 Transf.: r retoma, x descarta", false)
+		m.setToast(i18n.T("They stay in tab 8 Transf.: r resumes, x discards"), false)
 		return m, nil
 	case "enter":
 		pass := q.in.Value()
 		if pass == "" {
-			m.setToast("Digite a senha (ou Esc para deixar para depois)", true)
+			m.setToast(i18n.T("Type the password (or Esc to leave it for later)"), true)
 			return m, nil
 		}
 		m.modal = ModalNone
@@ -447,9 +447,9 @@ func (m *Model) handleQueuePassKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *Model) viewQueuePassModal(w, h, boxW, innerW int) string {
 	q := &m.queuePass
-	title, why, does := "Senha para retomar", fmt.Sprintf("%d transferência(s) foram enviadas com uma senha digitada na hora, que o aniCLI não guarda. Digite-a de novo para retomar:", len(q.jobs)), "Retomar"
+	title, why, does := i18n.T("Password to resume"), i18n.F("%d transfer(s) were sent with a password typed in, which aniCLI doesn't keep. Type it again to resume:", len(q.jobs)), i18n.T("Resume")
 	if q.why != "" {
-		title, why, does = "Senha dos contêineres", q.why, "Continuar"
+		title, why, does = i18n.T("Password of the containers"), q.why, i18n.T("Go on")
 	}
 	lines := []string{why, ""}
 	for _, j := range q.jobs {
@@ -457,7 +457,7 @@ func (m *Model) viewQueuePassModal(w, h, boxW, innerW int) string {
 	}
 	q.in.Width = max(8, innerW-4)
 	lines = append(lines, "", q.in.View())
-	return m.renderScrollableModal(w, h, boxW, title, lines, "↵ "+does+" · Esc Depois", -1)
+	return m.renderScrollableModal(w, h, boxW, title, lines, i18n.F("↵ %s · Esc Later", does), -1)
 }
 
 // quitting counts the transfers that closing stops: the kept ones go on

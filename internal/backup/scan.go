@@ -20,6 +20,7 @@ import (
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/transfer"
 )
 
@@ -244,13 +245,13 @@ func Scan(ctx context.Context, opts Options) (cs []Container, warning string, er
 // read lists the videos inside a container, or alone in just that file of it.
 func read(ctx context.Context, target string, size int64, alone bool, opts Options, onFound func(files int)) ([]File, error) {
 	if opts.Password == "" {
-		return nil, errors.New("falta a senha")
+		return nil, i18n.Error("the password is missing")
 	}
 	idx, err := archive.Peek(ctx, target, archive.PeekOptions{Password: opts.Password, RcloneBin: opts.RcloneBin, RcloneFlags: opts.RcloneFlags, KnownSize: size, Once: true, Alone: alone,
 		OnEntry: func(n int, _ crypto.TarEntryMeta) { onFound(n) }})
 	switch {
 	case errors.Is(err, crypto.ErrInvalidPadding), errors.Is(err, crypto.ErrInvalidHeader):
-		return nil, errors.New("outra senha, ou o arquivo está incompleto")
+		return nil, i18n.Error("another password, or the file is incomplete")
 	case err != nil:
 		return nil, err
 	}

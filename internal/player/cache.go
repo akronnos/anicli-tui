@@ -2,9 +2,10 @@ package player
 
 import (
 	"context"
-	"errors"
 	"io"
 	"sync"
+
+	"anicli-tui/internal/i18n"
 )
 
 // DefaultCacheBytes is how much of the recently served media a session keeps
@@ -184,14 +185,14 @@ func (r *cachedReadSeeker) Seek(offset int64, whence int) (int64, error) {
 		next += r.pos
 	case io.SeekEnd:
 		if r.size < 0 {
-			return 0, errors.New("tamanho desconhecido para SeekEnd")
+			return 0, i18n.Error("unknown size for SeekEnd")
 		}
 		next += r.size
 	default:
-		return 0, errors.New("whence inválido")
+		return 0, i18n.Error("invalid whence")
 	}
 	if next < 0 {
-		return 0, errors.New("offset negativo")
+		return 0, i18n.Error("negative offset")
 	}
 	r.pos = next
 	return next, nil

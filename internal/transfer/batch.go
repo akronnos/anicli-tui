@@ -1,11 +1,11 @@
 package transfer
 
 import (
-	"fmt"
 	"path/filepath"
 	"sync"
 	"syscall"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 )
 
@@ -69,9 +69,9 @@ func (o ReencodeOptions) WatchRest(dir string, t *Tracker, left func() (videos, 
 		switch {
 		case why == "":
 		case sure:
-			why = "não cabe tudo" + why
+			why = i18n.F("not everything fits%s", why)
 		default:
-			why = "talvez não caiba tudo" + why
+			why = i18n.F("maybe not everything fits%s", why)
 		}
 		t.Caution(why)
 		return nil
@@ -245,9 +245,9 @@ func (b *Batch) CheckIn(room Room) (warning string, err error) {
 	case why == "":
 		return "", nil
 	case sure:
-		return "", fullError("não cabe" + why)
+		return "", fullError(i18n.F("it doesn't fit%s", why))
 	default:
-		return "talvez não caiba" + why, nil
+		return i18n.F("maybe it doesn't fit%s", why), nil
 	}
 }
 
@@ -289,26 +289,27 @@ func (b *Batch) short(made int64) string {
 
 // asks says what the batch wants of the disk, and what helps.
 func (b *Batch) asks(need int64, room Room) string {
-	who, much := "o re-encode", "pelo menos"
+	who, much := i18n.T("the re-encode"), i18n.T("at least")
 	if b.Merge {
-		who = "a mesclagem"
+		who = i18n.T("the merge")
 	}
 	known := b.ratio() > 0
 	switch {
-	case known && b.in+b.size > 0:
-		much = "ainda cerca de"
 	case known:
-		much = "cerca de"
+		much = i18n.T("about")
 	}
 	dir, what, hint := b.Dir, "", ""
 	if !b.Final {
-		dir, what = filepath.Dir(b.Dir), " temporários"
-		hint = "; temp_dir (--temp-dir) muda de disco"
+		dir, what = filepath.Dir(b.Dir), i18n.T(" of temporary files")
+		hint = i18n.T("; temp_dir (--temp-dir) changes the disk")
 		if known && !b.Moved {
-			hint = "; temp_remote (--temp-remote) guarda os prontos no remoto, e temp_dir (--temp-dir) muda de disco"
+			hint = i18n.T("; temp_remote (--temp-remote) keeps the finished ones on the remote, and temp_dir (--temp-dir) changes the disk")
 		}
 	}
-	return fmt.Sprintf("%s pede %s %s%s em %s e %s%s", who, much, FormatBytes(need), what, dir, room, hint)
+	if known && b.in+b.size > 0 {
+		return i18n.F("%s still takes about %s%s in %s, and %s%s", who, FormatBytes(need), what, dir, room, hint)
+	}
+	return i18n.F("%s takes %s %s%s in %s, and %s%s", who, much, FormatBytes(need), what, dir, room, hint)
 }
 
 // Watch is Check while the files are being made: t shows its warning for as

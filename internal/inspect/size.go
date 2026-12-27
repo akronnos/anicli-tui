@@ -8,6 +8,7 @@ import (
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 )
 
@@ -84,7 +85,7 @@ func SummarizeFiles(targets []string, files []anitsu.RemoteFile) SizeSummary {
 		if !ok {
 			name := path.Base(dir)
 			if dir == "" {
-				name = "(raiz)"
+				name = i18n.T("(root)")
 			}
 			fe = &FolderSizeEntry{Name: name, Path: dir}
 			byDir[dir] = fe

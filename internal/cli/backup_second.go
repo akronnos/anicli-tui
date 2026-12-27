@@ -14,6 +14,7 @@ import (
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/backup"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/queue"
 	"anicli-tui/internal/transfer"
@@ -25,25 +26,27 @@ func newBackupCopyCmd() *cobra.Command {
 		check, replace, anew, noTrash, askPass, stdinPass bool
 	)
 	cmd := &cobra.Command{
-		Use:     "copy [arquivo.tar.enc|pasta]...",
-		Aliases: []string{"copiar"},
-		Short:   "Copia o backup para um segundo lugar: um disco, ou outro serviço",
-		Long: "Faz uma segunda cópia dos contêineres, com as mesmas pastas, em um disco externo ou\n" +
-			"em outro remoto do rclone. Sem dizer quais, copia todos: primeiro os dos animes com\n" +
-			"a sua maior nota no MyAnimeList. O que já está lá é pulado, então dá para parar com\n" +
-			"Ctrl+C e continuar outro dia com o mesmo comando, até no meio de um arquivo (em\n" +
-			"disco).\n\n" +
-			"No caminho, cada contêiner é aberto e lido até o fim: um que esteja com defeito já no\n" +
-			"backup é copiado assim mesmo, mas avisado. O que vai para um disco é relido dele.\n" +
-			"Entre duas contas do Google Drive, o Google pode copiar direto, sem passar por aqui:\n" +
-			"é bem mais rápido, mas ninguém olha dentro; com --check, passa por aqui.\n\n" +
-			"Nada é apagado de lá porque saiu do backup. Um contêiner que mudou só troca o antigo\n" +
-			"depois de copiado e conferido, e se o antigo não tiver nada a mais (--replace troca\n" +
-			"mesmo assim).",
-		Example: "  anicli config set second_copy /mnt/d/Anime\n" +
-			"  anicli backup copy\n" +
-			"  anicli backup copy Frieren.tar.enc \"Letra S\"\n" +
-			"  anicli backup copy --to outro:Anime",
+		Use:   i18n.T("copy [file.tar.enc|folder]..."),
+		Short: i18n.T("Copy the backup to a second place: a disk, or another service"),
+		Long: i18n.T(`Makes a second copy of the containers, in the same folders, on an external disk or on
+another rclone remote. Copies them all if you don't say which: those of the anime you
+rated highest on MyAnimeList come first. What is already there is skipped, so you can
+stop with Ctrl+C and go on another day with the same command, even in the middle of a
+file (on a disk).
+
+On its way, each container is opened and read to its end: one that is damaged in the
+backup already is copied all the same, but you are told. What goes to a disk is read
+back from it. Between two Google Drive accounts, Google may copy directly, without
+passing through here: that is much faster, but nobody looks inside; with --check it
+passes through here.
+
+Nothing is deleted there because it left the backup. A container that changed only
+replaces the old one once it is copied and checked, and only if the old one has nothing
+more (--replace does it all the same).`),
+		Example: i18n.T(`  anicli config set second_copy /mnt/d/Anime
+  anicli backup copy
+  anicli backup copy Frieren.tar.enc "Letra S"
+  anicli backup copy --to other:Anime`),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			settings, err := config.Load()
@@ -52,7 +55,7 @@ func newBackupCopyCmd() *cobra.Command {
 			}
 			archive.SetBackupRemotes(settings.Remotes())
 			if len(settings.Remotes()) == 0 {
-				return errors.New("nenhum remoto configurado: `anicli config set default_remote gdrive:Animes`")
+				return i18n.Error("no remote is set: `anicli config set default_remote gdrive:Animes`")
 			}
 			if to != "" {
 				if err := settings.SetSecondCopy(to); err != nil {
@@ -60,12 +63,12 @@ func newBackupCopyCmd() *cobra.Command {
 				}
 			}
 			if settings.SecondCopy == "" {
-				return errors.New("falta dizer onde fica a segunda cópia: `anicli config set second_copy /mnt/d/Anime` (ou remoto:pasta), ou --to")
+				return i18n.Error("where the second copy goes is missing: `anicli config set second_copy /mnt/d/Anime` (or remote:folder), or --to")
 			}
 			if note := settings.SecondCopyNote(); note != "" {
-				fmt.Fprintf(cmd.ErrOrStderr(), "Aviso: %s\n", note)
+				i18n.Fprintf(cmd.ErrOrStderr(), "Warning: %s\n", note)
 			}
-			pass, err := config.ResolvePassword(settings, config.PasswordOptions{AskInteractive: askPass, FromStdin: stdinPass, PromptLabel: "Senha dos contêineres .tar.enc"})
+			pass, err := config.ResolvePassword(settings, config.PasswordOptions{AskInteractive: askPass, FromStdin: stdinPass, PromptLabel: i18n.T("Password of the .tar.enc containers")})
 			if err != nil {
 				return err
 			}
@@ -76,44 +79,44 @@ func newBackupCopyCmd() *cobra.Command {
 					return err
 				}
 				if listErr != nil && !errors.Is(listErr, mal.ErrNoSession) {
-					fmt.Fprintf(cmd.ErrOrStderr(), "Aviso: sem a lista do MyAnimeList, a ordem não é a das suas notas: %v\n", listErr)
+					i18n.Fprintf(cmd.ErrOrStderr(), "Warning: without the MyAnimeList list, the order isn't that of your scores: %v\n", listErr)
 				}
 				targets = append(rep.Second(settings.SecondCopy).Targets(), settings.DefaultRemote) // and what came since
 			}
-			return runLong(cmd, "Segunda cópia", func(tracker *transfer.Tracker) error {
+			return runLong(cmd, i18n.T("Second copy"), func(tracker *transfer.Tracker) error {
 				err := archive.CopyToSecond(ctx, targets, archive.SecondOptions{
 					DeleteOptions: queue.DeleteOptions(settings, noTrash), To: settings.SecondCopy, Password: pass,
 					Replace: replace, Through: check, Anew: anew, DriveChunkSize: settings.DriveChunkSize, Tracker: tracker,
 				})
 				if gone := (*archive.SecondGoneError)(nil); errors.As(err, &gone) {
-					return fmt.Errorf("%w (se ela foi mesmo esvaziada, use --anew)", err)
+					return i18n.Errorf("%w (if it really was emptied, use --anew)", err)
 				}
 				return err
 			})
 		},
 	}
-	cmd.Flags().StringVar(&to, "to", "", "Onde fica a segunda cópia, só desta vez (padrão: second_copy)")
-	cmd.Flags().BoolVar(&check, "check", false, "Ler também o que o Google copiaria direto entre duas contas")
-	cmd.Flags().BoolVar(&replace, "replace", false, "Trocar também os contêineres que têm mais coisa lá do que no backup")
-	cmd.Flags().BoolVar(&anew, "anew", false, "Copiar tudo de novo, se a pasta de lá foi esvaziada")
-	cmd.Flags().BoolVar(&noTrash, "no-trash", false, "Apagar de vez o que é trocado lá, sem passar pela lixeira do Google Drive")
-	cmd.Flags().BoolVar(&askPass, "ask-password", false, "Perguntar a senha interativamente")
-	cmd.Flags().BoolVar(&stdinPass, "password-stdin", false, "Ler a senha da primeira linha do stdin")
+	cmd.Flags().StringVar(&to, "to", "", i18n.T("Where the second copy is, just this time (default: second_copy)"))
+	cmd.Flags().BoolVar(&check, "check", false, i18n.T("Also read what Google would copy directly between two accounts"))
+	cmd.Flags().BoolVar(&replace, "replace", false, i18n.T("Also replace the containers that have more there than in the backup"))
+	cmd.Flags().BoolVar(&anew, "anew", false, i18n.T("Copy everything again, if the folder there was emptied"))
+	cmd.Flags().BoolVar(&noTrash, "no-trash", false, i18n.T("Delete for good what is replaced there, without Google Drive's trash"))
+	cmd.Flags().BoolVar(&askPass, "ask-password", false, i18n.T("Ask for the password"))
+	cmd.Flags().BoolVar(&stdinPass, "password-stdin", false, i18n.T("Read the password from the first line of stdin"))
 	return cmd
 }
 
 func newBackupCheckCmd() *cobra.Command {
 	var second, again, askPass, stdinPass bool
 	cmd := &cobra.Command{
-		Use:     "check [arquivo.tar.enc|pasta]...",
-		Aliases: []string{"conferir"},
-		Short:   "Lê os contêineres do backup até o fim, e diz quais estão com defeito",
-		Long: "Baixa cada contêiner sem guardar nada, e confere se ele abre, se todos os arquivos\n" +
-			"estão nele e inteiros, e se é o mesmo que o serviço diz ter (MD5). Sem dizer quais,\n" +
-			"confere todos, o que pode levar dias: dá para parar com Ctrl+C, e o mesmo comando\n" +
-			"continua. O que já foi conferido e não mudou é pulado; --again lê de novo, a começar\n" +
-			"pelo que foi conferido há mais tempo.\n\n" +
-			"Com --second, confere a segunda cópia, inclusive se ainda é igual ao backup.",
+		Use:   i18n.T("check [file.tar.enc|folder]..."),
+		Short: i18n.T("Read the backup's containers to their end, and tell which are damaged"),
+		Long: i18n.T(`Downloads each container without keeping anything, and checks that it opens, that all its
+files are there and whole, and that it is what the service says it has (MD5). Checks
+them all if you don't say which, which may take days: you can stop with Ctrl+C, and the
+same command goes on. What was checked and hasn't changed is skipped; --again reads it
+again, beginning with what was checked longest ago.
+
+With --second it checks the second copy, and whether that is still like the backup.`),
 		Example: "  anicli backup check Frieren.tar.enc\n" +
 			"  anicli backup check --second --again",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -129,11 +132,11 @@ func newBackupCheckCmd() *cobra.Command {
 			}
 			if root == "" {
 				return errors.New(map[bool]string{
-					false: "nenhum remoto configurado: `anicli config set default_remote gdrive:Animes`",
-					true:  "falta dizer onde fica a segunda cópia: `anicli config set second_copy /mnt/d/Anime` (ou remoto:pasta)",
+					false: i18n.T("no remote is set: `anicli config set default_remote gdrive:Animes`"),
+					true:  i18n.T("where the second copy goes is missing: `anicli config set second_copy /mnt/d/Anime` (or remote:folder)"),
 				}[second])
 			}
-			pass, err := config.ResolvePassword(settings, config.PasswordOptions{AskInteractive: askPass, FromStdin: stdinPass, PromptLabel: "Senha dos contêineres .tar.enc"})
+			pass, err := config.ResolvePassword(settings, config.PasswordOptions{AskInteractive: askPass, FromStdin: stdinPass, PromptLabel: i18n.T("Password of the .tar.enc containers")})
 			if err != nil {
 				return err
 			}
@@ -141,17 +144,17 @@ func newBackupCheckCmd() *cobra.Command {
 			if len(args) == 0 {
 				targets = []string{root}
 			}
-			return runLong(cmd, "Conferir", func(tracker *transfer.Tracker) error {
+			return runLong(cmd, i18n.T("Check##title"), func(tracker *transfer.Tracker) error {
 				return archive.Check(ctx, targets, archive.CheckOptions{
 					DeleteOptions: queue.DeleteOptions(settings, false), Password: pass, Second: settings.SecondCopy, Again: again, Tracker: tracker,
 				})
 			})
 		},
 	}
-	cmd.Flags().BoolVar(&second, "second", false, "Conferir a segunda cópia em vez do backup")
-	cmd.Flags().BoolVar(&again, "again", false, "Ler também o que já foi conferido")
-	cmd.Flags().BoolVar(&askPass, "ask-password", false, "Perguntar a senha interativamente")
-	cmd.Flags().BoolVar(&stdinPass, "password-stdin", false, "Ler a senha da primeira linha do stdin")
+	cmd.Flags().BoolVar(&second, "second", false, i18n.T("Check the second copy instead of the backup"))
+	cmd.Flags().BoolVar(&again, "again", false, i18n.T("Also read what was checked already"))
+	cmd.Flags().BoolVar(&askPass, "ask-password", false, i18n.T("Ask for the password"))
+	cmd.Flags().BoolVar(&stdinPass, "password-stdin", false, i18n.T("Read the password from the first line of stdin"))
 	return cmd
 }
 
@@ -174,7 +177,7 @@ func runLong(cmd *cobra.Command, label string, do func(*transfer.Tracker) error)
 	var trouble *archive.Trouble
 	if errors.As(err, &trouble) {
 		printTrouble(cmd.ErrOrStderr(), trouble)
-		return errors.New("nem tudo deu certo: veja acima")
+		return i18n.Error("not everything worked: see above")
 	}
 	if err == nil {
 		fmt.Fprintf(cmd.OutOrStdout(), "✓ %s\n", snap.Message)
@@ -195,16 +198,16 @@ func printTrouble(w io.Writer, t *archive.Trouble) {
 	for i, err := range t.Failed {
 		failed[i] = err.Error()
 	}
-	say("Com defeito", t.Damaged)
-	say("Sem espaço para", t.NoRoom)
-	say(archive.TooLarge, t.Large)
-	say("Ficaram como estavam na segunda cópia", t.Stayed)
+	say(i18n.T("Damaged"), t.Damaged)
+	say(i18n.T("No room for"), t.NoRoom)
+	say(i18n.T(archive.TooLarge), t.Large)
+	say(i18n.T("Stayed as they were in the second copy"), t.Stayed)
 	if t.More {
-		fmt.Fprintln(w, "  (--replace troca também os que têm mais coisa lá)")
+		fmt.Fprintln(w, i18n.T("  (--replace also replaces those that have more there)"))
 	}
-	say("Falharam", failed)
+	say(i18n.T("Failed##many"), failed)
 	if t.Did != "" {
-		fmt.Fprintf(w, "De resto: %s\n", t.Did)
+		i18n.Fprintf(w, "As for the rest: %s\n", t.Did)
 	}
 }
 
@@ -213,11 +216,11 @@ const secondShown = 15 // of what has no second copy
 // printSecond tells what has no second copy, and what is damaged.
 func printSecond(w io.Writer, s *backup.Second) {
 	if len(s.Damaged) > 0 {
-		fmt.Fprintf(w, "\nCom defeito: %d\n", len(s.Damaged))
+		i18n.Fprintf(w, "\nDamaged: %d\n", len(s.Damaged))
 		for _, d := range s.Damaged {
 			where := ""
 			if d.Second {
-				where = ", na segunda cópia"
+				where = i18n.T(", in the second copy")
 			}
 			fmt.Fprintf(w, "  %s%s: %s\n", d.Target, where, d.Defect)
 		}
@@ -226,25 +229,25 @@ func printSecond(w io.Writer, s *backup.Second) {
 		return
 	}
 	if s.At.IsZero() {
-		fmt.Fprintf(w, "\nSegunda cópia em %s: nada ainda\n", s.Root)
+		i18n.Fprintf(w, "\nSecond copy in %s: nothing yet\n", s.Root)
 	} else {
-		fmt.Fprintf(w, "\nSegunda cópia em %s: %d contêiner(es), %s (visto em %s)\n", s.Root, s.Have, transfer.FormatBytes(s.Size), s.At.Local().Format("02/01 15:04"))
+		i18n.Fprintf(w, "\nSecond copy in %s: %d container(s), %s (seen %s)\n", s.Root, s.Have, transfer.FormatBytes(s.Size), s.At.Local().Format(i18n.T("Jan 2 15:04")))
 	}
 	if len(s.Lacks) == 0 {
 		return
 	}
-	fmt.Fprintf(w, "Sem segunda cópia: %d, com %s\n", len(s.Lacks), transfer.FormatBytes(s.Need))
+	i18n.Fprintf(w, "Without a second copy: %d, with %s\n", len(s.Lacks), transfer.FormatBytes(s.Need))
 	for i, l := range s.Lacks {
 		if i == secondShown && len(s.Lacks) > secondShown+1 {
-			fmt.Fprintf(w, "  … e mais %d\n", len(s.Lacks)-i)
+			i18n.Fprintf(w, "  … and %d more\n", len(s.Lacks)-i)
 			break
 		}
 		fmt.Fprintf(w, "  %s\n", strings.Join(slices.DeleteFunc([]string{
 			map[bool]string{true: fmt.Sprintf("★ %d", l.Score)}[l.Score > 0],
-			l.Target, transfer.FormatBytes(l.Need), map[bool]string{true: "lá há outra versão, ou só parte"}[l.Old],
+			l.Target, transfer.FormatBytes(l.Need), map[bool]string{true: i18n.T("another version is there, or only a part")}[l.Old],
 		}, func(s string) bool { return s == "" }), " · "))
 	}
-	fmt.Fprintln(w, "  `anicli backup copy` copia todos, nesta ordem")
+	fmt.Fprintln(w, i18n.T("  `anicli backup copy` copies them all, in this order"))
 }
 
 type damagedJSON struct {

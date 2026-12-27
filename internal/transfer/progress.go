@@ -7,30 +7,33 @@ import (
 	"sync/atomic"
 	"time"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/tally"
 )
 
-type Stage string
+// Stage is what a transfer is at. It is compared as it is, and shown in the
+// language in use.
+type Stage = i18n.Text
 
 const (
-	StageIdle        Stage = "Aguardando"
-	StageScanning    Stage = "Mapeando"
-	StageCovers      Stage = "Capas"
+	StageIdle        Stage = "Waiting##stage"
+	StageScanning    Stage = "Mapping"
+	StageCovers      Stage = "Covers"
 	StageTranscoding Stage = "Re-encod."
-	StageRunning     Stage = "Transferindo"
-	StageStreaming   Stage = "Transmitindo"
-	StageMoving      Stage = "Movendo"
-	StagePaused      Stage = "Pausado"
-	StageDone        Stage = "Concluído"
-	StageCancelled   Stage = "Cancelado"
-	StageError       Stage = "Erro"
+	StageRunning     Stage = "Transferring"
+	StageStreaming   Stage = "Streaming"
+	StageMoving      Stage = "Moving"
+	StagePaused      Stage = "Paused##stage"
+	StageDone        Stage = "Done##stage"
+	StageCancelled   Stage = "Cancelled##stage"
+	StageError       Stage = "Error##stage"
 )
 
 type FileProgress struct {
 	Name   string
 	Done   int64
 	Total  int64
-	Status string // "fila", "baixando", "ok", "pulado", "erro"
+	Status string // "waiting", "running", "copying", "ok", "skipped", "error", "cancelled"
 	Error  string
 }
 
@@ -286,7 +289,7 @@ func (t *Tracker) InitFiles(names []string, sizes []int64) {
 			sz = sizes[i]
 		}
 		sum += sz
-		t.files[i] = FileProgress{Name: n, Total: sz, Status: "fila"}
+		t.files[i] = FileProgress{Name: n, Total: sz, Status: "waiting"}
 		t.fileIdx[n] = i
 	}
 	t.totalBytes.Store(sum)
@@ -344,7 +347,7 @@ func (t *Tracker) ResetTransferPhase(names []string, sizes []int64, totalBytes i
 			if i < len(sizes) {
 				sz = sizes[i]
 			}
-			t.files[i] = FileProgress{Name: n, Total: sz, Status: "fila"}
+			t.files[i] = FileProgress{Name: n, Total: sz, Status: "waiting"}
 			t.fileIdx[n] = i
 		}
 		t.totalFiles.Store(int64(len(names)))
@@ -410,7 +413,7 @@ func (t *Tracker) SetFileBytes(name string, done, total int64) {
 		t.noticeAt = min(t.noticeAt, all)
 	}
 	t.mu.Unlock()
-	t.UpdateFile(name, done, total, "baixando", "")
+	t.UpdateFile(name, done, total, "running", "")
 	t.AddBytes(done - before)
 }
 
@@ -436,8 +439,8 @@ func (t *Tracker) SetCurrentFile(name string, done, total int64) {
 		if total > 0 {
 			t.files[idx].Total = total
 		}
-		if t.files[idx].Status == "fila" {
-			t.files[idx].Status = "baixando"
+		if t.files[idx].Status == "waiting" {
+			t.files[idx].Status = "running"
 		}
 	}
 	t.mu.Unlock()
@@ -468,7 +471,7 @@ func (t *Tracker) UpdateFile(name string, done, total int64, status string, errM
 		t.encSpeedMult = 0
 		t.encRemainSec = 0
 		t.encEpTotalSec = 0
-	} else if status == "baixando" && (t.stage != StageTranscoding || t.currentStatus != "re-enc") {
+	} else if status == "running" && (t.stage != StageTranscoding || t.currentStatus != "re-enc") {
 		t.currentFile = name
 		t.currentStatus = status
 		t.currentDone = done
@@ -665,7 +668,7 @@ func (t *Tracker) Snapshot() Snapshot {
 			if t.currentTotal > 0 && len(t.files) > 0 {
 				var queuedBytes int64
 				for _, f := range t.files {
-					if f.Name == t.currentFile || f.Status == "ok" || f.Status == "pulado" || f.Status == "erro" {
+					if f.Name == t.currentFile || f.Status == "ok" || f.Status == "skipped" || f.Status == "error" {
 						continue
 					}
 					queuedBytes += f.Total
@@ -762,13 +765,13 @@ func (t *Tracker) EmitForce() {
 // Ended says in a few words how the transfer ended: with err, or well.
 func (s Snapshot) Ended(err error) (title, text string) {
 	if err != nil {
-		return "Transferência falhou", s.Label + ": " + err.Error()
+		return i18n.T("Transfer failed"), s.Label + ": " + err.Error()
 	}
 	text = s.Label
 	if s.DoneFiles > 0 && s.DoneBytes > 0 {
-		text += fmt.Sprintf(" · %d arquivo(s), %s", s.DoneFiles, FormatBytes(s.DoneBytes))
+		text += i18n.F(" · %d file(s), %s", s.DoneFiles, FormatBytes(s.DoneBytes))
 	}
-	return "Transferência concluída", text
+	return i18n.T("Transfer done"), text
 }
 
 func FormatBytes(b int64) string {

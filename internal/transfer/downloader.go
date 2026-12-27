@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/paths"
 )
@@ -54,7 +55,7 @@ type partState struct {
 // post-download concatenation overhead) with crash-safe resume.
 func DownloadLocal(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts LocalDownloadOptions) error {
 	if len(plan.Items) == 0 {
-		return errors.New("nenhum arquivo para baixar")
+		return i18n.Error("no file to download")
 	}
 	if opts.Reencode.Enabled {
 		if _, err := ResolveFFmpeg(opts.Reencode.Bin); err != nil {
@@ -73,7 +74,7 @@ func DownloadLocal(ctx context.Context, client *anitsu.Client, plan paths.Plan, 
 
 	tracker := opts.Tracker
 	if tracker == nil {
-		tracker = NewTracker("Download local", nil)
+		tracker = NewTracker(i18n.T("Local download"), nil)
 	}
 
 	// Limit concurrent FFmpeg processes to 1 so parallel downloads keep running
@@ -124,7 +125,7 @@ func DownloadLocal(ctx context.Context, client *anitsu.Client, plan paths.Plan, 
 		}
 	}
 	gate := roomGate{dir: opts.DestDir}
-	tracker.SetStage(StageRunning, fmt.Sprintf("Baixando %d arquivo(s) para %s", len(plan.Items), opts.DestDir))
+	tracker.SetStage(StageRunning, i18n.F("Downloading %d file(s) to %s", len(plan.Items), opts.DestDir))
 
 	jobs := make(chan job)
 	var (
@@ -159,7 +160,7 @@ func DownloadLocal(ctx context.Context, client *anitsu.Client, plan paths.Plan, 
 						return err
 					}
 					if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-						return fmt.Errorf("criar pasta %s: %w", filepath.Dir(dest), err)
+						return i18n.Errorf("create folder %s: %w", filepath.Dir(dest), err)
 					}
 					return nil
 				}
@@ -170,9 +171,9 @@ func DownloadLocal(ctx context.Context, client *anitsu.Client, plan paths.Plan, 
 				}
 				if err != nil {
 					if errors.Is(err, context.Canceled) {
-						tracker.UpdateFile(j.item.RelPath, -1, j.item.Size, "cancelado", "")
+						tracker.UpdateFile(j.item.RelPath, -1, j.item.Size, "cancelled", "")
 					} else {
-						tracker.UpdateFile(j.item.RelPath, -1, j.item.Size, "erro", err.Error())
+						tracker.UpdateFile(j.item.RelPath, -1, j.item.Size, "error", err.Error())
 					}
 					mu.Lock()
 					if firstErr == nil {
@@ -200,17 +201,17 @@ sendLoop:
 	if firstErr != nil {
 		firstErr = noRoomFor(firstErr, tracker, opts.Reencode.Shrink)
 		if errors.Is(firstErr, context.Canceled) {
-			tracker.SetStage(StageCancelled, "Download cancelado")
+			tracker.SetStage(StageCancelled, i18n.T("Download cancelled"))
 		} else {
 			tracker.SetError(firstErr)
 		}
 		return firstErr
 	}
 	if ctx.Err() != nil {
-		tracker.SetStage(StageCancelled, "Download cancelado")
+		tracker.SetStage(StageCancelled, i18n.T("Download cancelled"))
 		return ctx.Err()
 	}
-	tracker.SetStage(StageDone, fmt.Sprintf("Download concluído (%d arquivo(s))", len(plan.Items)))
+	tracker.SetStage(StageDone, i18n.F("Download done (%d file(s))", len(plan.Items)))
 	return nil
 }
 
@@ -239,7 +240,7 @@ func downloadSingleItem(
 	// Explicit empty directory created via custom layout / mkdir:.
 	if item.IsDir {
 		if err := os.MkdirAll(dest, 0o755); err != nil {
-			return fmt.Errorf("criar pasta %s: %w", dest, err)
+			return i18n.Errorf("create folder %s: %w", dest, err)
 		}
 		tracker.UpdateFile(item.RelPath, 0, 0, "ok", "")
 		return nil
@@ -250,13 +251,13 @@ func downloadSingleItem(
 		size := int64(len(item.CoverData))
 		if dir := filepath.Dir(dest); !opts.Force && (HasCover(dir) || songsCovered(dir)) {
 			tracker.AddPresent(size)
-			tracker.UpdateFile(item.RelPath, size, size, "pulado", "")
+			tracker.UpdateFile(item.RelPath, size, size, "skipped", "")
 			return nil
 		}
 		if err := begin(dest, 0); err != nil {
 			return err
 		}
-		tracker.UpdateFile(item.RelPath, 0, size, "baixando", "")
+		tracker.UpdateFile(item.RelPath, 0, size, "running", "")
 		if err := os.WriteFile(dest, item.CoverData, 0o644); err != nil {
 			_ = os.Remove(dest) // half a cover would stay for good
 			return err
@@ -289,7 +290,7 @@ func downloadSingleItem(
 		if !opts.Force && total > 0 {
 			if info, err := os.Stat(dest); err == nil && info.Size() == total {
 				tracker.AddPresent(total)
-				tracker.UpdateFile(item.RelPath, total, total, "pulado", "")
+				tracker.UpdateFile(item.RelPath, total, total, "skipped", "")
 				return nil
 			}
 		}
@@ -297,7 +298,7 @@ func downloadSingleItem(
 		if err := begin(dest, total); err != nil {
 			return err
 		}
-		tracker.UpdateFile(item.RelPath, 0, total, "baixando", "")
+		tracker.UpdateFile(item.RelPath, 0, total, "running", "")
 		if err := fetchRemoteFileToPath(ctx, client, item.RemotePath, item.RelPath, dest, total, partialOK, opts, tracker); err != nil {
 			return err
 		}
@@ -316,7 +317,7 @@ func downloadSingleItem(
 	if !opts.Force && hasSrc != nil && hasSrcPart != nil {
 		if info, err := os.Stat(finalDest); err == nil && info.Size() > 0 && (total <= 0 || info.Size() != total) {
 			tracker.AddPresent(total)
-			tracker.UpdateFile(item.RelPath, total, total, "pulado", "")
+			tracker.UpdateFile(item.RelPath, total, total, "skipped", "")
 			return nil
 		}
 	}
@@ -351,12 +352,12 @@ func downloadSingleItem(
 				if err := begin(dest, total); err != nil {
 					return err
 				}
-				tracker.UpdateFile(item.RelPath, 0, total, "baixando", "")
+				tracker.UpdateFile(item.RelPath, 0, total, "running", "")
 				if err := fetchRemoteFileToPath(ctx, client, item.RemotePath, item.RelPath, dest, total, partialOK, opts, tracker); err != nil {
 					return err
 				}
 				codecTag := FormatSkippedCodecsSummary([]string{dec.DetectedCodec}, opts.Reencode)
-				tracker.SetActivity(fmt.Sprintf("ffmpeg: pulado (%s em %s)", paths.SafeName(filepath.Base(dest)), codecTag))
+				tracker.SetActivity(i18n.F("ffmpeg: skipped (%s is %s)", paths.SafeName(filepath.Base(dest)), codecTag))
 				tracker.UpdateFile(item.RelPath, total, total, "ok", "")
 				return nil
 			}
@@ -385,7 +386,7 @@ func downloadSingleItem(
 			if rerr == nil {
 				if err := os.Rename(tmpOut, finalDest); err != nil {
 					_ = os.Remove(tmpOut)
-					return fmt.Errorf("mover vídeo re-encodado %s: %w", finalRel, err)
+					return i18n.Errorf("move re-encoded video %s: %w", finalRel, err)
 				}
 				tracker.AddUntimed(total)
 				tracker.UpdateFile(item.RelPath, total, total, "ok", "")
@@ -395,7 +396,7 @@ func downloadSingleItem(
 			if ctx.Err() != nil || isFFmpegNoSpaceError(rerr, rerr.Error()) {
 				return rerr
 			}
-			tracker.SetActivity("ffmpeg: entrada HTTP falhou, baixando arquivo temporário...")
+			tracker.SetActivity(i18n.T("ffmpeg: HTTP input failed, downloading a temporary file..."))
 		}
 	}
 
@@ -406,7 +407,7 @@ func downloadSingleItem(
 			if err := begin(rawPath, total+least); err != nil {
 				return err
 			}
-			tracker.UpdateFile(item.RelPath, 0, total, "baixando", "")
+			tracker.UpdateFile(item.RelPath, 0, total, "running", "")
 			if err := fetchRemoteFileToPath(ctx, client, item.RemotePath, item.RelPath, rawPath, total, partialOK, opts, tracker); err != nil {
 				return err
 			}
@@ -424,14 +425,14 @@ func downloadSingleItem(
 				return err
 			}
 			if err := os.Rename(rawPath, dest); err != nil {
-				return fmt.Errorf("mover vídeo %s: %w", item.RelPath, err)
+				return i18n.Errorf("move video %s: %w", item.RelPath, err)
 			}
 		}
 		codecTag := FormatSkippedCodecsSummary([]string{dec.DetectedCodec}, opts.Reencode)
-		tracker.SetActivity(fmt.Sprintf("ffmpeg: pulado (%s em %s)", paths.SafeName(filepath.Base(dest)), codecTag))
+		tracker.SetActivity(i18n.F("ffmpeg: skipped (%s is %s)", paths.SafeName(filepath.Base(dest)), codecTag))
 		status := "ok"
 		if encodeInput == dest {
-			status = "pulado"
+			status = "skipped"
 		}
 		tracker.UpdateFile(item.RelPath, total, total, status, "")
 		return nil
@@ -455,7 +456,7 @@ func downloadSingleItem(
 	}
 	if err := os.Rename(tmpOut, finalDest); err != nil {
 		_ = os.Remove(tmpOut)
-		return fmt.Errorf("mover vídeo re-encodado %s: %w", finalRel, err)
+		return i18n.Errorf("move re-encoded video %s: %w", finalRel, err)
 	}
 	if removeInputAfter {
 		_ = os.Remove(encodeInput)
@@ -475,7 +476,7 @@ func consolidateLocalSingleItem(
 ) error {
 	st, err := os.Stat(item.LocalPath)
 	if err != nil {
-		return fmt.Errorf("ler arquivo local %s: %w", item.RelPath, err)
+		return i18n.Errorf("read local file %s: %w", item.RelPath, err)
 	}
 	total := st.Size()
 	sameSrcDst := pathsAreSameFile(item.LocalPath, dest)
@@ -484,13 +485,13 @@ func consolidateLocalSingleItem(
 	if !reencodeVideo {
 		if sameSrcDst || (!opts.Force && total > 0 && sameSizeFile(dest, total)) {
 			tracker.AddPresent(total)
-			tracker.UpdateFile(item.RelPath, total, total, "pulado", "")
+			tracker.UpdateFile(item.RelPath, total, total, "skipped", "")
 			return nil
 		}
 		if err := begin(dest, total); err != nil {
 			return err
 		}
-		tracker.UpdateFile(item.RelPath, 0, total, "copiando", "")
+		tracker.UpdateFile(item.RelPath, 0, total, "copying", "")
 		if err := copyFileAtomic(ctx, item.LocalPath, dest, tracker); err != nil {
 			return err
 		}
@@ -503,16 +504,16 @@ func consolidateLocalSingleItem(
 	dec := DecideLocalReencode(ctx, item.LocalPath, opts.Reencode)
 	if dec.SkipAll {
 		codecTag := FormatSkippedCodecsSummary([]string{dec.DetectedCodec}, opts.Reencode)
-		tracker.SetActivity(fmt.Sprintf("ffmpeg: pulado (%s em %s)", paths.SafeName(filepath.Base(dest)), codecTag))
+		tracker.SetActivity(i18n.F("ffmpeg: skipped (%s is %s)", paths.SafeName(filepath.Base(dest)), codecTag))
 		if sameSrcDst || (!opts.Force && total > 0 && sameSizeFile(dest, total)) {
 			tracker.AddPresent(total)
-			tracker.UpdateFile(item.RelPath, total, total, "pulado", "")
+			tracker.UpdateFile(item.RelPath, total, total, "skipped", "")
 			return nil
 		}
 		if err := begin(dest, total); err != nil {
 			return err
 		}
-		tracker.UpdateFile(item.RelPath, 0, total, "copiando", "")
+		tracker.UpdateFile(item.RelPath, 0, total, "copying", "")
 		if err := copyFileAtomic(ctx, item.LocalPath, dest, tracker); err != nil {
 			return err
 		}
@@ -522,7 +523,7 @@ func consolidateLocalSingleItem(
 
 	if !opts.Force && !pathsAreSameFile(item.LocalPath, finalDest) && sameNonZeroDifferentSize(finalDest, total) {
 		tracker.AddPresent(total)
-		tracker.UpdateFile(item.RelPath, total, total, "pulado", "")
+		tracker.UpdateFile(item.RelPath, total, total, "skipped", "")
 		return nil
 	}
 
@@ -547,7 +548,7 @@ func consolidateLocalSingleItem(
 	}
 	if err := os.Rename(tmpOut, finalDest); err != nil {
 		_ = os.Remove(tmpOut)
-		return fmt.Errorf("mover vídeo re-encodado %s: %w", finalRel, err)
+		return i18n.Errorf("move re-encoded video %s: %w", finalRel, err)
 	}
 	tracker.AddLocal(total)
 	tracker.UpdateFile(item.RelPath, total, total, "ok", "")
@@ -722,7 +723,7 @@ func downloadSequential(
 			if consecutiveErrs >= maxSeqErrs {
 				return err
 			}
-			retryMsg = fmt.Sprintf("↻ Reconectando download (%d/%d)…", consecutiveErrs, maxSeqErrs)
+			retryMsg = i18n.F("↻ Reconnecting download (%d/%d)…", consecutiveErrs, maxSeqErrs)
 			tracker.SetActivity(retryMsg)
 			SleepTransferBackoff(ctx, consecutiveErrs-1)
 			continue
@@ -809,9 +810,9 @@ func downloadSequential(
 			if readErr != nil {
 				return readErr
 			}
-			return fmt.Errorf("arquivo %s incompleto: %d de %d bytes", relPath, done, total)
+			return i18n.Errorf("file %s is incomplete: %d of %d bytes", relPath, done, total)
 		}
-		retryMsg = fmt.Sprintf("↻ Retomando download (%d/%d)…", consecutiveErrs, maxSeqErrs)
+		retryMsg = i18n.F("↻ Resuming download (%d/%d)…", consecutiveErrs, maxSeqErrs)
 		tracker.SetActivity(retryMsg)
 		SleepTransferBackoff(ctx, consecutiveErrs-1)
 	}
@@ -868,7 +869,7 @@ func downloadParallelWriteAt(
 			err = os.WriteFile(statePath, raw, 0o600)
 		}
 		if err != nil {
-			return fmt.Errorf("gravar estado de retomada %s: %w", statePath, err)
+			return i18n.Errorf("write resume state %s: %w", statePath, err)
 		}
 	}
 
@@ -879,7 +880,7 @@ func downloadParallelWriteAt(
 	if !resumed {
 		if err := f.Truncate(total); err != nil {
 			_ = f.Close()
-			return fmt.Errorf("pré-alocar %s: %w", partPath, err)
+			return i18n.Errorf("preallocate %s: %w", partPath, err)
 		}
 	}
 
@@ -1022,7 +1023,7 @@ func downloadParallelWriteAt(
 				}
 				lastErr = err
 				stalls++
-				retryMsg = fmt.Sprintf("↻ Reconectando parte %d (%d/%d)…", i+1, stalls, maxStalls)
+				retryMsg = i18n.F("↻ Reconnecting part %d (%d/%d)…", i+1, stalls, maxStalls)
 				tracker.SetActivity(retryMsg)
 				continue
 			}
@@ -1034,14 +1035,14 @@ func downloadParallelWriteAt(
 			if resp.StatusCode != http.StatusPartialContent {
 				_ = resp.Body.Close()
 				reqCancel()
-				lastErr = fmt.Errorf("HTTP %d para range %d-%d", resp.StatusCode, from, seg.End)
+				lastErr = i18n.Errorf("HTTP %d for range %d-%d", resp.StatusCode, from, seg.End)
 				stalls++
 				continue
 			}
 			if crStart, ok := anitsu.ParseContentRangeStart(resp.Header.Get("Content-Range")); !ok || crStart != from {
 				_ = resp.Body.Close()
 				reqCancel()
-				lastErr = fmt.Errorf("Content-Range inesperado (%s, esperado início %d)", resp.Header.Get("Content-Range"), from)
+				lastErr = i18n.Errorf("unexpected Content-Range (%s, expected to start at %d)", resp.Header.Get("Content-Range"), from)
 				stalls++
 				continue
 			}
@@ -1128,13 +1129,13 @@ func downloadParallelWriteAt(
 				if got >= segLen {
 					return nil
 				}
-				lastErr = fmt.Errorf("parte %d truncada (%d/%d bytes)", i, got, segLen)
+				lastErr = i18n.Errorf("part %d was cut short (%d/%d bytes)", i, got, segLen)
 			}
-			retryMsg = fmt.Sprintf("↻ Retomando parte %d (%d/%d)…", i+1, stalls, maxStalls)
+			retryMsg = i18n.F("↻ Resuming part %d (%d/%d)…", i+1, stalls, maxStalls)
 			tracker.SetActivity(retryMsg)
 		}
 		if lastErr == nil {
-			lastErr = fmt.Errorf("parte %d não concluída", i)
+			lastErr = i18n.Errorf("part %d wasn't finished", i)
 		}
 		return lastErr
 	}
@@ -1182,7 +1183,7 @@ func downloadParallelWriteAt(
 
 	for i, seg := range state.Segments {
 		if seg.Done != seg.End-seg.Start+1 {
-			return fmt.Errorf("segmento %d incompleto (%d/%d)", i, seg.Done, seg.End-seg.Start+1)
+			return i18n.Errorf("segment %d is incomplete (%d/%d)", i, seg.Done, seg.End-seg.Start+1)
 		}
 	}
 

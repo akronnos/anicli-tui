@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"anicli-tui/internal/i18n"
 )
 
 // CodecOption describes a selectable canonical video codec entry shown in the TUI.
@@ -75,7 +77,7 @@ func ParseSkipCodecs(inputs ...string) []string {
 			}
 			lower := strings.ToLower(tok)
 			switch lower {
-			case "none", "nenhum", "nenhuma", "off", "clear", "-", "copy":
+			case "none", "off", "clear", "-", "copy":
 				continue
 			}
 			norm := NormalizeVideoCodec(tok)
@@ -107,16 +109,16 @@ func FormatSkipSummary(skipSame bool, targetCodec string, extra []string) string
 	targetFam := NormalizeVideoCodec(targetCodec)
 	normExtra := ParseSkipCodecs(extra...)
 	if !skipSame && len(normExtra) == 0 {
-		return "Nenhum (forçar)"
+		return i18n.T("None (always re-encode)")
 	}
 	if skipSame && len(normExtra) == 0 {
 		if targetFam != "" {
-			return "Alvo (" + targetFam + ")"
+			return i18n.F("Target (%s)", targetFam)
 		}
-		return "Mesmo do destino"
+		return i18n.T("Same as the target")
 	}
 	if skipSame && targetFam != "" && !slices.Contains(normExtra, targetFam) {
-		return "Alvo + " + strings.Join(normExtra, ", ")
+		return i18n.F("Target + %s", strings.Join(normExtra, ", "))
 	}
 	return strings.Join(normExtra, ", ")
 }

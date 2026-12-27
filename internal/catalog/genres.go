@@ -5,33 +5,22 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"anicli-tui/internal/i18n"
 )
 
-// genreNames are the genres, themes and audiences of MyAnimeList, with their
-// names in Portuguese. The feed has them in English.
-var genreNames = map[string]string{
-	"Action": "Ação", "Adventure": "Aventura", "Avant Garde": "Experimental", "Award Winning": "Premiado",
-	"Boys Love": "Boys Love", "Comedy": "Comédia", "Drama": "Drama", "Fantasy": "Fantasia", "Girls Love": "Girls Love",
-	"Gourmet": "Gastronomia", "Horror": "Terror", "Mystery": "Mistério", "Romance": "Romance", "Sci-Fi": "Ficção científica",
-	"Slice of Life": "Slice of Life", "Sports": "Esportes", "Supernatural": "Sobrenatural", "Suspense": "Suspense",
-	"Ecchi": "Ecchi", "Erotica": "Erótico", "Hentai": "Hentai",
-
-	"Adult Cast": "Elenco adulto", "Anthropomorphic": "Antropomórfico", "CGDCT": "Garotas fofas (CGDCT)",
-	"Childcare": "Cuidar de crianças", "Combat Sports": "Esportes de combate", "Crossdressing": "Crossdressing",
-	"Delinquents": "Delinquentes", "Detective": "Detetive", "Educational": "Educativo", "Gag Humor": "Humor pastelão",
-	"Gore": "Gore", "Harem": "Harém", "High Stakes Game": "Jogo de alto risco", "Historical": "Histórico",
-	"Idols (Female)": "Idols (mulheres)", "Idols (Male)": "Idols (homens)", "Isekai": "Isekai", "Iyashikei": "Iyashikei (relaxante)",
-	"Love Polygon": "Triângulo amoroso", "Love Status Quo": "Romance que não avança", "Magical Sex Shift": "Troca de sexo",
-	"Mahou Shoujo": "Garota mágica", "Martial Arts": "Artes marciais", "Mecha": "Mecha", "Medical": "Medicina",
-	"Military": "Militar", "Music": "Música", "Mythology": "Mitologia", "Organized Crime": "Crime organizado",
-	"Otaku Culture": "Cultura otaku", "Parody": "Paródia", "Performing Arts": "Artes cênicas", "Pets": "Animais de estimação",
-	"Psychological": "Psicológico", "Racing": "Corrida", "Reincarnation": "Reencarnação", "Reverse Harem": "Harém reverso",
-	"Samurai": "Samurai", "School": "Escola", "Showbiz": "Showbiz", "Space": "Espaço", "Strategy Game": "Jogo de estratégia",
-	"Super Power": "Superpoderes", "Survival": "Sobrevivência", "Team Sports": "Esportes em equipe", "Time Travel": "Viagem no tempo",
-	"Urban Fantasy": "Fantasia urbana", "Vampire": "Vampiros", "Video Game": "Videogame", "Villainess": "Vilã",
-	"Visual Arts": "Artes visuais", "Workplace": "Trabalho",
-
-	"Josei": "Josei", "Kids": "Infantil", "Seinen": "Seinen", "Shoujo": "Shoujo", "Shounen": "Shounen",
+// genreNames are the genres, themes and audiences of MyAnimeList, which the
+// feed names in English.
+var genreNames = []i18n.Text{
+	"Action", "Adventure", "Avant Garde", "Award Winning", "Boys Love", "Comedy", "Drama", "Fantasy", "Girls Love",
+	"Gourmet", "Horror", "Mystery", "Romance", "Sci-Fi", "Slice of Life", "Sports", "Supernatural", "Suspense", "Ecchi",
+	"Erotica", "Hentai", "Adult Cast", "Anthropomorphic", "CGDCT", "Childcare", "Combat Sports", "Crossdressing",
+	"Delinquents", "Detective", "Educational", "Gag Humor", "Gore", "Harem", "High Stakes Game", "Historical", "Idols (Female)",
+	"Idols (Male)", "Isekai", "Iyashikei", "Love Polygon", "Love Status Quo", "Magical Sex Shift", "Mahou Shoujo",
+	"Martial Arts", "Mecha", "Medical", "Military", "Music", "Mythology", "Organized Crime", "Otaku Culture", "Parody",
+	"Performing Arts", "Pets", "Psychological", "Racing", "Reincarnation", "Reverse Harem", "Samurai", "School", "Showbiz",
+	"Space", "Strategy Game", "Super Power", "Survival", "Team Sports", "Time Travel", "Urban Fantasy", "Vampire",
+	"Video Game", "Villainess", "Visual Arts", "Workplace", "Josei", "Kids", "Seinen", "Shoujo", "Shounen",
 }
 
 // A few anime come from another site, which has its own names, and many more
@@ -41,15 +30,10 @@ var genreAliases = map[string]string{
 	"Slapstick": "Gag Humor", "Contemporary Fantasy": "Urban Fantasy",
 }
 
-// GenreLabel is what a genre is called in Portuguese.
-func GenreLabel(genre string) string {
-	if pt, ok := genreNames[genre]; ok {
-		return pt
-	}
-	return genre
-}
+// GenreLabel is what a genre is called in the language in use.
+func GenreLabel(genre string) string { return i18n.T(i18n.Text(genre)) }
 
-// GenreLabels lists the genres of e in Portuguese.
+// GenreLabels lists the genres of e in the language in use.
 func (e Entry) GenreLabels() []string {
 	out := make([]string, len(e.Genres))
 	for i, g := range e.Genres {
@@ -58,15 +42,15 @@ func (e Entry) GenreLabels() []string {
 	return out
 }
 
-var typeNames = map[string]string{
-	"TV": "TV", "Movie": "Filme", "OVA": "OVA", "ONA": "ONA (web)", "Special": "Especial", "TV Special": "Especial de TV",
-	"Music": "Clipe", "CM": "Comercial", "PV": "Trailer",
+var typeNames = map[string]i18n.Text{
+	"TV": "TV", "Movie": "Movie", "OVA": "OVA", "ONA": "ONA (web)", "Special": "Special", "TV Special": "TV Special",
+	"Music": "Clip", "CM": "Commercial", "PV": "Trailer",
 }
 
-// TypeLabel is what a type of anime is called in Portuguese.
+// TypeLabel is what a type of anime is called in the language in use.
 func TypeLabel(t string) string {
-	if pt, ok := typeNames[t]; ok {
-		return pt
+	if name, ok := typeNames[t]; ok {
+		return i18n.T(name)
 	}
 	return t
 }
@@ -80,7 +64,7 @@ func genresOf(jikan map[string]any) []string {
 				g = to
 			}
 			// MyAnimeList adds a theme now and then: those are clean.
-			if _, known := genreNames[g]; (known || field != "genres") && !slices.Contains(out, g) {
+			if known := slices.Contains(genreNames, i18n.Text(g)); (known || field != "genres") && !slices.Contains(out, g) {
 				out = append(out, g)
 			}
 		}
@@ -104,31 +88,31 @@ func nestedNames(jikan map[string]any, field string) []string {
 
 var genreByText = sync.OnceValue(func() map[string]string {
 	by := make(map[string]string, 2*len(genreNames))
-	for en, pt := range genreNames {
-		by[Normalize(pt)] = en
+	for _, g := range genreNames {
+		by[Normalize(i18n.In(i18n.Portuguese, g))] = i18n.In(i18n.English, g)
 	}
 	for alias, en := range genreAliases {
 		by[Normalize(alias)] = en
 	}
-	for en := range genreNames {
-		by[Normalize(en)] = en
+	for _, g := range genreNames {
+		by[Normalize(i18n.In(i18n.English, g))] = i18n.In(i18n.English, g)
 	}
 	by["scifi"], by["cgdct"], by["iyashikei"] = "Sci-Fi", "CGDCT", "Iyashikei"
 	return by
 })
 
-// ParseGenre finds a genre by its name, in Portuguese or English.
+// ParseGenre finds a genre by its name, in any of the languages.
 func ParseGenre(text string) (genre string, ok bool) {
 	genre, ok = genreByText()[Normalize(text)]
 	return genre, ok
 }
 
-// ParseType finds a type of anime by its name, in Portuguese or English.
+// ParseType finds a type of anime by its name.
 func ParseType(text string) (string, bool) {
 	n := Normalize(text)
-	for en, pt := range typeNames {
-		if n == Normalize(en) || n == Normalize(pt) || n+"web" == Normalize(pt) {
-			return en, true
+	for t, name := range typeNames {
+		if n == Normalize(t) || n == Normalize(i18n.In(i18n.English, name)) {
+			return t, true
 		}
 	}
 	return "", false

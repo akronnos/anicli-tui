@@ -2,8 +2,6 @@ package transfer
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -15,6 +13,7 @@ import (
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 )
 
@@ -355,19 +354,19 @@ func DownloadExtrasOnly(
 	}
 	roots, hintsByRoot := ResolveExtraTargetsAndHints(targets)
 	if len(roots) == 0 {
-		return 0, errors.New("nenhum anime válido informado para baixar extras")
+		return 0, i18n.Error("no valid anime was given to download extras of")
 	}
 	opts.Client, opts.Dest = client, dlOpts.DestDir
 	opts.ItemPaths = append(append([]string(nil), opts.ItemPaths...), collectExtraTargetItemPaths(targets)...)
 	plan := AttachExtrasForRoots(ctx, paths.Plan{}, roots, hintsByRoot, opts)
 	if len(plan.Items) == 0 {
 		if opts.IncludeOST && !opts.IncludeCovers && (client == nil || client.IsPublicOnly()) {
-			return 0, errors.New("nenhuma OST encontrada (faça `anicli login` para buscar OSTs no Anitsu)")
+			return 0, i18n.Error("no OST found (run `anicli login` to look for OSTs on Anitsu)")
 		}
 		if opts.IncludeOST && (client == nil || client.IsPublicOnly()) {
-			return 0, errors.New("nenhuma capa encontrada no catálogo (login Anitsu necessário para OST)")
+			return 0, i18n.Error("no cover found in the catalog (OSTs need a login to Anitsu)")
 		}
-		return 0, errors.New("nenhuma capa ou OST encontrada para os itens informados")
+		return 0, i18n.Error("no cover or OST found for the given items")
 	}
 	if err := DownloadLocal(ctx, client, plan, dlOpts); err != nil {
 		return 0, err
@@ -449,7 +448,7 @@ func attachMatchedOSTsForTargets(
 	ostIndex := opts.OSTCatalog
 	if len(ostIndex) == 0 {
 		if opts.OnStatus != nil {
-			opts.OnStatus("Indexando pastas OST na nuvem...")
+			opts.OnStatus(i18n.T("Indexing the OST folders of the cloud..."))
 		}
 		listFn := func(c context.Context, rp string) ([]catalog.CloudDirItem, error) {
 			listing, err := opts.Client.List(c, rp)
@@ -593,7 +592,7 @@ func attachMatchedOSTsForTargets(
 		inferredOSTYears := inferOSTFolderYearRanks(slots, uniqueFolders)
 
 		if opts.OnStatus != nil {
-			opts.OnStatus(fmt.Sprintf("Buscando %d pasta(s) OST para %s...", len(uniqueFolders), t.searchQuery))
+			opts.OnStatus(i18n.F("Fetching %d OST folder(s) for %s...", len(uniqueFolders), t.searchQuery))
 		}
 
 		for _, ostEntry := range uniqueFolders {

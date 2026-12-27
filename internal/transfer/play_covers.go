@@ -3,7 +3,6 @@ package transfer
 import (
 	"bytes"
 	"context"
-	"errors"
 	"image"
 	"io"
 	"path"
@@ -15,6 +14,7 @@ import (
 	"weak"
 
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 )
 
@@ -102,7 +102,7 @@ type around struct {
 // format.
 func IsAlbumPart(name string) bool { return rePart.MatchString(name) }
 
-var errMissed = errors.New("não deu para ler as imagens do álbum")
+var errMissed = i18n.Error("couldn't read the album's pictures")
 
 // OwnCover is the cover that came with an album: a picture in its folder, or
 // close by, or that of its first disc if its songs are in these. It is nil if

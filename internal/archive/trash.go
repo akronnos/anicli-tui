@@ -2,10 +2,11 @@ package archive
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strconv"
 	"strings"
+
+	"anicli-tui/internal/i18n"
 )
 
 // Trash is what Google Drive keeps of what was deleted, for TrashDays or
@@ -18,7 +19,7 @@ type Trash struct {
 }
 
 // ErrNoTrash says that a remote has no trash that can be emptied from here.
-var ErrNoTrash = errors.New("só dá para esvaziar daqui a lixeira do Google Drive")
+var ErrNoTrash = i18n.Error("only Google Drive's trash can be emptied from here")
 
 // Size is the space it takes.
 func (t Trash) Size() (n int64) {

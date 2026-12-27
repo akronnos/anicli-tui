@@ -1,8 +1,6 @@
 package config
 
 import (
-	"errors"
-	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -10,6 +8,7 @@ import (
 	"strings"
 
 	"anicli-tui/internal/host"
+	"anicli-tui/internal/i18n"
 )
 
 // Remotes returns the rclone folders that the backup is spread over, the
@@ -53,18 +52,18 @@ func (s *Settings) AddRemote(r string) error {
 	r = strings.TrimSpace(r)
 	name, _, isRemote := strings.Cut(strings.TrimPrefix(r, ":"), ":")
 	if r == "" || (!isRemote || strings.Contains(name, "/")) && !strings.HasPrefix(r, "/") {
-		return errors.New("informe como remoto:pasta (ex.: gdrive2:Animes)")
+		return i18n.Error("enter it as remote:folder (e.g. gdrive2:Animes)")
 	}
 	for _, o := range s.Remotes() {
 		switch {
 		case o == r:
-			return fmt.Errorf("%s já faz parte do backup", r)
+			return i18n.Errorf("%s is part of the backup already", r)
 		case overlap(o, r):
-			return fmt.Errorf("%s e %s são a mesma pasta, ou uma está dentro da outra", r, o)
+			return i18n.Errorf("%s and %s are the same folder, or one is inside the other", r, o)
 		}
 	}
 	if s.SecondCopy != "" && overlap(s.SecondCopy, r) {
-		return fmt.Errorf("em %s fica a segunda cópia do backup (second_copy)", s.SecondCopy)
+		return i18n.Errorf("the second copy of the backup is in %s (second_copy)", s.SecondCopy)
 	}
 	if s.DefaultRemote == "" {
 		s.DefaultRemote = r
@@ -81,7 +80,7 @@ func (s *Settings) RemoveRemote(r string) error {
 	all := s.Remotes()
 	i := slices.Index(all, r)
 	if i < 0 {
-		return fmt.Errorf("%s não faz parte do backup", r)
+		return i18n.Errorf("%s isn't part of the backup", r)
 	}
 	s.setRemotes(slices.Delete(all, i, i+1))
 	return nil
@@ -93,7 +92,7 @@ func (s *Settings) SetDefaultRemote(r string) error {
 	all := s.Remotes()
 	i := slices.Index(all, r)
 	if i < 0 {
-		return fmt.Errorf("%s não faz parte do backup", r)
+		return i18n.Errorf("%s isn't part of the backup", r)
 	}
 	s.setRemotes(slices.Insert(slices.Delete(all, i, i+1), 0, r))
 	return nil
@@ -137,14 +136,14 @@ func (s *Settings) SetSecondCopy(to string) error {
 	}
 	name, _, isRemote := strings.Cut(strings.TrimPrefix(to, ":"), ":")
 	if to != "" && (!isRemote || strings.Contains(name, "/")) && !strings.HasPrefix(to, "/") {
-		return errors.New("informe uma pasta deste aparelho (ex.: /mnt/d/Anime) ou de um remoto (remoto:pasta)")
+		return i18n.Error("enter a folder of this device (e.g. /mnt/d/Anime) or of a remote (remote:folder)")
 	}
 	if len(to) > 1 && !strings.HasSuffix(to, ":/") {
 		to = strings.TrimRight(to, "/")
 	}
 	for _, r := range s.Remotes() {
 		if to != "" && overlap(r, to) {
-			return fmt.Errorf("%s já é do backup: a segunda cópia precisa ficar em outro lugar", r)
+			return i18n.Errorf("%s is the backup's already: the second copy has to be somewhere else", r)
 		}
 	}
 	s.SecondCopy = to
@@ -160,7 +159,7 @@ func (s Settings) SecondCopyNote() string {
 	}
 	for _, r := range s.Remotes() {
 		if s.SecondCopy != "" && !strings.HasPrefix(s.SecondCopy, "/") && account(r) == account(s.SecondCopy) {
-			return fmt.Sprintf("%s é da mesma conta que %s, do backup: se algo acontecer com ela, vão os dois.", s.SecondCopy, r)
+			return i18n.F("%s is of the same account as %s, of the backup: if something happens to it, both are gone.", s.SecondCopy, r)
 		}
 	}
 	return ""

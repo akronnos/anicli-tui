@@ -3,7 +3,6 @@ package transfer
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"sync"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/anitsu"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/traffic"
 )
 
@@ -133,7 +133,7 @@ func fetchRemoteRange(ctx context.Context, client *anitsu.Client, remotePath str
 	case http.StatusPartialContent:
 		if crStart, ok := anitsu.ParseContentRangeStart(resp.Header.Get("Content-Range")); !ok || crStart != start {
 			_ = resp.Body.Close()
-			return fmt.Errorf("Content-Range inesperado (%s)", resp.Header.Get("Content-Range"))
+			return i18n.Errorf("unexpected Content-Range (%s)", resp.Header.Get("Content-Range"))
 		}
 	case http.StatusOK:
 		wholeFile := start == 0 && end == fileSize-1 && (resp.ContentLength < 0 || resp.ContentLength == fileSize)
@@ -143,7 +143,7 @@ func fetchRemoteRange(ctx context.Context, client *anitsu.Client, remotePath str
 		}
 	default:
 		_ = resp.Body.Close()
-		return fmt.Errorf("HTTP %d para range %d-%d", resp.StatusCode, start, end)
+		return i18n.Errorf("HTTP %d for range %d-%d", resp.StatusCode, start, end)
 	}
 
 	_, rerr := ReadFullWithIdleTimeout(fetchCtx, resp.Body, fetchCancel, dst, GetReadIdleTimeout())
@@ -454,19 +454,19 @@ func (r *OrderedRangeReader) fetchChunkWithRetry(chunkIdx, start, end int64, exp
 		lastErr = rerr
 		prevStraggler = wasStraggler
 		if r.tracker != nil {
-			reason := "erro de leitura"
+			reason := i18n.T("read error")
 			if wasStraggler {
-				reason = "bloco lento"
+				reason = i18n.T("slow block")
 			} else if errors.Is(rerr, ErrReadIdleTimeout) {
-				reason = "conexão estagnada"
+				reason = i18n.T("stalled connection")
 			}
-			retryMsg = fmt.Sprintf("↻ Bloco %d/%d: %s (tentativa %d/%d)…", chunkIdx+1, r.numChunks, reason, attempt+2, maxAttempts)
+			retryMsg = i18n.F("↻ Block %d/%d: %s (try %d/%d)…", chunkIdx+1, r.numChunks, reason, attempt+2, maxAttempts)
 			r.tracker.SetActivity(retryMsg)
 		}
 	}
 	r.releaseBuf(buf)
 	if lastErr == nil {
-		lastErr = errors.New("falha ao baixar bloco HTTP Range")
+		lastErr = i18n.Error("couldn't download HTTP Range block")
 	}
 	return nil, lastErr
 }
@@ -573,7 +573,7 @@ func (r *OrderedRangeReader) Read(p []byte) (int, error) {
 					r.mu.Unlock()
 					if cancelFn != nil {
 						if r.tracker != nil {
-							r.tracker.SetActivity(fmt.Sprintf("↻ Bloco %d/%d lento — abrindo nova conexão…", targetIdx+1, r.numChunks))
+							r.tracker.SetActivity(i18n.F("↻ Block %d/%d is slow — opening a new connection…", targetIdx+1, r.numChunks))
 						}
 						cancelFn()
 					}

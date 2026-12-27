@@ -3,11 +3,11 @@ package transfer
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"sync"
 	"syscall"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 )
 
@@ -35,19 +35,20 @@ func (r Room) Fits(need int64) bool { return r.Bytes < 0 || need <= r.Bytes }
 // disk of Linux's own that is full just ends the writing.
 func (r Room) Scarce() bool { return r.Host != "" && r.Bytes < 512<<20 }
 
-// String says what fits, to go after what is needed: "há 3.0 GiB livres".
+// String says what fits, to go after what is needed: "there are 3.0 GiB free".
 func (r Room) String() string {
 	switch {
 	case r.Bytes < 0:
-		return "espaço livre desconhecido"
+		return i18n.T("the free space is unknown")
 	case r.Host != "":
-		return fmt.Sprintf("só cabem %s (o disco do Linux fica no %s do Windows: %s livres, menos uma reserva)", FormatBytes(r.Bytes), r.Host, FormatBytes(r.HostFree))
+		return i18n.F("only %s fit (Linux's disk is on Windows' %s, with %s free, minus a reserve)", FormatBytes(r.Bytes), r.Host, FormatBytes(r.HostFree))
 	}
-	return "há " + FormatBytes(r.Bytes) + " livres"
+	return i18n.F("there are %s free", FormatBytes(r.Bytes))
 }
 
 // NoRoomError is that of a transfer that doesn't fit where it goes.
 type NoRoomError struct {
+	What  string // the file, if it is a single one
 	Dir   string
 	Need  int64 // what it takes, or what is left of it once it began
 	Room  Room
@@ -56,9 +57,12 @@ type NoRoomError struct {
 
 func (e *NoRoomError) Error() string {
 	if e.Begun {
-		return fmt.Sprintf("não cabe mais em %s: faltam %s e %s. O que já está completo fica", e.Dir, FormatBytes(e.Need), e.Room)
+		return i18n.F("it doesn't fit in %s any more: %s are missing, and %s. What is complete already stays", e.Dir, FormatBytes(e.Need), e.Room)
 	}
-	return fmt.Sprintf("não cabe em %s: são %s e %s", e.Dir, FormatBytes(e.Need), e.Room)
+	if e.What != "" {
+		return i18n.F("%s doesn't fit in %s: it takes %s, and %s", e.What, e.Dir, FormatBytes(e.Need), e.Room)
+	}
+	return i18n.F("it doesn't fit in %s: it takes %s, and %s", e.Dir, FormatBytes(e.Need), e.Room)
 }
 
 // Is has it pass for a full disk, which it is about to be.

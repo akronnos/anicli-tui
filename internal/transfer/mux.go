@@ -3,7 +3,6 @@ package transfer
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -18,6 +17,7 @@ import (
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/childproc"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 )
 
@@ -69,7 +69,7 @@ type MuxSpec struct {
 }
 
 // ErrMergeSource reports that a source stopped being readable during a merge.
-var ErrMergeSource = errors.New("a leitura de uma das fontes falhou")
+var ErrMergeSource = i18n.Error("reading one of the sources failed")
 
 // IsNoSpaceError reports whether an ffmpeg run failed because the disk is full.
 func IsNoSpaceError(err error) bool {
@@ -82,7 +82,7 @@ func IsNoSpaceError(err error) bool {
 // the share [0..1) done so far.
 func MuxFile(ctx context.Context, ffmpegBin string, spec MuxSpec, dstPath string, tracker *Tracker, label string, onProgress func(float64)) error {
 	if len(spec.Inputs) == 0 {
-		return errors.New("nenhuma fonte para mesclar")
+		return i18n.Error("no source to merge")
 	}
 	bin, err := ResolveFFmpeg(ffmpegBin)
 	if err != nil {
@@ -107,7 +107,7 @@ func MuxFile(ctx context.Context, ffmpegBin string, spec MuxSpec, dstPath string
 }
 
 func mergeSourceError(label, cause string) error {
-	return fmt.Errorf("ffmpeg (%s): %w; arquivo incompleto descartado (%s)", label, ErrMergeSource, cause)
+	return i18n.Errorf("ffmpeg (%s): %w; the incomplete file was discarded (%s)", label, ErrMergeSource, cause)
 }
 
 // join merges the inputs of spec into dstPath: an ffmpeg for each writes the
@@ -231,7 +231,7 @@ func (s *muxSource) start(ctx context.Context, args []string) error {
 		err = childproc.Start(s.cmd)
 	}
 	if err != nil {
-		return fmt.Errorf("iniciar ffmpeg: %w", err)
+		return i18n.Errorf("start ffmpeg: %w", err)
 	}
 	growPipe(s.stdout)
 	lowerProcessPriority(s.cmd.Process.Pid)

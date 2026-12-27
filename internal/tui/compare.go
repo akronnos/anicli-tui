@@ -14,13 +14,14 @@ import (
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/compare"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/seasons"
 	"anicli-tui/internal/transfer"
 )
 
-// compareState is the window "Comparar fontes" (F): what each release of an
+// compareState is the window "Compare sources" (F): what each release of an
 // anime offers, side by side, and which one a merge would take the video, the
 // audio and the subtitles from.
 type compareState struct {
@@ -72,12 +73,11 @@ type msgCompareFound struct {
 // own client.
 const compareSlots = 3
 
-const compareTitle = "Comparar fontes"
+const compareTitle i18n.Text = "Compare sources"
 
 func newCompareState() compareState {
 	in := textinput.New()
 	in.Prompt = ""
-	in.Placeholder = "nome do anime"
 	in.CharLimit = 200
 	return compareState{in: in, slots: make(chan struct{}, compareSlots), cache: make(map[string]compare.Source)}
 }
@@ -268,7 +268,7 @@ func (m *Model) stopCompare() {
 func (m *Model) closeCompare() {
 	m.goBack()
 	if n := m.compare.reading(); n > 0 {
-		m.setToast("Lendo ao fundo · F mostra", false)
+		m.setToast(i18n.T("Reading in the background · F shows it"), false)
 	}
 }
 
@@ -354,7 +354,7 @@ func (m *Model) handleCompareRead(msg msgCompareRead) {
 	}
 	c.suggest()
 	if c.reading() == 0 && m.modal != ModalCompare {
-		m.setToast("Comparação pronta · F mostra", false)
+		m.setToast(i18n.T("Comparison ready · F shows it"), false)
 	}
 }
 
@@ -467,7 +467,7 @@ func (m *Model) handleCompareKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.typeCompareSearch()
 	case "v", "a", "l":
 		if row == nil {
-			m.setToast("Escolha uma das fontes comparadas", true)
+			m.setToast(i18n.T("Choose one of the compared sources"), true)
 			return m, nil
 		}
 		m.toggleCompareRole(map[string]muxRole{"v": muxVideo, "a": muxAudio, "l": muxSubs}[key], row)
@@ -522,7 +522,7 @@ func (m *Model) handleCompareKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) toggleCompareRole(role muxRole, row *compareRow) {
 	c := &m.compare
 	if !row.src.OK() {
-		m.setToast("Esta fonte ainda não foi lida", true)
+		m.setToast(i18n.T("This source wasn't read yet"), true)
 		return
 	}
 	c.picked = true
@@ -546,20 +546,20 @@ func (m *Model) muxFromCompare() {
 	}
 	switch {
 	case video == "":
-		m.setToast("Marque de onde vem o vídeo (v), o áudio (a) e as legendas (l)", true)
+		m.setToast(i18n.T("Mark where the video (v), the audio (a) and the subtitles (l) come from"), true)
 		return
 	case audio == "" && subs == "":
-		m.setToast("Marque de outra fonte o áudio (a) ou as legendas (l)", true)
+		m.setToast(i18n.T("Mark the audio (a) or the subtitles (l) of another source"), true)
 		return
 	case s.phase == muxChecking:
-		m.setToast("Outra mescla está sendo conferida · M mostra", true)
+		m.setToast(i18n.T("Another merge is being checked · M shows it"), true)
 		return
 	}
 	m.stopMux()
 	m.openMux(ModalCompare, nil, false)
 	for _, t := range []string{audio, subs} {
 		if v, ok := c.cache[video]; ok && t != "" && compare.OtherEdition([]compare.Source{v, c.cache[t]}, 1) {
-			m.setToast("Edições diferentes: os episódios não devem casar", true)
+			m.setToast(i18n.T("Different editions: the episodes probably don't match"), true)
 		}
 	}
 	one := func(t string) []string {
@@ -621,10 +621,10 @@ func (m *Model) viewCompareModal(w, h, boxW, innerW int) string {
 	if why := compare.Nothing(srcs); why != "" && c.reading() == 0 && !c.picked {
 		lines = append(lines, styleMuted.Render(why), "")
 	} else if best >= 0 {
-		lines = append(lines, styleMuted.Render("v, a e l dizem de qual fonte vêm o vídeo, o áudio e as legendas. Enter abre o mux com elas."), "")
+		lines = append(lines, styleMuted.Render(i18n.T("v, a and l say which source the video, the audio and the subtitles come from. Enter opens the mux with them.")), "")
 	}
 
-	head := "Buscar no Nyaa e no AnimeTosho: "
+	head := i18n.T("Search Nyaa and AnimeTosho: ")
 	switch {
 	case c.typing:
 		c.in.Width = max(12, innerW-3)
@@ -639,13 +639,13 @@ func (m *Model) viewCompareModal(w, h, boxW, innerW int) string {
 	others := c.others()
 	switch {
 	case c.searching:
-		lines = append(lines, styleCyan.Render("  "+m.spin())+styleMuted.Render(" Buscando…"))
+		lines = append(lines, styleCyan.Render("  "+m.spin())+styleMuted.Render(i18n.T(" Searching…")))
 	case c.searchErr != "":
 		lines = append(lines, styleRed.Render("  "+glyphErr+" "+c.searchErr))
 	case c.query != "" && len(c.found) == 0:
-		lines = append(lines, styleMuted.Render("  Nada achado."))
+		lines = append(lines, styleMuted.Render(i18n.T("  Nothing found.")))
 	case len(others) > 0:
-		lines = append(lines, styleDim.Render("  Enter põe um lançamento na comparação."))
+		lines = append(lines, styleDim.Render(i18n.T("  Enter puts a release into the comparison.")))
 	}
 	for _, warn := range c.warnings {
 		lines = append(lines, styleAmber.Render("  "+warn))
@@ -662,26 +662,26 @@ func (m *Model) viewCompareModal(w, h, boxW, innerW int) string {
 	}
 
 	row, found := c.focus()
-	hint := "↵ Buscar · Esc"
+	hint := i18n.T("↵ Search · Esc")
 	switch {
 	case c.typing:
-		hint = "↵ Buscar · Esc Voltar"
+		hint = i18n.T("↵ Search · Esc Back")
 	case found != nil:
-		hint = "↵ Comparar · d Baixar · s Stream · f Busca · Esc"
+		hint = i18n.T("↵ Compare · d Download · s Stream · f Search · Esc")
 	case row != nil:
-		hint = "↵ Mux · v/a/l Faixas · d Baixar · s Stream · i Ver · x Tirar · f Busca · Esc"
+		hint = i18n.T("↵ Mux · v/a/l Tracks · d Download · s Stream · i Look · x Remove · f Search · Esc")
 		if row.src.Err != "" {
-			hint = "r Reler · x Tirar · f Busca · Esc"
+			hint = i18n.T("r Reread · x Remove · f Search · Esc")
 		}
 	}
-	return m.renderListModal(w, h, boxW, compareTitle, lines, hint, keep)
+	return m.renderListModal(w, h, boxW, i18n.T(compareTitle), lines, hint, keep)
 }
 
 // compareCard describes one source under its name.
 func (m *Model) compareCard(r compareRow, best bool, edition string) []string {
 	switch {
 	case r.reading:
-		return []string{styleCyan.Render("    "+m.spin()) + styleMuted.Render(" Lendo um episódio…")}
+		return []string{styleCyan.Render("    "+m.spin()) + styleMuted.Render(i18n.T(" Reading an episode…"))}
 	case r.src.Err != "":
 		return []string{styleRed.Render("    " + glyphErr + " " + r.src.Err)}
 	}
@@ -693,20 +693,20 @@ func (m *Model) compareCard(r compareRow, best bool, edition string) []string {
 	out := []string{
 		styleAmber.Render(score) + styleDim.Render(" · "+m.compareEpisodes(s, edition != "")),
 		styleMuted.Render("    " + s.VideoLine() + " · " + transfer.FormatBytes(s.PerEpisode()) + "/ep"),
-		styleMuted.Render("    Áudio: " + s.AudioLine()),
-		styleMuted.Render("    Leg.: " + s.SubsLine()),
+		styleMuted.Render(i18n.F("    Audio: %s", s.AudioLine())),
+		styleMuted.Render(i18n.F("    Subs: %s", s.SubsLine())),
 	}
 	if edition != "" {
 		out = slices.Insert(out, 1, styleAmber.Render("    ≠ "+edition))
 	}
 	var from []string
-	for role, name := range [muxRoles]string{"vídeo", "áudio", "legendas"} {
+	for role, name := range [muxRoles]string{i18n.T("video"), i18n.T("audio"), i18n.T("subtitles")} {
 		if m.compare.role[role] == r.target {
 			from = append(from, name)
 		}
 	}
 	if len(from) > 0 {
-		out = append(out, styleGreen.Render("    ✓ Mux: "+strings.Join(from, ", ")+" daqui"))
+		out = append(out, styleGreen.Render(i18n.F("    ✓ Mux: %s from here", strings.Join(from, ", "))))
 	}
 	return out
 }
@@ -717,7 +717,7 @@ func (m *Model) compareEpisodes(s compare.Source, other bool) string {
 	n := s.Count()
 	out := fmt.Sprintf("%d ep", n)
 	if want := m.compare.want; n < want && !other {
-		out = fmt.Sprintf("%d de %d ep", n, want)
+		out = i18n.F("%d of %d ep", n, want)
 	}
 	if min := s.Minutes(); min > 0 {
 		out += fmt.Sprintf(", %d min", min)

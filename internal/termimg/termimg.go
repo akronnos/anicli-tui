@@ -17,7 +17,6 @@ package termimg
 
 import (
 	"bytes"
-	"errors"
 	"image"
 	"image/color"
 	_ "image/gif"  // register decoder
@@ -26,6 +25,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"anicli-tui/internal/i18n"
 )
 
 // Mode selects how pixel colors are encoded in the output.
@@ -65,9 +66,9 @@ const MaxPixels = 40_000_000
 
 var (
 	// ErrUnsupported reports data that is not a decodable JPEG/PNG/GIF.
-	ErrUnsupported = errors.New("formato de imagem não suportado")
+	ErrUnsupported = i18n.Error("image format not supported")
 	// ErrTooLarge reports images above MaxPixels.
-	ErrTooLarge = errors.New("imagem grande demais")
+	ErrTooLarge = i18n.Error("image too large")
 )
 
 // Prepare decodes JPEG/PNG/GIF data and shrinks it so neither side exceeds

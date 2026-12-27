@@ -1,12 +1,12 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
 
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/transfer"
 )
 
@@ -18,8 +18,8 @@ type ifExistsFlags struct {
 }
 
 func (f *ifExistsFlags) register(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&f.value, "if-exists", string(archive.IfExistsAdd), "Se o contêiner já existir no remoto: add (enviar só o que falta), replace (substituir tudo) ou skip (pular)")
-	cmd.Flags().BoolVar(&f.skip, "skip-existing", false, "O mesmo que --if-exists skip")
+	cmd.Flags().StringVar(&f.value, "if-exists", string(archive.IfExistsAdd), i18n.T("If the container is on the remote already: add (send only what is missing), replace (replace everything) or skip"))
+	cmd.Flags().BoolVar(&f.skip, "skip-existing", false, i18n.T("The same as --if-exists skip"))
 }
 
 func (f *ifExistsFlags) resolve(cmd *cobra.Command) (archive.IfExists, error) {
@@ -29,7 +29,7 @@ func (f *ifExistsFlags) resolve(cmd *cobra.Command) (archive.IfExists, error) {
 	}
 	if f.skip {
 		if cmd.Flags().Changed("if-exists") && v != archive.IfExistsSkip {
-			return "", errors.New("use --if-exists ou --skip-existing, não os dois")
+			return "", i18n.Error("use --if-exists or --skip-existing, not both")
 		}
 		v = archive.IfExistsSkip
 	}
@@ -40,29 +40,29 @@ func (f *ifExistsFlags) resolve(cmd *cobra.Command) (archive.IfExists, error) {
 func printUpload(res transfer.StreamResult) {
 	switch {
 	case res.Skipped && res.AddedTo != "":
-		fmt.Printf("Nada a enviar: %s já tem os %d arquivo(s)\n", res.RemoteTarget, res.FilesPresent)
+		i18n.Printf("Nothing to send: %s already has the %d file(s)\n", res.RemoteTarget, res.FilesPresent)
 		if res.CoversLeft > 0 {
-			fmt.Printf("%d capa(s) nova(s) vão quando houver mais o que enviar\n", res.CoversLeft)
+			i18n.Printf("%d new cover(s) go once there is something else to send\n", res.CoversLeft)
 		}
 		return
 	case res.Skipped:
-		fmt.Printf("Pulado (já existe): %s\n", res.RemoteTarget)
+		i18n.Printf("Skipped (exists already): %s\n", res.RemoteTarget)
 		return
 	}
 	speed := 0.0
 	if s := res.Duration.Seconds(); s > 0 {
 		speed = float64(res.CipherBytes) / s
 	}
-	sent := fmt.Sprintf("%s em %s • média %s", transfer.FormatBytes(res.CipherBytes), transfer.FormatElapsed(res.Duration), transfer.FormatSpeed(speed))
+	sent := i18n.F("%s in %s • average %s", transfer.FormatBytes(res.CipherBytes), transfer.FormatElapsed(res.Duration), transfer.FormatSpeed(speed))
 	if res.SameMD5 {
-		sent += " • MD5 conferido"
+		sent += i18n.T(" • MD5 checked")
 	}
 	if res.AddedTo == "" {
-		fmt.Printf("Concluído: %s (%s)\n", res.RemoteTarget, sent)
+		i18n.Printf("Done: %s (%s)\n", res.RemoteTarget, sent)
 		return
 	}
-	fmt.Printf("Adicionado(s) %d arquivo(s) a %s, em %s (%s)\n", res.FilesCount, res.AddedTo, res.ContainerName, sent)
+	i18n.Printf("%d file(s) added to %s, in %s (%s)\n", res.FilesCount, res.AddedTo, res.ContainerName, sent)
 	if res.FilesPresent > 0 {
-		fmt.Printf("%d arquivo(s) já estava(m) lá\n", res.FilesPresent)
+		i18n.Printf("%d file(s) already there\n", res.FilesPresent)
 	}
 }

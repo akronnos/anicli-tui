@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -12,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
@@ -26,7 +26,6 @@ type localDirEntry struct {
 
 func newLocalAddInput() textinput.Model {
 	in := textinput.New()
-	in.Placeholder = "Ex.: ~/Videos/Re-Zero ou /caminho/ep.mkv"
 	in.CharLimit = 512
 	in.Prompt = "" // labelled by the pane
 	return in
@@ -201,7 +200,7 @@ func (m *Model) openLocalLocation(localPath string, enterIfDir bool) tea.Cmd {
 	parent := filepath.Dir(abs)
 	leaf := filepath.Base(abs)
 	m.loadLocalDir(parent, leaf)
-	m.setToast("Local aberto: "+leaf, false)
+	m.setToast(i18n.F("Opened: %s", leaf), false)
 	return nil
 }
 
@@ -215,7 +214,7 @@ func (m *Model) handleLocalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.localActionCtx = ""
 			m.localAddIn.Blur()
 			m.localAddIn.SetValue("")
-			m.localAddIn.Placeholder = "Ex.: ~/Videos/Re-Zero ou /caminho/ep.mkv"
+			m.localAddIn.Placeholder = i18n.T("E.g. ~/Videos/Re-Zero or /path/ep.mkv")
 			return m, nil
 		case "enter":
 			mode := m.localActionMode
@@ -225,7 +224,7 @@ func (m *Model) handleLocalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.localActionCtx = ""
 			m.localAddIn.Blur()
 			m.localAddIn.SetValue("")
-			m.localAddIn.Placeholder = "Ex.: ~/Videos/Re-Zero ou /caminho/ep.mkv"
+			m.localAddIn.Placeholder = i18n.T("E.g. ~/Videos/Re-Zero or /path/ep.mkv")
 			if rawVal == "" {
 				return m, nil
 			}
@@ -237,12 +236,12 @@ func (m *Model) handleLocalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				targetDir := filepath.Join(m.localDir, filepath.FromSlash(cleanRel))
 				if err := os.MkdirAll(targetDir, 0o755); err != nil {
-					m.setToast("Criar pasta falhou: "+err.Error(), true)
+					m.setToast(i18n.F("Couldn't create the folder: %s", err), true)
 					return m, nil
 				}
 				topChild := strings.Split(cleanRel, "/")[0]
 				m.loadLocalDir(m.localDir, topChild)
-				m.setToast("Pasta criada: "+cleanRel, false)
+				m.setToast(i18n.F("Folder created: %s", cleanRel), false)
 			case "rename":
 				if oldPath == "" {
 					return m, nil
@@ -254,7 +253,7 @@ func (m *Model) handleLocalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				dst := filepath.Join(filepath.Dir(oldPath), cleanNew)
 				if dst != oldPath {
 					if err := os.Rename(oldPath, dst); err != nil {
-						m.setToast("Renomear falhou: "+err.Error(), true)
+						m.setToast(i18n.F("Couldn't rename: %s", err), true)
 						return m, nil
 					}
 					if oldKey := paths.FormatLocalTarget(oldPath); m.selected[oldKey] {
@@ -262,7 +261,7 @@ func (m *Model) handleLocalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 						m.selected[paths.FormatLocalTarget(dst)] = true
 					}
 					m.loadLocalDir(m.localDir, cleanNew)
-					m.setToast("Renomeado para: "+cleanNew, false)
+					m.setToast(i18n.F("Renamed to: %s", cleanNew), false)
 				}
 			}
 			return m, nil
@@ -292,14 +291,14 @@ func (m *Model) handleLocalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				if _, err := os.Stat(abs); err != nil {
-					m.setToast("Não encontrado: "+abs, true)
+					m.setToast(i18n.F("Not found: %s", abs), true)
 					return m, nil
 				}
 				if m.selected == nil {
 					m.selected = make(map[string]bool)
 				}
 				m.selected[paths.FormatLocalTarget(abs)] = true
-				m.setToast("Local adicionado à seleção: "+filepath.Base(abs), false)
+				m.setToast(i18n.F("Added to the selection: %s", filepath.Base(abs)), false)
 			}
 			return m, nil
 		default:
@@ -356,7 +355,7 @@ func (m *Model) handleLocalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.reloadLocal()
 	case "f":
 		m.filterActive = true
-		m.filterInput.Placeholder = "Filtrar arquivos locais..."
+		m.filterInput.Placeholder = i18n.T("Filter local files...")
 		m.filterInput.SetValue(m.localFilter)
 		m.filterInput.Focus()
 	case "esc":
@@ -379,20 +378,20 @@ func (m *Model) handleLocalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		for _, e := range m.localVis {
 			m.selected[paths.FormatLocalTarget(e.Path)] = true
 		}
-		m.setToast(fmt.Sprintf("%d item(ns) selecionado(s)", len(m.selected)), false)
+		m.setToast(i18n.F("%d item(s) selected", len(m.selected)), false)
 	case "c":
 		m.clearSelection()
-		m.setToast("Seleção limpa", false)
+		m.setToast(i18n.T("Selection cleared"), false)
 	case "+":
 		m.localAddMode = true
-		m.localAddIn.Placeholder = "Ex.: ~/Videos/Re-Zero ou /caminho/ep.mkv"
+		m.localAddIn.Placeholder = i18n.T("E.g. ~/Videos/Re-Zero or /path/ep.mkv")
 		m.localAddIn.SetValue("")
 		m.localAddIn.Focus()
 	case "n":
 		if m.localDir != "" {
 			m.localActionMode = "mkdir"
 			m.localActionCtx = m.localDir
-			m.localAddIn.Placeholder = "Nome da nova pasta (ex.: Extras)"
+			m.localAddIn.Placeholder = i18n.T("Name of the new folder (e.g. Extras)")
 			m.localAddIn.SetValue("")
 			m.localAddIn.Focus()
 		}
@@ -401,7 +400,7 @@ func (m *Model) handleLocalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			e := m.localVis[m.localCur]
 			m.localActionMode = "rename"
 			m.localActionCtx = e.Path
-			m.localAddIn.Placeholder = "Novo nome"
+			m.localAddIn.Placeholder = i18n.T("New name")
 			m.localAddIn.SetValue(e.Name)
 			m.localAddIn.CursorEnd()
 			m.localAddIn.Focus()
@@ -448,13 +447,13 @@ func (m *Model) viewLocalList(w, h int) string {
 	switch {
 	case m.localActionMode == "mkdir":
 		m.localAddIn.Width = max(8, w-14)
-		topLines = append(topLines, " "+styleAccent.Render("Nova pasta ")+inputView(m.localAddIn))
+		topLines = append(topLines, " "+styleAccent.Render(i18n.T("New folder "))+inputView(m.localAddIn))
 	case m.localActionMode == "rename":
 		m.localAddIn.Width = max(8, w-12)
-		topLines = append(topLines, " "+styleAccent.Render("Renomear ")+inputView(m.localAddIn))
+		topLines = append(topLines, " "+styleAccent.Render(i18n.T("Rename "))+inputView(m.localAddIn))
 	case m.localAddMode:
 		m.localAddIn.Width = max(8, w-12)
-		topLines = append(topLines, " "+styleAccent.Render("Caminho ")+inputView(m.localAddIn))
+		topLines = append(topLines, " "+styleAccent.Render(i18n.T("Path "))+inputView(m.localAddIn))
 	default:
 		if fl, ok := m.filterLine(w, m.filterActive && m.tab == TabLocal, m.localFilter); ok {
 			topLines = append(topLines, fl)
@@ -466,7 +465,7 @@ func (m *Model) viewLocalList(w, h int) string {
 			return "", "", ""
 		}
 		e := m.localVis[m.localCur]
-		tag := "PASTA LOCAL"
+		tag := i18n.T("LOCAL FOLDER")
 		if !e.IsDir {
 			tag = m.seenTag(player.LocalFile(e.Path, e.Size), transfer.FormatBytes(e.Size))
 		}
@@ -497,9 +496,9 @@ func (m *Model) viewLocalList(w, h int) string {
 		lb.text("")
 		lb.note(styleRed, glyphErr+" "+m.localErr, w)
 		lb.text("")
-		lb.note(styleDim, "u atualizar · ~ início · Bksp subir", w)
+		lb.note(styleDim, i18n.T("u list again · ~ home · Bksp up"), w)
 	case len(m.localVis) == 0:
-		lb.text("", " "+styleMuted.Render("Diretório vazio."))
+		lb.text("", " "+styleMuted.Render(i18n.T("Empty directory.")))
 	default:
 		end := min(len(m.localVis), m.localOff+visibleRows)
 		for i := m.localOff; i < end; i++ {

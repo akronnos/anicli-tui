@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -10,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"anicli-tui/internal/backup"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/releases"
 )
 
@@ -169,9 +169,9 @@ func (m *Model) refuseSuggested() tea.Cmd {
 		return slices.ContainsFunc(some, func(p releases.Suggestion) bool { return p.MAL == f.MAL })
 	})
 	s.cur, s.marked = max(0, min(s.cur, len(s.found)-1)), nil
-	what := some[0].Name + " não será mais sugerido"
+	what := i18n.F("%s won't be suggested any more", some[0].Name)
 	if len(some) > 1 {
-		what = fmt.Sprintf("%d animes não serão mais sugeridos", len(some))
+		what = i18n.F("%d anime won't be suggested any more", len(some))
 	}
 	m.setToast(what, false)
 	return m.cmdSuggest()
@@ -182,7 +182,7 @@ func (m *Model) onSuggestedAdded(msg msgSuggestedAdded) tea.Cmd {
 	s := &r.suggest
 	s.adding, s.marked = 0, nil
 	if msg.err != nil {
-		s.err = "O AniList não respondeu: " + strings.TrimPrefix(msg.err.Error(), "AniList: ")
+		s.err = i18n.F("AniList didn't answer: %s", strings.TrimPrefix(msg.err.Error(), "AniList: "))
 	} else if r.view == relSuggest {
 		r.view, m.modalScroll = relList, 0
 	}
@@ -195,9 +195,9 @@ func (m *Model) onSuggestedAdded(msg msgSuggestedAdded) tea.Cmd {
 	switch len(ids) {
 	case 0:
 	case 1:
-		m.setToast("Esperando o BD de "+msg.added[0].Name()+" · e muda o que serve", false)
+		m.setToast(i18n.F("Waiting for the BD of %s · e changes what will do", msg.added[0].Name()), false)
 	default:
-		m.setToast(fmt.Sprintf("Esperando o BD de %d animes · e muda o que serve", len(ids)), false)
+		m.setToast(i18n.F("Waiting for the BD of %d anime · e changes what will do", len(ids)), false)
 	}
 	if len(ids) > 0 {
 		r.cur = max(0, slices.IndexFunc(r.waits, func(w releases.Wait) bool { return w.ID == ids[0] }))
@@ -213,9 +213,9 @@ func (r *releasesState) suggestLine() []string {
 	if n == 0 {
 		return nil
 	}
-	text := " uma sugestão do que esperar"
+	text := i18n.T(" one suggestion of what to wait for")
 	if n > 1 {
-		text = fmt.Sprintf(" %d sugestões do que esperar", n)
+		text = i18n.F(" %d suggestions of what to wait for", n)
 	}
 	line := []string{styleKey.Render("s") + styleCyan.Render(text)}
 	if !r.short {
@@ -224,40 +224,40 @@ func (r *releasesState) suggestLine() []string {
 	return line
 }
 
-const suggestWhat = "O que o seu backup só tem em WEB ou em DVD, e o que acabou nos últimos 2 anos e não está nele."
+const suggestWhat i18n.Text = "What your backup only has from WEB or DVD, and what ended in the last 2 years and isn't in it."
 
 func (m *Model) viewRelSuggest(w, h, boxW int) string {
 	r := &m.releases
 	s := &r.suggest
-	title := "Sugestões"
+	title := i18n.T("Suggestions")
 	if s.busy && s.of == nil || s.adding > 0 {
 		title = m.spin() + " " + title
 	}
 	if r.help {
-		return m.renderListModal(w, h, boxW, title, append(keyLines(r.keys()), "", styleMuted.Render(suggestWhat)), "? Voltar · Esc", inView{first: -1})
+		return m.renderListModal(w, h, boxW, title, append(keyLines(r.keys()), "", styleMuted.Render(i18n.T(suggestWhat))), i18n.T("? Back · Esc"), inView{first: -1})
 	}
 	var lines []string
 	if s.err != "" {
 		lines = append(lines, styleRed.Render(glyphErr+" "+s.err), "")
 	}
 	say := func(text string) string {
-		return m.renderListModal(w, h, boxW, title, append(lines, styleRowNormal.Render(text)), "Esc Voltar", inView{first: -1})
+		return m.renderListModal(w, h, boxW, title, append(lines, styleRowNormal.Render(text)), i18n.T("Esc Back"), inView{first: -1})
 	}
 	switch {
 	case len(s.found) > 0:
 	case m.backup.feed != nil && s.of == nil:
-		return say("Lendo o backup…")
+		return say(i18n.T("Reading the backup…"))
 	case m.backup.marks == nil:
-		return say("As sugestões saem da comparação do backup com a sua lista do MAL, e o backup ainda não foi lido neste aparelho: D o lê.")
+		return say(i18n.T("Suggestions come from comparing the backup with your MAL list, and the backup wasn't read on this device yet: D reads it."))
 	case s.of == nil:
-		return say("Comparando…")
+		return say(i18n.T("Comparing…"))
 	case !m.malConnected:
-		return say("Nada por enquanto. Com o MyAnimeList conectado (4), aparece também o que acabou há pouco e não está no backup.")
+		return say(i18n.T("Nothing for now. With MyAnimeList connected (4), what ended recently and isn't in the backup shows too."))
 	default:
-		return say("Nada a sugerir: tudo o que acabou nos últimos 2 anos está no backup, em BD, ou você já decidiu.")
+		return say(i18n.T("Nothing to suggest: all that ended in the last 2 years is in the backup, in BD, or you have decided already."))
 	}
 	if !r.short {
-		lines = append(lines, keyLine(r.keys()), "", styleMuted.Render(suggestWhat), "")
+		lines = append(lines, keyLine(r.keys()), "", styleMuted.Render(i18n.T(suggestWhat)), "")
 	}
 	there := slices.IndexFunc(s.found, func(f releases.Suggestion) bool { return f.From == releases.Untold })
 	if there < 0 {
@@ -270,9 +270,9 @@ func (m *Model) viewRelSuggest(w, h, boxW int) string {
 			if i > 0 {
 				lines = append(lines, "")
 			}
-			lines = append(lines, styleSection.Render(fmt.Sprintf("Fora do backup (%d)", len(s.found)-there)))
+			lines = append(lines, styleSection.Render(i18n.F("Not in the backup (%d)", len(s.found)-there)))
 		case i == 0:
-			lines = append(lines, styleSection.Render(fmt.Sprintf("No backup, sem BD (%d)", there)))
+			lines = append(lines, styleSection.Render(i18n.F("In the backup, without BD (%d)", there)))
 		}
 		name := f.Name
 		if s.marked[f.MAL] {
@@ -294,19 +294,19 @@ func (m *Model) viewRelSuggest(w, h, boxW int) string {
 			n++
 		}
 	}
-	act := "↵ Esperar"
+	act := i18n.T("↵ Wait")
 	switch {
 	case s.adding > 0:
-		act = "Adicionando…"
+		act = i18n.T("Adding…")
 	case n > 0:
-		act = fmt.Sprintf("↵ Esperar os %d", n)
+		act = i18n.F("↵ Wait for the %d", n)
 		if n == 1 {
-			act = "↵ Esperar o marcado"
+			act = i18n.T("↵ Wait for the marked one")
 		}
 	}
 	acts := []string{act}
 	if !r.short { // else there is room for how to see the keys, or for this
-		acts = append(acts, "␣ Marcar")
+		acts = append(acts, i18n.T("␣ Mark"))
 	}
 	return m.renderListModal(w, h, boxW, title, lines, r.hint(acts...), keep)
 }

@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -17,6 +16,7 @@ import (
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mux"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
@@ -25,40 +25,41 @@ import (
 func newMuxCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "mux",
-		Aliases: []string{"mesclar", "merge"},
-		Short:   "Junta vídeo, áudio e legendas de arquivos diferentes num só .mkv, sem re-encodar",
-		Long: "Junta o vídeo de uma fonte com o áudio e/ou as legendas de outras num .mkv por\n" +
-			"episódio, copiando as faixas como são (requer FFmpeg). As fontes podem ser de\n" +
-			"qualquer tipo aceito pelo anicli: Anitsu Cloud, World Cloud, Nyaa, AnimeTosho,\n" +
-			"contêineres .tar.enc (remote:), pastas/arquivos locais e remotos rclone.\n\n" +
-			"Pastas e torrents inteiros são casados por temporada e número do episódio. O que\n" +
-			"não tem par é listado em vez de adivinhado; use --dry-run para só conferir.\n" +
-			"Repita --audio e --subs para juntar faixas de várias fontes no mesmo episódio.\n" +
-			"O atraso de cada episódio é medido comparando o áudio das outras fontes com o do\n" +
-			"vídeo (o japonês, se houver; uma dublagem também serve, pela música e efeitos).\n" +
-			"Legendas soltas (.ass/.srt) não têm áudio: entram sem atraso, ou com o informado.\n" +
-			"--audio-delay/--subs-delay usam um atraso fixo no lugar da medida (0: nenhum).\n" +
-			"Episódios de cortes diferentes, cuja sincronia muda no meio, ficam de fora: um\n" +
-			"atraso só não os acerta. --different-cuts os mescla com o atraso do começo.",
+		Aliases: []string{"merge"},
+		Short:   i18n.T("Join video, audio and subtitles of different files in a single .mkv, without re-encoding"),
+		Long: i18n.T(`Joins the video of one source with the audio and/or subtitles of others in a .mkv per
+episode, copying the tracks as they are (needs FFmpeg). The sources can be anything that
+anicli takes: Anitsu Cloud, World Cloud, Nyaa, AnimeTosho, .tar.enc containers
+(remote:), local folders/files and rclone remotes.
+
+Whole folders and torrents are matched by season and episode number. What has no match is
+listed instead of guessed; use --dry-run to only look.
+Repeat --audio and --subs to add up tracks of several sources in the same episode.
+The delay of each episode is measured by comparing the audio of the other sources with
+the video's (the Japanese one, if there is; a dub works too, by its music and effects).
+Loose subtitles (.ass/.srt) have no audio: they go in without a delay, or with the given one.
+--audio-delay/--subs-delay use a fixed delay instead of the measured one (0: none).
+Episodes cut differently, whose sync changes midway, are left out: a single delay can't
+fix them. --different-cuts merges them with the delay of the beginning.`),
 	}
 	cmd.AddCommand(newMuxDownloadCmd(), newMuxStreamCmd(), newMuxPresetsCmd())
 	return cmd
 }
 
-const muxExamples = `  # vídeo do Nyaa, dublagem do Anitsu e legendas do AnimeTosho
+const muxExamples i18n.Text = `  # video of Nyaa, dub of Anitsu and subtitles of AnimeTosho
   anicli mux %[1]s --video nyaa:1234567 --audio "Animes/Letra F/Frieren" --audio-lang por \
     --subs tosho:686871 --subs-lang por%[2]s
-  # duas dublagens e legendas de dois grupos, a segunda 1,5 s mais tarde (atraso fixo)
+  # two dubs, and subtitles of two groups, the second 1.5 s later (fixed delay)
   anicli mux %[1]s --video nyaa:1234567 --audio ~/Dub/PT --audio ~/Dub/EN \
-    --subs nyaa:7654321 --subs ~/Legendas/Fansub --subs-delay 0,1500%[2]s
-  # várias legendas da mesma fonte: --dry-run numera as faixas, --subs-track escolhe
+    --subs nyaa:7654321 --subs ~/Subtitles/Fansub --subs-delay 0,1500%[2]s
+  # several subtitles of one source: --dry-run numbers the tracks, --subs-track picks
   anicli mux %[1]s --video nyaa:1234567 --subs nyaa:7654321 --subs-track 1,3%[2]s
   anicli mux %[1]s --video nyaa:1234567 --subs nyaa:7654321 --subs-track "por signs" --subs-track eng%[2]s
-  # legendas soltas (.ass/.srt) meio segundo mais cedo, mantendo as do vídeo
-  anicli mux %[1]s --video ~/Videos/Frieren --subs ~/Legendas/Frieren --subs-delay -500 --keep-subs%[2]s
-  # predefinição: áudio jpn do vídeo + por da outra fonte, e as legendas das duas
+  # loose subtitles (.ass/.srt) half a second earlier, keeping the video's
+  anicli mux %[1]s --video ~/Videos/Frieren --subs ~/Subtitles/Frieren --subs-delay -500 --keep-subs%[2]s
+  # preset: jpn audio of the video + por of the other source, and the subtitles of both
   anicli mux %[1]s --preset dual --video nyaa:1234567 --subs nyaa:7654321%[2]s
-  # só conferir quais episódios formam par
+  # only see which episodes match
   anicli mux %[1]s --video nyaa:1234567 --audio "remote:gdrive:Letra F/Frieren.tar.enc" --dry-run`
 
 type cliMuxFlags struct {
@@ -81,59 +82,59 @@ type cliMuxFlags struct {
 }
 
 // keepAll is the value of --keep-audio and --keep-subs without languages.
-const keepAll = "todos"
+const keepAll = "all"
 
 // registerTracks adds the flags a preset can hold.
 func (f *cliMuxFlags) registerTracks(cmd *cobra.Command) {
 	fl := cmd.Flags()
-	fl.StringSliceVar(&f.audioLangs, "audio-lang", nil, "Só o áudio nestes idiomas, o primeiro como padrão (ex.: por,jpn)")
-	fl.StringSliceVar(&f.subsLangs, "subs-lang", nil, "Só as legendas nestes idiomas, o primeiro como padrão (ex.: por,eng)")
-	fl.StringSliceVar(&f.keepAudio, "keep-audio", nil, "Manter também o áudio do próprio vídeo: todo, ou --keep-audio=jpn")
-	fl.StringSliceVar(&f.keepSubs, "keep-subs", nil, "Manter também as legendas do próprio vídeo: todas, ou --keep-subs=por,eng")
+	fl.StringSliceVar(&f.audioLangs, "audio-lang", nil, i18n.T("Only audio in these languages, the first one as default (e.g. por,jpn)"))
+	fl.StringSliceVar(&f.subsLangs, "subs-lang", nil, i18n.T("Only subtitles in these languages, the first one as default (e.g. por,eng)"))
+	fl.StringSliceVar(&f.keepAudio, "keep-audio", nil, i18n.T("Also keep the video's own audio: all of it, or --keep-audio=jpn"))
+	fl.StringSliceVar(&f.keepSubs, "keep-subs", nil, i18n.T("Also keep the video's own subtitles: all of them, or --keep-subs=por,eng"))
 	fl.Lookup("keep-audio").NoOptDefVal = keepAll
 	fl.Lookup("keep-subs").NoOptDefVal = keepAll
-	fl.StringVar(&f.audioDefault, "audio-default", "", "Idioma do áudio padrão, que também vem primeiro (ex.: jpn)")
-	fl.StringVar(&f.subsDefault, "subs-default", "", "Idioma da legenda padrão, que também vem primeiro (ex.: por)")
+	fl.StringVar(&f.audioDefault, "audio-default", "", i18n.T("Language of the default audio, which also comes first (e.g. jpn)"))
+	fl.StringVar(&f.subsDefault, "subs-default", "", i18n.T("Language of the default subtitles, which also come first (e.g. por)"))
 }
 
 func (f *cliMuxFlags) register(cmd *cobra.Command) {
 	f.registerTracks(cmd)
 	fl := cmd.Flags()
-	fl.StringVar(&f.tag, "tag", "", "Tag no lugar da do grupo no nome dos arquivos, ex.: --tag Eu vira \"[Eu] …\" (padrão: mux_tag; vazia tira a do grupo)")
-	fl.StringVar(&f.preset, "preset", "", "Predefinição de faixas (veja `anicli mux presets`); as outras opções prevalecem sobre ela")
-	fl.StringArrayVar(&f.video, "video", nil, "Fonte do vídeo; dá nome aos arquivos gerados (repetível)")
-	fl.StringArrayVar(&f.audio, "audio", nil, "Fonte do áudio (repita para somar fontes; sem ela, fica o áudio do vídeo)")
-	fl.StringArrayVar(&f.subs, "subs", nil, "Fonte das legendas: vídeos ou .ass/.srt/.vtt/.sup (repita para somar fontes; sem ela, ficam as do vídeo)")
-	fl.StringArrayVar(&f.audioTracks, "audio-track", nil, "Só estas faixas de áudio, a primeira como padrão: número do --dry-run ou texto (idioma, nome); repetível")
-	fl.StringArrayVar(&f.subsTracks, "subs-track", nil, "Só estas legendas, a primeira como padrão: número do --dry-run ou texto (ex.: 1,3 ou \"por signs\"); repetível")
-	fl.IntSliceVar(&f.audioDelay, "audio-delay", nil, "Atraso fixo do áudio de --audio em ms, um para todas as fontes ou um por fonte (negativo adianta); sem ele, é medido pelo áudio")
-	fl.IntSliceVar(&f.subsDelay, "subs-delay", nil, "Atraso fixo das legendas de --subs em ms, um para todas as fontes ou um por fonte (negativo adianta); sem ele, é medido pelo áudio")
-	fl.BoolVar(&f.differentCuts, "different-cuts", false, "Mesclar também os episódios cuja sincronia muda no meio (cortes diferentes), com o atraso do começo")
-	fl.BoolVar(&f.dryRun, "dry-run", false, "Só mostrar os pares e as faixas, sem mesclar")
-	fl.StringVar(&f.tempDir, "temp-dir", "", "Pasta temporária (padrão: maior disco disponível)")
-	fl.BoolVar(&f.askPassword, "ask-password", false, "Perguntar a senha dos contêineres interativamente")
-	fl.BoolVar(&f.passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
-	fl.BoolVar(&f.covers, "covers", true, "Incluir a capa (cover.jpg) do anime e a de cada temporada nas pastas deles")
-	fl.BoolVar(&f.noCovers, "no-covers", false, "Não incluir capas")
+	fl.StringVar(&f.tag, "tag", "", i18n.T("Tag instead of the group's in the file names, e.g. --tag Me makes \"[Me] …\" (default: mux_tag; empty takes the group's away)"))
+	fl.StringVar(&f.preset, "preset", "", i18n.T("Preset of tracks (see `anicli mux presets`); the other options win over it"))
+	fl.StringArrayVar(&f.video, "video", nil, i18n.T("Source of the video; names the files that are made (repeatable)"))
+	fl.StringArrayVar(&f.audio, "audio", nil, i18n.T("Source of the audio (repeat it to add up sources; without it, the video's audio stays)"))
+	fl.StringArrayVar(&f.subs, "subs", nil, i18n.T("Source of the subtitles: videos or .ass/.srt/.vtt/.sup (repeat it to add up sources; without it, the video's stay)"))
+	fl.StringArrayVar(&f.audioTracks, "audio-track", nil, i18n.T("Only these audio tracks, the first one as default: number of --dry-run or text (language, name); repeatable"))
+	fl.StringArrayVar(&f.subsTracks, "subs-track", nil, i18n.T("Only these subtitles, the first one as default: number of --dry-run or text (e.g. 1,3 or \"por signs\"); repeatable"))
+	fl.IntSliceVar(&f.audioDelay, "audio-delay", nil, i18n.T("Fixed delay of the audio of --audio in ms, one for all the sources or one per source (negative is earlier); without it, it is measured by the audio"))
+	fl.IntSliceVar(&f.subsDelay, "subs-delay", nil, i18n.T("Fixed delay of the subtitles of --subs in ms, one for all the sources or one per source (negative is earlier); without it, it is measured by the audio"))
+	fl.BoolVar(&f.differentCuts, "different-cuts", false, i18n.T("Also merge the episodes whose sync changes midway (cut differently), with the delay of the beginning"))
+	fl.BoolVar(&f.dryRun, "dry-run", false, i18n.T("Only show the matches and the tracks, without merging"))
+	fl.StringVar(&f.tempDir, "temp-dir", "", i18n.T("Temporary folder (default: the largest disk there is)"))
+	fl.BoolVar(&f.askPassword, "ask-password", false, i18n.T("Ask for the password of the containers"))
+	fl.BoolVar(&f.passwordStdin, "password-stdin", false, i18n.T("Read the password from the first line of stdin"))
+	fl.BoolVar(&f.covers, "covers", true, i18n.T("Include the cover (cover.jpg) of the anime and that of each season in their folders"))
+	fl.BoolVar(&f.noCovers, "no-covers", false, i18n.T("Don't include covers"))
 	_ = cmd.MarkFlagRequired("video")
 }
 
 // check rejects flags that would silently do nothing.
 func (f *cliMuxFlags) check() error {
 	if len(f.audio) == 0 && len(f.subs) == 0 {
-		return errors.New("informe de onde vem o áudio (--audio) e/ou as legendas (--subs)")
+		return i18n.Error("say where the audio (--audio) and/or subtitles (--subs) come from")
 	}
 	if len(f.audio) == 0 && (len(f.audioDelay) > 0 || len(f.keepAudio) > 0) {
-		return errors.New("--audio-delay e --keep-audio valem para a fonte de --audio, que não foi informada")
+		return i18n.Error("--audio-delay and --keep-audio are for the source of --audio, which wasn't given")
 	}
 	if len(f.subs) == 0 && (len(f.subsDelay) > 0 || len(f.keepSubs) > 0) {
-		return errors.New("--subs-delay e --keep-subs valem para a fonte de --subs, que não foi informada")
+		return i18n.Error("--subs-delay and --keep-subs are for the source of --subs, which wasn't given")
 	}
 	if len(f.audioTracks) > 0 && len(f.audioLangs) > 0 {
-		return errors.New("use --audio-lang ou --audio-track, não os dois")
+		return i18n.Error("use --audio-lang or --audio-track, not both")
 	}
 	if len(f.subsTracks) > 0 && len(f.subsLangs) > 0 {
-		return errors.New("use --subs-lang ou --subs-track, não os dois")
+		return i18n.Error("use --subs-lang or --subs-track, not both")
 	}
 	return nil
 }
@@ -145,7 +146,7 @@ func keepFlag(v []string) (keep bool, langs []string) {
 		switch strings.ToLower(strings.TrimSpace(l)) {
 		case "false", "":
 			return false, nil
-		case keepAll, "todas", "true":
+		case keepAll, "true":
 			return true, nil
 		}
 		langs = append(langs, l)
@@ -181,7 +182,7 @@ func (f *cliMuxFlags) sources(cmd *cobra.Command, settings config.Settings) (aud
 			for _, p := range settings.AllMuxPresets() {
 				names = append(names, p.Name)
 			}
-			return audio, subs, fmt.Errorf("não há a predefinição %q (há: %s)", f.preset, strings.Join(names, ", "))
+			return audio, subs, i18n.Errorf("there is no preset %q (there are: %s)", f.preset, strings.Join(names, ", "))
 		}
 		if p.SameSource && len(f.audio) == 0 {
 			f.audio = f.subs
@@ -253,7 +254,7 @@ func (f *cliMuxFlags) prepare(ctx context.Context, cmd *cobra.Command, settings 
 		password, err = config.ResolvePassword(settings, config.PasswordOptions{
 			AskInteractive: f.askPassword,
 			FromStdin:      f.passwordStdin,
-			PromptLabel:    "Senha do contêiner (.tar.enc)",
+			PromptLabel:    i18n.T("Password of the container (.tar.enc)"),
 		})
 		if err != nil {
 			return nil, "", nil, err
@@ -274,7 +275,7 @@ func (f *cliMuxFlags) prepare(ctx context.Context, cmd *cobra.Command, settings 
 	defer status.Clear()
 	var cat []catalog.Entry
 	if covers || len(needs.Anitsu) > 0 || needs.Torrent {
-		status.Set("Carregando catálogo...")
+		status.Set(i18n.T("Loading catalog..."))
 		cat = loadCombinedCatalogForTargets(ctx, f.video, false)
 	}
 	plan, err = mux.Prepare(ctx, mux.Options{
@@ -299,7 +300,7 @@ func (f *cliMuxFlags) prepare(ctx context.Context, cmd *cobra.Command, settings 
 	printMuxPairs(os.Stdout, plan)
 	if len(plan.Jobs) == 0 {
 		plan.Close()
-		return nil, "", nil, errors.New("nenhum episódio com todas as fontes; nada a mesclar")
+		return nil, "", nil, i18n.Error("no episode has all the sources; nothing to merge")
 	}
 	return plan, password, status, nil
 }
@@ -329,7 +330,7 @@ func (f *cliMuxFlags) analyze(ctx context.Context, plan *mux.Plan, status *statu
 		}
 	}
 	if failed == len(plan.Jobs) || (failed > 0 && f.dryRun) {
-		return fmt.Errorf("%d de %d episódio(s) não podem ser mesclados", failed, len(plan.Jobs))
+		return i18n.Errorf("%d of %d episode(s) can't be merged", failed, len(plan.Jobs))
 	}
 	if f.differentCuts {
 		return nil
@@ -346,9 +347,9 @@ func (f *cliMuxFlags) analyze(ctx context.Context, plan *mux.Plan, status *statu
 	if len(cut) == 0 {
 		return nil
 	}
-	fmt.Printf("De fora, cortes diferentes (%s): --different-cuts os mescla com o atraso do começo\n", formatRanges(cut))
+	i18n.Printf("Left out, cut differently (%s): --different-cuts merges them with the delay of the beginning\n", formatRanges(cut))
 	if len(keep) == 0 {
-		return errors.New("nenhum episódio para mesclar: todos têm cortes diferentes")
+		return i18n.Error("no episode to merge: all are cut differently")
 	}
 	if !f.dryRun {
 		plan.Jobs = keep
@@ -358,24 +359,24 @@ func (f *cliMuxFlags) analyze(ctx context.Context, plan *mux.Plan, status *statu
 
 func printMuxPairs(w io.Writer, plan *mux.Plan) {
 	for _, warn := range plan.Warnings {
-		fmt.Fprintf(w, "Aviso: %s\n", warn)
+		i18n.Fprintf(w, "Warning: %s\n", warn)
 	}
 	pairs := plan.Pairs()
 	if len(pairs) > 0 {
-		fmt.Fprintf(w, "%d episódio(s) para mesclar:\n", len(pairs))
+		i18n.Fprintf(w, "%d episode(s) to merge:\n", len(pairs))
 	}
 	for i, p := range pairs {
 		fmt.Fprintf(w, "%3d. %s\n", i+1, strings.TrimSpace(path.Dir(p.Rel)+"/ "+p.Episode))
-		fmt.Fprintf(w, "     vídeo:   %s\n", p.Video)
+		i18n.Fprintf(w, "     video:     %s\n", p.Video)
 		for _, a := range p.Audio {
-			fmt.Fprintf(w, "     áudio:   %s\n", a)
+			i18n.Fprintf(w, "     audio:     %s\n", a)
 		}
 		for _, s := range p.Subs {
-			fmt.Fprintf(w, "     legenda: %s\n", s)
+			i18n.Fprintf(w, "     subtitles: %s\n", s)
 		}
 	}
 	if len(plan.Unpaired) > 0 {
-		fmt.Fprintf(w, "Sem par, ficam de fora (%d):\n", len(plan.Unpaired))
+		i18n.Fprintf(w, "Without a match, left out (%d):\n", len(plan.Unpaired))
 		for _, u := range plan.Unpaired {
 			fmt.Fprintf(w, "  - %s: %s\n", u.Name, u.Reason)
 		}
@@ -388,12 +389,12 @@ func printMuxChoices(w io.Writer, plan *mux.Plan) {
 	for _, k := range []struct {
 		kind       transfer.MuxTrackKind
 		name, flag string
-	}{{transfer.MuxAudio, "Áudio", "--audio-track"}, {transfer.MuxSubtitle, "Legendas", "--subs-track"}} {
+	}{{transfer.MuxAudio, i18n.T("Audio"), "--audio-track"}, {transfer.MuxSubtitle, i18n.T("Subtitles"), "--subs-track"}} {
 		groups := plan.TrackGroups(k.kind)
 		if len(groups) == 0 {
 			continue
 		}
-		fmt.Fprintf(w, "%s (* entra, > é o padrão; %s escolhe):\n", k.name, k.flag)
+		i18n.Fprintf(w, "%s (* goes in, > is the default; %s picks):\n", k.name, k.flag)
 		label := ""
 		for i, g := range groups {
 			if g.Label != label {
@@ -409,7 +410,7 @@ func printMuxChoices(w io.Writer, plan *mux.Plan) {
 			}
 			fmt.Fprintf(w, "  %s %2d. %s", mark, i+1, g)
 			if g.Episodes < len(plan.Jobs) {
-				fmt.Fprintf(w, " (em %d de %d)", g.Episodes, len(plan.Jobs))
+				i18n.Fprintf(w, " (in %d of %d)", g.Episodes, len(plan.Jobs))
 			}
 			fmt.Fprintln(w)
 		}
@@ -432,7 +433,7 @@ func printMuxTracks(w io.Writer, plan *mux.Plan) {
 		groups[t] = append(groups[t], i+1)
 	}
 	if len(order) > 0 {
-		fmt.Fprintln(w, "Faixas:")
+		fmt.Fprintln(w, i18n.T("Tracks:"))
 	}
 	for _, t := range order {
 		fmt.Fprintf(w, "  %s: %s\n", formatRanges(groups[t]), t)
@@ -447,13 +448,13 @@ func printMuxTracks(w io.Writer, plan *mux.Plan) {
 		}
 	}
 	if len(order) > 0 {
-		fmt.Fprintln(w, "Sincronia (medida pelo áudio):")
+		fmt.Fprintln(w, i18n.T("Sync (measured by the audio):"))
 	}
 	for _, s := range order {
 		fmt.Fprintf(w, "  %s: %s\n", formatRanges(groups[s]), s)
 	}
 	if len(order) > 0 {
-		fmt.Fprintln(w, "Nomes ([CRC32] vira o checksum do arquivo pronto):")
+		fmt.Fprintln(w, i18n.T("Names ([CRC32] becomes the checksum of the finished file):"))
 	}
 	folder := ""
 	for i, j := range plan.Jobs {
@@ -468,11 +469,11 @@ func printMuxTracks(w io.Writer, plan *mux.Plan) {
 	}
 	for i, j := range plan.Jobs {
 		if j.Err != nil {
-			fmt.Fprintf(w, "Erro (%d): %v\n", i+1, j.Err)
+			i18n.Fprintf(w, "Error (%d): %v\n", i+1, j.Err)
 			continue
 		}
 		for _, n := range j.Notes() {
-			fmt.Fprintf(w, "Aviso (%d): %s\n", i+1, n)
+			i18n.Fprintf(w, "Warning (%d): %s\n", i+1, n)
 		}
 	}
 }
@@ -504,8 +505,8 @@ func newMuxDownloadCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "download",
 		Aliases: []string{"dl"},
-		Short:   "Mescla e salva localmente em <pasta>/<Anime>/...",
-		Example: fmt.Sprintf(muxExamples, "download", " -o ~/Videos"),
+		Short:   i18n.T("Merge and save locally in <folder>/<Anime>/..."),
+		Example: fmt.Sprintf(i18n.T(muxExamples), "download", " -o ~/Videos"),
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -535,36 +536,36 @@ func newMuxDownloadCmd() *cobra.Command {
 			res, err := plan.Download(ctx, opts)
 			renderer.Finish(tracker.Snapshot())
 			for _, s := range res.Skipped {
-				fmt.Printf("Já existe, pulado (--force refaz): %s\n", s)
+				i18n.Printf("Exists already, skipped (--force does it again): %s\n", s)
 			}
 			for _, fail := range res.Failed {
 				if !fail.Known { // else printed with the tracks
-					fmt.Fprintf(os.Stderr, "Falhou: %s: %v\n", fail.Name, fail.Err)
+					i18n.Fprintf(os.Stderr, "Failed: %s: %v\n", fail.Name, fail.Err)
 				}
 			}
 			if len(res.Files) > 0 {
-				fmt.Printf("Mesclado(s) %d episódio(s) (%s) em %s\n", len(res.Files), transfer.FormatBytes(res.Bytes), outDir)
+				i18n.Printf("Merged %d episode(s) (%s) in %s\n", len(res.Files), transfer.FormatBytes(res.Bytes), outDir)
 			}
 			if err != nil {
 				return err
 			}
 			if len(res.Failed) > 0 {
-				return fmt.Errorf("%d de %d episódio(s) não foram mesclados", len(res.Failed), len(plan.Jobs))
+				return i18n.Errorf("%d of %d episode(s) weren't merged", len(res.Failed), len(plan.Jobs))
 			}
 			gotReleases(os.Stdout, slices.Concat(flags.video, flags.audio, flags.subs))
 			return nil
 		},
 	}
 	flags.register(cmd)
-	cmd.Flags().StringVarP(&outDir, "out", "o", "", "Pasta de destino (padrão: pasta de downloads)")
-	cmd.Flags().BoolVar(&force, "force", false, "Refazer arquivos já mesclados (as fontes nunca são sobrescritas)")
+	cmd.Flags().StringVarP(&outDir, "out", "o", "", i18n.T("Destination folder (default: the downloads folder)"))
+	cmd.Flags().BoolVar(&force, "force", false, i18n.T("Do files that are merged already again (the sources are never overwritten)"))
 	return cmd
 }
 
 // warnOfSpace prints the warning of a plan's check of the disk, if it has one.
 func warnOfSpace(warning string, err error) error {
 	if warning != "" {
-		fmt.Fprintf(os.Stderr, "Aviso: %s\n", warning)
+		i18n.Fprintf(os.Stderr, "Warning: %s\n", warning)
 	}
 	return err
 }
@@ -583,13 +584,13 @@ func newMuxStreamCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "stream",
 		Aliases: []string{"str"},
-		Short:   "Mescla e envia criptografado (.tar.enc) ao Google Drive via rclone",
-		Long: "Mescla todos os episódios e os envia num único contêiner .tar.enc. O envio precisa\n" +
-			"declarar o tamanho exato no início, então a mesclagem termina antes dele: reserve\n" +
-			"espaço temporário para o lote inteiro, ou use --temp-remote para guardar cada\n" +
-			"episódio pronto no remoto e manter só um por vez no disco.\n" +
-			"Se algum episódio falhar, nada é enviado.",
-		Example: fmt.Sprintf(muxExamples, "stream", " -r gdrive:Animes"),
+		Short:   i18n.T("Merge and send encrypted (.tar.enc) to Google Drive with rclone"),
+		Long: i18n.T(`Merges all the episodes and sends them in a single .tar.enc container. The upload has to
+tell its exact size at the start, so the merge ends before it: keep temporary space for
+the whole batch, or use --temp-remote to keep each finished episode on the remote and only
+one at a time on the disk.
+If any episode fails, nothing is sent.`),
+		Example: fmt.Sprintf(i18n.T(muxExamples), "stream", " -r gdrive:Animes"),
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			policy, err := ifExists.resolve(cmd)
@@ -617,7 +618,7 @@ func newMuxStreamCmd() *cobra.Command {
 				RcloneFlags:    slices.Concat(settings.RcloneFlags, rcloneFlags),
 			}
 			if opts.RemoteDir == "" && !flags.dryRun {
-				return errors.New("nenhum caminho remoto informado (use --remote ou configure `anicli config set default_remote gdrive:pasta`)")
+				return i18n.Error("no remote path was given (use --remote, or set `anicli config set default_remote gdrive:folder`)")
 			}
 			plan, pass, status, err := flags.prepare(ctx, cmd, settings, !flags.dryRun)
 			if err != nil {
@@ -682,24 +683,23 @@ func newMuxStreamCmd() *cobra.Command {
 	}
 	flags.register(cmd)
 	fl := cmd.Flags()
-	fl.StringVarP(&remoteDir, "remote", "r", "", "Destino rclone (ex.: gdrive:Animes)")
-	fl.StringVarP(&containerName, "container", "n", "", "Nome do contêiner (padrão: pasta do anime)")
-	fl.BoolVar(&flat, "flat", false, "Enviar sem criar subpasta Anitsu (0-9 / Letra X)")
+	fl.StringVarP(&remoteDir, "remote", "r", "", i18n.T("rclone destination (e.g. gdrive:Animes)"))
+	fl.StringVarP(&containerName, "container", "n", "", i18n.T("Container name (default: the anime's folder)"))
+	fl.BoolVar(&flat, "flat", false, i18n.T("Send without making Anitsu's subfolder (0-9 / Letra X)"))
 	ifExists.register(cmd)
-	fl.StringVar(&tempRemote, "temp-remote", "", "Remoto rclone para os episódios prontos até o envio (ex.: gdrive:.anicli-tmp)")
-	fl.StringVar(&driveChunkSize, "drive-chunk-size", "", "Tamanho de chunk Google Drive do rclone")
-	fl.StringArrayVar(&rcloneFlags, "rclone-flag", nil, "Flag extra repassada ao rclone (repetível)")
+	fl.StringVar(&tempRemote, "temp-remote", "", i18n.T("rclone remote for the finished episodes until the upload (e.g. gdrive:.anicli-tmp)"))
+	fl.StringVar(&driveChunkSize, "drive-chunk-size", "", i18n.T("Size of rclone's Google Drive chunk"))
+	fl.StringArrayVar(&rcloneFlags, "rclone-flag", nil, i18n.T("Extra flag given to rclone (repeatable)"))
 	return cmd
 }
 
 func newMuxPresetsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "presets",
-		Aliases: []string{"preset", "predefinicoes"},
-		Short:   "Lista, salva e remove predefinições de faixas",
-		Long: "Uma predefinição guarda quais faixas tirar de cada fonte, não as fontes. Use com\n" +
-			"--preset, ou na janela M da TUI, que lembra a última usada.",
-		Args: cobra.NoArgs,
+		Aliases: []string{"preset"},
+		Short:   i18n.T("List, save and remove presets of tracks"),
+		Long:    i18n.T("A preset keeps which tracks to take from each source, not the sources. Use it with\n--preset, or in window M of the TUI, which remembers the last one used."),
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			settings, err := config.Load()
 			if err != nil {
@@ -725,17 +725,17 @@ func newMuxPresetsSaveCmd() *cobra.Command {
 		same  bool
 	)
 	cmd := &cobra.Command{
-		Use:   "save <nome>",
-		Short: "Salva uma predefinição (as opções não informadas ficam como estavam)",
-		Example: `  # áudio jpn do vídeo + eng da outra fonte, legendas só da outra fonte
+		Use:   i18n.T("save <name>"),
+		Short: i18n.T("Save a preset (options that aren't given stay as they were)"),
+		Example: i18n.T(`  # jpn audio of the video + eng of the other source, subtitles only of the other source
   anicli mux presets save dual-eng --same-source --audio-lang eng --keep-audio=jpn --audio-default jpn --subs-default eng
-  # mudar só o áudio padrão da que vem com o programa
-  anicli mux presets save dual --audio-default por`,
+  # only change the default audio of the one that comes with the program
+  anicli mux presets save dual --audio-default por`),
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := strings.TrimSpace(args[0])
 			if name == "" {
-				return errors.New("informe o nome da predefinição")
+				return i18n.Error("give the name of the preset")
 			}
 			settings, err := config.Load()
 			if err != nil {
@@ -754,20 +754,20 @@ func newMuxPresetsSaveCmd() *cobra.Command {
 			if err := config.Save(settings); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Predefinição %q salva. %s\n", p.Name, mux.DescribePreset(p))
+			i18n.Fprintf(cmd.OutOrStdout(), "Preset %q saved. %s\n", p.Name, mux.DescribePreset(p))
 			return nil
 		},
 	}
 	flags.registerTracks(cmd)
-	cmd.Flags().BoolVar(&same, "same-source", false, "Uma fonte só para áudio e legendas")
+	cmd.Flags().BoolVar(&same, "same-source", false, i18n.T("A single source for audio and subtitles"))
 	return cmd
 }
 
 func newMuxPresetsRemoveCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:     "rm <nome>",
+		Use:     i18n.T("rm <name>"),
 		Aliases: []string{"remove", "delete"},
-		Short:   "Remove uma predefinição salva (a que vem com o programa volta ao original)",
+		Short:   i18n.T("Remove a saved preset (the one that comes with the program goes back to its original)"),
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			settings, err := config.Load()
@@ -775,12 +775,12 @@ func newMuxPresetsRemoveCmd() *cobra.Command {
 				return err
 			}
 			if !settings.DeleteMuxPreset(args[0]) {
-				return fmt.Errorf("não há predefinição salva com o nome %q", args[0])
+				return i18n.Errorf("there is no saved preset called %q", args[0])
 			}
 			if _, ok := settings.FindMuxPreset(args[0]); ok {
-				fmt.Fprintf(cmd.OutOrStdout(), "Predefinição %q de volta ao original.\n", args[0])
+				i18n.Fprintf(cmd.OutOrStdout(), "Preset %q is back to its original.\n", args[0])
 			} else {
-				fmt.Fprintf(cmd.OutOrStdout(), "Predefinição %q removida.\n", args[0])
+				i18n.Fprintf(cmd.OutOrStdout(), "Preset %q removed.\n", args[0])
 				if strings.EqualFold(settings.MuxPreset, strings.TrimSpace(args[0])) {
 					settings.MuxPreset = ""
 				}

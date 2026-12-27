@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/binary"
-	"fmt"
 	"image"
 	_ "image/jpeg" // to tell the shape of pictures
 	_ "image/png"
@@ -24,6 +23,7 @@ import (
 	"anicli-tui/internal/albums"
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/seasons"
 )
@@ -535,7 +535,7 @@ func ostCovers(ctx context.Context, files []musicFile, at []animeAt, opts PlanEx
 		return nil, len(dirs)
 	}
 	if opts.OnStatus != nil {
-		opts.OnStatus("Procurando capas para a OST...")
+		opts.OnStatus(i18n.T("Looking for covers for the OST..."))
 	}
 	missing := func() []*songDir {
 		return slices.DeleteFunc(slices.Clone(dirs), func(d *songDir) bool {
@@ -639,7 +639,7 @@ func storeCovers(ctx context.Context, all, some []*songDir, opts PlanExtrasOptio
 	out := make(map[*songDir]string)
 	for n, a := range order {
 		if n > 0 && opts.OnStatus != nil {
-			opts.OnStatus(fmt.Sprintf("Procurando capas para a OST... (%d/%d)", n+1, len(order)))
+			opts.OnStatus(i18n.F("Looking for covers for the OST... (%d/%d)", n+1, len(order)))
 		}
 		asked := make([]albums.Album, len(of[a]))
 		for i, d := range of[a] {

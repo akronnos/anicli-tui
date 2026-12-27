@@ -2,7 +2,6 @@ package lists
 
 import (
 	"bufio"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 )
 
@@ -53,13 +53,13 @@ func Load(filePath string) ([]string, error) {
 func loadFromExactPath(resolved string) ([]string, error) {
 	f, err := os.Open(resolved)
 	if err != nil {
-		return nil, fmt.Errorf("abrir lista %s: %w", resolved, err)
+		return nil, i18n.Errorf("open list %s: %w", resolved, err)
 	}
 	defer f.Close()
 
 	items, err := ParseReader(f)
 	if err != nil {
-		return nil, fmt.Errorf("ler lista %s: %w", resolved, err)
+		return nil, i18n.Errorf("read list file %s: %w", resolved, err)
 	}
 	return items, nil
 }
@@ -95,7 +95,7 @@ func ParseBytes(data []byte) ([]string, error) {
 
 // FormatBytes formats normalized list items into canonical UTF-8 file contents.
 func FormatBytes(items []string) ([]byte, int) {
-	return formatListContent("# Lista de downloads aniCLI (um caminho por linha; suporta local: e remote:)", items)
+	return formatListContent(i18n.T("# aniCLI download list (one path per line; takes local: and remote: too)"), items)
 }
 
 func formatListContent(header string, items []string) ([]byte, int) {
@@ -125,7 +125,7 @@ func formatListContent(header string, items []string) ([]byte, int) {
 // Save writes a plain-text download list atomically.
 func Save(filePath string, items []string) (string, error) {
 	resolved := ResolvePath(filePath)
-	data, _ := formatListContent("# Lista de downloads aniCLI (um caminho por linha; suporta local: e remote:)", items)
+	data, _ := formatListContent(i18n.T("# aniCLI download list (one path per line; takes local: and remote: too)"), items)
 	if err := config.WriteFileSecure(resolved, data); err != nil {
 		return "", err
 	}
@@ -137,14 +137,14 @@ func Save(filePath string, items []string) (string, error) {
 func Import(srcPath, destName string, merge bool) (string, int, error) {
 	src := paths.ExpandLocalPath(srcPath)
 	if src == "" {
-		return "", 0, fmt.Errorf("informe o arquivo de lista de origem")
+		return "", 0, i18n.Errorf("enter the list file to import")
 	}
 	items, err := loadFromExactPath(src)
 	if err != nil {
 		return "", 0, err
 	}
 	if len(items) == 0 {
-		return "", 0, fmt.Errorf("arquivo %s não contém itens válidos", src)
+		return "", 0, i18n.Errorf("%s has no valid items", src)
 	}
 
 	name := strings.TrimSpace(destName)
@@ -163,7 +163,7 @@ func Import(srcPath, destName string, merge bool) (string, int, error) {
 		}
 		safe := paths.SafeName(clean)
 		if safe == "" {
-			safe = "lista"
+			safe = i18n.T("list##file")
 		}
 		targetPath = filepath.Join(config.ListsDir(), safe+".txt")
 	}
@@ -187,12 +187,12 @@ func Export(nameOrPath, destPath string) (string, int, error) {
 	}
 	dest := paths.ExpandLocalPath(destPath)
 	if dest == "" {
-		return "", 0, fmt.Errorf("informe o arquivo ou pasta de destino para exportar")
+		return "", 0, i18n.Errorf("enter the file or folder to export to")
 	}
 	baseName := strings.TrimSpace(nameOrPath)
 	baseName = strings.TrimSuffix(filepath.Base(baseName), filepath.Ext(baseName))
 	if baseName == "" || baseName == "." {
-		baseName = "lista"
+		baseName = i18n.T("list##file")
 	}
 	if strings.HasSuffix(dest, "/") || strings.HasSuffix(dest, string(filepath.Separator)) {
 		dest = filepath.Join(dest, paths.SafeName(baseName)+".txt")
@@ -202,12 +202,12 @@ func Export(nameOrPath, destPath string) (string, int, error) {
 
 	dir := filepath.Dir(dest)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", 0, fmt.Errorf("criar diretório %s: %w", dir, err)
+		return "", 0, i18n.Errorf("create directory %s: %w", dir, err)
 	}
-	data, count := formatListContent("# Lista exportada aniCLI (Anitsu / local: / remote:)", items)
+	data, count := formatListContent(i18n.T("# List exported by aniCLI (Anitsu / local: / remote:)"), items)
 	tmp, err := os.CreateTemp(dir, ".export-*")
 	if err != nil {
-		return "", 0, fmt.Errorf("criar arquivo temporário: %w", err)
+		return "", 0, i18n.Errorf("create temporary file: %w", err)
 	}
 	tmpName := tmp.Name()
 	if err := tmp.Chmod(0o644); err != nil {
@@ -237,7 +237,7 @@ func ExportToWriter(nameOrPath string, w io.Writer) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	data, count := formatListContent("# Lista exportada aniCLI (Anitsu / local: / remote:)", items)
+	data, count := formatListContent(i18n.T("# List exported by aniCLI (Anitsu / local: / remote:)"), items)
 	if _, err := w.Write(data); err != nil {
 		return 0, err
 	}

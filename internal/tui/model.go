@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -30,6 +29,7 @@ import (
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/compare"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/library"
 	"anicli-tui/internal/lists"
@@ -266,7 +266,7 @@ type Model struct {
 	browserFilter string
 	catFilter     string
 
-	// Global Search (Buscar tab: local catalog + Anitsu /api/search)
+	// Global Search (Search tab: local catalog + Anitsu /api/search)
 	gSearchFocused    bool
 	gSearchInput      textinput.Model
 	searchSource      int // searchAnitsu, searchNyaa or searchTosho
@@ -295,7 +295,7 @@ type Model struct {
 	gSearchCur        int
 	gSearchOff        int
 
-	// Acervo (Browser)
+	// Browse (Browser)
 	curPath             string
 	dirLoading          bool
 	allFiles            []anitsu.FileInfo
@@ -306,12 +306,12 @@ type Model struct {
 	browserPendingFocus string            // entry Name to focus when next listing arrives
 	browserDirFocus     map[string]string // dirPath -> last entered/focused entry Name
 	browserFallback     string            // if listing target as dir fails, open parent focused on leaf
-	selLocIdx           int               // cycles selected items when pressing 'o' in Acervo
+	selLocIdx           int               // cycles selected items when pressing 'o' in Browse
 	selected            map[string]bool   // remotePath -> true
 	lastClickRow        int
 	lastClickAt         time.Time
 
-	// Catálogo & live Anitsu Cloud folder index
+	// Catalog & live Anitsu Cloud folder index
 	catLoading   bool
 	catLoaded    bool
 	catAll       []catalog.Entry
@@ -329,14 +329,14 @@ type Model struct {
 	wsLoaded     bool
 	wsAll        []catalog.Entry
 
-	// Listas
+	// Lists
 	savedLists  []lists.SavedList
 	listCur     int
 	listOff     int
 	listPreview []string
 	listPath    string
 
-	// Transferências
+	// Transfers
 	jobsMu       sync.Mutex
 	jobsFinished atomic.Int64 // transfer jobs finished so far
 	uploadsDone  atomic.Int64 // of them, those that changed what is on a remote
@@ -349,7 +349,7 @@ type Model struct {
 	transfCur    int
 	transfOff    int
 
-	// Configurações
+	// Settings
 	cfgCur int
 	cfgOff int
 
@@ -508,7 +508,7 @@ type Model struct {
 	malEditScoreIn   textinput.Model
 	malEditEpsIn     textinput.Model
 
-	// Remote Archives (Remoto tab + Peek & Restore modals)
+	// Remote Archives (Remote tab + Peek & Restore modals)
 	remoteSeq          int
 	remoteDir          string
 	remoteLoading      bool
@@ -749,21 +749,17 @@ func NewModel(ctx context.Context) *Model {
 	applySettings(settings)
 
 	loginIn := textinput.New()
-	loginIn.Placeholder = "Cole a URL (localhost:3000/auth/callback?code=...) ou código"
 	loginIn.CharLimit = 512
 
 	filterIn := textinput.New()
-	filterIn.Placeholder = "Filtrar..."
 	filterIn.CharLimit = 128
-	filterIn.Prompt = "" // labelled by the pane ("Filtro")
+	filterIn.Prompt = "" // labelled by the pane ("Filter")
 
 	gSearchIn := textinput.New()
-	gSearchIn.Placeholder = "Nome do anime, mangá ou pasta"
 	gSearchIn.CharLimit = 160
-	gSearchIn.Prompt = "" // labelled by the pane ("› Buscar" / "› Nyaa:" / "› Tosho:")
+	gSearchIn.Prompt = "" // labelled by the pane ("› Search" / "› Nyaa:" / "› Tosho:")
 
 	scIn := textinput.New()
-	scIn.Placeholder = "automático (nome_do_anime)"
 	scIn.CharLimit = 160
 
 	srIn := textinput.New()
@@ -771,13 +767,11 @@ func NewModel(ctx context.Context) *Model {
 	srIn.CharLimit = 256
 
 	spIn := textinput.New()
-	spIn.Placeholder = "(vazio = env/padrão)"
 	spIn.EchoMode = textinput.EchoPassword
 	spIn.EchoCharacter = '•'
 	spIn.CharLimit = 256
 
 	slIn := textinput.New()
-	slIn.Placeholder = "nome-da-lista"
 	slIn.CharLimit = 120
 
 	esIn := textinput.New()
@@ -789,7 +783,6 @@ func NewModel(ctx context.Context) *Model {
 	syncRemIn, syncPassIn := newAppSyncInputs()
 
 	skipAdd := textinput.New()
-	skipAdd.Placeholder = "Ex.: av1, av2, h266, prores"
 	skipAdd.CharLimit = 128
 
 	m := &Model{
@@ -856,6 +849,8 @@ func NewModel(ctx context.Context) *Model {
 		compare:           newCompareState(),
 		coverFetch:        fetchCoverData,
 	}
+	m.writeExamples()
+	m.gSearchInput.Placeholder = i18n.T("Name of the anime, manga or folder")
 	m.syncCtx, m.syncCancel = context.WithCancel(ctx)
 	m.readSyncStatus()
 	return m
@@ -863,7 +858,7 @@ func NewModel(ctx context.Context) *Model {
 
 func (m *Model) Init() tea.Cmd {
 	if m.settings.LibraryEnabled && !m.startLibrary() {
-		m.setToast("Biblioteca: "+m.library.err, true)
+		m.setToast(i18n.F("Library: %s", m.library.err), true)
 	}
 	return tea.Batch(
 		m.cmdInitAuth(),
@@ -961,7 +956,7 @@ func (m *Model) cmdLoadDir(path string) tea.Cmd {
 			}
 		}
 		if client == nil {
-			return msgDirLoaded{seq: seq, path: path, err: errors.New("não autenticado")}
+			return msgDirLoaded{seq: seq, path: path, err: i18n.Error("not signed in")}
 		}
 		l, err := client.List(ctx, path)
 		return msgDirLoaded{seq: seq, path: path, listing: l, err: err}
@@ -1012,7 +1007,7 @@ func (m *Model) cmdServerSearch(seq int, query string) tea.Cmd {
 	ctx := m.ctx
 	return func() tea.Msg {
 		if client == nil {
-			return msgServerSearchDone{seq: seq, query: query, err: errors.New("não autenticado")}
+			return msgServerSearchDone{seq: seq, query: query, err: i18n.Error("not signed in")}
 		}
 		res, err := client.Search(ctx, query)
 		if err != nil {
@@ -1072,7 +1067,7 @@ func (m *Model) cmdInspectVideo(seq int, target string) tea.Cmd {
 					return nil
 				})
 				if firstVid == "" {
-					return msgInspectDone{seq: seq, target: target, err: errors.New("nenhum vídeo encontrado na pasta local")}
+					return msgInspectDone{seq: seq, target: target, err: i18n.Error("no video found in the local folder")}
 				}
 				probeTarget = firstVid
 			}
@@ -1083,7 +1078,7 @@ func (m *Model) cmdInspectVideo(seq int, target string) tea.Cmd {
 				return msgInspectDone{
 					seq:    seq,
 					target: target,
-					err:    errors.New("informe a senha em 6Rem (Peek), ANICLI_PASSWORD ou default_password para inspecionar contêiner remoto"),
+					err:    i18n.Error("give the password in 6Rem (Peek), ANICLI_PASSWORD or default_password to inspect a remote container"),
 				}
 			}
 			info, idx, err := archive.InspectRemoteEntry(ctx, pt.RemoteArchive, pt.InnerPath, archive.RemoteInspectOptions{
@@ -1104,7 +1099,7 @@ func (m *Model) cmdInspectVideo(seq int, target string) tea.Cmd {
 			}
 		default:
 			if client == nil {
-				return msgInspectDone{seq: seq, target: target, err: errors.New("não autenticado")}
+				return msgInspectDone{seq: seq, target: target, err: i18n.Error("not signed in")}
 			}
 			info, err := inspect.InspectRemote(ctx, client, pt.AnitsuPath)
 			return msgInspectDone{seq: seq, target: pt.AnitsuPath, info: info, err: err}
@@ -1252,12 +1247,12 @@ func (m *Model) cmdStartLogin() tea.Cmd {
 		}
 		u := auth.AuthorizeURL(challenge)
 		cb, cbErr := auth.StartCallbackServer()
-		note := "Aguardando retorno automático em localhost:3000 (ou cole a URL/código abaixo)."
+		note := i18n.T("Waiting for the return at localhost:3000 (or paste the URL/code below).")
 		if cbErr != nil {
 			note = cbErr.Error()
 		}
 		if berr := auth.OpenBrowser(u); berr != nil {
-			note = "Abra a URL no navegador e cole o retorno abaixo se não redirecionar."
+			note = i18n.T("Open the URL in a browser and paste the return below if it doesn't redirect.")
 		}
 		return msgLoginStarted{url: u, verifier: verifier, cb: cb, note: note}
 	}
@@ -1418,7 +1413,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.loggedIn = false
 			if !errors.Is(msg.err, auth.ErrNoSess) {
-				m.loginNote = fmt.Sprintf("Sessão anterior falhou: %v", msg.err)
+				m.loginNote = i18n.F("The last session failed: %v", msg.err)
 			}
 			m.loginInput.Focus()
 			return m, nil
@@ -1428,11 +1423,11 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.userName = msg.userName
 		m.applyListing(msg.listing)
 		if m.isPublicOnlyMode() {
-			m.setToast("World Cloud conectado (modo público)", false)
+			m.setToast(i18n.T("World Cloud connected (public mode)"), false)
 			m.wsLoading = true
 			return m, m.cmdLoadWorldsubCatalog(false)
 		}
-		m.setToast(fmt.Sprintf("Conectado como %s", msg.userName), false)
+		m.setToast(i18n.F("Connected as %s", msg.userName), false)
 		// Pre-load catalog, live cloud folder index, and World Cloud index in background.
 		m.catLoading = true
 		m.cloudLoading = true
@@ -1453,10 +1448,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case msgLoginCode:
 		if msg.err != nil {
-			m.loginNote = "Erro no login: " + msg.err.Error()
+			m.loginNote = i18n.F("Couldn't sign in: %s", msg.err)
 			return m, nil
 		}
-		m.loginNote = "Trocando código por sessão..."
+		m.loginNote = i18n.T("Trading the code for a session...")
 		return m, m.cmdExchangeCode(msg.code, m.loginVerifier)
 
 	case msgLoginComplete:
@@ -1465,7 +1460,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.loginCB = nil
 		}
 		if msg.err != nil {
-			m.loginNote = "Falha na autenticação: " + msg.err.Error()
+			m.loginNote = i18n.F("Signing in failed: %s", msg.err)
 			return m, nil
 		}
 		m.loggedIn = true
@@ -1477,7 +1472,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.catLoading = true
 		m.cloudLoading = true
 		m.wsLoading = true
-		m.setToast("Login realizado com sucesso!", false)
+		m.setToast(i18n.T("Signed in!"), false)
 		return m, tea.Batch(m.cmdLoadDir(""), m.cmdLoadCatalog(false), m.cmdLoadCloudFolders(false), m.cmdLoadWorldsubCatalog(false))
 
 	case msgDirLoaded:
@@ -1507,7 +1502,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.openPathLocation(fb)
 			}
 			m.browserPendingFocus = ""
-			m.setToast("Erro ao abrir pasta: "+msg.err.Error(), true)
+			m.setToast(i18n.F("Couldn't open the folder: %s", msg.err), true)
 			return m, nil
 		}
 		m.browserFallback = ""
@@ -1548,7 +1543,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case msgCatalogLoaded:
 		m.catLoading = false
 		if msg.err != nil {
-			m.setToast("Catálogo indisponível: "+msg.err.Error(), true)
+			m.setToast(i18n.F("Catalog not available: %s", msg.err), true)
 			return m, nil
 		}
 		m.catLoaded = true
@@ -1619,7 +1614,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.malRaw = msg.items
 		m.rematchMAL()
-		m.setToast(fmt.Sprintf("MAL sincronizado (%d animes)", len(msg.items)), false)
+		m.setToast(i18n.F("MAL synced (%d anime)", len(msg.items)), false)
 		return m, m.cmdResolveMALRelations()
 
 	case msgMALRelationsResolved:
@@ -1648,10 +1643,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case msgMALLoginCode:
 		if msg.err != nil {
-			m.malLoginNote = "Erro no callback MAL: " + msg.err.Error()
+			m.malLoginNote = i18n.F("MAL callback error: %s", msg.err)
 			return m, nil
 		}
-		m.malLoginNote = "Trocando código por token MAL..."
+		m.malLoginNote = i18n.T("Trading the code for a MAL token...")
 		return m, m.cmdExchangeMALCode(
 			m.settings.EffectiveMALClientID(),
 			m.settings.EffectiveMALClientSecret(),
@@ -1666,7 +1661,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.malLoginCB = nil
 		}
 		if msg.err != nil {
-			m.malLoginNote = "Falha OAuth MAL: " + msg.err.Error()
+			m.malLoginNote = i18n.F("MAL OAuth failed: %s", msg.err)
 			return m, nil
 		}
 		m.malConnected = true
@@ -1674,12 +1669,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.malUser = msg.user
 		m.malLoading = true
 		m.modal = ModalNone
-		m.setToast(fmt.Sprintf("MyAnimeList conectado (@%s)!", nonEmptyStr(msg.user, "MAL")), false)
+		m.setToast(i18n.F("MyAnimeList connected (@%s)!", nonEmptyStr(msg.user, "MAL")), false)
 		return m, m.cmdLoadMALList()
 
 	case msgMALUpdated:
 		if msg.err != nil {
-			m.setToast("Erro ao atualizar MAL: "+msg.err.Error(), true)
+			m.setToast(i18n.F("Couldn't update MAL: %s", msg.err), true)
 			return m, nil
 		}
 		if msg.deleted {
@@ -1691,7 +1686,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.malRaw = kept
 			m.rematchMAL()
-			m.setToast(fmt.Sprintf("MAL: removido (%s)", msg.title), false)
+			m.setToast(i18n.F("MAL: removed (%s)", msg.title), false)
 			return m, nil
 		}
 		found := false
@@ -1709,7 +1704,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}}, m.malRaw...)
 		}
 		m.rematchMAL()
-		m.setToast(fmt.Sprintf("MAL salvo: %s (%s ★%d)", msg.title, mal.StatusLabelPT(msg.status.Status), msg.status.Score), false)
+		m.setToast(i18n.F("MAL saved: %s (%s ★%d)", msg.title, mal.StatusLabel(msg.status.Status), msg.status.Score), false)
 		return m, nil
 
 	case msgSearchDebounce:
@@ -2064,7 +2059,7 @@ func (m *Model) openAnyTargetLocation(rawTarget string, enterIfDir bool) tea.Cmd
 		if parent != "" {
 			return m.loadRemoteDirFocus(parent, archName)
 		}
-		m.setToast("Remoto: "+pt.RemoteArchive, false)
+		m.setToast(i18n.F("Remote: %s", pt.RemoteArchive), false)
 		return nil
 	case paths.TargetNyaa:
 		return m.startNyaaPeek(pt.NyaaSource, m.nyaaTitleCache[rawTarget], 0)
@@ -2098,7 +2093,7 @@ func (m *Model) openPathLocation(target string) tea.Cmd {
 		m.filterBrowser()
 		if findBrowserEntryIndex(m.visFiles, leaf) >= 0 {
 			m.applyPendingBrowserFocus()
-			m.setToast("Local aberto: "+leaf, false)
+			m.setToast(i18n.F("Opened: %s", leaf), false)
 			return nil
 		}
 	}
@@ -2257,14 +2252,7 @@ func (m *Model) openGlobalSearch() tea.Cmd {
 	m.tab = TabSearch
 	m.filterActive = false
 	m.filterInput.Blur()
-	switch m.searchSource {
-	case searchNyaa:
-		m.gSearchInput.Placeholder = "Buscar no Nyaa ou colar magnet:/URL..."
-	case searchTosho:
-		m.gSearchInput.Placeholder = toshoPlaceholder
-	default:
-		m.gSearchInput.Placeholder = "Ex.: re:zero, 86, frieren..."
-	}
+	m.gSearchInput.Placeholder = i18n.T(m.searchExample())
 	m.gSearchFocused = true
 	m.gSearchInput.Focus()
 	var cmds []tea.Cmd
@@ -2307,27 +2295,27 @@ func (m *Model) quitCmd() tea.Cmd {
 	}
 	saved, lost := m.quitting()
 	if saved > 0 {
-		lines = append(lines, fmt.Sprintf("%d transferência(s) param agora e continuam da próxima vez que você abrir o aniCLI (ou com anicli fila run).", saved))
+		lines = append(lines, i18n.F("%d transfer(s) stop now and go on the next time you open aniCLI (or with anicli queue run).", saved))
 	}
 	if lost > 0 {
-		lines = append(lines, fmt.Sprintf("%d junção(ões) de faixas (mux) serão canceladas.", lost))
+		lines = append(lines, i18n.F("%d joining(s) of tracks (mux) will be cancelled.", lost))
 	}
 	if playing > 0 {
-		lines = append(lines, "A reprodução ▶ em andamento será encerrada (o player perde a conexão).")
+		lines = append(lines, i18n.T("The playback ▶ under way will end (the player loses its connection)."))
 	}
 	if watching {
-		lines = append(lines, "Alguém está assistindo pela biblioteca: o vídeo vai parar.")
+		lines = append(lines, i18n.T("Someone is watching through the library: the video will stop."))
 	}
 	if m.deleting > 0 {
-		lines = append(lines, "Ainda está apagando, ou restaurando, o que você pediu: o que faltar fica como está.")
+		lines = append(lines, i18n.T("It is still deleting, or restoring, what you asked for: what is left stays as it is."))
 	}
 	m.openConfirm(confirmState{
-		title: "Sair do aniCLI?",
+		title: i18n.T("Quit aniCLI?"),
 		lines: append(lines,
-			"Ctrl+C novamente sai imediatamente.",
+			i18n.T("Ctrl+C again quits at once."),
 		),
-		yesLabel:  "Sair",
-		noLabel:   "Continuar",
+		yesLabel:  i18n.T("Quit"),
+		noLabel:   i18n.T("Go on"),
 		danger:    true,
 		forceQuit: true,
 		onYes:     m.leave,
@@ -2369,10 +2357,10 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				code, err := auth.ExtractCodeFromInput(raw)
 				if err != nil {
-					m.loginNote = "Entrada inválida: " + err.Error()
+					m.loginNote = i18n.F("Invalid input: %s", err)
 					return m, nil
 				}
-				m.loginNote = "Trocando código por sessão..."
+				m.loginNote = i18n.T("Trading the code for a session...")
 				return m, m.cmdExchangeCode(code, m.loginVerifier)
 			}
 			var cmd tea.Cmd
@@ -2411,7 +2399,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	m.backTo = ModalNone
 
-	// Global Search input focused (Buscar tab)
+	// Global Search input focused (Search tab)
 	if m.tab == TabSearch && m.gSearchFocused {
 		switch key {
 		case "ctrl+s":
@@ -2488,7 +2476,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleLocalKey(msg)
 	}
 
-	// Local in-tab filter input active (Acervo 'f', Catálogo '/', Remoto 'f', Local 'f')
+	// Local in-tab filter input active (Browse 'f', Catalog '/', Remote 'f', Local 'f')
 	if m.filterActive {
 		switch key {
 		case "esc":
@@ -2595,28 +2583,28 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "/":
 		if m.tab == TabCatalog {
 			m.filterActive = true
-			m.filterInput.Placeholder = "Filtrar catálogo..."
+			m.filterInput.Placeholder = i18n.T("Filter the catalog...")
 			m.filterInput.SetValue(m.catFilter)
 			m.filterInput.Focus()
 			return m, nil
 		}
 		if m.tab == TabMAL && m.malConnected {
 			m.filterActive = true
-			m.filterInput.Placeholder = "Filtrar lista MAL..."
+			m.filterInput.Placeholder = i18n.T("Filter the MAL list...")
 			m.filterInput.SetValue(m.malFilter)
 			m.filterInput.Focus()
 			return m, nil
 		}
 		if m.tab == TabRemote {
 			m.filterActive = true
-			m.filterInput.Placeholder = "Filtrar arquivos remotos..."
+			m.filterInput.Placeholder = i18n.T("Filter remote files...")
 			m.filterInput.SetValue(m.remoteFilter)
 			m.filterInput.Focus()
 			return m, nil
 		}
 		if m.tab == TabLocal {
 			m.filterActive = true
-			m.filterInput.Placeholder = "Filtrar arquivos locais..."
+			m.filterInput.Placeholder = i18n.T("Filter local files...")
 			m.filterInput.SetValue(m.localFilter)
 			m.filterInput.Focus()
 			return m, nil
@@ -2773,7 +2761,7 @@ func (m *Model) handleSearchKey(key string) (tea.Model, tea.Cmd) {
 		}
 	case "c":
 		m.clearSelection()
-		m.setToast("Seleção limpa", false)
+		m.setToast(i18n.T("Selection cleared"), false)
 	case "enter", "l", "right":
 		if len(m.gSearchHits) > 0 && m.gSearchCur < len(m.gSearchHits) {
 			hit := m.gSearchHits[m.gSearchCur]
@@ -2869,11 +2857,11 @@ func (m *Model) handleBrowserKey(key string) (tea.Model, tea.Cmd) {
 		}
 		if len(m.visFiles) > 0 && m.browserCur < len(m.visFiles) {
 			rp := paths.JoinRemote(m.curPath, m.visFiles[m.browserCur].Name)
-			m.setToast("Local atual: /"+rp, false)
+			m.setToast(i18n.F("This place: /%s", rp), false)
 		}
 	case "f":
 		m.filterActive = true
-		m.filterInput.Placeholder = "Filtrar nesta pasta..."
+		m.filterInput.Placeholder = i18n.T("Filter this folder...")
 		m.filterInput.SetValue(m.browserFilter)
 		m.filterInput.Focus()
 	case "esc":
@@ -2886,7 +2874,7 @@ func (m *Model) handleBrowserKey(key string) (tea.Model, tea.Cmd) {
 		if len(m.visFiles) > 0 && m.browserCur < len(m.visFiles) {
 			f := m.visFiles[m.browserCur]
 			if f.Name == paths.WorldsubTargetPrefix+"/0:" && m.curPath == "" {
-				m.setToast("Pressione Enter para abrir o World Cloud", false)
+				m.setToast(i18n.T("Press Enter to open World Cloud"), false)
 				return m, nil
 			}
 			rp := paths.JoinRemote(m.curPath, f.Name)
@@ -2902,10 +2890,10 @@ func (m *Model) handleBrowserKey(key string) (tea.Model, tea.Cmd) {
 			}
 			m.selected[paths.JoinRemote(m.curPath, f.Name)] = true
 		}
-		m.setToast(fmt.Sprintf("%d item(ns) selecionado(s)", len(m.selected)), false)
+		m.setToast(i18n.F("%d item(s) selected", len(m.selected)), false)
 	case "c":
 		m.clearSelection()
-		m.setToast("Seleção limpa", false)
+		m.setToast(i18n.T("Selection cleared"), false)
 	case "r":
 		if len(m.visFiles) > 0 && m.browserCur < len(m.visFiles) {
 			m.browserPendingFocus = m.visFiles[m.browserCur].Name
@@ -2924,7 +2912,7 @@ func (m *Model) handleBrowserKey(key string) (tea.Model, tea.Cmd) {
 	case "d", "s", "v", "w":
 		targets := m.activeBrowserTargets()
 		if len(m.selected) == 0 && len(targets) == 1 && (targets[0] == paths.WorldsubTargetPrefix+"/0:" || targets[0] == paths.WorldsubTargetPrefix) {
-			m.setToast("Pressione Enter para abrir o World Cloud", false)
+			m.setToast(i18n.T("Press Enter to open World Cloud"), false)
 			return m, nil
 		}
 		if len(targets) > 0 {
@@ -2934,7 +2922,7 @@ func (m *Model) handleBrowserKey(key string) (tea.Model, tea.Cmd) {
 	case "z":
 		targets := m.activeBrowserTargets()
 		if len(m.selected) == 0 && len(targets) == 1 && (targets[0] == paths.WorldsubTargetPrefix+"/0:" || targets[0] == paths.WorldsubTargetPrefix) {
-			m.setToast("Pressione Enter para abrir o World Cloud", false)
+			m.setToast(i18n.T("Press Enter to open World Cloud"), false)
 			return m, nil
 		}
 		if len(targets) > 0 {
@@ -2944,7 +2932,7 @@ func (m *Model) handleBrowserKey(key string) (tea.Model, tea.Cmd) {
 		if len(m.visFiles) > 0 && m.browserCur < len(m.visFiles) {
 			rp := paths.JoinRemote(m.curPath, m.visFiles[m.browserCur].Name)
 			if rp == paths.WorldsubTargetPrefix+"/0:" || rp == paths.WorldsubTargetPrefix {
-				m.setToast("Pressione Enter para abrir o World Cloud", false)
+				m.setToast(i18n.T("Press Enter to open World Cloud"), false)
 				return m, nil
 			}
 			return m, m.openInspectModal(rp)
@@ -3001,7 +2989,7 @@ func (m *Model) handleCatalogKey(key string) (tea.Model, tea.Cmd) {
 		}
 	case "c":
 		m.clearSelection()
-		m.setToast("Seleção limpa", false)
+		m.setToast(i18n.T("Selection cleared"), false)
 	case "enter", "l", "right":
 		if len(m.catVis) > 0 && m.catCur < len(m.catVis) {
 			return m, m.openPathInBrowser(m.catVis[m.catCur].Folder(), false)
@@ -3056,7 +3044,7 @@ func (m *Model) handleListsKey(key string) (tea.Model, tea.Cmd) {
 			m.selOriginList = m.savedLists[m.listCur].Name
 			m.selCur = 0
 			m.openSelectionModal()
-			m.setToast(fmt.Sprintf("Lista %q carregada na seleção (%s)", m.selOriginList, nItens(len(m.selected))), false)
+			m.setToast(i18n.F("List %q loaded into the selection (%s)", m.selOriginList, nItens(len(m.selected))), false)
 		}
 	case "i":
 		m.openImportListModal()
@@ -3075,7 +3063,7 @@ func (m *Model) handleListsKey(key string) (tea.Model, tea.Cmd) {
 	case "n":
 		targets := m.selectedList()
 		if len(targets) == 0 {
-			m.setToast("Selecione pastas/arquivos no Acervo ou Catálogo (Espaço) antes de criar uma lista", true)
+			m.setToast(i18n.T("Select folders/files in Browse or Catalog (Space) before you create a list"), true)
 			return m, nil
 		}
 		m.openSaveListModal(targets)
@@ -3099,15 +3087,15 @@ func (m *Model) handleListsKey(key string) (tea.Model, tea.Cmd) {
 		if m.listCur < len(m.savedLists) {
 			l := m.savedLists[m.listCur]
 			m.openConfirm(confirmState{
-				title:    "Excluir lista?",
-				lines:    []string{fmt.Sprintf("%q (%s) será apagada do disco.", l.Name, nItens(l.Count))},
-				yesLabel: "Excluir",
+				title:    i18n.T("Delete the list?"),
+				lines:    []string{i18n.F("%q (%s) will be deleted from the disk.", l.Name, nItens(l.Count))},
+				yesLabel: i18n.T("Delete##list"),
 				danger:   true,
 				onYes: func() tea.Cmd {
 					if err := lists.Delete(l.Path); err != nil {
-						m.setToast("Erro ao excluir lista: "+err.Error(), true)
+						m.setToast(i18n.F("Couldn't delete the list: %s", err), true)
 					} else {
-						m.setToast("Lista removida: "+l.Name, false)
+						m.setToast(i18n.F("List removed: %s", l.Name), false)
 					}
 					return m.cmdLoadLists()
 				},
@@ -3150,7 +3138,7 @@ func (m *Model) handleTransfersKey(key string) (tea.Model, tea.Cmd) {
 			if j.Kind == jobKindPlay {
 				m.jobsMu.Unlock()
 				if !j.Done {
-					m.setToast("Reprodução não pausa aqui: pause no player · x encerra", false)
+					m.setToast(i18n.T("Playback isn't paused here: pause it in the player · x ends it"), false)
 				}
 				return m, nil
 			}
@@ -3170,7 +3158,7 @@ func (m *Model) handleTransfersKey(key string) (tea.Model, tea.Cmd) {
 			(j.left || !j.retryAt.IsZero() || j.Done && j.Tracker.Snapshot().Stage != transfer.StageDone)
 		m.jobsMu.Unlock()
 		if !can {
-			m.setToast("r tenta de novo uma transferência que falhou ou ficou da última vez", false)
+			m.setToast(i18n.T("r tries again a transfer that failed or was left from last time"), false)
 			return m, nil
 		}
 		m.jobsMu.Lock()
@@ -3192,7 +3180,7 @@ func (m *Model) handleTransfersKey(key string) (tea.Model, tea.Cmd) {
 					j.Done, j.left, j.retryAt = true, false, time.Time{}
 					m.removeFromQueueLocked(j)
 					m.refreshQueueMessagesLocked()
-					j.Tracker.SetStage(transfer.StageCancelled, "Removido da fila")
+					j.Tracker.SetStage(transfer.StageCancelled, i18n.T("Taken off the queue"))
 					dropped = j
 				}
 			} else if j.saved != nil && j.Tracker.Snapshot().Stage == transfer.StageError {
@@ -3205,16 +3193,16 @@ func (m *Model) handleTransfersKey(key string) (tea.Model, tea.Cmd) {
 		if dropped != nil {
 			m.forget(dropped)
 			if dropped.saved != nil {
-				m.setToast("Descartada: "+dropped.Label, false)
+				m.setToast(i18n.F("Discarded: %s", dropped.Label), false)
 			}
 		}
 		if running != nil && running.Kind == jobKindPlay {
 			job := running
 			m.openConfirm(confirmState{
-				title:    "Parar reprodução?",
-				lines:    []string{job.Label, "O servidor local será encerrado e o player perde a conexão."},
-				yesLabel: "Parar",
-				noLabel:  "Continuar",
+				title:    i18n.T("Stop playback?"),
+				lines:    []string{job.Label, i18n.T("The local server ends and the player loses its connection.")},
+				yesLabel: i18n.T("Stop"),
+				noLabel:  i18n.T("Go on"),
 				danger:   true,
 				onYes: func() tea.Cmd {
 					if m.isPlaySession(job) {
@@ -3222,7 +3210,7 @@ func (m *Model) handleTransfersKey(key string) (tea.Model, tea.Cmd) {
 					} else if job.Cancel != nil {
 						job.Cancel()
 					}
-					m.setToast("Reprodução encerrada: "+job.Label, false)
+					m.setToast(i18n.F("Playback ended: %s", job.Label), false)
 					return nil
 				},
 			})
@@ -3231,21 +3219,21 @@ func (m *Model) handleTransfersKey(key string) (tea.Model, tea.Cmd) {
 		if running != nil {
 			snap := running.Tracker.Snapshot()
 			pct, _ := snapshotDisplayProgress(snap)
-			lost := "o progresso será perdido"
+			lost := i18n.T("the progress is lost")
 			if running.Kind == queue.Restore {
-				lost = "o que já está completo fica"
+				lost = i18n.T("what is complete already stays")
 			}
 			m.openConfirm(confirmState{
-				title:    "Cancelar transferência?",
-				lines:    []string{running.Label, fmt.Sprintf("%.0f%% concluído — %s.", pct, lost)},
-				yesLabel: "Cancelar",
-				noLabel:  "Continuar",
+				title:    i18n.T("Cancel the transfer?"),
+				lines:    []string{running.Label, i18n.F("%.0f%% done — %s.", pct, lost)},
+				yesLabel: i18n.T("Cancel##transfer"),
+				noLabel:  i18n.T("Go on"),
 				danger:   true,
 				onYes: func() tea.Cmd {
 					if running.Cancel != nil {
 						running.Cancel()
 					}
-					m.setToast("Cancelando: "+running.Label, false)
+					m.setToast(i18n.F("Cancelling: %s", running.Label), false)
 					return nil
 				},
 			})
@@ -3257,7 +3245,7 @@ func (m *Model) handleTransfersKey(key string) (tea.Model, tea.Cmd) {
 			if !j.Done && !j.Running {
 				if pos := m.promoteQueuedJobLocked(j); pos > 0 {
 					m.refreshQueueMessagesLocked()
-					m.setToast(fmt.Sprintf("Priorizado na fila (#%d): %s", pos, j.Label), false)
+					m.setToast(i18n.F("Moved up the queue (#%d): %s", pos, j.Label), false)
 				}
 			}
 		}
@@ -3294,136 +3282,137 @@ type cfgRow struct {
 }
 
 // settingDocs documents each option (shown next to the list so users do not
-// need the README to know what "Chunk Google Drive" or "CRF" changes).
-var settingDocs = map[string]string{
-	"download_dir":           "Onde downloads, capas e OST são salvos (pasta do anime preservada).",
-	"temp_dir":               "Pasta para arquivos intermediários (FFmpeg, staging de torrents). Vazio = disco com mais espaço livre.",
-	"temp_remote":            "Remoto rclone usado como staging em lotes grandes de re-encode. Vazio desativa.",
-	"default_remote":         "Destino padrão dos contêineres .tar.enc (ex.: gdrive:Animes). Segue a estrutura do Anitsu (0-9, Letra A…Z).",
-	"second_copy":            "Onde fica uma segunda cópia do backup: um disco externo (ex.: /mnt/d/Anime, ou D:\\Anime no WSL) ou outro serviço (remoto:pasta). C na aba Remoto copia os marcados, e a janela Backup (D) mostra o que ainda não tem segunda cópia.",
-	"extra_remotes":          "Mais remotos para o backup, para somar o espaço de outras contas ou serviços. Todos aparecem juntos no Remoto e na biblioteca. Enter abre a janela (também com o na aba Remoto).",
-	"sync_remote":            "Onde o sync criptografado guarda listas, config e sessões. Vazio = <remoto padrão>/.anicli.",
-	"app_sync":               "Abre o sync criptografado (merge/push/pull) de listas, configurações e sessões.",
-	"auto_sync":              "Depois do primeiro sync com Y, listas, configurações e o que você assistiu sincronizam sozinhos: ao abrir, pouco depois de mudar algo e ao fechar. As sessões ficam para o Y. Vale só para este aparelho.",
-	"release_checks":         "Procura no Nyaa e no AnimeTosho, a cada 6 horas enquanto o aniCLI está aberto, o que você espera em Lançamentos (L), e avisa quando sai. Desligado, só procura quando você pedir. Vale só para este aparelho.",
-	"default_password":       "Senha AES-256 usada nos .tar.enc quando nenhuma é informada. ANICLI_PASSWORD tem prioridade. Salva com permissão 0600.",
-	"include_covers":         "Inclui a capa (cover.jpg) na pasta do anime, a de cada temporada na pasta dela e a de cada álbum da OST sem imagem, em downloads e streams.",
-	"show_covers":            "Mostra a capa do anime em foco no painel Detalhes, na prévia de telas estreitas e ampliada (V). Precisa de terminal com 256 cores ou true color.",
-	"cover_half_blocks":      "Nítido desenha as capas com todos os blocos (quadrantes ▘▚ e oitavos ▂▅▎▊): contornos com precisão de 1/8 de célula. No Termux, a altura dos blocos na fonte é medida e compensada. Use Compatível (meios-blocos ▀) se a fonte do terminal não tiver esses blocos.",
-	"cover_graphics":         "Mostra as capas como imagem de verdade quando o terminal desenha gráficos: Kitty (kitty, Ghostty), iTerm2 (iTerm2, WezTerm, Termux com suporte a imagens — versões após a 0.118.3) ou Sixel (foot, Konsole, Windows Terminal, xterm). Automático pergunta ao terminal ao abrir o app; sem suporte, as capas seguem em blocos. Forçar um protocolo que o terminal não entende pode sujar a tela.",
-	"include_ost":            "Inclui a trilha sonora em <Anime>/OST (ou por temporada) em downloads e streams.",
-	"ffmpeg_reencode":        "Re-encoda vídeos com FFmpeg durante download/stream (reduz tamanho, custa CPU).",
-	"ffmpeg_http_input":      "FFmpeg lê direto via HTTP Range em vez de baixar o arquivo antes. Mais rápido, sem uso de disco.",
-	"ffmpeg_skip_same_codec": "Pula vídeos que já estão no codec alvo (evita perda de qualidade por re-encode duplo).",
-	"ffmpeg_skip_codecs":     "Codecs que nunca devem ser re-encodados (ex.: AV1).",
-	"ffmpeg_codec":           "Codec de vídeo do FFmpeg (libx265, libsvtav1, hevc_nvenc…).",
-	"ffmpeg_crf":             "Qualidade constante: menor = melhor qualidade e arquivo maior. 20–26 é típico para x265.",
-	"ffmpeg_preset":          "Velocidade × compressão do encoder (ultrafast…veryslow).",
-	"ffmpeg_threads":         "Threads do FFmpeg. 0 = automático deixando folga para a transferência.",
-	"ffmpeg_audio":           "Codec de áudio (copy mantém o original sem perdas; faixas já nesse codec, ou que só piorariam, são copiadas).",
-	"ffmpeg_extra_args":      "Argumentos extras repassados ao FFmpeg.",
-	"threads":                "Conexões HTTP Range paralelas por arquivo. Mais conexões = mais velocidade até o limite do servidor.",
-	"concurrency":            "Quantos arquivos baixar ao mesmo tempo.",
-	"chunk_size_mb":          "Tamanho de cada bloco Range. Blocos maiores reduzem overhead; menores retomam melhor.",
-	"ram_buffer_mb":          "Buffer circular em RAM do stream (zero disco). Mais RAM suaviza picos de upload.",
-	"drive_chunk_size":       "Chunk de upload do rclone para o Google Drive (ex.: 64M). Maior = mais rápido, mais RAM.",
-	"rclone_flags":           "Flags extras para todas as chamadas rclone (ex.: --fast-list --tpslimit 8).",
-	"sound":                  "Toca o som do terminal quando uma transferência termina ou falha de vez. No Android, com o Termux:API instalado, vem como notificação, também com o Termux fora da tela. No Windows não toca.",
-	"mal_account":            "Conecta ou desconecta sua conta MyAnimeList.",
-	"mal_client_id":          "Client ID OAuth (grátis em myanimelist.net/apiconfig).",
-	"mal_redirect_uri":       "URI de retorno OAuth registrada no app MAL.",
-	"nyaa_base_url":          "Espelho do Nyaa usado nas buscas.",
-	"nyaa_category":          "Categoria padrão das buscas Nyaa.",
-	"nyaa_filter":            "Filtro padrão (todos, sem remakes, só confiáveis).",
-	"torrent_seed_ratio":     "Ratio de seed após baixar: 0 = parar ao concluir, >0 = até o ratio, -1 = contínuo.",
-	"player_cmd":             "Player da tecla P (assistir): auto detecta mpv/VLC/IINA (no Termux abre o app de vídeo do Android com a playlist dos episódios); none só mostra/copia a URL; ou um comando como \"mpv --fs\" ({url}, {mime}, {title}).",
-	"player_bind":            "Quem acessa o servidor de reprodução: só este dispositivo (padrão) ou a rede local, para assistir na TV/celular pela URL ou playlist.",
-	"player_share_ip":        "IP deste dispositivo posto nas URLs que y/Y copiam no modo rede local. Troque quando a TV/celular chega por outra rede que a da rota padrão (Tailscale, Wi-Fi com VPN ligada, ponte do WSL ou Docker). Enter alterna entre os IPs; i faz o mesmo na janela ▶. auto = IP da rota padrão.",
-	"player_first":           "Enquanto o player espera dados (ao começar, ao pular ou se a rede não dá conta dos dois), as transferências vão devagar. No resto do tempo, usam a rede toda. Vale para o que toca neste aniCLI: o P e a biblioteca de rede.",
-	"song_covers":            "Põe a capa do álbum dentro das músicas (MP3 e FLAC) que não têm imagem enquanto o player as recebe, com P ou pela biblioteca: pela rede, ele não vê a pasta delas. Os arquivos continuam como são.",
-	"player_port":            "Porta fixa do servidor de reprodução (0 = aleatória). Útil para favoritar a playlist na TV ou liberar no firewall.",
-	"library":                "Mostra o acervo, o backup, as listas e os baixados como uma pasta de rede (SMB ou WebDAV) no celular ou na TV, num endereço que não muda. Enter abre a janela com o endereço e a senha (também com B).",
-	"library_enabled":        "Liga a biblioteca sempre que o aniCLI abre. Ela desliga quando ele fecha; para deixá-la ligada sem a TUI, use anicli library.",
-	"library_port":           "Porta da biblioteca. Se mudar, mude também no app.",
-	"logout":                 "Encerra a sessão Anitsu neste dispositivo.",
+// need the README to know what "Google Drive chunk" or "CRF" changes).
+var settingDocs = map[string]i18n.Text{
+	"download_dir":           "Where downloads, covers and OSTs are saved (the anime's folder is kept).",
+	"temp_dir":               "Folder for files in between (FFmpeg, torrents on their way). Empty = the disk with the most free space.",
+	"temp_remote":            "rclone remote used as a halfway place in large batches of re-encodes. Empty turns it off.",
+	"default_remote":         "Default destination of the .tar.enc containers (e.g. gdrive:Animes). Follows Anitsu's structure (0-9, Letra A…Z).",
+	"second_copy":            "Where a second copy of the backup is: an external disk (e.g. /mnt/d/Anime, or D:\\Anime in WSL) or another service (remote:folder). C in the Remote tab copies the marked ones, and the Backup window (D) shows what has no second copy yet.",
+	"extra_remotes":          "More remotes for the backup, to add up the space of other accounts or services. They are all shown together in Remote and in the library. Enter opens the window (o in the Remote tab does too).",
+	"sync_remote":            "Where the encrypted sync keeps lists, settings and sessions. Empty = <default remote>/.anicli.",
+	"app_sync":               "Opens the encrypted sync (merge/push/pull) of lists, settings and sessions.",
+	"auto_sync":              "After the first sync with Y, lists, settings and what you watched sync by themselves: as it opens, shortly after something changes and as it closes. Sessions are left to Y. Only for this device.",
+	"release_checks":         "Looks on Nyaa and AnimeTosho, every 6 hours while aniCLI is open, for what you wait for in Releases (L), and tells you when it is out. When off, it only looks when you ask. Only for this device.",
+	"default_password":       "AES-256 password used for the .tar.enc when none is given. ANICLI_PASSWORD comes first. Saved with permission 0600.",
+	"include_covers":         "Includes the cover (cover.jpg) in the anime's folder, that of each season in its folder and that of each OST album without a picture, in downloads and streams.",
+	"show_covers":            "Shows the cover of the anime in focus in the Details pane, in the preview of narrow screens and enlarged (V). Needs a terminal with 256 colours or true color.",
+	"cover_half_blocks":      "Sharp draws covers with all the blocks (quadrants ▘▚ and eighths ▂▅▎▊): outlines as fine as 1/8 of a cell. In Termux the height of the blocks of the font is measured and made up for. Use Compatible (half blocks ▀) if the terminal's font lacks those blocks.",
+	"cover_graphics":         "Shows covers as real pictures when the terminal draws graphics: Kitty (kitty, Ghostty), iTerm2 (iTerm2, WezTerm, Termux with picture support — versions after 0.118.3) or Sixel (foot, Konsole, Windows Terminal, xterm). Automatic asks the terminal as the app opens; without support, covers are still drawn in blocks. Forcing a protocol that the terminal doesn't know may mess up the screen.",
+	"include_ost":            "Includes the soundtrack in <Anime>/OST (or per season) in downloads and streams.",
+	"ffmpeg_reencode":        "Re-encodes videos with FFmpeg during downloads/streams (smaller files, more CPU).",
+	"ffmpeg_http_input":      "FFmpeg reads directly over HTTP Range instead of downloading the file first. Faster, without using the disk.",
+	"ffmpeg_skip_same_codec": "Skips videos that have the target codec already (a double re-encode loses quality).",
+	"ffmpeg_skip_codecs":     "Codecs that are never re-encoded (e.g. AV1).",
+	"ffmpeg_codec":           "FFmpeg's video codec (libx265, libsvtav1, hevc_nvenc…).",
+	"ffmpeg_crf":             "Constant quality: lower = better quality and a larger file. 20–26 is usual for x265.",
+	"ffmpeg_preset":          "Speed × compression of the encoder (ultrafast…veryslow).",
+	"ffmpeg_threads":         "FFmpeg threads. 0 = automatic, leaving some for the transfer.",
+	"ffmpeg_audio":           "Audio codec (copy keeps the original without loss; tracks that have this codec already, or would only get worse, are copied).",
+	"ffmpeg_extra_args":      "Extra arguments given to FFmpeg.",
+	"threads":                "Parallel HTTP Range connections per file. More connections = more speed, up to the server's limit.",
+	"concurrency":            "How many files to download at the same time.",
+	"chunk_size_mb":          "Size of each Range block. Larger blocks cost less overhead; smaller ones resume better.",
+	"ram_buffer_mb":          "The stream's ring buffer in RAM (zero disk). More RAM evens out the peaks of the upload.",
+	"drive_chunk_size":       "rclone's upload chunk for Google Drive (e.g. 64M). Larger = faster, more RAM.",
+	"rclone_flags":           "Extra flags for every call of rclone (e.g. --fast-list --tpslimit 8).",
+	"language":               "The language of all that aniCLI shows. The names of anime, folders and files stay as they are. Only for this device; the variable ANICLI_LANG wins over it.",
+	"sound":                  "Rings the terminal's bell when a transfer ends or fails for good. On Android, with Termux:API installed, it comes as a notification, also with Termux in the background. On Windows it makes no sound.",
+	"mal_account":            "Connects or disconnects your MyAnimeList account.",
+	"mal_client_id":          "OAuth Client ID (free at myanimelist.net/apiconfig).",
+	"mal_redirect_uri":       "OAuth return URI registered in the MAL app.",
+	"nyaa_base_url":          "Mirror of Nyaa used to search.",
+	"nyaa_category":          "Default category when searching Nyaa.",
+	"nyaa_filter":            "Default filter (all, no remakes, only trusted).",
+	"torrent_seed_ratio":     "Seed ratio after a download: 0 = stop once done, >0 = up to that ratio, -1 = go on.",
+	"player_cmd":             "Player of key P (watch): auto finds mpv/VLC/IINA (in Termux it opens Android's video app with the playlist of the episodes); none only shows/copies the URL; or a command such as \"mpv --fs\" ({url}, {mime}, {title}).",
+	"player_bind":            "Who can reach the playback server: only this device (default) or the local network, to watch on the TV/phone with the URL or playlist.",
+	"player_share_ip":        "IP of this device put in the URLs that y/Y copy in local network mode. Change it when the TV/phone comes from another network than the default route's (Tailscale, Wi-Fi with a VPN on, WSL's or Docker's bridge). Enter goes through the IPs; i does the same in window ▶. auto = the default route's IP.",
+	"player_first":           "While the player waits for data (at the start, after a jump, or if the network can't do both), transfers go slowly. The rest of the time they use the whole network. It counts for what plays from this aniCLI: P and the network library.",
+	"song_covers":            "Puts the album's cover inside the songs (MP3 and FLAC) that have no picture while the player gets them, with P or through the library: over the network it can't see their folder. The files stay as they are.",
+	"player_port":            "Fixed port of the playback server (0 = random). Good for keeping the playlist among the TV's favourites or letting it through the firewall.",
+	"library":                "Shows the cloud, the backup, the lists and the downloads as a network folder (SMB or WebDAV) on the phone or the TV, at an address that doesn't change. Enter opens the window with the address and the password (B does too).",
+	"library_enabled":        "Turns the library on whenever aniCLI opens. It goes off when that closes; to keep it on without the TUI, use anicli library.",
+	"library_port":           "Port of the library. If you change it, change it in the app too.",
+	"logout":                 "Ends the Anitsu session on this device.",
 }
 
-var settingSections = map[string]string{
-	"download_dir":     "Pastas & remotos",
-	"default_password": "Senha & sync",
-	"include_covers":   "Conteúdo",
+var settingSections = map[string]i18n.Text{
+	"download_dir":     "Folders & remotes",
+	"default_password": "Password & sync",
+	"include_covers":   "Content",
 	"ffmpeg_reencode":  "FFmpeg",
-	"threads":          "Transferências",
+	"threads":          "Transfers",
 	"mal_account":      "MyAnimeList",
 	"nyaa_base_url":    "Nyaa / torrent",
-	"player_cmd":       "Player (assistir)",
-	"library":          "Biblioteca (celular/TV)",
-	"logout":           "Conta",
+	"player_cmd":       "Player (watch)",
+	"library":          "Library (phone/TV)",
+	"logout":           "Account",
 }
 
 func (m *Model) configRows() []cfgRow {
-	passMask := "(não definida)"
+	passMask := i18n.T("(not set)##feminine")
 	if m.settings.DefaultPassword != "" {
 		passMask = "••••••••"
 	}
-	coversStr := "Não"
+	coversStr := i18n.T("No")
 	if m.settings.IncludeCovers {
-		coversStr = "Sim"
+		coversStr = i18n.T("Yes")
 	}
-	showCoversStr := "Não"
+	showCoversStr := i18n.T("No")
 	switch {
 	case !m.settings.ShowCovers:
 	case m.cover.mode == termimg.ModeOff:
-		showCoversStr = "Sim (terminal sem cores)"
+		showCoversStr = i18n.T("Yes (terminal without colours)")
 	default:
-		showCoversStr = "Sim"
+		showCoversStr = i18n.T("Yes")
 	}
-	coverStyleStr := "Nítido (blocos)"
+	coverStyleStr := i18n.T("Sharp (blocks)")
 	if m.settings.CoverHalfBlocks {
-		coverStyleStr = "Compatível (meio-bloco)"
+		coverStyleStr = i18n.T("Compatible (half blocks)")
 	}
-	ostStr := "Não"
+	ostStr := i18n.T("No")
 	if m.settings.IncludeOST {
-		ostStr = "Sim"
+		ostStr = i18n.T("Yes")
 	}
-	reencStr := "Não"
+	reencStr := i18n.T("No")
 	if m.settings.FFmpegReencode {
-		reencStr = "Sim"
+		reencStr = i18n.T("Yes")
 	}
-	libEnabledStr := "Não"
+	libEnabledStr := i18n.T("No")
 	if m.settings.LibraryEnabled {
-		libEnabledStr = "Sim"
+		libEnabledStr = i18n.T("Yes")
 	}
-	soundStr := "Não"
+	soundStr := i18n.T("No")
 	if m.settings.Sound {
-		soundStr = "Sim"
+		soundStr = i18n.T("Yes")
 	}
-	playerFirstStr := "Não"
+	playerFirstStr := i18n.T("No")
 	if m.settings.PlayerFirst {
-		playerFirstStr = "Sim"
+		playerFirstStr = i18n.T("Yes")
 	}
-	songCoversStr := "Não"
+	songCoversStr := i18n.T("No")
 	if m.settings.SongCovers {
-		songCoversStr = "Sim"
+		songCoversStr = i18n.T("Yes")
 	}
-	httpInputStr := "Não"
+	httpInputStr := i18n.T("No")
 	if m.settings.FFmpegHTTPInput {
-		httpInputStr = "Sim"
+		httpInputStr = i18n.T("Yes")
 	}
-	skipSameStr := "Não (re-encodar alvo)"
+	skipSameStr := i18n.T("No (re-encode those too)")
 	if m.settings.FFmpegSkipSameCodec {
-		skipSameStr = "Sim (pular iguais)"
+		skipSameStr = i18n.T("Yes (skip those)")
 	}
-	skipCodecsStr := nonEmptyStr(config.FormatSkipCodecs(m.settings.FFmpegSkipCodecs), "(nenhum — selecionar)")
-	malStatusVal := "Conectar conta..."
+	skipCodecsStr := nonEmptyStr(config.FormatSkipCodecs(m.settings.FFmpegSkipCodecs), i18n.T("(none — select)"))
+	malStatusVal := i18n.T("Connect an account...")
 	if m.malConnected {
-		malStatusVal = "@" + nonEmptyStr(m.malUser, "MAL") + " (desconectar)"
+		malStatusVal = i18n.F("@%s (disconnect)", nonEmptyStr(m.malUser, "MAL"))
 	}
-	malCIDVal := "(não definido)"
+	malCIDVal := i18n.T("(not set)")
 	if m.settings.EffectiveMALClientID() != "" {
-		malCIDVal = "configurado"
+		malCIDVal = i18n.T("set##done")
 	}
-	ffThreadsStr := "0 (auto c/ folga)"
+	ffThreadsStr := i18n.T("0 (auto, leaves some)")
 	if m.settings.FFmpegThreads > 0 {
 		ffThreadsStr = strconv.Itoa(m.settings.FFmpegThreads)
 	}
@@ -3432,64 +3421,65 @@ func (m *Model) configRows() []cfgRow {
 		if m.settings.DefaultRemote != "" {
 			syncRemoteStr = "(auto: " + m.settings.DefaultRemote + "/.anicli)"
 		} else {
-			syncRemoteStr = "(não definido)"
+			syncRemoteStr = i18n.T("(not set)")
 		}
 	}
 	rows := []cfgRow{
-		{"download_dir", "Pasta de downloads", m.settings.DownloadDir, "", ""},
-		{"temp_dir", "Pasta temporária", nonEmptyStr(m.settings.TempDir, "(auto — maior disco)"), "", ""},
-		{"temp_remote", "Remoto temp. rclone", nonEmptyStr(m.settings.TempRemote, "(desativado)"), "", ""},
-		{"default_remote", "Remoto nuvem padrão", nonEmptyStr(m.settings.DefaultRemote, "(não definido)"), "", ""},
-		{"extra_remotes", "Outros remotos do backup", nonEmptyStr(strings.Join(m.settings.ExtraRemotes, ", "), "(nenhum)"), "", ""},
-		{"second_copy", "Segunda cópia do backup", nonEmptyStr(m.settings.SecondCopy, "(nenhuma)"), "", ""},
-		{"default_password", "Senha padrão (.tar.enc)", passMask, "", ""},
-		{"sync_remote", "Remoto de sync app", syncRemoteStr, "", ""},
-		{"app_sync", "Sincronizar dados (.tar.enc)", "Listas, config, sessões [Y]", "", ""},
-		{"auto_sync", "Sync automático", m.autoSyncLabel(), "", ""},
-		{"include_covers", "Baixar capas (cover.jpg)", coversStr, "", ""},
-		{"show_covers", "Exibir capas na tela", showCoversStr, "", ""},
-		{"cover_half_blocks", "Desenho das capas", coverStyleStr, "", ""},
-		{"cover_graphics", "Capas como foto", m.coverGraphicsLabel(), "", ""},
-		{"include_ost", "Baixar OST junto", ostStr, "", ""},
-		{"player_cmd", "Player externo (P)", m.playerSettingValue(), "", ""},
-		{"player_bind", "Acesso ao player", playerBindLabel(m.settings.PlayerBind), "", ""},
-		{"player_share_ip", "IP do link (rede local)", shareIPSettingLabel(m.settings.PlayerShareIP, m.settings.PlayerShareIface), "", ""},
-		{"player_port", "Porta do player", playerPortLabel(m.settings.PlayerPort), "", ""},
-		{"player_first", "Player primeiro", playerFirstStr, "", ""},
-		{"song_covers", "Capa dentro das músicas", songCoversStr, "", ""},
-		{"library", "Biblioteca de rede (B)", m.librarySettingValue(), "", ""},
-		{"library_enabled", "Ligar junto com o aniCLI", libEnabledStr, "", ""},
-		{"library_port", "Porta da biblioteca", libraryPortLabel(m.settings.LibraryPort), "", ""},
-		{"ffmpeg_reencode", "Re-encodar vídeo (FFmpeg)", reencStr, "", ""},
-		{"ffmpeg_http_input", "FFmpeg entrada HTTP direto", httpInputStr, "", ""},
-		{"ffmpeg_skip_same_codec", "Pular mesmo codec alvo", skipSameStr, "", ""},
-		{"ffmpeg_skip_codecs", "Pular codecs FFmpeg", skipCodecsStr, "", ""},
-		{"ffmpeg_codec", "Codec vídeo FFmpeg", m.settings.FFmpegCodec, "", ""},
-		{"ffmpeg_crf", "Qualidade FFmpeg (CRF)", strconv.Itoa(m.settings.FFmpegCRF), "", ""},
-		{"ffmpeg_preset", "Preset FFmpeg", m.settings.FFmpegPreset, "", ""},
-		{"ffmpeg_threads", "Threads FFmpeg", ffThreadsStr, "", ""},
-		{"ffmpeg_audio", "Codec áudio FFmpeg", m.settings.FFmpegAudio, "", ""},
-		{"ffmpeg_extra_args", "Flags extras FFmpeg", nonEmptyStr(m.settings.FFmpegExtraArgs, "(nenhuma)"), "", ""},
-		{"threads", "Threads HTTP Range", strconv.Itoa(m.settings.Threads), "", ""},
-		{"concurrency", "Arquivos simultâneos", strconv.Itoa(m.settings.Concurrency), "", ""},
-		{"chunk_size_mb", "Bloco Range (MiB)", strconv.Itoa(m.settings.ChunkSizeMB), "", ""},
-		{"ram_buffer_mb", "Buffer RAM stream (MiB)", strconv.Itoa(m.settings.RAMBufferMB), "", ""},
-		{"drive_chunk_size", "Chunk Google Drive", m.settings.DriveChunkSize, "", ""},
-		{"rclone_flags", "Flags extras rclone", nonEmptyStr(strings.Join(m.settings.RcloneFlags, " "), "(nenhuma)"), "", ""},
-		{"sound", "Som ao terminar", soundStr, "", ""},
-		{"mal_account", "Conta MyAnimeList", malStatusVal, "", ""},
+		{"download_dir", i18n.T("Downloads folder"), m.settings.DownloadDir, "", ""},
+		{"temp_dir", i18n.T("Temporary folder"), nonEmptyStr(m.settings.TempDir, i18n.T("(auto — largest disk)")), "", ""},
+		{"temp_remote", i18n.T("Temp. rclone remote"), nonEmptyStr(m.settings.TempRemote, i18n.T("(off)")), "", ""},
+		{"default_remote", i18n.T("Default cloud remote"), nonEmptyStr(m.settings.DefaultRemote, i18n.T("(not set)")), "", ""},
+		{"extra_remotes", i18n.T("Other backup remotes"), nonEmptyStr(strings.Join(m.settings.ExtraRemotes, ", "), i18n.T("(none)")), "", ""},
+		{"second_copy", i18n.T("Second copy of the backup"), nonEmptyStr(m.settings.SecondCopy, i18n.T("(none)##feminine")), "", ""},
+		{"default_password", i18n.T("Default password (.tar.enc)"), passMask, "", ""},
+		{"sync_remote", i18n.T("App sync remote"), syncRemoteStr, "", ""},
+		{"app_sync", i18n.T("Sync the data (.tar.enc)"), i18n.T("Lists, settings, sessions [Y]"), "", ""},
+		{"auto_sync", i18n.T("Automatic sync"), m.autoSyncLabel(), "", ""},
+		{"include_covers", i18n.T("Get covers (cover.jpg)"), coversStr, "", ""},
+		{"show_covers", i18n.T("Show covers"), showCoversStr, "", ""},
+		{"cover_half_blocks", i18n.T("How covers are drawn"), coverStyleStr, "", ""},
+		{"cover_graphics", i18n.T("Covers as pictures"), m.coverGraphicsLabel(), "", ""},
+		{"include_ost", i18n.T("Get the OST too"), ostStr, "", ""},
+		{"player_cmd", i18n.T("External player (P)"), m.playerSettingValue(), "", ""},
+		{"player_bind", i18n.T("Who can reach the player"), playerBindLabel(m.settings.PlayerBind), "", ""},
+		{"player_share_ip", i18n.T("IP of the link (local network)"), shareIPSettingLabel(m.settings.PlayerShareIP, m.settings.PlayerShareIface), "", ""},
+		{"player_port", i18n.T("Player port"), playerPortLabel(m.settings.PlayerPort), "", ""},
+		{"player_first", i18n.T("Player first"), playerFirstStr, "", ""},
+		{"song_covers", i18n.T("Cover inside songs"), songCoversStr, "", ""},
+		{"library", i18n.T("Network library (B)"), m.librarySettingValue(), "", ""},
+		{"library_enabled", i18n.T("Turn on with aniCLI"), libEnabledStr, "", ""},
+		{"library_port", i18n.T("Library port"), libraryPortLabel(m.settings.LibraryPort), "", ""},
+		{"ffmpeg_reencode", i18n.T("Re-encode video (FFmpeg)"), reencStr, "", ""},
+		{"ffmpeg_http_input", i18n.T("FFmpeg direct HTTP input"), httpInputStr, "", ""},
+		{"ffmpeg_skip_same_codec", i18n.T("Skip the target codec"), skipSameStr, "", ""},
+		{"ffmpeg_skip_codecs", i18n.T("FFmpeg codecs to skip"), skipCodecsStr, "", ""},
+		{"ffmpeg_codec", i18n.T("FFmpeg video codec"), m.settings.FFmpegCodec, "", ""},
+		{"ffmpeg_crf", i18n.T("FFmpeg quality (CRF)"), strconv.Itoa(m.settings.FFmpegCRF), "", ""},
+		{"ffmpeg_preset", i18n.T("FFmpeg preset"), m.settings.FFmpegPreset, "", ""},
+		{"ffmpeg_threads", i18n.T("FFmpeg threads"), ffThreadsStr, "", ""},
+		{"ffmpeg_audio", i18n.T("FFmpeg audio codec"), m.settings.FFmpegAudio, "", ""},
+		{"ffmpeg_extra_args", i18n.T("FFmpeg extra flags"), nonEmptyStr(m.settings.FFmpegExtraArgs, i18n.T("(none)##feminine")), "", ""},
+		{"threads", i18n.T("HTTP Range threads"), strconv.Itoa(m.settings.Threads), "", ""},
+		{"concurrency", i18n.T("Files at the same time"), strconv.Itoa(m.settings.Concurrency), "", ""},
+		{"chunk_size_mb", i18n.T("Range block (MiB)"), strconv.Itoa(m.settings.ChunkSizeMB), "", ""},
+		{"ram_buffer_mb", i18n.T("Stream RAM buffer (MiB)"), strconv.Itoa(m.settings.RAMBufferMB), "", ""},
+		{"drive_chunk_size", i18n.T("Google Drive chunk"), m.settings.DriveChunkSize, "", ""},
+		{"rclone_flags", i18n.T("rclone extra flags"), nonEmptyStr(strings.Join(m.settings.RcloneFlags, " "), i18n.T("(none)##feminine")), "", ""},
+		{"sound", i18n.T("Sound when done"), soundStr, "", ""},
+		{"language", i18n.T("Language"), languageLabel(), "", ""},
+		{"mal_account", i18n.T("MyAnimeList account"), malStatusVal, "", ""},
 		{"mal_client_id", "MAL Client ID", malCIDVal, "", ""},
 		{"mal_redirect_uri", "MAL Redirect URI", m.settings.MALRedirectURI, "", ""},
-		{"nyaa_base_url", "URL base Nyaa", m.settings.NyaaBaseURL, "", ""},
-		{"nyaa_category", "Categoria Nyaa padrão", nyaa.CategoryLabel(m.settings.NyaaCategory), "", ""},
-		{"nyaa_filter", "Filtro Nyaa padrão", nyaa.FilterLabel(m.settings.NyaaFilter), "", ""},
-		{"release_checks", "Procurar lançamentos (L)", m.releasesLabel(), "", ""},
-		{"torrent_seed_ratio", "Torrent Seed Ratio", fmt.Sprintf("%.2f (0=parar, -1=cont)", m.settings.TorrentSeedRatio), "", ""},
-		{"logout", "Sair da conta (Logout)", m.userName, "", ""},
+		{"nyaa_base_url", i18n.T("Nyaa base URL"), m.settings.NyaaBaseURL, "", ""},
+		{"nyaa_category", i18n.T("Nyaa default category"), nyaa.CategoryLabel(m.settings.NyaaCategory), "", ""},
+		{"nyaa_filter", i18n.T("Nyaa default filter"), nyaa.FilterLabel(m.settings.NyaaFilter), "", ""},
+		{"release_checks", i18n.T("Look for releases (L)"), m.releasesLabel(), "", ""},
+		{"torrent_seed_ratio", "Torrent Seed Ratio", i18n.F("%.2f (0=stop, -1=go on)", m.settings.TorrentSeedRatio), "", ""},
+		{"logout", i18n.T("Sign out (Logout)"), m.userName, "", ""},
 	}
 	for i := range rows {
-		rows[i].section = settingSections[rows[i].key]
-		rows[i].desc = settingDocs[rows[i].key]
+		rows[i].section = i18n.T(settingSections[rows[i].key])
+		rows[i].desc = i18n.T(settingDocs[rows[i].key])
 	}
 	return rows
 }
@@ -3513,28 +3503,28 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 		switch row.key {
 		case "include_covers":
 			m.settings.IncludeCovers = !m.settings.IncludeCovers
-			m.saveSettings("Preferência de capas atualizada")
+			m.saveSettings(i18n.T("Cover setting updated"))
 		case "show_covers":
 			m.settings.ShowCovers = !m.settings.ShowCovers
-			m.saveSettings("Exibição de capas atualizada")
+			m.saveSettings(i18n.T("Showing covers updated"))
 		case "cover_half_blocks":
 			m.settings.CoverHalfBlocks = !m.settings.CoverHalfBlocks
-			m.saveSettings("Desenho das capas atualizado")
+			m.saveSettings(i18n.T("How covers are drawn updated"))
 		case "cover_graphics":
 			m.cycleCoverGraphics()
-			m.saveSettings("Capas como foto: " + m.coverGraphicsLabel())
+			m.saveSettings(i18n.F("Covers as pictures: %s", m.coverGraphicsLabel()))
 		case "include_ost":
 			m.settings.IncludeOST = !m.settings.IncludeOST
-			m.saveSettings("Preferência de OST atualizada")
+			m.saveSettings(i18n.T("OST setting updated"))
 		case "ffmpeg_reencode":
 			m.settings.FFmpegReencode = !m.settings.FFmpegReencode
-			m.saveSettings("Re-encode FFmpeg padrão atualizado")
+			m.saveSettings(i18n.T("FFmpeg re-encode setting updated"))
 		case "ffmpeg_http_input":
 			m.settings.FFmpegHTTPInput = !m.settings.FFmpegHTTPInput
-			m.saveSettings("Entrada HTTP FFmpeg atualizada")
+			m.saveSettings(i18n.T("FFmpeg HTTP input updated"))
 		case "ffmpeg_skip_same_codec":
 			m.settings.FFmpegSkipSameCodec = !m.settings.FFmpegSkipSameCodec
-			m.saveSettings("Pulo de mesmo codec atualizado")
+			m.saveSettings(i18n.T("Skipping the same codec updated"))
 		case "ffmpeg_skip_codecs":
 			m.openSkipCodecsModal(ModalNone)
 		case "player_bind":
@@ -3543,25 +3533,27 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 			} else {
 				m.settings.PlayerBind = ""
 			}
-			m.saveSettings("Acesso ao player: " + playerBindLabel(m.settings.PlayerBind) + " (vale para o próximo P)")
+			m.saveSettings(i18n.F("Who can reach the player: %s (from the next P on)", playerBindLabel(m.settings.PlayerBind)))
 		case "player_share_ip":
 			m.cycleShareIPSetting()
 		case "player_first":
 			m.settings.PlayerFirst = !m.settings.PlayerFirst
-			msg := "Transferências não esperam mais pelo player"
+			msg := i18n.T("Transfers don't wait for the player any more")
 			if m.settings.PlayerFirst {
-				msg = "Transferências vão devagar enquanto o player espera dados"
+				msg = i18n.T("Transfers go slowly while the player waits for data")
 			}
 			m.saveSettings(msg)
 		case "song_covers":
 			m.toggleSongCovers()
 		case "sound":
 			m.settings.Sound = !m.settings.Sound
-			msg := "Transferências terminam sem som"
+			msg := i18n.T("Transfers end without a sound")
 			if m.settings.Sound {
-				msg = "Som quando uma transferência termina ou falha"
+				msg = i18n.T("A sound when a transfer ends or fails")
 			}
 			m.saveSettings(msg)
+		case "language":
+			m.nextLanguage()
 		case "library":
 			m.openLibrary()
 		case "extra_remotes":
@@ -3574,9 +3566,9 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 			m.toggleAutoSync()
 		case "release_checks":
 			m.settings.ReleaseChecks = !m.settings.ReleaseChecks
-			msg := "Lançamentos esperados: só procura quando você pedir (L, r)"
+			msg := i18n.T("Awaited releases: only looks when you ask (L, r)")
 			if m.settings.ReleaseChecks {
-				msg = "Lançamentos esperados: procura sozinho enquanto o aniCLI está aberto"
+				msg = i18n.T("Awaited releases: looks by itself while aniCLI is open")
 			}
 			m.saveSettings(msg)
 		case "nyaa_category":
@@ -3588,7 +3580,7 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 				}
 			}
 			m.settings.NyaaCategory = nyaa.CategoryOptions[idx].ID
-			m.saveSettings("Categoria Nyaa: " + nyaa.CategoryOptions[idx].Label)
+			m.saveSettings(i18n.F("Nyaa category: %s", nyaa.CategoryOptions[idx].Label))
 		case "nyaa_filter":
 			idx := 0
 			for i, f := range nyaa.FilterOptions {
@@ -3598,7 +3590,7 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 				}
 			}
 			m.settings.NyaaFilter = nyaa.FilterOptions[idx].ID
-			m.saveSettings("Filtro Nyaa: " + nyaa.FilterOptions[idx].Label)
+			m.saveSettings(i18n.F("Nyaa filter: %s", nyaa.FilterOptions[idx].Label))
 		case "mal_account":
 			if m.malConnected {
 				_ = mal.ClearToken()
@@ -3610,25 +3602,25 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 				m.malVis = nil
 				m.malIndex = mal.Index{}
 				m.refreshBackup()
-				m.setToast("Conta MyAnimeList desconectada", false)
+				m.setToast(i18n.T("MyAnimeList account disconnected"), false)
 			} else {
 				m.openMALLoginModal()
 			}
 		case "logout":
 			m.openConfirm(confirmState{
-				title:    "Sair da conta?",
-				lines:    []string{"A sessão Anitsu salva neste dispositivo será removida. Transferências em andamento continuam."},
-				yesLabel: "Sair da conta",
+				title:    i18n.T("Sign out?"),
+				lines:    []string{i18n.T("The Anitsu session saved on this device will be removed. Transfers under way go on.")},
+				yesLabel: i18n.T("Sign out"),
 				danger:   true,
 				onYes: func() tea.Cmd {
 					if err := auth.ClearSession(); err != nil {
-						m.setToast("Erro ao remover sessão: "+err.Error(), true)
+						m.setToast(i18n.F("Couldn't remove the session: %s", err), true)
 					}
 					m.loggedIn = false
 					m.client = nil
 					m.userName = ""
 					m.loginCur = 0
-					m.loginNote = "Sessão encerrada."
+					m.loginNote = i18n.T("Session ended.")
 					return nil
 				},
 			})
@@ -3640,37 +3632,37 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 				m.editSettingIn.EchoMode = textinput.EchoPassword
 				m.editSettingIn.EchoCharacter = '•'
 				m.editSettingIn.SetValue("")
-				m.editSettingIn.Placeholder = "Digite nova senha (vazio limpa)"
+				m.editSettingIn.Placeholder = i18n.T("Type a new password (empty clears it)")
 			case "default_remote":
 				m.editSettingIn.SetValue(m.settings.DefaultRemote)
-				m.editSettingIn.Placeholder = "ex.: gdrive:Animes"
+				m.editSettingIn.Placeholder = i18n.T("e.g. gdrive:Animes")
 			case "sync_remote":
 				m.editSettingIn.SetValue(m.settings.SyncRemote)
-				m.editSettingIn.Placeholder = "ex.: gdrive:AnitsuSync (vazio = Remoto/.anicli)"
+				m.editSettingIn.Placeholder = i18n.T("e.g. gdrive:AnitsuSync (empty = Remote/.anicli)")
 			case "temp_dir":
 				m.editSettingIn.SetValue(m.settings.TempDir)
-				m.editSettingIn.Placeholder = "vazio = auto (maior disco)"
+				m.editSettingIn.Placeholder = i18n.T("empty = auto (largest disk)")
 			case "temp_remote":
 				m.editSettingIn.SetValue(m.settings.TempRemote)
-				m.editSettingIn.Placeholder = "ex.: gdrive:.anicli-tmp (vazio = off)"
+				m.editSettingIn.Placeholder = i18n.T("e.g. gdrive:.anicli-tmp (empty = off)")
 			case "second_copy":
 				m.editSettingIn.SetValue(m.settings.SecondCopy)
-				m.editSettingIn.Placeholder = "ex.: /mnt/d/Anime ou outro:Anime (vazio = nenhuma)"
+				m.editSettingIn.Placeholder = i18n.T("e.g. /mnt/d/Anime or other:Anime (empty = none)")
 			case "rclone_flags":
 				m.editSettingIn.SetValue(strings.Join(m.settings.RcloneFlags, " "))
-				m.editSettingIn.Placeholder = "ex.: --fast-list --tpslimit 8"
+				m.editSettingIn.Placeholder = i18n.T("e.g. --fast-list --tpslimit 8")
 			case "mal_client_id":
 				m.editSettingIn.SetValue(m.settings.MALClientID)
-				m.editSettingIn.Placeholder = "Client ID de myanimelist.net/apiconfig"
+				m.editSettingIn.Placeholder = i18n.T("Client ID from myanimelist.net/apiconfig")
 			case "mal_redirect_uri":
 				m.editSettingIn.SetValue(m.settings.MALRedirectURI)
 				m.editSettingIn.Placeholder = config.DefaultMALRedirect
 			case "ffmpeg_extra_args":
 				m.editSettingIn.SetValue(m.settings.FFmpegExtraArgs)
-				m.editSettingIn.Placeholder = "ex.: -pix_fmt yuv420p10le"
+				m.editSettingIn.Placeholder = i18n.T("e.g. -pix_fmt yuv420p10le")
 			case "ffmpeg_threads":
 				m.editSettingIn.SetValue(strconv.Itoa(m.settings.FFmpegThreads))
-				m.editSettingIn.Placeholder = "0 = auto (com folga), ou 1..64"
+				m.editSettingIn.Placeholder = i18n.T("0 = auto (leaves some), or 1..64")
 			case "nyaa_base_url":
 				m.editSettingIn.SetValue(m.settings.NyaaBaseURL)
 				m.editSettingIn.Placeholder = config.DefaultNyaaURL
@@ -3679,13 +3671,13 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 				m.editSettingIn.Placeholder = "auto · none · android · mpv --fs · vlc {url}"
 			case "player_port":
 				m.editSettingIn.SetValue(strconv.Itoa(m.settings.PlayerPort))
-				m.editSettingIn.Placeholder = "0 = aleatória (1–65535)"
+				m.editSettingIn.Placeholder = i18n.T("0 = random (1–65535)")
 			case "library_port":
 				m.editSettingIn.SetValue(row.value)
-				m.editSettingIn.Placeholder = "vazio = " + strconv.Itoa(library.DefaultPort)
+				m.editSettingIn.Placeholder = i18n.F("empty = %d", library.DefaultPort)
 			case "torrent_seed_ratio":
 				m.editSettingIn.SetValue(strconv.FormatFloat(m.settings.TorrentSeedRatio, 'f', -1, 64))
-				m.editSettingIn.Placeholder = "0 = parar ao concluir, >0 = ratio, -1 = contínuo"
+				m.editSettingIn.Placeholder = i18n.T("0 = stop once done, >0 = ratio, -1 = go on")
 			default:
 				m.editSettingIn.SetValue(row.value)
 				m.editSettingIn.Placeholder = ""
@@ -3903,13 +3895,13 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if key == "enter" {
 			name := strings.TrimSpace(m.saveListIn.Value())
 			if name == "" {
-				m.setToast("Informe um nome para a lista", true)
+				m.setToast(i18n.T("Give the list a name"), true)
 				return m, nil
 			}
 			savedPath, err := lists.Save(name, m.saveListTargets)
 			m.modal = ModalNone
 			if err != nil {
-				m.setToast("Erro ao salvar lista: "+err.Error(), true)
+				m.setToast(i18n.F("Couldn't save the list: %s", err), true)
 				return m, nil
 			}
 			savedCount := len(m.saveListTargets)
@@ -3918,7 +3910,7 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.clearSelection()
 				m.saveListFromSelection = false
 			}
-			m.setToast(fmt.Sprintf("Lista salva: %s (%s)", savedPath, nItens(savedCount)), false)
+			m.setToast(i18n.F("List saved: %s (%s)", savedPath, nItens(savedCount)), false)
 			return m, m.cmdLoadLists()
 		}
 		var cmd tea.Cmd
@@ -3929,13 +3921,13 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if key == "enter" {
 			val := strings.TrimSpace(m.editSettingIn.Value())
 			if err := m.applySettingEdit(m.editSettingKey, val); err != nil {
-				m.setToast("Valor inválido: "+err.Error(), true)
+				m.setToast(i18n.F("Invalid value: %s", err), true)
 				return m, nil
 			}
 			if err := m.storeSettings(); err != nil {
-				m.setToast("Erro ao salvar: "+err.Error(), true)
+				m.setToast(i18n.F("Couldn't save: %s", err), true)
 			} else {
-				m.setToast("Configuração salva!", false)
+				m.setToast(i18n.T("Setting saved!"), false)
 			}
 			m.modal = ModalNone
 			return m, nil
@@ -4008,12 +4000,12 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			remote, chosen := m.destination(m.streamRemoteIn)
 			if remote == "" {
-				m.setToast("Informe o caminho remoto rclone (ex.: gdrive:Animes)", true)
+				m.setToast(i18n.T("Give the rclone remote path (e.g. gdrive:Animes)"), true)
 				return m, nil
 			}
 			pass := m.streamPassword()
 			if pass == "" {
-				m.setToast("Informe uma senha (ou defina ANICLI_PASSWORD / senha padrão)", true)
+				m.setToast(i18n.T("Give a password (or set ANICLI_PASSWORD / a default password)"), true)
 				m.streamFocus = 2
 				m.syncStreamFocus()
 				return m, nil
@@ -4034,9 +4026,9 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			if m.streamIfExists == archive.IfExistsReplace {
 				m.openConfirm(confirmState{
-					title:    "Substituir o contêiner?",
+					title:    i18n.T("Replace the container?"),
 					lines:    m.replaceWarning(),
-					yesLabel: "Substituir",
+					yesLabel: i18n.T("Replace"),
 					danger:   true,
 					onYes:    start,
 				})
@@ -4061,14 +4053,14 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // --- Modal helpers ---
 
-// ifExistsChoices are the answers to "Se existir", with what each does.
+// ifExistsChoices are the answers to "If it exists", with what each does.
 var ifExistsChoices = []struct {
 	value       archive.IfExists
-	label, hint string
+	label, hint i18n.Text
 }{
-	{archive.IfExistsAdd, "adicionar", "Envia só o que falta"},
-	{archive.IfExistsReplace, "substituir", "O que só há lá se perde"},
-	{archive.IfExistsSkip, "pular", "Não envia nada"},
+	{archive.IfExistsAdd, "add##if exists", "Sends only what is missing"},
+	{archive.IfExistsReplace, "replace##if exists", "What is only there is lost"},
+	{archive.IfExistsSkip, "skip##if exists", "Sends nothing"},
 }
 
 func ifExistsIndex(v archive.IfExists) int {
@@ -4087,7 +4079,7 @@ func nextIfExists(v archive.IfExists, step int) archive.IfExists {
 
 func ifExistsRow(v archive.IfExists) (row, hint string) {
 	c := ifExistsChoices[ifExistsIndex(v)]
-	return "Se existir: ‹ " + c.label + " ›", c.hint
+	return i18n.F("If it exists: ‹ %s ›", i18n.T(c.label)), i18n.T(c.hint)
 }
 
 func (m *Model) streamExtraFocusIndices() (layoutIdx, perEntryIdx, stageFirstIdx, maxFocus int) {
@@ -4141,11 +4133,11 @@ func (m *Model) openStreamModal(targets []string, fromList bool) tea.Cmd {
 	m.streamPassIn.SetValue("")
 	switch {
 	case os.Getenv(config.EnvPasswordVar) != "":
-		m.streamPassIn.Placeholder = "(usando " + config.EnvPasswordVar + ")"
+		m.streamPassIn.Placeholder = i18n.F("(using %s)", config.EnvPasswordVar)
 	case m.settings.DefaultPassword != "":
-		m.streamPassIn.Placeholder = "(usando senha padrão)"
+		m.streamPassIn.Placeholder = i18n.T("(using the default password)")
 	default:
-		m.streamPassIn.Placeholder = "Senha de criptografia"
+		m.streamPassIn.Placeholder = i18n.T("Encryption password")
 	}
 	m.syncStreamFocus()
 	m.modal = ModalStream
@@ -4272,7 +4264,7 @@ func (m *Model) applySettingEdit(key, val string) error {
 	case "player_port":
 		n, err := strconv.Atoi(strings.TrimSpace(nonEmptyStr(val, "0")))
 		if err != nil || n < 0 || n > 65535 {
-			return fmt.Errorf("porta inválida %q (0 = aleatória, 1–65535)", val)
+			return i18n.Errorf("invalid port %q (0 = random, 1–65535)", val)
 		}
 		m.settings.PlayerPort = n
 	case "library_port":
@@ -4426,7 +4418,7 @@ func (m *Model) enqueueJobAt(at int, kind, label string, saved *queue.Job, pass,
 	}
 	m.jobsMu.Unlock()
 	if hasRunning || queuePos > 1 {
-		m.setToast(fmt.Sprintf("Na fila (#%d): %s", queuePos, label), false)
+		m.setToast(i18n.F("In the queue (#%d): %s", queuePos, label), false)
 	}
 	return job
 }
@@ -4436,7 +4428,7 @@ func (m *Model) refreshQueueMessagesLocked() {
 		if q.job.Done || q.job.Running {
 			continue
 		}
-		q.job.Tracker.SetStage(transfer.StageIdle, fmt.Sprintf("Na fila (#%d · u:priorizar · x:remover)", i+1))
+		q.job.Tracker.SetStage(transfer.StageIdle, i18n.F("In the queue (#%d · u:prioritise · x:remove)", i+1))
 	}
 }
 
@@ -4479,7 +4471,7 @@ func (m *Model) runJobQueue(done chan struct{}) {
 		if len(m.jobQueue) == 0 || m.ctx.Err() != nil {
 			for _, rem := range m.jobQueue {
 				if !rem.job.Done {
-					rem.job.Tracker.SetStage(transfer.StageCancelled, "Cancelado")
+					rem.job.Tracker.SetStage(transfer.StageCancelled, i18n.T("Cancelled##stage"))
 					rem.job.Done = true
 				}
 			}
@@ -4492,7 +4484,7 @@ func (m *Model) runJobQueue(done chan struct{}) {
 		m.jobQueue = m.jobQueue[1:]
 		if item.ctx.Err() != nil || item.job.Done {
 			if !item.job.Done {
-				item.job.Tracker.SetStage(transfer.StageCancelled, "Removido da fila")
+				item.job.Tracker.SetStage(transfer.StageCancelled, i18n.T("Taken off the queue"))
 				item.job.Done = true
 			}
 			m.refreshQueueMessagesLocked()
@@ -4508,7 +4500,7 @@ func (m *Model) runJobQueue(done chan struct{}) {
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
-					item.job.err = fmt.Errorf("erro interno na transferência: %v", r)
+					item.job.err = i18n.Errorf("the transfer broke down: %v", r)
 					item.job.Tracker.SetError(item.job.err)
 				}
 			}()
@@ -4562,7 +4554,7 @@ func (m *Model) targetName(t string) string {
 }
 
 func (m *Model) startDownloadJobWithOpts(targets []string, destDir, remotePass string, includeCovers, includeOST bool, reencode transfer.ReencodeOptions, whatFits bool) {
-	label := fmt.Sprintf("Download (%d alvo(s))", len(targets))
+	label := i18n.F("Download (%d target(s))", len(targets))
 	if len(targets) == 1 {
 		if nm := m.targetName(targets[0]); nm != "" {
 			label = "↓ " + nm
@@ -4646,7 +4638,7 @@ func (m *Model) streamJobs(targets []string, remoteDir, containerName string, in
 func (m *Model) startCoversJob(targets []string) {
 	m.enqueueSaved(queue.Job{
 		Kind:    queue.Covers,
-		Label:   fmt.Sprintf("Capas (%d alvo(s))", len(targets)),
+		Label:   i18n.F("Covers (%d target(s))", len(targets)),
 		Targets: append([]string(nil), targets...),
 		DestDir: m.settings.DownloadDir,
 	}, "", "", nil)
@@ -4659,13 +4651,13 @@ func (m *Model) startExtrasJob(targets []string, includeCovers, includeOST bool)
 	kind := "Extras"
 	switch {
 	case includeCovers && !includeOST:
-		kind = "Capas"
+		kind = i18n.T("Covers")
 	case includeOST && !includeCovers:
 		kind = "OST"
 	default:
-		kind = "Capa+OST"
+		kind = i18n.T("Cover+OST")
 	}
-	label := fmt.Sprintf("%s (%d alvo(s))", kind, len(targets))
+	label := i18n.F("%s (%d target(s))", kind, len(targets))
 	if len(targets) == 1 {
 		_, nm, _ := paths.FormatTargetDisplay(targets[0])
 		if nm != "" {
@@ -4698,7 +4690,7 @@ func (m *Model) cancelAllJobs() {
 		}
 		if !j.Running && !j.Done {
 			j.Done = true
-			j.Tracker.SetStage(transfer.StageCancelled, "Cancelado")
+			j.Tracker.SetStage(transfer.StageCancelled, i18n.T("Cancelled##stage"))
 		}
 	}
 	m.jobQueue = nil
@@ -4800,13 +4792,14 @@ func (m *Model) setToast(text string, isErr bool) {
 func applySettings(s config.Settings) {
 	traffic.SetOff(!s.PlayerFirst)
 	notify.SetOff(!s.Sound)
+	i18n.Use(s.Language)
 }
 
 // saveSettings persists settings and reports failures instead of silently
 // pretending the change was saved.
 func (m *Model) saveSettings(okMsg string) {
 	if err := m.storeSettings(); err != nil {
-		m.setToast("Erro ao salvar configuração: "+err.Error(), true)
+		m.setToast(i18n.F("Couldn't save the settings: %s", err), true)
 		return
 	}
 	if okMsg != "" {
@@ -4833,7 +4826,7 @@ func (m *Model) isNarrow() bool {
 func lastSeg(p string) string {
 	segs := paths.SplitRemote(p)
 	if len(segs) == 0 {
-		return "arquivo"
+		return i18n.T("file")
 	}
 	return segs[len(segs)-1]
 }

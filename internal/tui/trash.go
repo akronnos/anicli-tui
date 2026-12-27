@@ -16,6 +16,7 @@ import (
 
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/backup"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
@@ -29,7 +30,7 @@ type trashState struct {
 	ctx    context.Context // of the looking
 	stop   context.CancelFunc
 	found  *trashFound // nil while it is listed
-	going  string      // what is being done
+	going  i18n.Text   // what is being done
 	failed string      // why it wasn't emptied
 	note   string      // what else didn't go well
 
@@ -190,10 +191,10 @@ func (m *Model) judgeTrash() tea.Cmd {
 	opts := backup.Options{Password: m.effectiveRemotePassword(""), RcloneBin: m.settings.RcloneBin, RcloneFlags: slices.Clone(m.settings.RcloneFlags)}
 	switch {
 	case opts.Password == "":
-		f.unread = "Falta a senha dos contêineres, então não sei o que há neles."
+		f.unread = i18n.T("The containers' password is missing, so I don't know what is in them.")
 		return nil
 	case b.inv == nil:
-		f.unread = strings.TrimSpace("Não sei se o backup tem o que há nestes contêineres. " + b.err)
+		f.unread = strings.TrimSpace(i18n.F("I don't know whether the backup has what is in these containers. %s", b.err))
 		return nil
 	}
 	for _, c := range b.inv.Containers {
@@ -248,7 +249,10 @@ func (m *Model) handleTrashKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "esc", "q", "n", "N":
 		return m, m.leaveTrash()
-	case "y", "Y", "S":
+	case "y", "Y", "s", "S":
+		if !i18n.Yes(key) {
+			return m, nil
+		}
 		key = "s"
 	case "R":
 		key = "r"
@@ -297,17 +301,17 @@ func (m *Model) trashButtons() (out []trashButton) {
 	}
 	if t.failed == "" && t.found.err == nil && len(t.found.trash.Files) > 0 {
 		if len(t.rows) > 0 {
-			out = append(out, trashButton{"r", "R · Restaurar", false, m.askUntrash}, trashButton{"x", "X · Apagar", true, m.askTrashDelete})
+			out = append(out, trashButton{"r", i18n.T("R · Restore"), false, m.askUntrash}, trashButton{"x", i18n.T("X · Delete"), true, m.askTrashDelete})
 		}
-		out = append(out, trashButton{"s", "S · Esvaziar", true, m.askEmptyTrash})
+		out = append(out, trashButton{"s", i18n.T("Y · Empty"), true, m.askEmptyTrash})
 	}
-	return append(out, trashButton{"n", "N · Voltar", false, m.leaveTrash})
+	return append(out, trashButton{"n", i18n.T("N · Back"), false, m.leaveTrash})
 }
 
 func (m *Model) leaveTrash() tea.Cmd {
 	t := &m.trash
 	if t.going != "" && t.going != trashAsks {
-		m.setToast("Ainda "+t.doing()+"; o aniCLI avisa quando terminar", false)
+		m.setToast(i18n.F("Still %s; aniCLI tells you when it is done", t.doing()), false)
 	} else {
 		t.stop()
 		t.going = ""
@@ -405,7 +409,7 @@ func (m *Model) markKept() {
 	_, kinds := m.trashSorted()
 	kept := slices.Concat(kinds[trashVersion], kinds[trashSame])
 	if len(kept) == 0 {
-		m.setToast("Nenhum dos que vi está todo no backup", false)
+		m.setToast(i18n.T("None of those I have seen is all in the backup"), false)
 		return
 	}
 	id := func(i int) string { return t.found.containers[i].ID }
@@ -435,7 +439,7 @@ func (m *Model) chooseTrash() []archive.RemoteEntry {
 	files := m.trash.chosen()
 	if len(files) == 0 {
 		m.pickTrash()
-		m.setToast("Escolha um contêiner com ↑↓, ou marque vários com ␣", false)
+		m.setToast(i18n.T("Choose a container with ↑↓, or mark several with ␣"), false)
 	}
 	return files
 }
@@ -469,11 +473,11 @@ func (m *Model) trashOptions() archive.DeleteOptions {
 }
 
 // trashAsks is what goes on before the question, and stops with the window.
-const trashAsks = "Vendo como restaurar…"
+const trashAsks i18n.Text = "Looking at how to restore…"
 
 // doing is what is being done, to go in a sentence.
 func (t *trashState) doing() string {
-	return strings.ToLower(strings.TrimSuffix(t.going, "…"))
+	return strings.ToLower(strings.TrimSuffix(i18n.T(t.going), "…"))
 }
 
 // askUntrash asks before bringing back what was chosen, once it is known what
@@ -508,7 +512,7 @@ func (m *Model) handleUntrashFound(msg msgUntrashFound) {
 		cant = trashErrors(u.Files, u.Errs)
 	}
 	if msg.err != nil || u.Can() == 0 {
-		t.note, t.follow, m.modalScroll = "Não deu para restaurar. "+strings.Join(cant, ". "), false, 0
+		t.note, t.follow, m.modalScroll = i18n.F("Couldn't restore. %s", strings.Join(cant, ". ")), false, 0
 		return
 	}
 	var size, more int64
@@ -520,24 +524,24 @@ func (m *Model) handleUntrashFound(msg msgUntrashFound) {
 	for _, f := range u.Along {
 		more += max(0, f.Size)
 	}
-	text := "Volta para onde estava: 1 contêiner"
+	text := i18n.T("Goes back to where it was: 1 container")
 	if n := u.Can(); n > 1 {
-		text = fmt.Sprintf("Voltam para onde estavam: %d contêineres", n)
+		text = i18n.F("Go back to where they were: %d containers", n)
 	}
 	lines := []string{text + ", " + transfer.FormatBytes(size) + ".", ""}
 	// What to know before comes first: the names may not fit on the screen.
 	if len(u.Along) > 0 {
-		lines = append(lines, fmt.Sprintf("! A pasta %s foi apagada inteira, então volta com tudo o que tinha: mais %s, %s.", strings.Join(u.Dirs, " e "), nArquivos(len(u.Along)), transfer.FormatBytes(more)))
+		lines = append(lines, i18n.F("! The folder %s was deleted whole, so it comes back with all it had: %s more, %s.", strings.Join(u.Dirs, i18n.T(" and ")), nArquivos(len(u.Along)), transfer.FormatBytes(more)))
 	}
 	switch stay := t.partsThatStay(u); len(stay) {
 	case 0:
 	case 1:
-		lines = append(lines, "! Fica na lixeira outra parte: "+stay[0]+". Para voltar inteiro, marque também.")
+		lines = append(lines, i18n.F("! Another part stays in the trash: %s. To have it back whole, mark that too.", stay[0]))
 	default:
-		lines = append(lines, "! Ficam na lixeira outras partes: "+strings.Join(stay, ", ")+". Para voltar inteiro, marque também.")
+		lines = append(lines, i18n.F("! Other parts stay in the trash: %s. To have it back whole, mark those too.", strings.Join(stay, ", ")))
 	}
 	for _, l := range cant {
-		lines = append(lines, "✗ Não dá para restaurar "+l)
+		lines = append(lines, i18n.F("✗ Can't restore %s", l))
 	}
 	if len(lines) > 2 {
 		lines = append(lines, "")
@@ -547,7 +551,7 @@ func (m *Model) handleUntrashFound(msg msgUntrashFound) {
 			lines = append(lines, f.Name+" · "+transfer.FormatBytes(f.Size), "  "+placeOf(t.found.trash, f))
 		}
 	}
-	m.openConfirm(confirmState{title: "Restaurar?", lines: lines, yesLabel: "Restaurar", onYes: func() tea.Cmd { return m.takeFromTrash(u.Files, u) }})
+	m.openConfirm(confirmState{title: i18n.T("Restore?"), lines: lines, yesLabel: i18n.T("Restore"), onYes: func() tea.Cmd { return m.takeFromTrash(u.Files, u) }})
 }
 
 // partsThatStay are the files in the trash that belong together with some of
@@ -592,9 +596,9 @@ func placeOf(t archive.Trash, f archive.RemoteEntry) string {
 // without it.
 func (m *Model) takeFromTrash(files []archive.RemoteEntry, u *archive.Untrash) tea.Cmd {
 	t := &m.trash
-	t.going = "Apagando…"
+	t.going = "Deleting…"
 	if u != nil {
-		t.going = "Restaurando…"
+		t.going = "Restoring…"
 	}
 	t.note = ""
 	m.deleting++
@@ -616,31 +620,31 @@ func (m *Model) askTrashDelete() tea.Cmd {
 	if len(files) == 0 {
 		return nil
 	}
-	size, what := int64(0), "1 contêiner"
+	size, what := int64(0), i18n.T("1 container")
 	for _, f := range files {
 		size += f.Size
 	}
 	if len(files) > 1 {
-		what = fmt.Sprintf("%d contêineres", len(files))
+		what = i18n.F("%d containers", len(files))
 	}
-	lines := []string{fmt.Sprintf("Some de vez, sem volta: %s, %s. O resto da lixeira fica como está.", what, transfer.FormatBytes(size)), ""}
+	lines := []string{i18n.F("Goes for good, with no way back: %s, %s. The rest of the trash stays as it is.", what, transfer.FormatBytes(size)), ""}
 	known, _ := m.trashSorted()
 	for _, f := range files {
 		lines = append(lines, f.Name+" · "+transfer.FormatBytes(f.Size))
 		at := slices.IndexFunc(t.found.containers, func(c archive.RemoteEntry) bool { return c.ID == f.ID })
 		switch {
 		case at >= len(known.Fates) || known.Fates[at].Pending():
-			lines = append(lines, "  ? Não sei o que há nele")
+			lines = append(lines, i18n.T("  ? I don't know what is in it"))
 		case trashKindOf(known.Fates[at]) == trashSame:
-			lines = append(lines, "  ✓ Igual ao que está no backup")
+			lines = append(lines, i18n.T("  ✓ The same as what is in the backup"))
 		default:
 			for _, l := range known.Fates[at].Lines() {
 				lines = append(lines, "  "+l)
 			}
 		}
 	}
-	lines = append(lines, "", trashSpace)
-	m.openConfirm(confirmState{title: "Apagar de vez?", lines: lines, yesLabel: "Apagar", danger: true, onYes: func() tea.Cmd { return m.takeFromTrash(files, nil) }})
+	lines = append(lines, "", i18n.T(trashSpace))
+	m.openConfirm(confirmState{title: i18n.T("Delete for good?"), lines: lines, yesLabel: i18n.T("Delete"), danger: true, onYes: func() tea.Cmd { return m.takeFromTrash(files, nil) }})
 	return nil
 }
 
@@ -657,15 +661,15 @@ func (m *Model) handleTrashTaken(msg msgTrashTaken) tea.Cmd {
 		}
 	}
 	failed := trashErrors(msg.files, msg.errs)
-	verb := "Não deu para apagar"
-	text := fmt.Sprintf("%d contêineres apagados de vez · %s", len(done), transfer.FormatBytes(size))
+	verb := i18n.T("Couldn't delete")
+	text := i18n.F("%d containers deleted for good · %s", len(done), transfer.FormatBytes(size))
 	if len(done) == 1 {
-		text = done[0].Name + " apagado de vez · " + transfer.FormatBytes(size)
+		text = i18n.F("%s deleted for good · %s", done[0].Name, transfer.FormatBytes(size))
 	}
 	if msg.back {
-		verb = "Não deu para restaurar"
-		if text = fmt.Sprintf("%d contêineres voltaram para onde estavam", len(done)); len(done) == 1 {
-			text = done[0].Name + " voltou para " + placeOf(msg.trash, done[0])
+		verb = i18n.T("Couldn't restore")
+		if text = i18n.F("%d containers went back to where they were", len(done)); len(done) == 1 {
+			text = i18n.F("%s went back to %s", done[0].Name, placeOf(msg.trash, done[0]))
 		}
 	}
 	if len(failed) > 0 {
@@ -703,7 +707,7 @@ func (m *Model) handleTrashTaken(msg msgTrashTaken) tea.Cmd {
 }
 
 // trashSpace is what to expect of the space.
-const trashSpace = "O Google libera o espaço aos poucos: de minutos a alguns dias."
+const trashSpace i18n.Text = "Google frees the space little by little: from minutes to a few days."
 
 // --- All of it ---
 
@@ -711,7 +715,7 @@ const trashSpace = "O Google libera o espaço aos poucos: de minutos a alguns di
 // just to look at, and one key by mistake must not do it.
 func (m *Model) askEmptyTrash() tea.Cmd {
 	t := &m.trash
-	lines := []string{fmt.Sprintf("Some de vez tudo o que há na lixeira de %s: %s, %s. Não tem volta.", shortRemote(t.remote, m.settings.Remotes()), nArquivos(len(t.found.trash.Files)), transfer.FormatBytes(t.found.trash.Size())), ""}
+	lines := []string{i18n.F("All that is in the trash of %s goes for good: %s, %s. It can't be undone.", shortRemote(t.remote, m.settings.Remotes()), nArquivos(len(t.found.trash.Files)), transfer.FormatBytes(t.found.trash.Size())), ""}
 	_, kinds := m.trashSorted()
 	for _, l := range m.trashTally(kinds) {
 		if !strings.HasPrefix(l, "✓") {
@@ -719,15 +723,15 @@ func (m *Model) askEmptyTrash() tea.Cmd {
 		}
 	}
 	if t.found.stage != trashTold {
-		lines = append(lines, "? Ainda não vi tudo o que há nela")
+		lines = append(lines, i18n.T("? I haven't seen all that is in it yet"))
 	}
 	if len(lines) > 2 {
 		lines = append(lines, "")
 	}
 	m.openConfirm(confirmState{
-		title:    "Esvaziar mesmo?",
-		lines:    append(lines, trashSpace),
-		yesLabel: "Esvaziar",
+		title:    i18n.T("Really empty it?"),
+		lines:    append(lines, i18n.T(trashSpace)),
+		yesLabel: i18n.T("Empty##verb"),
 		danger:   true,
 		onYes:    m.emptyTrash,
 	})
@@ -737,7 +741,7 @@ func (m *Model) askEmptyTrash() tea.Cmd {
 func (m *Model) emptyTrash() tea.Cmd {
 	t := &m.trash
 	t.stop() // the looking, which is of no use now
-	t.going = "Esvaziando…"
+	t.going = "Emptying…"
 	m.deleting++
 	remote, trash, bin, flags, ctx := t.remote, t.found.trash, m.settings.RcloneBin, slices.Clone(m.settings.RcloneFlags), m.ctx
 	return func() tea.Msg {
@@ -751,11 +755,11 @@ func (m *Model) handleTrashEmptied(msg msgTrashEmptied) tea.Cmd {
 	t.going = ""
 	name := shortRemote(msg.remote, m.settings.Remotes())
 	if msg.err != nil {
-		t.failed = "Não deu para esvaziar: " + msg.err.Error()
+		t.failed = i18n.F("Couldn't empty it: %s", msg.err)
 		if m.modal == ModalTrash {
 			m.modalScroll = 0
 		} else {
-			m.setToast("Lixeira de "+name+": "+msg.err.Error(), true)
+			m.setToast(i18n.F("Trash of %s: %s", name, msg.err), true)
 		}
 		return nil
 	}
@@ -763,7 +767,7 @@ func (m *Model) handleTrashEmptied(msg msgTrashEmptied) tea.Cmd {
 		m.remotes.emptied = make(map[string]time.Time)
 	}
 	m.remotes.emptied[msg.remote] = time.Now()
-	m.setToast(fmt.Sprintf("Lixeira de %s esvaziada: %s", name, transfer.FormatBytes(msg.size)), false)
+	m.setToast(i18n.F("Trash of %s emptied: %s", name, transfer.FormatBytes(msg.size)), false)
 	switch { // there is nothing left to show in the window
 	case m.modal == ModalTrash:
 		m.modal, m.modalScroll = ModalRemotes, 0
@@ -803,49 +807,49 @@ func trashKindOf(f backup.Fate) trashKind {
 
 // trashTexts are, for each kind, the summary for one container and for more,
 // and the title of the list with what it tells of them.
-var trashTexts = [trashKinds]struct{ one, more, title string }{
-	trashOnly:    {"✗ 1 contêiner tem episódios que não estão no backup", "✗ %d contêineres têm episódios que não estão no backup", "Faltam no backup"},
-	trashUnknown: {"? Não sei o que há em 1 contêiner", "? Não sei o que há em %d contêineres", "Não deu para ver"},
-	trashExtras:  {"! 1 contêiner tem extras ou músicas que podem não estar no backup", "! %d contêineres têm extras ou músicas que podem não estar no backup", "Só extras ou músicas a mais"},
-	trashVersion: {"✓ 1 contêiner é outra versão do que está no backup", "✓ %d contêineres são outra versão do que está no backup", "Em outra versão"},
-	trashSame:    {"✓ 1 contêiner é igual ao que está no backup", "✓ %d contêineres são iguais ao que está no backup", "Iguais"},
+var trashTexts = [trashKinds]struct{ one, more, title i18n.Text }{
+	trashOnly:    {"✗ 1 container has episodes that aren't in the backup", "✗ %d containers have episodes that aren't in the backup", "Missing from the backup"},
+	trashUnknown: {"? I don't know what is in 1 container", "? I don't know what is in %d containers", "Couldn't be seen"},
+	trashExtras:  {"! 1 container has extras or music that may not be in the backup", "! %d containers have extras or music that may not be in the backup", "Just more extras or music"},
+	trashVersion: {"✓ 1 container is another version of what is in the backup", "✓ %d containers are another version of what is in the backup", "In another version"},
+	trashSame:    {"✓ 1 container is the same as what is in the backup", "✓ %d containers are the same as what is in the backup", "The same"},
 }
 
 func nArquivos(n int) string {
 	if n == 1 {
-		return "1 arquivo"
+		return i18n.T("1 file")
 	}
-	return fmt.Sprintf("%d arquivos", n)
+	return i18n.F("%d files", n)
 }
 
 func (m *Model) viewTrashModal(w, h, boxW, innerW int) string {
-	const title = "Lixeira"
+	title := i18n.T("Trash")
 	t := &m.trash
 	f := t.found
-	back := buttonRow([]button{{"Enter · Voltar", true, false}}, innerW)
+	back := buttonRow([]button{{i18n.T("Enter · Back"), true, false}}, innerW)
 	switch {
 	case t.failed != "":
-		return m.renderPinnedModal(w, h, boxW, title, []string{styleRed.Render(glyphErr + " " + t.failed)}, back, "Esc Voltar")
+		return m.renderPinnedModal(w, h, boxW, title, []string{styleRed.Render(glyphErr + " " + t.failed)}, back, i18n.T("Esc Back"))
 	case f == nil:
-		return m.renderScrollableModal(w, h, boxW, title, []string{"", styleCyan.Render(m.spin()) + styleMuted.Render(" Vendo o que há na lixeira…"), ""}, "Esc Voltar", -1)
+		return m.renderScrollableModal(w, h, boxW, title, []string{"", styleCyan.Render(m.spin()) + styleMuted.Render(i18n.T(" Looking at what is in the trash…")), ""}, i18n.T("Esc Back"), -1)
 	case f.err != nil:
-		return m.renderPinnedModal(w, h, boxW, title, []string{styleRed.Render(glyphErr + " " + f.err.Error())}, back, "Esc Voltar")
+		return m.renderPinnedModal(w, h, boxW, title, []string{styleRed.Render(glyphErr + " " + f.err.Error())}, back, i18n.T("Esc Back"))
 	case len(f.trash.Files) == 0:
-		return m.renderPinnedModal(w, h, boxW, title, []string{styleMuted.Render("Não há nada na lixeira de " + shortRemote(t.remote, m.settings.Remotes()) + ".")}, back, "Esc Voltar")
+		return m.renderPinnedModal(w, h, boxW, title, []string{styleMuted.Render(i18n.F("There is nothing in the trash of %s.", shortRemote(t.remote, m.settings.Remotes())))}, back, i18n.T("Esc Back"))
 	}
 	body := m.trashBody(innerW)
 	var end []string
-	hint := "␣ Marcar · A Marcar os ✓ · Esc"
+	hint := i18n.T("␣ Mark · A Mark the ✓ · Esc")
 	switch t.going {
 	case "":
 		end = m.trashEnd(h, innerW)
 	case trashAsks:
-		end, hint = []string{styleCyan.Render(m.spin()) + styleMuted.Render(" "+t.going)}, "Esc Voltar"
+		end, hint = []string{styleCyan.Render(m.spin()) + styleMuted.Render(" "+i18n.T(t.going))}, i18n.T("Esc Back")
 	default:
-		end, hint = []string{styleCyan.Render(m.spin()) + styleMuted.Render(" "+t.going)}, "Esc Deixar "+t.doing()
+		end, hint = []string{styleCyan.Render(m.spin()) + styleMuted.Render(" "+i18n.T(t.going))}, i18n.F("Esc Leave it %s", t.doing())
 	}
 	if len(t.rows) == 0 && t.going == "" {
-		hint = "←→ Escolher · Esc"
+		hint = i18n.T("←→ Choose · Esc")
 	}
 	keep := inView{first: -1}
 	if at := t.row(); at >= 0 && t.follow {
@@ -861,15 +865,15 @@ func (m *Model) viewTrashModal(w, h, boxW, innerW int) string {
 // done.
 func (m *Model) trashEnd(h, innerW int) []string {
 	t := &m.trash
-	says := styleRed.Render("Esvaziar apaga de vez, sem volta.")
+	says := styleRed.Render(i18n.T("Emptying deletes for good, with no way back."))
 	if n := len(t.marked); n > 0 {
 		size := int64(0)
 		for _, f := range t.chosen() {
 			size += f.Size
 		}
-		text := fmt.Sprintf("%s %d marcados · %s", glyphChecked, n, transfer.FormatBytes(size))
+		text := i18n.F("%s %d marked · %s", glyphChecked, n, transfer.FormatBytes(size))
 		if n == 1 {
-			text = strings.Replace(text, "marcados", "marcado", 1)
+			text = i18n.F("%s 1 marked · %s", glyphChecked, transfer.FormatBytes(size))
 		}
 		says = styleGreen.Render(text)
 	}
@@ -915,9 +919,9 @@ func (m *Model) trashTally(kinds [trashKinds][]int) (out []string) {
 		switch len(is) {
 		case 0:
 		case 1:
-			out = append(out, trashTexts[k].one)
+			out = append(out, i18n.T(trashTexts[k].one))
 		default:
-			out = append(out, fmt.Sprintf(trashTexts[k].more, len(is)))
+			out = append(out, fmt.Sprintf(i18n.T(trashTexts[k].more), len(is)))
 		}
 	}
 	sum := func(places []trashPlace, format string) {
@@ -930,14 +934,14 @@ func (m *Model) trashTally(kinds [trashKinds][]int) (out []string) {
 		}
 	}
 	if f.trash.Crypt {
-		sum(f.rest, "? %s com o nome cifrado pelo rclone (crypt): podem ser do backup · %s")
+		sum(f.rest, i18n.T("? %s with names encrypted by rclone (crypt): they may be the backup's · %s"))
 	} else {
-		sum(f.rest, "! %s de fora do aniCLI · %s")
+		sum(f.rest, i18n.T("! %s from outside aniCLI · %s"))
 	}
 	if f.hidden > 0 {
-		out = append(out, "! A conta diz que há mais "+transfer.FormatBytes(f.hidden)+", que não aparecem aqui: veja em drive.google.com")
+		out = append(out, i18n.F("! The account says there are %s more, which don't show here: see drive.google.com", transfer.FormatBytes(f.hidden)))
 	}
-	sum(f.ours, "✓ %s do próprio aniCLI (temporários, testes, sync) · %s")
+	sum(f.ours, i18n.T("✓ %s of aniCLI itself (temporary, tests, sync) · %s"))
 	return out
 }
 
@@ -947,8 +951,8 @@ func (m *Model) trashBody(innerW int) (body []string) {
 	f := t.found
 	put := func(line string) { body = append(body, wrapStyled(line, innerW)...) }
 	add := func(st lipgloss.Style, text string) { put(st.Render(text)) }
-	wait := func(format string, a ...any) {
-		put(styleCyan.Render(m.spin()) + styleMuted.Render(" "+fmt.Sprintf(format, a...)))
+	wait := func(text string) {
+		put(styleCyan.Render(m.spin()) + styleMuted.Render(" "+text))
 	}
 	if t.note != "" {
 		add(styleRed, glyphErr+" "+t.note)
@@ -956,9 +960,9 @@ func (m *Model) trashBody(innerW int) (body []string) {
 	}
 	add(styleAccent, fmt.Sprintf("%s · %s · %s", shortRemote(t.remote, m.settings.Remotes()), nArquivos(len(f.trash.Files)), transfer.FormatBytes(f.trash.Size())))
 	if f.trash.Whole {
-		add(styleMuted, "É a lixeira da conta toda: tem também o que foi apagado fora do aniCLI.")
+		add(styleMuted, i18n.T("It is the trash of the whole account: it also has what was deleted outside aniCLI."))
 	} else {
-		add(styleMuted, "É o que foi apagado desta pasta de um drive compartilhado: "+f.trash.Root)
+		add(styleMuted, i18n.F("It is what was deleted from this folder of a shared drive: %s", f.trash.Root))
 	}
 	body = append(body, "")
 
@@ -968,14 +972,14 @@ func (m *Model) trashBody(innerW int) (body []string) {
 	case t.going != "" || f.stage == trashTold:
 		slow = ""
 	case f.stage == trashReads:
-		wait("Vendo o que há nos contêineres… %d de %d", known.Read, len(f.containers))
+		wait(i18n.F("Looking at what is in the containers… %d of %d", known.Read, len(f.containers)))
 	case b.total > 0:
-		wait("Lendo antes o que mudou no backup… %d de %d", b.done, b.total)
+		wait(i18n.F("First reading what changed in the backup… %d of %d", b.done, b.total))
 		if b.inv != nil {
 			slow = backup.Slow(b.inv.Containers)
 		}
 	default:
-		wait("Vendo antes o que mudou no backup…")
+		wait(i18n.T("First looking at what changed in the backup…"))
 	}
 	if slow != "" {
 		add(styleMuted, slow)
@@ -987,13 +991,13 @@ func (m *Model) trashBody(innerW int) (body []string) {
 		add(fateStyle(l), l)
 	}
 	if len(known.Doubt) > 0 {
-		add(styleAmber, "! Não contei com "+backup.ShortTargets(known.Doubt)+": sumiu ou mudou depois que o backup foi lido, ou o remoto não respondeu.")
+		add(styleAmber, i18n.F("! I didn't count on %s: it went or changed after the backup was read, or the remote didn't answer.", backup.ShortTargets(known.Doubt)))
 	}
 	switch n := len(f.missing); {
 	case n == 1:
-		add(styleAmber, "! Não deu para ler "+backup.ShortTargets(f.missing)+", do backup: o que há nele conta aqui como se faltasse.")
+		add(styleAmber, i18n.F("! Couldn't read %s, of the backup: what is in it counts here as if it were missing.", backup.ShortTargets(f.missing)))
 	case n > 1:
-		add(styleAmber, fmt.Sprintf("! Não deu para ler %d contêineres do backup: o que há neles conta aqui como se faltasse.", n))
+		add(styleAmber, i18n.F("! Couldn't read %d containers of the backup: what is in them counts here as if it were missing.", n))
 	}
 
 	t.rows = t.rows[:0]
@@ -1017,7 +1021,7 @@ func (m *Model) trashBody(innerW int) (body []string) {
 		}
 		where := placeOf(f.trash, e)
 		if !e.ModTime.IsZero() {
-			where += " · de " + e.ModTime.Local().Format("02/01/2006")
+			where += i18n.F(" · from %s##date", e.ModTime.Local().Format(i18n.T("2006-01-02")))
 		}
 		add(styleDim, "    "+where)
 		for _, l := range lines {
@@ -1032,9 +1036,9 @@ func (m *Model) trashBody(innerW int) (body []string) {
 			continue
 		}
 		body = append(body, "")
-		add(styleKey, trashTexts[k].title)
+		add(styleKey, i18n.T(trashTexts[k].title))
 		if trashKind(k) == trashOnly {
-			add(styleMuted, "Para ficar com algum, escolha com ↑↓ e restaure com R.")
+			add(styleMuted, i18n.T("To keep one, choose it with ↑↓ and restore it with R."))
 		}
 		for _, i := range is {
 			var lines []string
@@ -1046,7 +1050,7 @@ func (m *Model) trashBody(innerW int) (body []string) {
 	}
 	if slices.Contains(seen, false) {
 		body = append(body, "")
-		add(styleKey, "Ainda não vi")
+		add(styleKey, i18n.T("Not seen yet"))
 		for i, was := range seen {
 			if !was {
 				container(i, nil)
@@ -1056,9 +1060,9 @@ func (m *Model) trashBody(innerW int) (body []string) {
 	if len(f.rest) > 0 {
 		body = append(body, "")
 		if f.trash.Crypt {
-			add(styleKey, "Com o nome cifrado")
+			add(styleKey, i18n.T("With their names encrypted"))
 		} else {
-			add(styleKey, "De fora do aniCLI")
+			add(styleKey, i18n.T("From outside aniCLI"))
 		}
 		for _, p := range f.rest {
 			text := "  " + p.name

@@ -2,7 +2,6 @@ package transfer
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -11,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/paths"
 )
@@ -36,7 +36,7 @@ type localCollectedFile struct {
 // preserving the common ancestor folder at the root of the archive.
 func BuildLocalPlan(targets []string) (paths.Plan, error) {
 	if len(targets) == 0 {
-		return paths.Plan{}, errors.New("informe ao menos um arquivo ou diretório local")
+		return paths.Plan{}, i18n.Error("give at least one local file or directory")
 	}
 
 	resolved := make([]localResolvedTarget, 0, len(targets))
@@ -47,11 +47,11 @@ func BuildLocalPlan(targets []string) (paths.Plan, error) {
 		}
 		abs, err := filepath.Abs(p)
 		if err != nil {
-			return paths.Plan{}, fmt.Errorf("caminho inválido %q: %w", raw, err)
+			return paths.Plan{}, i18n.Errorf("invalid path %q: %w", raw, err)
 		}
 		st, err := os.Stat(abs)
 		if err != nil {
-			return paths.Plan{}, fmt.Errorf("acessar %q: %w", raw, err)
+			return paths.Plan{}, i18n.Errorf("open %q: %w", raw, err)
 		}
 		resolved = append(resolved, localResolvedTarget{
 			absPath: abs,
@@ -60,7 +60,7 @@ func BuildLocalPlan(targets []string) (paths.Plan, error) {
 		})
 	}
 	if len(resolved) == 0 {
-		return paths.Plan{}, errors.New("informe ao menos um arquivo ou diretório local")
+		return paths.Plan{}, i18n.Error("give at least one local file or directory")
 	}
 
 	// Single directory target: preserve that exact directory as the LCA root
@@ -69,7 +69,7 @@ func BuildLocalPlan(targets []string) (paths.Plan, error) {
 	if len(resolved) == 1 && resolved[0].isDir {
 		rootAbs := filepath.Clean(resolved[0].absPath)
 		rootName := paths.SafeName(filepath.Base(rootAbs))
-		if rootName == "" || rootName == "arquivo" {
+		if rootName == "" || rootName == paths.NoName {
 			rootName = "backup"
 		}
 		var items []paths.PlannedItem
@@ -101,10 +101,10 @@ func BuildLocalPlan(targets []string) (paths.Plan, error) {
 			return nil
 		})
 		if err != nil {
-			return paths.Plan{}, fmt.Errorf("listar diretório %q: %w", targets[0], err)
+			return paths.Plan{}, i18n.Errorf("list directory %q: %w", targets[0], err)
 		}
 		if len(items) == 0 {
-			return paths.Plan{}, fmt.Errorf("nenhum arquivo encontrado em %q", targets[0])
+			return paths.Plan{}, i18n.Errorf("no file found in %q", targets[0])
 		}
 		paths.SortPlanned(items)
 		return paths.Plan{
@@ -191,12 +191,12 @@ func BuildLocalPlan(targets []string) (paths.Plan, error) {
 			return nil
 		})
 		if err != nil {
-			return paths.Plan{}, fmt.Errorf("listar diretório %q: %w", rt.absPath, err)
+			return paths.Plan{}, i18n.Errorf("list directory %q: %w", rt.absPath, err)
 		}
 	}
 
 	if len(collected) == 0 {
-		return paths.Plan{}, errors.New("nenhum arquivo encontrado nos caminhos selecionados")
+		return paths.Plan{}, i18n.Error("no file found in the selected paths")
 	}
 
 	allAnimeDirs := len(resolved) > 1
@@ -294,7 +294,7 @@ func ReencodeLocalPlanItems(ctx context.Context, plan *paths.Plan, opts StreamOp
 					rs, ok := rc.(io.ReadSeeker)
 					if !ok {
 						_ = rc.Close()
-						return nil, errors.New("stream não suporta Seek para entrada HTTP")
+						return nil, i18n.Error("the stream has no Seek for the HTTP input")
 					}
 					return rs, nil
 				}); herr == nil {
@@ -318,7 +318,7 @@ func ReencodeLocalPlanItems(ctx context.Context, plan *paths.Plan, opts StreamOp
 	}
 	if len(jobs) == 0 {
 		if skippedCount > 0 && tracker != nil {
-			tracker.SetActivity(fmt.Sprintf("Todos %d vídeo(s) em %s — enviando direto", skippedCount, FormatSkippedCodecsSummary(skippedCodecs, opts.Reencode)))
+			tracker.SetActivity(i18n.F("All %d video(s) are %s — sending directly", skippedCount, FormatSkippedCodecsSummary(skippedCodecs, opts.Reencode)))
 		}
 		return nil, nil
 	}
@@ -333,7 +333,7 @@ func ReencodeLocalPlanItems(ctx context.Context, plan *paths.Plan, opts StreamOp
 		if scratch != nil {
 			scratch.Cleanup()
 		}
-		return nil, fmt.Errorf("criar pasta temporária re-encode: %w", derr)
+		return nil, i18n.Errorf("create temporary folder for the re-encode: %w", derr)
 	}
 	cleanupFn := func() {
 		if tmpDir != "" {
@@ -376,12 +376,12 @@ func ReencodeLocalPlanItems(ctx context.Context, plan *paths.Plan, opts StreamOp
 		}
 		tracker.InitFiles(names, sizes)
 		tracker.SetTotalBytes(totalRawVideo)
-		stageMsg := fmt.Sprintf("Re-encodando %d vídeo(s) com FFmpeg...", len(jobs))
+		stageMsg := i18n.F("Re-encoding %d video(s) with FFmpeg...", len(jobs))
 		if scratch != nil {
-			stageMsg = fmt.Sprintf("Re-encodando %d vídeo(s) (temp_remote)...", len(jobs))
+			stageMsg = i18n.F("Re-encoding %d video(s) (temp_remote)...", len(jobs))
 		}
 		if skippedCount > 0 {
-			stageMsg = fmt.Sprintf("%s (%d em %s, pulado(s))", stageMsg, skippedCount, FormatSkippedCodecsSummary(skippedCodecs, opts.Reencode))
+			stageMsg = i18n.F("%s (%d are %s, skipped)", stageMsg, skippedCount, FormatSkippedCodecsSummary(skippedCodecs, opts.Reencode))
 		}
 		tracker.SetStage(StageTranscoding, stageMsg)
 	}
@@ -416,7 +416,7 @@ func ReencodeLocalPlanItems(ctx context.Context, plan *paths.Plan, opts StreamOp
 				rs, ok := rc.(io.ReadSeeker)
 				if !ok {
 					_ = rc.Close()
-					return nil, errors.New("stream não suporta Seek para entrada HTTP")
+					return nil, i18n.Error("the stream has no Seek for the HTTP input")
 				}
 				return rs, nil
 			})

@@ -1,11 +1,11 @@
 package mux
 
 import (
-	"fmt"
 	"path"
 	"slices"
 	"strings"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
 )
@@ -74,7 +74,7 @@ func sourceLabel(targets []string, files []*file) string {
 		if dir := path.Base(path.Dir(file)); dir != "." && dir != "/" {
 			name = dir
 		}
-		return fmt.Sprintf("%s (%d arquivos)", name, len(targets))
+		return i18n.F("%s (%d files)", name, len(targets))
 	}
 	if len(files) > 0 && files[0].item.Release != "" && paths.ParseTarget(targets[0]).InnerPath == "" {
 		return files[0].item.Release

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/player"
 )
@@ -64,7 +65,7 @@ type source struct {
 }
 
 type role struct {
-	name     string // "áudio", "legenda"
+	name     string // "audio", "subtitle"
 	sources  []source
 	optional bool // an episode can do without it when it has the other role
 }
@@ -131,7 +132,7 @@ func pairFiles(videos []*file, audio, subs role) (pairs []pair, unpaired []Unpai
 		for _, f := range r.files() {
 			if !used[f.id()] && !seen[f.id()] {
 				seen[f.id()] = true
-				unpaired = append(unpaired, Unpaired{Name: f.item.Title, Episode: f.key.String(), Reason: "fonte de " + r.name + " sem vídeo correspondente"})
+				unpaired = append(unpaired, Unpaired{Name: f.item.Title, Episode: f.key.String(), Reason: i18n.F("source of %s without a matching video", r.name)})
 			}
 		}
 	}
@@ -177,7 +178,7 @@ func seasons(files []*file) int {
 func (r role) match(v *file, videos []*file) (got []sourced, notes []string, reason string) {
 	numbered := v.key.ep != "" || v.key.kind != ""
 	if !numbered && len(videos) > 1 {
-		return nil, nil, "nome sem número de episódio"
+		return nil, nil, i18n.T("no episode number in the name")
 	}
 	seen := make(map[string]bool)
 	for i, s := range r.sources {
@@ -196,9 +197,9 @@ func (r role) match(v *file, videos []*file) (got []sourced, notes []string, rea
 		}
 	}
 	if len(got) == 0 {
-		reason = fmt.Sprintf("sem %s para %s", r.name, v.key)
+		reason = i18n.F("no %s for %s", r.name, v.key)
 		if !numbered && v.key.season == 0 {
-			reason = "nenhuma fonte de " + r.name + " corresponde"
+			reason = i18n.F("no source of %s matches", r.name)
 		}
 		if r.optional {
 			return nil, []string{reason}, ""
@@ -219,7 +220,7 @@ func (s source) match(v *file, videos []*file, r role) (got []*file, note, reaso
 		case !disagree:
 			return s.files, "", ""
 		case len(r.sources) == 1:
-			return s.files, fmt.Sprintf("os nomes indicam episódios diferentes (vídeo %s, %s %s)", a, r.name, b), ""
+			return s.files, i18n.F("the names say different episodes (video %s, %s %s)", a, r.name, b), ""
 		}
 	}
 
@@ -235,7 +236,7 @@ func (s source) match(v *file, videos []*file, r role) (got []*file, note, reaso
 	}
 	if len(got) == 0 {
 		if covers && len(s.files) > 1 && v.key.kind == "" && v.key.ep != "" {
-			note = fmt.Sprintf("sem %s para %s em %s", r.name, v.key, s.label)
+			note = i18n.F("no %s for %s in %s", r.name, v.key, s.label)
 		}
 		return nil, note, ""
 	}
@@ -257,7 +258,7 @@ func (s source) match(v *file, videos []*file, r role) (got []*file, note, reaso
 		for _, f := range got[:min(len(got), 3)] {
 			names = append(names, f.item.Title)
 		}
-		return nil, "", fmt.Sprintf("%d arquivos de %s para o mesmo episódio em uma só fonte (%s); indique cada pasta ou arquivo como uma fonte", len(got), r.name, strings.Join(names, ", "))
+		return nil, "", i18n.F("%d files of %s for the same episode in a single source (%s); give each folder or file as a source", len(got), r.name, strings.Join(names, ", "))
 	}
 	return got, "", ""
 }

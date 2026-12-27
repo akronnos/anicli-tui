@@ -6,6 +6,8 @@ import (
 	"io"
 	"sync"
 	"sync/atomic"
+
+	"anicli-tui/internal/i18n"
 )
 
 // ContextReaderAt extends io.ReaderAt with request cancellation support.
@@ -240,7 +242,7 @@ func (b *BufferedBlockReaderAt) ReadAtContext(ctx context.Context, p []byte, off
 		return 0, ctx.Err()
 	}
 	if off < 0 {
-		return 0, errors.New("offset negativo em BufferedBlockReaderAt")
+		return 0, i18n.Error("negative offset in BufferedBlockReaderAt")
 	}
 	if len(p) == 0 {
 		return 0, nil

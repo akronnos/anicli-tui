@@ -3,7 +3,6 @@ package mal
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 )
 
 const (
@@ -45,7 +45,7 @@ func (c *Client) GetAnimeRelations(ctx context.Context, malID int64) ([]RelatedA
 		return nil, ErrNoSession
 	}
 	if malID <= 0 {
-		return nil, errors.New("MAL ID inválido")
+		return nil, i18n.Error("invalid MAL ID")
 	}
 	endpoint := fmt.Sprintf("%s/anime/%d?fields=related_anime", c.apiBase, malID)
 	raw, err := c.doRequest(ctx, http.MethodGet, endpoint, "")
@@ -63,7 +63,7 @@ func (c *Client) GetAnimeRelations(ctx context.Context, malID int64) ([]RelatedA
 		} `json:"related_anime"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, fmt.Errorf("decodificar relações MAL #%d: %w", malID, err)
+		return nil, i18n.Errorf("decode MAL relations #%d: %w", malID, err)
 	}
 	out := make([]RelatedAnime, 0, len(payload.RelatedAnime))
 	for _, r := range payload.RelatedAnime {

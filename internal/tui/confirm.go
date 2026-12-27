@@ -5,6 +5,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"anicli-tui/internal/i18n"
 )
 
 // confirmState backs ModalConfirm: a small yes/no dialog guarding destructive
@@ -25,10 +27,10 @@ type confirmState struct {
 
 func (m *Model) openConfirm(c confirmState) {
 	if c.yesLabel == "" {
-		c.yesLabel = "Confirmar"
+		c.yesLabel = i18n.T("Confirm")
 	}
 	if c.noLabel == "" {
-		c.noLabel = "Voltar"
+		c.noLabel = i18n.T("Back")
 	}
 	c.focusYes = !c.danger
 	c.returnTo, c.scroll = m.modal, m.modalScroll
@@ -58,9 +60,11 @@ func (m *Model) handleConfirmKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.scrollModal(msg.String()) {
 		return m, nil
 	}
-	switch msg.String() {
+	switch key := msg.String(); key {
 	case "y", "Y", "s", "S":
-		return accept()
+		if i18n.Yes(key) {
+			return accept()
+		}
 	case "n", "N", "esc", "q":
 		return decline()
 	case "left", "right", "tab", "shift+tab", "h", "l":
@@ -80,9 +84,9 @@ func (m *Model) viewConfirmModal(w, h, boxW, innerW int) string {
 	for i, l := range c.lines {
 		lines[i] = styleRowNormal.Render(l)
 	}
-	// "S"im / "N"ão (PT-BR); y also accepted for muscle memory.
-	end := buttonRow([]button{{"S · " + c.yesLabel, c.focusYes, c.danger}, {"N · " + c.noLabel, !c.focusYes, false}}, innerW)
-	return m.renderPinnedModal(w, h, min(boxW, 60), c.title, lines, end, "←→ Escolher · Enter · Esc")
+	// "S" for "sim" in Portuguese; see i18n.Yes.
+	end := buttonRow([]button{{i18n.T("Y · ") + c.yesLabel, c.focusYes, c.danger}, {"N · " + c.noLabel, !c.focusYes, false}}, innerW)
+	return m.renderPinnedModal(w, h, min(boxW, 60), c.title, lines, end, i18n.T("←→ Choose · Enter · Esc"))
 }
 
 type button struct {

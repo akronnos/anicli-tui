@@ -14,6 +14,7 @@ import (
 	"anicli-tui/internal/auth"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/paths"
 )
@@ -84,11 +85,11 @@ func malSortLabel(mode int) string {
 	case malSortAvailable:
 		return "Anitsu ✓"
 	case malSortScore:
-		return "Nota ★"
+		return i18n.T("Score ★")
 	case malSortTitle:
 		return "A-Z"
 	default:
-		return "Recente"
+		return i18n.T("Recent")
 	}
 }
 
@@ -140,12 +141,12 @@ func (m *Model) cmdStartMALLogin(clientID, clientSecret, redirectURI string) tea
 		}
 		u := mal.AuthorizeURL(mal.DefaultOAuthBase, clientID, redirectURI, verifier, state)
 		cb, cbErr := mal.StartCallbackServer(redirectURI, state)
-		note := fmt.Sprintf("Aguardando retorno em %s (ou cole a URL/código abaixo).", redirectURI)
+		note := i18n.F("Waiting for the return at %s (or paste the URL/code below).", redirectURI)
 		if cbErr != nil {
 			note = cbErr.Error()
 		}
 		if berr := auth.OpenBrowser(u); berr != nil {
-			note = "Abra o link no navegador e cole a URL de retorno ou o `code` abaixo."
+			note = i18n.T("Open the link in a browser and paste the return URL or the `code` below.")
 		}
 		return msgMALLoginStarted{
 			url:      u,
@@ -410,11 +411,11 @@ func (m *Model) syncMALLoginFocus() {
 func (m *Model) openMALEditFor(malID int64, title string, totalEps int, existing *mal.UserAnimeItem) {
 	if !m.malConnected {
 		m.openMALLoginModal()
-		m.setToast("Conecte sua conta MAL primeiro para editar status", false)
+		m.setToast(i18n.T("Connect your MAL account first to edit the status"), false)
 		return
 	}
 	if malID <= 0 {
-		m.setToast("Anime sem MAL ID no catálogo (aperte 'r' no Catálogo para atualizar)", true)
+		m.setToast(i18n.T("The catalog has no MAL ID for this anime (press 'r' in Catalog to fetch it again)"), true)
 		return
 	}
 	m.malEditID = malID
@@ -459,7 +460,7 @@ func (m *Model) syncMALEditFocus() {
 }
 
 // resolveFocusedAnimeForMAL looks up the MAL ID and existing status for the
-// currently focused item across MAL, Catálogo, Buscar, or Acervo.
+// currently focused item across MAL, Catalog, Search, or Browse.
 func (m *Model) openMALEditFromCurrentTab() {
 	switch m.tab {
 	case TabMAL:
@@ -521,7 +522,7 @@ func (m *Model) openMALEditFromCurrentTab() {
 				m.openMALEditFor(malID, e.Title, eps, ex)
 				return
 			}
-			m.setToast("Pasta/arquivo não mapeado a um anime do catálogo MAL", true)
+			m.setToast(i18n.T("This folder/file isn't matched to an anime of the MAL catalog"), true)
 		}
 	}
 }
@@ -573,20 +574,20 @@ func (m *Model) handleMALKey(key string) (tea.Model, tea.Cmd) {
 		m.malCur = 0
 		m.malOff = 0
 		m.filterMAL()
-		m.setToast("MAL ordem: "+malSortLabel(m.malSortMode), false)
+		m.setToast(i18n.F("MAL order: %s", malSortLabel(m.malSortMode)), false)
 	case "o":
 		m.malAvailOnly = !m.malAvailOnly
 		m.malCur = 0
 		m.malOff = 0
 		m.filterMAL()
 		if m.malAvailOnly {
-			m.setToast("MAL: mostrando apenas disponíveis no Anitsu", false)
+			m.setToast(i18n.T("MAL: showing only what Anitsu has"), false)
 		} else {
-			m.setToast("MAL: mostrando toda a lista", false)
+			m.setToast(i18n.T("MAL: showing the whole list"), false)
 		}
 	case "f":
 		m.filterActive = true
-		m.filterInput.Placeholder = "Filtrar lista MAL..."
+		m.filterInput.Placeholder = i18n.T("Filter the MAL list...")
 		m.filterInput.SetValue(m.malFilter)
 		m.filterInput.Focus()
 	case "esc":
@@ -618,7 +619,7 @@ func (m *Model) handleMALKey(key string) (tea.Model, tea.Cmd) {
 			if f := m.malVis[m.malCur].AnitsuFolder(); f != "" {
 				m.toggleSelected(f)
 			} else {
-				m.setToast("Anime não encontrado no acervo Anitsu", true)
+				m.setToast(i18n.T("Anime not found on Anitsu"), true)
 			}
 			if m.malCur+1 < len(m.malVis) {
 				m.malCur++
@@ -626,7 +627,7 @@ func (m *Model) handleMALKey(key string) (tea.Model, tea.Cmd) {
 		}
 	case "c":
 		m.clearSelection()
-		m.setToast("Seleção limpa", false)
+		m.setToast(i18n.T("Selection cleared"), false)
 	case "enter", "l", "right":
 		if len(m.malVis) > 0 && m.malCur < len(m.malVis) {
 			if f := m.malVis[m.malCur].AnitsuFolder(); f != "" {
@@ -649,9 +650,9 @@ func (m *Model) handleMALKey(key string) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		if key == "w" {
-			m.setToast("Nenhum anime disponível no Anitsu selecionado", true)
+			m.setToast(i18n.T("No anime that Anitsu has is selected"), true)
 		} else if key != "v" {
-			m.setToast("Selecione um anime disponível no Anitsu (✓)", true)
+			m.setToast(i18n.T("Select an anime that Anitsu has (✓)"), true)
 		}
 	case "z":
 		targets := m.activeMALTargets()
@@ -663,14 +664,14 @@ func (m *Model) handleMALKey(key string) (tea.Model, tea.Cmd) {
 			if f := m.malVis[m.malCur].AnitsuFolder(); f != "" {
 				return m, m.openInspectModal(f)
 			}
-			m.setToast("Anime não disponível no Anitsu para inspeção", true)
+			m.setToast(i18n.T("Anitsu doesn't have this anime to inspect"), true)
 		}
 	case "E":
 		all := m.allMatchedMALFolders()
 		if len(all) > 0 {
 			m.openSaveListModal(all)
 		} else {
-			m.setToast("Nenhum anime disponível no Anitsu neste filtro MAL", true)
+			m.setToast(i18n.T("Anitsu has no anime of this MAL filter"), true)
 		}
 	}
 	return m, nil
@@ -691,7 +692,7 @@ func (m *Model) handleMALLoginModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "enter":
 			cid := strings.TrimSpace(m.malClientIDIn.Value())
 			if cid == "" {
-				m.malLoginNote = "Informe seu MAL Client ID (crie grátis em myanimelist.net/apiconfig)."
+				m.malLoginNote = i18n.T("Give your MAL Client ID (create one for free at myanimelist.net/apiconfig).")
 				return m, nil
 			}
 			sec := strings.TrimSpace(m.malSecretIn.Value())
@@ -721,15 +722,15 @@ func (m *Model) handleMALLoginModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key == "enter" {
 		raw := strings.TrimSpace(m.malCodeIn.Value())
 		if raw == "" {
-			m.malLoginNote = "Aguardando callback ou cole a URL/code acima."
+			m.malLoginNote = i18n.T("Waiting for the callback, or paste the URL/code above.")
 			return m, nil
 		}
 		code, _, err := mal.ExtractCodeFromInput(raw)
 		if err != nil {
-			m.malLoginNote = "Entrada inválida: " + err.Error()
+			m.malLoginNote = i18n.F("Invalid input: %s", err)
 			return m, nil
 		}
-		m.malLoginNote = "Trocando código por token MAL..."
+		m.malLoginNote = i18n.T("Trading the code for a MAL token...")
 		return m, m.cmdExchangeMALCode(
 			m.settings.EffectiveMALClientID(),
 			m.settings.EffectiveMALClientSecret(),
@@ -797,22 +798,22 @@ func (m *Model) handleMALEditModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "ctrl+d":
 		m.modal = ModalNone
-		m.setToast("Removendo da lista MAL...", false)
+		m.setToast(i18n.T("Removing from the MAL list..."), false)
 		return m, m.cmdDeleteMAL(m.malEditID, m.malEditTitle)
 	case "enter":
 		status := mal.EditableStatuses[m.malEditStatusIdx]
 		sc, err := strconv.Atoi(strings.TrimSpace(m.malEditScoreIn.Value()))
 		if err != nil || sc < 0 || sc > 10 {
-			m.setToast("Nota deve ser um número de 0 a 10", true)
+			m.setToast(i18n.T("The score has to be a number from 0 to 10"), true)
 			return m, nil
 		}
 		ep, err := strconv.Atoi(strings.TrimSpace(m.malEditEpsIn.Value()))
 		if err != nil || ep < 0 {
-			m.setToast("Episódios deve ser um número >= 0", true)
+			m.setToast(i18n.T("The episodes have to be a number >= 0"), true)
 			return m, nil
 		}
 		m.modal = ModalNone
-		m.setToast("Salvando no MyAnimeList...", false)
+		m.setToast(i18n.T("Saving to MyAnimeList..."), false)
 		return m, m.cmdUpdateMAL(m.malEditID, m.malEditTitle, mal.UpdateInput{
 			Status:          status,
 			Score:           &sc,
@@ -835,18 +836,18 @@ func (m *Model) handleMALEditModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) viewMALList(w, h int) string {
 	topLines := []string{""}
 	if !m.malConnected {
-		topLines[0] = m.paneHeader(w, "MyAnimeList", "desconectado", m.malLoading, "")
+		topLines[0] = m.paneHeader(w, "MyAnimeList", i18n.T("not connected"), m.malLoading, "")
 		var lb listBuf
 		lb.text("")
 		if m.malLoading {
-			lb.text(" " + styleCyan.Render(m.spin()) + styleMuted.Render(" Verificando sessão MyAnimeList…"))
+			lb.text(" " + styleCyan.Render(m.spin()) + styleMuted.Render(i18n.T(" Checking the MyAnimeList session…")))
 		} else {
-			for _, ln := range strings.Split(wrapWords("Conecte sua conta MAL para cruzar sua lista com o acervo, ver badges e atualizar episódios/notas.", max(16, w-2)), "\n") {
+			for _, ln := range strings.Split(wrapWords(i18n.T("Connect your MAL account to match your list with Anitsu, show badges and update episodes/scores."), max(16, w-2)), "\n") {
 				lb.text(" " + styleRowNormal.Render(ln))
 			}
 			lb.text("")
-			lb.note(styleGreen, "Enter · Conectar conta MyAnimeList", w)
-			lb.note(styleDim, "Client ID grátis: myanimelist.net/apiconfig", w)
+			lb.note(styleGreen, i18n.T("Enter · Connect MyAnimeList"), w)
+			lb.note(styleDim, i18n.T("Free Client ID: myanimelist.net/apiconfig"), w)
 		}
 		m.recordList(len(topLines), w, h-1, &lb)
 		return composePane(w, h, topLines, lb.lines, "")
@@ -859,15 +860,15 @@ func (m *Model) viewMALList(w, h int) string {
 		}
 	}
 	title := "MAL @" + nonEmptyStr(m.malUser, "user")
-	detail := fmt.Sprintf("%s · %d · %d %s", mal.StatusLabelPT(m.malStatusFilter), len(m.malVis), availTotal, glyphOK)
+	detail := fmt.Sprintf("%s · %d · %d %s", mal.StatusLabel(m.malStatusFilter), len(m.malVis), availTotal, glyphOK)
 	if m.malAvailOnly {
-		detail += " · só " + glyphOK
+		detail += i18n.F(" · only %s", glyphOK)
 	}
 	if m.malSortMode != malSortDefault && w >= 42 {
 		detail += " · " + malSortLabel(m.malSortMode)
 	}
 	if m.malRelationsResolving && w >= 56 {
-		detail += " · ligando sequências…"
+		detail += i18n.T(" · linking sequels…")
 	}
 
 	if fl, ok := m.filterLine(w, m.filterActive && m.tab == TabMAL, m.malFilter); ok {
@@ -886,9 +887,9 @@ func (m *Model) viewMALList(w, h int) string {
 		tag := withMark(m.malMark(it.Item.Node.ID), formatMALItemMeta(it))
 		fp := it.AnitsuFolder()
 		if fp == "" {
-			fp = fmt.Sprintf("MAL #%d · não achado (O: buscar)", it.Item.Node.ID)
+			fp = i18n.F("MAL #%d · not found (O: search)", it.Item.Node.ID)
 		} else if it.IsFranchiseMatch() {
-			fp = fp + " (franquia)"
+			fp = i18n.F("%s (franchise)", fp)
 		}
 		return it.Item.Node.Title, tag, fp
 	})
@@ -910,9 +911,9 @@ func (m *Model) viewMALList(w, h int) string {
 	var lb listBuf
 	if len(m.malVis) == 0 {
 		if m.malLoading {
-			lb.text(" " + styleCyan.Render(m.spin()) + styleMuted.Render(" Carregando lista do MyAnimeList…"))
+			lb.text(" " + styleCyan.Render(m.spin()) + styleMuted.Render(i18n.T(" Loading the MyAnimeList list…")))
 		} else {
-			lb.text(" " + styleMuted.Render("Nenhum anime neste filtro."))
+			lb.text(" " + styleMuted.Render(i18n.T("No anime in this filter.")))
 		}
 	} else {
 		end := min(len(m.malVis), m.malOff+visibleRows)
@@ -935,32 +936,32 @@ func malPillShortName(status string, w int) string {
 	switch status {
 	case mal.StatusWatching:
 		if w >= 68 {
-			return "a:Assist"
+			return i18n.T("a:Watch")
 		}
 		return "A"
 	case mal.StatusPlanToWatch:
 		if w >= 68 {
-			return "p:Planejo"
+			return i18n.T("p:Plan")
 		}
 		return "P"
 	case mal.StatusCompleted:
 		if w >= 68 {
-			return "C:Compl"
+			return i18n.T("C:Compl")
 		}
 		return "C"
 	case mal.StatusOnHold:
 		if w >= 68 {
-			return "h:Pausa"
+			return i18n.T("h:Hold")
 		}
 		return "H"
 	case mal.StatusDropped:
 		if w >= 68 {
-			return "x:Drop"
+			return i18n.T("x:Drop")
 		}
 		return "D"
 	default:
 		if w >= 68 {
-			return "t:Todos"
+			return i18n.T("t:All")
 		}
 		return "T"
 	}
@@ -1076,10 +1077,10 @@ func (m *Model) viewMALLoginModal(w, h, boxW, innerW int) string {
 			return styleMuted.Render("  " + text)
 		}
 		lines := []string{
-			styleDim.Render("Crie grátis em myanimelist.net/apiconfig (other)"),
+			styleDim.Render(i18n.T("Create one for free at myanimelist.net/apiconfig (other)")),
 			lbl(0, "MAL Client ID:"),
 			inputView(m.malClientIDIn),
-			lbl(1, "Client Secret (opcional):"),
+			lbl(1, i18n.T("Client Secret (optional):")),
 			inputView(m.malSecretIn),
 			lbl(2, "Redirect URI:"),
 			inputView(m.malRedirectIn),
@@ -1088,14 +1089,14 @@ func (m *Model) viewMALLoginModal(w, h, boxW, innerW int) string {
 			lines = append(lines, styleAmber.Render(m.malLoginNote))
 		}
 		focusLine := 1 + m.malLoginFocus*2
-		return m.renderScrollableModal(w, h, boxW, "Conectar MyAnimeList", lines, "[Enter] Autorizar · [Tab] Campo · [Esc]", focusLine)
+		return m.renderScrollableModal(w, h, boxW, i18n.T("Connect MyAnimeList"), lines, i18n.T("[Enter] Authorise · [Tab] Field · [Esc]"), focusLine)
 	}
 
 	// Step 1: OAuth URL + manual paste fallback
 	m.malCodeIn.Width = max(12, innerW-3)
 	var lines []string
 	if h >= 18 {
-		lines = append(lines, styleCyan.Render("Abra no navegador:"))
+		lines = append(lines, styleCyan.Render(i18n.T("Open in a browser:")))
 		for _, ln := range strings.Split(wrapHard(m.malLoginURL, innerW), "\n") {
 			lines = append(lines, ln)
 		}
@@ -1105,9 +1106,9 @@ func (m *Model) viewMALLoginModal(w, h, boxW, innerW int) string {
 			lines = append(lines, styleMuted.Render(ln))
 		}
 	}
-	lines = append(lines, styleAccent.Render("› Colar URL de retorno ou code:"))
+	lines = append(lines, styleAccent.Render(i18n.T("› Paste the return URL or code:")))
 	lines = append(lines, inputView(m.malCodeIn))
-	return m.renderScrollableModal(w, h, boxW, "Autorizar MAL", lines, "[Enter] Confirmar · [Esc] Cancelar", len(lines)-1)
+	return m.renderScrollableModal(w, h, boxW, i18n.T("Authorise MAL"), lines, i18n.T("[Enter] Confirm · [Esc] Cancel"), len(lines)-1)
 }
 
 func (m *Model) viewMALEditModal(w, h, boxW, innerW int) string {
@@ -1121,14 +1122,14 @@ func (m *Model) viewMALEditModal(w, h, boxW, innerW int) string {
 		return styleMuted.Render("  " + text)
 	}
 	stCode := mal.EditableStatuses[m.malEditStatusIdx]
-	epLabel := "Episódios assistidos (←/→):"
+	epLabel := i18n.T("Episodes watched (←/→):")
 	if m.malEditTotalEps > 0 {
-		epLabel = fmt.Sprintf("Episódios (0–%d, ←/→):", m.malEditTotalEps)
+		epLabel = i18n.F("Episodes (0–%d, ←/→):", m.malEditTotalEps)
 	}
 	lines := []string{
 		styleRowNormal.Render(m.malEditTitle),
-		lbl(0, fmt.Sprintf("Status: ◂ %s ▸", mal.StatusLabelPT(stCode))),
-		lbl(1, "Nota (0–10, ←/→):"),
+		lbl(0, fmt.Sprintf("Status: ◂ %s ▸", mal.StatusLabel(stCode))),
+		lbl(1, i18n.T("Score (0–10, ←/→):")),
 		inputView(m.malEditScoreIn),
 		lbl(2, epLabel),
 		inputView(m.malEditEpsIn),
@@ -1140,16 +1141,14 @@ func (m *Model) viewMALEditModal(w, h, boxW, innerW int) string {
 	case 2:
 		focusLine = 5
 	}
-	return m.renderScrollableModal(w, h, boxW, fmt.Sprintf("MAL #%d", m.malEditID), lines, "[Enter] Salvar · [Ctrl+D] Remover · [Esc]", focusLine)
+	return m.renderScrollableModal(w, h, boxW, fmt.Sprintf("MAL #%d", m.malEditID), lines, i18n.T("[Enter] Save · [Ctrl+D] Remove · [Esc]"), focusLine)
 }
 
 func newMALInputs() (cid, sec, redir, code, score, eps textinput.Model) {
 	cid = textinput.New()
-	cid.Placeholder = "Cole o Client ID do MAL"
 	cid.CharLimit = 128
 
 	sec = textinput.New()
-	sec.Placeholder = "(opcional — deixe vazio p/ App Type 'other')"
 	sec.EchoMode = textinput.EchoPassword
 	sec.EchoCharacter = '•'
 	sec.CharLimit = 128
@@ -1159,7 +1158,6 @@ func newMALInputs() (cid, sec, redir, code, score, eps textinput.Model) {
 	redir.CharLimit = 256
 
 	code = textinput.New()
-	code.Placeholder = "URL de retorno (http://localhost:3001/mal/callback?code=...) ou código"
 	code.CharLimit = 1024
 
 	score = textinput.New()

@@ -6,11 +6,12 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"errors"
-	"fmt"
 	"io"
 	"slices"
 	"strings"
 	"time"
+
+	"anicli-tui/internal/i18n"
 )
 
 // ContextReaderAt extends io.ReaderAt with request cancellation support.
@@ -61,7 +62,7 @@ type CipherRange struct {
 // to independently decrypt plaintext bytes [plainOff, plainOff+plainLen).
 func CipherRangeForPlain(plainOff, plainLen int64) (CipherRange, error) {
 	if plainOff < 0 || plainLen < 0 {
-		return CipherRange{}, errors.New("intervalo de descriptografia inválido (negativo)")
+		return CipherRange{}, i18n.Error("invalid decryption range (negative)")
 	}
 	if plainLen == 0 {
 		return CipherRange{}, nil
@@ -206,7 +207,7 @@ func NewRandomAccessDecryptor(ra io.ReaderAt, cipherSize int64, password string)
 
 	var hdr [HeaderSize]byte
 	if err := readFullAt(ra, hdr[:], 0); err != nil {
-		return nil, fmt.Errorf("ler cabeçalho criptografado: %w", err)
+		return nil, i18n.Errorf("read encrypted header: %w", err)
 	}
 	km, err := ParseOpenSSLHeader(hdr[:], password)
 	if err != nil {
@@ -227,12 +228,12 @@ func NewRandomAccessDecryptor(ra io.ReaderAt, cipherSize int64, password string)
 	if numBlocks == 1 {
 		copy(lastIV[:], km.IV)
 		if err := readFullAt(ra, lastCT[:], int64(HeaderSize)); err != nil {
-			return nil, fmt.Errorf("ler bloco final criptografado: %w", err)
+			return nil, i18n.Errorf("read last encrypted block: %w", err)
 		}
 	} else {
 		var tail [AESBlockSize * 2]byte
 		if err := readFullAt(ra, tail[:], cipherSize-int64(len(tail))); err != nil {
-			return nil, fmt.Errorf("ler blocos finais criptografados: %w", err)
+			return nil, i18n.Errorf("read last encrypted blocks: %w", err)
 		}
 		copy(lastIV[:], tail[:AESBlockSize])
 		copy(lastCT[:], tail[AESBlockSize:])
@@ -259,7 +260,7 @@ func NewRandomAccessDecryptor(ra io.ReaderAt, cipherSize int64, password string)
 // round-trips and PBKDF2 key derivation).
 func NewRandomAccessDecryptorWithKey(ra io.ReaderAt, cipherSize, plainSize int64, km KeyMaterial) (*RandomAccessDecryptor, error) {
 	if ra == nil {
-		return nil, errors.New("ReaderAt nil em RandomAccessDecryptor")
+		return nil, i18n.Error("nil ReaderAt in RandomAccessDecryptor")
 	}
 	if cipherSize < int64(HeaderSize+AESBlockSize) {
 		return nil, ErrInvalidHeader
@@ -272,7 +273,7 @@ func NewRandomAccessDecryptorWithKey(ra io.ReaderAt, cipherSize, plainSize int64
 		return nil, ErrInvalidPadding
 	}
 	if len(km.Key) != 32 || len(km.IV) != AESBlockSize {
-		return nil, errors.New("material de chave inválido")
+		return nil, i18n.Error("invalid key material")
 	}
 	block, err := aes.NewCipher(km.Key)
 	if err != nil {
@@ -300,7 +301,7 @@ func (d *RandomAccessDecryptor) ReadAtContext(ctx context.Context, p []byte, off
 		return 0, ctx.Err()
 	}
 	if off < 0 {
-		return 0, errors.New("offset negativo em RandomAccessDecryptor")
+		return 0, i18n.Error("negative offset in RandomAccessDecryptor")
 	}
 	if len(p) == 0 {
 		return 0, nil
@@ -437,7 +438,7 @@ func ResumeEncryptedTarPeek(
 			if len(entries) == 0 && errors.Is(err, tar.ErrHeader) {
 				return nil, false, ErrInvalidPadding
 			}
-			return nil, false, fmt.Errorf("ler cabeçalho tar: %w", err)
+			return nil, false, i18n.Errorf("read tar header: %w", err)
 		}
 		if hdr.Typeflag == tar.TypeXGlobalHeader {
 			if len(entries) == 0 {
@@ -574,10 +575,10 @@ func (b *bufferedReadSeeker) Seek(offset int64, whence int) (int64, error) {
 	case io.SeekEnd:
 		next = b.size + offset
 	default:
-		return 0, errors.New("whence inválido em Seek")
+		return 0, i18n.Error("invalid whence in Seek")
 	}
 	if next < 0 {
-		return 0, errors.New("seek antes do início do arquivo")
+		return 0, i18n.Error("seek before the start of the file")
 	}
 	b.pos = next
 	return next, nil

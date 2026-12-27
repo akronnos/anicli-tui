@@ -10,20 +10,19 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
 
 func newSelectionInput() textinput.Model {
 	in := textinput.New()
-	in.Placeholder = "Ex.: Animes/..., local:~/... ou magnet:?"
 	in.CharLimit = 512
 	return in
 }
 
 func newSelectionDestInput() textinput.Model {
 	in := textinput.New()
-	in.Placeholder = "Ex.: Anime/[Release]/Extras (vazio = padrão)"
 	in.CharLimit = 512
 	return in
 }
@@ -273,7 +272,7 @@ func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					m.applyLayoutTargets(next)
 					m.focusLayoutFolderNode(cleanNew)
 					if changed > 0 {
-						m.setToast(fmt.Sprintf("Pasta movida -> %s (%d item(ns))", cleanNew, changed), false)
+						m.setToast(i18n.F("Folder moved -> %s (%d item(s))", cleanNew, changed), false)
 					}
 				}
 				return m, nil
@@ -312,9 +311,9 @@ func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				pt := paths.ParseTarget(newRaw)
 				if pt.DestOverride != "" {
-					m.setToast("Destino: "+pt.DestOverride, false)
+					m.setToast(i18n.F("Destination: %s", pt.DestOverride), false)
 				} else {
-					m.setToast("Destino padrão restaurado", false)
+					m.setToast(i18n.T("Back to the default destination"), false)
 				}
 			}
 			return m, nil
@@ -364,7 +363,7 @@ func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					}
 				}
 				_, lbl, _ := paths.FormatTargetDisplay(raw)
-				m.setToast("Adicionado à seleção: "+lbl, false)
+				m.setToast(i18n.F("Added to the selection: %s##target", lbl), false)
 			}
 			return m, nil
 		default:
@@ -431,13 +430,13 @@ func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if m.selCur >= len(items)-1 && m.selCur > 0 {
 				m.selCur--
 			}
-			m.setToast("Removido da seleção: "+lastSeg(rm), false)
+			m.setToast(i18n.F("Removed from the selection: %s", lastSeg(rm)), false)
 		}
 		return m, nil
 	case "c":
 		if len(items) > 0 {
 			m.clearSelection()
-			m.setToast("Seleção limpa", false)
+			m.setToast(i18n.T("Selection cleared"), false)
 		}
 		return m, nil
 	case "enter":
@@ -482,10 +481,10 @@ func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if cached := m.nyaaTitleCache[p]; cached != "" && isTorrentBadge(badge) {
 				name = cached
 			}
-			m.openFullDetailsModal("Item selecionado", []string{
-				"Tipo:", badge,
-				"", "Título / Nome:", name,
-				"", "Caminho / Origem:", nonEmptyStr(detail, p),
+			m.openFullDetailsModal(i18n.T("Selected item"), []string{
+				i18n.T("Type:"), badge,
+				"", i18n.T("Title / Name:"), name,
+				"", i18n.T("Path / Source:"), nonEmptyStr(detail, p),
 			})
 		}
 		return m, nil
@@ -506,7 +505,7 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 	if m.selDestMode {
 		var head, orig string
 		if m.selDestIsFolder {
-			head = "Pasta: " + path.Base(m.selDestFolder)
+			head = i18n.F("Folder: %s", path.Base(m.selDestFolder))
 			orig = m.selDestFolder
 		} else {
 			badge, itemName, itemDetail := paths.FormatTargetDisplay(m.selDestTarget)
@@ -521,11 +520,11 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 				}
 			}
 		}
-		for _, ln := range wrapName("Destino de: "+head, innerW) {
+		for _, ln := range wrapName(i18n.F("Destination of: %s", head), innerW) {
 			lines = append(lines, styleAccent.Render(ln))
 		}
 		if orig != "" {
-			for _, dl := range wrapName("Origem: "+orig, innerW) {
+			for _, dl := range wrapName(i18n.F("Source: %s", orig), innerW) {
 				lines = append(lines, styleMuted.Render(dl))
 			}
 		}
@@ -537,14 +536,14 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 		curVal := strings.TrimSpace(m.selDestIn.Value())
 		activeSugg := m.selDestIdx >= 0 && m.selDestIdx < len(m.selDestSugg) && strings.EqualFold(curVal, m.selDestSugg[m.selDestIdx])
 		if curVal == "" {
-			lines = append(lines, styleMuted.Render("  (vazio = destino padrão automático)"))
+			lines = append(lines, styleMuted.Render(i18n.T("  (empty = automatic default destination)")))
 		} else if !activeSugg {
 			for _, wl := range wrapName(curVal, max(10, innerW-2)) {
 				lines = append(lines, styleCyan.Render("  "+wl))
 			}
 		}
 		if len(m.selDestSugg) > 0 {
-			lines = append(lines, styleDim.Render(fmt.Sprintf("Sugestões (Tab/↑↓ · %d · vazio=padrão):", len(m.selDestSugg))))
+			lines = append(lines, styleDim.Render(i18n.F("Suggestions (Tab/↑↓ · %d · empty=default):", len(m.selDestSugg))))
 			rowW := max(10, innerW-2)
 			for si, sugg := range m.selDestSugg {
 				numPfx := fmt.Sprintf("%d. ", si+1)
@@ -567,11 +566,11 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 				}
 			}
 		}
-		footer := "[Enter] Aplicar · [Tab] Sugestão · [Esc] Cancelar"
+		footer := i18n.T("[Enter] Apply · [Tab] Suggestion · [Esc] Cancel")
 		if innerW < 46 {
-			footer = "Ent:Ok Tab:Sug Esc:Voltar"
+			footer = i18n.T("Ent:Ok Tab:Sug Esc:Back")
 		}
-		return m.renderScrollableModal(w, h, boxW, "Seleção · Destino", lines, footer, focusLine)
+		return m.renderScrollableModal(w, h, boxW, i18n.T("Selection · Destination"), lines, footer, focusLine)
 	}
 
 	if m.selLayoutMode {
@@ -597,14 +596,14 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 				planItems[i] = paths.PlannedItem{RemotePath: p}
 			}
 			plan := paths.BuildPlan(planItems)
-			summary = fmt.Sprintf("Pasta comum: %s", nonEmptyStr(plan.CommonDirName, "(raiz)"))
+			summary = i18n.F("Common folder: %s", nonEmptyStr(plan.CommonDirName, i18n.T("(root)")))
 		} else {
 			var parts []string
 			if len(anitsu) > 0 {
 				parts = append(parts, fmt.Sprintf("%d Anitsu", len(anitsu)))
 			}
 			if len(remotes) > 0 {
-				parts = append(parts, fmt.Sprintf("%d Remoto", len(remotes)))
+				parts = append(parts, i18n.F("%d Remote", len(remotes)))
 			}
 			if len(locals) > 0 {
 				parts = append(parts, fmt.Sprintf("%d Local", len(locals)))
@@ -624,9 +623,9 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 				}
 			}
 			if len(emptyDirs) > 0 {
-				parts = append(parts, fmt.Sprintf("%d Pasta", len(emptyDirs)))
+				parts = append(parts, i18n.F("%d Folder", len(emptyDirs)))
 			}
-			summary = "Misto: " + strings.Join(parts, " + ")
+			summary = i18n.F("Mixed: %s", strings.Join(parts, " + "))
 		}
 		if knownCount == len(items) && knownBytes > 0 {
 			summary += " · " + transfer.FormatBytes(knownBytes)
@@ -638,15 +637,15 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 
 	if m.selAddMode {
 		m.selAddIn.Width = max(10, innerW-4)
-		lines = append(lines, styleAccent.Render("› Adicionar (Anitsu, local:, remote:, magnet:?):"))
+		lines = append(lines, styleAccent.Render(i18n.T("› Add (Anitsu, local:, remote:, magnet:?):")))
 		lines = append(lines, inputView(m.selAddIn))
 		focusLine = len(lines) - 1
 	}
 
 	if len(items) == 0 {
 		lines = append(lines, "")
-		lines = append(lines, styleMuted.Render("Nenhum item selecionado."))
-		lines = append(lines, styleDim.Render("Use Espaço nas abas ou aperte '+' aqui."))
+		lines = append(lines, styleMuted.Render(i18n.T("No item selected.")))
+		lines = append(lines, styleDim.Render(i18n.T("Use Space in the tabs or press '+' here.")))
 	} else {
 		display := func(p string) (badge, name string) {
 			badge, name, _ = paths.FormatTargetDisplay(p)
@@ -735,16 +734,16 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 		}
 	}
 
-	title := fmt.Sprintf("Seleção (%d)", len(items))
+	title := i18n.F("Selection (%d)", len(items))
 	if m.selOriginList != "" {
-		title = fmt.Sprintf("Seleção (%d · %s)", len(items), m.selOriginList)
+		title = i18n.F("Selection (%d · %s)", len(items), m.selOriginList)
 	}
-	footer := "L:Layout n:Pasta m:Dest + x d/s/w/z Esc"
+	footer := i18n.T("L:Layout n:Folder m:Dest + x d/s/w/z Esc")
 	if innerW < 46 {
 		footer = "L:Lay n:Dir m:Dst + d/s/w Esc"
 	}
 	if m.selAddMode {
-		footer = "[Enter] Adicionar · [Esc] Cancelar"
+		footer = i18n.T("[Enter] Add · [Esc] Cancel")
 	}
 	return m.renderListModal(w, h, boxW, title, lines, footer, inView{first: focusLine, last: max(focusLine, lastLine)})
 }
@@ -778,11 +777,11 @@ func folderOfTarget(raw string) (folder, link string) {
 func groupWithoutFolder(raw string) string {
 	switch paths.ParseTarget(raw).Kind {
 	case paths.TargetNyaa:
-		return "Torrents inteiros"
+		return i18n.T("Whole torrents")
 	case paths.TargetDir:
-		return "Novas pastas"
+		return i18n.T("New folders")
 	}
-	return "Raiz da nuvem"
+	return i18n.T("Root of the cloud")
 }
 
 // isTorrentBadge reports whether a selection badge marks a torrent target.

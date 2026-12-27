@@ -26,6 +26,7 @@ import (
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/traffic"
 	"anicli-tui/internal/transfer"
@@ -176,7 +177,7 @@ func (s *Session) watchStorage(t *torrent.Torrent) {
 	t.SetOnWriteChunkError(func(err error) {
 		// anacrolix calls this in its own goroutine, without the client lock.
 		t.DisallowDataDownload()
-		s.failStorage(fmt.Errorf("falha ao gravar dados do torrent: %w", err))
+		s.failStorage(i18n.Errorf("couldn't write the torrent's data: %w", err))
 	})
 }
 
@@ -328,10 +329,10 @@ var NoSwarms bool
 
 func NewSession(stageDir string, opts SessionOptions) (*Session, error) {
 	if NoSwarms && !(opts.DisableTrackers && opts.DisableDHT) {
-		return nil, errors.New("sem rede torrent aqui")
+		return nil, i18n.Error("no torrent network here")
 	}
 	if err := os.MkdirAll(stageDir, 0o755); err != nil {
-		return nil, fmt.Errorf("criar pasta temporária torrent: %w", err)
+		return nil, i18n.Errorf("create temporary torrent folder: %w", err)
 	}
 	slogSilent := silentSlogLogger()
 	stage := newStageDirs(stageDir, opts.Resumable)
@@ -370,7 +371,7 @@ func NewSession(stageDir string, opts SessionOptions) (*Session, error) {
 	if err != nil {
 		_ = stor.Close()
 		stage.release(false, true)
-		return nil, fmt.Errorf("iniciar cliente BitTorrent: %w", err)
+		return nil, i18n.Errorf("start BitTorrent client: %w", err)
 	}
 	if !cfg.DialForPeerConns {
 		for _, d := range peerDialers() {
@@ -497,7 +498,7 @@ func fetchMagnetMetaViaSwarm(ctx context.Context, magnetURI, titleHint, rawSourc
 	}
 	spec, err := torrent.TorrentSpecFromMagnetUri(magnetURI)
 	if err != nil {
-		return TorrentMeta{}, fmt.Errorf("magnet inválido: %w", err)
+		return TorrentMeta{}, i18n.Errorf("invalid magnet: %w", err)
 	}
 	tmpDir, err := os.MkdirTemp("", "anicli-nyaa-meta-")
 	if err != nil {
@@ -514,7 +515,7 @@ func fetchMagnetMetaViaSwarm(ctx context.Context, magnetURI, titleHint, rawSourc
 
 	t, _, err := sess.Client.AddTorrentSpec(spec)
 	if err != nil {
-		return TorrentMeta{}, fmt.Errorf("magnet inválido: %w", err)
+		return TorrentMeta{}, i18n.Errorf("invalid magnet: %w", err)
 	}
 
 	mctx, cancel := context.WithTimeout(ctx, timeout)
@@ -526,9 +527,9 @@ func fetchMagnetMetaViaSwarm(ctx context.Context, magnetURI, titleHint, rawSourc
 			return TorrentMeta{}, ctx.Err()
 		}
 		if titleHint != "" {
-			return TorrentMeta{}, fmt.Errorf("tempo esgotado buscando metadados de %q", titleHint)
+			return TorrentMeta{}, i18n.Errorf("timed out fetching the metadata of %q", titleHint)
 		}
-		return TorrentMeta{}, fmt.Errorf("tempo esgotado obtendo metadados do magnet (sem peers ativos)")
+		return TorrentMeta{}, i18n.Errorf("timed out getting the magnet's metadata (no active peers)")
 	}
 
 	info := t.Info()
@@ -623,7 +624,7 @@ func resolveGroupInputs(
 	opts BuildOptions,
 ) ([]resolvedGroupInput, bool, error) {
 	if opts.Tracker != nil {
-		opts.Tracker.SetStage(transfer.StageScanning, fmt.Sprintf("Obtendo metadados de %d torrent(s)...", len(groups)))
+		opts.Tracker.SetStage(transfer.StageScanning, i18n.F("Getting the metadata of %d torrent(s)...", len(groups)))
 	}
 	out := make([]resolvedGroupInput, 0, len(groups))
 	needsDHT := false
@@ -788,7 +789,7 @@ func openTorrentsForGroups(
 			var addErr error
 			t, addErr = sess.Client.AddMagnet(mag)
 			if addErr != nil {
-				return nil, fmt.Errorf("adicionar magnet %s: %w", grp.Source, addErr)
+				return nil, i18n.Errorf("add magnet %s: %w", grp.Source, addErr)
 			}
 			if len(opts.ExtraPeers) > 0 {
 				t.AddPeers(opts.ExtraPeers)
@@ -802,7 +803,7 @@ func openTorrentsForGroups(
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
-				return nil, fmt.Errorf("tempo esgotado obtendo metadados de %s", grp.Source)
+				return nil, i18n.Errorf("timed out getting the metadata of %s", grp.Source)
 			}
 			if len(meta.Files) == 0 {
 				meta = metaFromParsedInfo(t.Info(), t.InfoHash().HexString(), mag, grp.Source, meta.TorrentURL)
@@ -814,7 +815,7 @@ func openTorrentsForGroups(
 		sess.watchStorage(t)
 
 		if len(SelectMetaFiles(meta, grp.SelectPaths)) == 0 {
-			return nil, fmt.Errorf("nenhum arquivo correspondente encontrado em %q", meta.Title)
+			return nil, i18n.Errorf("no matching file found in %q", meta.Title)
 		}
 		// One torrent can arrive through several sources: a Nyaa ID and its
 		// magnet, a .torrent URL and a saved copy, a Nyaa release and its
@@ -1020,10 +1021,10 @@ func waitStageChecks(ctx context.Context, sess *Session, selections []loadedTorr
 		}
 		if tracker != nil {
 			if !shown {
-				tracker.SetStage(transfer.StageScanning, "Verificando dados de um download anterior...")
+				tracker.SetStage(transfer.StageScanning, i18n.T("Checking the data of an earlier download..."))
 				shown = true
 			}
-			tracker.SetActivity(fmt.Sprintf("verificando %d de %d peça(s)", pending, total))
+			tracker.SetActivity(i18n.F("checking %d of %d piece(s)", pending, total))
 		}
 		select {
 		case <-ctx.Done():
@@ -1551,13 +1552,13 @@ func downloadSelectedSwarmFiles(
 
 	if tracker != nil {
 		tracker.ResetTransferPhase(allNames, allSizes, totalBytes)
-		msg := fmt.Sprintf("Baixando torrent (%d arquivo(s))...", len(allFiles))
+		msg := i18n.F("Downloading torrent (%d file(s))...", len(allFiles))
 		if len(skipped) > 0 {
-			msg = fmt.Sprintf("Baixando torrent (%d arquivo(s), %d já no destino)...", len(allFiles), len(skipped))
+			msg = i18n.F("Downloading torrent (%d file(s), %d already there)...", len(allFiles), len(skipped))
 		}
 		tracker.SetStage(transfer.StageRunning, msg)
 		for _, sk := range skipped {
-			tracker.UpdateFile(sk.item.RelPath, sk.item.Size, sk.item.Size, "pulado", "")
+			tracker.UpdateFile(sk.item.RelPath, sk.item.Size, sk.item.Size, "skipped", "")
 			tracker.IncDoneFiles()
 		}
 	}
@@ -1618,7 +1619,7 @@ func downloadSelectedSwarmFiles(
 				prevCompleted[f] = cur
 			}
 			if tracker != nil {
-				status := "baixando"
+				status := "running"
 				if cur >= length {
 					status = "ok"
 					if !markedDone[f] {
@@ -1685,9 +1686,9 @@ func waitTorrentSeedRatio(
 		if snap := tracker.Snapshot(); snap.Stage == transfer.StageDone {
 			prevDone = snap.Message // e.g. where the files were saved
 		}
-		msg := fmt.Sprintf("Semeando torrent (ratio alvo %.2fx)...", seedRatio)
+		msg := i18n.F("Seeding torrent (target ratio %.2fx)...", seedRatio)
 		if targetUp < 0 {
-			msg = "Semeando torrent continuamente (Ctrl+C ou cancelar para parar)..."
+			msg = i18n.T("Seeding torrent until told otherwise (Ctrl+C or cancel to stop)...")
 		}
 		tracker.SetStage(transfer.StageStreaming, msg)
 	}
@@ -1708,11 +1709,11 @@ func waitTorrentSeedRatio(
 			return nil
 		}
 		up, _ := stats()
-		summary := "semeadura encerrada"
+		summary := i18n.T("seeding stopped")
 		if reached {
-			summary = "semeadura concluída"
+			summary = i18n.T("seeding finished")
 		}
-		summary += fmt.Sprintf(": %s enviados (ratio %.2fx)", transfer.FormatBytes(up), float64(up)/float64(downloadedBytes))
+		summary += i18n.F(": %s sent (ratio %.2fx)", transfer.FormatBytes(up), float64(up)/float64(downloadedBytes))
 		msg := "S" + summary[1:]
 		if prevDone != "" {
 			msg = prevDone + " · " + summary
@@ -1763,7 +1764,7 @@ func PlaceDownloadedFiles(destDir string, prep *PreparedTorrentPlan, keepSourceF
 		src := it.LocalPath
 		dst := filepath.Join(destDir, filepath.FromSlash(it.RelPath))
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return fmt.Errorf("criar pasta %s: %w", filepath.Dir(dst), err)
+			return i18n.Errorf("create folder %s: %w", filepath.Dir(dst), err)
 		}
 		if keepSourceForSeed {
 			// Hardlink shares the exact blocks (0 extra disk space) while peers continue reading staged file.
@@ -1785,7 +1786,7 @@ func PlaceDownloadedFiles(destDir string, prep *PreparedTorrentPlan, keepSourceF
 		_ = os.Remove(src)
 	}
 	if tracker != nil {
-		tracker.SetStage(transfer.StageDone, "Arquivos torrent salvos em "+destDir)
+		tracker.SetStage(transfer.StageDone, i18n.F("Torrent files saved in %s", destDir))
 	}
 	return nil
 }

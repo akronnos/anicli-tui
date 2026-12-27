@@ -19,6 +19,7 @@ import (
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/transfer"
 )
 
@@ -53,7 +54,7 @@ func (j Job) catalog(ctx context.Context, env Env, tracker *transfer.Tracker) []
 	if len(env.Catalog) > 0 || !j.Covers && !j.OST && j.Kind != Covers {
 		return env.Catalog
 	}
-	tracker.SetStage(transfer.StageCovers, "Carregando catálogo...")
+	tracker.SetStage(transfer.StageCovers, i18n.T("Loading catalog..."))
 	anitsuCat, _ := catalog.LoadOrFetch(ctx, false, nil)
 	wsCat, _ := catalog.LoadOrFetchWorldsub(ctx, false, nil)
 	return catalog.MergeEntries(anitsuCat, wsCat)
@@ -121,7 +122,7 @@ func run(ctx context.Context, j Job, env Env, tracker *transfer.Tracker) error {
 
 	case Restore:
 		if len(j.Targets) != 1 {
-			return errors.New("restauração sem contêiner")
+			return i18n.Error("restore without a container")
 		}
 		_, err := archive.Restore(ctx, j.Targets[0], archive.RestoreOptions{
 			DestDir:       j.DestDir,
@@ -144,7 +145,7 @@ func run(ctx context.Context, j Job, env Env, tracker *transfer.Tracker) error {
 
 	case Move:
 		if len(j.Targets) != 1 {
-			return errors.New("nada a mover")
+			return i18n.Error("nothing to move")
 		}
 		return archive.Move(ctx, j.Targets[0], archive.MoveOptions{
 			DeleteOptions:  DeleteOptions(s, j.Forever),
@@ -155,7 +156,7 @@ func run(ctx context.Context, j Job, env Env, tracker *transfer.Tracker) error {
 
 	case Join:
 		if len(j.Targets) != 1 {
-			return errors.New("nada a juntar")
+			return i18n.Error("nothing to join")
 		}
 		return archive.Join(ctx, j.Targets[0], archive.JoinOptions{
 			DeleteOptions:  DeleteOptions(s, j.Forever),
@@ -193,7 +194,7 @@ func run(ctx context.Context, j Job, env Env, tracker *transfer.Tracker) error {
 	case Covers:
 		cat := catalogFor()
 		if len(cat) == 0 {
-			return errors.New("catálogo vazio")
+			return i18n.Error("empty catalog")
 		}
 		if slices.ContainsFunc(j.Targets, transfer.IsOST) {
 			client = OSTClient(ctx, client, s.BaseURL)
@@ -225,10 +226,10 @@ func run(ctx context.Context, j Job, env Env, tracker *transfer.Tracker) error {
 		if err != nil {
 			return err
 		}
-		tracker.SetStage(transfer.StageDone, fmt.Sprintf("%d arquivo(s) de capa/OST salvo(s) em %s", saved, j.DestDir))
+		tracker.SetStage(transfer.StageDone, i18n.F("%d cover/OST file(s) saved in %s", saved, j.DestDir))
 		return nil
 	}
-	return fmt.Errorf("tipo de transferência desconhecido: %q", j.Kind)
+	return i18n.Errorf("unknown kind of transfer: %q", j.Kind)
 }
 
 // DeleteOptions is how to delete, or move, what is on a remote, with the user's
@@ -327,38 +328,45 @@ func Retryable(err error) bool {
 		return status.Status >= 500 || status.Status == 429 || status.Status == 408
 	}
 	msg := strings.ToLower(err.Error())
-	for _, w := range lasting {
-		if strings.Contains(msg, w) {
-			return false
-		}
+	if says(msg, lasting, lastingOurs) {
+		return false
 	}
 	var nerr net.Error
 	if errors.As(err, &nerr) {
 		return true
 	}
-	for _, w := range passing {
-		if strings.Contains(msg, w) {
-			return true
-		}
-	}
-	return false
+	return says(msg, passing, passingOurs)
+}
+
+// says reports whether msg has any of the words of others, or of ours in any
+// language: the user may pick another one while a transfer goes on.
+func says(msg string, others []string, ours []i18n.Text) bool {
+	return slices.ContainsFunc(others, func(w string) bool { return strings.Contains(msg, w) }) ||
+		slices.ContainsFunc(ours, func(w i18n.Text) bool {
+			return slices.ContainsFunc(i18n.Langs, func(lang string) bool { return strings.Contains(msg, i18n.In(lang, w)) })
+		})
 }
 
 // What rclone, Drive and the rest say of errors that stay, and of those that
-// pass.
+// pass, and what aniCLI's own messages say. Both languages have to be judged
+// alike: a test goes through all the messages.
 var (
 	lasting = []string{
-		"senha incorreta", "bad decrypt", "no space left", "não cabe", "storagequotaexceeded",
-		"quota exceeded", "not found", "não encontrad", "http 404", "http 403", "http 401",
-		"error 404", "error 403", "permission denied", "não configurado",
+		"bad decrypt", "no space left", "storagequotaexceeded", "quota exceeded", "not found",
+		"http 404", "http 403", "http 401", "error 404", "error 403", "permission denied",
 	}
-	passing = []string{
+	lastingOurs = []i18n.Text{"wrong password##judge", "doesn't fit##judge", "not found##judge", "isn't set##judge"}
+	passing     = []string{
 		"timeout", "timed out", "deadline exceeded", "connection reset", "connection refused",
 		"broken pipe", "unexpected eof", "tls handshake", "no such host", "network is unreachable",
 		"temporary failure", "http 500", "http 502", "http 503", "http 504", "http 429",
 		"error 500", "error 502", "error 503", "error 504", "error 429", "ratelimitexceeded",
 		"backenderror", "internal error", "service unavailable", "too many requests",
-		"não respondeu", "demorou demais", "conexão interrompida", "stream sequencial incompleto",
-		"tamanho incorreto", "corrupted on transfer", "chegou com defeito",
+		"corrupted on transfer",
+	}
+	passingOurs = []i18n.Text{
+		"didn't answer##judge", "took too long##judge", "connection was cut##judge", "incomplete sequential stream##judge",
+		"wrong size##judge", "arrived damaged##judge", "too many requests##judge",
+		"timed out##judge", "timed out##judge limit",
 	}
 )

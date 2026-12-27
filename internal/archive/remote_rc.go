@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/childproc"
+	"anicli-tui/internal/i18n"
 )
 
 // One long-lived `rclone rcd` lists folders and serves the files that are read
@@ -121,7 +122,7 @@ func listViaDaemon(ctx context.Context, bin string, flags []string, remoteDir st
 	return out.List, true, nil
 }
 
-var errRemoteNotFound = errors.New("pasta não encontrada")
+var errRemoteNotFound = i18n.Error("folder not found")
 
 // splitRcFs splits an rclone path into its remote's root, as the daemon
 // names it (one name per remote, so all its folders share the remote's
@@ -194,7 +195,7 @@ func startRcd(ctx context.Context, bin string, flags []string) (*serveProc, erro
 	user, pass := randomHex(16), randomHex(16)
 	if user == "" || pass == "" {
 		_ = os.RemoveAll(dir)
-		return nil, errors.New("sem aleatoriedade para as credenciais do rclone rcd")
+		return nil, i18n.Error("no randomness for the credentials of rclone rcd")
 	}
 	// By default an answer is cut after an hour: a film lasts longer, and so
 	// does a big container on a slow link.
@@ -242,7 +243,7 @@ func startRcd(ctx context.Context, bin string, flags []string) (*serveProc, erro
 		select {
 		case <-p.done:
 			p.stop()
-			return nil, errors.New("rclone rcd encerrou ao iniciar")
+			return nil, i18n.Error("rclone rcd ended as it started")
 		case <-ctx.Done():
 			p.stop()
 			return nil, ctx.Err()
@@ -250,7 +251,7 @@ func startRcd(ctx context.Context, bin string, flags []string) (*serveProc, erro
 		}
 		if time.Now().After(deadline) {
 			p.stop()
-			return nil, errors.New("timeout aguardando rclone rcd")
+			return nil, i18n.Error("timeout waiting for rclone rcd")
 		}
 	}
 }

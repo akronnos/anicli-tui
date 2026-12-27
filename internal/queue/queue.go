@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +18,7 @@ import (
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/filelock"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/transfer"
 )
 
@@ -127,7 +127,7 @@ func New(file string) (*Store, error) {
 	s.self = hex.EncodeToString(id[:])
 	lk, held, err := filelock.Try(s.ownerLock(s.self))
 	if err != nil || !held {
-		return nil, fmt.Errorf("fila: %v", cmpErr(err, errors.New("não deu para marcar este aniCLI")))
+		return nil, i18n.Errorf("queue: %v", cmpErr(err, i18n.Error("couldn't mark this aniCLI")))
 	}
 	s.mine = lk
 	return s, nil
@@ -200,13 +200,13 @@ func (s *Store) edit(f func(jobs []Job) ([]Job, bool)) ([]Job, error) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if lk == nil {
-		return nil, errors.New("fila: outro aniCLI não larga o arquivo")
+		return nil, i18n.Error("queue: another aniCLI won't let go of the file")
 	}
 	defer lk.Release()
 	var cur file
 	if b, err := os.ReadFile(s.path); err == nil {
 		if err := json.Unmarshal(b, &cur); err != nil {
-			return nil, fmt.Errorf("fila: %s ilegível: %w", s.path, err)
+			return nil, i18n.Errorf("queue: %s can't be read: %w", s.path, err)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err

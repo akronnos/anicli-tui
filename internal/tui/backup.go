@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -17,6 +16,7 @@ import (
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/backup"
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/seasons"
@@ -87,13 +87,13 @@ const (
 )
 
 var backupStatuses = []struct {
-	label, empty string
+	label, empty i18n.Text
 	want         func(status string) bool
 }{
-	{"Completos", "que você completou", func(s string) bool { return s == mal.StatusCompleted }},
-	{"Vendo", "que você está vendo", func(s string) bool { return s == mal.StatusWatching }},
-	{"Planejados", "que você planeja ver", func(s string) bool { return s == mal.StatusPlanToWatch }},
-	{"Todos", "da sua lista", nil},
+	{"Completed##many", "that you completed", func(s string) bool { return s == mal.StatusCompleted }},
+	{"Watching##backup", "that you are watching", func(s string) bool { return s == mal.StatusWatching }},
+	{"Planned", "that you plan to watch", func(s string) bool { return s == mal.StatusPlanToWatch }},
+	{"All", "of your list", nil},
 }
 
 // backupSeen is what the ☁ go by: what the user has begun to watch.
@@ -208,10 +208,10 @@ func (m *Model) startBackupScan() tea.Cmd {
 	b.err, b.warning = "", ""
 	switch {
 	case opts.Remote == "":
-		b.err = "Nenhum remoto configurado. Defina o destino padrão na aba " + tabNames[TabSettings] + "."
+		b.err = i18n.F("No remote is set. Set the default destination in tab %s.", i18n.T(tabNames[TabSettings]))
 		return nil
 	case opts.Password == "":
-		b.err = "Falta a senha dos contêineres. Informe-a na aba " + tabNames[TabRemote] + " ou salve uma padrão em " + tabNames[TabSettings] + "."
+		b.err = i18n.F("The containers' password is missing. Give it in tab %s, or save a default one in %s.", i18n.T(tabNames[TabRemote]), i18n.T(tabNames[TabSettings]))
 		return nil
 	}
 	b.uploads = m.uploadsDone.Load()
@@ -290,7 +290,7 @@ func (m *Model) handleBackup(msg msgBackup) tea.Cmd {
 	b.feed = nil
 	b.warning = msg.warning
 	if msg.err != nil {
-		b.err = "Não deu para ler o backup: " + msg.err.Error()
+		b.err = i18n.F("Couldn't read the backup: %s", msg.err)
 	}
 	var cmds []tea.Cmd
 	if gone := b.gone; len(gone) > 0 { // meanwhile, and the reading kept them again
@@ -428,7 +428,7 @@ func (m *Model) malMark(id int64) backup.Mark {
 	return m.backup.marks.Item(id)
 }
 
-// folderMark is the mark of a folder in the Acervo tab: an anime's, or a
+// folderMark is the mark of a folder in the Browse tab: an anime's, or a
 // season's inside it.
 func (m *Model) folderMark(name string) backup.Mark {
 	b := &m.backup
@@ -459,9 +459,9 @@ func (m *Model) folderMark(name string) backup.Mark {
 func markText(k backup.Mark) string {
 	switch k {
 	case backup.Whole:
-		return k.String() + " completo"
+		return i18n.F("%s complete", k.String())
 	case backup.Part:
-		return k.String() + " em parte (D mostra o que falta)"
+		return i18n.F("%s in part (D shows what is missing)", k.String())
 	}
 	return ""
 }
@@ -653,7 +653,7 @@ func (m *Model) handleBackupKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.refreshBackup()
 	case "r":
 		if b.feed != nil {
-			m.setToast("O backup ainda está sendo lido", false)
+			m.setToast(i18n.T("The backup is still being read"), false)
 			return m, nil
 		}
 		b.looked = ""
@@ -729,13 +729,13 @@ func (m *Model) handleBackupKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.openCompare(targets)
 		}
 		if b.section == backupCopies && key == "F" && b.rows(b.section) > 0 {
-			m.setToast("São os mesmos arquivos: não há o que comparar", false)
+			m.setToast(i18n.T("They are the same files: there is nothing to compare"), false)
 		}
 		if a == nil || b.section == backupWhole {
 			return m, nil
 		}
 		if b.finding {
-			m.setToast("Ainda procurando as pastas", false)
+			m.setToast(i18n.T("Still looking for the folders"), false)
 			return m, nil
 		}
 		b.finding = true
@@ -744,7 +744,7 @@ func (m *Model) handleBackupKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// openBackupContainer shows a container in the Remoto tab.
+// openBackupContainer shows a container in the Remote tab.
 func (m *Model) openBackupContainer(c backup.Container) tea.Cmd {
 	dir, name := archive.SplitRemoteParent(c.Target)
 	m.modal = ModalNone
@@ -775,7 +775,7 @@ func (m *Model) cmdBackupFolders(key string, anime []backup.Anime) tea.Cmd {
 	if list == nil {
 		list = func(ctx context.Context, folder string) (dirs []string, err error) {
 			if client == nil {
-				return nil, errors.New("não autenticado")
+				return nil, i18n.Error("not signed in")
 			}
 			l, err := client.List(ctx, folder)
 			if err != nil {
@@ -822,14 +822,14 @@ func (m *Model) handleBackupFolders(msg msgBackupFolders) tea.Cmd {
 	one := len(msg.anime) == 1
 	switch {
 	case msg.err != nil:
-		m.setToast("Não deu para ver as pastas: "+msg.err.Error(), true)
+		m.setToast(i18n.F("Couldn't look at the folders: %s", msg.err), true)
 		return nil
 	case len(msg.targets) == 0 && one && msg.anime[0].Folder != "":
 		cmd := m.openPathInBrowser(msg.anime[0].Folder, false)
-		m.setToast("Não achei a pasta de "+msg.lost[0]+". Escolha aqui.", true)
+		m.setToast(i18n.F("Couldn't find the folder of %s. Choose it here.", msg.lost[0]), true)
 		return cmd
 	case len(msg.targets) == 0:
-		m.setToast("Não está no Anitsu. f procura no Nyaa.", true)
+		m.setToast(i18n.T("It isn't on Anitsu. f searches Nyaa."), true)
 		return nil
 	}
 	b.unmarkAnime()
@@ -848,7 +848,7 @@ func (m *Model) handleBackupFolders(msg msgBackupFolders) tea.Cmd {
 		m.streamRemoteIn.CursorEnd()
 	}
 	if len(msg.lost) > 0 {
-		m.setToast("Sem pasta no Anitsu, ficou de fora: "+strings.Join(msg.lost, ", "), true)
+		m.setToast(i18n.F("Without a folder on Anitsu, left out: %s", strings.Join(msg.lost, ", ")), true)
 	}
 	return cmd
 }
@@ -865,16 +865,16 @@ func (m *Model) viewBackupModal(w, h, boxW, innerW int) string {
 	var reading []string
 	switch {
 	case b.feed != nil && b.total > 0:
-		reading = append(reading, fmt.Sprintf("Lendo os contêineres: %d de %d", b.done, b.total))
+		reading = append(reading, i18n.F("Reading the containers: %d of %d", b.done, b.total))
 		if b.inv != nil {
 			if slow := backup.Slow(b.inv.Containers); slow != "" {
 				add(styleMuted.Render(slow))
 			}
 		}
 	case b.feed != nil:
-		reading = append(reading, "Vendo o que mudou no backup…")
+		reading = append(reading, i18n.T("Looking at what changed in the backup…"))
 	case b.finding:
-		reading = append(reading, "Procurando as pastas…")
+		reading = append(reading, i18n.T("Looking for the folders…"))
 	}
 	for i, l := range reading {
 		reading[i] = styleCyan.Render(m.spin()) + styleMuted.Render(" "+l)
@@ -890,7 +890,7 @@ func (m *Model) viewBackupModal(w, h, boxW, innerW int) string {
 	}
 	if b.rep == nil {
 		if b.feed == nil && b.err == "" {
-			add(styleMuted.Render("Nenhum contêiner .tar.enc no backup ainda."))
+			add(styleMuted.Render(i18n.T("No .tar.enc container in the backup yet.")))
 		}
 		return m.renderListModal(w, h, boxW, backupTitle, append(reading, lines...), m.backupHint(boxW-6), inView{first: -1})
 	}
@@ -913,7 +913,7 @@ func (m *Model) viewBackupModal(w, h, boxW, innerW int) string {
 		for _, s := range m.settings.Remotes() {
 			remotes = append(remotes, shortRemote(s, m.settings.Remotes()))
 		}
-		sum := fmt.Sprintf("%d animes no backup · %s · %s", len(b.marks.Partial)+len(b.marks.Whole), transfer.FormatBytes(b.rep.Size), strings.Join(remotes, " + "))
+		sum := i18n.F("%d anime in the backup · %s · %s", len(b.marks.Partial)+len(b.marks.Whole), transfer.FormatBytes(b.rep.Size), strings.Join(remotes, " + "))
 		head = slices.Concat([]string{styleMuted.Render(sum), "", m.backupPills()}, m.backupTabs(innerW), reading, []string{""})
 		if len(lines) > 0 {
 			add("")
@@ -935,7 +935,7 @@ func (m *Model) backupNow() string {
 	b := &m.backup
 	line := styleTabActive.Render("‹ " + b.label(b.section) + " ›")
 	if b.section < backupCopies { // the others don't go by the user's list
-		line += " " + styleDim.Render(backupStatuses[b.status].label)
+		line += " " + styleDim.Render(i18n.T(backupStatuses[b.status].label))
 	}
 	return line
 }
@@ -947,20 +947,20 @@ func (b *backupState) label(s backupSection) string {
 	case s == backupCopies:
 		n = len(b.rep.Copies) + len(b.rep.Versions)
 	case s == backupSecond && n == 0 && b.second != nil && b.second.Have > 0:
-		return "2ª cópia " + glyphOK
+		return i18n.F("2nd copy %s", glyphOK)
 	case s == backupSecond && n == 0:
-		return "2ª cópia –"
+		return i18n.T("2nd copy –")
 	}
-	return fmt.Sprintf("%s %d", [backupSections]string{"Faltam", "Incompletos", "No backup", "Repetidos", "2ª cópia", "Não lidos"}[s], n)
+	return fmt.Sprintf("%s %d", [backupSections]string{i18n.T("Missing"), i18n.T("Incomplete"), i18n.T("In the backup"), i18n.T("Repeated"), i18n.T("2nd copy"), i18n.T("Not read")}[s], n)
 }
 
 func (m *Model) backupPills() string {
 	var out []string
 	for i, s := range backupStatuses {
 		if i == m.backup.status {
-			out = append(out, styleTabActive.Render(s.label))
+			out = append(out, styleTabActive.Render(s.label.String()))
 		} else {
-			out = append(out, styleDim.Render(s.label))
+			out = append(out, styleDim.Render(s.label.String()))
 		}
 	}
 	return strings.Join(out, " ")
@@ -1053,7 +1053,7 @@ func (m *Model) backupRows(lines *[]string, innerW int) (keep inView) {
 			}
 		}
 		if n := b.rep.Spare(); n > 0 {
-			add(styleMuted.Render("Cópias iguais: "+transfer.FormatBytes(n)+" à toa"), "")
+			add(styleMuted.Render(i18n.F("Equal copies: %s for nothing", transfer.FormatBytes(n))), "")
 		}
 		for _, c := range b.rep.Copies {
 			add(styleAmber.Render(c.Summary()))
@@ -1068,7 +1068,7 @@ func (m *Model) backupRows(lines *[]string, innerW int) (keep inView) {
 			if at > 0 {
 				add("")
 			}
-			add(styleMuted.Render("Em versões diferentes:"), "")
+			add(styleMuted.Render(i18n.T("In different versions:")), "")
 		}
 		for _, v := range b.rep.Versions {
 			add(styleAmber.Render(v.Group.Name()))
@@ -1077,7 +1077,7 @@ func (m *Model) backupRows(lines *[]string, innerW int) (keep inView) {
 					box(at == cur, k)
 					add(styleDim.Render("    " + r.Summary()))
 					if at == cur && k.Size > r.Size+r.Size/10 {
-						add(styleDim.Render("    O contêiner todo tem " + transfer.FormatBytes(k.Size)))
+						add(styleDim.Render(i18n.F("    The whole container has %s", transfer.FormatBytes(k.Size))))
 					}
 					only(at == cur, k)
 					done(at == cur)
@@ -1099,7 +1099,7 @@ func (m *Model) backupRows(lines *[]string, innerW int) (keep inView) {
 			box(i == cur, c)
 			why := c.Err
 			if why == "" {
-				why = "ainda não lido"
+				why = i18n.T("not read yet")
 			}
 			add(styleRed.Render("    " + why))
 			done(i == cur)
@@ -1113,22 +1113,22 @@ func (m *Model) backupRows(lines *[]string, innerW int) (keep inView) {
 
 // backupNothing says why a section is empty.
 func (m *Model) backupNothing() string {
-	what := backupStatuses[m.backup.status].empty
+	what := i18n.T(backupStatuses[m.backup.status].empty)
 	switch s := m.backup.section; {
 	case (s == backupMissing || s == backupPartial) && m.malLoading:
-		return "Carregando a sua lista do MyAnimeList…"
+		return i18n.T("Loading your MyAnimeList list…")
 	case s == backupMissing && !m.malConnected:
-		return "Conecte o MyAnimeList na aba " + tabNames[TabMAL] + " para ver o que falta no backup."
+		return i18n.F("Connect MyAnimeList in tab %s to see what the backup lacks.", i18n.T(tabNames[TabMAL]))
 	case s == backupMissing:
-		return "Tudo " + what + " está no backup."
+		return i18n.F("Everything %s is in the backup.", what)
 	case s == backupPartial:
-		return "Nenhum anime pela metade."
+		return i18n.T("No anime is there only in part.")
 	case s == backupCopies:
-		return "Nada guardado mais de uma vez."
+		return i18n.T("Nothing is stored more than once.")
 	case s == backupUnread:
-		return "Todos os contêineres foram lidos."
+		return i18n.T("All the containers were read.")
 	}
-	return "Nada no backup ainda."
+	return i18n.T("Nothing in the backup yet.")
 }
 
 // keys says what can be done with the row in focus, which the edge of the
@@ -1138,74 +1138,74 @@ func (b *backupState) keys(all bool) (out [][2]string) {
 	switch a := b.focused(); {
 	case a != nil && b.section != backupWhole:
 		if a.Folder == "" {
-			add("Enter", "procura no Nyaa")
+			add("Enter", i18n.T("searches Nyaa"))
 		} else {
-			add("s", "envia o que falta")
-			add("d", "baixa")
-			add("F", "compara")
-			add("f", "procura no Nyaa")
+			add("s", i18n.T("sends what is missing"))
+			add("d", i18n.T("downloads"))
+			add("F", i18n.T("compares"))
+			add("f", i18n.T("searches Nyaa"))
 			if len(a.Containers) > 0 {
-				add("c", "abre o contêiner")
+				add("c", i18n.T("opens the container"))
 			}
 			if all {
-				add("Enter", "abre a pasta")
+				add("Enter", i18n.T("opens the folder"))
 			}
 		}
 		if all {
-			add("Espaço", "marca")
+			add(i18n.T("Space"), i18n.T("marks"))
 		}
 	case b.section == backupSecond:
 		if b.rows(b.section) > 0 {
-			add("Espaço", "marca")
-			add("c", "copia")
-			add("C", "copia todos")
-			add("Enter", "abre o contêiner")
+			add(i18n.T("Space"), i18n.T("marks"))
+			add("c", i18n.T("copies"))
+			add("C", i18n.T("copies them all"))
+			add("Enter", i18n.T("opens the container"))
 		}
 		if b.second != nil && b.second.Have > 0 {
-			add("v", "confere os de lá")
-			add("o", "abre a segunda cópia")
+			add("v", i18n.T("checks those there"))
+			add("o", i18n.T("opens the second copy"))
 		}
 	case b.rows(b.section) > 0:
 		if a == nil {
-			add("Espaço", "marca")
-			add("x", "apaga (pergunta antes)")
+			add(i18n.T("Space"), i18n.T("marks"))
+			add("x", i18n.T("deletes (asks first)"))
 		}
 		if b.versions() != nil {
-			add("F", "compara as versões")
+			add("F", i18n.T("compares the versions"))
 		}
-		add("Enter", "abre o contêiner")
+		add("Enter", i18n.T("opens the container"))
 	}
-	add("←→", "muda a seção")
+	add("←→", i18n.T("changes the section"))
 	if !all || b.section < backupCopies { // nothing to see in the others
-		add("Tab", "muda o status do MAL")
+		add("Tab", i18n.T("changes the MAL status"))
 	}
-	add("r", "lê de novo")
+	add("r", i18n.T("reads again"))
 	return out
 }
 
 // backupHint is for the edge of the window, w wide.
 func (m *Model) backupHint(w int) string {
 	b := &m.backup
-	acts := []string{"↵ Abrir", "Espaço Marcar"}
+	acts := []string{i18n.T("↵ Open"), i18n.T("Space Mark")}
 	switch a := b.focused(); {
 	case b.short && b.help:
-		return "? Voltar à lista · Esc"
+		return i18n.T("? Back to the list · Esc")
 	case b.rep == nil || b.rows(b.section) == 0:
-		acts = []string{"r Reler"}
+		acts = []string{i18n.T("r Read again")}
 		if b.rep != nil && b.section == backupSecond && m.settings.SecondCopy == "" {
-			acts = []string{"↵ Escolher"}
+			acts = []string{i18n.T("↵ Choose")}
 		}
 	case b.section == backupSecond:
-		acts = []string{"c Copiar", "C Todos"}
+		acts = []string{i18n.T("c Copy"), i18n.T("C All")}
 	case a == nil:
-		acts = []string{"x Apagar", "␣ Marcar"}
+		acts = []string{i18n.T("x Delete"), i18n.T("␣ Mark")}
 	case b.section == backupWhole:
 		acts = acts[:1]
 	case b.short && a.Folder != "":
-		acts = []string{"s Enviar", "d Baixar"}
+		acts = []string{i18n.T("s Send"), i18n.T("d Download")}
 	}
 	if b.short && b.rep != nil {
-		more := "? Mais"
+		more := i18n.T("? More")
 		if ansi.StringWidth(strings.Join(append(slices.Clone(acts), more, "Esc"), " · ")) > w {
 			acts = acts[:1]
 		}

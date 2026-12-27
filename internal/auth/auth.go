@@ -22,6 +22,7 @@ import (
 
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/host"
+	"anicli-tui/internal/i18n"
 )
 
 const (
@@ -34,10 +35,10 @@ const (
 )
 
 var (
-	ErrPortBusy = errors.New("porta 3000 ocupada (feche o AniGUI ou cole a URL de retorno manualmente)")
-	ErrTimeout  = errors.New("tempo limite de login excedido")
-	ErrDenied   = errors.New("login recusado")
-	ErrNoSess   = errors.New("nenhuma sessão salva")
+	ErrPortBusy = i18n.Error("port 3000 is taken (close AniGUI, or paste the return URL by hand)")
+	ErrTimeout  = i18n.Error("login timed out")
+	ErrDenied   = i18n.Error("login refused")
+	ErrNoSess   = i18n.Error("no saved session")
 )
 
 type DeniedError struct {
@@ -45,7 +46,7 @@ type DeniedError struct {
 }
 
 func (e *DeniedError) Error() string {
-	return fmt.Sprintf("autenticação recusada: %s", e.Reason)
+	return i18n.F("authentication refused: %s", e.Reason)
 }
 
 func (e *DeniedError) Is(target error) bool {
@@ -58,7 +59,7 @@ type Session map[string]any
 func PKCEPair() (verifier, challenge string, err error) {
 	raw := make([]byte, 48)
 	if _, err = rand.Read(raw); err != nil {
-		return "", "", fmt.Errorf("gerar PKCE: %w", err)
+		return "", "", i18n.Errorf("create PKCE: %w", err)
 	}
 	verifier = base64.RawURLEncoding.EncodeToString(raw)
 	challenge = ChallengeFor(verifier)
@@ -86,7 +87,7 @@ func AuthorizeURL(challenge string) string {
 func ExtractCodeFromInput(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return "", errors.New("entrada vazia")
+		return "", i18n.Error("nothing was entered")
 	}
 	if strings.Contains(s, "://") || strings.Contains(s, "code=") || strings.Contains(s, "error=") {
 		parseTarget := s
@@ -101,7 +102,7 @@ func ExtractCodeFromInput(raw string) (string, error) {
 		}
 		u, err := url.Parse(parseTarget)
 		if err != nil {
-			return "", fmt.Errorf("URL de callback inválida: %w", err)
+			return "", i18n.Errorf("invalid callback URL: %w", err)
 		}
 		q := u.Query()
 		if desc := q.Get("error_description"); desc != "" {
@@ -113,7 +114,7 @@ func ExtractCodeFromInput(raw string) (string, error) {
 		if code := strings.TrimSpace(q.Get("code")); code != "" {
 			return code, nil
 		}
-		return "", errors.New("parâmetro `code` não encontrado na URL informada")
+		return "", i18n.Error("no `code` parameter in that URL")
 	}
 	return s, nil
 }
@@ -141,7 +142,7 @@ func StartCallbackServer() (*CallbackServer, error) {
 	mux.HandleFunc("/auth/callback", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		if reason := q.Get("error_description"); reason != "" {
-			writeCallbackHTML(w, http.StatusOK, "Login cancelado. Volte ao terminal.")
+			writeCallbackHTML(w, http.StatusOK, i18n.T("Login cancelled. Go back to the terminal."))
 			select {
 			case cs.errCh <- &DeniedError{Reason: reason}:
 			default:
@@ -149,7 +150,7 @@ func StartCallbackServer() (*CallbackServer, error) {
 			return
 		}
 		if reason := q.Get("error"); reason != "" {
-			writeCallbackHTML(w, http.StatusOK, "Login cancelado. Volte ao terminal.")
+			writeCallbackHTML(w, http.StatusOK, i18n.T("Login cancelled. Go back to the terminal."))
 			select {
 			case cs.errCh <- &DeniedError{Reason: reason}:
 			default:
@@ -158,17 +159,17 @@ func StartCallbackServer() (*CallbackServer, error) {
 		}
 		code := strings.TrimSpace(q.Get("code"))
 		if code == "" {
-			writeCallbackHTML(w, http.StatusBadRequest, "Callback sem código de autorização.")
+			writeCallbackHTML(w, http.StatusBadRequest, i18n.T("Callback without an authorization code."))
 			return
 		}
-		writeCallbackHTML(w, http.StatusOK, "Login concluído com sucesso! Pode fechar esta aba e voltar ao aniCLI.")
+		writeCallbackHTML(w, http.StatusOK, i18n.T("Login done! You can close this tab and go back to aniCLI."))
 		select {
 		case cs.codeCh <- code:
 		default:
 		}
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeCallbackHTML(w, http.StatusNotFound, "Rota não encontrada.")
+		writeCallbackHTML(w, http.StatusNotFound, i18n.T("Route not found."))
 	})
 	cs.server = &http.Server{
 		Handler:           mux,
@@ -221,7 +222,7 @@ func OpenBrowser(targetURL string) error {
 		case commandExists("xdg-open"):
 			cmd = exec.Command("xdg-open", targetURL)
 		default:
-			return errors.New("nenhum comando de navegador encontrado (abra o link manualmente)")
+			return i18n.Error("no browser command found (open the link by hand)")
 		}
 	}
 	cmd.Stdin = nil
@@ -256,13 +257,13 @@ func ExchangeCodeWithBase(ctx context.Context, authBase, code, verifier string) 
 	hc := &http.Client{Timeout: 30 * time.Second}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("falha de rede no login: %w", err)
+		return nil, i18n.Errorf("network failure during login: %w", err)
 	}
 	defer resp.Body.Close()
 
 	var sess Session
 	if err := json.NewDecoder(resp.Body).Decode(&sess); err != nil {
-		return nil, fmt.Errorf("resposta inválida do servidor de autenticação: %w", err)
+		return nil, i18n.Errorf("invalid answer from the authentication server: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		msg := strField(sess, "error_description")
@@ -291,7 +292,7 @@ func RefreshWithBase(ctx context.Context, authBase string, old Session) (Session
 	ctx = context.WithoutCancel(ctx) // hc has a limit
 	refreshToken := strField(old, "refresh_token")
 	if refreshToken == "" {
-		return nil, errors.New("sessão sem refresh_token")
+		return nil, i18n.Error("session without refresh_token")
 	}
 	payload := map[string]string{"refresh_token": refreshToken}
 	body, _ := json.Marshal(payload)
@@ -306,13 +307,13 @@ func RefreshWithBase(ctx context.Context, authBase string, old Session) (Session
 	hc := &http.Client{Timeout: 30 * time.Second}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("falha de rede ao renovar sessão: %w", err)
+		return nil, i18n.Errorf("network failure while renewing the session: %w", err)
 	}
 	defer resp.Body.Close()
 
 	var updated Session
 	if err := json.NewDecoder(resp.Body).Decode(&updated); err != nil {
-		return nil, fmt.Errorf("resposta inválida ao renovar sessão: %w", err)
+		return nil, i18n.Errorf("invalid answer while renewing the session: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		msg := strField(updated, "error_description")
@@ -320,7 +321,7 @@ func RefreshWithBase(ctx context.Context, authBase string, old Session) (Session
 			msg = strField(updated, "msg")
 		}
 		if msg == "" {
-			msg = "refresh recusado"
+			msg = i18n.T("refresh refused")
 		}
 		return nil, &DeniedError{Reason: msg}
 	}
@@ -330,13 +331,13 @@ func RefreshWithBase(ctx context.Context, authBase string, old Session) (Session
 
 func NormalizeSession(s Session, nowUnix int64) (Session, error) {
 	if s == nil {
-		return nil, errors.New("sessão vazia")
+		return nil, i18n.Error("empty session")
 	}
 	if strField(s, "access_token") == "" {
-		return nil, errors.New("sessão sem access_token")
+		return nil, i18n.Error("session without access_token")
 	}
 	if strField(s, "refresh_token") == "" {
-		return nil, errors.New("sessão sem refresh_token")
+		return nil, i18n.Error("session without refresh_token")
 	}
 	if _, ok := int64Field(s, "expires_at"); !ok {
 		ttl, ok := int64Field(s, "expires_in")
@@ -375,7 +376,7 @@ func NeedsRefresh(s Session, nowUnix int64) bool {
 func CookieFromSession(s Session) (string, error) {
 	raw, err := json.Marshal(s)
 	if err != nil {
-		return "", fmt.Errorf("serializar sessão para cookie: %w", err)
+		return "", i18n.Errorf("serialize session for the cookie: %w", err)
 	}
 	encoded := "base64-" + base64.RawURLEncoding.EncodeToString(raw)
 	parts := make([]string, 0, (len(encoded)+CookieChunkSize-1)/CookieChunkSize)
@@ -406,12 +407,12 @@ func SessionFromCookie(cookie string) (Session, error) {
 		}
 		idx, err := strconv.Atoi(strings.TrimPrefix(name, "sb-auth-auth-token."))
 		if err != nil {
-			return nil, fmt.Errorf("índice de cookie inválido: %w", err)
+			return nil, i18n.Errorf("invalid cookie index: %w", err)
 		}
 		pieces = append(pieces, piece{idx: idx, val: val})
 	}
 	if len(pieces) == 0 {
-		return nil, errors.New("nenhum fragmento sb-auth-auth-token encontrado")
+		return nil, i18n.Error("no sb-auth-auth-token fragment found")
 	}
 	sort.Slice(pieces, func(i, j int) bool { return pieces[i].idx < pieces[j].idx })
 	var joined strings.Builder
@@ -420,15 +421,15 @@ func SessionFromCookie(cookie string) (Session, error) {
 	}
 	rawStr := joined.String()
 	if !strings.HasPrefix(rawStr, "base64-") {
-		return nil, errors.New("cookie sem prefixo base64-")
+		return nil, i18n.Error("cookie without the base64- prefix")
 	}
 	decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(rawStr, "base64-"))
 	if err != nil {
-		return nil, fmt.Errorf("decodificar base64url do cookie: %w", err)
+		return nil, i18n.Errorf("decode the cookie's base64url: %w", err)
 	}
 	var sess Session
 	if err := json.Unmarshal(decoded, &sess); err != nil {
-		return nil, fmt.Errorf("decodificar JSON da sessão: %w", err)
+		return nil, i18n.Errorf("decode the session's JSON: %w", err)
 	}
 	return sess, nil
 }
@@ -436,7 +437,7 @@ func SessionFromCookie(cookie string) (Session, error) {
 func DisplayUser(s Session) string {
 	u, ok := s["user"].(map[string]any)
 	if !ok || u == nil {
-		return "usuário autenticado"
+		return i18n.T("signed-in user")
 	}
 	if meta, ok := u["user_metadata"].(map[string]any); ok && meta != nil {
 		for _, k := range []string{"full_name", "global_name", "custom_claims", "name", "preferred_username"} {
@@ -451,7 +452,7 @@ func DisplayUser(s Session) string {
 	if id, ok := u["id"].(string); ok && strings.TrimSpace(id) != "" {
 		return id
 	}
-	return "usuário autenticado"
+	return i18n.T("signed-in user")
 }
 
 func ExpiresAt(s Session) (time.Time, bool) {
@@ -465,7 +466,7 @@ func ExpiresAt(s Session) (time.Time, bool) {
 func SaveSession(s Session) error {
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
-		return fmt.Errorf("serializar sessão: %w", err)
+		return i18n.Errorf("serialize session: %w", err)
 	}
 	return config.WriteFileSecure(config.SessionPath(), data)
 }
@@ -476,11 +477,11 @@ func LoadSession() (Session, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, ErrNoSess
 		}
-		return nil, fmt.Errorf("ler sessão: %w", err)
+		return nil, i18n.Errorf("read session: %w", err)
 	}
 	var s Session
 	if err := json.Unmarshal(raw, &s); err != nil {
-		return nil, fmt.Errorf("sessão corrompida: %w", err)
+		return nil, i18n.Errorf("corrupted session: %w", err)
 	}
 	return s, nil
 }

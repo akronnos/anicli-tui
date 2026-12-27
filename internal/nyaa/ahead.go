@@ -3,11 +3,11 @@ package nyaa
 import (
 	"bytes"
 	"context"
-	"fmt"
 
 	"github.com/anacrolix/torrent/metainfo"
 
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 )
 
@@ -29,7 +29,7 @@ func ListStream(ctx context.Context, groups []GroupedTarget, opts BuildOptions) 
 			return paths.Plan{}, err
 		}
 		if len(SelectMetaFiles(meta, grp.SelectPaths)) == 0 {
-			return paths.Plan{}, fmt.Errorf("nenhum arquivo correspondente encontrado em %q", meta.Title)
+			return paths.Plan{}, i18n.Errorf("no matching file found in %q", meta.Title)
 		}
 		if i, dup := at[meta.InfoHash]; dup { // as in openTorrentsForGroups
 			found[i].group = mergeGroupSelections(found[i].group, grp)
@@ -37,11 +37,11 @@ func ListStream(ctx context.Context, groups []GroupedTarget, opts BuildOptions) 
 		}
 		mi, err := metainfo.Load(bytes.NewReader(meta.TorrentData))
 		if err != nil {
-			return paths.Plan{}, fmt.Errorf("ler a lista de arquivos de %q: %w", meta.Title, err)
+			return paths.Plan{}, i18n.Errorf("read the file list of %q: %w", meta.Title, err)
 		}
 		info, err := mi.UnmarshalInfo()
 		if err != nil {
-			return paths.Plan{}, fmt.Errorf("ler a lista de arquivos de %q: %w", meta.Title, err)
+			return paths.Plan{}, i18n.Errorf("read the file list of %q: %w", meta.Title, err)
 		}
 		at[meta.InfoHash] = len(found)
 		found = append(found, torrentOf{grp, meta, info})

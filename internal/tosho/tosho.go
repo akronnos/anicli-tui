@@ -14,7 +14,6 @@ package tosho
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 )
 
@@ -67,17 +67,17 @@ var defaultClient = &http.Client{}
 // SortOption is one ordering of search results.
 type SortOption struct {
 	ID    string
-	Label string
+	Label i18n.Text
 }
 
 // SortOptions lists the orderings the TUI cycles through. The feed itself
 // orders by date or size; "seeders" re-sorts the page it returned.
 var SortOptions = []SortOption{
-	{ID: "", Label: "Recentes"},
-	{ID: "seeders", Label: "Seeders (pág.)"},
-	{ID: "size-d", Label: "Maiores"},
-	{ID: "size-a", Label: "Menores"},
-	{ID: "date-a", Label: "Antigos"},
+	{ID: "", Label: "Newest##tosho"},
+	{ID: "seeders", Label: "Seeders (page)"},
+	{ID: "size-d", Label: "Largest"},
+	{ID: "size-a", Label: "Smallest"},
+	{ID: "date-a", Label: "Oldest"},
 }
 
 // SortLabel returns the display label of a sort ID.
@@ -85,7 +85,7 @@ func SortLabel(id string) string {
 	id = NormalizeSort(id)
 	for _, s := range SortOptions {
 		if s.ID == id {
-			return s.Label
+			return i18n.T(s.Label)
 		}
 	}
 	return id
@@ -94,15 +94,15 @@ func SortLabel(id string) string {
 // NormalizeSort maps CLI spellings onto a SortOptions ID ("" = newest first).
 func NormalizeSort(id string) string {
 	switch strings.ToLower(strings.TrimSpace(id)) {
-	case "", "date", "date-d", "recent", "recentes", "new", "newest":
+	case "", "date", "date-d", "recent", "new", "newest":
 		return ""
 	case "seeders", "seeds", "seed", "s":
 		return "seeders"
-	case "size", "size-d", "big", "maiores":
+	case "size", "size-d", "big", "largest":
 		return "size-d"
-	case "size-a", "small", "menores":
+	case "size-a", "small", "smallest":
 		return "size-a"
-	case "date-a", "old", "oldest", "antigos":
+	case "date-a", "old", "oldest":
 		return "date-a"
 	}
 	return strings.ToLower(strings.TrimSpace(id))
@@ -320,7 +320,7 @@ func ResetCache() {
 func fetchFeed(ctx context.Context, hc *http.Client, reqURL string) ([]Item, error) {
 	body, err := get(ctx, hc, reqURL, feedTimeout, maxFeedBytes, "application/json")
 	if err != nil {
-		return nil, fmt.Errorf("buscar no AnimeTosho: %w", err)
+		return nil, i18n.Errorf("search AnimeTosho: %w", err)
 	}
 	var raw []rawItem
 	if err := json.Unmarshal(body, &raw); err != nil {
@@ -331,7 +331,7 @@ func fetchFeed(ctx context.Context, hc *http.Client, reqURL string) ([]Item, err
 		if json.Unmarshal(body, &apiErr) == nil && (apiErr.Error != "" || apiErr.Message != "") {
 			return nil, fmt.Errorf("AnimeTosho: %s", strings.TrimSpace(apiErr.Error+" "+apiErr.Message))
 		}
-		return nil, fmt.Errorf("resposta inválida do AnimeTosho: %w", err)
+		return nil, i18n.Errorf("invalid answer from AnimeTosho: %w", err)
 	}
 	items := make([]Item, 0, len(raw))
 	for _, r := range raw {
@@ -388,7 +388,7 @@ var (
 func ResolveID(ctx context.Context, hc *http.Client, link string) (int64, error) {
 	u, err := url.Parse(strings.TrimSpace(link))
 	if err != nil || !strings.HasPrefix(u.EscapedPath(), "/view/") {
-		return 0, fmt.Errorf("link AnimeTosho inválido: %q", link)
+		return 0, i18n.Errorf("invalid AnimeTosho link: %q", link)
 	}
 	target := siteBase() + u.EscapedPath()
 
@@ -406,7 +406,7 @@ func ResolveID(ctx context.Context, hc *http.Client, link string) (int64, error)
 	noFollow.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := noFollow.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("resolver link AnimeTosho: %w", err)
+		return 0, i18n.Errorf("resolve AnimeTosho link: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -416,10 +416,10 @@ func ResolveID(ctx context.Context, hc *http.Client, link string) (int64, error)
 				return strconv.ParseInt(m[1], 10, 64)
 			}
 		}
-		return 0, fmt.Errorf("AnimeTosho redirecionou %s para %s (não é uma release)", link, loc)
+		return 0, i18n.Errorf("AnimeTosho redirected %s to %s (it isn't a release)", link, loc)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("AnimeTosho retornou HTTP %d para %s", resp.StatusCode, link)
+		return 0, i18n.Errorf("AnimeTosho returned HTTP %d for %s", resp.StatusCode, link)
 	}
 	page, err := io.ReadAll(io.LimitReader(resp.Body, maxPageBytes))
 	if err != nil {
@@ -428,7 +428,7 @@ func ResolveID(ctx context.Context, hc *http.Client, link string) (int64, error)
 	if m := reDownloadLink.FindSubmatch(page); m != nil {
 		return strconv.ParseInt(string(m[1]), 10, 64)
 	}
-	return 0, fmt.Errorf("release não encontrada no AnimeTosho: %s", link)
+	return 0, i18n.Errorf("release not found on AnimeTosho: %s", link)
 }
 
 // FetchTorrent downloads a release's .torrent and returns it with the URL it
@@ -458,7 +458,7 @@ func Magnet(ctx context.Context, hc *http.Client, id int64) (magnet, title strin
 		return "", "", err
 	}
 	if d.Magnet == "" {
-		return "", d.Title, errors.New("release sem magnet no AnimeTosho")
+		return "", d.Title, i18n.Error("the release has no magnet on AnimeTosho")
 	}
 	return d.Magnet, d.Title, nil
 }
@@ -483,7 +483,7 @@ func FetchDetails(ctx context.Context, hc *http.Client, id int64) (Details, erro
 	reqURL := feedBase("") + "/json?show=torrent&id=" + strconv.FormatInt(id, 10)
 	body, err := get(ctx, hc, reqURL, feedTimeout, maxFeedBytes, "application/json")
 	if err != nil {
-		return Details{}, fmt.Errorf("detalhes da release AnimeTosho %d: %w", id, err)
+		return Details{}, i18n.Errorf("details of AnimeTosho release %d: %w", id, err)
 	}
 	var raw struct {
 		rawItem
@@ -494,10 +494,10 @@ func FetchDetails(ctx context.Context, hc *http.Client, id int64) (Details, erro
 		} `json:"files"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
-		return Details{}, fmt.Errorf("resposta inválida do AnimeTosho: %w", err)
+		return Details{}, i18n.Errorf("invalid answer from AnimeTosho: %w", err)
 	}
 	if raw.ID <= 0 {
-		return Details{}, fmt.Errorf("release AnimeTosho %d não encontrada", id)
+		return Details{}, i18n.Errorf("AnimeTosho release %d not found", id)
 	}
 	d := Details{Item: raw.item(), TorrentName: string(raw.TorrentName)}
 	for _, f := range raw.Files {
@@ -550,7 +550,7 @@ func get(ctx context.Context, hc *http.Client, reqURL string, timeout time.Durat
 		return nil, err
 	}
 	if int64(len(body)) > limit {
-		return nil, fmt.Errorf("resposta maior que %d MiB (%s)", limit>>20, reqURL)
+		return nil, i18n.Errorf("answer larger than %d MiB (%s)", limit>>20, reqURL)
 	}
 	return body, nil
 }

@@ -6,6 +6,7 @@ import (
 
 	"anicli-tui/internal/backup"
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
@@ -16,17 +17,17 @@ import (
 func kindForFile(name string) string {
 	switch fileIcon(name, false) {
 	case glyphVideo:
-		return "VÍDEO"
+		return i18n.T("VIDEO")
 	case glyphAudio:
-		return "ÁUDIO"
+		return i18n.T("AUDIO")
 	case glyphImage:
-		return "IMAGEM"
+		return i18n.T("PICTURE")
 	case glyphArchive:
-		return "CONTÊINER"
+		return i18n.T("CONTAINER")
 	case glyphText:
-		return "TEXTO / LEGENDA"
+		return i18n.T("TEXT / SUBTITLES")
 	}
-	return "ARQUIVO"
+	return i18n.T("FILE")
 }
 
 // mark says how much of the item is in the backup.
@@ -44,7 +45,7 @@ func (m *Model) inspectorInfo() inspectorData {
 	if !ok {
 		return d
 	}
-	for _, f := range [][2]string{{"Tipo", catalog.TypeLabel(e.Type)}, {"Estúdio", strings.Join(e.Studios, ", ")}, {"Gêneros", strings.Join(e.GenreLabels(), ", ")}} {
+	for _, f := range [][2]string{{i18n.T("Type"), catalog.TypeLabel(e.Type)}, {i18n.T("Studio"), strings.Join(e.Studios, ", ")}, {i18n.T("Genres"), strings.Join(e.GenreLabels(), ", ")}} {
 		if f[1] != "" {
 			d.fields = append(d.fields, f)
 		}
@@ -59,7 +60,7 @@ func (m *Model) focusInfo() inspectorData {
 	case TabBrowser:
 		if len(m.visFiles) == 0 || m.browserCur >= len(m.visFiles) {
 			if m.dirLoading {
-				d.title = "Carregando…"
+				d.title = i18n.T("Loading…")
 			}
 			return d
 		}
@@ -70,27 +71,27 @@ func (m *Model) focusInfo() inspectorData {
 		switch {
 		case f.Name == paths.WorldsubTargetPrefix+"/0:":
 			d.title = "World Cloud (worldsub)"
-			d.kind, d.kindColor = "NUVEM PÚBLICA", colorGreen
-			d.note = []string{"Catálogo público do World Fansub — sem login. Enter abre."}
+			d.kind, d.kindColor = i18n.T("PUBLIC CLOUD"), colorGreen
+			d.note = []string{i18n.T("World Fansub's public catalog — no login. Enter opens it.")}
 		case f.IsDirectory:
-			d.kind = "PASTA"
+			d.kind = i18n.T("FOLDER")
 			if cs, ok := m.folderSizes[strings.Trim(rp, "/")]; ok && cs.Bytes > 0 {
 				d.fields = append(d.fields,
-					[2]string{"Tamanho", transfer.FormatBytes(cs.Bytes)},
-					[2]string{"Arquivos", fmt.Sprintf("%d (%d vídeos)", cs.Files, cs.Videos)})
+					[2]string{i18n.T("Size"), transfer.FormatBytes(cs.Bytes)},
+					[2]string{i18n.T("Files"), i18n.F("%d (%d videos)", cs.Files, cs.Videos)})
 			} else {
-				d.fields = append(d.fields, [2]string{"Tamanho", "z para calcular"})
+				d.fields = append(d.fields, [2]string{i18n.T("Size"), i18n.T("z computes it")})
 			}
 			d.mark(m.folderMark(f.Name))
 		default:
 			d.kind = kindForFile(f.Name)
-			if d.kind == "VÍDEO" {
+			if fileIcon(f.Name, false) == glyphVideo {
 				d.kindColor = colorAccent
 			}
-			d.fields = append(d.fields, [2]string{"Tamanho", transfer.FormatBytes(f.Size)})
+			d.fields = append(d.fields, [2]string{i18n.T("Size"), transfer.FormatBytes(f.Size)})
 		}
 		if m.selected[rp] {
-			d.fields = append(d.fields, [2]string{"Seleção", glyphChecked + " marcado"})
+			d.fields = append(d.fields, [2]string{i18n.T("Selection"), glyphChecked + " " + i18n.T("marked")})
 		}
 
 	case TabSearch:
@@ -105,23 +106,23 @@ func (m *Model) focusInfo() inspectorData {
 				d.kind, d.kindColor = "TORRENT ★ SEADEX", colorGreen
 			}
 			d.fields = append(d.fields,
-				[2]string{"Tamanho", transfer.FormatBytes(it.SizeBytes)},
+				[2]string{i18n.T("Size"), transfer.FormatBytes(it.SizeBytes)},
 				[2]string{"Seeds", fmt.Sprintf("%d · leech %d", it.Seeders, it.Leechers)})
 			if it.NumFiles > 0 {
-				d.fields = append(d.fields, [2]string{"Arquivos", fmt.Sprintf("%d", it.NumFiles)})
+				d.fields = append(d.fields, [2]string{i18n.T("Files"), fmt.Sprintf("%d", it.NumFiles)})
 			}
 			if it.Origin != "" {
-				d.fields = append(d.fields, [2]string{"Origem", it.Origin})
+				d.fields = append(d.fields, [2]string{i18n.T("Origin"), it.Origin})
 			}
 			if !it.Date.IsZero() {
-				d.fields = append(d.fields, [2]string{"Data", it.Date.Local().Format("2006-01-02 15:04")})
+				d.fields = append(d.fields, [2]string{i18n.T("Date"), it.Date.Local().Format("2006-01-02 15:04")})
 			}
 			if it.AniDBID > 0 {
-				d.fields = append(d.fields, [2]string{"AniDB", fmt.Sprintf("%d (a: todas as releases)", it.AniDBID)})
+				d.fields = append(d.fields, [2]string{"AniDB", i18n.F("%d (a: all its releases)", it.AniDBID)})
 			}
-			d.fields = append(d.fields, [2]string{"Destino", nyaa.ExtractCleanAnimeTitle(it.Title) + "/"})
+			d.fields = append(d.fields, [2]string{i18n.T("Destination"), nyaa.ExtractCleanAnimeTitle(it.Title) + "/"})
 			if m.selected[toshoItemTarget(it)] {
-				d.fields = append(d.fields, [2]string{"Seleção", glyphChecked + " marcado"})
+				d.fields = append(d.fields, [2]string{i18n.T("Selection"), glyphChecked + " " + i18n.T("marked")})
 			}
 			d.path = it.ViewURL
 			return d
@@ -134,14 +135,14 @@ func (m *Model) focusInfo() inspectorData {
 			d.title = it.Title
 			d.kind, d.kindColor = "TORRENT", colorPink
 			if it.Trusted {
-				d.kind, d.kindColor = "TORRENT ★ CONFIÁVEL", colorGreen
+				d.kind, d.kindColor = i18n.T("TORRENT ★ TRUSTED"), colorGreen
 			} else if it.Remake {
 				d.kind, d.kindColor = "TORRENT · REMAKE", colorAmber
 			}
 			d.fields = append(d.fields,
-				[2]string{"Tamanho", it.SizeText},
+				[2]string{i18n.T("Size"), it.SizeText},
 				[2]string{"Seeds", fmt.Sprintf("%d · leech %d", it.Seeders, it.Leechers)},
-				[2]string{"Destino", nyaa.ExtractCleanAnimeTitle(it.Title) + "/"})
+				[2]string{i18n.T("Destination"), nyaa.ExtractCleanAnimeTitle(it.Title) + "/"})
 			d.path = it.ViewURL
 			return d
 		}
@@ -150,19 +151,19 @@ func (m *Model) focusInfo() inspectorData {
 		}
 		h := m.gSearchHits[m.gSearchCur]
 		d.title = h.Name
-		d.kind = strings.ToUpper(nonEmptyStr(h.Kind, "PASTA"))
+		d.kind = strings.ToUpper(hitKind(h))
 		if h.Approx {
-			d.kind += " · APROX."
+			d.kind += i18n.T(" · CLOSE")
 			d.kindColor = colorAmber
 		}
 		if paths.IsWorldsubTarget(h.Path) {
-			d.fields = append(d.fields, [2]string{"Fonte", "World Cloud"})
+			d.fields = append(d.fields, [2]string{i18n.T("Source##place"), "World Cloud"})
 		}
 		if h.Year != nil {
-			d.fields = append(d.fields, [2]string{"Ano", fmt.Sprintf("%d", *h.Year)})
+			d.fields = append(d.fields, [2]string{i18n.T("Year"), fmt.Sprintf("%d", *h.Year)})
 		}
 		if h.Score != nil {
-			d.fields = append(d.fields, [2]string{"Nota", fmt.Sprintf("★ %.2f", *h.Score)})
+			d.fields = append(d.fields, [2]string{i18n.T("Score"), fmt.Sprintf("★ %.2f", *h.Score)})
 		}
 		if m.malConnected {
 			if mit, ok := m.malIndex.Lookup(h.MALID, h.Path); ok {
@@ -171,7 +172,7 @@ func (m *Model) focusInfo() inspectorData {
 		}
 		d.mark(m.hitMark(h))
 		if cs, ok := m.folderSizes[strings.Trim(h.Path, "/")]; ok && cs.Bytes > 0 {
-			d.fields = append(d.fields, [2]string{"Tamanho", transfer.FormatBytes(cs.Bytes)})
+			d.fields = append(d.fields, [2]string{i18n.T("Size"), transfer.FormatBytes(cs.Bytes)})
 		}
 		d.path = h.Path
 
@@ -186,13 +187,13 @@ func (m *Model) focusInfo() inspectorData {
 			d.kind, d.kindColor = "ANIME · WORLD CLOUD", colorGreen
 		}
 		if e.Year != nil {
-			d.fields = append(d.fields, [2]string{"Ano", fmt.Sprintf("%d", *e.Year)})
+			d.fields = append(d.fields, [2]string{i18n.T("Year"), fmt.Sprintf("%d", *e.Year)})
 		}
 		if e.Episodes != nil {
-			d.fields = append(d.fields, [2]string{"Episódios", fmt.Sprintf("%d", *e.Episodes)})
+			d.fields = append(d.fields, [2]string{i18n.T("Episodes"), fmt.Sprintf("%d", *e.Episodes)})
 		}
 		if e.Score != nil {
-			d.fields = append(d.fields, [2]string{"Nota", fmt.Sprintf("★ %.2f", *e.Score)})
+			d.fields = append(d.fields, [2]string{i18n.T("Score"), fmt.Sprintf("★ %.2f", *e.Score)})
 		}
 		if m.malConnected {
 			if mit, ok := m.malIndex.Lookup(e.MALID, e.Folder()); ok {
@@ -201,15 +202,15 @@ func (m *Model) focusInfo() inspectorData {
 		}
 		d.mark(m.animeMark(e.Folder(), e.MALID, e.Title, e.Year))
 		if cs, ok := m.folderSizes[strings.Trim(e.Folder(), "/")]; ok && cs.Bytes > 0 {
-			d.fields = append(d.fields, [2]string{"Tamanho", transfer.FormatBytes(cs.Bytes)})
+			d.fields = append(d.fields, [2]string{i18n.T("Size"), transfer.FormatBytes(cs.Bytes)})
 		}
 		d.path = e.Folder()
 
 	case TabMAL:
 		if !m.malConnected {
 			d.title = "MyAnimeList"
-			d.kind, d.kindColor = "DESCONECTADO", colorAmber
-			d.note = []string{"Enter conecta sua conta para cruzar sua lista com o acervo, ver badges e atualizar episódios/notas."}
+			d.kind, d.kindColor = i18n.T("NOT CONNECTED"), colorAmber
+			d.note = []string{i18n.T("Enter connects your account, to match your list with Anitsu, show badges and update episodes/scores.")}
 			return d
 		}
 		if len(m.malVis) == 0 || m.malCur >= len(m.malVis) {
@@ -217,18 +218,18 @@ func (m *Model) focusInfo() inspectorData {
 		}
 		it := m.malVis[m.malCur]
 		d.title = it.Item.Node.Title
-		d.kind = strings.ToUpper(mal.StatusLabelPT(it.Item.ListStatus.Status))
-		d.fields = append(d.fields, [2]string{"Lista", formatMALItemMeta(it)})
+		d.kind = strings.ToUpper(mal.StatusLabel(it.Item.ListStatus.Status))
+		d.fields = append(d.fields, [2]string{i18n.T("List##stats"), formatMALItemMeta(it)})
 		d.mark(m.malMark(it.Item.Node.ID))
 		if f := it.AnitsuFolder(); f != "" {
 			d.kindColor = colorGreen
 			d.path = f
 			if it.IsFranchiseMatch() {
-				d.note = []string{"Encontrado pela pasta da franquia."}
+				d.note = []string{i18n.T("Found by the folder of the franchise.")}
 			}
 		} else {
 			d.kindColor = colorAmber
-			d.note = []string{fmt.Sprintf("MAL #%d não encontrado no acervo — O busca pelo título.", it.Item.Node.ID)}
+			d.note = []string{i18n.F("MAL #%d wasn't found on Anitsu — O searches its title.", it.Item.Node.ID)}
 		}
 
 	case TabLists:
@@ -237,12 +238,12 @@ func (m *Model) focusInfo() inspectorData {
 		}
 		l := m.savedLists[m.listCur]
 		d.title = l.Name
-		d.kind = "LISTA"
-		d.fields = append(d.fields, [2]string{"Itens", fmt.Sprintf("%d", l.Count)})
+		d.kind = i18n.T("LIST")
+		d.fields = append(d.fields, [2]string{i18n.T("Items"), fmt.Sprintf("%d", l.Count)})
 		d.path = l.Path
 		for i, it := range m.listPreview {
 			if i >= 12 {
-				d.note = append(d.note, fmt.Sprintf("+%d mais…", len(m.listPreview)-i))
+				d.note = append(d.note, i18n.F("+%d more…", len(m.listPreview)-i))
 				break
 			}
 			badge, lbl, _ := paths.FormatTargetDisplay(it)
@@ -252,7 +253,7 @@ func (m *Model) focusInfo() inspectorData {
 	case TabRemote:
 		if len(m.remoteVis) == 0 || m.remoteCur >= len(m.remoteVis) {
 			if m.remoteErr != "" {
-				d.title = "Remoto indisponível"
+				d.title = i18n.T("Remote not available")
 				d.note, d.noteErr = []string{m.remoteErr}, true
 			}
 			return d
@@ -262,25 +263,25 @@ func (m *Model) focusInfo() inspectorData {
 		d.path = e.RemotePath
 		switch {
 		case e.IsArchive:
-			d.kind, d.kindColor = "CONTÊINER .TAR.ENC", colorGreen
-			d.fields = append(d.fields, [2]string{"Tamanho", containerSize(e)})
+			d.kind, d.kindColor = i18n.T(".TAR.ENC CONTAINER"), colorGreen
+			d.fields = append(d.fields, [2]string{i18n.T("Size"), containerSize(e)})
 			if m.peekCache[e.RemotePath].Describes(e) {
-				d.fields = append(d.fields, [2]string{"Índice", "em cache (peek instantâneo)"})
+				d.fields = append(d.fields, [2]string{i18n.T("Index"), i18n.T("in the cache (instant peek)")})
 			}
 		case e.IsDir:
-			d.kind = "PASTA REMOTA"
+			d.kind = i18n.T("REMOTE FOLDER")
 		default:
 			d.kind = kindForFile(e.Name)
-			d.fields = append(d.fields, [2]string{"Tamanho", transfer.FormatBytes(e.Size)})
+			d.fields = append(d.fields, [2]string{i18n.T("Size"), transfer.FormatBytes(e.Size)})
 		}
 		if !e.ModTime.IsZero() {
-			d.fields = append(d.fields, [2]string{"Modificado", containerModTime(e).Local().Format("02/01/2006 15:04")})
+			d.fields = append(d.fields, [2]string{i18n.T("Modified"), containerModTime(e).Local().Format(i18n.T("2006-01-02 15:04"))})
 		}
 
 	case TabLocal:
 		if len(m.localVis) == 0 || m.localCur >= len(m.localVis) {
 			if m.localErr != "" {
-				d.title = "Erro"
+				d.title = i18n.T("Error##stage")
 				d.note, d.noteErr = []string{m.localErr}, true
 			}
 			return d
@@ -289,10 +290,10 @@ func (m *Model) focusInfo() inspectorData {
 		d.title = e.Name
 		d.path = e.Path
 		if e.IsDir {
-			d.kind = "PASTA LOCAL"
+			d.kind = i18n.T("LOCAL FOLDER")
 		} else {
 			d.kind = kindForFile(e.Name)
-			d.fields = append(d.fields, [2]string{"Tamanho", transfer.FormatBytes(e.Size)})
+			d.fields = append(d.fields, [2]string{i18n.T("Size"), transfer.FormatBytes(e.Size)})
 		}
 
 	case TabTransfers:
@@ -321,18 +322,18 @@ func (m *Model) focusInfo() inspectorData {
 		d.progress = pct
 		d.progColor = d.kindColor
 		d.fields = append(d.fields,
-			[2]string{"Dados", fmt.Sprintf("%s / %s", transfer.FormatBytes(snap.DoneBytes), transfer.FormatBytes(snap.TotalBytes))},
-			[2]string{"Arquivos", fmt.Sprintf("%d / %d", snap.DoneFiles, snap.TotalFiles)},
+			[2]string{i18n.T("Data"), fmt.Sprintf("%s / %s", transfer.FormatBytes(snap.DoneBytes), transfer.FormatBytes(snap.TotalBytes))},
+			[2]string{i18n.T("Files"), fmt.Sprintf("%d / %d", snap.DoneFiles, snap.TotalFiles)},
 		)
 		if !isDone && !isIdle {
-			d.fields = append(d.fields, [2]string{"Velocidade", speed}, [2]string{"ETA", transfer.FormatDuration(snap.ETA)})
+			d.fields = append(d.fields, [2]string{i18n.T("Speed"), speed}, [2]string{"ETA", transfer.FormatDuration(snap.ETA)})
 		}
 		d.fields = append(d.fields,
-			[2]string{"Tempo", transfer.FormatElapsed(snap.Elapsed)},
-			[2]string{"Média", transfer.FormatSpeed(snap.AvgSpeedBPS)},
+			[2]string{i18n.T("Time"), transfer.FormatElapsed(snap.Elapsed)},
+			[2]string{i18n.T("Average"), transfer.FormatSpeed(snap.AvgSpeedBPS)},
 		)
 		if snap.ActiveWorkers > 0 && !isDone {
-			d.fields = append(d.fields, [2]string{"Conexões", fmt.Sprintf("%d", snap.ActiveWorkers)})
+			d.fields = append(d.fields, [2]string{i18n.T("Connections"), fmt.Sprintf("%d", snap.ActiveWorkers)})
 		}
 		if snap.CurrentFile != "" && !isDone {
 			d.path = snap.CurrentFile
@@ -363,12 +364,12 @@ func (m *Model) focusInfo() inspectorData {
 		d.title = r.label
 		d.kind = r.key
 		d.kindColor = colorDim
-		d.fields = append(d.fields, [2]string{"Valor", r.value})
+		d.fields = append(d.fields, [2]string{i18n.T("Value"), r.value})
 		if r.desc != "" {
 			d.note = []string{r.desc}
 		}
 		if r.key == "default_password" {
-			d.note = append(d.note, "A variável ANICLI_PASSWORD sobrepõe esta senha.")
+			d.note = append(d.note, i18n.T("The variable ANICLI_PASSWORD wins over this password."))
 		}
 	}
 	return d

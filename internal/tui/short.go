@@ -9,7 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// The episodes of a season begin alike ("[Grupo] Nome do anime - 01 [BD…"), so
+// The episodes of a season begin alike ("[Group] Name of the anime - 01 [BD…"), so
 // that on a phone, where only the beginning fits, all of them would look the
 // same. A name of which no more would be seen than what another one beside it
 // begins with too loses that instead of its end.

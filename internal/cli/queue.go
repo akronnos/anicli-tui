@@ -16,6 +16,7 @@ import (
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/queue"
 	"anicli-tui/internal/transfer"
@@ -23,19 +24,20 @@ import (
 
 func newQueueCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "fila",
-		Aliases: []string{"queue"},
-		Short:   "Mostra e roda as transferências que ficaram pela metade",
-		Long: "A TUI guarda cada transferência até ela terminar (menos as do mux). Se você\n" +
-			"fecha a TUI antes, elas ficam aqui: a próxima TUI pergunta se quer retomá-las,\n" +
-			"ou você roda daqui, sem a TUI (no tmux, no Termux, num servidor). Elas continuam\n" +
-			"de onde pararam: o que já foi feito é pulado.\n\n" +
-			"  anicli fila          lista\n" +
-			"  anicli fila run      roda as que nenhum aniCLI aberto está rodando\n" +
-			"  anicli fila rm 2     tira a 2ª (all: todas as que ninguém está rodando)\n\n" +
-			"As que falham pela rede ou pelo remoto são tentadas de novo depois de 1, 5 e\n" +
-			"15 min. As que não cabem no disco nem começam: com --what-fits vem o que couber.\n" +
-			"Senhas nunca são guardadas: as digitadas na hora são pedidas de novo.",
+		Use:   "queue",
+		Short: i18n.T("Show and run the transfers that were left unfinished"),
+		Long: i18n.T(`The TUI keeps each transfer until it ends (but those of mux). If you close the TUI before
+that, they are here: the next TUI asks whether to resume them, or you run them from here,
+without the TUI (in tmux, in Termux, on a server). They go on from where they stopped:
+what was done is skipped.
+
+  anicli queue          the list
+  anicli queue run      runs those that no open aniCLI is running
+  anicli queue rm 2     takes the 2nd off (all: all that nobody is running)
+
+Those that fail because of the network or the remote are tried again after 1, 5 and
+15 min. Those that don't fit on the disk don't even start: --what-fits brings what does.
+Passwords are never kept: those that were typed in are asked for again.`),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			q, err := queue.Open()
@@ -49,7 +51,7 @@ func newQueueCmd() *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 			if len(jobs) == 0 {
-				fmt.Fprintln(out, "Nenhuma transferência na fila.")
+				fmt.Fprintln(out, i18n.T("No transfer in the queue."))
 				return nil
 			}
 			for i, j := range jobs {
@@ -61,18 +63,18 @@ func newQueueCmd() *cobra.Command {
 	var askPassword, passwordStdin, whatFits bool
 	run := &cobra.Command{
 		Use:   "run",
-		Short: "Roda as transferências que ficaram pela metade, uma de cada vez",
+		Short: i18n.T("Run the transfers that were left unfinished, one at a time"),
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runQueue(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), askPassword, passwordStdin, whatFits)
 		},
 	}
-	run.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha dos .tar.enc, mesmo com a padrão")
-	run.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha dos .tar.enc do stdin")
-	run.Flags().BoolVar(&whatFits, "what-fits", false, whatFitsUsage)
+	run.Flags().BoolVar(&askPassword, "ask-password", false, i18n.T("Ask for the password of the .tar.enc, even if there is a default one"))
+	run.Flags().BoolVar(&passwordStdin, "password-stdin", false, i18n.T("Read the password of the .tar.enc from stdin"))
+	run.Flags().BoolVar(&whatFits, "what-fits", false, i18n.T(whatFitsUsage))
 	rm := &cobra.Command{
 		Use:   "rm <n|all>",
-		Short: "Tira transferências da fila",
+		Short: i18n.T("Take transfers off the queue"),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			q, err := queue.Open()
@@ -91,10 +93,10 @@ func newQueueCmd() *cobra.Command {
 			} else {
 				n, err := strconv.Atoi(args[0])
 				if err != nil || n < 1 || n > len(all) {
-					return fmt.Errorf("%q não está na lista (veja `anicli fila`)", args[0])
+					return i18n.Errorf("%q isn't on the list (see `anicli queue`)", args[0])
 				}
 				if q.Busy(all[n-1]) {
-					return fmt.Errorf("%s está rodando em outro aniCLI: cancele lá", all[n-1].Label)
+					return i18n.Errorf("%s is running in another aniCLI: cancel it there", all[n-1].Label)
 				}
 				drop = []queue.Job{all[n-1]}
 			}
@@ -102,10 +104,10 @@ func newQueueCmd() *cobra.Command {
 				if err := q.Remove(j.ID); err != nil {
 					return err
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "Tirada: %s\n", j.Label)
+				i18n.Fprintf(cmd.OutOrStdout(), "Taken off: %s\n", j.Label)
 			}
 			if len(drop) == 0 {
-				fmt.Fprintln(cmd.OutOrStdout(), "Nada a tirar.")
+				fmt.Fprintln(cmd.OutOrStdout(), i18n.T("Nothing to take off."))
 			}
 			return nil
 		},
@@ -117,17 +119,17 @@ func newQueueCmd() *cobra.Command {
 func queueState(q *queue.Store, j queue.Job) string {
 	switch {
 	case q.Busy(j):
-		return "Rodando em outro aniCLI aberto"
+		return i18n.T("Running in another open aniCLI")
 	case j.Failed() && j.Retry:
-		return fmt.Sprintf("Falhou %d vez(es): %s (anicli fila run tenta de novo)", j.Attempts, j.Error)
+		return i18n.F("Failed %d time(s): %s (anicli queue run tries again)", j.Attempts, j.Error)
 	case j.NoRoom:
-		return "Falhou: " + j.Error + " (anicli fila run --what-fits traz o que couber)"
+		return i18n.F("Failed: %s (anicli queue run --what-fits brings what fits)", j.Error)
 	case j.Gone:
-		return "Falhou: " + j.Error + " (com ele ligado, anicli fila run tenta de novo; se a pasta foi mesmo esvaziada, anicli backup copy --anew)"
+		return i18n.F("Failed: %s (with it connected, anicli queue run tries again; if the folder really was emptied, anicli backup copy --anew)", j.Error)
 	case j.Failed():
-		return "Falhou: " + j.Error
+		return i18n.F("Failed: %s", j.Error)
 	}
-	return "Ficou pela metade"
+	return i18n.T("Left unfinished")
 }
 
 // runQueue runs the jobs no running aniCLI has, in their order, trying
@@ -151,7 +153,7 @@ func runQueue(ctx context.Context, out, errOut io.Writer, askPassword, passwordS
 		return err
 	}
 	if len(jobs) == 0 {
-		fmt.Fprintln(out, "Nada a rodar: a fila está vazia ou com outro aniCLI.")
+		fmt.Fprintln(out, i18n.T("Nothing to run: the queue is empty, or another aniCLI has it."))
 		return nil
 	}
 	settings, err := config.Load()
@@ -169,7 +171,7 @@ func runQueue(ctx context.Context, out, errOut io.Writer, askPassword, passwordS
 			typed, err = config.ResolvePassword(settings, config.PasswordOptions{
 				AskInteractive: !passwordStdin,
 				FromStdin:      passwordStdin,
-				PromptLabel:    "Senha do contêiner (.tar.enc) dessas transferências",
+				PromptLabel:    i18n.T("Password of the container (.tar.enc) of these transfers"),
 				Stderr:         errOut,
 			})
 			if err != nil {
@@ -190,7 +192,7 @@ func runQueue(ctx context.Context, out, errOut io.Writer, askPassword, passwordS
 	if len(anitsuTargets) > 0 {
 		c, _, cerr := requireClientForTargets(ctx, anitsuTargets)
 		if cerr != nil {
-			fmt.Fprintf(errOut, "Aviso: %v\n", cerr)
+			i18n.Fprintf(errOut, "Warning: %v\n", cerr)
 		}
 		client = c
 	}
@@ -216,7 +218,7 @@ func runQueue(ctx context.Context, out, errOut io.Writer, askPassword, passwordS
 			}
 		}
 		if wait := time.Until(at); wait > 0 {
-			fmt.Fprintf(errOut, "Esperando %s para tentar %s de novo…\n", wait.Round(time.Second), pending[next].job.Label)
+			i18n.Fprintf(errOut, "Waiting %s to try %s again…\n", wait.Round(time.Second), pending[next].job.Label)
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -240,7 +242,7 @@ func runQueue(ctx context.Context, out, errOut io.Writer, askPassword, passwordS
 		err := queue.Run(ctx, j, queue.Env{Client: client, Settings: settings, Password: pass, SourcePassword: cmp.Or(found, typed), Aside: aside}, tracker)
 		renderer.Finish(tracker.Snapshot())
 		if ctx.Err() != nil {
-			fmt.Fprintln(errOut, "Interrompida: fica na fila.")
+			fmt.Fprintln(errOut, i18n.T("Interrupted: it stays in the queue."))
 			return ctx.Err()
 		}
 		if err == nil {
@@ -253,7 +255,7 @@ func runQueue(ctx context.Context, out, errOut io.Writer, askPassword, passwordS
 			continue
 		}
 		if errors.Is(err, archive.ErrAside) {
-			fmt.Fprintf(out, "… %s: %v, e continua depois\n", j.Label, err)
+			i18n.Fprintf(out, "… %s: %v, and goes on later\n", j.Label, err)
 			pending = append(pending, item{job: j, after: time.Now()})
 			continue
 		}
@@ -262,20 +264,20 @@ func runQueue(ctx context.Context, out, errOut io.Writer, askPassword, passwordS
 			k.Attempts, k.Error, k.Retry, k.NoRoom, k.Gone = j.Attempts, j.Error, j.Retry, j.NoRoom, j.Gone
 		})
 		if d, ok := queue.RetryIn(j); ok {
-			fmt.Fprintf(out, "✗ %s: %v · nova tentativa em %s (%d de %d)\n", j.Label, err, d, j.Attempts, len(queue.Delays))
+			i18n.Fprintf(out, "✗ %s: %v · next try in %s (%d of %d)\n", j.Label, err, d, j.Attempts, len(queue.Delays))
 			pending = append(pending, item{job: j, after: time.Now().Add(d)})
 			continue
 		}
 		failed++
-		hint := "fica na fila"
+		hint := i18n.T("it stays in the queue")
 		if j.NoRoom && !j.WhatFits {
-			hint += "; --what-fits traz o que couber"
+			hint += i18n.T("; --what-fits brings what fits")
 		}
 		fmt.Fprintf(out, "✗ %s: %v (%s)\n", j.Label, err, hint)
 		ring(ctx, err)
 	}
 	if failed > 0 {
-		return fmt.Errorf("%d transferência(s) falharam e ficaram na fila: %s", failed, "veja `anicli fila`")
+		return i18n.Errorf("%d transfer(s) failed and stayed in the queue: %s", failed, i18n.T("see `anicli queue`"))
 	}
 	return nil
 }

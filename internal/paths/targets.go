@@ -6,6 +6,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"anicli-tui/internal/i18n"
 )
 
 // TargetKind identifies the origin of a selectable/transferable entry.
@@ -569,7 +571,7 @@ func FormatTargetDisplay(raw string) (badge, label, detail string) {
 		if base == "" || base == "." {
 			base = pt.DirPath
 		}
-		badge, label, detail = "[Pasta]", base, "Nova pasta -> "+pt.DirPath
+		badge, label, detail = i18n.T("[Folder]"), base, i18n.F("New folder -> %s", pt.DirPath)
 	default:
 		clean := strings.TrimRight(pt.AnitsuPath, "/")
 		segs := SplitRemote(pt.AnitsuPath)

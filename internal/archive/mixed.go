@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -18,6 +17,7 @@ import (
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
@@ -168,7 +168,7 @@ func sanitizeArchiveRelPath(raw string) (string, error) {
 		}
 	}
 	if len(out) == 0 {
-		return "", fmt.Errorf("caminho de entrada inválido no contêiner: %q", raw)
+		return "", i18n.Errorf("invalid entry path in the container: %q", raw)
 	}
 	return strings.Join(out, "/"), nil
 }
@@ -207,7 +207,7 @@ func buildZeroDiskRemoteStreamItems(
 					RcloneFlags: opts.RcloneFlags,
 					OnEntry: func(count int, _ crypto.TarEntryMeta) {
 						if tracker != nil {
-							tracker.SetActivity(fmt.Sprintf("Lendo índice: %d arquivo(s)…", count))
+							tracker.SetActivity(i18n.F("Reading index: %d file(s)…", count))
 						}
 					},
 				},
@@ -215,7 +215,7 @@ func buildZeroDiskRemoteStreamItems(
 				OnPeek: func() {
 					if tracker != nil {
 						_, archName := SplitRemoteParent(grp.Archive)
-						tracker.SetStage(transfer.StageScanning, fmt.Sprintf("Lendo índice de %s…", nonEmptyArchiveSel(archName)))
+						tracker.SetStage(transfer.StageScanning, i18n.F("Reading the index of %s…", nonEmptyArchiveSel(archName)))
 					}
 				},
 			})
@@ -263,7 +263,7 @@ func (grp archiveSelectGroup) items(idx *ArchiveIndex) ([]chosenEntry, error) {
 	}
 	matched := FilterEntries(idx.Entries, sel)
 	if len(matched) == 0 {
-		return nil, errors.New("nenhum arquivo no contêiner corresponde à seleção informada")
+		return nil, i18n.Error("no file in the container matches the given selection")
 	}
 	slices.SortFunc(matched, compareReadOrder)
 
@@ -513,10 +513,10 @@ func resolveAnitsuMixedPlan(
 		return paths.Plan{}, nil
 	}
 	if client == nil {
-		return paths.Plan{}, errors.New("cliente Anitsu não autenticado")
+		return paths.Plan{}, i18n.Error("the Anitsu client isn't signed in")
 	}
 	if tracker != nil {
-		tracker.SetStage(transfer.StageScanning, "Mapeando arquivos no Anitsu...")
+		tracker.SetStage(transfer.StageScanning, i18n.T("Mapping files on Anitsu..."))
 	}
 
 	var plainPaths []string
@@ -537,14 +537,14 @@ func resolveAnitsuMixedPlan(
 	if len(plainPaths) > 0 {
 		files, err := client.ResolveTargets(ctx, plainPaths, func(n int) {
 			if tracker != nil {
-				tracker.SetStage(transfer.StageScanning, fmt.Sprintf("%d itens encontrados...", n))
+				tracker.SetStage(transfer.StageScanning, i18n.F("%d items found...", n))
 			}
 		})
 		if err != nil {
 			return paths.Plan{}, err
 		}
 		if len(files) == 0 {
-			return paths.Plan{}, errors.New("nenhum arquivo encontrado no Anitsu")
+			return paths.Plan{}, i18n.Error("no file found on Anitsu")
 		}
 		plan = transfer.BuildPlanWithExtras(ctx, files, transfer.PlanExtrasOptions{
 			Client:        client,
@@ -562,14 +562,14 @@ func resolveAnitsuMixedPlan(
 	for _, ot := range overrideTargets {
 		files, err := client.ResolveTargets(ctx, []string{ot.AnitsuPath}, func(n int) {
 			if tracker != nil {
-				tracker.SetStage(transfer.StageScanning, fmt.Sprintf("%d itens encontrados...", n))
+				tracker.SetStage(transfer.StageScanning, i18n.F("%d items found...", n))
 			}
 		})
 		if err != nil {
 			return paths.Plan{}, err
 		}
 		if len(files) == 0 {
-			return paths.Plan{}, fmt.Errorf("nenhum arquivo encontrado no Anitsu (%s)", ot.AnitsuPath)
+			return paths.Plan{}, i18n.Errorf("no file found on Anitsu (%s)", ot.AnitsuPath)
 		}
 		for _, rf := range files {
 			rel := paths.RebaseRelPathWithOverride(rf.RemotePath, ot.AnitsuPath, ot.DestOverride)
@@ -624,7 +624,7 @@ func resolveAnitsuMixedPlan(
 	}
 
 	if len(plan.Items) == 0 {
-		return paths.Plan{}, errors.New("nenhum arquivo encontrado no Anitsu")
+		return paths.Plan{}, i18n.Error("no file found on Anitsu")
 	}
 	paths.SortPlanned(plan.Items)
 	if plan.CommonDirName == "" {
@@ -794,7 +794,7 @@ func stageRemoteArchiveGroups(
 		if grp.DestOverride != "" && grp.FullArchive {
 			subStage, err := os.MkdirTemp(destDir, ".anicli-remote-stage-")
 			if err != nil {
-				return nil, nil, nil, fmt.Errorf("criar pasta temporária de restauração: %w", err)
+				return nil, nil, nil, i18n.Errorf("create temporary folder for the restore: %w", err)
 			}
 			ropts.DestDir = subStage
 			ropts.Force = true
@@ -914,7 +914,7 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 	tg := paths.PartitionAllTargets(rawTargets)
 	anitsuPaths, localPaths, remotePartials, nyaaTargets, emptyDirs := tg.Anitsu, tg.Locals, tg.Remotes, tg.Nyaas, tg.EmptyDirs
 	if len(anitsuPaths) == 0 && len(localPaths) == 0 && len(remotePartials) == 0 && len(nyaaTargets) == 0 && len(emptyDirs) == 0 {
-		return errors.New("nenhum alvo válido para download")
+		return i18n.Error("no valid target to download")
 	}
 
 	destDir := strings.TrimSpace(opts.DestDir)
@@ -973,9 +973,9 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 		}
 		if wantsExtras {
 			extraFiles, extraBytes := downloadPlanExtrasLocal(ctx, destDir, remoteRoots, remoteHints, remotePaths, client, opts.Catalog, opts.IncludeCovers, opts.IncludeOST, opts.Threads, tracker)
-			msg := fmt.Sprintf("Restauração remota concluída")
+			msg := i18n.F("Remote restore done")
 			if extraFiles > 0 {
-				msg = fmt.Sprintf("Restauração remota concluída (+%d capa/OST, %s)", extraFiles, transfer.FormatBytes(extraBytes))
+				msg = i18n.F("Remote restore done (+%d cover/OST, %s)", extraFiles, transfer.FormatBytes(extraBytes))
 			}
 			tracker.SetStage(transfer.StageDone, msg)
 		}
@@ -987,7 +987,7 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 			tracker.SetError(err)
 			return err
 		}
-		tracker.SetStage(transfer.StageDone, fmt.Sprintf("%d pasta(s) criada(s)", len(emptyDirs)))
+		tracker.SetStage(transfer.StageDone, i18n.F("%d folder(s) created", len(emptyDirs)))
 		return nil
 	}
 
@@ -1039,9 +1039,9 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 			}
 			if wantsExtras {
 				extraFiles, extraBytes := downloadPlanExtrasLocal(ctx, destDir, remoteRoots, remoteHints, remotePaths, client, opts.Catalog, opts.IncludeCovers, opts.IncludeOST, opts.Threads, tracker)
-				msg := "Restauração remota concluída"
+				msg := i18n.T("Remote restore done")
 				if extraFiles > 0 {
-					msg = fmt.Sprintf("Restauração remota concluída (+%d capa/OST, %s)", extraFiles, transfer.FormatBytes(extraBytes))
+					msg = i18n.F("Remote restore done (+%d cover/OST, %s)", extraFiles, transfer.FormatBytes(extraBytes))
 				}
 				tracker.SetStage(transfer.StageDone, msg)
 			}
@@ -1129,10 +1129,10 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 			if err := nyaaPrep.FinishAndCleanup(ctx, tracker); err != nil {
 				return err
 			}
-			tracker.SetStage(transfer.StageDone, fmt.Sprintf("Nada a baixar: %d arquivo(s) torrent já estão em %s", len(nyaaPrep.Skipped), destDir))
+			tracker.SetStage(transfer.StageDone, i18n.F("Nothing to download: %d torrent file(s) are already in %s", len(nyaaPrep.Skipped), destDir))
 			return nil
 		}
-		err := errors.New("nenhum arquivo encontrado nos alvos selecionados")
+		err := i18n.Error("no file found in the selected targets")
 		tracker.SetError(err)
 		return err
 	}
@@ -1215,7 +1215,7 @@ func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string
 				after = append(after, cleanup)
 			}
 			if errors.Is(err, context.Canceled) {
-				tracker.SetStage(transfer.StageCancelled, "Transmissão cancelada")
+				tracker.SetStage(transfer.StageCancelled, i18n.T("Stream cancelled"))
 			} else if err != nil {
 				tracker.SetError(err)
 			}
@@ -1320,7 +1320,7 @@ func planMixed(ctx context.Context, client *anitsu.Client, rawTargets []string, 
 	tg := paths.PartitionAllTargets(rawTargets)
 	anitsuPaths, localPaths, remotePartials, nyaaTargets, emptyDirs := tg.Anitsu, tg.Locals, tg.Remotes, tg.Nyaas, tg.EmptyDirs
 	if len(anitsuPaths) == 0 && len(localPaths) == 0 && len(remotePartials) == 0 && len(nyaaTargets) == 0 && len(emptyDirs) == 0 {
-		return paths.Plan{}, errors.New("nenhum alvo válido para transmissão")
+		return paths.Plan{}, i18n.Error("no valid target to stream")
 	}
 	tracker := opts.Tracker
 	fail := func(err error) (paths.Plan, error) {
@@ -1420,7 +1420,7 @@ func planMixed(ctx context.Context, client *anitsu.Client, rawTargets []string, 
 		}
 	}
 	if len(combined.Items) == 0 {
-		return fail(errors.New("nenhum arquivo encontrado nos alvos selecionados"))
+		return fail(i18n.Error("no file found in the selected targets"))
 	}
 	if combined.CommonDirName == "" && strings.TrimSpace(opts.ContainerName) == "" {
 		opts.ContainerName = "Selecao-Combinada"
@@ -1445,7 +1445,7 @@ func ComputeMixedSize(
 
 	if len(anitsuPaths) > 0 {
 		if client == nil {
-			return inspect.SizeSummary{}, errors.New("cliente Anitsu não autenticado")
+			return inspect.SizeSummary{}, i18n.Error("the Anitsu client isn't signed in")
 		}
 		rf, err := client.ResolveTargets(ctx, anitsuPaths, nil)
 		if err != nil {
@@ -1474,7 +1474,7 @@ func ComputeMixedSize(
 		}
 		if idx == nil {
 			if remotePass == "" {
-				return inspect.SizeSummary{}, fmt.Errorf("informe a senha ou abra %s no Remoto primeiro para calcular tamanho", grp.Archive)
+				return inspect.SizeSummary{}, i18n.Errorf("give the password, or open %s in Remote first, to compute its size", grp.Archive)
 			}
 			var perr error
 			idx, perr = Peek(ctx, grp.Archive, PeekOptions{

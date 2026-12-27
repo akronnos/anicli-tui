@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -23,6 +22,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 )
 
@@ -154,11 +154,11 @@ func FetchFrom(ctx context.Context, workerBase string, onProgress func(done, tot
 		req.Header.Set("User-Agent", "AniCLI/1.0")
 		resp, err := hc.Do(req)
 		if err != nil {
-			return nil, fmt.Errorf("buscar catálogo: %w", err)
+			return nil, i18n.Errorf("fetch catalog: %w", err)
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			_ = resp.Body.Close()
-			return nil, fmt.Errorf("catálogo: HTTP %d", resp.StatusCode)
+			return nil, i18n.Errorf("catalog: HTTP %d", resp.StatusCode)
 		}
 		var body struct {
 			Total  int              `json:"total"`
@@ -167,7 +167,7 @@ func FetchFrom(ctx context.Context, workerBase string, onProgress func(done, tot
 		err = json.NewDecoder(resp.Body).Decode(&body)
 		_ = resp.Body.Close()
 		if err != nil {
-			return nil, fmt.Errorf("decodificar catálogo: %w", err)
+			return nil, i18n.Errorf("decode catalog: %w", err)
 		}
 		if len(body.Animes) == 0 {
 			break
@@ -246,7 +246,7 @@ func FetchFrom(ctx context.Context, workerBase string, onProgress func(done, tot
 		}
 	}
 	if len(out) == 0 {
-		return nil, errors.New("catálogo vazio")
+		return nil, i18n.Error("empty catalog")
 	}
 	_ = saveSynopses(synopses)
 	_ = SaveCache(out)
@@ -474,7 +474,7 @@ func CoverFilename(imageURL string) string {
 // FetchCoverBytes downloads a cover image (using local cache first).
 func FetchCoverBytes(ctx context.Context, entry Entry) ([]byte, string, error) {
 	if strings.TrimSpace(entry.Image) == "" {
-		return nil, "", errors.New("anime sem URL de capa no catálogo")
+		return nil, "", i18n.Error("the anime has no cover URL in the catalog")
 	}
 	filename := CoverFilename(entry.Image)
 	cacheFile := filepath.Join(config.CoversCacheDir(), fmt.Sprintf("%d%s", entry.ID, path.Ext(filename)))
@@ -531,7 +531,7 @@ func FetchCoverBytesLarge(ctx context.Context, entry Entry) ([]byte, string, err
 // a hash of the URL so it never collides with catalog IDs.
 func FetchImageURL(ctx context.Context, imageURL string) ([]byte, error) {
 	if strings.TrimSpace(imageURL) == "" {
-		return nil, errors.New("URL de capa vazia")
+		return nil, i18n.Error("empty cover URL")
 	}
 	sum := sha256.Sum256([]byte(imageURL))
 	name := "url-" + hex.EncodeToString(sum[:10]) + path.Ext(CoverFilename(imageURL))
@@ -570,18 +570,18 @@ func fetchImageCached(ctx context.Context, imageURL, cacheFile string) ([]byte, 
 	req.Header.Set("User-Agent", "AniCLI/1.0")
 	resp, err := imageClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("baixar capa: %w", err)
+		return nil, i18n.Errorf("download cover: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("capa HTTP %d", resp.StatusCode)
+		return nil, i18n.Errorf("cover HTTP %d", resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 20*1024*1024))
 	if err != nil {
-		return nil, fmt.Errorf("ler capa: %w", err)
+		return nil, i18n.Errorf("read cover: %w", err)
 	}
 	if len(data) == 0 {
-		return nil, errors.New("capa vazia")
+		return nil, i18n.Error("empty cover")
 	}
 	writeCacheAtomic(cacheFile, data)
 	return data, nil

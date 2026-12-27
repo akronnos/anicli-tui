@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 )
 
 const (
@@ -25,10 +26,10 @@ const (
 )
 
 var (
-	ErrNoSession = errors.New("nenhuma conta MyAnimeList conectada (execute `anicli mal login`)")
-	ErrNoClient  = errors.New("MAL Client ID não configurado (crie grátis em https://myanimelist.net/apiconfig)")
-	ErrTimeout   = errors.New("tempo limite de login no MAL excedido")
-	ErrDenied    = errors.New("autorização recusada pelo MyAnimeList")
+	ErrNoSession = i18n.Error("no MyAnimeList account is connected (run `anicli mal login`)")
+	ErrNoClient  = i18n.Error("no MAL Client ID is set (create one for free at https://myanimelist.net/apiconfig)")
+	ErrTimeout   = i18n.Error("MAL login timed out")
+	ErrDenied    = i18n.Error("authorization refused by MyAnimeList")
 )
 
 type Token struct {
@@ -56,11 +57,11 @@ func (t Token) NeedsRefresh(nowUnix int64) bool {
 func GeneratePKCE() (verifier, state string, err error) {
 	vRaw := make([]byte, 48)
 	if _, err = rand.Read(vRaw); err != nil {
-		return "", "", fmt.Errorf("gerar PKCE MAL: %w", err)
+		return "", "", i18n.Errorf("create MAL PKCE: %w", err)
 	}
 	sRaw := make([]byte, 18)
 	if _, err = rand.Read(sRaw); err != nil {
-		return "", "", fmt.Errorf("gerar state MAL: %w", err)
+		return "", "", i18n.Errorf("create MAL state: %w", err)
 	}
 	return base64.RawURLEncoding.EncodeToString(vRaw), base64.RawURLEncoding.EncodeToString(sRaw), nil
 }
@@ -90,7 +91,7 @@ func AuthorizeURL(oauthBase, clientID, redirectURI, verifier, state string) stri
 func ExtractCodeFromInput(raw string) (code, state string, err error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return "", "", errors.New("entrada vazia")
+		return "", "", i18n.Error("nothing was entered")
 	}
 	if strings.Contains(s, "://") || strings.Contains(s, "code=") || strings.Contains(s, "error=") {
 		target := s
@@ -105,7 +106,7 @@ func ExtractCodeFromInput(raw string) (code, state string, err error) {
 		}
 		u, perr := url.Parse(target)
 		if perr != nil {
-			return "", "", fmt.Errorf("URL de retorno MAL inválida: %w", perr)
+			return "", "", i18n.Errorf("invalid MAL return URL: %w", perr)
 		}
 		q := u.Query()
 		if e := q.Get("error"); e != "" {
@@ -120,7 +121,7 @@ func ExtractCodeFromInput(raw string) (code, state string, err error) {
 		}
 		c := strings.TrimSpace(q.Get("code"))
 		if c == "" {
-			return "", "", errors.New("parâmetro `code` não encontrado na URL informada")
+			return "", "", i18n.Error("no `code` parameter in that URL")
 		}
 		return c, strings.TrimSpace(q.Get("state")), nil
 	}
@@ -143,7 +144,7 @@ func StartCallbackServer(redirectURI, expectedState string) (*CallbackServer, er
 	}
 	u, err := url.Parse(redirectURI)
 	if err != nil {
-		return nil, fmt.Errorf("redirect_uri inválida: %w", err)
+		return nil, i18n.Errorf("invalid redirect_uri: %w", err)
 	}
 	port := u.Port()
 	if port == "" {
@@ -156,7 +157,7 @@ func StartCallbackServer(redirectURI, expectedState string) (*CallbackServer, er
 
 	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
 	if err != nil {
-		return nil, fmt.Errorf("porta %s ocupada (cole a URL de retorno manualmente)", port)
+		return nil, i18n.Errorf("port %s is taken (paste the return URL by hand)", port)
 	}
 	cs := &CallbackServer{
 		listener: ln,
@@ -167,7 +168,7 @@ func StartCallbackServer(redirectURI, expectedState string) (*CallbackServer, er
 	mux.HandleFunc(cbPath, func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		if e := q.Get("error"); e != "" {
-			writeMALCallbackHTML(w, http.StatusOK, "Autorização MyAnimeList cancelada. Volte ao aniCLI.")
+			writeMALCallbackHTML(w, http.StatusOK, i18n.T("MyAnimeList authorization cancelled. Go back to aniCLI."))
 			select {
 			case cs.errCh <- fmt.Errorf("%w: %s", ErrDenied, e):
 			default:
@@ -175,22 +176,22 @@ func StartCallbackServer(redirectURI, expectedState string) (*CallbackServer, er
 			return
 		}
 		if expectedState != "" && q.Get("state") != "" && q.Get("state") != expectedState {
-			writeMALCallbackHTML(w, http.StatusBadRequest, "State OAuth inválido.")
+			writeMALCallbackHTML(w, http.StatusBadRequest, i18n.T("Invalid OAuth state."))
 			return
 		}
 		code := strings.TrimSpace(q.Get("code"))
 		if code == "" {
-			writeMALCallbackHTML(w, http.StatusBadRequest, "Callback MAL sem código de autorização.")
+			writeMALCallbackHTML(w, http.StatusBadRequest, i18n.T("MAL callback without an authorization code."))
 			return
 		}
-		writeMALCallbackHTML(w, http.StatusOK, "MyAnimeList conectado com sucesso! Pode fechar esta aba e voltar ao aniCLI.")
+		writeMALCallbackHTML(w, http.StatusOK, i18n.T("MyAnimeList connected! You can close this tab and go back to aniCLI."))
 		select {
 		case cs.codeCh <- code:
 		default:
 		}
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeMALCallbackHTML(w, http.StatusNotFound, "Rota de callback MAL não encontrada.")
+		writeMALCallbackHTML(w, http.StatusNotFound, i18n.T("MAL callback route not found."))
 	})
 	cs.server = &http.Server{
 		Handler:           mux,
@@ -246,7 +247,7 @@ func RefreshToken(ctx context.Context, oauthBase, clientID, clientSecret string,
 		oauthBase = DefaultOAuthBase
 	}
 	if strings.TrimSpace(old.RefreshToken) == "" {
-		return Token{}, errors.New("sessão MAL sem refresh_token")
+		return Token{}, i18n.Error("MAL session without refresh_token")
 	}
 	form := url.Values{}
 	form.Set("client_id", strings.TrimSpace(clientID))
@@ -283,7 +284,7 @@ func postTokenForm(ctx context.Context, endpoint string, form url.Values) (Token
 	hc := &http.Client{Timeout: 30 * time.Second}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return Token{}, fmt.Errorf("falha de rede OAuth MAL: %w", err)
+		return Token{}, i18n.Errorf("network failure in MAL OAuth: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -305,15 +306,15 @@ func postTokenForm(ctx context.Context, endpoint string, form url.Values) (Token
 		if detail == "" {
 			detail = fmt.Sprintf("HTTP %d", resp.StatusCode)
 		}
-		return Token{}, fmt.Errorf("OAuth MAL recusado: %s", detail)
+		return Token{}, i18n.Errorf("MAL OAuth refused: %s", detail)
 	}
 
 	var tok Token
 	if err := json.Unmarshal(raw, &tok); err != nil {
-		return Token{}, fmt.Errorf("decodificar token MAL: %w", err)
+		return Token{}, i18n.Errorf("decode MAL token: %w", err)
 	}
 	if tok.AccessToken == "" {
-		return Token{}, errors.New("resposta OAuth MAL sem access_token")
+		return Token{}, i18n.Error("MAL OAuth answer without access_token")
 	}
 	if tok.ExpiresIn <= 0 {
 		tok.ExpiresIn = 3600
@@ -325,7 +326,7 @@ func postTokenForm(ctx context.Context, endpoint string, form url.Values) (Token
 func SaveToken(tok Token) error {
 	data, err := json.MarshalIndent(tok, "", "  ")
 	if err != nil {
-		return fmt.Errorf("serializar sessão MAL: %w", err)
+		return i18n.Errorf("serialize MAL session: %w", err)
 	}
 	data = append(data, '\n')
 	return config.WriteFileSecure(config.MALSessionPath(), data)
@@ -337,11 +338,11 @@ func LoadToken() (Token, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return Token{}, ErrNoSession
 		}
-		return Token{}, fmt.Errorf("ler sessão MAL: %w", err)
+		return Token{}, i18n.Errorf("read MAL session: %w", err)
 	}
 	var tok Token
 	if err := json.Unmarshal(raw, &tok); err != nil {
-		return Token{}, fmt.Errorf("sessão MAL corrompida: %w", err)
+		return Token{}, i18n.Errorf("corrupted MAL session: %w", err)
 	}
 	if tok.AccessToken == "" {
 		return Token{}, ErrNoSession

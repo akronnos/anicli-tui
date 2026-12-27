@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/transfer"
 )
 
@@ -21,7 +22,7 @@ type TrackID struct {
 }
 
 func (id TrackID) describe(kind transfer.MuxTrackKind) string {
-	s := kindName(kind) + " " + nonEmpty(id.Lang, "sem idioma")
+	s := kindName(kind) + " " + nonEmpty(id.Lang, i18n.T("no language##track"))
 	if id.Title != "" {
 		s += " “" + id.Title + "”"
 	}
@@ -57,13 +58,13 @@ func (c *kindChoice) from(j *Job, kind transfer.MuxTrackKind, all []foundTrack) 
 			if !j.hasSource(kind, id.Source) {
 				continue // already noted, or a source of other episodes
 			}
-			j.note("sem " + id.describe(kind) + " neste episódio")
+			j.note(i18n.F("no %s in this episode", id.describe(kind)))
 			continue
 		}
 		out = append(out, all[i])
 	}
 	if len(out) == 0 && len(c.ids) > 0 {
-		return nil, fmt.Errorf("nenhuma das faixas de %s escolhidas existe neste episódio", kindName(kind))
+		return nil, i18n.Errorf("none of the chosen %s tracks is in this episode", kindName(kind))
 	}
 	return out, nil
 }
@@ -102,7 +103,7 @@ func (p *Plan) TrackGroups(kind transfer.MuxTrackKind) []TrackGroup {
 			if !ok {
 				i = len(out)
 				at[t.id] = i
-				g := TrackGroup{TrackID: t.id, Label: "do próprio vídeo", Codec: t.codec, Channels: t.channel}
+				g := TrackGroup{TrackID: t.id, Label: i18n.T("of the video itself"), Codec: t.codec, Channels: t.channel}
 				if n := t.id.Source; n > 0 && n <= len(p.labels[kind]) {
 					g.Label = p.labels[kind][n-1]
 				}
@@ -247,7 +248,7 @@ func (p *Plan) SelectTracks(kind transfer.MuxTrackKind, patterns []string) error
 			for _, s := range strings.Split(pat, ",") {
 				n, err := strconv.Atoi(strings.TrimSpace(s))
 				if err != nil || n < 1 || n > len(groups) {
-					return fmt.Errorf("não há faixa de %s número %s (são %d)", kindName(kind), strings.TrimSpace(s), len(groups))
+					return i18n.Errorf("there is no %s track number %s (there are %d)", kindName(kind), strings.TrimSpace(s), len(groups))
 				}
 				add(groups[n-1].TrackID)
 			}
@@ -270,11 +271,11 @@ func (p *Plan) SelectTracks(kind transfer.MuxTrackKind, patterns []string) error
 			for i, g := range groups {
 				have = append(have, fmt.Sprintf("%d. %s", i+1, g))
 			}
-			return fmt.Errorf("nenhuma faixa de %s corresponde a %q (há: %s)", kindName(kind), pat, nonEmpty(strings.Join(have, "; "), "nenhuma"))
+			return i18n.Errorf("no %s track matches %q (there are: %s)", kindName(kind), pat, nonEmpty(strings.Join(have, "; "), i18n.T("none##tracks")))
 		}
 	}
 	if len(ids) == 0 {
-		return fmt.Errorf("nenhuma faixa de %s indicada", kindName(kind))
+		return i18n.Errorf("no %s track was given", kindName(kind))
 	}
 	def := ids[0]
 	if src.Keep && len(src.Targets) > 0 {
@@ -298,7 +299,7 @@ func (g TrackGroup) matches(pattern string) bool {
 	return len(words) > 0
 }
 
-// String describes the track in short: `por “Signs” ASS (forçada)`.
+// String describes the track in short: `por “Signs” ASS (forced)`.
 func (g TrackGroup) String() string {
 	s := nonEmpty(g.Lang, "?")
 	if g.Title != "" {
@@ -319,7 +320,7 @@ func (g TrackGroup) String() string {
 		s += fmt.Sprintf(" %dch", g.Channels)
 	}
 	if g.Forced {
-		s += " (forçada)"
+		s += i18n.T(" (forced)")
 	}
 	return s
 }

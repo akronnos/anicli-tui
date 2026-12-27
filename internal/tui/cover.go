@@ -22,6 +22,7 @@ import (
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
@@ -73,7 +74,7 @@ var localCoverNames = []string{
 	"capa.jpg", "capa.jpeg", "capa.png",
 }
 
-var errNoCover = errors.New("nenhuma capa encontrada para este item")
+var errNoCover = i18n.Error("no cover found for this item")
 
 // coverRef identifies the artwork of the focused item and how to fetch it.
 type coverRef struct {
@@ -234,8 +235,8 @@ func (m *Model) coversEnabled() bool {
 	return m.settings.ShowCovers && m.cover.mode != termimg.ModeOff
 }
 
-// coverSymbols is the glyph set covers are drawn with (9 Config. › Desenho
-// das capas): all block elements unless the font needs plain half blocks.
+// coverSymbols is the glyph set covers are drawn with (9 Settings › How
+// covers are drawn): all block elements unless the font needs plain half blocks.
 func (m *Model) coverSymbols() termimg.Symbols {
 	if m.settings.CoverHalfBlocks {
 		return termimg.HalfBlocks
@@ -244,7 +245,7 @@ func (m *Model) coverSymbols() termimg.Symbols {
 }
 
 // coverProtocol is the graphics protocol covers are drawn with (9 Config. ›
-// Capas como foto): the one detected at startup unless the setting forces
+// Covers as pictures): the one detected at startup unless the setting forces
 // one or turns them off. ProtoNone draws block text.
 func (m *Model) coverProtocol() termimg.Protocol {
 	if m.cover.gfx == nil {
@@ -261,26 +262,26 @@ func (m *Model) coverProtocol() termimg.Protocol {
 	}
 }
 
-// coverGraphicsLabel describes the Capas como foto setting and its effect.
+// coverGraphicsLabel describes the Covers as pictures setting and its effect.
 func (m *Model) coverGraphicsLabel() string {
 	mode, _ := config.NormalizeCoverGraphics(m.settings.CoverGraphics)
 	switch mode {
 	case "off":
-		return "Desligado (blocos)"
+		return i18n.T("Off (blocks)")
 	case "auto":
 		switch {
 		case m.cover.detected != termimg.ProtoNone:
-			return "Automático (" + m.cover.detected.String() + ")"
+			return i18n.F("Automatic (%s)", m.cover.detected.String())
 		case m.cover.queried:
-			return "Automático (terminal sem suporte)"
+			return i18n.T("Automatic (the terminal has no support)")
 		}
-		return "Automático (reabra o app para detectar)"
+		return i18n.T("Automatic (open the app again to detect)")
 	}
 	p, _ := termimg.ParseProtocol(mode)
-	return p.String() + " (forçado)"
+	return i18n.F("%s (forced)", p.String())
 }
 
-// cycleCoverGraphics steps Capas como foto to its next value and drops the
+// cycleCoverGraphics steps Covers as pictures to its next value and drops the
 // cached covers, so they reload in the size the new mode wants.
 func (m *Model) cycleCoverGraphics() {
 	cur, _ := config.NormalizeCoverGraphics(m.settings.CoverGraphics)
@@ -735,7 +736,7 @@ func (m *Model) onCoverDebounce(msg msgCoverDebounce) tea.Cmd {
 func (m *Model) onCoverLoaded(msg msgCoverLoaded) {
 	delete(m.cover.loading, msg.key)
 	if msg.large != (m.coverProtocol() != termimg.ProtoNone) {
-		// Fetched before Capas como foto changed: load it again for the new mode.
+		// Fetched before Covers as pictures changed: load it again for the new mode.
 		if m.cover.want.key == msg.key {
 			m.cover.want = coverRef{}
 		}
@@ -1119,11 +1120,11 @@ func joinNonEmpty(sep string, parts ...string) string {
 func (m *Model) openCoverModal() {
 	switch {
 	case !m.settings.ShowCovers:
-		m.setToast("Capas desativadas — ative em 9 Config. › Exibir capas", true)
+		m.setToast(i18n.T("Covers are off — turn them on in 9 Settings › Show covers"), true)
 	case m.cover.mode == termimg.ModeOff:
-		m.setToast("Terminal sem cores 256/true color: não dá para desenhar capas", true)
+		m.setToast(i18n.T("The terminal has no 256 colours/true color: covers can't be drawn"), true)
 	case m.focusedCoverRef().key == "":
-		m.setToast("Nenhuma capa para o item em foco", true)
+		m.setToast(i18n.T("No cover for the item in focus"), true)
 	default:
 		m.cover.back, m.modal = m.modal, ModalCover
 	}
@@ -1230,9 +1231,9 @@ func (m *Model) viewCoverModal(w, h int) string {
 	if cur, total := m.focusedPosition(); total > 0 {
 		badge = fmt.Sprintf("%d/%d", cur+1, total)
 	}
-	hint := "↑↓ Anterior/próximo · Esc Fechar"
+	hint := i18n.T("↑↓ Previous/next · Esc Close")
 	if boxW < 44 {
-		hint = "↑↓ Navegar · Esc"
+		hint = i18n.T("↑↓ Navigate · Esc")
 	}
 
 	caption := func(width, maxLines int) []string {
@@ -1258,17 +1259,17 @@ func (m *Model) viewCoverModal(w, h int) string {
 	status := func() []string {
 		switch {
 		case pending:
-			return []string{styleCyan.Render(m.spin() + " Carregando capa…")}
+			return []string{styleCyan.Render(i18n.F("%s Loading cover…", m.spin()))}
 		case it != nil && it.err != nil:
 			msg := it.err.Error()
 			if errors.Is(it.err, errNoCover) {
-				msg = "Nenhuma capa encontrada para este item."
+				msg = i18n.T("No cover found for this item.")
 			}
-			return append([]string{styleAmber.Render("Capa indisponível")}, wrapStyled(styleMuted.Render(msg), innerW)...)
+			return append([]string{styleAmber.Render(i18n.T("Cover not available"))}, wrapStyled(styleMuted.Render(msg), innerW)...)
 		case it != nil && it.img != nil: // loaded, but the window is too small
-			return wrapStyled(styleMuted.Render("Aumente a janela para ver a capa."), innerW)
+			return wrapStyled(styleMuted.Render(i18n.T("Enlarge the window to see the cover.")), innerW)
 		}
-		return []string{styleMuted.Render("Sem capa para este item.")}
+		return []string{styleMuted.Render(i18n.T("No cover for this item."))}
 	}
 
 	var body []string
@@ -1287,7 +1288,7 @@ func (m *Model) viewCoverModal(w, h int) string {
 				}
 				body = append(body, left+"  "+right)
 			}
-			return m.renderModalBox(w, h, boxW, "Capa", badge, body, hint)
+			return m.renderModalBox(w, h, boxW, i18n.T("Cover"), badge, body, hint)
 		}
 	}
 	// Stacked: poster (or its status) above the caption.
@@ -1302,5 +1303,5 @@ func (m *Model) viewCoverModal(w, h int) string {
 	}
 	body = append(body, "")
 	body = append(body, text...)
-	return m.renderModalBox(w, h, boxW, "Capa", badge, body, hint)
+	return m.renderModalBox(w, h, boxW, i18n.T("Cover"), badge, body, hint)
 }

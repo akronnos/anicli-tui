@@ -3,11 +3,11 @@ package transfer
 import (
 	"bufio"
 	"encoding/binary"
-	"errors"
-	"fmt"
 	"io"
 	"math"
 	"math/bits"
+
+	"anicli-tui/internal/i18n"
 )
 
 // ffmpeg cannot keep the tracks of several inputs together: it reads on in
@@ -104,7 +104,7 @@ func joinMatroska(w io.Writer, inputs []io.Reader, order func(tracks []int) [][2
 			return over(i, err)
 		}
 		if in[i].scale != in[0].scale {
-			return fmt.Errorf("relógios diferentes no Matroska (%d e %d)", in[0].scale, in[i].scale)
+			return i18n.Errorf("different clocks in the Matroska (%d and %d)", in[0].scale, in[i].scale)
 		}
 		counts[i] = len(in[i].tracks)
 	}
@@ -155,7 +155,7 @@ func joinMatroska(w io.Writer, inputs []io.Reader, order func(tracks []int) [][2
 		rel := m.ts - start
 		number, ok := m.numbers[m.data[m.at]&0x7f]
 		if !ok || rel < math.MinInt16 {
-			return fmt.Errorf("bloco Matroska inesperado (faixa %d, %d ms)", m.data[m.at]&0x7f, m.ts)
+			return i18n.Errorf("unexpected Matroska block (track %d, %d ms)", m.data[m.at]&0x7f, m.ts)
 		}
 		m.data[m.at] = 0x80 | number
 		binary.BigEndian.PutUint16(m.data[m.at+1:], uint16(int16(rel)))
@@ -173,12 +173,12 @@ func joinMatroska(w io.Writer, inputs []io.Reader, order func(tracks []int) [][2
 
 func writeJoinedHeader(out *bufio.Writer, in []*mkvInput, order [][2]int) error {
 	if len(order) > mkvMaxTracks {
-		return fmt.Errorf("faixas demais para mesclar (%d; máximo %d)", len(order), mkvMaxTracks)
+		return i18n.Errorf("too many tracks to merge (%d; at most %d)", len(order), mkvMaxTracks)
 	}
 	var tracks, attachments, tags []byte
 	for n, t := range order {
 		if t[1] < 0 || t[1] >= len(in[t[0]].tracks) {
-			return errors.New("uma das faixas pedidas não veio da fonte")
+			return i18n.Error("one of the wanted tracks didn't come from the source")
 		}
 		entry := in[t[0]].tracks[t[1]]
 		if err := in[t[0]].renumber(entry, byte(n+1)); err != nil {
@@ -233,7 +233,7 @@ func (m *mkvInput) readHeader() error {
 			continue
 		case mkvCluster:
 			if m.tracks == nil {
-				return errors.New("Matroska sem faixas")
+				return i18n.Error("Matroska without tracks")
 			}
 			return nil
 		case mkvInfo, mkvTracks, mkvAttachments, mkvChapters, mkvTags:
@@ -300,7 +300,7 @@ func (m *mkvInput) renumber(entry []byte, n byte) error {
 		})
 	})
 	if !done {
-		return errors.New("faixa Matroska sem número")
+		return i18n.Error("Matroska track without a number")
 	}
 	return nil
 }
@@ -364,7 +364,7 @@ func (m *mkvInput) next() error {
 			}
 		}
 		if len(m.data) < m.at+4 || m.data[m.at]&0x80 == 0 {
-			return errors.New("bloco Matroska inválido")
+			return i18n.Error("invalid Matroska block")
 		}
 		m.ts = m.base + int64(int16(binary.BigEndian.Uint16(m.data[m.at+1:])))
 		m.clock = max(m.clock, m.ts)
@@ -374,7 +374,7 @@ func (m *mkvInput) next() error {
 
 func (m *mkvInput) skip(size uint64) error {
 	if size == mkvUnknownSize {
-		return errors.New("elemento Matroska sem tamanho")
+		return i18n.Error("Matroska element without a size")
 	}
 	_, err := io.CopyN(io.Discard, m.r, int64(size))
 	return cutShort(err)
@@ -383,7 +383,7 @@ func (m *mkvInput) skip(size uint64) error {
 // read reads size bytes, into buf when it is large enough.
 func (m *mkvInput) read(buf []byte, size uint64) ([]byte, error) {
 	if size > mkvMaxElement {
-		return nil, fmt.Errorf("elemento Matroska grande demais (%d bytes)", size)
+		return nil, i18n.Errorf("Matroska element too large (%d bytes)", size)
 	}
 	if uint64(cap(buf)) < size {
 		buf = make([]byte, size+size/4)
@@ -409,7 +409,7 @@ func readMKVElement(r io.ByteReader) (id uint32, size uint64, err error) {
 	}
 	n := bits.LeadingZeros8(b)
 	if n > 3 {
-		return 0, 0, errors.New("Matroska inválido")
+		return 0, 0, i18n.Error("invalid Matroska")
 	}
 	id = uint32(b)
 	for range n {
@@ -422,7 +422,7 @@ func readMKVElement(r io.ByteReader) (id uint32, size uint64, err error) {
 		return 0, 0, cutShort(err)
 	}
 	if n = bits.LeadingZeros8(b); n > 7 {
-		return 0, 0, errors.New("Matroska inválido")
+		return 0, 0, i18n.Error("invalid Matroska")
 	}
 	size = uint64(b) &^ (0x80 >> n)
 	for range n {
@@ -447,7 +447,7 @@ func eachMKVChild(data []byte, f func(id uint32, el, body []byte) error) error {
 			return cutShort(err)
 		}
 		if size > uint64(len(data)-r.off) {
-			return errors.New("elemento Matroska maior que o que o contém")
+			return i18n.Error("Matroska element larger than the one it is in")
 		}
 		end := r.off + int(size)
 		if err := f(id, data[off:end], data[r.off:end]); err != nil {

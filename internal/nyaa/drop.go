@@ -2,7 +2,6 @@ package nyaa
 
 import (
 	"context"
-	"errors"
 	"io"
 	"os"
 	"slices"
@@ -13,6 +12,7 @@ import (
 	"github.com/anacrolix/torrent/metainfo"
 	"github.com/anacrolix/torrent/storage"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/transfer"
 )
 
@@ -22,7 +22,7 @@ import (
 
 var (
 	punchHole  = transfer.PunchHole // tests replace it
-	errDropped = errors.New("esta parte foi apagada para dar espaço")
+	errDropped = i18n.Error("this part was deleted to make room")
 )
 
 // dropStorage is a file storage whose pieces can be deleted. anacrolix copes

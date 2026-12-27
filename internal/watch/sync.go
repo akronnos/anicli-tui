@@ -2,13 +2,13 @@ package watch
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 )
 
@@ -43,7 +43,7 @@ func (s *Store) Import(data []byte) error {
 func decode(data []byte) (in stored, err error) {
 	if len(data) > 0 {
 		if err = json.Unmarshal(data, &in); err != nil {
-			err = fmt.Errorf("o que foi assistido em outro dispositivo veio ilegível: %w", err)
+			err = i18n.Errorf("what was watched on another device can't be read: %w", err)
 		}
 	}
 	return in, err

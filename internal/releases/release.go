@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/i18n"
 )
 
 // Release is a torrent that has what is waited for, or part of it.
@@ -87,26 +88,26 @@ func (w Wait) Why(r Release) string {
 			return why
 		}
 		if !r.Date.IsZero() && r.Date.Before(w.Anime.ended()) {
-			return "saiu antes do fim da temporada"
+			return i18n.T("released before the season ended")
 		}
-		return "incompleto"
+		return i18n.T("incomplete")
 	case t.Source != BD && !w.Web:
-		return "não é BD"
+		return i18n.T("not a BD")
 	case w.Every:
 	case t.Disc:
-		return "disco (BDMV)"
+		return i18n.T("disc (BDMV)")
 	case r.Subs == NoSubs:
-		return "sem legendas"
+		return i18n.T("no subtitles")
 	case r.Subs == OtherSub:
-		return "legendas em outro idioma"
+		return i18n.T("subtitles in another language")
 	}
 	for _, word := range strings.Fields(w.Words) {
 		not := strings.HasPrefix(word, "-")
 		if word = strings.TrimPrefix(word, "-"); word != "" && r.has(word) == not {
 			if not {
-				return "tem “" + word + "”"
+				return i18n.F("has “%s”", word)
 			}
-			return "sem “" + word + "”"
+			return i18n.F("doesn't have “%s”", word)
 		}
 	}
 	return ""
@@ -116,21 +117,21 @@ func (w Wait) Why(r Release) string {
 func (t Title) part(files int) string {
 	of := func(one, many string, s span) string {
 		if s.count() == 1 {
-			return fmt.Sprintf("só %s %d", one, s.from)
+			return i18n.F("only %s %d", one, s.from)
 		}
-		return fmt.Sprintf("só %s %d-%d", many, s.from, s.to)
+		return i18n.F("only %s %d-%d", many, s.from, s.to)
 	}
 	switch {
 	case !t.volumes.none():
-		return of("o volume", "os volumes", t.volumes)
+		return of(i18n.T("volume##only"), i18n.T("volumes##only"), t.volumes)
 	case !t.episodes.none():
-		return of("o episódio", "os episódios", t.episodes)
+		return of(i18n.T("episode##only"), i18n.T("episodes##only"), t.episodes)
 	case len(t.parts) == 1:
-		return fmt.Sprintf("só a parte %d", t.parts[0])
+		return i18n.F("only part %d", t.parts[0])
 	case files == 1:
-		return "só 1 arquivo"
+		return i18n.T("only 1 file")
 	case files > 1:
-		return fmt.Sprintf("só %d arquivos", files)
+		return i18n.F("only %d files", files)
 	}
 	return ""
 }
@@ -194,7 +195,7 @@ func (t Title) Label() string {
 	case TV:
 		add(true, "TV")
 	}
-	add(t.Disc, "disco")
+	add(t.Disc, i18n.T("disc##label"))
 	add(t.Remux, "remux")
 	add(t.Height > 0, fmt.Sprintf("%dp", t.Height))
 	add(t.Codec != "", t.Codec)

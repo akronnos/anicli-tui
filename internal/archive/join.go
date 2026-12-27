@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
@@ -83,12 +84,12 @@ func (d Found) toJoin() ([]RemoteEntry, error) {
 		return nil, d.Err
 	}
 	if !d.Entry.IsArchive {
-		return nil, fmt.Errorf("%s não é um contêiner .tar.enc", d.Entry.Name)
+		return nil, i18n.Errorf("%s isn't a .tar.enc container", d.Entry.Name)
 	}
 	files := d.Files()
 	for i, f := range files {
 		if slices.ContainsFunc(files[:i], func(o RemoteEntry) bool { return o.RemotePath == f.RemotePath }) {
-			return nil, fmt.Errorf("há dois arquivos chamados %s na mesma pasta: renomeie ou apague um deles antes, no site do serviço", f.Name)
+			return nil, i18n.Errorf("there are two files called %s in the same folder: rename or delete one of them first, on the service's website", f.Name)
 		}
 	}
 	return files, nil
@@ -127,7 +128,7 @@ func Join(ctx context.Context, target string, opts JoinOptions) error {
 	case err == nil:
 	case ctx.Err() != nil && !j.changed:
 		err = ctx.Err()
-		opts.Tracker.SetStage(transfer.StageCancelled, "Cancelado: o contêiner ficou como estava")
+		opts.Tracker.SetStage(transfer.StageCancelled, i18n.T("Cancelled: the container stayed as it was"))
 	default:
 		opts.Tracker.SetError(err)
 	}
@@ -149,7 +150,7 @@ func (j *joiner) join(ctx context.Context, target string) error {
 	if j.Password == "" {
 		return crypto.ErrEmptyPassword
 	}
-	t.SetStage(transfer.StageScanning, fmt.Sprintf("Procurando %s no backup…", path.Base(target)))
+	t.SetStage(transfer.StageScanning, i18n.F("Looking for %s in the backup…", path.Base(target)))
 	look := func() (Found, []RemoteEntry, error) {
 		d := find(ctx, []string{target}, j.DeleteOptions, toJoin, true)[0]
 		if ctx.Err() != nil {
@@ -164,7 +165,7 @@ func (j *joiner) join(ctx context.Context, target string) error {
 	}
 	for place, name := range d.locks() {
 		unlock, err := lockContainer(ctx, place, func() {
-			t.SetStage(transfer.StageScanning, fmt.Sprintf("Esperando outra transferência de %s terminar…", name))
+			t.SetStage(transfer.StageScanning, i18n.F("Waiting for another transfer of %s to end…", name))
 		})
 		if err != nil {
 			return err
@@ -189,18 +190,18 @@ func (j *joiner) join(ctx context.Context, target string) error {
 	if j.To = strings.TrimSpace(j.To); j.To != "" {
 		at := slices.IndexFunc(BackupRemotes(), func(r string) bool { return trimSlash(r) == trimSlash(j.To) })
 		if at < 0 {
-			return fmt.Errorf("%s não é um dos remotos do backup", j.To)
+			return i18n.Errorf("%s isn't one of the backup's remotes", j.To)
 		}
 		_, rel, ok := BackupRemoteOf(j.dest)
 		if !ok {
-			return fmt.Errorf("%s não está em nenhum dos remotos do backup", target)
+			return i18n.Errorf("%s isn't on any of the backup's remotes", target)
 		}
 		j.To = BackupRemotes()[at]
 		j.dest = onRemote(j.To, rel)
 	}
 	if len(files) == 1 {
 		if files[0].Name == j.name {
-			t.SetStage(transfer.StageDone, j.name+" já é um arquivo só")
+			t.SetStage(transfer.StageDone, i18n.F("%s is a single file already", j.name))
 			return nil
 		}
 		return j.replace(ctx, files[0].RemotePath, files[0].Size) // the rest went, and it kept the name of a part
@@ -213,10 +214,10 @@ func (j *joiner) join(ctx context.Context, target string) error {
 			RcloneFlags: j.RcloneFlags,
 			KnownSize:   d.Entry.Size,
 			OnEntry: func(count int, _ crypto.TarEntryMeta) {
-				t.SetActivity(fmt.Sprintf("Lendo índice: %d arquivo(s)…", count))
+				t.SetActivity(i18n.F("Reading index: %d file(s)…", count))
 			},
 		},
-		OnPeek: func() { t.SetStage(transfer.StageScanning, fmt.Sprintf("Lendo índice de %s…", j.name)) },
+		OnPeek: func() { t.SetStage(transfer.StageScanning, i18n.F("Reading the index of %s…", j.name)) },
 		listed: func() ([]RemoteEntry, error) { return d.Entry.Parts, nil },
 	})
 	t.SetActivity("")
@@ -236,7 +237,7 @@ func (j *joiner) join(ctx context.Context, target string) error {
 		case err != nil:
 			return err
 		case !d.same(now):
-			return fmt.Errorf("%s mudou enquanto era juntado, então ficou como estava: tente de novo", j.name)
+			return i18n.Errorf("%s changed while it was being joined, so it stayed as it was: try again", j.name)
 		}
 		return nil
 	})
@@ -253,16 +254,16 @@ func (j *joiner) leaveOut(idx *ArchiveIndex) error {
 			continue
 		}
 		j.stay = append(j.stay, f)
-		j.Tracker.Warn(f.Name + " fica como está: está incompleto ou tem outra senha")
+		j.Tracker.Warn(i18n.F("%s stays as it is: it is incomplete or has another password", f.Name))
 	}
 	if len(j.old) == 1 {
-		return fmt.Errorf("não há o que juntar: as partes de %s estão incompletas ou têm outra senha", j.name)
+		return i18n.Errorf("there is nothing to join: the parts of %s are incomplete or have another password", j.name)
 	}
 	// The list of files is at the start of each, so one that was cut short
 	// may still open.
 	for _, e := range idx.Entries {
 		if f := idx.file(e.Part); e.DataOffset+e.Size > f.PlainSize {
-			return fmt.Errorf("%s está incompleto: falta o fim de %s", f.Name, e.Path)
+			return i18n.Errorf("%s is incomplete: the end of %s is missing", f.Name, e.Path)
 		}
 	}
 	return nil
@@ -271,7 +272,7 @@ func (j *joiner) leaveOut(idx *ArchiveIndex) error {
 // isFree tells why the new file can't go to dest, if something stays there.
 func (j *joiner) isFree(dest string) error {
 	if slices.ContainsFunc(j.stay, func(f RemoteEntry) bool { return f.RemotePath == dest }) {
-		return fmt.Errorf("em %s já há um %s que não abre com esta senha", remoteOf(dest), j.name)
+		return i18n.Errorf("on %s there already is a %s that can't be opened with this password", remoteOf(dest), j.name)
 	}
 	return nil
 }
@@ -341,16 +342,16 @@ func (j *joiner) send(ctx context.Context, c *container, still func() error) err
 		RcloneBin:      j.RcloneBin,
 		RcloneFlags:    j.RcloneFlags,
 		Tracker:        j.Tracker,
-		Saying:         fmt.Sprintf("Juntando %d arquivos de %s", len(j.old), j.name),
+		Saying:         i18n.F("Joining %d files of %s", len(j.old), j.name),
 		Copy: func() io.Writer {
 			sent.Reset()
 			return sent
 		},
 		Then: func(transfer.StreamResult) error {
-			j.Tracker.SetActivity("Conferindo o arquivo novo…")
+			j.Tracker.SetActivity(i18n.T("Checking the new file…"))
 			defer j.Tracker.ClearActivity("")
 			if err := j.check(ctx, temp, size, hex.EncodeToString(sent.Sum(nil)), entries); err != nil {
-				return fmt.Errorf("o arquivo novo não chegou como devia, então %s ficou como estava: %w", j.name, err)
+				return i18n.Errorf("the new file didn't arrive as it should, so %s stayed as it was: %w", j.name, err)
 			}
 			if err := still(); err != nil {
 				return err
@@ -371,7 +372,7 @@ func (j *joiner) send(ctx context.Context, c *container, still func() error) err
 		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 		defer cancel()
 		if j.deleteTemp(clean, temp) != nil {
-			j.Tracker.Warn(fmt.Sprintf("%s ficou lá: juntar de novo o apaga", temp))
+			j.Tracker.Warn(i18n.F("%s stayed there: joining again deletes it", temp))
 		}
 	}
 	return err
@@ -391,9 +392,9 @@ func (j *joiner) check(ctx context.Context, target string, size int64, sum strin
 	case err != nil:
 		return err
 	case there.Size != size:
-		return fmt.Errorf("tem %s e não %s", transfer.FormatBytes(there.Size), transfer.FormatBytes(size))
+		return i18n.Errorf("it has %s and not %s", transfer.FormatBytes(there.Size), transfer.FormatBytes(size))
 	case there.Hashes.MD5 != "" && !strings.EqualFold(there.Hashes.MD5, sum):
-		return errors.New("o conteúdo é outro (MD5)")
+		return i18n.Error("its content is another (MD5)")
 	}
 	idx, err := peekFile(ctx, target, PeekOptions{Password: j.Password, RcloneBin: j.RcloneBin, RcloneFlags: j.RcloneFlags, KnownSize: size, Once: true})
 	if err != nil {
@@ -402,7 +403,7 @@ func (j *joiner) check(ctx context.Context, target string, size int64, sum strin
 	if !complete(idx) || !slices.EqualFunc(idx.Entries, entries, func(a, b crypto.TarEntryMeta) bool {
 		return a.Path == b.Path && a.Size == b.Size && a.IsDir == b.IsDir
 	}) {
-		return errors.New("a lista de arquivos dele é outra")
+		return i18n.Error("its list of files is another")
 	}
 	return nil
 }
@@ -441,7 +442,7 @@ func (j *joiner) replace(ctx context.Context, whole string, size int64) error {
 		errs := make([]error, len(files))
 		atOnce(len(files), func(i int) {
 			if err := j.rclone(ctx, fmt.Sprintf("--drive-use-trash=%t", !j.Forever), "deletefile", files[i].RemotePath); err != nil && !isNotFound(err) {
-				errs[i] = fmt.Errorf("%s já tem um arquivo com tudo, mas %s não foi apagado: tente de novo (%w)", j.name, files[i].Name, err)
+				errs[i] = i18n.Errorf("%s has a file with everything already, but %s wasn't deleted: try again (%w)", j.name, files[i].Name, err)
 			}
 		})
 		for _, f := range files {
@@ -462,15 +463,15 @@ func (j *joiner) replace(ctx context.Context, whole string, size int64) error {
 	}
 	if whole != dest {
 		if err := j.rename(ctx, whole, dest); err != nil {
-			return fmt.Errorf("tudo de %s está em %s, que não pôde ter o nome dele: tente de novo (%w)", j.name, path.Base(whole), err)
+			return i18n.Errorf("everything of %s is in %s, which couldn't get its name: try again (%w)", j.name, path.Base(whole), err)
 		}
 	}
-	done := fmt.Sprintf("%s agora é um arquivo só, de %s", j.name, transfer.FormatBytes(size))
+	done := i18n.F("%s is now a single file, of %s", j.name, transfer.FormatBytes(size))
 	if r, _, ok := BackupRemoteOf(dest); ok && len(BackupRemotes()) > 1 {
-		done += ", em " + r
+		done += i18n.F(", on %s", r)
 	}
 	if len(trashed) > 0 {
-		done += "; os antigos estão na lixeira de " + strings.Join(trashed, " e de ")
+		done += i18n.F("; the old ones are in the trash of %s", strings.Join(trashed, i18n.T(" and ##of")))
 	}
 	j.Tracker.SetStage(transfer.StageDone, done)
 	return nil
@@ -497,7 +498,7 @@ func (opts DeleteOptions) rename(ctx context.Context, from, to string) (err erro
 		}
 	}
 	if strings.Contains(err.Error(), "immutable file modified") {
-		return fmt.Errorf("já há outro %s", path.Base(to))
+		return i18n.Errorf("there already is another %s", path.Base(to))
 	}
 	return err
 }

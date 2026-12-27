@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/childproc"
+	"anicli-tui/internal/i18n"
 )
 
 // RcloneScratchSession manages an ephemeral remote staging directory (under
@@ -47,7 +47,7 @@ func NewRcloneScratchSession(
 		bin = "rclone"
 	}
 	if _, err := exec.LookPath(bin); err != nil {
-		return nil, fmt.Errorf("executável `%s` não encontrado no PATH para temp_remote: %w", bin, err)
+		return nil, i18n.Errorf("`%s` wasn't found in PATH for temp_remote: %w", bin, err)
 	}
 	var rb [6]byte
 	_, _ = rand.Read(rb[:])
@@ -77,7 +77,7 @@ func (s *RcloneScratchSession) StageEncodedFile(
 	localEncodedPath, remoteLeafName, displayLabel string,
 ) (size int64, openFn func(context.Context) (io.ReadCloser, error), err error) {
 	if s == nil {
-		return 0, nil, errors.New("sessão rclone temp_remote nil")
+		return 0, nil, i18n.Error("nil rclone temp_remote session")
 	}
 	st, err := os.Stat(localEncodedPath)
 	if err != nil {
@@ -87,7 +87,7 @@ func (s *RcloneScratchSession) StageEncodedFile(
 	remoteFile := JoinRclonePath(s.scratchDir, remoteLeafName)
 
 	if s.tracker != nil {
-		s.tracker.SetActivity("temp_remote: enviando " + displayLabel)
+		s.tracker.SetActivity(i18n.F("temp_remote: sending %s", displayLabel))
 	}
 	to := Rcat{
 		Bin:            s.rcloneBin,
@@ -160,9 +160,9 @@ func (r *rcloneCatReadCloser) Close() error {
 			msg := r.stderrText
 			r.stderrMu.Unlock()
 			if msg != "" {
-				r.closeErr = fmt.Errorf("rclone temp_remote cat falhou: %w (%s)", err, msg)
+				r.closeErr = i18n.Errorf("rclone temp_remote cat failed: %w (%s)", err, msg)
 			} else {
-				r.closeErr = fmt.Errorf("rclone temp_remote cat falhou: %w", err)
+				r.closeErr = i18n.Errorf("rclone temp_remote cat failed: %w", err)
 			}
 		}
 	})
@@ -190,7 +190,7 @@ func openRcloneCatReader(
 		return nil, err
 	}
 	if err := childproc.Start(cmd); err != nil {
-		return nil, fmt.Errorf("iniciar rclone temp_remote cat: %w", err)
+		return nil, i18n.Errorf("start rclone temp_remote cat: %w", err)
 	}
 	rc := &rcloneCatReadCloser{
 		cmd:        cmd,

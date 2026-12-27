@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"anicli-tui/internal/i18n"
 )
 
 // Anime is one anime of AniList by itself: a season, a film, an OVA.
@@ -54,12 +56,12 @@ func (a Anime) when() int {
 	return a.Year*12 + max(1, a.Month)
 }
 
-// About tells it from others with its name: "Série · 10/2024 · 16 ep.".
+// About tells it from others with its name: "Series · 10/2024 · 16 ep.".
 func (a Anime) About() string {
-	out := []string{cmp.Or(map[string]string{"TV": "Série", "TV_SHORT": "Série curta", "MOVIE": "Filme", "SPECIAL": "Especial"}[a.Format], a.Format, "Anime")}
+	out := []string{cmp.Or(map[string]string{"TV": i18n.T("Series"), "TV_SHORT": i18n.T("Short series"), "MOVIE": i18n.T("Movie"), "SPECIAL": i18n.T("Special")}[a.Format], a.Format, "Anime")}
 	switch {
 	case a.Year == 0:
-		out = append(out, "sem data")
+		out = append(out, i18n.T("no date"))
 	case a.Month == 0:
 		out = append(out, strconv.Itoa(a.Year))
 	default:
@@ -70,9 +72,9 @@ func (a Anime) About() string {
 	}
 	switch a.Status {
 	case "NOT_YET_RELEASED":
-		out = append(out, "não estreou")
+		out = append(out, i18n.T("not out yet"))
 	case "RELEASING":
-		out = append(out, "no ar")
+		out = append(out, i18n.T("airing"))
 	}
 	return strings.Join(out, " · ")
 }
@@ -87,7 +89,7 @@ const searchQuery = `query($text:String){Page(perPage:25){media(search:$text,typ
 // Search finds anime by name, the best match first.
 func Search(ctx context.Context, name string) ([]Anime, error) {
 	if name = strings.TrimSpace(name); name == "" {
-		return nil, errors.New("falta o nome")
+		return nil, i18n.Error("the name is missing")
 	}
 	var found []media
 	for try := 0; ; try++ {

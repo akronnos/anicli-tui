@@ -12,6 +12,7 @@ import (
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/library"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
@@ -29,21 +30,24 @@ func newLibraryCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:     "library",
-		Aliases: []string{"biblioteca", "smb", "webdav"},
-		Short:   "Mostra o acervo e o backup como uma pasta de rede no celular ou na TV (SMB e WebDAV)",
-		Long: "Liga uma pasta de rede, só de leitura, num endereço que não muda. Um app com SMB\n" +
-			"ou WebDAV (mpvRex, Kodi, Infuse, nPlayer...) navega nela:\n\n" +
-			"  Anitsu, World Cloud   as nuvens\n" +
-			"  Backup                o remoto padrão; cada .tar.enc aparece como uma pasta\n" +
-			"  Listas                as listas salvas, com os torrents delas\n" +
-			"  Baixados              a pasta de downloads\n\n" +
-			"Os vídeos tocam direto da fonte, com busca, sem gravar nada em disco; só os de\n" +
-			"torrents passam pela pasta temporária. MP3 e FLAC sem imagem chegam com a capa\n" +
-			"do álbum dentro (song_covers). Na TUI, a tecla B faz o mesmo.\n\n" +
-			"Prefira SMB: no mpvRex, só nele há próximo e anterior e o episódio seguinte\n" +
-			"começa sozinho. A senha pedida pelo app é criada na primeira vez e não é a dos\n" +
-			"contêineres (essa vem de ANICLI_PASSWORD, default_password ou --ask-password).\n" +
-			"A conexão não é criptografada: use em redes suas (Wi-Fi de casa, Tailscale).",
+		Aliases: []string{"smb", "webdav"},
+		Short:   i18n.T("Show the cloud and the backup as a network folder on the phone or the TV (SMB and WebDAV)"),
+		Long: i18n.T(`Turns on a network folder, read-only, at an address that doesn't change. An app with SMB
+or WebDAV (mpvRex, Kodi, Infuse, nPlayer...) browses it:
+
+  Anitsu, World Cloud   the clouds
+  Backup                the default remote; each .tar.enc looks like a folder
+  Lists                 the saved lists, with their torrents
+  Downloads             the downloads folder
+
+Videos play straight from their source, with seeking, and nothing is written to disk;
+only those of torrents go through the temporary folder. MP3 and FLAC files without a
+picture arrive with the album's cover inside (song_covers). In the TUI, B does the same.
+
+Prefer SMB: in mpvRex only that has next and previous, and starts the next episode by
+itself. The password that the app asks for is made the first time and isn't that of the
+containers (that comes from ANICLI_PASSWORD, default_password or --ask-password).
+The connection isn't encrypted: use it on networks of your own (home Wi-Fi, Tailscale).`),
 		Example: "  anicli library\n" +
 			"  anicli library --ip tailscale0\n" +
 			"  anicli library --new-password",
@@ -65,17 +69,17 @@ func newLibraryCmd() *cobra.Command {
 				password, err = config.ResolvePassword(settings, config.PasswordOptions{
 					AskInteractive: askPassword,
 					FromStdin:      passwordStdin,
-					PromptLabel:    "Senha dos contêineres (.tar.enc)",
+					PromptLabel:    i18n.T("Password of the containers (.tar.enc)"),
 				})
 				if err != nil {
 					return err
 				}
 			} else if password == "" {
-				fmt.Fprintln(os.Stderr, "Aviso: sem a senha dos contêineres, os .tar.enc não abrem (--ask-password, ANICLI_PASSWORD ou default_password).")
+				fmt.Fprintln(os.Stderr, i18n.T("Warning: without the containers' password, the .tar.enc don't open (--ask-password, ANICLI_PASSWORD or default_password)."))
 			}
 			var client *anitsu.Client
 			if c, _, cerr := requireClientForTargets(ctx, nil); cerr != nil {
-				fmt.Fprintf(os.Stderr, "Aviso: %v. Da nuvem, só o World Cloud aparece.\n", cerr)
+				i18n.Fprintf(os.Stderr, "Warning: %v. Of the clouds, only World Cloud shows.\n", cerr)
 			} else {
 				client = c
 			}
@@ -116,7 +120,7 @@ func newLibraryCmd() *cobra.Command {
 			}
 			defer srv.Close()
 			printLibrary(os.Stdout, srv, settings.LibraryPassword, addrs)
-			fmt.Fprintln(os.Stderr, "Ligada — Ctrl+C para desligar.")
+			fmt.Fprintln(os.Stderr, i18n.T("On — Ctrl+C to turn it off."))
 
 			status := newStatusLine(os.Stderr)
 			news := make(chan string)
@@ -136,7 +140,7 @@ func newLibraryCmd() *cobra.Command {
 				case ev := <-store.Changes():
 					if ev.Finished {
 						status.Clear()
-						fmt.Fprintf(os.Stderr, "Assistido: %s %s (o MAL: anicli continuar mal)\n", ev.Episode.Anime, ev.Episode.Label())
+						i18n.Fprintf(os.Stderr, "Watched: %s %s (for MAL: anicli continue mal)\n", ev.Episode.Anime, ev.Episode.Label())
 					}
 				case <-tick.C:
 					st := srv.Stats()
@@ -144,7 +148,7 @@ func newLibraryCmd() *cobra.Command {
 					last = st.Served
 					if st.Err != "" && st.Err != trouble { // apps rarely say why
 						status.Clear()
-						fmt.Fprintln(os.Stderr, "Aviso: "+st.Err)
+						fmt.Fprintln(os.Stderr, i18n.F("Warning: %s", st.Err))
 					}
 					trouble = st.Err
 					if st.Served > 0 || st.Active > 0 {
@@ -158,30 +162,30 @@ func newLibraryCmd() *cobra.Command {
 			}
 			status.Clear()
 			st := srv.Stats()
-			fmt.Fprintf(os.Stderr, "Biblioteca desligada — %s enviados em %s.\n", transfer.FormatBytes(st.Served), transfer.FormatElapsed(st.Uptime))
+			i18n.Fprintf(os.Stderr, "Library off — %s sent in %s.\n", transfer.FormatBytes(st.Served), transfer.FormatElapsed(st.Uptime))
 			_ = store.Flush()
 			syncAfter(ctx)
 			return nil
 		},
 	}
-	cmd.Flags().IntVar(&port, "port", 0, fmt.Sprintf("Porta desta execução (0 = library_port ou %d)", library.DefaultPort))
-	cmd.Flags().StringVar(&bind, "bind", "lan", "Quem acessa: lan (a rede), local (só este dispositivo) ou um IP")
-	cmd.Flags().StringVar(&shareIP, "ip", "", "IP ou interface (ex.: tailscale0) mostrado no endereço")
-	cmd.Flags().BoolVar(&newPassword, "new-password", false, "Trocar a senha que o app pede")
-	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha dos .tar.enc interativamente")
-	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha dos .tar.enc do stdin")
+	cmd.Flags().IntVar(&port, "port", 0, i18n.F("Port for this run (0 = library_port or %d)", library.DefaultPort))
+	cmd.Flags().StringVar(&bind, "bind", "lan", i18n.T("Who can reach it: lan (the network), local (only this device) or an IP"))
+	cmd.Flags().StringVar(&shareIP, "ip", "", i18n.T("IP or interface (e.g. tailscale0) shown in the address"))
+	cmd.Flags().BoolVar(&newPassword, "new-password", false, i18n.T("Change the password that the app asks for"))
+	cmd.Flags().BoolVar(&askPassword, "ask-password", false, i18n.T("Ask for the password of the .tar.enc"))
+	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, i18n.T("Read the password of the .tar.enc from stdin"))
 	return cmd
 }
 
 func printLibrary(w io.Writer, srv *library.Server, password string, addrs []player.ShareAddr) {
-	fmt.Fprintln(w, "No app do celular ou da TV, crie uma conexão de rede:")
+	fmt.Fprintln(w, i18n.T("In the app on the phone or the TV, create a network connection:"))
 	for _, f := range [][2]string{
-		{"Protocolo", "SMB (ou WebDAV)"}, {"Endereço (host)", srv.Host()}, {"Porta", srv.Port()},
-		{"Caminho (path)", library.Share}, {"Usuário", library.User}, {"Senha", password},
+		{i18n.T("Protocol"), i18n.T("SMB (or WebDAV)")}, {i18n.T("Address (host)"), srv.Host()}, {i18n.T("Port"), srv.Port()},
+		{i18n.T("Path"), library.Share}, {i18n.T("User"), library.User}, {i18n.T("Password"), password},
 	} {
 		fmt.Fprintf(w, "  %-16s %s\n", f[0], f[1])
 	}
-	fmt.Fprintf(w, "No navegador: %s\n", srv.URL())
+	i18n.Fprintf(w, "In a browser: %s\n", srv.URL())
 	cur := player.ShareAddrIndex(addrs, srv.Host(), "")
 	if cur < 0 || len(addrs) < 2 {
 		return
@@ -192,5 +196,5 @@ func printLibrary(w io.Writer, srv *library.Server, password string, addrs []pla
 			others = append(others, a)
 		}
 	}
-	fmt.Fprintf(w, "Outros IPs deste dispositivo: %s (--ip troca)\n", shareAddrList(others))
+	i18n.Fprintf(w, "Other IPs of this device: %s (--ip picks one)\n", shareAddrList(others))
 }

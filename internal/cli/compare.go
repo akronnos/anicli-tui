@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,6 +15,7 @@ import (
 
 	"anicli-tui/internal/compare"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
 )
@@ -30,19 +30,18 @@ func newCompareCmd() *cobra.Command {
 		passwordStdin bool
 	)
 	cmd := &cobra.Command{
-		Use:     "compare <fonte> [fontes...]",
-		Aliases: []string{"comparar"},
-		Short:   "Compara versões de um anime (vídeo, áudio, legendas, tamanho, nota) lendo um episódio de cada",
-		Long: "Lê o cabeçalho de um episódio de cada fonte (de um torrent, só os pedaços de que\n" +
-			"ele precisa) e mostra lado a lado o vídeo, as faixas de áudio e as legendas,\n" +
-			"quantos episódios e de que tamanho, e a nota de qualidade do inspect. Aceita\n" +
-			"qualquer fonte do anicli: Anitsu, World Cloud, Nyaa, AnimeTosho, .tar.enc,\n" +
-			"pastas locais e remotos rclone.\n\n" +
-			"--search procura o anime no Nyaa e no AnimeTosho pelo nome da primeira fonte, e\n" +
-			"--query pelo texto dado; os melhores lançamentos achados entram na comparação\n" +
-			"(--top diz quantos; com 0, só são listados).\n" +
-			"No fim, sugere um mux: o melhor vídeo com o áudio e as legendas em português de\n" +
-			"outra fonte, quando faltam nele.",
+		Use:   i18n.T("compare <source> [sources...]"),
+		Short: i18n.T("Compare versions of an anime (video, audio, subtitles, size, score) by reading an episode of each"),
+		Long: i18n.T(`Reads the header of an episode of each source (of a torrent, only the pieces it needs)
+and shows the video, the audio tracks and the subtitles side by side, how many episodes
+and of what size, and the quality score of inspect. Takes any source of anicli: Anitsu,
+World Cloud, Nyaa, AnimeTosho, .tar.enc, local folders and rclone remotes.
+
+--search looks for the anime on Nyaa and AnimeTosho by the name of the first source, and
+--query by the given text; the best releases found join the comparison (--top says how
+many; with 0 they are only listed).
+At the end it suggests a mux: the best video with the Portuguese audio and subtitles of
+another source, where it lacks them.`),
 		Example: `  anicli compare "Animes/Letra S/Sousou no Frieren" nyaa:1234567 tosho:654321
   anicli compare "Animes/Letra S/Sousou no Frieren" --search
   anicli compare --query "Sousou no Frieren" --top 5`,
@@ -50,11 +49,11 @@ func newCompareCmd() *cobra.Command {
 			ctx := cmd.Context()
 			query = strings.TrimSpace(query)
 			if len(args) == 0 && query == "" {
-				return errors.New("informe as fontes, ou o nome do anime com --query")
+				return i18n.Error("give the sources, or the name of the anime with --query")
 			}
 			if search && query == "" {
 				if query = compare.Name(args[0], ""); query == "" {
-					return fmt.Errorf("%s não diz o nome do anime: informe-o com --query", args[0])
+					return i18n.Errorf("%s doesn't tell the name of the anime: give it with --query", args[0])
 				}
 			}
 			settings, err := config.Load()
@@ -65,10 +64,10 @@ func newCompareCmd() *cobra.Command {
 			if query != "" {
 				found, warnings, err := compare.Search(ctx, query, compare.SearchOptions{NyaaBaseURL: settings.NyaaBaseURL})
 				if err != nil {
-					return fmt.Errorf("buscar %q: %w", query, err)
+					return i18n.Errorf("search %q: %w", query, err)
 				}
 				for _, w := range warnings {
-					fmt.Fprintf(os.Stderr, "Aviso: %s\n", w)
+					i18n.Fprintf(os.Stderr, "Warning: %s\n", w)
 				}
 				printFound(os.Stdout, query, found, top)
 				for i := 0; i < len(found) && i < top; i++ {
@@ -78,7 +77,7 @@ func newCompareCmd() *cobra.Command {
 					if len(found) > 0 {
 						return nil // --top 0: only the list was asked for
 					}
-					return fmt.Errorf("nada achado para %q", query)
+					return i18n.Errorf("nothing found for %q", query)
 				}
 			}
 
@@ -87,10 +86,10 @@ func newCompareCmd() *cobra.Command {
 				return err
 			}
 			status := newStatusLine(os.Stderr)
-			status.Set(fmt.Sprintf("Lendo %d fonte(s)...", len(targets)))
+			status.Set(i18n.F("Reading %d source(s)...", len(targets)))
 			var done atomic.Int32
 			sources := compare.ReadAll(ctx, targets, opts, func(_ int, s compare.Source) {
-				status.Set(fmt.Sprintf("Lidas %d de %d fonte(s): %s", done.Add(1), len(targets), s.Label))
+				status.Set(i18n.F("Read %d of %d source(s): %s", done.Add(1), len(targets), s.Label))
 			})
 			status.Clear()
 			if err := ctx.Err(); err != nil {
@@ -119,15 +118,15 @@ func newCompareCmd() *cobra.Command {
 					return nil
 				}
 			}
-			return errors.New("nenhuma fonte pôde ser lida")
+			return i18n.Error("no source could be read")
 		},
 	}
-	cmd.Flags().BoolVar(&asJSON, "json", false, "Exibir a comparação em JSON")
-	cmd.Flags().BoolVar(&search, "search", false, "Também buscar no Nyaa e no AnimeTosho, pelo nome da primeira fonte")
-	cmd.Flags().StringVar(&query, "query", "", "Também buscar no Nyaa e no AnimeTosho, por este texto")
-	cmd.Flags().IntVar(&top, "top", 3, "Quantos dos lançamentos achados comparar (0: só listar)")
-	cmd.Flags().BoolVar(&askPassword, "ask-password", false, "Perguntar a senha dos contêineres interativamente")
-	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Ler a senha da primeira linha do stdin")
+	cmd.Flags().BoolVar(&asJSON, "json", false, i18n.T("Show the comparison as JSON"))
+	cmd.Flags().BoolVar(&search, "search", false, i18n.T("Also search Nyaa and AnimeTosho, by the name of the first source"))
+	cmd.Flags().StringVar(&query, "query", "", i18n.T("Also search Nyaa and AnimeTosho, for this text"))
+	cmd.Flags().IntVar(&top, "top", 3, i18n.T("How many of the releases found to compare (0: only list them)"))
+	cmd.Flags().BoolVar(&askPassword, "ask-password", false, i18n.T("Ask for the password of the containers"))
+	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, i18n.T("Read the password from the first line of stdin"))
 	return cmd
 }
 
@@ -154,7 +153,7 @@ func compareOptions(ctx context.Context, settings config.Settings, targets []str
 		pass, err := config.ResolvePassword(settings, config.PasswordOptions{
 			AskInteractive: askPassword,
 			FromStdin:      passwordStdin,
-			PromptLabel:    "Senha do contêiner (.tar.enc)",
+			PromptLabel:    i18n.T("Password of the container (.tar.enc)"),
 		})
 		if err != nil {
 			return compare.Options{}, err
@@ -174,7 +173,7 @@ func terminalWidth(f *os.File) int {
 }
 
 func printFound(w io.Writer, query string, found []compare.Found, top int) {
-	fmt.Fprintf(w, "Achados no Nyaa/AnimeTosho para %q (%d):\n", query, len(found))
+	i18n.Fprintf(w, "Found on Nyaa/AnimeTosho for %q (%d):\n", query, len(found))
 	for i, f := range found {
 		mark := " "
 		if i < top {
@@ -183,7 +182,9 @@ func printFound(w io.Writer, query string, found []compare.Found, top int) {
 		fmt.Fprintf(w, "%s %2d. %s\n      %s\n      %s\n", mark, i+1, f.Title, f.Summary(), f.Target)
 	}
 	if len(found) > 0 && top > 0 {
-		fmt.Fprintf(w, "(* comparados; --top muda quantos)\n\n")
+		i18n.Fprintf(w, `(* compared; --top changes how many)
+
+`)
 	}
 }
 
@@ -199,10 +200,10 @@ func printComparison(w io.Writer, sources []compare.Source, width int) {
 	}
 	if width >= 120 {
 		tw := tabwriter.NewWriter(w, 2, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "#\tFonte\tEp\tMin\tTam/ep\tVídeo\tÁudio\tLegendas\tNota")
+		fmt.Fprintln(tw, i18n.T("#\tSource\tEp\tMin\tSize/ep\tVideo\tAudio\tSubtitles\tScore"))
 		for i, s := range sources {
 			if !s.OK() {
-				fmt.Fprintf(tw, "%d\t%s %s\t—\t—\t—\tnão lida: %s\t\t\t\n", i+1, s.Badge, truncRunes(s.Label, 40), s.Err)
+				i18n.Fprintf(tw, "%d\t%s %s\t—\t—\t—\tnot read: %s\t\t\t\n", i+1, s.Badge, truncRunes(s.Label, 40), s.Err)
 				continue
 			}
 			fmt.Fprintf(tw, "%d\t%s %s\t%d\t%d\t%s\t%s\t%s\t%s\t%d %s %s\n", i+1, s.Badge, truncRunes(s.Label, 40), s.Count(), s.Minutes(),
@@ -219,18 +220,22 @@ func printComparison(w io.Writer, sources []compare.Source, width int) {
 	for i, s := range sources {
 		fmt.Fprintf(w, "%d. %s %s\n", i+1, s.Badge, s.Label)
 		if !s.OK() {
-			fmt.Fprintf(w, "   não lida: %s\n\n", s.Err)
+			i18n.Fprintf(w, `   not read: %s
+
+`, s.Err)
 			continue
 		}
-		fmt.Fprintf(w, "   %d episódio(s) de %d min · %s/ep · %s\n", s.Count(), s.Minutes(), transfer.FormatBytes(s.PerEpisode()), transfer.FormatBytes(s.Size))
+		i18n.Fprintf(w, "   %d episode(s) of %d min · %s/ep · %s\n", s.Count(), s.Minutes(), transfer.FormatBytes(s.PerEpisode()), transfer.FormatBytes(s.Size))
 		if note := compare.EditionNote(sources, i); note != "" {
 			fmt.Fprintf(w, "   %s\n", note)
 		}
-		fmt.Fprintf(w, "   vídeo:    %s\n", s.VideoLine())
-		fmt.Fprintf(w, "   áudio:    %s\n", s.AudioLine())
-		fmt.Fprintf(w, "   legendas: %s\n", s.SubsLine())
-		fmt.Fprintf(w, "   nota:     %d/100 (%s) %s\n", s.Info.Score.Total, s.Info.Score.Grade, star(i))
-		fmt.Fprintf(w, "   lido:     %s\n\n", s.Sample)
+		i18n.Fprintf(w, "   video:     %s\n", s.VideoLine())
+		i18n.Fprintf(w, "   audio:     %s\n", s.AudioLine())
+		i18n.Fprintf(w, "   subtitles: %s\n", s.SubsLine())
+		i18n.Fprintf(w, "   score:     %d/100 (%s) %s\n", s.Info.Score.Total, s.Info.Score.Grade, star(i))
+		i18n.Fprintf(w, `   read:      %s
+
+`, s.Sample)
 	}
 }
 
@@ -243,16 +248,18 @@ func printSuggestion(w io.Writer, sources []compare.Source, p compare.Pick) {
 	}
 	var parts []string
 	args := []string{"anicli mux download", "--video " + shellQuote(sources[p.Video].Target)}
-	parts = append(parts, fmt.Sprintf("vídeo da %d", p.Video+1))
+	parts = append(parts, i18n.F("video of %d", p.Video+1))
 	if p.Audio >= 0 {
-		parts = append(parts, fmt.Sprintf("áudio em português da %d", p.Audio+1))
+		parts = append(parts, i18n.F("Portuguese audio of %d", p.Audio+1))
 		args = append(args, "--audio "+shellQuote(sources[p.Audio].Target), "--audio-lang por", "--keep-audio")
 	}
 	if p.Subs >= 0 {
-		parts = append(parts, fmt.Sprintf("legendas em português da %d", p.Subs+1))
+		parts = append(parts, i18n.F("Portuguese subtitles of %d", p.Subs+1))
 		args = append(args, "--subs "+shellQuote(sources[p.Subs].Target), "--subs-lang por")
 	}
-	fmt.Fprintf(w, "Sugestão de mux: %s\n  %s\n", strings.Join(parts, ", "), strings.Join(args, " "))
+	i18n.Fprintf(w, `Suggested mux: %s
+  %s
+`, strings.Join(parts, ", "), strings.Join(args, " "))
 }
 
 func shellQuote(s string) string {

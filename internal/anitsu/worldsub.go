@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 )
 
@@ -175,7 +175,7 @@ func (c *Client) doWorldsubRaw(ctx context.Context, hc *http.Client, maxAttempts
 		return resp, nil
 	}
 	if lastErr == nil {
-		lastErr = errors.New("falha ao consultar World Cloud")
+		lastErr = i18n.Error("couldn't reach World Cloud")
 	}
 	return nil, lastErr
 }
@@ -230,12 +230,12 @@ func (c *Client) listWorldsub(ctx context.Context, target string) (*DirectoryLis
 		}
 		trimmed := bytes.TrimSpace(body)
 		if len(trimmed) == 0 || trimmed[0] != '{' {
-			return nil, fmt.Errorf("world cloud não retornou listagem de pasta (%q)", truncateBodySnippet(trimmed))
+			return nil, i18n.Errorf("world cloud returned no folder listing (%q)", truncateBodySnippet(trimmed))
 		}
 
 		var gl gdiListResponse
 		if err := json.Unmarshal(trimmed, &gl); err != nil {
-			return nil, fmt.Errorf("decodificar listagem World Cloud: %w", err)
+			return nil, i18n.Errorf("decode World Cloud listing: %w", err)
 		}
 		if gl.Error != nil && strings.TrimSpace(gl.Error.Message) != "" {
 			return nil, fmt.Errorf("world cloud: %s", gl.Error.Message)
@@ -311,7 +311,7 @@ func (c *Client) searchWorldsub(ctx context.Context, query string) (*SearchRespo
 	}
 	var gl gdiListResponse
 	if err := json.Unmarshal(trimmed, &gl); err != nil {
-		return nil, fmt.Errorf("decodificar busca World Cloud: %w", err)
+		return nil, i18n.Errorf("decode World Cloud search: %w", err)
 	}
 	results := make([]SearchResult, 0, len(gl.Data.Files))
 	ids := make([]string, 0, len(gl.Data.Files))
@@ -319,9 +319,9 @@ func (c *Client) searchWorldsub(ctx context.Context, query string) (*SearchRespo
 		if f.Name == "" {
 			continue
 		}
-		kind := "arquivo"
+		kind := "file"
 		if strings.EqualFold(f.MimeType, "application/vnd.google-apps.folder") {
-			kind = "pasta"
+			kind = "dir"
 		}
 		results = append(results, SearchResult{
 			Name: f.Name,
@@ -396,7 +396,7 @@ func (c *Client) worldsubID2Path(ctx context.Context, endpoint, id string) (stri
 		Path string `json:"path"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&out); err != nil {
-		return "", fmt.Errorf("decodificar id2path do World Cloud: %w", err)
+		return "", i18n.Errorf("decode World Cloud id2path: %w", err)
 	}
 	return worldsubTargetFromIndexPath(out.Path)
 }
@@ -407,7 +407,7 @@ func (c *Client) worldsubID2Path(ctx context.Context, endpoint, id string) (stri
 func worldsubTargetFromIndexPath(indexPath string) (string, error) {
 	drive, rest, _ := strings.Cut(strings.TrimLeft(strings.TrimSpace(indexPath), "/"), "/")
 	if len(drive) != 2 || drive[0] < '0' || drive[0] > '9' || drive[1] != ':' {
-		return "", fmt.Errorf("caminho inválido do World Cloud: %q", indexPath)
+		return "", i18n.Errorf("invalid World Cloud path: %q", indexPath)
 	}
 	var names []string
 	for _, seg := range strings.Split(rest, "/") {
@@ -416,12 +416,12 @@ func worldsubTargetFromIndexPath(indexPath string) (string, error) {
 		}
 		name, err := url.PathUnescape(seg)
 		if err != nil || name == "" {
-			return "", fmt.Errorf("caminho inválido do World Cloud: %q", indexPath)
+			return "", i18n.Errorf("invalid World Cloud path: %q", indexPath)
 		}
 		names = append(names, name)
 	}
 	if len(names) == 0 {
-		return "", fmt.Errorf("caminho do World Cloud sem item: %q", indexPath)
+		return "", i18n.Errorf("World Cloud path without an item: %q", indexPath)
 	}
 	return paths.WorldsubTargetPrefix + "/" + drive + "/" + strings.Join(names, "/"), nil
 }
@@ -430,7 +430,7 @@ func (c *Client) probeWorldsub(ctx context.Context, target string) (ProbeResult,
 	norm := paths.NormalizeWorldsubTarget(target)
 	_, rel, _ := paths.SplitWorldsubPath(norm)
 	if rel == "" {
-		return ProbeResult{}, errors.New("caminho raiz do World Cloud é uma pasta, não um arquivo")
+		return ProbeResult{}, i18n.Error("the root of World Cloud is a folder, not a file")
 	}
 
 	fileURL := buildWorldsubURL(c.worldsubEndpoint(target), norm, false)
@@ -449,12 +449,12 @@ func (c *Client) probeWorldsub(ctx context.Context, target string) (ProbeResult,
 	_ = resp.Body.Close()
 
 	if isHTMLContentType(resp.Header.Get("Content-Type")) {
-		return ProbeResult{}, fmt.Errorf("o caminho %q é uma pasta protegida no World Cloud, não um arquivo", path.Base(rel))
+		return ProbeResult{}, i18n.Errorf("%q is a protected folder on World Cloud, not a file", path.Base(rel))
 	}
 	if resp.StatusCode == http.StatusPartialContent {
 		total, ok := ParseContentRangeTotal(resp.Header.Get("Content-Range"))
 		if !ok {
-			return ProbeResult{}, errors.New("resposta 206 sem Content-Range válido")
+			return ProbeResult{}, i18n.Error("206 response without a valid Content-Range")
 		}
 		return ProbeResult{Total: total, Partial: true}, nil
 	}
@@ -464,14 +464,14 @@ func (c *Client) probeWorldsub(ctx context.Context, target string) (ProbeResult,
 	if total, ok := ParseContentRangeTotal(resp.Header.Get("Content-Range")); ok {
 		return ProbeResult{Total: total, Partial: false}, nil
 	}
-	return ProbeResult{}, errors.New("não foi possível determinar o tamanho do arquivo no World Cloud")
+	return ProbeResult{}, i18n.Error("couldn't tell the size of the file on World Cloud")
 }
 
 func (c *Client) openDownloadWorldsub(ctx context.Context, hc *http.Client, target string, start, end int64) (*http.Response, error) {
 	norm := paths.NormalizeWorldsubTarget(target)
 	_, rel, _ := paths.SplitWorldsubPath(norm)
 	if rel == "" {
-		return nil, errors.New("não é possível baixar a pasta raiz do World Cloud como arquivo")
+		return nil, i18n.Error("the root folder of World Cloud can't be downloaded as a file")
 	}
 
 	fileURL := buildWorldsubURL(c.worldsubEndpoint(target), norm, false)
@@ -492,7 +492,7 @@ func (c *Client) openDownloadWorldsub(ctx context.Context, hc *http.Client, targ
 	}
 	if isHTMLContentType(resp.Header.Get("Content-Type")) {
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("World Cloud retornou página HTML em vez do arquivo %q", path.Base(rel))
+		return nil, i18n.Errorf("World Cloud returned an HTML page instead of the file %q", path.Base(rel))
 	}
 	return resp, nil
 }

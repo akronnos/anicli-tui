@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/mux"
 	"anicli-tui/internal/paths"
@@ -70,7 +71,7 @@ func Read(ctx context.Context, target string, opts Options) Source {
 	defer cancel()
 	fail := func(err error) Source {
 		if errors.Is(err, context.DeadlineExceeded) {
-			err = errors.New("demorou demais (torrent sem peers?)")
+			err = i18n.Error("it took too long (a torrent without peers?)")
 		}
 		s.Err = err.Error()
 		return s

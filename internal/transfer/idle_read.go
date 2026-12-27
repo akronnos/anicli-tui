@@ -8,12 +8,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/traffic"
 )
 
 // ErrReadIdleTimeout is returned when an HTTP response body produces zero bytes
 // for longer than the configured idle-read watchdog timeout.
-var ErrReadIdleTimeout = errors.New("tempo limite de leitura excedido (conexão estagnada)")
+var ErrReadIdleTimeout = i18n.Error("read timed out (stalled connection)")
 
 const defaultReadIdleTimeout = 25 * time.Second
 

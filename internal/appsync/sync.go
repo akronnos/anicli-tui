@@ -24,6 +24,7 @@ import (
 
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/lists"
 	"anicli-tui/internal/paths"
 )
@@ -205,7 +206,7 @@ func ParseConflictPolicy(raw string) (ConflictPolicy, error) {
 	case "keep-both", "both":
 		return ConflictKeepBoth, nil
 	default:
-		return "", fmt.Errorf("política de conflito inválida %q (use: merge, local, remote, keep-both)", raw)
+		return "", i18n.Errorf("invalid conflict policy %q (use: merge, local, remote, keep-both)", raw)
 	}
 }
 
@@ -327,9 +328,9 @@ func DecodeBundle(ciphertext []byte, password string) (Bundle, error) {
 		}
 		if err != nil {
 			if errors.Is(err, crypto.ErrInvalidPadding) || errors.Is(err, tar.ErrHeader) {
-				return Bundle{}, fmt.Errorf("senha incorreta ou pacote corrompido: %w", crypto.ErrInvalidPadding)
+				return Bundle{}, i18n.Errorf("wrong password or corrupted package: %w", crypto.ErrInvalidPadding)
 			}
-			return Bundle{}, fmt.Errorf("ler pacote de sync descriptografado: %w", err)
+			return Bundle{}, i18n.Errorf("read decrypted sync package: %w", err)
 		}
 		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
 			continue
@@ -340,18 +341,18 @@ func DecodeBundle(ciphertext []byte, password string) (Bundle, error) {
 		}
 		data, err := io.ReadAll(io.LimitReader(tr, maxBundleTarBytes))
 		if err != nil {
-			return Bundle{}, fmt.Errorf("ler entrada %s: %w", name, err)
+			return Bundle{}, i18n.Errorf("read entry %s: %w", name, err)
 		}
 
 		switch {
 		case name == "meta.json":
 			if err := json.Unmarshal(data, &out.Meta); err != nil {
-				return Bundle{}, fmt.Errorf("decodificar meta.json: %w", err)
+				return Bundle{}, i18n.Errorf("decode meta.json: %w", err)
 			}
 		case name == "settings/portable.json":
 			var p PortableSettings
 			if err := json.Unmarshal(data, &p); err != nil {
-				return Bundle{}, fmt.Errorf("decodificar settings/portable.json: %w", err)
+				return Bundle{}, i18n.Errorf("decode settings/portable.json: %w", err)
 			}
 			norm := p.Normalize()
 			canon, err := norm.MarshalCanonical()
@@ -376,7 +377,7 @@ func DecodeBundle(ciphertext []byte, password string) (Bundle, error) {
 
 	if _, err := io.Copy(io.Discard, dr); err != nil {
 		if errors.Is(err, crypto.ErrInvalidPadding) {
-			return Bundle{}, fmt.Errorf("senha incorreta ou pacote corrompido: %w", crypto.ErrInvalidPadding)
+			return Bundle{}, i18n.Errorf("wrong password or corrupted package: %w", crypto.ErrInvalidPadding)
 		}
 		return Bundle{}, err
 	}
@@ -412,7 +413,7 @@ func Wait(most time.Duration) {
 
 // errChanged says that another device wrote while this one was about to, or
 // that something was changed here meanwhile.
-var errChanged = errors.New("algo mudou durante o sync")
+var errChanged = i18n.Error("something changed during the sync")
 
 // Run executes app-data synchronization (merge, push, pull, or dry-run/status).
 func Run(ctx context.Context, opts Options) (Report, error) {
@@ -490,7 +491,7 @@ func run(ctx context.Context, opts Options, careful bool) (Report, error) {
 	}
 
 	if opts.Mode == ModePull && !remoteExists {
-		return Report{}, fmt.Errorf("nenhum pacote de sync encontrado em %s (faça um `anicli sync push` primeiro)", remoteTarget)
+		return Report{}, i18n.Errorf("no sync package found in %s (run `anicli sync push` first)", remoteTarget)
 	}
 
 	localBundle, settingsModTime, err := collectLocalBundle(settings)
@@ -962,7 +963,7 @@ func resolveListItem(
 		}
 		if hasLoc {
 			return itemResolution{
-				item:         PlanItem{Key: key, Kind: KindList, Action: ActionSame, Detail: "mantida localmente"},
+				item:         PlanItem{Key: key, Kind: KindList, Action: ActionSame, Detail: i18n.T("kept here")},
 				finalPresent: false,
 			}
 		}
@@ -1012,24 +1013,24 @@ func resolveListItem(
 	if !hasLoc && hasRem {
 		if opts.Conflict == ConflictLocal {
 			return itemResolution{
-				item:         PlanItem{Key: key, Kind: KindList, Action: ActionDeleteRemote, Detail: "local removeu (conflito)"},
+				item:         PlanItem{Key: key, Kind: KindList, Action: ActionDeleteRemote, Detail: i18n.T("removed here (conflict)")},
 				deleteRemote: true, conflicts: 1,
 			}
 		}
 		return itemResolution{
-			item:         PlanItem{Key: key, Kind: KindList, Action: ActionPull, Detail: "preservada versão remota modificada"},
+			item:         PlanItem{Key: key, Kind: KindList, Action: ActionPull, Detail: i18n.T("changed remote version kept")},
 			finalPresent: true, finalData: remData, writeLocal: true, conflicts: 1,
 		}
 	}
 	if hasLoc && !hasRem {
 		if opts.Conflict == ConflictRemote {
 			return itemResolution{
-				item:        PlanItem{Key: key, Kind: KindList, Action: ActionDeleteLocal, Detail: "remoto removeu (conflito)"},
+				item:        PlanItem{Key: key, Kind: KindList, Action: ActionDeleteLocal, Detail: i18n.T("removed on the remote (conflict)")},
 				deleteLocal: true, conflicts: 1,
 			}
 		}
 		return itemResolution{
-			item:         PlanItem{Key: key, Kind: KindList, Action: ActionPush, Detail: "preservada versão local modificada"},
+			item:         PlanItem{Key: key, Kind: KindList, Action: ActionPush, Detail: i18n.T("changed local version kept")},
 			finalPresent: true, finalData: locData, writeRemote: true, conflicts: 1,
 		}
 	}
@@ -1038,18 +1039,18 @@ func resolveListItem(
 	switch opts.Conflict {
 	case ConflictLocal:
 		return itemResolution{
-			item:         PlanItem{Key: key, Kind: KindList, Action: ActionPush, Detail: "venceu local"},
+			item:         PlanItem{Key: key, Kind: KindList, Action: ActionPush, Detail: i18n.T("this device's won")},
 			finalPresent: true, finalData: locData, writeRemote: true, conflicts: 1,
 		}
 	case ConflictRemote:
 		return itemResolution{
-			item:         PlanItem{Key: key, Kind: KindList, Action: ActionPull, Detail: "venceu remoto"},
+			item:         PlanItem{Key: key, Kind: KindList, Action: ActionPull, Detail: i18n.T("the remote's won")},
 			finalPresent: true, finalData: remData, writeLocal: true, conflicts: 1,
 		}
 	case ConflictKeepBoth:
 		extraKey := conflictListKey(key, conflictSuffix)
 		return itemResolution{
-			item:         PlanItem{Key: key, Kind: KindList, Action: ActionMerge, Detail: "cópia salva como " + path.Base(extraKey)},
+			item:         PlanItem{Key: key, Kind: KindList, Action: ActionMerge, Detail: i18n.F("copy saved as %s", path.Base(extraKey))},
 			finalPresent: true, finalData: locData, writeRemote: true,
 			extraKey: extraKey, extraData: remData, conflicts: 1,
 		}
@@ -1059,7 +1060,7 @@ func resolveListItem(
 			// Fallback safely to keep-both if unparseable
 			extraKey := conflictListKey(key, conflictSuffix)
 			return itemResolution{
-				item:         PlanItem{Key: key, Kind: KindList, Action: ActionMerge, Detail: "salvas ambas as versões"},
+				item:         PlanItem{Key: key, Kind: KindList, Action: ActionMerge, Detail: i18n.T("both versions saved")},
 				finalPresent: true, finalData: locData, writeRemote: true,
 				extraKey: extraKey, extraData: remData, conflicts: 1,
 			}
@@ -1071,7 +1072,7 @@ func resolveListItem(
 			}
 		}
 		return itemResolution{
-			item:         PlanItem{Key: key, Kind: KindList, Action: ActionMerge, Detail: fmt.Sprintf("linhas mescladas (%d itens)", count)},
+			item:         PlanItem{Key: key, Kind: KindList, Action: ActionMerge, Detail: i18n.F("lines merged (%d items)", count)},
 			finalPresent: true, finalData: mergedBytes,
 			writeLocal:  !bytes.Equal(mergedBytes, locData),
 			writeRemote: !bytes.Equal(mergedBytes, remData),
@@ -1160,12 +1161,12 @@ func resolveSessionItem(
 	}
 	if chooseLocal {
 		return itemResolution{
-			item:         PlanItem{Key: key, Kind: KindSession, Action: ActionPush, Detail: "sessão local mais recente"},
+			item:         PlanItem{Key: key, Kind: KindSession, Action: ActionPush, Detail: i18n.T("newer session here")},
 			finalPresent: true, finalData: locData, writeRemote: true,
 		}
 	}
 	return itemResolution{
-		item:         PlanItem{Key: key, Kind: KindSession, Action: ActionPull, Detail: "sessão remota mais recente"},
+		item:         PlanItem{Key: key, Kind: KindSession, Action: ActionPull, Detail: i18n.T("newer session on the remote")},
 		finalPresent: true, finalData: remData, writeLocal: true,
 	}
 }
@@ -1176,7 +1177,7 @@ func checkRemoteDriftBeforePush(opts Options, remote, local Bundle, base SyncSta
 		return ""
 	}
 	if !hasBaseline {
-		return "pacote de sync já existe no remoto sem histórico local; execute `anicli sync` para mesclar ou use `--force` para sobrescrever"
+		return i18n.T("the remote already has a sync package that this device knows nothing of; run `anicli sync` to merge, or use `--force` to overwrite it")
 	}
 	drifted := false
 	if opts.IncludeSettings && len(remote.SettingsRaw) > 0 && sha256Hex(remote.SettingsRaw) != base.ItemHashes["settings"] {
@@ -1201,7 +1202,7 @@ func checkRemoteDriftBeforePush(opts Options, remote, local Bundle, base SyncSta
 		}
 	}
 	if drifted {
-		return "o remoto possui alterações ainda não sincronizadas; execute `anicli sync` (ou `pull`) antes do push, ou use `--force` para sobrescrever"
+		return i18n.T("the remote has changes that weren't synced yet; run `anicli sync` (or `pull`) before the push, or use `--force` to overwrite them")
 	}
 	return ""
 }
@@ -1216,15 +1217,15 @@ func checkLocalDriftBeforePull(opts Options, remote, local Bundle, base SyncStat
 		if opts.IncludeLists && len(local.Lists) > 0 {
 			for k := range local.Lists {
 				if _, ok := remote.Lists[k]; ok {
-					return "existem listas locais que podem conflitar com o remoto; execute `anicli sync` para mesclar ou `anicli sync pull --force` para sobrescrever"
+					return i18n.T("there are lists here that may conflict with the remote; run `anicli sync` to merge, or `anicli sync pull --force` to overwrite them")
 				}
 			}
 		}
 		if opts.IncludeSessions && len(local.Sessions) > 0 {
-			return "há sessões locais salvas; execute `anicli sync` para mesclar ou `anicli sync pull --force` para sobrescrever"
+			return i18n.T("there are sessions saved here; run `anicli sync` to merge, or `anicli sync pull --force` to overwrite them")
 		}
 		if opts.IncludeSettings && hasCustomPortableDiff(local.Settings, remote.Settings) {
-			return "há configurações locais personalizadas; execute `anicli sync` para mesclar ou `anicli sync pull --force` para sobrescrever"
+			return i18n.T("there are settings changed here; run `anicli sync` to merge, or `anicli sync pull --force` to overwrite them")
 		}
 		return ""
 	}
@@ -1251,7 +1252,7 @@ func checkLocalDriftBeforePull(opts Options, remote, local Bundle, base SyncStat
 		}
 	}
 	if drifted {
-		return "há alterações locais não sincronizadas; execute `anicli sync` para mesclar ou `anicli sync pull --force` para sobrescrever"
+		return i18n.T("there are changes here that weren't synced; run `anicli sync` to merge, or `anicli sync pull --force` to overwrite them")
 	}
 	return ""
 }
@@ -1372,7 +1373,7 @@ func collectLocalBundle(settings config.Settings) (Bundle, time.Time, error) {
 	listsDir := config.ListsDir()
 	entries, err := os.ReadDir(listsDir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return Bundle{}, settingsMod, fmt.Errorf("ler as listas: %w", err)
+		return Bundle{}, settingsMod, i18n.Errorf("read the lists: %w", err)
 	}
 	for _, e := range entries {
 		if e.IsDir() || !isSafeListFilename(e.Name()) {
@@ -1383,7 +1384,7 @@ func collectLocalBundle(settings config.Settings) (Bundle, time.Time, error) {
 			continue // deleted just now
 		}
 		if err != nil {
-			return Bundle{}, settingsMod, fmt.Errorf("ler a lista %s: %w", e.Name(), err)
+			return Bundle{}, settingsMod, i18n.Errorf("read list %s: %w", e.Name(), err)
 		}
 		b.Lists["lists/"+e.Name()] = normalizeTextBytes(raw)
 	}
@@ -1391,7 +1392,7 @@ func collectLocalBundle(settings config.Settings) (Bundle, time.Time, error) {
 	for key, p := range map[string]string{"sessions/session.json": config.SessionPath(), "sessions/mal_session.json": config.MALSessionPath()} {
 		raw, err := read(p)
 		if err != nil {
-			return Bundle{}, settingsMod, fmt.Errorf("ler a sessão: %w", err)
+			return Bundle{}, settingsMod, i18n.Errorf("read the session: %w", err)
 		}
 		if len(bytes.TrimSpace(raw)) > 0 {
 			b.Sessions[key] = normalizeJSONOrRaw(raw)
@@ -1399,7 +1400,7 @@ func collectLocalBundle(settings config.Settings) (Bundle, time.Time, error) {
 	}
 	for _, sum := range sums {
 		if b.Sums[sum.kind], err = sum.export(); err != nil {
-			return Bundle{}, settingsMod, fmt.Errorf("ler %s: %w", sum.brief, err)
+			return Bundle{}, settingsMod, i18n.Errorf("read %s: %w", sum.brief, err)
 		}
 	}
 	return b, settingsMod, nil
@@ -1409,7 +1410,7 @@ func applyLocalPlan(opts Options, currentSettings config.Settings, plan plannedE
 	if opts.IncludeSettings && plan.finalSettings != nil {
 		updated := ApplyPortableSettings(currentSettings, *plan.finalSettings)
 		if err := config.Save(updated); err != nil {
-			return fmt.Errorf("salvar configurações sincronizadas: %w", err)
+			return i18n.Errorf("save synced settings: %w", err)
 		}
 	}
 	if opts.IncludeLists {
@@ -1418,7 +1419,7 @@ func applyLocalPlan(opts Options, currentSettings config.Settings, plan plannedE
 			base := path.Base(k)
 			if isSafeListFilename(base) {
 				if err := os.Remove(filepath.Join(listsDir, base)); err != nil && !os.IsNotExist(err) {
-					return fmt.Errorf("remover lista local %s: %w", base, err)
+					return i18n.Errorf("remove local list %s: %w", base, err)
 				}
 			}
 		}
@@ -1432,7 +1433,7 @@ func applyLocalPlan(opts Options, currentSettings config.Settings, plan plannedE
 				continue
 			}
 			if err := config.WriteFileSecure(target, data); err != nil {
-				return fmt.Errorf("gravar lista sincronizada %s: %w", base, err)
+				return i18n.Errorf("write synced list %s: %w", base, err)
 			}
 		}
 	}
@@ -1440,7 +1441,7 @@ func applyLocalPlan(opts Options, currentSettings config.Settings, plan plannedE
 		for _, k := range plan.deletedSessions {
 			if p := sessionDiskPath(k); p != "" {
 				if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
-					return fmt.Errorf("remover sessão local %s: %w", k, err)
+					return i18n.Errorf("remove local session %s: %w", k, err)
 				}
 			}
 		}
@@ -1453,14 +1454,14 @@ func applyLocalPlan(opts Options, currentSettings config.Settings, plan plannedE
 				continue
 			}
 			if err := config.WriteFileSecure(p, data); err != nil {
-				return fmt.Errorf("gravar sessão sincronizada %s: %w", k, err)
+				return i18n.Errorf("write synced session %s: %w", k, err)
 			}
 		}
 	}
 	for _, sum := range sums {
 		if data := plan.finalSums[sum.kind]; opts.includes(sum.kind) && len(data) > 0 {
 			if err := sum.take(data); err != nil {
-				return fmt.Errorf("gravar %s: %w", sum.brief, err)
+				return i18n.Errorf("write %s: %w", sum.brief, err)
 			}
 		}
 	}
@@ -1746,11 +1747,11 @@ func conflictListKey(key, suffix string) string {
 
 func settingsActionDetail(act ActionKind, conf int) string {
 	if conf > 0 {
-		return fmt.Sprintf("%d conflito(s) resolvido(s)", conf)
+		return i18n.F("%d conflict(s) resolved", conf)
 	}
 	switch act {
 	case ActionMerge:
-		return "campos mesclados"
+		return i18n.T("fields merged")
 	default:
 		return ""
 	}
