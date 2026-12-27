@@ -14,7 +14,7 @@ import (
 // Transfers stand back for players, which playing itself doesn't, and say why
 // they are slow.
 func TestTransfersStandBackForPlayers(t *testing.T) {
-	const slow = "Devagar: o player espera dados"
+	const slow = "Slowly: the player waits for data"
 	m := muxTestModel(t, 42, 37)
 	isTransfer, end := make(chan bool), make(chan struct{})
 	job := m.enqueueJob("download", "↓ Show", func(ctx context.Context, j *TransferJob) {
@@ -25,7 +25,7 @@ func TestTransfersStandBackForPlayers(t *testing.T) {
 	if !<-isTransfer {
 		t.Error("a download doesn't stand back")
 	}
-	_, ctx := m.addJob(jobKindPlay, "▶ Outro")
+	_, ctx := m.addJob(jobKindPlay, "▶ Other")
 	if traffic.IsTransfer(ctx) {
 		t.Error("what is played stands back")
 	}

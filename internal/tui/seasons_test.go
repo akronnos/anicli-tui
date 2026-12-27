@@ -139,8 +139,8 @@ func TestCompareTellsEditionsApart(t *testing.T) {
 	settle(m, keys(m, "F"))
 	keys(m, "down", "down")
 	settle(m, keys(m, "enter"))
-	view := screen(m)
-	if !strings.Contains(view, "Outra edição: episódios de") || !strings.Contains(view, "cada fonte é de uma") || strings.Contains(view, "★") || strings.Contains(view, "Mux: ") {
+	view := flat(m)
+	if !strings.Contains(view, "Another edition: episodes of") || !strings.Contains(view, "each source is of a") || strings.Contains(view, "★") || strings.Contains(view, "Mux: ") {
 		t.Fatalf("the TV series passes for the director's cut:\n%s", view)
 	}
 	settle(m, keys(m, "enter"))
@@ -148,7 +148,7 @@ func TestCompareTellsEditionsApart(t *testing.T) {
 	if m.compare.role != [muxRoles]string{"tosho:2", "", cut} || !strings.Contains(view, "89/100 (A) ★ · 13 ep, 49 min") {
 		t.Fatalf("suggested %q:\n%s", m.compare.role, view)
 	}
-	if strings.Contains(view, "13 de 25") || !strings.Contains(view, "93/100 (A) · 25 ep, 25 min") {
+	if strings.Contains(view, "13 of 25") || !strings.Contains(view, "93/100 (A) · 25 ep, 25 min") {
 		t.Fatalf("counted against the first season:\n%s", view)
 	}
 
@@ -166,7 +166,7 @@ func TestCompareCountsAgainstTheSeason(t *testing.T) {
 	_, _ = serveSeasons(t)
 	m.catAll = []catalog.Entry{reZeroEntry("x.jpg")}
 	settle(m, m.openCompare([]string{s3}))
-	if view := screen(m); !strings.Contains(view, "8 de 16 ep") {
+	if view := screen(m); !strings.Contains(view, "8 of 16 ep") {
 		t.Fatalf("no count of the season:\n%s", view)
 	}
 }

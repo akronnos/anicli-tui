@@ -66,7 +66,7 @@ func TestLibraryWindow(t *testing.T) {
 	m := muxTestModel(t, 42, 44)
 	testLibrary(t, m)
 	keys(m, "B")
-	if m.modal != ModalLibrary || !strings.Contains(screen(m), "Ligar") {
+	if m.modal != ModalLibrary || !strings.Contains(screen(m), "Turn on") {
 		t.Fatalf("B:\n%s", screen(m))
 	}
 	keys(m, "y")
@@ -76,7 +76,7 @@ func TestLibraryWindow(t *testing.T) {
 	keys(m, "enter")
 	pass := m.settings.LibraryPassword
 	view := screen(m)
-	for _, want := range []string{"Ligada", "127.0.0.1", fmt.Sprint(m.settings.LibraryPort), library.User, "SMB", library.Share, pass} {
+	for _, want := range []string{"On", "127.0.0.1", fmt.Sprint(m.settings.LibraryPort), library.User, "SMB", library.Share, pass} {
 		if want == "" || !strings.Contains(view, want) {
 			t.Errorf("no %q in\n%s", want, view)
 		}
@@ -90,14 +90,14 @@ func TestLibraryWindow(t *testing.T) {
 
 	// It shows what the settings say now, not when it was turned on.
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "novo.mkv"), []byte("abc"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "new.mkv"), []byte("abc"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.applySettingEdit("download_dir", dir); err != nil {
 		t.Fatal(err)
 	}
 	m.Update(msgToast{text: "x"})
-	if code, body := libraryPage(t, m, "/Baixados/", pass); code != http.StatusOK || !strings.Contains(body, "novo.mkv") {
+	if code, body := libraryPage(t, m, "/Downloads/", pass); code != http.StatusOK || !strings.Contains(body, "new.mkv") {
 		t.Errorf("downloads = %d %s", code, body)
 	}
 
@@ -141,11 +141,11 @@ func TestLibraryStartsWithTheApp(t *testing.T) {
 	other := muxTestModel(t, 42, 44)
 	other.libraryBind, other.settings.LibraryPort, other.settings.LibraryEnabled = "local", m.settings.LibraryPort, true
 	other.Init()
-	if other.library.srv != nil || !other.statusIsErr || !strings.Contains(other.statusMsg, "já está em uso") {
+	if other.library.srv != nil || !other.statusIsErr || !strings.Contains(other.statusMsg, "is taken") {
 		t.Errorf("toast %q", other.statusMsg)
 	}
 	keys(other, "B")
-	if !strings.Contains(screen(other), "já está em uso") {
+	if !strings.Contains(screen(other), "is taken") {
 		t.Errorf("window:\n%s", screen(other))
 	}
 }
@@ -175,7 +175,7 @@ func TestSongCoversSetting(t *testing.T) {
 		return resp
 	}
 	inLibrary := func() string {
-		return fmt.Sprintf("http://127.0.0.1:%d/Baixados/01.mp3", m.settings.LibraryPort)
+		return fmt.Sprintf("http://127.0.0.1:%d/Downloads/01.mp3", m.settings.LibraryPort)
 	}
 	want := func(when string, library, played int) {
 		t.Helper()
@@ -205,10 +205,10 @@ func TestSongCoversSetting(t *testing.T) {
 		t.Fatal(m.library.err)
 	}
 	want("at first", albums.Room, albums.Room)
-	toggle("como são (vale para o próximo P)")
+	toggle("as they are (from the next P on)")
 	want("off", 0, 0)
 	listening := ask(http.MethodGet, inLibrary())
-	toggle("com a capa do álbum (vale para o próximo P e quando a biblioteca for religada)")
+	toggle("with the album's cover (from the next P on, and once the library is turned on again)")
 	want("while someone listens", 0, albums.Room)
 	if n, err := io.Copy(io.Discard, listening.Body); err != nil || n != int64(len(song)) {
 		t.Errorf("who listened got %d bytes, %v", n, err)

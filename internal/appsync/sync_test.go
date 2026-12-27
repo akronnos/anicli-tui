@@ -83,7 +83,7 @@ func TestEncodeDecodeBundleEncryptionAndWrongPassword(t *testing.T) {
 		},
 		Settings: &p,
 		Lists: map[string][]byte{
-			"lists/para_ver.txt": []byte("Animes/Letra R/Re-Zero\n"),
+			"lists/to_watch.txt": []byte("Animes/Letra R/Re-Zero\n"),
 		},
 		Sessions: map[string][]byte{
 			"sessions/session.json": []byte("{\"access_token\":\"tok-123\"}\n"),
@@ -101,7 +101,7 @@ func TestEncodeDecodeBundleEncryptionAndWrongPassword(t *testing.T) {
 		[]byte("vault-password"),
 		[]byte("super-secret-oauth"),
 		[]byte("tok-123"),
-		[]byte("para_ver.txt"),
+		[]byte("to_watch.txt"),
 		[]byte("Re-Zero"),
 	} {
 		if bytes.Contains(cipher, secret) {
@@ -120,7 +120,7 @@ func TestEncodeDecodeBundleEncryptionAndWrongPassword(t *testing.T) {
 	if dec.Meta.Host != "pc-alpha" || dec.Settings == nil || !dec.Settings.IncludeOST || dec.Settings.MALClientSecret != "super-secret-oauth" {
 		t.Fatalf("decoded bundle mismatch: %+v", dec)
 	}
-	if got := string(dec.Lists["lists/para_ver.txt"]); got != "Animes/Letra R/Re-Zero\n" {
+	if got := string(dec.Lists["lists/to_watch.txt"]); got != "Animes/Letra R/Re-Zero\n" {
 		t.Fatalf("decoded list = %q", got)
 	}
 	if got := string(dec.Sessions["sessions/session.json"]); !strings.Contains(got, "tok-123") {
@@ -348,7 +348,7 @@ func TestConflictKeepBothCreatesCopyWithoutLosingEntries(t *testing.T) {
 	sA := config.DefaultSettings()
 	sA.SyncRemote = remoteDir
 	_ = config.Save(sA)
-	_, _ = lists.Save("favoritos", []string{"Animes/Letra F/Frieren"})
+	_, _ = lists.Save("favorites", []string{"Animes/Letra F/Frieren"})
 	if _, err := appsync.Run(context.Background(), appsync.Options{
 		Mode:            appsync.ModePush,
 		Password:        pass,
@@ -362,7 +362,7 @@ func TestConflictKeepBothCreatesCopyWithoutLosingEntries(t *testing.T) {
 	sB := config.DefaultSettings()
 	sB.SyncRemote = remoteDir
 	_ = config.Save(sB)
-	_, _ = lists.Save("favoritos", []string{"Animes/Letra D/Dandadan"})
+	_, _ = lists.Save("favorites", []string{"Animes/Letra D/Dandadan"})
 	rep, err := appsync.Run(context.Background(), appsync.Options{
 		Mode:            appsync.ModeMerge,
 		Conflict:        appsync.ConflictKeepBoth,
@@ -467,18 +467,18 @@ func sortedKeys(m map[string][]byte) []string {
 }
 
 func TestMuxPresetsAreSynced(t *testing.T) {
-	saved := config.MuxPreset{Name: "minha", SameSource: true, Audio: config.MuxTracks{Langs: []string{"por"}, Keep: true, KeepLangs: []string{"jpn"}, Default: "jpn"}}
-	p := appsync.ToPortableSettings(config.Settings{MuxPresets: []config.MuxPreset{saved}, MuxPreset: "minha", MuxTag: "[EU]"}.Clamped())
-	enc, err := appsync.EncodeBundle(appsync.Bundle{Settings: &p}, "senha")
+	saved := config.MuxPreset{Name: "mine", SameSource: true, Audio: config.MuxTracks{Langs: []string{"por"}, Keep: true, KeepLangs: []string{"jpn"}, Default: "jpn"}}
+	p := appsync.ToPortableSettings(config.Settings{MuxPresets: []config.MuxPreset{saved}, MuxPreset: "mine", MuxTag: "[EU]"}.Clamped())
+	enc, err := appsync.EncodeBundle(appsync.Bundle{Settings: &p}, "password")
 	if err != nil {
 		t.Fatal(err)
 	}
-	dec, err := appsync.DecodeBundle(enc, "senha")
+	dec, err := appsync.DecodeBundle(enc, "password")
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := appsync.ApplyPortableSettings(config.Settings{}, *dec.Settings)
-	if len(got.MuxPresets) != 1 || got.MuxPresets[0].Name != "minha" || !got.MuxPresets[0].Equal(saved) || got.MuxPreset != "minha" || got.MuxTag != "EU" {
+	if len(got.MuxPresets) != 1 || got.MuxPresets[0].Name != "mine" || !got.MuxPresets[0].Equal(saved) || got.MuxPreset != "mine" || got.MuxTag != "EU" {
 		t.Fatalf("on the other device: %+v, %q", got.MuxPresets, got.MuxPreset)
 	}
 	// Removing the last one there removes it here; a version that knows no
@@ -486,7 +486,7 @@ func TestMuxPresetsAreSynced(t *testing.T) {
 	if after := appsync.ApplyPortableSettings(got, appsync.ToPortableSettings(config.Settings{})); len(after.MuxPresets) != 0 || after.MuxPreset != "" {
 		t.Errorf("after removing: %+v, %q", after.MuxPresets, after.MuxPreset)
 	}
-	if after := appsync.ApplyPortableSettings(got, appsync.PortableSettings{}); len(after.MuxPresets) != 1 || after.MuxPreset != "minha" {
+	if after := appsync.ApplyPortableSettings(got, appsync.PortableSettings{}); len(after.MuxPresets) != 1 || after.MuxPreset != "mine" {
 		t.Errorf("after an older version synced: %+v, %q", after.MuxPresets, after.MuxPreset)
 	}
 }

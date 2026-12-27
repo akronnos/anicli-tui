@@ -70,13 +70,13 @@ func boxes() []Container {
 		box("Higurashi_1.tar.enc", episodes(higu+"[2006] Higurashi no Naku Koro ni [S1]/Higurashi no Naku Koro ni - %02d [BD].mkv", 1, 1)),
 		box("KJ.tar.enc", []File{{"Kodomo no Jikan/Lolicons Anônimos/Kodomo_no_Jikan_1st_-_Abertura_[V1].mkv", 1}, {"Kodomo no Jikan/Lolicons Anônimos/Kodomo_no_Jikan_2nd_OVA_01_[V1].mkv", 1}},
 			episodes("Kodomo no Jikan/Lolicons Anônimos/Kodomo_no_Jikan_1st_%02d_[V1][DVD-480P][FE4F7855].mkv", 1, 12)),
-		box("Yosuga.tar.enc", []File{{"Yosuga_no_Sora_- [Grupo][BD-1080P]/Yosuga_no_Sora_01_BASE_[V1].mkv", 1}, {"Yosuga_no_Sora_- [Grupo][BD-1080P]/Yosuga_no_Sora_02_KAZUHA_e_AKIRA_02_[V1].mkv", 1},
-			{"Yosuga_no_Sora_- [Grupo][BD-1080P]/Yosuga_no_Sora_03_KAZUHA_03_[V1].mkv", 1}, {"Yosuga_no_Sora_- [Grupo][BD-1080P]/Yosuga_no_Sora_04_AKIRA_03_[V1].mkv", 1}}),
+		box("Yosuga.tar.enc", []File{{"Yosuga_no_Sora_- [Group][BD-1080P]/Yosuga_no_Sora_01_BASE_[V1].mkv", 1}, {"Yosuga_no_Sora_- [Group][BD-1080P]/Yosuga_no_Sora_02_KAZUHA_e_AKIRA_02_[V1].mkv", 1},
+			{"Yosuga_no_Sora_- [Group][BD-1080P]/Yosuga_no_Sora_03_KAZUHA_03_[V1].mkv", 1}, {"Yosuga_no_Sora_- [Group][BD-1080P]/Yosuga_no_Sora_04_AKIRA_03_[V1].mkv", 1}}),
 		box("TNK.tar.enc", []File{{"Tenki no Ko/Tenki no Ko [BD 1080p].mkv", 9000}}),
 		box("Weathering_with_You.tar.enc", []File{{"Tenki no Ko/Tenki no Ko [BD 1080p].mkv", 9000}}),
 		box("Chuu.tar.enc", episodes("Chuunibyou demo Koi ga Shitai/2 Temporada/[Infinite] Chuunibyou demo Koi ga Shitai! Ren - %02d [BD].mkv", 1, 12),
 			[]File{{"Chuunibyou demo Koi ga Shitai/Filmes/Filme 2/Chuunibyou demo Koi ga Shitai! Movie - Take On Me [BD].mkv", 2}, {"Chuunibyou demo Koi ga Shitai/Filmes/Filme 2/Chuunibyou demo Koi ga Shitai! Movie - Take On Me - Especial 1 [BD].mkv", 2}}),
-		{Target: "gdrive:Animes/Velho.tar.enc", Name: "Velho.tar.enc", Size: 7, Err: "outra senha"},
+		{Target: "gdrive:Animes/Old.tar.enc", Name: "Old.tar.enc", Size: 7, Err: "another password"},
 	}
 }
 
@@ -91,8 +91,8 @@ func list() []mal.UserAnimeItem {
 		item(934, "Higurashi no Naku Koro ni", "completed", 26, 2006, 10, "tv"),
 		item(2403, "Kodomo no Jikan (TV)", "completed", 12, 2007, 7, "tv"),
 		item(1535, "Death Note", "completed", 37, 2006, 10, "tv"),
-		item(777, "Um Que Não Há", "completed", 12, 2020, 5, "tv"),
-		item(888, "Outro Que Não Há", "plan_to_watch", 12, 2020, 0, "tv"),
+		item(777, "One That Is Not", "completed", 12, 2020, 5, "tv"),
+		item(888, "Other That Is Not", "plan_to_watch", 12, 2020, 0, "tv"),
 	}
 }
 
@@ -123,7 +123,7 @@ func TestReport(t *testing.T) {
 	}
 	r := inv.Report(matched, completed)
 
-	if got := names(r.Missing); !slices.Equal(got, []string{"Death Note", "Um Que Não Há"}) {
+	if got := names(r.Missing); !slices.Equal(got, []string{"Death Note", "One That Is Not"}) {
 		t.Errorf("missing %q", got)
 	}
 	if got := names(r.Partial); !slices.Equal(got, []string{"Higurashi no Naku Koro Ni", "Re-Zero kara Hajimeru Isekai Seikatsu", "Yosuga no Sora"}) {
@@ -167,12 +167,12 @@ func TestReport(t *testing.T) {
 	if len(r.Copies) != 2 || r.Copies[0].Size != 9000 || !r.Copies[0].Whole || r.Copies[1].Whole || r.Spare() != 9000+r.Copies[1].Size {
 		t.Errorf("copies %+v", r.Copies)
 	}
-	if len(r.Unread) != 1 || r.Unread[0].Name != "Velho.tar.enc" {
+	if len(r.Unread) != 1 || r.Unread[0].Name != "Old.tar.enc" {
 		t.Errorf("unread %+v", r.Unread)
 	}
 
 	// Other statuses.
-	if got := names(inv.Report(matched, func(s string) bool { return s == mal.StatusPlanToWatch }).Missing); !slices.Equal(got, []string{"Outro Que Não Há"}) {
+	if got := names(inv.Report(matched, func(s string) bool { return s == mal.StatusPlanToWatch }).Missing); !slices.Equal(got, []string{"Other That Is Not"}) {
 		t.Errorf("planned and missing: %q", got)
 	}
 	all := inv.Report(matched, nil)
@@ -225,7 +225,7 @@ func TestMarksAndFolders(t *testing.T) {
 		t.Errorf("wanted %q, lost %q", targets, lost)
 	}
 	dn := find(t, r.Missing, "Death Note")
-	if targets, _ = dn.Wanted(t.Context(), []string{"[Grupo] [BD 1080p]"}); !slices.Equal(targets, []string{"Animes/Letra X/Death Note"}) {
+	if targets, _ = dn.Wanted(t.Context(), []string{"[Group] [BD 1080p]"}); !slices.Equal(targets, []string{"Animes/Letra X/Death Note"}) {
 		t.Errorf("wanted %q", targets)
 	}
 	// Where what is missing would go.
@@ -242,7 +242,7 @@ func TestTwoOVAsInOneEntry(t *testing.T) {
 	const rz = "Animes/Letra X/Re-Zero kara Hajimeru Isekai Seikatsu"
 	snow := []File{{"[FLE] Re ZERO Starting Life in Another World - Memory Snow (2018) (BD 1080p HEVC FLAC) [287D999E].mkv", 5}}
 	bond := []File{{"Re-Zero kara Hajimeru Isekai Seikatsu/[2019] Re Zero kara Hajimeru Isekai Seikatsu - Hyouketsu no Kizuna/[Anitsu] Re Zero - Hyouketsu no Kizuna [BD].mkv", 6}}
-	frozen := []File{{"Re-Zero kara Hajimeru Isekai Seikatsu/[Grupo] Re ZERO -Starting Life in Another World- The Frozen Bond [BD].mkv", 7}}
+	frozen := []File{{"Re-Zero kara Hajimeru Isekai Seikatsu/[Group] Re ZERO -Starting Life in Another World- The Frozen Bond [BD].mkv", 7}}
 	ovas := append(list(), english(item(38414, "Re:Zero kara Hajimeru Isekai Seikatsu - Hyouketsu no Kizuna", "completed", 1, 2019, 7, "ova"), "Re:ZERO -Starting Life in Another World- The Frozen Bond"))
 	dirs := []string{"[2018] Re Zero kara Hajimeru Isekai Seikatsu - Memory Snow", "[2019] Re Zero kara Hajimeru Isekai Seikatsu - Hyouketsu no Kizuna"}
 	for name, c := range map[string]struct {

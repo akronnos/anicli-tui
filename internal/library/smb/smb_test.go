@@ -116,7 +116,7 @@ func dial(t *testing.T, files FS) *client {
 	go func() {
 		defer close(served)
 		if c, err := ln.Accept(); err == nil {
-			New("anicli", "anicli", "senha", files).ServeConn(ctx, c)
+			New("anicli", "anicli", "password", files).ServeConn(ctx, c)
 		}
 	}()
 	nc, err := net.Dial("tcp", ln.Addr().String())
@@ -291,9 +291,9 @@ func content(n int) []byte {
 }
 
 func TestListingInSeveralAnswers(t *testing.T) {
-	files := tree{"": nil, "S1": nil, "S1/vídeo ＋ 01.mkv": content(10), "S1/b.mkv": content(20), "S1/c": nil}
+	files := tree{"": nil, "S1": nil, "S1/café ＋ 01.mkv": content(10), "S1/b.mkv": content(20), "S1/c": nil}
 	c := dial(t, files)
-	c.signIn(ok, "senha")
+	c.signIn(ok, "password")
 	c.connect()
 	id := c.open("S1")
 	var got []string
@@ -319,7 +319,7 @@ func TestListingInSeveralAnswers(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"b.mkv", "c/", "vídeo ＋ 01.mkv"}; !slices.Equal(got, want) {
+	if want := []string{"b.mkv", "c/", "café ＋ 01.mkv"}; !slices.Equal(got, want) {
 		t.Errorf("listed %q, want %q", got, want)
 	}
 }
@@ -327,7 +327,7 @@ func TestListingInSeveralAnswers(t *testing.T) {
 func TestReadsUnderWayTogether(t *testing.T) {
 	data := content(5<<20 + 123)
 	c := dial(t, tree{"": nil, "ep.mkv": data})
-	c.signIn(ok, "senha")
+	c.signIn(ok, "password")
 	c.connect()
 	id := c.open("ep.mkv")
 	at := map[uint64]int64{}
@@ -360,7 +360,7 @@ func closeBody(id uint64) []byte {
 func TestCloseWithReadsUnderWay(t *testing.T) {
 	data := content(3 << 20)
 	c := dial(t, tree{"": nil, "ep.mkv": data})
-	c.signIn(ok, "senha")
+	c.signIn(ok, "password")
 	c.connect()
 	for range 30 {
 		id := c.open("ep.mkv")
@@ -390,7 +390,7 @@ func TestCloseWithReadsUnderWay(t *testing.T) {
 func TestChain(t *testing.T) {
 	data := content(5000)
 	c := dial(t, tree{"": nil, "ep.mkv": data})
-	c.signIn(ok, "senha")
+	c.signIn(ok, "password")
 	c.connect()
 	var chain []byte
 	bodies := [][]byte{createBody("ep.mkv", 0x80000000, createOpen), readBody(^uint64(0), 1000, 4000), closeBody(^uint64(0)), closeBody(^uint64(0))}
@@ -429,7 +429,7 @@ func TestChain(t *testing.T) {
 func TestReadsAtTheEnd(t *testing.T) {
 	data := content(1000)
 	c := dial(t, tree{"": nil, "ep.mkv": data})
-	c.signIn(ok, "senha")
+	c.signIn(ok, "password")
 	c.connect()
 	id := c.open("ep.mkv")
 	msg := c.do(ok, cmdQueryInfo, fixed(40, func(b []byte) { // all there is to know
@@ -478,7 +478,7 @@ func TestOneSourceUntilClosed(t *testing.T) {
 	data := content(1000)
 	files := &counted{tree: tree{"": nil, "ep.mkv": data}}
 	c := dial(t, files)
-	c.signIn(ok, "senha")
+	c.signIn(ok, "password")
 	c.connect()
 	id := c.open("ep.mkv")
 	c.do(ok, cmdRead, readBody(id, 900, maxRead)) // short of what it asks
@@ -539,7 +539,7 @@ func TestSlowReadsAnswerWithWhatCame(t *testing.T) {
 	data := content(10_000)
 	files := &slowly{tree: tree{"": nil, "ep.mkv": data}, came: make(chan int, 10)}
 	c := dial(t, files)
-	c.signIn(ok, "senha")
+	c.signIn(ok, "password")
 	c.connect()
 	id := c.open("ep.mkv")
 	read := func(off int64, least uint32) (got []byte, took time.Duration) {
@@ -612,22 +612,22 @@ func TestNothingBeforeSigningIn(t *testing.T) {
 	c := dial(t, files)
 	c.do(stSessionDeleted, cmdTreeConnect, fixed(8, func([]byte) {}, []byte{0}))
 	c.do(stSessionDeleted, cmdCreate, createBody("ep.mkv", 0x80000000, createOpen))
-	c.signIn(stLogonFailure, "errada")
+	c.signIn(stLogonFailure, "wrong")
 	c.do(stSessionDeleted, cmdTreeConnect, fixed(8, func([]byte) {}, []byte{0}))
 }
 
 func TestNothingIsChanged(t *testing.T) {
 	c := dial(t, tree{"": nil, "ep.mkv": content(10)})
-	c.signIn(ok, "senha")
+	c.signIn(ok, "password")
 	c.connect()
 	for _, access := range []uint32{0x40000000, 0x10000000, 0x2, 0x4, 0x100, 0x10000} {
 		c.do(stAccessDenied, cmdCreate, createBody("ep.mkv", access, createOpen))
 	}
 	for _, how := range []uint32{0, 2, 4, 5} { // supersede, create, overwrite
 		c.do(stAccessDenied, cmdCreate, createBody("ep.mkv", 0x80000000, how))
-		c.do(stAccessDenied, cmdCreate, createBody("novo.mkv", 0x80000000, how))
+		c.do(stAccessDenied, cmdCreate, createBody("new.mkv", 0x80000000, how))
 	}
-	c.do(stNameNotFound, cmdCreate, createBody("novo.mkv", 0x80000000, createOpen))
+	c.do(stNameNotFound, cmdCreate, createBody("new.mkv", 0x80000000, createOpen))
 	id := c.open("ep.mkv")
 	c.do(stAccessDenied, cmdWrite, fixed(48, func(b []byte) { le.PutUint64(b[16:], id) }, []byte{0}))
 	c.do(stAccessDenied, cmdSetInfo, fixed(32, func(b []byte) { le.PutUint64(b[16:], id) }, []byte{0}))
@@ -638,7 +638,7 @@ func TestNothingIsChanged(t *testing.T) {
 
 func TestWrongSignature(t *testing.T) {
 	c := dial(t, tree{"": nil})
-	c.signIn(ok, "senha")
+	c.signIn(ok, "password")
 	c.connect()
 	h := make([]byte, headerLen+4)
 	copy(h, "\xfeSMB")
@@ -664,7 +664,7 @@ func TestBrokenMessages(t *testing.T) {
 	for i := range 60 {
 		c := dial(t, tree{"": nil, "ep.mkv": content(3000)})
 		if i%4 != 0 {
-			c.signIn(ok, "senha")
+			c.signIn(ok, "password")
 			c.connect()
 			c.open("ep.mkv")
 		}
@@ -709,7 +709,7 @@ func BenchmarkRead(b *testing.B) {
 	defer cancel()
 	go func() {
 		if c, err := ln.Accept(); err == nil {
-			New("anicli", "anicli", "senha", tree{"": nil, "ep.mkv": data}).ServeConn(ctx, c)
+			New("anicli", "anicli", "password", tree{"": nil, "ep.mkv": data}).ServeConn(ctx, c)
 		}
 	}()
 	nc, err := net.Dial("tcp", ln.Addr().String())
@@ -718,7 +718,7 @@ func BenchmarkRead(b *testing.B) {
 	}
 	defer nc.Close()
 	c := &client{t: t, nc: nc}
-	c.signIn(ok, "senha")
+	c.signIn(ok, "password")
 	c.connect()
 	id := c.open("ep.mkv")
 	b.SetBytes(maxRead)

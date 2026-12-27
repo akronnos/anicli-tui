@@ -35,11 +35,11 @@ func (d *syncing) add() string {
 	dev := d.t.TempDir()
 	d.on(dev)
 	s := config.DefaultSettings()
-	s.SyncRemote, s.DefaultPassword = d.folder, "senha"
+	s.SyncRemote, s.DefaultPassword = d.folder, "password"
 	if err := config.Save(s); err != nil {
 		d.t.Fatal(err)
 	}
-	if out := d.printed(func() { d.run("sync") }); !strings.Contains(out, "Daqui em diante ele acontece sozinho") {
+	if out := d.printed(func() { d.run("sync") }); !strings.Contains(out, "From now on it happens by itself") {
 		d.t.Errorf("the first sync says %q", out)
 	}
 	return dev
@@ -91,7 +91,7 @@ func (d *syncing) sent(anime string) bool {
 	if err != nil {
 		d.t.Fatal(err)
 	}
-	b, err := appsync.DecodeBundle(raw, "senha")
+	b, err := appsync.DecodeBundle(raw, "password")
 	if err != nil {
 		d.t.Fatal(err)
 	}
@@ -125,46 +125,46 @@ func TestConfigResetStaysHere(t *testing.T) {
 			t.Error("only how fast it goes was reset")
 		}
 		d.run("config", "reset", "--all")
-		d.run("config", "set", "default_password", "senha")
+		d.run("config", "set", "default_password", "password")
 		d.run("config", "set", "sync_remote", d.folder)
 	})
 	s, err := config.Load()
-	if _, why := appsync.AutomaticStatus(s); err != nil || why != "começa depois do primeiro sync feito à mão" {
+	if _, why := appsync.AutomaticStatus(s); err != nil || why != "starts after the first sync done by hand" {
 		t.Errorf("syncs by itself: %q, %v", why, err)
 	}
 }
 
-func TestContinuarSyncsByItself(t *testing.T) {
+func TestContinueSyncsByItself(t *testing.T) {
 	d := &syncing{t: t, folder: t.TempDir()}
 	pc, phone := d.add(), d.add()
 	d.saw("Frieren")
 	d.on(pc)
-	if out := d.run("continuar"); !strings.HasPrefix(out, "Nada ainda") || d.sent("Frieren") {
+	if out := d.run("continue"); !strings.HasPrefix(out, "Nothing yet") || d.sent("Frieren") {
 		t.Fatalf("says %q", out)
 	}
 	d.on(phone)
-	if out := d.run("continuar"); !strings.Contains(out, "Frieren") || !d.sent("Frieren") {
+	if out := d.run("continue"); !strings.Contains(out, "Frieren") || !d.sent("Frieren") {
 		t.Errorf("what was noted before is to be sent as it ends: %q", out)
 	}
 	d.on(pc)
-	if out := d.run("continuar"); !strings.HasPrefix(out, "Nada ainda") {
+	if out := d.run("continue"); !strings.HasPrefix(out, "Nothing yet") {
 		t.Errorf("synced again right after a sync: %q", out)
 	}
 	d.ago(11 * time.Minute)
-	if out := d.run("continuar"); !strings.Contains(out, "Frieren") {
+	if out := d.run("continue"); !strings.Contains(out, "Frieren") {
 		t.Errorf("doesn't know what the phone watched: %q", out)
 	}
 
-	if out := d.printed(func() { d.run("sync", "status") }); !strings.Contains(out, "Sync automático: sim") {
+	if out := d.printed(func() { d.run("sync", "status") }); !strings.Contains(out, "Automatic sync: on") {
 		t.Errorf("the state is %q", out)
 	}
 	d.run("config", "set", "auto_sync", "false")
-	if out := d.printed(func() { d.run("sync", "status"); d.run("config", "show") }); !strings.Contains(out, "Sync automático: não, desligado") || !strings.Contains(out, "auto_sync         = false") {
+	if out := d.printed(func() { d.run("sync", "status"); d.run("config", "show") }); !strings.Contains(out, "Automatic sync: off, off") || !strings.Contains(out, "auto_sync         = false") {
 		t.Errorf("turned off, the state is %q", out)
 	}
 	d.saw("Akira")
 	d.ago(time.Hour)
-	if out := d.printed(func() { d.run("continuar") }); out != "" || d.sent("Akira") {
+	if out := d.printed(func() { d.run("continue") }); out != "" || d.sent("Akira") {
 		t.Errorf("turned off, it says %q", out)
 	}
 
@@ -174,8 +174,8 @@ func TestContinuarSyncsByItself(t *testing.T) {
 		t.Fatal(err)
 	}
 	var list string
-	out := d.printed(func() { list = d.run("continuar") })
-	if !strings.Contains(list, "Akira") || strings.Count(out, "não deu para sincronizar") != 1 || !strings.Contains(out, "fica para a próxima vez") {
+	out := d.printed(func() { list = d.run("continue") })
+	if !strings.Contains(list, "Akira") || strings.Count(out, "couldn't sync") != 1 || !strings.Contains(out, "it waits for the next time") {
 		t.Errorf("the list is %q, and it says %q", list, out)
 	}
 }
@@ -203,7 +203,7 @@ func TestSyncAsACommandEnds(t *testing.T) {
 		anime := string(rune('A'+i)) + "nime"
 		d.saw(anime)
 		out := d.printed(func() { syncAfter(end(c.why)) })
-		if d.sent(anime) != c.sent || strings.Contains(out, "Sincronizando") != c.sent || strings.Contains(out, "Não deu") {
+		if d.sent(anime) != c.sent || strings.Contains(out, "Syncing") != c.sent || strings.Contains(out, "Couldn't") {
 			t.Errorf("ended by %q: sent %v, says %q", c.why, d.sent(anime), out)
 		}
 	}
@@ -245,7 +245,7 @@ func TestLibraryKeepsSyncing(t *testing.T) {
 			t.Errorf("says %q", <-say)
 		}
 		time.Sleep(10 * time.Minute)
-		if len(say) != 1 || <-say != "Veio de outro aparelho: o que você assistiu" || len(store.Continuing()) != 2 {
+		if len(say) != 1 || <-say != "Came from another device: what you watched" || len(store.Continuing()) != 2 {
 			t.Errorf("%d anime are being watched", len(store.Continuing()))
 		}
 
@@ -255,7 +255,7 @@ func TestLibraryKeepsSyncing(t *testing.T) {
 		time.Sleep(5 * time.Hour)
 		if n := len(say); n != 1 {
 			t.Errorf("trouble is told %d times", n)
-		} else if text := <-say; !strings.HasPrefix(text, "Aviso: sync automático: ") {
+		} else if text := <-say; !strings.HasPrefix(text, "Warning: automatic sync: ") {
 			t.Errorf("says %q", text)
 		}
 		cancel()

@@ -200,18 +200,18 @@ func inside(t *testing.T, dir string) (names []string) {
 // app opens a file of them.
 func TestTorrentsOfLists(t *testing.T) {
 	sw := newSwarms(t)
-	ep1, ep2, ova, film := blob("um", 300_000), blob("dois", 250_000), blob("ova", 90_000), blob("filme", 200_000)
-	sw.add("1001", "[Grp] Show (1080p)", map[string][]byte{"S1/Show - 01.mkv": ep1, "S1/Show - 02.mkv": ep2, "OVA/Show - OVA.mkv": ova, "leia.txt": []byte("oi")})
-	sw.add("1002", "Filme #1 100%.mkv", map[string][]byte{"": film})
+	ep1, ep2, ova, film := blob("one", 300_000), blob("two", 250_000), blob("ova", 90_000), blob("movie", 200_000)
+	sw.add("1001", "[Grp] Show (1080p)", map[string][]byte{"S1/Show - 01.mkv": ep1, "S1/Show - 02.mkv": ep2, "OVA/Show - OVA.mkv": ova, "leia.txt": []byte("hi")})
+	sw.add("1002", "Movie #1 100%.mkv", map[string][]byte{"": film})
 	temp := t.TempDir()
 	l := start(t, Sources{TempDir: temp})
-	saveList(t, "fila", "nyaa:1001", "nyaa:1002", "nyaa:1002|Filme #1 100%.mkv", "nyaa:1002|Outro.mkv", "nyaa:1001|S1", "nyaa:1001|OVA/Show - OVA.mkv", "nyaa:1001|S1/Show - 03.mkv", "nyaa:1001|leia.txt/x", "nyaa:4040")
+	saveList(t, "todo", "nyaa:1001", "nyaa:1002", "nyaa:1002|Movie #1 100%.mkv", "nyaa:1002|Other.mkv", "nyaa:1001|S1", "nyaa:1001|OVA/Show - OVA.mkv", "nyaa:1001|S1/Show - 03.mkv", "nyaa:1001|leia.txt/x", "nyaa:4040")
 
-	l.wantLs("/Listas/fila", "[Grp] Show (1080p)/", "Filme ＃1 100％.mkv 200000", "Filme ＃1 100％ (2).mkv 200000", "S1/", "Show - OVA.mkv 90000")
-	l.wantLs("/Listas/fila/[Grp] Show (1080p)", "OVA/", "S1/", "leia.txt 2")
-	l.wantLs("/Listas/fila/[Grp] Show (1080p)/S1", "Show - 01.mkv 300000", "Show - 02.mkv 250000")
-	l.wantLs("/Listas/fila/S1", "Show - 01.mkv 300000", "Show - 02.mkv 250000")
-	if resp, _ := l.do(http.MethodHead, "/Listas/fila/S1/Show - 01.mkv"); resp.ContentLength != 300_000 {
+	l.wantLs("/Lists/todo", "[Grp] Show (1080p)/", "Movie ＃1 100％.mkv 200000", "Movie ＃1 100％ (2).mkv 200000", "S1/", "Show - OVA.mkv 90000")
+	l.wantLs("/Lists/todo/[Grp] Show (1080p)", "OVA/", "S1/", "leia.txt 2")
+	l.wantLs("/Lists/todo/[Grp] Show (1080p)/S1", "Show - 01.mkv 300000", "Show - 02.mkv 250000")
+	l.wantLs("/Lists/todo/S1", "Show - 01.mkv 300000", "Show - 02.mkv 250000")
+	if resp, _ := l.do(http.MethodHead, "/Lists/todo/S1/Show - 01.mkv"); resp.ContentLength != 300_000 {
 		t.Errorf("HEAD = %s, %d bytes", resp.Status, resp.ContentLength)
 	}
 	sw.wantJoined()
@@ -225,15 +225,15 @@ func TestTorrentsOfLists(t *testing.T) {
 		t.Errorf("stats = %+v", st)
 	}
 
-	l.wantBytes("/Listas/fila/[Grp] Show (1080p)/S1/Show - 01.mkv", ep1)
-	l.wantBytes("/Listas/fila/S1/Show - 02.mkv", ep2)
-	l.wantBytes("/Listas/fila/Show - OVA.mkv", ova)
-	l.wantBytes("/Listas/fila/Filme ＃1 100％.mkv", film)
-	l.wantBytes("/Listas/fila/Filme ＃1 100％ (2).mkv", film)
+	l.wantBytes("/Lists/todo/[Grp] Show (1080p)/S1/Show - 01.mkv", ep1)
+	l.wantBytes("/Lists/todo/S1/Show - 02.mkv", ep2)
+	l.wantBytes("/Lists/todo/Show - OVA.mkv", ova)
+	l.wantBytes("/Lists/todo/Movie ＃1 100％.mkv", film)
+	l.wantBytes("/Lists/todo/Movie ＃1 100％ (2).mkv", film)
 	sw.wantJoined("1001", "1002")
 	l.wantOpen("nyaa:1001", "nyaa:1002")
 
-	got, closeIt, err := l.play("/Listas/fila/S1/Show - 01.mkv", 1000)
+	got, closeIt, err := l.play("/Lists/todo/S1/Show - 01.mkv", 1000)
 	if err != nil || !bytes.Equal(got, ep1[:1000]) {
 		t.Fatalf("%d bytes, %v", len(got), err)
 	}
@@ -247,7 +247,7 @@ func TestTorrentsOfLists(t *testing.T) {
 	if left := inside(t, temp); len(left) != 2 {
 		t.Errorf("played in %q", left)
 	}
-	if _, _, err := l.play("/Listas/fila/S1/Show - 01.mkv", 1000); err != nil { // and it goes on being read
+	if _, _, err := l.play("/Lists/todo/S1/Show - 01.mkv", 1000); err != nil { // and it goes on being read
 		t.Fatal(err)
 	}
 	l.Close()
@@ -259,17 +259,17 @@ func TestTorrentsOfLists(t *testing.T) {
 func TestTorrentsOverSMB(t *testing.T) {
 	needRclone(t)
 	sw := newSwarms(t)
-	ep := blob("um", 2_500_000)
-	sw.add("1001", "[Grp] Show", map[string][]byte{"Show - 01.mkv": ep, "Show - 02.mkv": blob("dois", 70_000)})
+	ep := blob("one", 2_500_000)
+	sw.add("1001", "[Grp] Show", map[string][]byte{"Show - 01.mkv": ep, "Show - 02.mkv": blob("two", 70_000)})
 	l := start(t, Sources{TempDir: t.TempDir()})
-	saveList(t, "fila", "nyaa:1001")
-	out, err := l.smbRun(User, pass, "lsf", "-R", "--format", "ps", ":smb:"+Share+"/Listas")
-	if err != nil || !strings.Contains(out, "fila/[Grp] Show/Show - 01.mkv;2500000\n") {
+	saveList(t, "todo", "nyaa:1001")
+	out, err := l.smbRun(User, pass, "lsf", "-R", "--format", "ps", ":smb:"+Share+"/Lists")
+	if err != nil || !strings.Contains(out, "todo/[Grp] Show/Show - 01.mkv;2500000\n") {
 		t.Fatalf("lsf: %v\n%s", err, out)
 	}
 	sw.wantJoined()
 	for _, off := range []int{0, 1<<20 + 1, len(ep) - 10} {
-		got, err := l.smbRun(User, pass, "cat", "--offset", fmt.Sprint(off), ":smb:"+Share+"/Listas/fila/[Grp] Show/Show - 01.mkv")
+		got, err := l.smbRun(User, pass, "cat", "--offset", fmt.Sprint(off), ":smb:"+Share+"/Lists/todo/[Grp] Show/Show - 01.mkv")
 		if err != nil || got != string(ep[off:]) {
 			t.Errorf("from %d: %d bytes, %v", off, len(got), err)
 		}
@@ -289,21 +289,21 @@ func quick(t *testing.T, wait, retry time.Duration) {
 func TestSlowTorrentsComeLater(t *testing.T) {
 	quick(t, 300*time.Millisecond, time.Minute)
 	sw := newSwarms(t)
-	ep := blob("um", 50_000)
+	ep := blob("one", 50_000)
 	slow := sw.add("1001", "Slow.mkv", map[string][]byte{"": ep})
 	slow.wait = make(chan struct{})
 	sw.add("1002", "Fast.mkv", map[string][]byte{"": ep[:9]})
 	l := start(t, Sources{TempDir: t.TempDir()})
-	saveList(t, "fila", "nyaa:1001", "nyaa:1002")
+	saveList(t, "todo", "nyaa:1001", "nyaa:1002")
 
 	began := time.Now()
-	l.wantLs("/Listas/fila", "Fast.mkv 9")
+	l.wantLs("/Lists/todo", "Fast.mkv 9")
 	if d := time.Since(began); d < 250*time.Millisecond || d > 2*time.Second {
 		t.Errorf("the list took %s", d)
 	}
 	began = time.Now()
 	for range 5 {
-		l.wantLs("/Listas/fila", "Fast.mkv 9")
+		l.wantLs("/Lists/todo", "Fast.mkv 9")
 	}
 	if d := time.Since(began); d > 250*time.Millisecond { // it waited enough already
 		t.Errorf("again, it took %s", d)
@@ -319,22 +319,22 @@ func TestSlowTorrentsComeLater(t *testing.T) {
 		sw.add(id, "x.mkv", map[string][]byte{"": ep[:9]}).wait = slow.wait
 		many = append(many, "nyaa:"+id)
 	}
-	saveList(t, "outra", append(many, "nyaa:1002")...)
+	saveList(t, "another", append(many, "nyaa:1002")...)
 	began = time.Now()
-	l.wantLs("/Listas/outra", "Fast.mkv 9")
+	l.wantLs("/Lists/another", "Fast.mkv 9")
 	if d := time.Since(began); d > 550*time.Millisecond {
 		t.Errorf("a list with 12 slow ones took %s", d)
 	}
-	saveList(t, "outra", "nyaa:magnet:?xt=urn:btih:nada&tr=http://127.0.0.1:1/announce")
-	l.wantLs("/Listas/outra")
-	if st := l.Stats(); !strings.Contains(st.Err, "magnet inválido") {
+	saveList(t, "another", "nyaa:magnet:?xt=urn:btih:nothing&tr=http://127.0.0.1:1/announce")
+	l.wantLs("/Lists/another")
+	if st := l.Stats(); !strings.Contains(st.Err, "invalid magnet") {
 		t.Errorf("the magnet waits for the others: %q", st.Err)
 	}
 	close(slow.wait)
-	for deadline := time.Now().Add(5 * time.Second); len(l.ls("/Listas/fila")) < 2 && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); len(l.ls("/Lists/todo")) < 2 && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 	}
-	l.wantLs("/Listas/fila", "Fast.mkv 9", "Slow.mkv 50000")
-	l.wantBytes("/Listas/fila/Slow.mkv", ep)
+	l.wantLs("/Lists/todo", "Fast.mkv 9", "Slow.mkv 50000")
+	l.wantBytes("/Lists/todo/Slow.mkv", ep)
 }
 
 // What couldn't be found isn't looked for at once again: apps list a folder
@@ -343,19 +343,19 @@ func TestTorrentsThatFailedAreAskedAgainLater(t *testing.T) {
 	quick(t, 5*time.Second, 400*time.Millisecond)
 	sw := newSwarms(t)
 	l := start(t, Sources{TempDir: t.TempDir()})
-	saveList(t, "fila", "nyaa:1001")
-	l.wantLs("/Listas/fila")
+	saveList(t, "todo", "nyaa:1001")
+	l.wantLs("/Lists/todo")
 	n := sw.asked.Load()
 	for range 5 {
-		l.wantLs("/Listas/fila")
+		l.wantLs("/Lists/todo")
 	}
 	if again := sw.asked.Load(); n == 0 || again != n {
 		t.Errorf("asked %d times, then %d", n, again)
 	}
-	sw.add("1001", "Show.mkv", map[string][]byte{"": blob("um", 10)})
-	l.wantLs("/Listas/fila")
+	sw.add("1001", "Show.mkv", map[string][]byte{"": blob("one", 10)})
+	l.wantLs("/Lists/todo")
 	time.Sleep(450 * time.Millisecond)
-	l.wantLs("/Listas/fila", "Show.mkv 10")
+	l.wantLs("/Lists/todo", "Show.mkv 10")
 }
 
 // Each open torrent takes a session and what came of it on the disk, so the
@@ -370,16 +370,16 @@ func TestFewTorrentsAreOpen(t *testing.T) {
 		sw.add(id, "Show - "+id+".mkv", map[string][]byte{"": blob(id, 40_000)})
 		targets = append(targets, "nyaa:"+id)
 	}
-	saveList(t, "fila", targets...)
+	saveList(t, "todo", targets...)
 	play := func(id string) (close func()) {
 		t.Helper()
-		got, closeIt, err := l.play("/Listas/fila/Show - "+id+".mkv", 40_000)
+		got, closeIt, err := l.play("/Lists/todo/Show - "+id+".mkv", 40_000)
 		if err != nil || !bytes.Equal(got, blob(id, 40_000)) {
 			t.Fatalf("%s: %d bytes, %v", id, len(got), err)
 		}
 		return closeIt
 	}
-	if err := os.WriteFile(filepath.Join(temp, "aqui.mkv"), []byte("x"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(temp, "here.mkv"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	l.from.LocalDir = temp
@@ -387,12 +387,12 @@ func TestFewTorrentsAreOpen(t *testing.T) {
 	play("1002")()
 	play("1003")()
 	l.wantOpen("nyaa:1001", "nyaa:1002", "nyaa:1003")
-	if _, closeIt, err := l.play("/Baixados/aqui.mkv", 1); err != nil { // only torrents make way, and only for each other
+	if _, closeIt, err := l.play("/Downloads/here.mkv", 1); err != nil { // only torrents make way, and only for each other
 		t.Fatal(err)
 	} else {
 		closeIt()
 	}
-	l.wantOpen("local:"+temp+"/aqui.mkv", "nyaa:1001", "nyaa:1002", "nyaa:1003")
+	l.wantOpen("local:"+temp+"/here.mkv", "nyaa:1001", "nyaa:1002", "nyaa:1003")
 	l.from.LocalDir = ""
 	for src := range maps.Keys(l.opened) {
 		if !src.torrent {
@@ -420,9 +420,9 @@ func TestFewTorrentsAreOpen(t *testing.T) {
 // Torrents that nobody reads are closed for one there is no room for.
 func TestTorrentsMakeRoomForEachOther(t *testing.T) {
 	sw := newSwarms(t)
-	sw.add("1001", "Um.mkv", map[string][]byte{"": blob("um", 300_000)})
-	sw.add("1002", "Dois.mkv", map[string][]byte{"": blob("dois", 200_000)})
-	sw.add("1003", "Três", map[string][]byte{"a.mkv": blob("a", 40_000), "b.mkv": blob("b", 250_000)})
+	sw.add("1001", "One.mkv", map[string][]byte{"": blob("one", 300_000)})
+	sw.add("1002", "Two.mkv", map[string][]byte{"": blob("two", 200_000)})
+	sw.add("1003", "Three", map[string][]byte{"a.mkv": blob("a", 40_000), "b.mkv": blob("b", 250_000)})
 	temp := t.TempDir()
 	old := transfer.RoomAt
 	t.Cleanup(func() { transfer.RoomAt = old })
@@ -437,30 +437,30 @@ func TestTorrentsMakeRoomForEachOther(t *testing.T) {
 		return transfer.Room{Bytes: max(0, n)}
 	}
 	l := start(t, Sources{TempDir: temp})
-	saveList(t, "fila", "nyaa:1001", "nyaa:1002", "nyaa:1003")
+	saveList(t, "todo", "nyaa:1001", "nyaa:1002", "nyaa:1003")
 
-	_, closeIt, err := l.play("/Listas/fila/Um.mkv", 300_000)
+	_, closeIt, err := l.play("/Lists/todo/One.mkv", 300_000)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var full *transfer.NoRoomError
-	if _, _, err := l.play("/Listas/fila/Dois.mkv", 10); !errors.As(err, &full) {
+	if _, _, err := l.play("/Lists/todo/Two.mkv", 10); !errors.As(err, &full) {
 		t.Errorf("without room, while the other is read: %v", err)
 	}
-	if st := l.Stats(); !strings.Contains(st.Err, "Dois.mkv não cabe em ") {
+	if st := l.Stats(); !strings.Contains(st.Err, "Two.mkv doesn't fit in ") {
 		t.Errorf("trouble: %q", st.Err)
 	}
 	closeIt()
-	l.wantBytes("/Listas/fila/Dois.mkv", blob("dois", 200_000))
+	l.wantBytes("/Lists/todo/Two.mkv", blob("two", 200_000))
 	l.wantOpen("nyaa:1002")
 
 	// The same once a torrent is open, for a file of it.
-	if _, closeIt, err = l.play("/Listas/fila/Três/a.mkv", 40_000); err != nil {
+	if _, closeIt, err = l.play("/Lists/todo/Three/a.mkv", 40_000); err != nil {
 		t.Fatal(err)
 	}
 	closeIt()
 	l.wantOpen("nyaa:1002", "nyaa:1003")
-	l.wantBytes("/Listas/fila/Três/b.mkv", blob("b", 250_000))
+	l.wantBytes("/Lists/todo/Three/b.mkv", blob("b", 250_000))
 	l.wantOpen("nyaa:1003")
 	sw.wantJoined("1001", "1002", "1002", "1002", "1003")
 }
@@ -469,11 +469,11 @@ func TestTorrentsMakeRoomForEachOther(t *testing.T) {
 func TestLookingIntoATorrentIsCheap(t *testing.T) {
 	sw := newSwarms(t)
 	temp := t.TempDir()
-	ep := bytes.Repeat(blob("um", 1<<20), 24)
+	ep := bytes.Repeat(blob("one", 1<<20), 24)
 	sw.add("1001", "Show.mkv", map[string][]byte{"": ep})
 	l := start(t, Sources{TempDir: temp})
-	saveList(t, "fila", "nyaa:1001")
-	_, closeIt, err := l.play("/Listas/fila/Show.mkv", 1000)
+	saveList(t, "todo", "nyaa:1001")
+	_, closeIt, err := l.play("/Lists/todo/Show.mkv", 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -513,22 +513,22 @@ func TestStatsOfTorrents(t *testing.T) {
 	if st := l.Stats(); st.Swarm != "swarm: 3 seeders" || st.Err != "something else" {
 		t.Errorf("stats = %+v", st)
 	}
-	open(true, 2, "swarm: 5 seeders", "disco quase cheio")
+	open(true, 2, "swarm: 5 seeders", "disk nearly full")
 	st := l.Stats()
-	if st.Err != "disco quase cheio" || st.Swarm != "swarm: 3 seeders · swarm: 5 seeders" {
+	if st.Err != "disk nearly full" || st.Swarm != "swarm: 3 seeders · swarm: 5 seeders" {
 		t.Errorf("stats = %+v", st)
 	}
 }
 
 func TestSourcesOfSettings(t *testing.T) {
 	s := config.Settings{DefaultRemote: "drive:Anime", DownloadDir: "/dl", TempDir: "/big", NyaaBaseURL: "http://nyaa.example", RcloneBin: "rc", RcloneFlags: []string{"-x"}}
-	got := SourcesOf(s, nil, "senha")
+	got := SourcesOf(s, nil, "password")
 	if got.Client == nil || !got.Client.IsPublicOnly() {
 		t.Error("without a session there is only what is public")
 	}
 	got.Client = nil
 	if want := (Sources{
-		RemoteDir: "drive:Anime", LocalDir: "/dl", Password: "senha", RcloneBin: "rc", RcloneFlags: []string{"-x"},
+		RemoteDir: "drive:Anime", LocalDir: "/dl", Password: "password", RcloneBin: "rc", RcloneFlags: []string{"-x"},
 		NyaaBaseURL: "http://nyaa.example", TempDir: "/big", FallbackTempDir: "/dl/.tmp",
 	}); !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
@@ -540,7 +540,7 @@ func TestSourcesOfSettings(t *testing.T) {
 func TestContinueWithTorrents(t *testing.T) {
 	quick(t, 300*time.Millisecond, time.Minute)
 	sw := newSwarms(t)
-	eps := map[string][]byte{"S1/Show - 01.mkv": blob("um", 9000), "S1/Show - 02.mkv": blob("dois", 9100), "S1/Show - 03.mkv": blob("tres", 9200), "S2/Show - 04.mkv": blob("x", 10)}
+	eps := map[string][]byte{"S1/Show - 01.mkv": blob("one", 9000), "S1/Show - 02.mkv": blob("two", 9100), "S1/Show - 03.mkv": blob("three", 9200), "S2/Show - 04.mkv": blob("x", 10)}
 	sw.add("1001", "Show", eps)
 	sw.add("1002", "Weekly - 05.mkv", map[string][]byte{"": blob("w", 8000)})
 	slow := sw.add("1003", "Slow - 01.mkv", map[string][]byte{"": blob("s", 8000)})
@@ -555,30 +555,30 @@ func TestContinueWithTorrents(t *testing.T) {
 	put("Show", "nyaa:1001|S1/Show - 02.mkv", "nyaa:1001|S1", false)
 	put("Weekly", "nyaa:1002|Weekly - 05.mkv", "nyaa:1002", false)
 	put("Gone", "nyaa:4040|Gone - 01.mkv", "nyaa:4040", false)
-	l.wantLs("/", "Continuar assistindo/")
-	l.wantLs("/Continuar assistindo", "Gone/", "Show/", "Weekly/")
+	l.wantLs("/", "Continue watching/")
+	l.wantLs("/Continue watching", "Gone/", "Show/", "Weekly/")
 	if n := sw.asked.Load(); n != 0 {
 		t.Errorf("the site was asked %d times for that", n)
 	}
-	l.wantLs("/Continuar assistindo/Show", "Show - 02.mkv 9100", "Show - 03.mkv 9200")
-	l.wantLs("/Continuar assistindo/Weekly", "Weekly - 05.mkv 8000")
-	if resp, _ := l.do("PROPFIND", "/Continuar assistindo/Gone", "Depth", "1"); resp.StatusCode == http.StatusMultiStatus {
+	l.wantLs("/Continue watching/Show", "Show - 02.mkv 9100", "Show - 03.mkv 9200")
+	l.wantLs("/Continue watching/Weekly", "Weekly - 05.mkv 8000")
+	if resp, _ := l.do("PROPFIND", "/Continue watching/Gone", "Depth", "1"); resp.StatusCode == http.StatusMultiStatus {
 		t.Errorf("a torrent that is gone = %s", resp.Status)
 	}
-	l.wantBytes("/Continuar assistindo/Show/Show - 03.mkv", eps["S1/Show - 03.mkv"])
+	l.wantBytes("/Continue watching/Show/Show - 03.mkv", eps["S1/Show - 03.mkv"])
 
 	put("Show", "nyaa:1001|S1/Show - 02.mkv", "nyaa:1001|S1", true)
 	put("Weekly", "nyaa:1002|Weekly - 05.mkv", "nyaa:1002", true)
 	put("Slow", "nyaa:1003|Slow - 01.mkv", "nyaa:1003", true)
-	l.wantLs("/Continuar assistindo", "Gone/", "Show/", "Slow/") // nobody knows yet whether there is more of it
-	if resp, _ := l.do("PROPFIND", "/Continuar assistindo/Slow", "Depth", "1"); resp.StatusCode != http.StatusBadGateway || !strings.Contains(l.Stats().Err, "demorando") {
+	l.wantLs("/Continue watching", "Gone/", "Show/", "Slow/") // nobody knows yet whether there is more of it
+	if resp, _ := l.do("PROPFIND", "/Continue watching/Slow", "Depth", "1"); resp.StatusCode != http.StatusBadGateway || !strings.Contains(l.Stats().Err, "taking long") {
 		t.Errorf("a torrent that is slow = %s, %q", resp.Status, l.Stats().Err)
 	}
-	l.wantLs("/Continuar assistindo/Show", "Show - 03.mkv 9200")
+	l.wantLs("/Continue watching/Show", "Show - 03.mkv 9200")
 	close(slow.wait)
-	for deadline := time.Now().Add(5 * time.Second); len(l.ls("/Continuar assistindo")) > 2 && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); len(l.ls("/Continue watching")) > 2 && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 	}
-	l.wantLs("/Continuar assistindo", "Gone/", "Show/")
+	l.wantLs("/Continue watching", "Gone/", "Show/")
 	put("Show", "nyaa:1001|S1/Show - 03.mkv", "nyaa:1001|S1", true)
-	l.wantLs("/Continuar assistindo", "Gone/")
+	l.wantLs("/Continue watching", "Gone/")
 }

@@ -94,7 +94,7 @@ func uploadDir(t *testing.T, dir string, opts transfer.StreamOptions) (transfer.
 }
 
 func TestExactTarSizeMatchesStreamOutputAcrossUnicodeAndLongNames(t *testing.T) {
-	longName := "Animes/Letra R/Re-Zero/Season 1/" + strings.Repeat("episodio_muito_longo_", 6) + "Instruções_01.mkv"
+	longName := "Animes/Letra R/Re-Zero/Season 1/" + strings.Repeat("a_very_long_episode_", 6) + "Résumés_01.mkv"
 	files := map[string][]byte{
 		longName:                                makeData(300_000, 1),
 		"Animes/Letra R/Re-Zero/Season 2/2.mp4": makeData(123_457, 2),
@@ -452,7 +452,7 @@ func TestTrackerSlidingWindowDoesNotCollapseDuringDriveChunkUpload(t *testing.T)
 	tracker := transfer.NewTracker("SAO", nil)
 	tracker.SetClock(func() time.Time { return now })
 	tracker.SetTotalBytes(53 * 1024 * 1024 * 1024)
-	tracker.SetStage(transfer.StageStreaming, "Transmitindo")
+	tracker.SetStage(transfer.StageStreaming, "Streaming")
 
 	// Burst 250 MiB over 5 seconds (50 MiB/s), simulating rclone filling its chunk buffer.
 	for i := 1; i <= 5; i++ {
@@ -499,7 +499,7 @@ func TestTrackerSlidingWindowDoesNotCollapseDuringDriveChunkUpload(t *testing.T)
 	}
 
 	// Mark StageDone and advance clock by 10 minutes: Elapsed & AvgSpeedBPS must freeze!
-	tracker.SetStage(transfer.StageDone, "Concluído")
+	tracker.SetStage(transfer.StageDone, "Done")
 	snapDone1 := tracker.Snapshot()
 	if snapDone1.AvgSpeedBPS <= 0 || snapDone1.Elapsed <= 0 {
 		t.Fatalf("expected positive frozen Elapsed and AvgSpeedBPS on StageDone, got elapsed=%v avg=%.1f", snapDone1.Elapsed, snapDone1.AvgSpeedBPS)
@@ -527,30 +527,30 @@ func TestTrackerNotice(t *testing.T) {
 			t.Errorf("%s: %q, want %q", when, got, text)
 		}
 	}
-	tr.SetActivity("copiando")
+	tr.SetActivity("copying")
 	tr.SetFileBytes("a", 50, 100)
-	tr.SetNotice("rclone: espere")
-	want("said", "rclone: espere")
-	tr.SetActivity("ainda copiando")
-	want("over the activity", "rclone: espere")
+	tr.SetNotice("rclone: wait")
+	want("said", "rclone: wait")
+	tr.SetActivity("still copying")
+	want("over the activity", "rclone: wait")
 	tr.SetFileBytes("a", 0, 100)
-	want("starts over", "rclone: espere")
+	want("starts over", "rclone: wait")
 	tr.SetFileBytes("a", 1, 100)
-	want("goes on", "ainda copiando")
+	want("goes on", "still copying")
 
 	for _, over := range []struct {
 		name string
 		do   func()
 		left string
 	}{
-		{"another stage", func() { tr.SetStage(transfer.StageRunning, "") }, "ainda copiando"},
-		{"cleared", func() { tr.ClearActivity("rclone: de novo") }, "ainda copiando"},
-		{"another cleared", func() { tr.ClearActivity("rclone: outra") }, "rclone: de novo"},
+		{"another stage", func() { tr.SetStage(transfer.StageRunning, "") }, "still copying"},
+		{"cleared", func() { tr.ClearActivity("rclone: again") }, "still copying"},
+		{"another cleared", func() { tr.ClearActivity("rclone: another") }, "rclone: again"},
 		{"all cleared", func() { tr.ClearActivity("") }, ""},
 		{"another phase", func() { tr.ResetTransferPhase([]string{"a"}, []int64{100}, 100) }, ""},
-		{"failed", func() { tr.SetError(errors.New("caiu")) }, ""},
+		{"failed", func() { tr.SetError(errors.New("dropped")) }, ""},
 	} {
-		tr.SetNotice("rclone: de novo")
+		tr.SetNotice("rclone: again")
 		over.do()
 		want(over.name, over.left)
 	}
@@ -630,14 +630,14 @@ func TestTrackerResetTransferPhaseClearsFinishedAtAndPreservesPhaseSpeed(t *test
 	tracker.SetClock(func() time.Time { return now })
 
 	// Phase 1 (e.g. remote pre-stage) hits StageDone at +2s.
-	tracker.SetStage(transfer.StageRunning, "Restaurando parcial...")
+	tracker.SetStage(transfer.StageRunning, "Restoring in part...")
 	now = now.Add(2 * time.Second)
 	tracker.AddBytes(1024 * 1024)
-	tracker.SetStage(transfer.StageDone, "Restauração parcial concluída")
+	tracker.SetStage(transfer.StageDone, "Partial restore done")
 
 	// Phase 2 (StreamToRemote) resets transfer phase and uploads 10 MiB over 4s.
 	tracker.ResetTransferPhase([]string{"ep01.mkv"}, []int64{10 * 1024 * 1024}, 10*1024*1024)
-	tracker.SetStage(transfer.StageStreaming, "Transmitindo...")
+	tracker.SetStage(transfer.StageStreaming, "Streaming...")
 	for i := 0; i < 4; i++ {
 		now = now.Add(1 * time.Second)
 		tracker.AddBytes(2560 * 1024)
@@ -647,7 +647,7 @@ func TestTrackerResetTransferPhaseClearsFinishedAtAndPreservesPhaseSpeed(t *test
 				i, snapMid.SpeedBPS, snapMid.AvgSpeedBPS)
 		}
 	}
-	tracker.SetStage(transfer.StageDone, "Upload concluído")
+	tracker.SetStage(transfer.StageDone, "Upload done")
 	snap := tracker.Snapshot()
 	if snap.Elapsed != 6*time.Second || snap.ActiveElapsed != 4*time.Second {
 		t.Fatalf("expected Elapsed=6s ActiveElapsed=4s, got elapsed=%v active=%v", snap.Elapsed, snap.ActiveElapsed)
@@ -919,7 +919,7 @@ func TestLocalUploadWithReencodeAndEmbeddedIndexAndDownloadReencode(t *testing.T
 	}
 	srcMP4 := filepath.Join(s1Dir, "ep01.mp4")
 	makeSyntheticTestMP4(t, srcMP4)
-	subContent := []byte("1\n00:00:00,000 --> 00:00:01,000\nOlá Re:Zero\n")
+	subContent := []byte("1\n00:00:00,000 --> 00:00:01,000\nHello Re:Zero\n")
 	if err := os.WriteFile(filepath.Join(s1Dir, "ep01.srt"), subContent, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -1280,8 +1280,8 @@ func TestDecideReencodeAndSkipSameCodecAcrossUploadDownloadStream(t *testing.T) 
 		t.Errorf("what was there already counts as %+v", snap2.Work)
 	}
 	for _, f := range snap2.Files {
-		if f.Status != "pulado" {
-			t.Fatalf("expected second run file %s status=pulado, got %q", f.Name, f.Status)
+		if f.Status != "skipped" {
+			t.Fatalf("expected second run file %s status=skipped, got %q", f.Name, f.Status)
 		}
 	}
 
@@ -1393,7 +1393,7 @@ func TestReencodeFileSkipsAttachedPicAndSurfacesENOSPC(t *testing.T) {
 			VideoCodec:     "libx264",
 			Preset:         "ultrafast",
 		}, nil, "Lain - 01.mkv")
-		if fullErr == nil || !strings.Contains(strings.ToLower(fullErr.Error()), "espaço") {
+		if fullErr == nil || !strings.Contains(strings.ToLower(fullErr.Error()), "space") {
 			t.Fatalf("expected clear disk space error when writing /dev/full, got: %v", fullErr)
 		}
 	}

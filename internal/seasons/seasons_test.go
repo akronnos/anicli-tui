@@ -137,7 +137,7 @@ func TestLookupAll(t *testing.T) {
 	}
 	// An answer cut short is used, but not kept.
 	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
-	unknown := entry(99999999, "Nada", "Nada", 2020)
+	unknown := entry(99999999, "Nothing", "Nothing", 2020)
 	if got, err := LookupAll(t.Context(), []Of{{unknown, "Season 2"}}, false); err != nil || got[0].Title != "" {
 		t.Fatalf("%+v, %v", got, err)
 	}
@@ -175,7 +175,7 @@ func TestAsks(t *testing.T) {
 		"Re Zero kara Hajimeru Isekai Seikatsu 2nd Season (BD 1080p)":                 "Re Zero kara Hajimeru Isekai Seikatsu 2nd Season",
 		"[1999] Re Zero kara Hajimeru Isekai Seikatsu":                                "Re Zero kara Hajimeru Isekai Seikatsu", // a namesake
 		"Re Zero kara Hajimeru Isekai Seikatsu S02":                                   "Re Zero kara Hajimeru Isekai Seikatsu 2nd Season",
-		"[2018] Outro Nome": "Outro Nome",
+		"[2018] Other Name": "Other Name",
 	} {
 		got, _, ok := query(reZero(), folder)
 		if got != want || ok != (want != "") {
@@ -269,7 +269,7 @@ func TestAmongByNumber(t *testing.T) {
 		"Youjitsu 4th Season Part 2":                               -1,
 		"Youjitsu 3rd Season":                                      -1,
 		"Youjitsu 6th Season":                                      -1, // not a series
-		"Outro 4th Season":                                         -1,
+		"Other 4th Season":                                         -1,
 	} {
 		if got := Among(anime, folder, known); got != want {
 			t.Errorf("Among(%q) = %d, want %d", folder, got, want)

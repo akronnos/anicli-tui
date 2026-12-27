@@ -181,12 +181,12 @@ func TestParseQueryAndSortNames(t *testing.T) {
 	if text, aid := ParseQuery("aid:abc 86"); text != "aid:abc 86" || aid != 0 {
 		t.Errorf("ParseQuery(bad aid) = %q %d", text, aid)
 	}
-	for in, want := range map[string]string{"": "", "recentes": "", "seeds": "seeders", "size": "size-d", "size-a": "size-a", "old": "date-a"} {
+	for in, want := range map[string]string{"": "", "seeds": "seeders", "size": "size-d", "size-a": "size-a", "old": "date-a"} {
 		if got := NormalizeSort(in); got != want {
 			t.Errorf("NormalizeSort(%q) = %q, want %q", in, got, want)
 		}
 	}
-	if SortLabel("seeders") != "Seeders (pág.)" || SortLabel("") != "Recentes" {
+	if SortLabel("seeders") != "Seeders (page)" || SortLabel("") != "Newest" {
 		t.Errorf("SortLabel mismatch")
 	}
 }

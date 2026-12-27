@@ -22,13 +22,13 @@ const before176 = `case $1 in version) echo rclone v1.75.2; exit;; rcat) shift; 
 // A container that arrives damaged is sent again before anything counts on it:
 // it would be taken for one that has it all, as its list of files opens.
 func TestUploadThatArrivesDamaged(t *testing.T) {
-	first := map[string]string{"ep1.mkv": strings.Repeat("um ", 1000)}
-	both := map[string]string{"ep1.mkv": first["ep1.mkv"], "ep2.mkv": strings.Repeat("dois ", 1000)}
-	const again = "chegou com defeito ao remoto, então precisou ser enviado de novo"
+	first := map[string]string{"ep1.mkv": strings.Repeat("one ", 1000)}
+	both := map[string]string{"ep1.mkv": first["ep1.mkv"], "ep2.mkv": strings.Repeat("two ", 1000)}
+	const again = "arrived damaged on the remote, so it had to be sent again"
 	for age, script := range map[string]string{"new": "", "old": before176} {
 		t.Run(age, func(t *testing.T) {
 			d, flags := drivetest.Serve(t)
-			opts := transfer.StreamOptions{RemoteDir: "apelido:Animes", Password: partsPass, RcloneBin: fakeRclone(t, script), RcloneFlags: flags}
+			opts := transfer.StreamOptions{RemoteDir: "nickname:Animes", Password: partsPass, RcloneBin: fakeRclone(t, script), RcloneFlags: flags}
 			restored := func() map[string]string {
 				t.Helper()
 				dest := t.TempDir()
@@ -44,9 +44,9 @@ func TestUploadThatArrivesDamaged(t *testing.T) {
 				says  string
 				there []string
 			}{
-				{"a new one", first, archive.IfExistsAdd, "Upload criptografado concluído, MD5 conferido: apelido:Animes/Letra S/Show.tar.enc", []string{"Animes/Letra S/Show.tar.enc"}},
-				{"a part", both, archive.IfExistsAdd, "1 arquivo(s) adicionado(s) a Show.tar.enc; 1 já estava(m) lá; MD5 conferido", []string{"Animes/Letra S/Show.part2.tar.enc", "Animes/Letra S/Show.tar.enc"}},
-				{"a replacement", both, archive.IfExistsReplace, "Upload criptografado concluído, MD5 conferido: apelido:Animes/Letra S/Show.tar.enc", []string{"Animes/Letra S/Show.tar.enc"}},
+				{"a new one", first, archive.IfExistsAdd, "Encrypted upload done, MD5 checked: nickname:Animes/Letra S/Show.tar.enc", []string{"Animes/Letra S/Show.tar.enc"}},
+				{"a part", both, archive.IfExistsAdd, "1 file(s) added to Show.tar.enc; 1 already there; MD5 checked", []string{"Animes/Letra S/Show.part2.tar.enc", "Animes/Letra S/Show.tar.enc"}},
+				{"a replacement", both, archive.IfExistsReplace, "Encrypted upload done, MD5 checked: nickname:Animes/Letra S/Show.tar.enc", []string{"Animes/Letra S/Show.tar.enc"}},
 			} {
 				d.Damage(1)
 				opts.Tracker = transfer.NewTracker("", nil)
@@ -76,9 +76,9 @@ func TestUploadThatArrivesDamaged(t *testing.T) {
 
 			// Twice in a row, nothing of it stays, and the next try starts over.
 			d.Damage(2)
-			opts.ContainerName, opts.Tracker = "Outro", transfer.NewTracker("", nil)
+			opts.ContainerName, opts.Tracker = "Other", transfer.NewTracker("", nil)
 			_, err := archive.Upload(t.Context(), nil, planOf(t, first), opts, archive.IfExistsAdd)
-			if !errors.Is(err, transfer.ErrDamaged) || opts.Tracker.Snapshot().Stage != transfer.StageError || slices.Contains(d.Paths(false), "Animes/Letra S/Outro.tar.enc") {
+			if !errors.Is(err, transfer.ErrDamaged) || opts.Tracker.Snapshot().Stage != transfer.StageError || slices.Contains(d.Paths(false), "Animes/Letra S/Other.tar.enc") {
 				t.Errorf("twice: %v, and there is %q", err, d.Paths(false))
 			}
 			opts.Tracker = nil
@@ -94,9 +94,9 @@ func TestTorrentThatArrivesDamaged(t *testing.T) {
 	d, flags := drivetest.Serve(t)
 	d.Damage(1)
 	opts := transfer.StreamOptions{RemoteDir: "gd:", Password: partsPass, RcloneFlags: flags}
-	plan := planOf(t, map[string]string{"ep1.mkv": "um", "ep2.mkv": "dois"})
+	plan := planOf(t, map[string]string{"ep1.mkv": "one", "ep2.mkv": "two"})
 	plan.Items[1].Once = true
-	if _, err := archive.Upload(t.Context(), nil, plan, opts, archive.IfExistsAdd); err == nil || !strings.Contains(err.Error(), "foi apagado de lá") || len(d.Did()) != 2 || len(d.Paths(false)) > 0 {
+	if _, err := archive.Upload(t.Context(), nil, plan, opts, archive.IfExistsAdd); err == nil || !strings.Contains(err.Error(), "was deleted from there") || len(d.Did()) != 2 || len(d.Paths(false)) > 0 {
 		t.Errorf("%v; Google was asked to %q, and has %q", err, d.Did(), d.Paths(false))
 	}
 }
@@ -105,10 +105,10 @@ func TestTorrentThatArrivesDamaged(t *testing.T) {
 // parts of the old one must not hide the files that are sent next.
 func TestPartsThatAreLeft(t *testing.T) {
 	const main, second, third = showRel, "Letra S/Show.part2.tar.enc", "Letra S/Show.part3.tar.enc"
-	const other = "Letra S/Outro_Show.part2.tar.enc"
+	const other = "Letra S/Other_Show.part2.tar.enc"
 	s := newAccounts(t, 2)
 	for i := range 3 {
-		s.upload(map[string]string{fmt.Sprintf("ep%d.mkv", i+1): []string{"um", "dois", "tres"}[i]}, archive.IfExistsAdd)
+		s.upload(map[string]string{fmt.Sprintf("ep%d.mkv", i+1): []string{"one", "two", "three"}[i]}, archive.IfExistsAdd)
 	}
 	left := make(map[string]string)
 	for _, rel := range []string{second, third} {
@@ -126,12 +126,12 @@ func TestPartsThatAreLeft(t *testing.T) {
 		files       []string
 		want        map[string]string
 	}{
-		"replaced": {archive.IfExistsReplace, map[string]string{"ep1.mkv": "UM", "ep2.mkv": "DOIS"}, 2, 0,
-			[]string{"1:" + other, "1:" + main}, map[string]string{"ep1.mkv": "UM", "ep2.mkv": "DOIS"}},
-		"added to": {archive.IfExistsAdd, map[string]string{"ep1.mkv": "UM", "ep2.mkv": "outro dois", "ep3.mkv": "tres"}, 2, 1,
-			[]string{"1:" + other, "1:" + main, "2:" + third, "2:Letra S/Show.part4.tar.enc"}, map[string]string{"ep1.mkv": "UM", "ep2.mkv": "outro dois", "ep3.mkv": "tres"}},
-		"nothing is missing": {archive.IfExistsAdd, map[string]string{"ep2.mkv": "dois"}, 0, 1,
-			[]string{"1:" + other, "1:" + main, "2:" + third}, map[string]string{"ep2.mkv": "dois", "ep3.mkv": "tres"}},
+		"replaced": {archive.IfExistsReplace, map[string]string{"ep1.mkv": "ONE", "ep2.mkv": "TWO"}, 2, 0,
+			[]string{"1:" + other, "1:" + main}, map[string]string{"ep1.mkv": "ONE", "ep2.mkv": "TWO"}},
+		"added to": {archive.IfExistsAdd, map[string]string{"ep1.mkv": "ONE", "ep2.mkv": "other two", "ep3.mkv": "three"}, 2, 1,
+			[]string{"1:" + other, "1:" + main, "2:" + third, "2:Letra S/Show.part4.tar.enc"}, map[string]string{"ep1.mkv": "ONE", "ep2.mkv": "other two", "ep3.mkv": "three"}},
+		"nothing is missing": {archive.IfExistsAdd, map[string]string{"ep2.mkv": "two"}, 0, 1,
+			[]string{"1:" + other, "1:" + main, "2:" + third}, map[string]string{"ep2.mkv": "two", "ep3.mkv": "three"}},
 	} {
 		s := newAccounts(t, 2)
 		s.put(0, other, left[second])
@@ -141,7 +141,7 @@ func TestPartsThatAreLeft(t *testing.T) {
 		if res := s.upload(c.send, c.how); res.FilesCount != c.sent || res.FilesPresent != c.there {
 			t.Errorf("%s: sent %d, and %d were there", name, res.FilesCount, res.FilesPresent)
 		}
-		if w := s.opts.Tracker.Snapshot().Warnings; len(w) != 1 || w[0] != "Show.tar.enc não estava mais lá: Show.part2.tar.enc ficou no lugar dele" {
+		if w := s.opts.Tracker.Snapshot().Warnings; len(w) != 1 || w[0] != "Show.tar.enc wasn't there any more: Show.part2.tar.enc took its place" {
 			t.Errorf("%s: warned %q", name, w)
 		}
 		s.want(c.files...)
@@ -155,11 +155,11 @@ func TestPartsThatAreLeft(t *testing.T) {
 func TestUploadSaysWhatWasCompared(t *testing.T) {
 	s := newAccounts(t, 1)
 	s.opts.Tracker = transfer.NewTracker("", nil)
-	if res := s.upload(map[string]string{"ep1.mkv": "um"}, archive.IfExistsAdd); res.SameMD5 || strings.Contains(s.opts.Tracker.Snapshot().Message, "MD5") {
+	if res := s.upload(map[string]string{"ep1.mkv": "one"}, archive.IfExistsAdd); res.SameMD5 || strings.Contains(s.opts.Tracker.Snapshot().Message, "MD5") {
 		t.Errorf("a folder: %+v, %q", res, s.opts.Tracker.Snapshot().Message)
 	}
 
-	pass, err := exec.Command("rclone", "obscure", "segredo").Output()
+	pass, err := exec.Command("rclone", "obscure", "secret").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,12 +168,12 @@ func TestUploadSaysWhatWasCompared(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(flags[1], append(raw, "[cofre43]\ntype = crypt\nremote = gd:\npassword = "+string(pass)+"\n"...), 0o600); err != nil {
+	if err := os.WriteFile(flags[1], append(raw, "[vault43]\ntype = crypt\nremote = gd:\npassword = "+string(pass)+"\n"...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for remote, want := range map[string]bool{"gd:": true, "cofre43:": false} { // which tells that of what it encrypts to nobody
+	for remote, want := range map[string]bool{"gd:": true, "vault43:": false} { // which tells that of what it encrypts to nobody
 		opts := transfer.StreamOptions{RemoteDir: remote, Password: partsPass, RcloneFlags: flags}
-		if res, err := archive.Upload(t.Context(), nil, planOf(t, map[string]string{"ep1.mkv": "um"}), opts, archive.IfExistsAdd); err != nil || res.SameMD5 != want {
+		if res, err := archive.Upload(t.Context(), nil, planOf(t, map[string]string{"ep1.mkv": "one"}), opts, archive.IfExistsAdd); err != nil || res.SameMD5 != want {
 			t.Errorf("%s %+v, %v", remote, res, err)
 		}
 	}
@@ -183,7 +183,7 @@ func TestUploadSaysWhatWasCompared(t *testing.T) {
 // size, the date and the ends of the original all the same.
 func TestMoveComparesWhatWasThere(t *testing.T) {
 	s := newAccounts(t, 2)
-	s.upload(map[string]string{"ep1.mkv": strings.Repeat("um ", 100_000)}, archive.IfExistsAdd)
+	s.upload(map[string]string{"ep1.mkv": strings.Repeat("one ", 100_000)}, archive.IfExistsAdd)
 	const rel = "Letra S/Show.tar.enc"
 	show, file := s.at(0, rel), filepath.Join(s.dirs[0], rel)
 	raw, err := os.ReadFile(file)
@@ -205,7 +205,7 @@ func TestMoveComparesWhatWasThere(t *testing.T) {
 	}
 	for name, when := range map[string]time.Time{"with its date": at, "with another date": at.Add(time.Hour)} {
 		put(damaged, when)
-		if err := s.move(t.Context(), show, 1, nil); err == nil || !strings.Contains(err.Error(), "conteúdos diferentes (MD5)") {
+		if err := s.move(t.Context(), show, 1, nil); err == nil || !strings.Contains(err.Error(), "different contents (MD5)") {
 			t.Errorf("%s: %v", name, err)
 		}
 		s.want("1:"+rel, "2:"+rel)
@@ -230,17 +230,17 @@ func TestMoveComparesWhatWasThere(t *testing.T) {
 // what was sent the last time and not with all that was sent.
 func TestJoinThatArrivesDamaged(t *testing.T) {
 	s := newSpread(t, 1)
-	s.upload(map[string]string{"ep1.mkv": "um"}, archive.IfExistsAdd)
-	s.upload(map[string]string{"ep2.mkv": "dois"}, archive.IfExistsAdd)
+	s.upload(map[string]string{"ep1.mkv": "one"}, archive.IfExistsAdd)
+	s.upload(map[string]string{"ep2.mkv": "two"}, archive.IfExistsAdd)
 	once := filepath.Join(t.TempDir(), "once")
 	tr := s.mustJoin(s.at(0, showRel), func(o *archive.JoinOptions) {
 		o.RcloneBin = fakeRclone(t, `[ $1 = rcat ] && [ ! -e '`+once+`' ] && { touch '`+once+`'; cat > /dev/null; echo 'Failed to rcat: corrupted on transfer: md5 hashes differ' >&2; exit 1; }`)
 	})
-	if w := tr.Snapshot().Warnings; len(w) != 1 || !strings.Contains(w[0], "precisou ser enviado de novo") {
+	if w := tr.Snapshot().Warnings; len(w) != 1 || !strings.Contains(w[0], "it had to be sent again") {
 		t.Errorf("warned %q", w)
 	}
 	s.want("1:" + showRel)
-	if got := s.restored(s.at(0, showRel)); !sameTree(got, map[string]string{"ep1.mkv": "um", "ep2.mkv": "dois"}) {
+	if got := s.restored(s.at(0, showRel)); !sameTree(got, map[string]string{"ep1.mkv": "one", "ep2.mkv": "two"}) {
 		t.Errorf("restored %q", got)
 	}
 }
@@ -261,7 +261,7 @@ func TestUploadThatIsCutShort(t *testing.T) {
 		if err := os.Truncate(plan.Items[0].LocalPath, 10<<20); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := archive.Upload(t.Context(), nil, plan, opts, archive.IfExistsAdd); err == nil || !strings.Contains(err.Error(), "tamanho incorreto") {
+		if _, err := archive.Upload(t.Context(), nil, plan, opts, archive.IfExistsAdd); err == nil || !strings.Contains(err.Error(), "wrong size") {
 			t.Errorf("%s: %v", name, err)
 		}
 		if _, err := os.Stat(asked); (err == nil) != (name == "a folder") {

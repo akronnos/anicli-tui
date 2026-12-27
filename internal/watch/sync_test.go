@@ -83,17 +83,17 @@ func TestWatchedOnTwoDevices(t *testing.T) {
 	pc.play(ep(4), 24)
 	pc.play(ep(5), 12)
 	news(0, 2)
-	want("4", "Parou no ep 5, aos 12 de 24 min")
+	want("4", "Stopped at ep 5, at 12 of 24 min")
 	news(0, 0)
 
 	// It goes on there, and then here.
 	phone.play(ep(5), 20)
 	news(1, 0)
-	want("4", "Parou no ep 5, aos 20 de 24 min")
+	want("4", "Stopped at ep 5, at 20 of 24 min")
 	pc.play(ep(5), 24)
 	pc.SetMAL("Sousou no Frieren", func(Episode) bool { return true }, MALDone)
 	news(0, 2)
-	want("4 5", "Próximo: ep 6")
+	want("4 5", "Next: ep 6")
 	if p := phone.Pending(); len(p) != 0 {
 		t.Errorf("the phone asks MAL again of %+v", p)
 	}
@@ -104,7 +104,7 @@ func TestWatchedOnTwoDevices(t *testing.T) {
 	pc.mark(ep(4))
 	phone.unmark(ep(4))
 	news(2, 1)
-	want("7", "Próximo: ep 8")
+	want("7", "Next: ep 8")
 
 	// Taken out of the list there, it is gone here until played again.
 	phone.clk.wait(time.Minute)
@@ -117,7 +117,7 @@ func TestWatchedOnTwoDevices(t *testing.T) {
 	want("7", "")
 	pc.play(ep(8), 9)
 	news(0, 1)
-	want("7", "Parou no ep 8, aos 9 de 24 min")
+	want("7", "Stopped at ep 8, at 9 of 24 min")
 
 	// Learned at once in two ways, both keep the same one: of the longer look.
 	e := pc.Of(ep(8))[0]
@@ -134,11 +134,11 @@ func TestWatchedOnTwoDevices(t *testing.T) {
 	e.Position = 0
 	pc.Put(e)
 	d.sync()
-	want("7", "Parou no ep 8, aos 10 de 24 min")
+	want("7", "Stopped at ep 8, at 10 of 24 min")
 
 	// What can't be read changes nothing.
 	was := pc.export()
-	if err := pc.Import([]byte(`{"episodes":[{"anime`)); err == nil || !strings.Contains(err.Error(), "ilegível") {
+	if err := pc.Import([]byte(`{"episodes":[{"anime`)); err == nil || !strings.Contains(err.Error(), "can't be read") {
 		t.Errorf("error %v", err)
 	}
 	if _, err := Merge(was, []byte("[]")); err == nil {
@@ -164,7 +164,7 @@ func TestImportWhilePlaying(t *testing.T) {
 	}
 	sh.play(2*60 + 5)
 	sh.h.Close()
-	d.pc.want("1 2", "Parou no ep 3, aos 12 de 24 min")
+	d.pc.want("1 2", "Stopped at ep 3, at 12 of 24 min")
 }
 
 // Played on another device, an episode is gone on with from where this one

@@ -90,7 +90,7 @@ func sounds(t *testing.T) (mp3, flac []byte) {
 	t.Helper()
 	bin, err := exec.LookPath("ffmpeg")
 	if err != nil {
-		t.Skip("ffmpeg não está instalado")
+		t.Skip("ffmpeg isn't installed")
 	}
 	dir := t.TempDir()
 	make := func(name string, args ...string) []byte {
@@ -279,7 +279,7 @@ func TestWithCover(t *testing.T) {
 func TestWithCoverFLAC(t *testing.T) {
 	for _, bin := range []string{"flac", "metaflac"} {
 		if _, err := exec.LookPath(bin); err != nil {
-			t.Skip(bin + " não está instalado")
+			t.Skip(bin + " isn't installed")
 		}
 	}
 	mp3, flac := sounds(t)

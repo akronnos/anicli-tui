@@ -339,7 +339,7 @@ func TestAlbumsOfAContainerShowTheirOwnCover(t *testing.T) {
 		at := func(what string) int {
 			return slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, what) })
 		}
-		return at(" arq ·") - at("Espiar: ")
+		return at(" files ·") - at("Peek: ")
 	}
 
 	for _, dir := range []string{"", "Show"} { // no album in sight: nothing takes the room of the list
@@ -351,7 +351,7 @@ func TestAlbumsOfAContainerShowTheirOwnCover(t *testing.T) {
 
 	peekInto(m, idx, "Show/OST")
 	m.syncCover()
-	if !m.cover.want.album.there || !strings.Contains(ansi.Strip(m.View()), "2 músicas") {
+	if !m.cover.want.album.there || !strings.Contains(ansi.Strip(m.View()), "2 songs") {
 		t.Errorf("the first album: %+v\n%s", m.cover.want.album, ansi.Strip(m.View()))
 	}
 	where := listAt()
@@ -398,7 +398,7 @@ func TestAlbumsOfAContainerShowTheirOwnCover(t *testing.T) {
 		}
 	}
 	peekInto(m, idx, "Show/OST/A")
-	if findCovers(t, m); drawn(m) != 104 || !strings.Contains(ansi.Strip(m.View()), "2 músicas") {
+	if findCovers(t, m); drawn(m) != 104 || !strings.Contains(ansi.Strip(m.View()), "2 songs") {
 		t.Errorf("a song: %d wide\n%s", drawn(m), ansi.Strip(m.View()))
 	}
 
@@ -507,7 +507,7 @@ func TestFindPeekAlbums(t *testing.T) {
 // A folder of a remote is an album like one of the cloud.
 func TestAlbumsOfARemoteShowTheirOwnCover(t *testing.T) {
 	if _, err := exec.LookPath("rclone"); err != nil {
-		t.Skip("rclone não está instalado")
+		t.Skip("rclone isn't installed")
 	}
 	m := albumCoverModel(t, 120, 40)
 	home := t.TempDir()

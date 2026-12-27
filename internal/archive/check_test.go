@@ -21,12 +21,12 @@ import (
 // What an inspector finds in a container that passes by.
 func TestLookInto(t *testing.T) {
 	made := filepath.Join(t.TempDir(), "x.tar.enc")
-	writeContainer(t, made, "ep1.mkv", string(makePattern(700<<10, 1)), "Extras/", "", "Vazio.txt", "", "ep2.mkv", string(makePattern(300<<10, 2)))
+	writeContainer(t, made, "ep1.mkv", string(makePattern(700<<10, 1)), "Extras/", "", "Empty.txt", "", "ep2.mkv", string(makePattern(300<<10, 2)))
 	plain, err := os.ReadFile(made)
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeContainer(t, made, "ep1.mkv", "um")
+	writeContainer(t, made, "ep1.mkv", "one")
 	const head = 512 // of the tar, for each file
 	small, err := os.ReadFile(made)
 	if err != nil {
@@ -79,24 +79,24 @@ func TestLookInto(t *testing.T) {
 	}{
 		"whole":                      {plain, partsPass, true, 3, ""},
 		"whole, with an index":       {indexed, partsPass, true, 2, ""},
-		"another password":           {plain, "outra", false, 0, ""},
-		"another password, cut":      {plain[:len(plain)-8], "outra", false, 0, ""},
+		"another password":           {plain, "another", false, 0, ""},
+		"another password, cut":      {plain[:len(plain)-8], "another", false, 0, ""},
 		"no password":                {plain, "", false, 0, ""},
-		"something else":             {[]byte(strings.Repeat("nada disso", 1000)), partsPass, false, 0, "não é um contêiner, ou perdeu o começo"},
-		"empty":                      {nil, partsPass, false, 0, "não é um contêiner, ou perdeu o começo"},
-		"cut in a file":              {plain[:400<<10], partsPass, true, 0, "ep1.mkv está cortado, e falta o que vinha depois"},
-		"cut in the second":          {plain[:900<<10], partsPass, true, 2, "ep2.mkv está cortado, e falta o que vinha depois"},
-		"cut a little":               {plain[:len(plain)-16], partsPass, true, 3, "está cortado depois de ep2.mkv"},
-		"cut in a block":             {plain[:len(plain)-5], partsPass, true, 3, "está cortado depois de ep2.mkv"},
-		"a small one, cut":           {small[:len(small)-16], partsPass, true, 1, "está cortado depois de ep1.mkv"},
-		"a small one, cut in a file": {small[:16+head+1], partsPass, true, 0, "ep1.mkv está cortado, e falta o que vinha depois"},
-		"a small one, cut after it":  {small[:600], partsPass, true, 1, "está cortado depois de ep1.mkv"},
-		"without its end":            {encrypted(plain, -1024), partsPass, true, 3, "está cortado depois de ep2.mkv"},
-		"with half of its end":       {encrypted(plain, -512), partsPass, true, 3, "está cortado depois de ep2.mkv"},
-		"cut between files":          {encrypted(plain, head+700<<10), partsPass, true, 1, "está cortado depois de ep1.mkv"},
-		"the same, with an index":    {encrypted(indexed, -(1024 + 300<<10 + head)), partsPass, true, 1, "falta ep2.mkv"},
-		"the header of another file": {flipped(16 + head + 700<<10 + 3), partsPass, true, 1, "está quebrado depois de ep1.mkv"},
-		"nothing in it":              {encrypted(plain, 0), partsPass, false, 0, "está cortado no começo"},
+		"something else":             {[]byte(strings.Repeat("none of it", 1000)), partsPass, false, 0, "it isn't a container, or it lost its beginning"},
+		"empty":                      {nil, partsPass, false, 0, "it isn't a container, or it lost its beginning"},
+		"cut in a file":              {plain[:400<<10], partsPass, true, 0, "ep1.mkv is cut, and what came after it is missing"},
+		"cut in the second":          {plain[:900<<10], partsPass, true, 2, "ep2.mkv is cut, and what came after it is missing"},
+		"cut a little":               {plain[:len(plain)-16], partsPass, true, 3, "it is cut after ep2.mkv"},
+		"cut in a block":             {plain[:len(plain)-5], partsPass, true, 3, "it is cut after ep2.mkv"},
+		"a small one, cut":           {small[:len(small)-16], partsPass, true, 1, "it is cut after ep1.mkv"},
+		"a small one, cut in a file": {small[:16+head+1], partsPass, true, 0, "ep1.mkv is cut, and what came after it is missing"},
+		"a small one, cut after it":  {small[:600], partsPass, true, 1, "it is cut after ep1.mkv"},
+		"without its end":            {encrypted(plain, -1024), partsPass, true, 3, "it is cut after ep2.mkv"},
+		"with half of its end":       {encrypted(plain, -512), partsPass, true, 3, "it is cut after ep2.mkv"},
+		"cut between files":          {encrypted(plain, head+700<<10), partsPass, true, 1, "it is cut after ep1.mkv"},
+		"the same, with an index":    {encrypted(indexed, -(1024 + 300<<10 + head)), partsPass, true, 1, "ep2.mkv is missing"},
+		"the header of another file": {flipped(16 + head + 700<<10 + 3), partsPass, true, 1, "it is broken after ep1.mkv"},
+		"nothing in it":              {encrypted(plain, 0), partsPass, false, 0, "it is cut at the beginning"},
 	} {
 		for _, n := range []int{1 << 20, 32 << 10, 4097} {
 			got := archive.LookInto(c.pass, c.data, n)
@@ -130,23 +130,23 @@ func (s *secondTest) check(change func(*archive.CheckOptions), targets ...string
 func TestCheck(t *testing.T) {
 	s := newSecond(t, 2, false)
 	s.upload(map[string]string{"ep1.mkv": episode(1)}, archive.IfExistsAdd)
-	s.on(1).upload(map[string]string{"ep2.mkv": "dois"}, archive.IfExistsAdd)
-	writeContainer(t, s.onDisk(1, otherRel), "ep1.mkv", episode(1), "ep2.mkv", "dois")
+	s.on(1).upload(map[string]string{"ep2.mkv": "two"}, archive.IfExistsAdd)
+	writeContainer(t, s.onDisk(1, otherRel), "ep1.mkv", episode(1), "ep2.mkv", "two")
 	s.put(0, ".anicli/anicli-sync.tar.enc", "x")
-	s.put(0, "Letra S/nota.txt", "x")
+	s.put(0, "Letra S/note.txt", "x")
 
 	snap, err := s.check(nil, s.remotes[0], s.at(0, "Letra T"))
 	size := s.sizeOf(0, showRel) + s.sizeOf(1, partRel) + s.sizeOf(1, otherRel)
-	if err != nil || snap.Stage != transfer.StageDone || snap.Message != "3 arquivo(s) inteiro(s)" || snap.DoneFiles != 3 || snap.DoneBytes != size || snap.TotalBytes != size {
+	if err != nil || snap.Stage != transfer.StageDone || snap.Message != "3 whole file(s)" || snap.DoneFiles != 3 || snap.DoneBytes != size || snap.TotalBytes != size {
 		t.Fatalf("%v, told %+v", err, snap)
 	}
 	if w := snap.Work; w.Checked.Bytes != size || w.Received.Bytes != 0 {
 		t.Errorf("counted as %+v, not as %d bytes checked", w, size)
 	}
-	if snap, err := s.check(nil, s.remotes[0]); err != nil || snap.Message != "3 já conferido(s) antes" || snap.TotalBytes != 0 {
+	if snap, err := s.check(nil, s.remotes[0]); err != nil || snap.Message != "3 checked before" || snap.TotalBytes != 0 {
 		t.Errorf("again: %v, told %+v", err, snap)
 	}
-	if snap, err := s.check(func(o *archive.CheckOptions) { o.Again = true }, s.remotes[0]); err != nil || snap.Message != "3 arquivo(s) inteiro(s)" {
+	if snap, err := s.check(func(o *archive.CheckOptions) { o.Again = true }, s.remotes[0]); err != nil || snap.Message != "3 whole file(s)" {
 		t.Errorf("all again: %v, told %+v", err, snap)
 	}
 
@@ -155,7 +155,7 @@ func TestCheck(t *testing.T) {
 	for range 2 { // what is damaged is read each time: it may have been the connection
 		snap, err = s.check(nil, s.remotes[0])
 		tr := s.trouble(err)
-		if want := []string{"T.tar.enc (ep1.mkv está cortado, e falta o que vinha depois)"}; !slices.Equal(tr.Damaged, want) || tr.Did != "2 já conferido(s) antes" || snap.Stage != transfer.StageError || !strings.HasPrefix(err.Error(), "com defeito: T.tar.enc") {
+		if want := []string{"T.tar.enc (ep1.mkv is cut, and what came after it is missing)"}; !slices.Equal(tr.Damaged, want) || tr.Did != "2 checked before" || snap.Stage != transfer.StageError || !strings.HasPrefix(err.Error(), "damaged: T.tar.enc") {
 			t.Errorf("%v, told %+v", err, snap)
 		}
 	}
@@ -166,7 +166,7 @@ func TestCheck(t *testing.T) {
 		}
 	}
 
-	if snap, err := s.check(func(o *archive.CheckOptions) { o.Password = "outra" }, s.at(0, otherRel)); err != nil || snap.Message != "1 não abre(m) com esta senha" {
+	if snap, err := s.check(func(o *archive.CheckOptions) { o.Password = "another" }, s.at(0, otherRel)); err != nil || snap.Message != "1 can't be opened with this password" {
 		t.Errorf("another password: %v, told %+v", err, snap)
 	}
 	if _, err := s.check(func(o *archive.CheckOptions) { o.Password = "" }, s.at(0, otherRel)); err == nil {
@@ -180,7 +180,7 @@ func TestCheckInBetween(t *testing.T) {
 	for _, n := range []string{"A", "B", "C"} {
 		writeContainer(t, s.onDisk(0, "Letra "+n+"/"+n+".tar.enc"), "ep1.mkv", n)
 	}
-	for i, want := range []string{"", "", "1 arquivo(s) inteiro(s); 2 já conferido(s) antes"} {
+	for i, want := range []string{"", "", "1 whole file(s); 2 checked before"} {
 		snap, err := s.check(func(o *archive.CheckOptions) { o.Aside = func() bool { return true } }, s.remotes[0])
 		if errors.Is(err, archive.ErrAside) != (want == "") || want != "" && (err != nil || snap.Message != want) || snap.Stage == transfer.StageError {
 			t.Errorf("%d: %v, told %+v", i, err, snap)
@@ -206,7 +206,7 @@ func TestCheckInBetween(t *testing.T) {
 		writeContainer(t, s.onDisk(0, "Letra "+n+"/"+n+".tar.enc"), "ep1.mkv", n)
 	}
 	_, err := s.check(func(o *archive.CheckOptions) { o.Again = true }, s.remotes[0])
-	if tr := s.trouble(err); len(tr.Failed) != 3 || tr.Did != "parou aí, com 2 por conferir" {
+	if tr := s.trouble(err); len(tr.Failed) != 3 || tr.Did != "it stopped there, with 2 left to check" {
 		t.Errorf("trouble: %+v", tr)
 	}
 }
@@ -227,15 +227,15 @@ func TestCheckOfWhatComesOtherwise(t *testing.T) {
 			return false
 		}
 	}, s.to)
-	if tr := s.trouble(err); len(tr.Failed) != 1 || len(tr.Damaged) > 0 || !strings.Contains(err.Error(), "B.tar.enc: o arquivo agora só tem 1.0 KiB") {
+	if tr := s.trouble(err); len(tr.Failed) != 1 || len(tr.Damaged) > 0 || !strings.Contains(err.Error(), "B.tar.enc: the file only has 1.0 KiB now") {
 		t.Errorf("one that got shorter: %v", err)
 	}
 
-	s.rename("", "soma3")
+	s.rename("", "sums3")
 	s.opts.RcloneBin = tellsOtherSums(t)
 	dated(t, s.onDisk(0, a), 2)
 	_, err = s.check(nil, s.at(0, a))
-	if tr := s.trouble(err); len(tr.Failed) != 1 || len(tr.Damaged) > 0 || !strings.Contains(err.Error(), "não é o que o serviço diz ter (MD5): confira de novo") {
+	if tr := s.trouble(err); len(tr.Failed) != 1 || len(tr.Damaged) > 0 || !strings.Contains(err.Error(), "isn't what the service says it has (MD5): check it again") {
 		t.Errorf("another MD5: %v", err)
 	}
 	for _, e := range s.containers() {
@@ -249,7 +249,7 @@ func TestCheckOfWhatComesOtherwise(t *testing.T) {
 // what it was.
 func TestCheckRemembersTheMD5(t *testing.T) {
 	s := newSecond(t, 1, false)
-	writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", episode(1), "ep2.mkv", "dois")
+	writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", episode(1), "ep2.mkv", "two")
 	s.mustCopy()
 	there := filepath.Join(s.dir, showRel)
 	st, err := os.Stat(there)
@@ -269,26 +269,26 @@ func TestCheckRemembersTheMD5(t *testing.T) {
 	put(bad)
 	for range 2 { // it isn't forgotten because it was read once more
 		_, err := s.check(again, s.to)
-		if tr := s.trouble(err); !slices.Equal(tr.Damaged, []string{"Show.tar.enc (o conteúdo mudou desde a última vez, e a data não (MD5))"}) {
+		if tr := s.trouble(err); !slices.Equal(tr.Damaged, []string{"Show.tar.enc (its content changed since the last time, and its date didn't (MD5))"}) {
 			t.Errorf("ended with %v", err)
 		}
 	}
-	if snap := s.mustCopy(); !strings.HasPrefix(snap.Message, "1 contêiner(es) copiado(s)") {
+	if snap := s.mustCopy(); !strings.HasPrefix(snap.Message, "1 container(s) copied") {
 		t.Errorf("told %+v", snap)
 	}
 	s.has("1:" + showRel)
-	if snap, err := s.check(again, s.to); err != nil || snap.Message != "1 arquivo(s) inteiro(s)" {
+	if snap, err := s.check(again, s.to); err != nil || snap.Message != "1 whole file(s)" {
 		t.Errorf("%v, told %+v", err, snap)
 	}
 
 	// Of one that was broken when it was read, that says nothing.
 	breakEntry(t, there, "ep2.mkv")
 	_, err = s.check(again, s.to)
-	if tr := s.trouble(err); !slices.Equal(tr.Damaged, []string{"Show.tar.enc (está quebrado depois de ep1.mkv)"}) {
+	if tr := s.trouble(err); !slices.Equal(tr.Damaged, []string{"Show.tar.enc (it is broken after ep1.mkv)"}) {
 		t.Errorf("ended with %v", err)
 	}
 	put(raw)
-	if snap, err := s.check(again, s.to); err != nil || snap.Message != "1 arquivo(s) inteiro(s)" {
+	if snap, err := s.check(again, s.to); err != nil || snap.Message != "1 whole file(s)" {
 		t.Errorf("put right by hand: %v, told %+v", err, snap)
 	}
 }
@@ -319,14 +319,14 @@ func TestCheckOfTheSecondCopy(t *testing.T) {
 	if err := errors.Join(os.WriteFile(there, bad, 0o644), os.Chtimes(there, st.ModTime(), st.ModTime())); err != nil {
 		t.Fatal(err)
 	}
-	if snap := s.mustCopy(); snap.Message != "2 já estava(m) lá" {
+	if snap := s.mustCopy(); snap.Message != "2 already there" {
 		t.Errorf("told %+v", snap)
 	}
-	if snap, err := s.check(nil, s.to); err != nil || snap.Message != "2 já conferido(s) antes" { // on the way there
+	if snap, err := s.check(nil, s.to); err != nil || snap.Message != "2 checked before" { // on the way there
 		t.Errorf("%v, told %+v", err, snap)
 	}
 	_, err = s.check(func(o *archive.CheckOptions) { o.Again = true }, s.to)
-	if tr := s.trouble(err); !slices.Equal(tr.Damaged, []string{"Show.tar.enc (não é mais igual ao do backup (MD5): copie de novo)"}) || tr.Did != "1 arquivo(s) inteiro(s)" {
+	if tr := s.trouble(err); !slices.Equal(tr.Damaged, []string{"Show.tar.enc (it isn't the same as the backup's any more (MD5): copy it again)"}) || tr.Did != "1 whole file(s)" {
 		t.Errorf("ended with %v", err)
 	}
 	for _, e := range s.containers() {
@@ -334,13 +334,13 @@ func TestCheckOfTheSecondCopy(t *testing.T) {
 			t.Errorf("%s lacks %+v", e.Name, lacks)
 		}
 	}
-	if snap := s.mustCopy(); !strings.HasPrefix(snap.Message, "1 contêiner(es) copiado(s)") {
+	if snap := s.mustCopy(); !strings.HasPrefix(snap.Message, "1 container(s) copied") {
 		t.Errorf("told %+v", snap)
 	}
 	if got, _ := os.ReadFile(there); !bytes.Equal(got, raw) {
 		t.Error("it still isn't the same")
 	}
-	if snap, err := s.check(func(o *archive.CheckOptions) { o.Again = true }, s.to); err != nil || snap.Message != "2 arquivo(s) inteiro(s)" {
+	if snap, err := s.check(func(o *archive.CheckOptions) { o.Again = true }, s.to); err != nil || snap.Message != "2 whole file(s)" {
 		t.Errorf("%v, told %+v", err, snap)
 	}
 
@@ -365,7 +365,7 @@ func TestCheckOfTheSecondCopy(t *testing.T) {
 	}
 
 	// The same in the backup, which Google itself would know of, is told apart.
-	if snap, err := s.check(func(o *archive.CheckOptions) { o.Again = true }, s.remotes[0]); err != nil || snap.Message != "2 arquivo(s) inteiro(s)" {
+	if snap, err := s.check(func(o *archive.CheckOptions) { o.Again = true }, s.remotes[0]); err != nil || snap.Message != "2 whole file(s)" {
 		t.Errorf("the backup: %v, told %+v", err, snap)
 	}
 }

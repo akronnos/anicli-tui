@@ -24,13 +24,13 @@ func TestListStreamIsWhatPrepareStreamSends(t *testing.T) {
 		files     int
 	}{
 		"all of it":                      {groups: []GroupedTarget{{Source: show}}, files: 5},
-		"under another name":             {groups: []GroupedTarget{{Source: show}}, container: "Outro Nome", files: 5},
-		"with a name that is a file's":   {groups: []GroupedTarget{{Source: show}}, container: "Outro.tar.enc", files: 5},
+		"under another name":             {groups: []GroupedTarget{{Source: show}}, container: "Other Name", files: 5},
+		"with a name that is a file's":   {groups: []GroupedTarget{{Source: show}}, container: "Other.tar.enc", files: 5},
 		"a folder of it":                 {groups: []GroupedTarget{{Source: show, SelectPaths: []string{"S1"}}}, files: 2},
 		"a file of it":                   {groups: []GroupedTarget{{Source: show, SelectPaths: []string{"S1/ep02.mkv"}}}, files: 1},
-		"to a folder that was chosen":    {groups: []GroupedTarget{{Source: show, DestOverride: "Meu Anime/Temporada 1"}}, files: 5},
+		"to a folder that was chosen":    {groups: []GroupedTarget{{Source: show, DestOverride: "My Anime/Season 1"}}, files: 5},
 		"parts of it to other folders":   {groups: []GroupedTarget{{Source: show, DestOverrides: map[string]string{"S1": "A/B", "Extras": "A/C"}}}, files: 5},
-		"two of them":                    {groups: []GroupedTarget{{Source: show}, {Source: other}}, container: "Outro", files: 6},
+		"two of them":                    {groups: []GroupedTarget{{Source: show}, {Source: other}}, container: "Other", files: 6},
 		"one of them, in two selections": {groups: []GroupedTarget{{Source: show, SelectPaths: []string{"S1/ep01.mkv"}}, {Source: show, SelectPaths: []string{"S1/ep02.mkv"}}}, files: 2},
 	} {
 		t.Run(name, func(t *testing.T) {

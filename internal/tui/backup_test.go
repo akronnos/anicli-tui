@@ -40,11 +40,11 @@ func backupEpisodes(format string, n int) (out []string) {
 func testBackup() []backup.Container {
 	const rz = "Re-Zero kara Hajimeru Isekai Seikatsu/"
 	return []backup.Container{
-		backupBox("dropbox:Animes/Letra R/RZ[FALTA].tar.enc", 40<<30, append(backupEpisodes(rz+"[2024] Re Zero kara Hajimeru Isekai Seikatsu 3rd Season/Re Zero S3 - %02d.mkv", 14),
+		backupBox("dropbox:Animes/Letra R/RZ[MISSING].tar.enc", 40<<30, append(backupEpisodes(rz+"[2024] Re Zero kara Hajimeru Isekai Seikatsu 3rd Season/Re Zero S3 - %02d.mkv", 14),
 			rz+"[2018] Re Zero kara Hajimeru Isekai Seikatsu - Memory Snow/Memory Snow.mkv")...),
 		backupBox("gdrive:Animes/0-9/86.tar.enc", 20<<30, backupEpisodes("86/86 - %02d.mkv", 11)...),
-		backupBox("gdrive:Animes/0-9/Oito.tar.enc", 20<<30, backupEpisodes("86/86 - %02d.mkv", 11)...),
-		{Target: "gdrive:Animes/Letra V/Velho.tar.enc", Name: "Velho.tar.enc", Size: 1 << 30, Err: "outra senha, ou o arquivo está incompleto"},
+		backupBox("gdrive:Animes/0-9/Eight.tar.enc", 20<<30, backupEpisodes("86/86 - %02d.mkv", 11)...),
+		{Target: "gdrive:Animes/Letra V/Old.tar.enc", Name: "Old.tar.enc", Size: 1 << 30, Err: "another password, or the file is incomplete"},
 	}
 }
 
@@ -66,8 +66,8 @@ func backupList() []mal.UserAnimeItem {
 		item(54857, "Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season", mal.StatusCompleted, 16, 2024, 9),
 		item(41457, "86", mal.StatusCompleted, 11, 2021, 10),
 		item(9253, "Steins;Gate", mal.StatusCompleted, 24, 2011, 10),
-		item(777, "Um Que o Anitsu Não Tem", mal.StatusCompleted, 12, 2020, 6),
-		item(888, "Outro Só Planejado", mal.StatusPlanToWatch, 12, 2020, 0),
+		item(777, "One That Anitsu Has Not", mal.StatusCompleted, 12, 2020, 6),
+		item(888, "Other Just Planned", mal.StatusPlanToWatch, 12, 2020, 0),
 	}
 }
 
@@ -139,26 +139,26 @@ func TestBackupWindow(t *testing.T) {
 		t.Fatalf("modal %d, %+v", m.modal, m.backup)
 	}
 	// By the user's score; what isn't on Anitsu is told apart.
-	wantOnScreen(t, m, "2 animes no backup · 81.0 GiB · gdrive + dropbox", "› Faltam 2 · Incompletos 1 No backup 1 · Repetidos 1 2ª cópia – · Não lidos 1",
-		"› ○ Steins;Gate ★10 · 24 ep", "○ Um Que o Anitsu Não Tem ★6 · 12 ep · fora do Anitsu")
+	wantOnScreen(t, m, "2 anime in the backup · 81.0 GiB · gdrive + dropbox", "› Missing 2 · Incomplete 1 In the backup 1 · Repeated 1 2nd copy – · Not read 1",
+		"› ○ Steins;Gate ★10 · 24 ep", "○ One That Anitsu Has Not ★6 · 12 ep · not on Anitsu")
 
 	keys(m, "right")
-	wantOnScreen(t, m, "› Incompletos 1", "✗ Re:Zero kara Hajimeru Isekai Seikatsu (25 ep)",
-		"… Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season: 14 de 16 ep, falta 15, 16", "◈ dropbox:Animes/Letra")
+	wantOnScreen(t, m, "› Incomplete 1", "✗ Re:Zero kara Hajimeru Isekai Seikatsu (25 ep)",
+		"… Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season: 14 of 16 ep, missing 15, 16", "◈ dropbox:Animes/Letra")
 	keys(m, "right")
-	wantOnScreen(t, m, "› No backup 1", "› 86 ★10 · 11 ep")
+	wantOnScreen(t, m, "› In the backup 1", "› 86 ★10 · 11 ep")
 	keys(m, "right")
-	wantOnScreen(t, m, "Cópias iguais: 20.0 GiB à toa", "2 cópias iguais", "› ○ gdrive:Animes/0-9/86.tar.enc", "○ gdrive:Animes/0-9/Oito.tar.enc")
+	wantOnScreen(t, m, "Equal copies: 20.0 GiB for nothing", "2 identical copies", "› ○ gdrive:Animes/0-9/86.tar.enc", "○ gdrive:Animes/0-9/Eight.tar.enc")
 	keys(m, "right")
-	wantOnScreen(t, m, "› 2ª cópia –", "Ainda não há uma segunda cópia do backup")
+	wantOnScreen(t, m, "› 2nd copy –", "There is no second copy of the backup yet")
 	keys(m, "right")
-	wantOnScreen(t, m, "Velho.tar.enc", "outra senha")
+	wantOnScreen(t, m, "Old.tar.enc", "another password")
 
 	// The other statuses, and the section stays.
 	keys(m, "right", "tab", "tab")
-	wantOnScreen(t, m, "› Faltam 1", "Outro Só Planejado")
+	wantOnScreen(t, m, "› Missing 1", "Other Just Planned")
 	keys(m, "shift+tab")
-	wantOnScreen(t, m, "› Faltam 0", "Tudo que você está vendo está no backup.")
+	wantOnScreen(t, m, "› Missing 0", "Everything that you are watching is in the backup.")
 
 	// Closed and opened again, it is as it was.
 	keys(m, "esc")
@@ -166,7 +166,7 @@ func TestBackupWindow(t *testing.T) {
 		t.Fatal("still open")
 	}
 	m.openBackup()
-	wantOnScreen(t, m, "› Faltam 0")
+	wantOnScreen(t, m, "› Missing 0")
 }
 
 func TestBackupMarksInLists(t *testing.T) {
@@ -272,8 +272,8 @@ func TestBackupAndTheWorldCloud(t *testing.T) {
 		want backup.Mark
 	}{
 		{catalog.UnifiedHit{Name: "86", Path: "worldsub:/0:/86 [BD]", Kind: "anime"}, backup.Whole},
-		{catalog.UnifiedHit{Name: "86", Path: "Mangás/86", Kind: "manga"}, backup.None},
-		{catalog.UnifiedHit{Name: "86", Path: "Animes/0-9/86", Kind: "pasta"}, backup.Whole},
+		{catalog.UnifiedHit{Name: "86", Path: "Mangas/86", Kind: "manga"}, backup.None},
+		{catalog.UnifiedHit{Name: "86", Path: "Animes/0-9/86", Kind: "dir"}, backup.Whole},
 	} {
 		if got := m.hitMark(h.UnifiedHit); got != h.want {
 			t.Errorf("found %s: %v, want %v", h.Path, got, h.want)
@@ -367,7 +367,7 @@ func TestBackupKnowsSeasonsWhileItReads(t *testing.T) {
 			t.Error("forgot the seasons")
 		}
 	}
-	wantOnScreen(t, m, fmt.Sprintf("Velho.tar.enc é antigo e não tem índice: %d arquivos", 3))
+	wantOnScreen(t, m, fmt.Sprintf("Old.tar.enc is old and has no index: %d files", 3))
 	close(end)
 	until("done", func() bool { return m.backup.feed == nil && !m.backup.asking })
 	if n := srv.Requests.Load(); !short() || asked == 0 || n != asked {
@@ -399,14 +399,14 @@ func TestBackupIsReadAgainAfterUploads(t *testing.T) {
 
 	// An error keeps what was known.
 	m.backupScan = func(context.Context, backup.Options) ([]backup.Container, string, error) {
-		return nil, "", errors.New("sem rede")
+		return nil, "", errors.New("no network")
 	}
 	follow(m, keys(m, "r"))
-	wantOnScreen(t, m, "✗ Não deu para ler o backup: sem rede", "› Faltam 2")
+	wantOnScreen(t, m, "✗ Couldn't read the backup: no network", "› Missing 2")
 
 	m.settings.DefaultPassword, m.remotePass = "", ""
 	follow(m, keys(m, "r"))
-	wantOnScreen(t, m, "Falta a senha dos contêineres")
+	wantOnScreen(t, m, "The containers' password is missing")
 }
 
 func TestBackupFetchesWhatIsMissing(t *testing.T) {
@@ -432,7 +432,7 @@ func TestBackupFetchesWhatIsMissing(t *testing.T) {
 	if want := []string{reZeroFolder + "/" + dirs[0], reZeroFolder + "/" + dirs[2]}; m.modal != ModalStream || !slices.Equal(m.streamTargets, want) {
 		t.Fatalf("modal %d, targets %q (%s)", m.modal, m.streamTargets, m.statusMsg)
 	}
-	if c, r := m.streamContainerIn.Value(), m.streamRemoteIn.Value(); c != "RZ[FALTA]" || r != "dropbox:Animes/Letra R" {
+	if c, r := m.streamContainerIn.Value(), m.streamRemoteIn.Value(); c != "RZ[MISSING]" || r != "dropbox:Animes/Letra R" {
 		t.Errorf("goes to %q in %q", c, r)
 	}
 
@@ -442,10 +442,10 @@ func TestBackupFetchesWhatIsMissing(t *testing.T) {
 	if len(m.backup.marked) != 2 {
 		t.Errorf("marked %v", m.backup.marked)
 	}
-	wantOnScreen(t, m, "● Steins;Gate", "● Um Que o Anitsu Não Tem")
+	wantOnScreen(t, m, "● Steins;Gate", "● One That Anitsu Has Not")
 	_, cmd = m.Update(keyMsgFromString("d"))
 	m.Update(cmd())
-	if m.modal != ModalDownload || !slices.Equal(m.dlTargets, []string{"Animes/Letra S/Steins;Gate"}) || !strings.Contains(m.statusMsg, "Um Que o Anitsu Não Tem") {
+	if m.modal != ModalDownload || !slices.Equal(m.dlTargets, []string{"Animes/Letra S/Steins;Gate"}) || !strings.Contains(m.statusMsg, "One That Anitsu Has Not") {
 		t.Fatalf("modal %d, targets %q (%s)", m.modal, m.dlTargets, m.statusMsg)
 	}
 
@@ -461,14 +461,14 @@ func TestBackupFetchesWhatIsMissing(t *testing.T) {
 	keys(m, "right")
 	_, cmd = m.Update(keyMsgFromString("s"))
 	m.Update(cmd())
-	if m.modal != ModalNone || m.tab != TabBrowser || !strings.Contains(m.statusMsg, "Escolha aqui") {
+	if m.modal != ModalNone || m.tab != TabBrowser || !strings.Contains(m.statusMsg, "Choose it here") {
 		t.Fatalf("modal %d, tab %d (%s)", m.modal, m.tab, m.statusMsg)
 	}
-	listErr = errors.New("sem rede")
+	listErr = errors.New("no network")
 	m.modal = ModalBackup
 	_, cmd = m.Update(keyMsgFromString("d"))
 	m.Update(cmd())
-	if m.modal != ModalBackup || !strings.Contains(m.statusMsg, "sem rede") || m.backup.finding {
+	if m.modal != ModalBackup || !strings.Contains(m.statusMsg, "no network") || m.backup.finding {
 		t.Fatalf("modal %d (%s)", m.modal, m.statusMsg)
 	}
 
@@ -477,10 +477,10 @@ func TestBackupFetchesWhatIsMissing(t *testing.T) {
 	m.modal = ModalBackup
 	m.malRaw = m.malRaw[2:]
 	m.rematchMAL()
-	wantOnScreen(t, m, "3rd Season: 14 de 16 ep")
+	wantOnScreen(t, m, "3rd Season: 14 of 16 ep")
 	_, cmd = m.Update(keyMsgFromString("s"))
 	m.Update(cmd())
-	if m.modal != ModalNone || !strings.Contains(m.statusMsg, "3rd Season. Escolha aqui") {
+	if m.modal != ModalNone || !strings.Contains(m.statusMsg, "3rd Season. Choose it here") {
 		t.Fatalf("modal %d (%s)", m.modal, m.statusMsg)
 	}
 	m.malRaw = backupList()
@@ -554,7 +554,7 @@ func TestBackupSectionsStayPut(t *testing.T) {
 				if b.short {
 					seen("‹ " + b.label(b.section) + " ›")
 				} else {
-					seen("Vendo Planejados")
+					seen("Watching Planned")
 					for s := range backupSections {
 						seen(b.label(s))
 					}
@@ -575,21 +575,21 @@ func TestBackupKeysOnAShortScreen(t *testing.T) {
 	m := backupModel(t, 42, 21)
 	follow(m, keys(m, "D"))
 	m.View()
-	wantOnScreen(t, m, "s Enviar · d Baixar · ? Mais · Esc")
-	if strings.Contains(screen(m), "muda a seção") {
+	wantOnScreen(t, m, "s Send · d Download · ? More · Esc")
+	if strings.Contains(screen(m), "changes the section") {
 		t.Errorf("the keys take the room of the rows:\n%s", screen(m))
 	}
 	keys(m, "?")
-	wantOnScreen(t, m, "s envia o que falta", "Espaço marca", "Enter abre a pasta", "←→ muda a seção", "Tab muda o status do MAL", "? Voltar à lista")
+	wantOnScreen(t, m, "s sends what is missing", "Space marks", "Enter opens the folder", "←→ changes the section", "Tab changes the MAL status", "? Back to the list")
 	keys(m, "esc")
-	if m.modal != ModalBackup || strings.Contains(screen(m), "muda a seção") {
+	if m.modal != ModalBackup || strings.Contains(screen(m), "changes the section") {
 		t.Fatalf("Esc goes back to the list:\n%s", screen(m))
 	}
 	keys(m, "?", "right") // a key does what it says there
-	wantOnScreen(t, m, "‹ Incompletos 1 ›", "✗ Re:Zero")
+	wantOnScreen(t, m, "‹ Incomplete 1 ›", "✗ Re:Zero")
 	keys(m, "?")
 	m.height = 60 // the keyboard is gone: they are on screen anyway
-	wantOnScreen(t, m, "s envia o que falta", "› Incompletos 1", "✗ Re:Zero")
+	wantOnScreen(t, m, "s sends what is missing", "› Incomplete 1", "✗ Re:Zero")
 	keys(m, "?")
 	m.height = 21
 	if wantOnScreen(t, m, "✗ Re:Zero"); m.backup.help {

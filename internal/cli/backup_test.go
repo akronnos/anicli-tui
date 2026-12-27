@@ -57,12 +57,12 @@ func uploadTo(t *testing.T, remote, password, container string, files []string) 
 
 func TestBackupCommand(t *testing.T) {
 	if _, err := exec.LookPath("rclone"); err != nil {
-		t.Skip("rclone indisponível")
+		t.Skip("rclone isn't available")
 	}
 	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
 	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
 	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
-	t.Setenv("ANICLI_PASSWORD", "certa")
+	t.Setenv("ANICLI_PASSWORD", "right")
 	srv := seasonstest.Serve(t, &seasons.APIURL)
 	remote := ":local:" + t.TempDir()
 
@@ -82,7 +82,7 @@ func TestBackupCommand(t *testing.T) {
 	if _, _, err := run("config", "set", "default_remote", remote); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := run("backup", "--status", "qualquer"); err == nil {
+	if _, _, err := run("backup", "--status", "any"); err == nil {
 		t.Error("took a status that doesn't exist")
 	}
 
@@ -91,9 +91,9 @@ func TestBackupCommand(t *testing.T) {
 		uploadTo(t, remote, password, container, files)
 	}
 	const rz = "Re-Zero kara Hajimeru Isekai Seikatsu/"
-	upload("certa", "Oitenta", numbered("86 Eighty-Six/86 - %02d.mkv", 11))
-	upload("certa", "RZ", numbered(rz+"[2024] Re Zero kara Hajimeru Isekai Seikatsu 3rd Season/Re Zero S3 - %02d.mkv", 14))
-	upload("outra", "Velho", []string{"Velho/01.mkv"})
+	upload("right", "Eighty", numbered("86 Eighty-Six/86 - %02d.mkv", 11))
+	upload("right", "RZ", numbered(rz+"[2024] Re Zero kara Hajimeru Isekai Seikatsu 3rd Season/Re Zero S3 - %02d.mkv", 14))
+	upload("another", "Old", []string{"Old/01.mkv"})
 
 	// "Death Note" is only in the folders on Anitsu.
 	cat := backupTestCatalog()
@@ -103,22 +103,22 @@ func TestBackupCommand(t *testing.T) {
 	if err := catalog.SaveCloudFoldersCache(cat[2:]); err != nil {
 		t.Fatal(err)
 	}
-	upload("certa", "DN", numbered("Death Note/Death Note - %02d.mkv", 3))
+	upload("right", "DN", numbered("Death Note/Death Note - %02d.mkv", 3))
 
 	out, warn, err := run("backup")
 	if err != nil {
 		t.Fatal(err, warn)
 	}
-	for _, want := range []string{"3 anime(s) no backup", "\nIncompletos: 2\n", "Death Note\n    3 ep", "… Death Note: 3 de 37 ep\n",
-		"… Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season: 14 de 16 ep, falta 15, 16", "\nNo backup: 1\n  86 Eighty-Six\n    11 ep", "\nNão lidos: 1\n", "Velho.tar.enc: outra senha"} {
+	for _, want := range []string{"3 anime in the backup", "\nIncomplete: 2\n", "Death Note\n    3 ep", "… Death Note: 3 of 37 ep\n",
+		"… Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season: 14 of 16 ep, missing 15, 16", "\nIn the backup: 1\n  86 Eighty-Six\n    11 ep", "\nNot read: 1\n", "Old.tar.enc: another password"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in:\n%s", want, out)
 		}
 	}
-	if !strings.Contains(warn, "sem a lista do MyAnimeList") {
+	if !strings.Contains(warn, "without the MyAnimeList list") {
 		t.Errorf("warned %q", warn)
 	}
-	if out, _, err = run("situacao", "--missing"); err != nil || strings.Contains(out, "No backup: 1") || !strings.Contains(out, "Incompletos: 2") {
+	if out, _, err = run("backup", "--missing"); err != nil || strings.Contains(out, "No backup: 1") || !strings.Contains(out, "Incomplete: 2") {
 		t.Errorf("--missing: %v\n%s", err, out)
 	}
 	asked := srv.Requests.Load()
@@ -170,17 +170,17 @@ func TestPrintBackup(t *testing.T) {
 	}
 	cs := []backup.Container{
 		box("gdrive:Animes/86.tar.enc", numbered("86 Eighty-Six/86 - %02d.mkv", 11)...),
-		box("dropbox:Animes/Oito.tar.enc", numbered("86 Eighty-Six/86 - %02d.mkv", 11)...),
+		box("dropbox:Animes/Eight.tar.enc", numbered("86 Eighty-Six/86 - %02d.mkv", 11)...),
 		box("gdrive:Animes/RZ.tar.enc", numbered("Re-Zero kara Hajimeru Isekai Seikatsu/Re Zero kara Hajimeru Isekai Seikatsu 3rd Season/S3 - %02d.mkv", 16)...),
-		{Target: "gdrive:Animes/Velho.tar.enc", Name: "Velho.tar.enc", Err: "outra senha"},
+		{Target: "gdrive:Animes/Old.tar.enc", Name: "Old.tar.enc", Err: "another password"},
 	}
 	matched := mal.MatchAgainstCatalog([]mal.UserAnimeItem{
 		item(31240, "Re:Zero kara Hajimeru Isekai Seikatsu", mal.StatusCompleted, 25, 9),
 		item(41457, "86", mal.StatusCompleted, 11, 10),
 		item(1535, "Death Note", mal.StatusCompleted, 37, 10),
 		item(21, "One Piece", mal.StatusCompleted, 0, 0),
-		item(777, "Um Que o Anitsu Não Tem", mal.StatusCompleted, 12, 0),
-		item(888, "Outro Só Planejado", mal.StatusPlanToWatch, 12, 0),
+		item(777, "One That Anitsu Has Not", mal.StatusCompleted, 12, 0),
+		item(888, "Other Just Planned", mal.StatusPlanToWatch, 12, 0),
 	}, backupTestCatalog())
 	remotes := []string{"gdrive:Animes", "dropbox:Animes"}
 	inv := backup.Identify(t.Context(), cs, backupTestCatalog(), false)
@@ -188,32 +188,32 @@ func TestPrintBackup(t *testing.T) {
 
 	var out bytes.Buffer
 	printBackup(&out, rep, remotes, mal.StatusCompleted, false)
-	want := `2 anime(s) no backup, 38.0 GiB em gdrive:Animes e dropbox:Animes
+	want := `2 anime in the backup, 38.0 GiB on gdrive:Animes and dropbox:Animes
 
-Fora do backup: 3 anime(s) da sua lista do MAL (Completo)
-  Atenção: 1 contêiner não foi lido (Velho.tar.enc): o que há nele aparece como se faltasse.
+Not in the backup: 3 anime of your MAL list (Completed)
+  Note: 1 container wasn't read (Old.tar.enc): what is in it shows as missing.
   Death Note
     ★10 · 37 ep
   One Piece
-  Um Que o Anitsu Não Tem
-    12 ep · fora do Anitsu
+  One That Anitsu Has Not
+    12 ep · not on Anitsu
 
-Incompletos: 1
+Incomplete: 1
   Re-Zero kara Hajimeru Isekai Seikatsu
     ★9 · 16 ep · 16.0 GiB
     ✗ Re:Zero kara Hajimeru Isekai Seikatsu (25 ep)
 
-No backup: 1
+In the backup: 1
   86 Eighty-Six
     ★10 · 11 ep · 22.0 GiB
 
-Guardado mais de uma vez: 11.0 GiB a mais
-  11.0 GiB em 2 cópias iguais
+Stored more than once: 11.0 GiB to spare
+  11.0 GiB in 2 identical copies
     gdrive:Animes/86.tar.enc
-    dropbox:Animes/Oito.tar.enc
+    dropbox:Animes/Eight.tar.enc
 
-Não lidos: 1
-  gdrive:Animes/Velho.tar.enc: outra senha
+Not read: 1
+  gdrive:Animes/Old.tar.enc: another password
 `
 	if out.String() != want {
 		t.Errorf("printed:\n%s\nwant:\n%s", out.String(), want)
@@ -224,7 +224,7 @@ Não lidos: 1
 		t.Fatal(err)
 	}
 	for _, want := range []string{`"lacks":[{"mal_id":31240,"title":"Re:Zero kara Hajimeru Isekai Seikatsu","status":"completed","have":0,"want":25}]`,
-		`"copies":[{"containers":["gdrive:Animes/86.tar.enc","dropbox:Animes/Oito.tar.enc"],"size":11811160064,"whole":true}]`} {
+		`"copies":[{"containers":["gdrive:Animes/86.tar.enc","dropbox:Animes/Eight.tar.enc"],"size":11811160064,"whole":true}]`} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("no %s in %s", want, raw)
 		}
@@ -243,29 +243,29 @@ func TestPrintBackupVersions(t *testing.T) {
 		return c
 	}
 	cs := []backup.Container{
-		box("gdrive:Animes/86.tar.enc", 1<<29, numbered("86 Eighty-Six/86 [Verde] [WEB 720p]/86 - %02d.mkv", 11)...),
-		box("dropbox:Animes/Oito.tar.enc", 2<<30, append(numbered("86 Eighty-Six/86 [Azul] [BD 1080p]/86 - %02d.mkv", 11), "86 Eighty-Six/86 [Azul] [BD 1080p]/NCOP 1.mkv")...),
+		box("gdrive:Animes/86.tar.enc", 1<<29, numbered("86 Eighty-Six/86 [Green] [WEB 720p]/86 - %02d.mkv", 11)...),
+		box("dropbox:Animes/Eight.tar.enc", 2<<30, append(numbered("86 Eighty-Six/86 [Blue] [BD 1080p]/86 - %02d.mkv", 11), "86 Eighty-Six/86 [Blue] [BD 1080p]/NCOP 1.mkv")...),
 	}
 	rep := backup.Identify(t.Context(), cs, backupTestCatalog(), true).Report(nil, nil)
 	var out bytes.Buffer
 	printBackup(&out, rep, []string{"gdrive:Animes"}, "", false)
 	want := `
-Em versões diferentes: 1
+In different versions: 1
   86 Eighty-Six
-    11 ep + 1 extra · 24.0 GiB · [Azul] [BD 1080p]
-      dropbox:Animes/Oito.tar.enc
-    11 ep · 5.5 GiB · [Verde] [WEB 720p]
+    11 ep + 1 extra · 24.0 GiB · [Blue] [BD 1080p]
+      dropbox:Animes/Eight.tar.enc
+    11 ep · 5.5 GiB · [Green] [WEB 720p]
       gdrive:Animes/86.tar.enc
 `
-	if !strings.HasSuffix(out.String(), want) || strings.Contains(out.String(), "Guardado mais de uma vez") {
+	if !strings.HasSuffix(out.String(), want) || strings.Contains(out.String(), "Stored more than once") {
 		t.Errorf("printed:\n%s\nwant at the end:\n%s", out.String(), want)
 	}
 	out.Reset()
-	if printBackup(&out, rep, []string{"gdrive:Animes"}, "", true); strings.Contains(out.String(), "versões") {
+	if printBackup(&out, rep, []string{"gdrive:Animes"}, "", true); strings.Contains(out.String(), "versions") {
 		t.Errorf("--missing prints them too:\n%s", out.String())
 	}
 	raw, err := json.Marshal(backupJSON(rep, nil, rep.Second("")))
-	if want := `"versions":[{"anime":"86 Eighty-Six","title":"86 Eighty-Six","mal_id":41457,"releases":[{"release":"[Azul] [BD 1080p]","episodes":11,"size":25769803776,"containers":["dropbox:Animes/Oito.tar.enc"]},{"release":"[Verde] [WEB 720p]","episodes":11,"size":5905580032,"containers":["gdrive:Animes/86.tar.enc"]}]}]`; err != nil || !strings.Contains(string(raw), want) {
+	if want := `"versions":[{"anime":"86 Eighty-Six","title":"86 Eighty-Six","mal_id":41457,"releases":[{"release":"[Blue] [BD 1080p]","episodes":11,"size":25769803776,"containers":["dropbox:Animes/Eight.tar.enc"]},{"release":"[Green] [WEB 720p]","episodes":11,"size":5905580032,"containers":["gdrive:Animes/86.tar.enc"]}]}]`; err != nil || !strings.Contains(string(raw), want) {
 		t.Errorf("%v: no %s in %s", err, want, raw)
 	}
 }

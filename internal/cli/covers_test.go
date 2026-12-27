@@ -105,7 +105,7 @@ func TestSongCoversForPlayers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if s.SongCovers, s.DownloadDir, s.LibraryPassword = on, dir, "senha"; config.Save(s) != nil {
+		if s.SongCovers, s.DownloadDir, s.LibraryPassword = on, dir, "password"; config.Save(s) != nil {
 			t.Fatal("not saved")
 		}
 		want := len(song)
@@ -121,10 +121,10 @@ func TestSongCoversForPlayers(t *testing.T) {
 				return regexp.MustCompile(`http://\S+/01\.mp3`).FindString(out)
 			}},
 			"library": {newLibraryCmd(), []string{"--bind", "local", "--port", strconv.Itoa(port)}, func(out string) string {
-				if !strings.Contains(out, "senha") {
+				if !strings.Contains(out, "password") {
 					return ""
 				}
-				return fmt.Sprintf("http://%s:senha@127.0.0.1:%d/Baixados/01.mp3", library.User, port)
+				return fmt.Sprintf("http://%s:password@127.0.0.1:%d/Downloads/01.mp3", library.User, port)
 			}},
 		} {
 			r, w, err := os.Pipe()

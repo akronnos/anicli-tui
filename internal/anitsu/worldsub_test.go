@@ -155,7 +155,7 @@ func TestWorldsubPublicClientListPaginatedScanProbeAndRangeDownload(t *testing.T
 	if _, err := c.List(ctx, "worldsub:/0:"); err == nil {
 		t.Fatalf("expected List(worldsub:/0:) on OK-only root to return error")
 	}
-	if _, err := c.Probe(ctx, "worldsub:/0:/ProtectedFolder"); err == nil || !strings.Contains(strings.ToLower(err.Error()), "pasta") {
+	if _, err := c.Probe(ctx, "worldsub:/0:/ProtectedFolder"); err == nil || !strings.Contains(strings.ToLower(err.Error()), "folder") {
 		t.Fatalf("expected HTML Probe error on folder, got %v", err)
 	}
 
@@ -255,12 +255,12 @@ func TestWorldsubSearchResolvesNestedHitPaths(t *testing.T) {
 		t.Fatalf("Search: %v", err)
 	}
 	want := []SearchResult{
-		{Name: "No Game No Life", Path: "worldsub:/0:/Letra N/No Game No Life", Kind: "pasta"},
-		{Name: "No Game No Life Zero", Path: "worldsub:/0:/No Game No Life Zero", Kind: "pasta"},
+		{Name: "No Game No Life", Path: "worldsub:/0:/Letra N/No Game No Life", Kind: "dir"},
+		{Name: "No Game No Life Zero", Path: "worldsub:/0:/No Game No Life Zero", Kind: "dir"},
 		// The index could not place these two: they keep the drive-root guess.
-		{Name: "No Game No Life OST", Path: "worldsub:/0:/No Game No Life OST", Kind: "pasta"},
-		{Name: "NGNL Extras", Path: "worldsub:/0:/NGNL Extras", Kind: "pasta"},
-		{Name: "[Anitsu] NGNL - 01 (BD).mkv", Path: "worldsub:/0:/Letra N/No Game No Life/[Anitsu] NGNL - 01 (BD).mkv", Kind: "arquivo"},
+		{Name: "No Game No Life OST", Path: "worldsub:/0:/No Game No Life OST", Kind: "dir"},
+		{Name: "NGNL Extras", Path: "worldsub:/0:/NGNL Extras", Kind: "dir"},
+		{Name: "[Anitsu] NGNL - 01 (BD).mkv", Path: "worldsub:/0:/Letra N/No Game No Life/[Anitsu] NGNL - 01 (BD).mkv", Kind: "file"},
 	}
 	if len(res.Results) != len(want) {
 		t.Fatalf("got %d results, want %d: %+v", len(res.Results), len(want), res.Results)

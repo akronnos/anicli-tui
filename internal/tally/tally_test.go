@@ -211,7 +211,7 @@ func TestIllegibleFileIsLeftAlone(t *testing.T) {
 	s := testStore(t)
 	_ = os.MkdirAll(filepath.Dir(s.path), 0o700)
 	_ = os.WriteFile(s.path, []byte("{half"), 0o600)
-	if err := s.Add(Day{Done: 1}); err == nil || !strings.Contains(err.Error(), "ilegíveis") {
+	if err := s.Add(Day{Done: 1}); err == nil || !strings.Contains(err.Error(), "can't be read") {
 		t.Errorf("err = %v", err)
 	}
 	if raw, _ := os.ReadFile(s.path); string(raw) != "{half" {

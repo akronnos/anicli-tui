@@ -122,7 +122,7 @@ func TestToshoSearchKeysAnimeSortPagingAndErrors(t *testing.T) {
 		t.Fatalf("stale result applied: items=%d loading=%v", len(m.tosho.items), m.tosho.loading)
 	}
 	loadingView := ansi.Strip(m.View())
-	if !strings.Contains(loadingView, "Buscando") {
+	if !strings.Contains(loadingView, "Searching") {
 		t.Fatalf("a running search should show progress:\n%s", loadingView)
 	}
 	deliverToshoPage(m, toshoTestItems)
@@ -169,7 +169,7 @@ func TestToshoSearchWideInspectorPastedLinkAndStream(t *testing.T) {
 	if m.modal != ModalRemotePeek || m.peekTarget != "tosho:686871" || m.nyaaPeekSource != "tosho:686871" {
 		t.Fatalf("pasted link: modal=%d target=%q source=%q", m.modal, m.peekTarget, m.nyaaPeekSource)
 	}
-	if peek := ansi.Strip(m.View()); !strings.Contains(peek, "AnimeTosho — Arquivos") {
+	if peek := ansi.Strip(m.View()); !strings.Contains(peek, "AnimeTosho — Files") {
 		t.Fatalf("torrent file list should name AnimeTosho:\n%s", peek)
 	}
 	m.peekCancel()
@@ -198,7 +198,7 @@ func TestToshoSearchWideInspectorPastedLinkAndStream(t *testing.T) {
 	if m.modal != ModalStream || !m.streamHasNyaa {
 		t.Fatalf("'s' should open the stream modal for torrents, got modal=%d hasTorrent=%v", m.modal, m.streamHasNyaa)
 	}
-	if sv := ansi.Strip(m.View()); !strings.Contains(sv, "Baixar AnimeTosho em temp_dir") {
+	if sv := ansi.Strip(m.View()); !strings.Contains(sv, "Download AnimeTosho to temp_dir") {
 		t.Fatalf("stream modal should name AnimeTosho:\n%s", sv)
 	}
 }

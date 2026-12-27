@@ -35,7 +35,7 @@ func (d *devices) add() string {
 	d.on(dev)
 	d.t.Setenv("ANICLI_PASSWORD", "")
 	c := config.DefaultSettings()
-	c.SyncRemote, c.DefaultPassword, c.DownloadDir = d.folder, "segredo", filepath.Join(dev, "Downloads")
+	c.SyncRemote, c.DefaultPassword, c.DownloadDir = d.folder, "secret", filepath.Join(dev, "Downloads")
 	if err := config.Save(c); err != nil {
 		d.t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func (d *devices) has(name string) bool {
 	if err != nil {
 		d.t.Fatal(err)
 	}
-	b, err := appsync.DecodeBundle(raw, "segredo")
+	b, err := appsync.DecodeBundle(raw, "secret")
 	if err != nil {
 		d.t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func quits(cmd tea.Cmd) bool {
 func TestOpeningBringsWhatOtherDevicesChanged(t *testing.T) {
 	d := &devices{t: t, folder: t.TempDir()}
 	pc, phone := d.add(), d.add()
-	d.write("Assistir", "Animes/Letra F/Frieren\n")
+	d.write("Watch", "Animes/Letra F/Frieren\n")
 	w := watch.Open()
 	w.Put(watch.Episode{Anime: "Frieren", Rel: "ep1.mkv", Number: "1", Target: "Animes/Letra F/Frieren/ep1.mkv", Dir: "Animes/Letra F/Frieren", Watched: true, At: time.Now()})
 	if err := w.Flush(); err != nil {
@@ -122,7 +122,7 @@ func TestOpeningBringsWhatOtherDevicesChanged(t *testing.T) {
 
 	d.on(pc)
 	m := d.open(time.Hour)
-	if v := m.autoSyncLabel(); v != "Sim (último: há 1 h)" {
+	if v := m.autoSyncLabel(); v != "Yes (last: 1 h ago)" {
 		t.Errorf("says %q", v)
 	}
 	now := time.Now()
@@ -131,14 +131,14 @@ func TestOpeningBringsWhatOtherDevicesChanged(t *testing.T) {
 		t.Fatal("aniCLI is to look once as it opens")
 	}
 	_, reload := m.Update(cmd())
-	if v := screen(m); !strings.Contains(v, "Veio de outro aparelho") {
+	if v := screen(m); !strings.Contains(v, "Came from another device") {
 		t.Errorf("nothing told:\n%s", v)
 	}
 	m.Update(m.cmdLoadLists()())
 	if reload == nil || len(m.savedLists) != 1 || m.settings.MuxTag != "phone" || m.settings.PlayerPort == 4321 || len(m.watchUI.rows) != 1 {
 		t.Errorf("the TUI has %d list(s), tag %q, port %d, %d anime being watched", len(m.savedLists), m.settings.MuxTag, m.settings.PlayerPort, len(m.watchUI.rows))
 	}
-	if v := m.autoSyncLabel(); v != "Sim (último: agora)" {
+	if v := m.autoSyncLabel(); v != "Yes (last: now)" {
 		t.Errorf("says %q", v)
 	}
 
@@ -174,7 +174,7 @@ func TestOpeningBringsWhatOtherDevicesChanged(t *testing.T) {
 	}
 	m.touch(now.Add(20 * time.Minute))
 	d.on(phone)
-	d.write("Outra", "x\n")
+	d.write("Another", "x\n")
 	if rep, err := appsync.Automatic(t.Context(), appsync.Never); err != nil || !rep.Pushed {
 		t.Fatalf("%+v, %v", rep, err)
 	}
@@ -205,7 +205,7 @@ func TestClosingSyncsFirst(t *testing.T) {
 	for _, size := range [][2]int{{36, 14}, {42, 21}, {42, 37}, {120, 35}} {
 		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 		v := screen(m)
-		for _, want := range []string{"Sincronizando", "Fechar já"} {
+		for _, want := range []string{"Syncing", "Close now"} {
 			if !strings.Contains(v, want) {
 				t.Errorf("%v: no %q:\n%s", size, want, v)
 			}
@@ -276,13 +276,13 @@ func TestAutomaticSyncTroubleIsToldOnce(t *testing.T) {
 	d := &devices{t: t, folder: t.TempDir()}
 	d.add()
 	c, _ := config.Load()
-	c.DefaultPassword = "outra"
+	c.DefaultPassword = "another"
 	if err := config.Save(c); err != nil {
 		t.Fatal(err)
 	}
 	m := d.open(time.Hour)
 	m.Update(m.autoSyncTick(time.Now())())
-	if !m.statusIsErr || !strings.Contains(m.statusMsg, "Sync automático: senha incorreta") {
+	if !m.statusIsErr || !strings.Contains(m.statusMsg, "Automatic sync: wrong password") {
 		t.Errorf("told %q", m.statusMsg)
 	}
 	m.statusMsg = ""
@@ -295,16 +295,16 @@ func TestAutomaticSyncTroubleIsToldOnce(t *testing.T) {
 	m.tab = TabSettings
 	m.cfgCur = slices.IndexFunc(m.configRows(), func(r cfgRow) bool { return r.key == "auto_sync" })
 	m.handleSettingsKey("enter")
-	if c, _ := config.Load(); c.AutoSync || m.autoSyncLabel() != "Não" {
+	if c, _ := config.Load(); c.AutoSync || m.autoSyncLabel() != "No" {
 		t.Errorf("turned off: %v, %q", c.AutoSync, m.autoSyncLabel())
 	}
 	m.handleSettingsKey("enter")
-	if c, _ := config.Load(); !c.AutoSync || !strings.HasPrefix(m.autoSyncLabel(), "Sim (último: ") {
+	if c, _ := config.Load(); !c.AutoSync || !strings.HasPrefix(m.autoSyncLabel(), "Yes (last: ") {
 		t.Errorf("turned on: %v, %q", c.AutoSync, m.autoSyncLabel())
 	}
 	keys(m, "Y")
 	m.openAppSyncModal(false)
-	if v := screen(m); !strings.Contains(v, "Automático: Sim (último:") {
+	if v := screen(m); !strings.Contains(v, "Automatic: Yes (last:") {
 		t.Errorf("the sync window doesn't tell:\n%s", v)
 	}
 }
@@ -345,8 +345,8 @@ func TestSyncWindowRemembersWhatWasLeftOut(t *testing.T) {
 		t.Error("leaves something out by itself")
 	}
 	m.syncSessions, m.syncWatched, m.syncReleases, m.syncStats = false, false, false, false
-	m.Update(m.startAppSyncCmd("", "segredo")())
-	if strings.Contains(m.statusMsg, "sozinho") {
+	m.Update(m.startAppSyncCmd("", "secret")())
+	if strings.Contains(m.statusMsg, "by itself") {
 		t.Errorf("it did so before, but says %q", m.statusMsg)
 	}
 	m.openAppSyncModal(false)
@@ -360,7 +360,7 @@ func TestFirstSyncByHandStartsTheOthers(t *testing.T) {
 	d := &devices{t: t, folder: t.TempDir()}
 	d.on(t.TempDir())
 	c := config.DefaultSettings()
-	c.SyncRemote, c.DefaultPassword = d.folder, "segredo"
+	c.SyncRemote, c.DefaultPassword = d.folder, "secret"
 	if err := config.Save(c); err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +368,7 @@ func TestFirstSyncByHandStartsTheOthers(t *testing.T) {
 	m.authLoading, m.loggedIn = false, true
 	m.Update(tea.WindowSizeMsg{Width: 42, Height: 37})
 	t.Cleanup(func() { m.shutdown(5 * time.Second) })
-	if v := m.autoSyncLabel(); v != "Sim (começa depois do primeiro sync feito à mão)" {
+	if v := m.autoSyncLabel(); v != "Yes (starts after the first sync done by hand)" {
 		t.Errorf("says %q", v)
 	}
 	if cmd := m.autoSyncTick(time.Now()); cmd().(msgAutoSynced) != (msgAutoSynced{}) {
@@ -376,8 +376,8 @@ func TestFirstSyncByHandStartsTheOthers(t *testing.T) {
 	}
 	m.Update(msgAutoSynced{})
 	m.openAppSyncModal(false)
-	m.Update(m.startAppSyncCmd("", "segredo")())
-	if !strings.Contains(m.statusMsg, "Daqui em diante ele acontece sozinho") || m.autoSyncLabel() != "Sim (último: agora)" {
+	m.Update(m.startAppSyncCmd("", "secret")())
+	if !strings.Contains(m.statusMsg, "From now on it happens by itself") || m.autoSyncLabel() != "Yes (last: now)" {
 		t.Errorf("says %q and %q", m.statusMsg, m.autoSyncLabel())
 	}
 }

@@ -13,7 +13,7 @@ import (
 )
 
 func TestOpenSSLEncryptDecryptRoundtripAndExactSize(t *testing.T) {
-	const pass = "s3nha-sup3r-s3creta!"
+	const pass = "p4ssw0rd-sup3r-s3cret!"
 	sizes := []int{0, 1, 15, 16, 17, 511, 512, 513, 65536, 300001}
 
 	for _, sz := range sizes {
@@ -74,9 +74,9 @@ func TestOpenSSLEncryptDecryptRoundtripAndExactSize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = ew.Write([]byte("conteudo confidencial de teste para anicli"))
+	_, _ = ew.Write([]byte("confidential test contents for anicli"))
 	_ = ew.Close()
-	dr, err := NewDecryptReader(bytes.NewReader(encBuf.Bytes()), "senha-errada")
+	dr, err := NewDecryptReader(bytes.NewReader(encBuf.Bytes()), "wrong-password")
 	if err == nil {
 		_, err = io.ReadAll(dr)
 	}
@@ -155,7 +155,7 @@ func TestDecryptAndExtractTarAndZipSlipProtection(t *testing.T) {
 		t.Fatal(err)
 	}
 	tw := tar.NewWriter(ew)
-	data := []byte("episodio 01 dados")
+	data := []byte("episode 01 data")
 	if err := tw.WriteHeader(&tar.Header{Name: "Re-Zero/S1/ep01.mkv", Mode: 0o644, Size: int64(len(data))}); err != nil {
 		t.Fatal(err)
 	}

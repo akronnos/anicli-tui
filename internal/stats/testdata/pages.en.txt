@@ -1,0 +1,279 @@
+===== Summary =====
+Your list on MyAnimeList
+9             109           50 h
+anime         episodes      2.1 days
+
+Mean score 8.5. Most watched: Drama,
+Action and Fantasy.
+
+Watched with aniCLI
+3             7 h 18 min    3 days
+episodes      watching      in a row
+
+Backup
+34            1,095         840.0 GiB
+containers    videos        taken
+
+Of the 6 anime that you completed, 3
+are whole in it.
+
+Transferred since 2026-12-04
+6.0 GiB       8.0 GiB       8
+downloaded    sent          finished
+
+===== MyAnimeList list =====
+9             109           50 h
+anime         episodes      watching
+2.1 days      8.5
+non-stop      mean score
+
+The hours leave out 12 episodes whose
+length MyAnimeList doesn't tell.
+
+Status
+Watching       ━━━━━━━ 2
+Completed      ━━━━━━━━━━━━━━━━━━━━━ 6
+Plan to Watch  ━━━╸ 1
+
+Your scores
+10  ━━━━━━━━━━╸ 1
+ 9  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 3
+ 8  ━━━━━━━━━━╸ 1
+ 7  0
+ 6  ━━━━━━━━━━╸ 1
+ 5  0
+ 4  0
+ 3  0
+ 2  0
+ 1  0
+Your mean is 8.5. Everybody's, for the
+same anime, is 8.4.
+
+Left to watch
+2             92            46 h
+anime         episodes      1.9 days
+
+1 anime is left out of this: how many
+episodes there will be isn't known
+yet.
+
+Types
+TV     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 7
+Movie  ━━━━ 1
+Without what you only plan to watch.
+
+When they are from
+90s    ━━━━ 1
+2010s  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 7
+The year with the most anime is 2014,
+with 6.
+
+What took the most time
+Neon Genesis Evangelion
+━━━━━━━━━━━━━━━━━━━━━━━━━━━ 13 h
+Shingeki no Kyojin
+━━━━━━━━━━━━━━━━━━━━━━━━━━ 13 h
+Kage no Jitsuryokusha ni Naritakute!
+━━━━━━━━━━━━━━━━━━━━━ 10 h
+86
+━━━━━━━━━━━╸ 5 h 30 min
+Sousou no Frieren
+━━━━━━━━━━╸ 5 h
+One Piece
+━━━━ 2 h
+Kimi no Na wa.
+━━━╸ 1 h 47 min
+
+===== Tastes =====
+The genres you watch most
+Drama    ━━━━━━━━━━━━━━━━━━━━━━━━━━━ 6
+Action   ━━━━━━━━━━━━━━━━━━ 4
+Fantasy  ━━━━━━━━━━━━━╸ 3
+Mecha    ━━━━╸ 1
+Romance  ━━━━╸ 1
+Without what you only plan to watch.
+An anime counts in each of its genres.
+
+The genres you score highest
+Drama  8.5 over 6 scores
+With at least 5 scores.
+
+The studios you watch most
+Bones     ━━━━━━━━━━━━━━━━━━━━━━━━━━ 4
+Madhouse  ━━━━━━━━━━━━━━━━━━━━━━━━━━ 4
+
+The studios you score highest
+Bones     9.0 over 3 scores
+Madhouse  8.0 over 3 scores
+With at least 3 scores.
+
+What you liked more than others did
+Kimi no Na wa.
+  you 10, everybody 8.8
+Kage no Jitsuryokusha ni Naritakute!
+  you 9, everybody 8.2
+86
+  you 9, everybody 8.3
+Neon Genesis Evangelion
+  you 9, everybody 8.4
+
+What you liked less than others did
+Tokyo Ghoul
+  you 6, everybody 7.8
+Shingeki no Kyojin
+  you 8, everybody 8.6
+
+===== Watched with aniCLI =====
+3         7 h 18 min  5     3 days
+episodes  watching    days  in a row
+
+Hours a day
+    Sep     Oct       Nov     Dec
+Sun · · · · · · · · · · · · · · · · ·
+Mon · · · · · · · · · · ░ · · · · · ·
+Tue · · · · · · · · · · ▓ · · · · · ▒
+Wed · · · · · · · · · · · · · · · · ░
+Thu · · · · · · · · · · · · · · · · ▒
+Fri · · · · · · · · · · · · · · · ·
+Sat · · · · · · · · · · · · · · · ·
+Up to: ░ 1 h ▒ 2 h ▓ 4 h █ more
+
+Hours, by week
+██                ▆▆
+██                ██
+██                ██
+██                ██
+██                ██
+08 15 22 29 06 13 20
+Nov         Dec
+Most: 3 h 44 min in the week of Nov 8.
+This week: 3 h 34 min.
+
+Last 30 days
+  3 episodes, 3 h 34 min
+Day with the most
+  2026-11-10: 3 h 20 min
+Longest streak
+  3 days in a row
+
+Anime
+86                 ━━━━━━━━ 3 h 44 min
+Sousou no Frieren  ━━━╸ 1 h 36 min
+
+This is what you watched with aniCLI,
+on all the devices that sync. 1
+episode was only marked as watched,
+without a day or hours.
+
+===== Backup =====
+34            1,095         840.0 GiB
+containers    videos        taken
+781.8 MiB
+per video
+
+Of what you completed
+Whole in it  ━━━━━━━━━━━━━━━━━━━━━━━ 3
+In part      ━━━━━━━╸ 1
+Missing      ━━━━━━━━━━━━━━━╸ 2
+Which they are, and where: the backup
+window (D), or `anicli backup`.
+
+The largest
+Kage no Jitsuryokusha ni Naritakute!
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 149.0 GiB
+Sword Art Online
+━━━━━━━━━━ 53.0 GiB
+
+Where they are
+entropy  ━━━━━━━━━━━━━━━━━━━ 836.0 GiB
+gdrive   ╸ 4.0 GiB
+
+Quality
+1080p      ━━━━━━━━━━━━━━━━━━━━━ 1,000
+SD         ╸ 15
+not given  ━╸ 80
+
+Codec
+HEVC       ━━━━━━━━━━━━━━━━━━━━━━━ 718
+AVC        ━━━━╸ 134
+not given  ━━━━━━━━ 243
+
+Who released them
+Group 0  ━━━━━━━━━━━━━━━━━━━━━━━━━ 200
+Group 1  ━━━━━━━━━━━━━━━━━━━━━━━ 185
+Group 2  ━━━━━━━━━━━━━━━━━━━━━╸ 170
+Group 3  ━━━━━━━━━━━━━━━━━━━╸ 155
+Group 4  ━━━━━━━━━━━━━━━━━╸ 140
+Group 5  ━━━━━━━━━━━━━━━╸ 125
+Group 6  ━━━━━━━━━━━━━━ 110
+Group 7  ━━━━━━━━━━━━ 95
+Group 8  ━━━━━━━━━━ 80
+Group 9  ━━━━━━━━ 65
+And 2 groups more, with 85 videos.
+What the names of the files and
+folders say is what counts.
+
+What arrived in it, by day
+                  ██
+                  ██
+▆▆                ██
+██                ██
+██                ██
+16 17 18 19 20 21 22 23 24
+Dec
+Most: 9.0 GiB on Dec 22. Today: 0 B.
+
+Read on 2026-12-24, 20:00. 2
+containers couldn't be read: their
+videos don't count. 5.0 GiB are of
+videos that are in more than one
+container.
+
+===== Transfers =====
+Since 2026-12-04
+6.0 GiB     8.0 GiB  8         1
+downloaded  sent     finished  failed
+
+Speed
+Downloading
+  20.5 MiB/s on average; the fastest
+  at 40.0 MiB/s, on 2026-12-04
+Uploading
+  10.2 MiB/s on average; the fastest
+  at 12.0 MiB/s, on 2026-12-21
+
+Downloaded, by week
+▇▇       ▇▇
+██       ██
+29 06 13 20
+   Dec
+Most: 3.0 GiB in the week of Nov 29.
+This week: 3.0 GiB.
+
+Sent (same scale), by week
+         ██
+         ██
+         ██
+         ██
+         ██
+29 06 13 20
+   Dec
+Most: 8.0 GiB in the week of Dec 20.
+
+Also
+Moved within the backup
+  9.0 GiB
+Checked
+  5.0 GiB
+Re-encoded
+  12 files, from 20.0 GiB to 8.0 GiB
+  (60% less)
+On this device
+  4.0 GiB downloaded, 8.0 GiB sent
+
+Downloaded is what came to stay. What
+only passes through the device on its
+way to the backup counts as sent, and
+what you watch straight from the
+internet doesn't count.
+

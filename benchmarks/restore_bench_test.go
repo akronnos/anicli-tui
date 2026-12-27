@@ -44,7 +44,7 @@ func benchSeason(b *testing.B, w io.Writer, episodes, size int) {
 		items = append(items, paths.PlannedItem{RelPath: "Anime/" + filepath.Base(p), LocalPath: p, Size: int64(size), PreserveRelPath: true})
 	}
 	if err := transfer.StreamPlanToWriter(context.Background(), nil, paths.Plan{Items: items}, w,
-		time.Unix(1700000000, 0), transfer.StreamOptions{Password: "senha"}, nil); err != nil {
+		time.Unix(1700000000, 0), transfer.StreamOptions{Password: "password"}, nil); err != nil {
 		b.Fatal(err)
 	}
 }
@@ -74,7 +74,7 @@ func benchRestore(b *testing.B, target string, cipherSize int64, only ...string)
 			b.Fatal(err)
 		}
 		if _, err := archive.Restore(context.Background(), target, archive.RestoreOptions{
-			DestDir: dest, Password: "senha", KnownSize: cipherSize, SelectPaths: only,
+			DestDir: dest, Password: "password", KnownSize: cipherSize, SelectPaths: only,
 		}); err != nil {
 			b.Fatal(err)
 		}
@@ -109,7 +109,7 @@ func BenchmarkRestoreWAN(b *testing.B) {
 func BenchmarkPlayWAN(b *testing.B) {
 	const size, stretch = 128 << 20, 48 << 20
 	s, target, _ := benchDrive(b, 1, size)
-	pb, err := archive.OpenPlayback(context.Background(), target, archive.PlaybackOptions{Password: "senha"})
+	pb, err := archive.OpenPlayback(context.Background(), target, archive.PlaybackOptions{Password: "password"})
 	if err != nil {
 		b.Fatal(err)
 	}

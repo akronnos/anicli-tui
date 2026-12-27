@@ -59,18 +59,18 @@ func TestDualPreset(t *testing.T) {
 		t.Fatalf("%d jobs", len(p.Jobs))
 	}
 	for i, want := range []string{
-		"áudio jpn FLAC (do vídeo) · áudio por FLAC · legenda por “Placas” SRT · legenda por “Completa” SRT · legenda eng “Full” SRT (do vídeo) · legenda eng “Signs” SRT (do vídeo)",
-		"áudio jpn FLAC (do vídeo) · legenda por SRT · legenda eng “Full” SRT (do vídeo) · legenda eng “Signs” SRT (do vídeo)",
-		"áudio jpn FLAC (do vídeo) · legenda por SRT · legenda eng “Full” SRT (do vídeo) · legenda eng “Signs” SRT (do vídeo)",
+		"audio jpn FLAC (of the video) · audio por FLAC · subtitle por “Placas” SRT · subtitle por “Completa” SRT · subtitle eng “Full” SRT (of the video) · subtitle eng “Signs” SRT (of the video)",
+		"audio jpn FLAC (of the video) · subtitle por SRT · subtitle eng “Full” SRT (of the video) · subtitle eng “Signs” SRT (of the video)",
+		"audio jpn FLAC (of the video) · subtitle por SRT · subtitle eng “Full” SRT (of the video) · subtitle eng “Signs” SRT (of the video)",
 	} {
-		if j := p.Jobs[i]; j.Err != nil || j.Tracks() != "vídeo H.264 90p · "+want {
+		if j := p.Jobs[i]; j.Err != nil || j.Tracks() != "video H.264 90p · "+want {
 			t.Errorf("episode %d: %v\n%s\nwant\n%s", i+1, j.Err, j.Tracks(), want)
 		}
 		if n := strings.Join(p.Jobs[i].Notes(), "; "); (n == "") != (i == 0) || i > 0 && !strings.Contains(n, "por") {
 			t.Errorf("episode %d: notes %q", i+1, n)
 		}
 	}
-	if err := p.Jobs[3].Err; err == nil || !strings.Contains(err.Error(), "não têm nada do que foi pedido") {
+	if err := p.Jobs[3].Err; err == nil || !strings.Contains(err.Error(), "have nothing of what was asked for") {
 		t.Errorf("a source with nothing to take: %v", err)
 	}
 
@@ -97,12 +97,12 @@ func TestDualPreset(t *testing.T) {
 
 	// Picked by hand, tracks of the video's own that are not kept stay out,
 	// unless they are named. Asking for something else starts the choice over.
-	for pick, want := range map[string]string{"por": "áudio por FLAC · áudio jpn FLAC (do vídeo) · legenda", "eng": "áudio eng FLAC (do vídeo) · áudio jpn FLAC (do vídeo) · legenda"} {
+	for pick, want := range map[string]string{"por": "audio por FLAC · audio jpn FLAC (of the video) · subtitle", "eng": "audio eng FLAC (of the video) · audio jpn FLAC (of the video) · subtitle"} {
 		if err := p.SelectTracks(transfer.MuxAudio, []string{pick}); err != nil || !strings.Contains(p.Jobs[0].Tracks(), "90p · "+want) {
 			t.Errorf("picking %s: %v, %s", pick, err, p.Jobs[0].Tracks())
 		}
 	}
-	if audio.Default = "por"; p.Retrack(audio, subs) != nil || !strings.Contains(p.Jobs[0].Tracks(), "90p · áudio por FLAC · áudio jpn FLAC") {
+	if audio.Default = "por"; p.Retrack(audio, subs) != nil || !strings.Contains(p.Jobs[0].Tracks(), "90p · audio por FLAC · audio jpn FLAC") {
 		t.Errorf("with por by default: %s", p.Jobs[0].Tracks())
 	}
 	// None of the video's own in that language: said, and the rest goes on.
@@ -122,7 +122,7 @@ func TestPresetSources(t *testing.T) {
 	if audio, _ = PresetSources(dual, nil, []string{"s"}); !slices.Equal(audio.Langs, []string{"jpn"}) || audio.Keep || len(audio.Targets) != 0 {
 		t.Errorf("audio = %+v", audio)
 	}
-	if got, want := DescribePreset(dual), "Áudio: por da fonte + jpn do vídeo (padrão jpn). Legendas: todas da fonte + todas do vídeo (padrão por)."; got != want {
+	if got, want := DescribePreset(dual), "Audio: por from the source + the video's jpn (default jpn). Subtitles: all from the source + the video's all (default por)."; got != want {
 		t.Errorf("DescribePreset = %q", got)
 	}
 }

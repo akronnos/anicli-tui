@@ -14,7 +14,7 @@ import (
 
 func TestRemotesCommands(t *testing.T) {
 	if _, err := exec.LookPath("rclone"); err != nil {
-		t.Skip("rclone indisponível")
+		t.Skip("rclone isn't available")
 	}
 	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
 	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
@@ -37,17 +37,17 @@ func TestRemotesCommands(t *testing.T) {
 		}
 	}
 	run("remotes add", "remotes")
-	run("Padrão: "+one, "remotes", "add", one)
-	run("agora faz parte", "remotes", "add", two+"/ainda não existe")
-	run("não respondeu", "remotes", "add", "semconfig-xyz:Animes")
-	saved(one, two+"/ainda não existe", "semconfig-xyz:Animes")
-	run("não faz mais parte", "remotes", "rm", "semconfig-xyz:Animes")
-	run("O sync continua em "+one+"/.anicli", "remotes", "default", two+"/ainda não existe")
-	saved(two+"/ainda não existe", one)
-	run("* "+two, "remotos")
-	run("livres", "remotos")
+	run("Default: "+one, "remotes", "add", one)
+	run("is now part", "remotes", "add", two+"/not there yet")
+	run("didn't answer", "remotes", "add", "semconfig-xyz:Animes")
+	saved(one, two+"/not there yet", "semconfig-xyz:Animes")
+	run("isn't part", "remotes", "rm", "semconfig-xyz:Animes")
+	run("The sync stays on "+one+"/.anicli", "remotes", "default", two+"/not there yet")
+	saved(two+"/not there yet", one)
+	run("* "+two, "remotes")
+	run("free", "remotes")
 	run("", "config", "set", "default_remote", one) // typed: changes places
-	saved(one, two+"/ainda não existe")
+	saved(one, two+"/not there yet")
 	run("", "config", "set", "extra_remotes", two)
 	saved(one, two)
 
@@ -63,9 +63,9 @@ func TestRemotesCommands(t *testing.T) {
 		args []string
 		want string
 	}{
-		{nil, "Backup em " + one + " + " + two + " (1 item(ns))"},
-		{[]string{other}, "Remoto: " + other + " (1 item(ns))"},
-		{[]string{one}, "Remoto: " + one + " (1 item(ns))"},
+		{nil, "Backup on " + one + " + " + two + " (1 item(s))"},
+		{[]string{other}, "Remote: " + other + " (1 item(s))"},
+		{[]string{one}, "Remote: " + one + " (1 item(s))"},
 	} {
 		if got := printed(t, func() { run("", append([]string{"remote", "ls"}, c.args...)...) }); !strings.HasPrefix(got, c.want+"\n") {
 			t.Errorf("remote ls %q: %q, want %q", c.args, got, c.want)

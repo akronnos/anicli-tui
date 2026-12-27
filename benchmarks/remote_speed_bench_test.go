@@ -42,10 +42,10 @@ func benchMKV(b *testing.B) []byte {
 	b.Helper()
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
-		b.Skip("ffmpeg não instalado")
+		b.Skip("ffmpeg isn't installed")
 	}
 	if _, err := exec.LookPath("ffprobe"); err != nil {
-		b.Skip("ffprobe não instalado")
+		b.Skip("ffprobe isn't installed")
 	}
 	dir := b.TempDir()
 	write := func(name string, data []byte) string {
@@ -64,9 +64,9 @@ func benchMKV(b *testing.B) []byte {
 		"Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"+
 		"Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1\n\n[Events]\n"+
 		"Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"+
-		"Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,Olá\n"))
+		"Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,Hello\n"))
 	meta := write("meta.txt", []byte(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=10000\ntitle=Abertura\n"+
-		"[CHAPTER]\nTIMEBASE=1/1000\nSTART=10000\nEND=20000\ntitle=Parte A\n"))
+		"[CHAPTER]\nTIMEBASE=1/1000\nSTART=10000\nEND=20000\ntitle=Part A\n"))
 	out := filepath.Join(dir, "ep01.mkv")
 	cmd := exec.Command(ffmpeg, "-v", "error", "-y",
 		"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=24:d=20",
@@ -110,7 +110,7 @@ func benchContainer(b *testing.B, episode []byte) (*wanDirServer, string, []byte
 	items := []paths.PlannedItem{{RelPath: "Anime/ep01.mkv", LocalPath: ep, Size: int64(len(episode)), PreserveRelPath: true}}
 	var buf bytes.Buffer
 	if err := transfer.StreamPlanToWriter(context.Background(), nil, paths.Plan{Items: items}, &buf,
-		time.Unix(1700000000, 0), transfer.StreamOptions{Password: "senha"}, nil); err != nil {
+		time.Unix(1700000000, 0), transfer.StreamOptions{Password: "password"}, nil); err != nil {
 		b.Fatal(err)
 	}
 	s := &wanDirServer{
@@ -158,12 +158,12 @@ func BenchmarkArchiveInspectWAN(b *testing.B) {
 	b.Setenv("ANICLI_CACHE_DIR", b.TempDir())
 	s, target, cipher := benchContainer(b, benchMKV(b))
 	ctx := context.Background()
-	opts := archive.RemoteInspectOptions{Password: "senha"}
+	opts := archive.RemoteInspectOptions{Password: "password"}
 
 	b.Run("browser", func(b *testing.B) {
 		archive.EnableWarmServePool(true)
 		defer archive.EnableWarmServePool(false)
-		idx, err := archive.Peek(ctx, target, archive.PeekOptions{Password: "senha", KnownSize: int64(len(cipher))})
+		idx, err := archive.Peek(ctx, target, archive.PeekOptions{Password: "password", KnownSize: int64(len(cipher))})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -221,7 +221,7 @@ func BenchmarkPeekWAN(b *testing.B) {
 		resetTraffic(s)
 		b.ResetTimer()
 		for b.Loop() {
-			idx, err := archive.Peek(ctx, target, archive.PeekOptions{Password: "senha", KnownSize: int64(len(cipher))})
+			idx, err := archive.Peek(ctx, target, archive.PeekOptions{Password: "password", KnownSize: int64(len(cipher))})
 			check(b, idx, err)
 		}
 		reportTraffic(b, s)
@@ -232,7 +232,7 @@ func BenchmarkPeekWAN(b *testing.B) {
 		resetTraffic(s)
 		b.ResetTimer()
 		for b.Loop() {
-			idx, err := archive.Peek(ctx, target, archive.PeekOptions{Password: "senha"})
+			idx, err := archive.Peek(ctx, target, archive.PeekOptions{Password: "password"})
 			check(b, idx, err)
 			b.StopTimer()
 			archive.CloseWarmServes()

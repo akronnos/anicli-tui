@@ -82,8 +82,8 @@ func TestBuildPlanSingleAnimeNestedReleaseAndBucketEdgeCases(t *testing.T) {
 
 	// Explicit catalog folder hint overrides unusual non-standard category names.
 	pHint := BuildPlanWithFolders(
-		[]PlannedItem{{RemotePath: "AcervoCustom/2025/Frieren/BD/ep01.mkv", Size: 100}},
-		[]string{"AcervoCustom/2025/Frieren"},
+		[]PlannedItem{{RemotePath: "CustomCollection/2025/Frieren/BD/ep01.mkv", Size: 100}},
+		[]string{"CustomCollection/2025/Frieren"},
 	)
 	if pHint.CommonDirName != "Frieren" || pHint.Items[0].RelPath != "Frieren/BD/ep01.mkv" {
 		t.Fatalf("hinted plan = %+v", pHint)
@@ -105,10 +105,10 @@ func TestBuildPlanSingleFileAndCustomContainer(t *testing.T) {
 	if plan.Items[0].RelPath != "Narue no Sekai/ep01.mkv" {
 		t.Fatalf("RelPath = %q, want Narue no Sekai/ep01.mkv", plan.Items[0].RelPath)
 	}
-	if got := ContainerFilename("MeuBackup", plan.DefaultContainerName()); got != "MeuBackup.tar.enc" {
+	if got := ContainerFilename("MyBackup", plan.DefaultContainerName()); got != "MyBackup.tar.enc" {
 		t.Fatalf("ContainerFilename = %q", got)
 	}
-	if got := ContainerFilename("MeuBackup.tar.enc", ""); got != "MeuBackup.tar.enc" {
+	if got := ContainerFilename("MyBackup.tar.enc", ""); got != "MyBackup.tar.enc" {
 		t.Fatalf("ContainerFilename double suffix = %q", got)
 	}
 	pNGNL := Plan{CommonDirName: "No Game No Life"}

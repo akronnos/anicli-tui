@@ -49,14 +49,14 @@ func TestRunCoversOfOSTs(t *testing.T) {
 		}
 		return dest, tr.Snapshot().Message
 	}
-	if dest, said := run(); said != "1 capa(s) salva(s) em "+dest {
+	if dest, said := run(); said != "1 cover(s) saved in "+dest {
 		t.Errorf("without a session: %s", said)
 	}
 	if err := auth.SaveSession(auth.Session{"access_token": "x", "expires_at": int64(4102444800)}); err != nil {
 		t.Fatal(err)
 	}
 	dest, said := run()
-	if said != "2 capa(s) salva(s) em "+dest {
+	if said != "2 cover(s) saved in "+dest {
 		t.Errorf("said %q", said)
 	}
 	if b, err := os.ReadFile(filepath.Join(dest, "Show", filepath.Base(album), "cover.jpg")); string(b) != "Blue Sky - Single" {
@@ -65,10 +65,10 @@ func TestRunCoversOfOSTs(t *testing.T) {
 	// An album that has one is done, not failed.
 	tr := transfer.NewTracker("", nil)
 	mine := filepath.Join(t.TempDir(), "Show", "OST")
-	if err := errors.Join(os.MkdirAll(mine, 0o755), os.WriteFile(filepath.Join(mine, "01.mp3"), nil, 0o644), os.WriteFile(filepath.Join(mine, "foto.png"), nil, 0o644)); err != nil {
+	if err := errors.Join(os.MkdirAll(mine, 0o755), os.WriteFile(filepath.Join(mine, "01.mp3"), nil, 0o644), os.WriteFile(filepath.Join(mine, "photo.png"), nil, 0o644)); err != nil {
 		t.Fatal(err)
 	}
-	if err := Run(context.Background(), Job{Kind: Covers, Targets: []string{paths.FormatLocalTarget(mine)}, DestDir: dest}, env, tr); err != nil || tr.Snapshot().Message != "Nada a salvar: os álbuns já têm capa" {
+	if err := Run(context.Background(), Job{Kind: Covers, Targets: []string{paths.FormatLocalTarget(mine)}, DestDir: dest}, env, tr); err != nil || tr.Snapshot().Message != "Nothing to save: the albums have covers already" {
 		t.Errorf("%v, said %q", err, tr.Snapshot().Message)
 	}
 }

@@ -111,7 +111,7 @@ func TestLayoutCreateRenameUnwrapWrapReset(t *testing.T) {
 	}
 
 	// ParseRenameSpec validation.
-	if o, n, err := ParseRenameSpec("Animes/S1 = Temporada 1"); err != nil || o != "Animes/S1" || n != "Temporada 1" {
+	if o, n, err := ParseRenameSpec("Animes/S1 = Season 1"); err != nil || o != "Animes/S1" || n != "Season 1" {
 		t.Fatalf("ParseRenameSpec = (%q, %q, %v)", o, n, err)
 	}
 	if _, _, err := ParseRenameSpec("invalid_spec"); err == nil {

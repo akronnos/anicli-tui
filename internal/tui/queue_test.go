@@ -74,12 +74,12 @@ func TestTransfersLeftWhenClosingAreOffered(t *testing.T) {
 
 	a := queueModel(t, file)
 	a.enqueueJob("mux", "↓ Mux Show", func(ctx context.Context, _ *TransferJob) { <-ctx.Done() }) // keeps the queue busy
-	a.startDownloadJobWithOpts([]string{paths.FormatLocalTarget(src)}, dest, "segredo", false, false, transfer.ReencodeOptions{}, false)
+	a.startDownloadJobWithOpts([]string{paths.FormatLocalTarget(src)}, dest, "secret", false, false, transfer.ReencodeOptions{}, false)
 	if saved, lost := a.quitting(); saved != 1 || lost != 1 {
 		t.Fatalf("quitting stops %d kept and %d lost", saved, lost)
 	}
 	a.quitCmd()
-	if v := screen(a); !strings.Contains(v, "continuam da") || !strings.Contains(v, "(mux) serão") {
+	if v := screen(a); !strings.Contains(v, "go on the") || !strings.Contains(v, "(mux) will") {
 		t.Errorf("quit dialog:\n%s", v)
 	}
 	a.cancelAllJobs()
@@ -89,20 +89,20 @@ func TestTransfersLeftWhenClosingAreOffered(t *testing.T) {
 	if len(jobs) != 1 || jobs[0].Kind != queue.Download || !jobs[0].Password || !jobs[0].Typed || jobs[0].DestDir != dest {
 		t.Fatalf("kept %+v", jobs)
 	}
-	if b, _ := os.ReadFile(file); strings.Contains(string(b), "segredo") {
+	if b, _ := os.ReadFile(file); strings.Contains(string(b), "secret") {
 		t.Fatal("the password went to the queue file")
 	}
 
 	b := queueModel(t, file)
 	b.queueTick(time.Now())
-	if v := screen(b); b.modal != ModalConfirm || !strings.Contains(v, "Retomar transferências?") || !strings.Contains(v, "↓ Show") {
+	if v := screen(b); b.modal != ModalConfirm || !strings.Contains(v, "Resume transfers?") || !strings.Contains(v, "↓ Show") {
 		t.Fatalf("no offer:\n%s", v)
 	}
 	keys(b, "enter")
-	if b.modal != ModalQueuePass || !strings.Contains(screen(b), "Senha para retomar") {
+	if b.modal != ModalQueuePass || !strings.Contains(screen(b), "Password to resume") {
 		t.Fatalf("the typed password was not asked for:\n%s", screen(b))
 	}
-	keys(b, "segredo", "enter")
+	keys(b, "secret", "enter")
 	waitUntil(t, "the resumed download", func() bool { return len(kept(t, file)) == 0 })
 	if got, err := os.ReadFile(filepath.Join(dest, "Show", "ep02.mkv")); err != nil || string(got) != "video ep02.mkv" {
 		t.Errorf("downloaded %q, %v", got, err)
@@ -138,7 +138,7 @@ func TestFailedTransfersAreTriedAgain(t *testing.T) {
 	if jobs := kept(t, file); len(jobs) != 1 || jobs[0].Attempts != 1 || !jobs[0].Retry || !strings.Contains(jobs[0].Error, "503") {
 		t.Fatalf("kept %+v", jobs)
 	}
-	if v := screen(m); !strings.Contains(v, "Nova tentativa em") || !strings.Contains(v, "(1 de 3)") {
+	if v := screen(m); !strings.Contains(v, "Next try in") || !strings.Contains(v, "(1 of 3)") {
 		t.Errorf("no retry note:\n%s", v)
 	}
 	if saved, _ := m.quitting(); saved != 0 || m.hasActiveJob() {
@@ -243,19 +243,22 @@ func TestTransfersEndWithASound(t *testing.T) {
 		tr.AddBytes(2048)
 		tr.IncDoneFiles()
 		tr.IncDoneFiles()
-		tr.SetStage(transfer.StageDone, "pronto")
+		tr.SetStage(transfer.StageDone, "ready")
 		return nil
 	}
 	m.tab = TabTransfers
+	newest := func() *TransferJob { // a new try is another one
+		m.jobsMu.Lock()
+		defer m.jobsMu.Unlock()
+		return m.jobs[0]
+	}
 	run := func(result error) *TransferJob {
 		t.Helper()
 		m.startDownloadJobWithOpts([]string{"Animes/Letra S/Show"}, t.TempDir(), "", false, false, transfer.ReencodeOptions{}, false)
 		if result != context.Canceled {
 			results <- result
 		}
-		m.jobsMu.Lock()
-		defer m.jobsMu.Unlock()
-		return m.jobs[0]
+		return newest()
 	}
 	settled := func(j *TransferJob, done bool) func() bool {
 		return func() bool {
@@ -267,7 +270,7 @@ func TestTransfersEndWithASound(t *testing.T) {
 
 	waitUntil(t, "the end", settled(run(nil), true))
 	waitUntil(t, "the queue", func() bool { return !m.hasActiveJob() })
-	if got := since(); len(got) != 1 || !strings.HasPrefix(got[0], "Transferência concluída | ") || !strings.HasSuffix(got[0], " · 2 arquivo(s), 2.0 KiB") {
+	if got := since(); len(got) != 1 || !strings.HasPrefix(got[0], "Transfer done | ") || !strings.HasSuffix(got[0], " · 2 file(s), 2.0 KiB") {
 		t.Errorf("finished: %q", got)
 	}
 	counted(1, 0, 2048)
@@ -279,13 +282,14 @@ func TestTransfersEndWithASound(t *testing.T) {
 	}
 	counted(1, 0, 2058)
 	for range queue.Delays {
+		waitUntil(t, "the failure", func() bool { return settled(newest(), false)() }) // one that still ends isn't tried again
 		results <- &anitsu.StatusError{Status: 503}
 		m.queueTick(time.Now().Add(24 * time.Hour))
 		waitUntil(t, "the try", func() bool { return len(results) == 0 })
 	}
-	waitUntil(t, "the last failure", settled(j, true))
+	waitUntil(t, "the last failure", func() bool { return settled(newest(), true)() })
 	time.Sleep(50 * time.Millisecond)
-	if got := since(); len(got) != 1 || !strings.HasPrefix(got[0], "Transferência falhou | ") || !strings.Contains(got[0], "503") {
+	if got := since(); len(got) != 1 || !strings.HasPrefix(got[0], "Transfer failed | ") || !strings.Contains(got[0], "503") {
 		t.Errorf("failed for good: %q", got)
 	}
 	tries := int64(1 + len(queue.Delays))
@@ -308,7 +312,7 @@ func TestTransfersEndWithASound(t *testing.T) {
 	m.tallyTick(now.Add(time.Hour + time.Minute)) // too soon
 	time.Sleep(20 * time.Millisecond)
 	counted(1, 1, 2048+10*tries+100)
-	keys(m, "x", "s")
+	keys(m, "x", "y")
 	waitUntil(t, "the stop", settled(j, true))
 	time.Sleep(50 * time.Millisecond)
 	if got := since(); len(got) != 0 {

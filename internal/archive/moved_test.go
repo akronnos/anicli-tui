@@ -24,7 +24,7 @@ func TestReadsFollowAMove(t *testing.T) {
 	for _, how := range []string{"rcd", "pool", "serve", "cat"} {
 		t.Run(how, func(t *testing.T) {
 			s := newAccounts(t, 3)
-			s.upload(map[string]string{"ep1.mkv": string(ep), "ep2.mkv": "dois"}, archive.IfExistsAdd)
+			s.upload(map[string]string{"ep1.mkv": string(ep), "ep2.mkv": "two"}, archive.IfExistsAdd)
 			pids := filepath.Join(t.TempDir(), "pids")
 			switch how {
 			case "rcd":
@@ -111,7 +111,7 @@ func TestReadsFollowAMove(t *testing.T) {
 				t.Errorf("says that it is %s", pb.Index.Target)
 			}
 			read(pb, 9<<20)
-			if got := s.restored(old); got["Show/ep2.mkv"] != "dois" || len(got) != 2 {
+			if got := s.restored(old); got["Show/ep2.mkv"] != "two" || len(got) != 2 {
 				t.Errorf("restored %d files by the old path", len(got))
 			}
 			res, err := archive.Restore(ctx, old, archive.RestoreOptions{DestDir: t.TempDir(), Password: partsPass, RcloneBin: s.opts.RcloneBin, Index: idx})
@@ -164,17 +164,17 @@ func TestReadsDontFollowAnother(t *testing.T) {
 
 func TestStatFollowsAMove(t *testing.T) {
 	s := newAccounts(t, 2)
-	s.put(1, "Letra S/Solto/ep.mkv", "video")
-	for _, rel := range []string{"Letra S/Solto/ep.mkv", "Letra S/Solto"} {
+	s.put(1, "Letra S/Loose/ep.mkv", "video")
+	for _, rel := range []string{"Letra S/Loose/ep.mkv", "Letra S/Loose"} {
 		e, err := archive.StatRemotePath(t.Context(), "", nil, s.at(0, rel))
 		if err != nil || e.RemotePath != s.at(1, rel) || e.IsDir == strings.HasSuffix(rel, ".mkv") {
 			t.Errorf("%s: %+v, %v", rel, e, err)
 		}
 	}
-	if _, err := archive.StatRemotePath(t.Context(), "", nil, s.at(0, "Letra S/nada")); !archive.IsRemoteNotFound(err) {
+	if _, err := archive.StatRemotePath(t.Context(), "", nil, s.at(0, "Letra S/nothing")); !archive.IsRemoteNotFound(err) {
 		t.Errorf("what is nowhere: %v", err)
 	}
-	if _, err := archive.StatRemotePath(t.Context(), "", nil, "conta1:fora/ep.mkv"); !archive.IsRemoteNotFound(err) {
+	if _, err := archive.StatRemotePath(t.Context(), "", nil, "account1:outside/ep.mkv"); !archive.IsRemoteNotFound(err) {
 		t.Errorf("outside the backup: %v", err)
 	}
 }

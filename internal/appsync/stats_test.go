@@ -51,14 +51,14 @@ func TestStatisticsAreAddedUp(t *testing.T) {
 
 	sync(pc, "") // nothing to tell
 	did(pc, 3)
-	sync(pc, "push dias: 1 deste")
+	sync(pc, "push days: 1 from this one")
 	did(phone, 2)
-	if rep := sync(phone, "merge dias: 1 de outros dispositivos, 1 deste"); rep.Brought() != "" || !rep.Pulled {
+	if rep := sync(phone, "merge days: 1 from other devices, 1 from this one"); rep.Brought() != "" || !rep.Pulled {
 		t.Errorf("brought %q, received %v", rep.Brought(), rep.Pulled)
 	}
 	did(pc, 1)
-	sync(pc, "merge dias: 1 de outros dispositivos, 1 deste")
-	sync(phone, "pull dias: 1 de outros dispositivos")
+	sync(pc, "merge days: 1 from other devices, 1 from this one")
+	sync(phone, "pull days: 1 from other devices")
 	total(pc, 6)
 	total(phone, 6)
 	for _, dev := range []string{pc, phone, pc} {
@@ -85,7 +85,7 @@ func TestStatisticsAreAddedUp(t *testing.T) {
 	if rep, err := appsync.Automatic(t.Context(), appsync.Never); err != nil || rep == nil || !rep.Pushed {
 		t.Fatalf("synced by itself: %+v, %v", rep, err)
 	}
-	sync(phone, "pull dias: 1 de outros dispositivos")
+	sync(phone, "pull days: 1 from other devices")
 	total(phone, 7)
 
 	did(pc, 1)

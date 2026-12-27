@@ -48,7 +48,7 @@ func TestBestMatch(t *testing.T) {
 func gen(t *testing.T, dir, name string, args ...string) Track {
 	t.Helper()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("ffmpeg indisponível")
+		t.Skip("ffmpeg isn't available")
 	}
 	p := filepath.Join(dir, name)
 	if out, err := exec.Command("ffmpeg", append(append([]string{"-nostdin", "-v", "error", "-y"}, args...), p)...).CombinedOutput(); err != nil {
@@ -104,7 +104,7 @@ func TestMeasure(t *testing.T) {
 }
 
 func TestSeconds(t *testing.T) {
-	for d, want := range map[float64]string{1.25: "+1,25 s", -0.5: "−0,50 s", 0: "+0,00 s"} {
+	for d, want := range map[float64]string{1.25: "+1.25 s", -0.5: "−0.50 s", 0: "+0.00 s"} {
 		if got := Seconds(d); got != want {
 			t.Errorf("Seconds(%v) = %q, want %q", d, got, want)
 		}

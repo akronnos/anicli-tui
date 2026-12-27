@@ -37,8 +37,8 @@ func TestQueueCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _ = tui.Add(queue.Job{Kind: queue.Download, Label: "↓ Show", Targets: []string{paths.FormatLocalTarget(src)}, DestDir: dest})
-	_, _ = tui.Add(queue.Job{Kind: queue.Download, Label: "↓ Sumiu", Targets: []string{paths.FormatLocalTarget(filepath.Join(src, "nada"))}, DestDir: dest})
-	_, _ = tui.Add(queue.Job{Kind: queue.Download, Label: "↓ Outro", Targets: []string{paths.FormatLocalTarget(filepath.Join(src, "outro"))}, DestDir: dest})
+	_, _ = tui.Add(queue.Job{Kind: queue.Download, Label: "↓ Gone", Targets: []string{paths.FormatLocalTarget(filepath.Join(src, "nothing"))}, DestDir: dest})
+	_, _ = tui.Add(queue.Job{Kind: queue.Download, Label: "↓ Other", Targets: []string{paths.FormatLocalTarget(filepath.Join(src, "other"))}, DestDir: dest})
 
 	run := func(wantErr bool, want string, args ...string) {
 		t.Helper()
@@ -51,20 +51,20 @@ func TestQueueCommands(t *testing.T) {
 			t.Errorf("anicli %q: %v, %q, want %q", args, err, out.String(), want)
 		}
 	}
-	run(false, "Rodando em outro aniCLI aberto", "fila")
-	run(false, "Nada a rodar", "fila", "run")
-	run(true, "", "fila", "rm", "3")
+	run(false, "Running in another open aniCLI", "queue")
+	run(false, "Nothing to run", "queue", "run")
+	run(true, "", "queue", "rm", "3")
 	tui.Close()
 
-	run(false, " 2. ↓ Sumiu\n    Ficou pela metade", "fila")
-	run(true, "✓ ↓ Show", "fila", "run")
+	run(false, " 2. ↓ Gone\n    Left unfinished", "queue")
+	run(true, "✓ ↓ Show", "queue", "run")
 	if b, err := os.ReadFile(filepath.Join(dest, "Show", "ep01.mkv")); err != nil || string(b) != "video" {
 		t.Errorf("downloaded %q, %v", b, err)
 	}
-	run(false, " 1. ↓ Sumiu\n    Falhou: ", "fila")
-	run(false, "Tirada: ↓ Sumiu", "fila", "rm", "1")
-	run(false, "Tirada: ↓ Outro", "fila", "rm", "all")
-	run(false, "Nenhuma transferência na fila.", "fila")
+	run(false, " 1. ↓ Gone\n    Failed: ", "queue")
+	run(false, "Taken off: ↓ Gone", "queue", "rm", "1")
+	run(false, "Taken off: ↓ Other", "queue", "rm", "all")
+	run(false, "No transfer in the queue.", "queue")
 }
 
 // smallDisk makes dir a disk of size bytes.
@@ -94,14 +94,14 @@ func smallDisk(t *testing.T, dir string, size int64) {
 func TestCommandsWhenNotEverythingFits(t *testing.T) {
 	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
 	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
-	t.Setenv("ANICLI_PASSWORD", "senha")
+	t.Setenv("ANICLI_PASSWORD", "password")
 	src := filepath.Join(t.TempDir(), "Show")
 	box := filepath.Join(t.TempDir(), "Show.tar.enc")
 	f, err := os.Create(box)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ew, err := crypto.NewEncryptWriter(f, "senha")
+	ew, err := crypto.NewEncryptWriter(f, "password")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,14 +138,14 @@ func TestCommandsWhenNotEverythingFits(t *testing.T) {
 			return len(left)
 		}
 		smallDisk(t, dest, 5<<10)
-		if _, err := run(append(args, "--what-fits")...); err == nil || !strings.HasSuffix(err.Error(), "são 24.0 KiB e há 5.0 KiB livres") || count() != 0 {
+		if _, err := run(append(args, "--what-fits")...); err == nil || !strings.HasSuffix(err.Error(), "it takes 24.0 KiB, and there are 5.0 KiB free") || count() != 0 {
 			t.Errorf("%q when nothing fits: %v with %d files", args, err, count())
 		}
 		smallDisk(t, dest, 20<<10)
-		if _, err := run(args...); err == nil || !strings.Contains(err.Error(), "são 24.0 KiB e há 20.0 KiB livres. Com --what-fits vem o que couber") || count() != 0 {
+		if _, err := run(args...); err == nil || !strings.Contains(err.Error(), "it takes 24.0 KiB, and there are 20.0 KiB free. With --what-fits, what fits comes") || count() != 0 {
 			t.Errorf("%q: %v with %d files", args, err, count())
 		}
-		if _, err := run(append(args, "--what-fits")...); err == nil || !strings.Contains(err.Error(), "não cabe mais em "+dest+": faltam 8.0 KiB") || count() != 2 {
+		if _, err := run(append(args, "--what-fits")...); err == nil || !strings.Contains(err.Error(), "it doesn't fit in "+dest+" any more: 8.0 KiB are missing") || count() != 2 {
 			t.Errorf("%q with what fits: %v with %d files", args, err, count())
 		}
 		smallDisk(t, dest, 24<<10)
@@ -170,16 +170,16 @@ func TestCommandsWhenNotEverythingFits(t *testing.T) {
 		want string
 		fail bool
 	}{
-		{[]string{"fila", "run"}, "(fica na fila; --what-fits traz o que couber)", true},
-		{[]string{"fila"}, "(anicli fila run --what-fits traz o que couber)", false},
-		{[]string{"fila", "run", "--what-fits"}, "O que já está completo fica (fica na fila)", true},
+		{[]string{"queue", "run"}, "(it stays in the queue; --what-fits brings what fits)", true},
+		{[]string{"queue"}, "(anicli queue run --what-fits brings what fits)", false},
+		{[]string{"queue", "run", "--what-fits"}, "What is complete already stays (it stays in the queue)", true},
 	} {
 		if out, err := run(step.args...); (err != nil) != step.fail || !strings.Contains(out, step.want) {
 			t.Errorf("anicli %q: %v, %q", step.args, err, out)
 		}
 	}
 	smallDisk(t, dest, 24<<10)
-	if out, err := run("fila", "run"); err != nil || !strings.Contains(out, "✓ ↓ Show") {
+	if out, err := run("queue", "run"); err != nil || !strings.Contains(out, "✓ ↓ Show") {
 		t.Errorf("with more room: %v, %q", err, out)
 	}
 }
@@ -201,7 +201,7 @@ func TestTransfersEndWithASound(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, "ep01.mkv"), []byte("video"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	show, gone := paths.FormatLocalTarget(src), paths.FormatLocalTarget(filepath.Join(src, "nada"))
+	show, gone := paths.FormatLocalTarget(src), paths.FormatLocalTarget(filepath.Join(src, "nothing"))
 	check := func(code int, want []string, args ...string) {
 		t.Helper()
 		told = nil
@@ -224,7 +224,7 @@ func TestTransfersEndWithASound(t *testing.T) {
 			t.Errorf("counted %+v (%v), not %d done and %d failed", d, err, done, failed)
 		}
 	}
-	const ok, bad = "Transferência concluída | ", "Transferência falhou | "
+	const ok, bad = "Transfer done | ", "Transfer failed | "
 	check(0, nil, "config", "show")
 	check(0, []string{ok}, "download", show, "--out", t.TempDir())
 	check(1, []string{bad}, "download", gone, "--out", t.TempDir())
@@ -234,14 +234,14 @@ func TestTransfersEndWithASound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, j := range []queue.Job{{Label: "um", Targets: []string{show}}, {Label: "dois", Targets: []string{gone}}, {Label: "três", Targets: []string{show}}} {
+	for _, j := range []queue.Job{{Label: "one", Targets: []string{show}}, {Label: "two", Targets: []string{gone}}, {Label: "three", Targets: []string{show}}} {
 		j.Kind, j.DestDir = queue.Download, t.TempDir()
 		if _, err := q.Add(j); err != nil {
 			t.Fatal(err)
 		}
 	}
 	q.Close()
-	check(1, []string{ok + "um · 1 arquivo(s), 5 B", bad + "dois: ", ok + "três · "}, "fila", "run")
+	check(1, []string{ok + "one · 1 file(s), 5 B", bad + "two: ", ok + "three · "}, "queue", "run")
 	counted(3, 2)
 
 	ctx, stop := context.WithCancel(t.Context())
@@ -250,7 +250,7 @@ func TestTransfersEndWithASound(t *testing.T) {
 	NewProgressRenderer(nil).Update(transfer.Snapshot{Label: "Download", Stage: transfer.StageRunning})
 	ring(ctx, errors.New("rclone: signal: interrupt"))
 	NewProgressRenderer(nil)
-	ring(t.Context(), errors.New("sem senha"))
+	ring(t.Context(), errors.New("no password"))
 	if len(told) != 0 {
 		t.Errorf("stopped by hand, or before it began: %q", told)
 	}

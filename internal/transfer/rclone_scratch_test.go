@@ -38,7 +38,7 @@ func TestScratchTellsWhatRcloneSays(t *testing.T) {
 	bin, ep := filepath.Join(dir, "rclone"), filepath.Join(dir, "ep.mkv")
 	script := "#!/bin/sh\n[ $1 = version ] && { echo rclone v1.76.1; exit; }\ncat > /dev/null\necho '2026/12/22 10:00:00 NOTICE: Too many requests.' >&2\n" +
 		"while [ ! -e '" + dir + "/go' ]; do sleep 0.05; done\n"
-	for name, data := range map[string]string{bin: script, ep: "um"} {
+	for name, data := range map[string]string{bin: script, ep: "one"} {
 		if err := os.WriteFile(name, []byte(data), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -63,7 +63,7 @@ func TestScratchTellsWhatRcloneSays(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if got := tr.Snapshot().Activity; got != "temp_remote: enviando Show/ep.mkv" {
+	if got := tr.Snapshot().Activity; got != "temp_remote: sending Show/ep.mkv" {
 		t.Errorf("then told %q", got)
 	}
 }

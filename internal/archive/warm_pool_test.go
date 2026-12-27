@@ -177,11 +177,11 @@ func buildEmbeddedIndexEncryptedMKVArchive(t *testing.T, outEncPath, mkvEntryPat
 func TestWarmServePoolKeepsOneDaemonPerModeAcrossPeekAndInspect(t *testing.T) {
 	ffmpegBin, err := exec.LookPath("ffmpeg")
 	if err != nil {
-		t.Skip("ffmpeg não instalado")
+		t.Skip("ffmpeg isn't installed")
 	}
 	ffprobeBin, err := exec.LookPath("ffprobe")
 	if err != nil {
-		t.Skip("ffprobe não instalado")
+		t.Skip("ffprobe isn't installed")
 	}
 	if _, ok := ParseServeBaseURL("2026/12/06 10:00:00 NOTICE: Serving HTTP on http://127.0.0.1:12345/"); !ok {
 		t.Fatalf("ParseServeBaseURL failed on helper log format")

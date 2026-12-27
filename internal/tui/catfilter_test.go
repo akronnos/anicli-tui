@@ -53,9 +53,9 @@ func TestCatalogFilterWindow(t *testing.T) {
 			}
 		}
 	}
-	see("› Gênero  tanto faz", "Ordem   Título", "Ver 4 animes")
+	see("› Genre   any", "Order   Title", "See 4 anime")
 	keys(m, "enter")
-	see("Gênero · 4 animes", "› [ ] Drama")
+	see("Genre · 4 anime", "› [ ] Drama")
 	keys(m, "r", "o", "m")
 	see("› [ ] Romance")
 	if v := screen(m); strings.Contains(v, "Drama") {
@@ -65,22 +65,22 @@ func TestCatalogFilterWindow(t *testing.T) {
 	if listed(m) != "Air, Air [BD]" { // World Cloud's too
 		t.Errorf("lists %q", listed(m))
 	}
-	see("Gênero · 2 animes", "› [✓] Romance", "[ ] Drama", "[ ] Comédia                      0")
+	see("Genre · 2 anime", "› [✓] Romance", "[ ] Drama", "[ ] Comedy                       0")
 	keys(m, " ", "up", "up", "up", "up", "up", " ")
 	if listed(m) != "Air, Frieren, Air [BD]" {
 		t.Errorf("Space takes one away and marks the first: %q", listed(m))
 	}
 	keys(m, "esc")
-	see("› Gênero  Drama", "Ver 3 animes")
+	see("› Genre   Drama", "See 3 anime")
 	keys(m, "down", "down", "down", "down", "enter", "down", "down", "enter") // 8 or more: only one can be asked for
-	see("› Nota    8 ou mais", "Ver 1 anime")
+	see("› Score   8 or more", "See 1 anime")
 	keys(m, "down", "enter", "down", "enter")
-	see("› Ordem   Nota")
+	see("› Order   Score")
 	keys(m, "down", "enter")
 	if m.modal != ModalNone || listed(m) != "Frieren" {
 		t.Errorf("window %v, lists %q", m.modal, listed(m))
 	}
-	see("Drama · nota 8 ou mais · por nota", "Esc limpa")
+	see("Drama · score 8 or more · by score", "Esc clears")
 	m.catFilter = "x"
 	m.filterCatalog()
 	if keys(m, "esc"); m.catPicked.Empty() || m.catFilter != "" {
@@ -94,7 +94,7 @@ func TestCatalogFilterWindow(t *testing.T) {
 		t.Errorf("cleared: %+v, %q", m.catPicked, listed(m))
 	}
 	keys(m, "f", "enter", "z", "z")
-	see("Nada com esse nome.")
+	see("Nothing has that name.")
 	keys(m, "enter", "esc")
 	m.handleMouse(tea.MouseMsg{Button: tea.MouseButtonWheelDown})
 	if m.catPick.cur != 1 {
@@ -106,7 +106,7 @@ func TestCatalogFilterWindow(t *testing.T) {
 	m.catFilter = "frieren"
 	m.filterCatalog()
 	keys(m, "f", "enter")
-	see("[ ] Aventura", "[ ] Drama")
+	see("[ ] Adventure", "[ ] Drama")
 	if v := screen(m); strings.Contains(v, "Romance") {
 		t.Errorf("it offers what no anime listed has:\n%s", v)
 	}
@@ -180,7 +180,7 @@ func TestSynopsisOfTheItemInFocus(t *testing.T) {
 	m.catCur = 1
 	keys(m, "I")
 	v := screen(m)
-	for _, want := range []string{"TV · 2023 · ★9.3", "Outros nomes:", "Sousou no Frieren", "Aventura, Drama", "Madhouse", "Sinopse (em inglês):", "After the party's quest", "│ Years pass."} {
+	for _, want := range []string{"TV · 2023 · ★9.3", "Other names:", "Sousou no Frieren", "Adventure, Drama", "Madhouse", "Synopsis:", "After the party's quest", "│ Years pass."} {
 		if !strings.Contains(v, want) {
 			t.Errorf("no %q in\n%s", want, v)
 		}
@@ -210,7 +210,7 @@ func TestSynopsisOfTheItemInFocus(t *testing.T) {
 
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	m.tab, m.catCur = TabCatalog, 1
-	if v := screen(m); !strings.Contains(v, "After the party's quest") || !strings.Contains(v, "Estúdio Madhouse") || !strings.Contains(v, "Gêneros Aventura, Drama") {
+	if v := screen(m); !strings.Contains(v, "After the party's quest") || !strings.Contains(v, "Studio Madhouse") || !strings.Contains(v, "Genres Adventure, Drama") {
 		t.Errorf("the panel doesn't tell:\n%s", v)
 	}
 	m.catCur = 3 // World Cloud's
@@ -219,7 +219,7 @@ func TestSynopsisOfTheItemInFocus(t *testing.T) {
 	}
 	m.synopses[1] = strings.Repeat("word ", 900)
 	m.catCur = 1
-	if v := screen(m); !strings.Contains(v, "… (I mostra tudo)") {
+	if v := screen(m); !strings.Contains(v, "… (I shows it all)") {
 		t.Errorf("a long one isn't cut:\n%s", v)
 	}
 }

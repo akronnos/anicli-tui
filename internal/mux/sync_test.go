@@ -21,7 +21,7 @@ const soundtrack = "anoisesrc=d=80:c=pink:r=48000:a=0.5:s=7,volume='0.2+0.8*abs(
 // subtitle.
 func makeRelease(t *testing.T, p, filter string) {
 	t.Helper()
-	sub := write(t, filepath.Join(t.TempDir(), "s.srt"), strings.ReplaceAll(srt, "%", "legenda"))
+	sub := write(t, filepath.Join(t.TempDir(), "s.srt"), strings.ReplaceAll(srt, "%", "subtitle"))
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestSyncFromTheAudio(t *testing.T) {
 		t.Fatalf("%d jobs", len(p.Jobs))
 	}
 	one, two := p.Jobs[0], p.Jobs[1]
-	if one.Err != nil || one.DifferentCut() != "" || one.Sync() != "+0,75 s" || strings.Contains(one.Tracks(), " ms") || len(one.Notes()) != 0 {
+	if one.Err != nil || one.DifferentCut() != "" || one.Sync() != "+0.75 s" || strings.Contains(one.Tracks(), " ms") || len(one.Notes()) != 0 {
 		t.Errorf("episode 1: err %v, cut %q, sync %q, tracks %q, notes %q", one.Err, one.DifferentCut(), one.Sync(), one.Tracks(), one.Notes())
 	}
 	for _, in := range one.spec.Inputs[1:] {
@@ -64,7 +64,7 @@ func TestSyncFromTheAudio(t *testing.T) {
 			t.Errorf("episode 1 plays %s %s later", in.Name, d)
 		}
 	}
-	if cut := two.DifferentCut(); !strings.Contains(cut, "[TV] Show - 02.mkv muda entre 00:15 e 00:47 (de +0,00 s para +2,00 s)") || two.Sync() != "igual ao vídeo (até a mudança)" {
+	if cut := two.DifferentCut(); !strings.Contains(cut, "[TV] Show - 02.mkv changes between 00:15 and 00:47 (from +0.00 s to +2.00 s)") || two.Sync() != "same as the video (up to the change)" {
 		t.Errorf("episode 2: cut %q, sync %q", cut, two.Sync())
 	}
 
@@ -82,7 +82,7 @@ func TestSyncFromTheAudio(t *testing.T) {
 	opts.Video = []string{paths.FormatLocalTarget(filepath.Join(videos, "[BD] Show - 01.mkv"))}
 	p = prepared(t, ctx, opts)
 	j := p.Jobs[0]
-	if !strings.Contains(j.Tracks(), "áudio por “TV” FLAC +500 ms") || j.Sync() != "+0,75 s" {
+	if !strings.Contains(j.Tracks(), "audio por “TV” FLAC +500 ms") || j.Sync() != "+0.75 s" {
 		t.Errorf("typed delay: tracks %q, sync %q", j.Tracks(), j.Sync())
 	}
 	var kinds []transfer.MuxTrackKind

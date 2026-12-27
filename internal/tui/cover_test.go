@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"anicli-tui/internal/i18n"
+
 	"bytes"
 	"context"
 	"errors"
@@ -74,7 +76,7 @@ func coverCatalog(m *Model) {
 	m.catAll = []catalog.Entry{
 		{ID: 1, MALID: 52991, Name: "Frieren", Path: "Animes/Letra F", Title: "Frieren: Beyond Journey's End", Year: &yr, Score: &sc, Episodes: &eps, Image: "https://cdn.example/frieren.jpg"},
 		{ID: 2, MALID: 31240, Name: "Re-Zero", Path: "Animes/Letra R", Title: "Re:Zero kara Hajimeru Isekai Seikatsu", Image: "https://cdn.example/rezero.jpg"},
-		{ID: 3, Name: "Sem Capa", Path: "Animes/Letra S", Title: "Sem Capa"},
+		{ID: 3, Name: "No Cover", Path: "Animes/Letra S", Title: "No Cover"},
 	}
 	m.filterCatalog()
 }
@@ -123,18 +125,18 @@ func TestFocusedCoverRefPerTab(t *testing.T) {
 	m, _ := newCoverTestModel(t, 120, 35)
 	coverCatalog(m)
 
-	// Catálogo: entries with artwork are likely covers; entries without none.
+	// Catalog: entries with artwork are likely covers; entries without none.
 	m.tab = TabCatalog
 	focusCatalog(m, "Frieren: Beyond Journey's End")
 	if ref := m.focusedCoverRef(); ref.key != "url:https://cdn.example/frieren.jpg" || !ref.likely || ref.entry.ID != 1 {
 		t.Fatalf("catalog ref = %+v", ref)
 	}
-	focusCatalog(m, "Sem Capa")
+	focusCatalog(m, "No Cover")
 	if ref := m.focusedCoverRef(); ref.key != "" {
 		t.Fatalf("entry without image must have no cover, got %+v", ref)
 	}
 
-	// Acervo: the anime folder and anything inside it share the anime cover.
+	// Browse: the anime folder and anything inside it share the anime cover.
 	m.tab = TabBrowser
 	m.applyListing(&anitsu.DirectoryListing{Path: "Animes/Letra F", Files: []anitsu.FileInfo{{Name: "Frieren", IsDirectory: true}}})
 	m.browserCur = 0
@@ -152,12 +154,12 @@ func TestFocusedCoverRefPerTab(t *testing.T) {
 		t.Fatalf("bucket folder must have no cover, got %+v", ref)
 	}
 
-	// Buscar: by folder, then by MAL ID.
+	// Search: by folder, then by MAL ID.
 	m.tab = TabSearch
 	m.gSearchHits = []catalog.UnifiedHit{
 		{Name: "Re:Zero", Path: "Animes/Letra R/Re-Zero/Season 2"},
-		{Name: "Frieren (outro caminho)", Path: "Outros/Frieren", MALID: 52991},
-		{Name: "Desconhecido", Path: "Outros/X"},
+		{Name: "Frieren (another path)", Path: "Others/Frieren", MALID: 52991},
+		{Name: "Unknown", Path: "Others/X"},
 	}
 	m.gSearchCur = 0
 	if ref := m.focusedCoverRef(); ref.entry.ID != 2 {
@@ -203,7 +205,7 @@ func TestFocusedCoverRefPerTab(t *testing.T) {
 		}
 	}
 
-	// Remoto: containers/folders are matched by name; buckets are skipped.
+	// Remote: containers/folders are matched by name; buckets are skipped.
 	m.tab = TabRemote
 	m.remoteEntries = []archive.RemoteEntry{
 		{Name: "Letra N", RemotePath: "gdrive:Animes/Letra N", IsDir: true},
@@ -350,7 +352,7 @@ func TestCoverDebouncedLoadRendersInDetailsPanel(t *testing.T) {
 	m.cover.want = coverRef{}
 	m.Update(tea.KeyMsg{Type: tea.KeyDown}) // Re:Zero
 	stale := m.cover.want.key
-	m.Update(tea.KeyMsg{Type: tea.KeyDown}) // Sem Capa (none)
+	m.Update(tea.KeyMsg{Type: tea.KeyDown}) // No cover
 	if cmd := m.onCoverDebounce(msgCoverDebounce{key: stale}); cmd != nil {
 		t.Fatal("a load for an item the cursor already left must be dropped")
 	}
@@ -423,7 +425,7 @@ func TestCoverViewerModalOpenNavigateAndClose(t *testing.T) {
 	out := m.View()
 	assertFits(t, out, 120, 35, "viewer")
 	plain := ansi.Strip(out)
-	for _, want := range []string{"Capa", "1/3", "Frieren: Beyond Journey's End", "2023", "▀"} {
+	for _, want := range []string{"Cover", "1/3", "Frieren: Beyond Journey's End", "2023", "▀"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("viewer missing %q:\n%s", want, plain)
 		}
@@ -464,21 +466,21 @@ func TestCoverViewerModalOpenNavigateAndClose(t *testing.T) {
 
 	// No artwork, disabled setting, or a colorless terminal: a toast, no modal.
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 35})
-	focusCatalog(m, "Sem Capa")
+	focusCatalog(m, "No Cover")
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'V'}})
-	if m.modal != ModalNone || !strings.Contains(m.statusMsg, "Nenhuma capa") {
+	if m.modal != ModalNone || !strings.Contains(m.statusMsg, "No cover") {
 		t.Fatalf("V without artwork: modal=%d toast=%q", m.modal, m.statusMsg)
 	}
 	focusCatalog(m, "Frieren: Beyond Journey's End")
 	m.settings.ShowCovers = false
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'V'}})
-	if m.modal != ModalNone || !strings.Contains(m.statusMsg, "Config") {
+	if m.modal != ModalNone || !strings.Contains(m.statusMsg, "9 Settings") {
 		t.Fatalf("V with covers disabled: modal=%d toast=%q", m.modal, m.statusMsg)
 	}
 	m.settings.ShowCovers = true
 	m.cover.mode = termimg.ModeOff
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'V'}})
-	if m.modal != ModalNone || !strings.Contains(m.statusMsg, "cores") {
+	if m.modal != ModalNone || !strings.Contains(m.statusMsg, "colours") {
 		t.Fatalf("V on a colorless terminal: modal=%d toast=%q", m.modal, m.statusMsg)
 	}
 }
@@ -587,7 +589,7 @@ func TestCoverFailuresAndHintMatchesInDetails(t *testing.T) {
 		t.Fatalf("failed cover must leave the panel as text only:\n%s", plain)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'V'}})
-	if m.modal != ModalCover || !strings.Contains(ansi.Strip(m.View()), "Capa indisponível") {
+	if m.modal != ModalCover || !strings.Contains(ansi.Strip(m.View()), "Cover not available") {
 		t.Fatalf("viewer must explain the missing cover:\n%s", ansi.Strip(m.View()))
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
@@ -631,7 +633,7 @@ func TestShowCoversSettingAndLRU(t *testing.T) {
 			idx = i
 		}
 	}
-	if idx < 0 || rows[idx].label != "Exibir capas na tela" || rows[idx].value != "Sim" {
+	if idx < 0 || rows[idx].label != "Show covers" || rows[idx].value != "Yes" {
 		t.Fatalf("show_covers row missing or wrong: %+v", rows)
 	}
 	m.cfgCur = idx
@@ -687,11 +689,11 @@ func TestFetchCoverDataLocalFilesHintsAndMALCache(t *testing.T) {
 	}
 	// No file: the folder name is matched against the catalog.
 	entries := []catalog.Entry{{ID: 9, Name: "Tenki no Ko", Path: "Animes/Letra T", Title: "Tenki no Ko", Image: srv.URL + "/tenki.png"}}
-	data, title, err := fetchCoverData(ctx, coverRef{dirs: []string{root}, hints: []string{"[Grupo] Tenki no Ko (BD 1080p)"}}, [][]catalog.Entry{nil, entries})
+	data, title, err := fetchCoverData(ctx, coverRef{dirs: []string{root}, hints: []string{"[Group] Tenki no Ko (BD 1080p)"}}, [][]catalog.Entry{nil, entries})
 	if err != nil || title != "Tenki no Ko" || !bytes.Equal(data, png1) {
 		t.Fatalf("hint match: title=%q err=%v", title, err)
 	}
-	if _, _, err := fetchCoverData(ctx, coverRef{dirs: []string{season}, hints: []string{"Nada Parecido"}}, [][]catalog.Entry{entries}); !errors.Is(err, errNoCover) {
+	if _, _, err := fetchCoverData(ctx, coverRef{dirs: []string{season}, hints: []string{"Nothing Alike"}}, [][]catalog.Entry{entries}); !errors.Is(err, errNoCover) {
 		t.Fatalf("no match err = %v, want errNoCover", err)
 	}
 
@@ -799,7 +801,7 @@ func TestCoverBlocksByDefaultAndHalfBlockSetting(t *testing.T) {
 	rows := m.configRows()
 	for i, r := range rows {
 		if r.key == "cover_half_blocks" {
-			if r.label != "Desenho das capas" || r.value != "Nítido (blocos)" {
+			if r.label != "How covers are drawn" || r.value != "Sharp (blocks)" {
 				t.Fatalf("cover style row = %+v", r)
 			}
 			m.cfgCur = i
@@ -846,7 +848,7 @@ func TestNarrowCardCoverSize(t *testing.T) {
 		if rows > 0 {
 			// The list keeps at least four entries above the card.
 			lines := strings.Split(ansi.Strip(out), "\n")
-			if !strings.Contains(strings.Join(lines[:hit[1]], "\n"), "Sem Capa") {
+			if !strings.Contains(strings.Join(lines[:hit[1]], "\n"), "No Cover") {
 				t.Fatalf("%dx%d: list squeezed out by the card:\n%s", tc.w, tc.h, ansi.Strip(out))
 			}
 		}
@@ -874,7 +876,7 @@ func TestCoverLayoutsFitEveryTerminal(t *testing.T) {
 		m.Update(tea.WindowSizeMsg{Width: dim[0], Height: dim[1]})
 		for _, tab := range []Tab{TabBrowser, TabSearch, TabCatalog, TabMAL} {
 			m.tab = tab
-			assertFits(t, m.View(), dim[0], dim[1], "tab "+tabNames[tab])
+			assertFits(t, m.View(), dim[0], dim[1], "tab "+i18n.T(tabNames[tab]))
 		}
 	}
 	// Tall phone portrait: the card shows on every tab that has the cover.

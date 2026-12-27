@@ -37,7 +37,7 @@ func TestReleasesSuggest(t *testing.T) {
 	statsList = func(context.Context) ([]mal.MatchedAnime, error) { return list, listErr }
 	t.Cleanup(func() { statsList = old })
 
-	r.run("o backup ainda não foi lido neste aparelho", "", "suggest")
+	r.run("the backup wasn't read on this device yet", "", "suggest")
 	files := []backup.File{}
 	for i := 1; i <= 16; i++ {
 		files = append(files, backup.File{Path: fmt.Sprintf("Re-Zero kara Hajimeru Isekai Seikatsu/[2024] Re Zero kara Hajimeru Isekai Seikatsu 3rd Season/[X] Re Zero S3 - %02d [WEB 1080p].mkv", i), Size: 1 << 30})
@@ -48,8 +48,8 @@ func TestReleasesSuggest(t *testing.T) {
 	}
 
 	month := ended.Format("01/2006")
-	const how = "\nPara esperar: anicli releases suggest add 1 (ou 1 3-5, ou all)\nPara não sugerir mais: anicli releases suggest rm 1\n"
-	r.says("No backup, sem BD:\n 1. "+third+"\n    só em WEB, 16 ep. · nota 9\n\nFora do backup:\n 2. "+fourth+"\n    acabou em "+month+"\n"+how, "suggest")
+	const how = "\nTo wait: anicli releases suggest add 1 (or 1 3-5, or all)\nNot to suggest any more: anicli releases suggest rm 1\n"
+	r.says("In the backup, without BD:\n 1. "+third+"\n    only in WEB, 16 ep. · score 9\n\nNot in the backup:\n 2. "+fourth+"\n    ended in "+month+"\n"+how, "suggest")
 	out, _ := r.run("", "", "suggest", "--json")
 	var told []map[string]any
 	if err := json.Unmarshal([]byte(out), &told); err != nil || len(told) != 2 || told[0]["backup"] != "web" || told[0]["episodes"] != 16.0 || told[1]["mal"] != 61316.0 || told[1]["ended"] != ended.Format(time.DateOnly) {
@@ -57,33 +57,33 @@ func TestReleasesSuggest(t *testing.T) {
 	}
 	for _, bad := range []string{"3", "0", "2-1", "1-3", "x", "mal:7"} {
 		r.run("", "", "suggest")
-		r.run("sugestões", "", "suggest", "add", bad)
+		r.run("suggestions", "", "suggest", "add", bad)
 	}
 
 	// The list of the user is needed, but for what is in the backup.
-	listErr = errors.New("MAL fora do ar")
-	r.run("a sua lista do MyAnimeList não veio: MAL fora do ar", "", "suggest")
+	listErr = errors.New("MAL is down")
+	r.run("your MyAnimeList list didn't come: MAL is down", "", "suggest")
 	was := list
 	list, listErr = nil, mal.ErrNoSession
 	out, beside := r.run("", "", "suggest")
-	if !strings.Contains(out, "só em WEB, 16 ep.") || strings.Contains(out, "Fora do backup") || !strings.Contains(beside, "anicli mal login") {
+	if !strings.Contains(out, "only in WEB, 16 ep.") || strings.Contains(out, "Not in the backup") || !strings.Contains(beside, "anicli mal login") {
 		t.Errorf("%s\n%s", out, beside)
 	}
 	list, listErr = was, nil
 
-	r.says(fourth+": não será mais sugerido\n", "suggest", "rm", "mal:61316")
-	r.says("No backup, sem BD:\n 1. "+third+"\n    só em WEB, 16 ep. · nota 9\n"+how, "suggest")
-	r.says("Nada ainda. Exemplo: anicli releases add mushoku tensei 3\n")
+	r.says(fourth+": won't be suggested any more\n", "suggest", "rm", "mal:61316")
+	r.says("In the backup, without BD:\n 1. "+third+"\n    only in WEB, 16 ep. · score 9\n"+how, "suggest")
+	r.says("Nothing yet. Example: anicli releases add mushoku tensei 3\n")
 	r.sites.Post(releasestest.Torrent{Title: "[DB] Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season [Dual Audio 10bit BD1080p][HEVC-x265]", Files: 16, Size: 20 << 30, Seeders: 5, At: time.Now().Add(-50 * time.Hour)})
 	out, _ = r.run("", "", "suggest", "add", "1")
-	if !strings.HasPrefix(out, "Esperando: "+third+"\nSaiu: "+third+"\n  [DB] Re:Zero") || strings.Count(out, third) != 3 {
+	if !strings.HasPrefix(out, "Waiting for: "+third+"\nOut: "+third+"\n  [DB] Re:Zero") || strings.Count(out, third) != 3 {
 		t.Errorf("says\n%s", out)
 	}
 	if len(r.rang) != 0 { // it was out already
 		t.Errorf("rang %q", r.rang)
 	}
-	r.says("Nada a sugerir: tudo o que acabou nos últimos 2 anos está no backup, em BD, ou você já decidiu.\n", "suggest")
-	r.run("nada a sugerir", "", "suggest", "add", "all")
+	r.says("Nothing to suggest: all that ended in the last 2 years is in the backup, in BD, or you have decided already.\n", "suggest")
+	r.run("nothing to suggest", "", "suggest", "add", "all")
 	out, _ = r.run("", "", "suggest", "--json")
 	if out != "[]\n" {
 		t.Errorf("%q", out)
@@ -107,12 +107,12 @@ func TestReleasesSuggestAddsAll(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, _ := r.run("", "", "suggest")
-	if !strings.HasPrefix(out, "Fora do backup:\n 1. ") || strings.Count(out, "backup:") != 1 {
+	if !strings.HasPrefix(out, "Not in the backup:\n 1. ") || strings.Count(out, "backup:") != 1 {
 		t.Errorf("says\n%s", out)
 	}
 	r.sites.Post(releasestest.Torrent{Title: "[DB] Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season [Dual Audio 10bit BD1080p][HEVC-x265]", Files: 16, Size: 20 << 30, Seeders: 5, At: time.Now().Add(-50 * time.Hour)})
 	out, _ = r.run("", "", "suggest", "add", "all")
-	for _, want := range []string{"Esperando: Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season\n", "Esperando: Re:Zero kara Hajimeru Isekai Seikatsu 4th Season\n", "Saiu: Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season\n", "4th Season: Nada ainda\n"} {
+	for _, want := range []string{"Waiting for: Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season\n", "Waiting for: Re:Zero kara Hajimeru Isekai Seikatsu 4th Season\n", "Out: Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season\n", "4th Season: Nothing yet\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in\n%s", want, out)
 		}
@@ -139,7 +139,7 @@ func TestPickAmong(t *testing.T) {
 		"1-9":                  nil,
 		"3-2":                  nil,
 		"mal:99":               nil,
-		"dois":                 nil,
+		"two":                  nil,
 		" ":                    nil,
 		"99999999999999999999": nil,
 	} {

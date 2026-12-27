@@ -28,12 +28,12 @@ func newTrashTest(t *testing.T) *trashTest {
 	t.Helper()
 	dir := t.TempDir()
 	b := &trashTest{t: t, flags: []string{"--config", filepath.Join(dir, "rclone.conf")}, list: filepath.Join(dir, "list"), log: filepath.Join(dir, "log")}
-	if err := os.WriteFile(b.flags[1], []byte("[gd]\ntype = drive\n[team]\ntype = drive\nteam_drive = X\n[solo]\ntype = drive\nteam_drive =\n[enc]\ntype = crypt\nremote = gd:x\n[ap]\ntype = alias\nremote = team:y\n[disco]\ntype = local\n"), 0o600); err != nil {
+	if err := os.WriteFile(b.flags[1], []byte("[gd]\ntype = drive\n[team]\ntype = drive\nteam_drive = X\n[solo]\ntype = drive\nteam_drive =\n[enc]\ntype = crypt\nremote = gd:x\n[ap]\ntype = alias\nremote = team:y\n[disc]\ntype = local\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	b.bin = fakeRclone(t, `case "$1" in
 lsjson) echo "$all" >> '`+b.log+`'; cat '`+b.list+`'; exit;;
-cleanup) echo "$all" >> '`+b.log+`'; case "$all" in *falha*) echo 'NOTICE: Failed to cleanup: googleapi: Error 403: rate limit' >&2; exit 1;; esac; exit;;
+cleanup) echo "$all" >> '`+b.log+`'; case "$all" in *failing*) echo 'NOTICE: Failed to cleanup: googleapi: Error 403: rate limit' >&2; exit 1;; esac; exit;;
 esac`)
 	return b
 }
@@ -72,7 +72,7 @@ func (b *trashTest) calls(cmd string) (out []string) {
 
 func TestListTrash(t *testing.T) {
 	b := newTrashTest(t)
-	b.put(file("Animes/86.tar.enc", 700, 3), file("Animes/86.tar.enc", 500, 1), file("Animes/Letra S/Show.part2.tar.enc", 90, 2), file("Uploads/a.7z.001", 10, 1), file("Planilha", -1, 1), file("Animes/.anicli/sync.tar.enc", 1, 1))
+	b.put(file("Animes/86.tar.enc", 700, 3), file("Animes/86.tar.enc", 500, 1), file("Animes/Letra S/Show.part2.tar.enc", 90, 2), file("Uploads/a.7z.001", 10, 1), file("Spreadsheet", -1, 1), file("Animes/.anicli/sync.tar.enc", 1, 1))
 	for _, tc := range []struct {
 		remote       string
 		root         string
@@ -102,7 +102,7 @@ func TestListTrash(t *testing.T) {
 		}
 	}
 	n := len(b.calls("lsjson"))
-	for _, remote := range []string{"disco:/x", "nada:x", "/x", ":local:/x"} {
+	for _, remote := range []string{"disk:/x", "nothing:x", "/x", ":local:/x"} {
 		if _, err := archive.ListTrash(context.Background(), remote, b.bin, b.flags); !errors.Is(err, archive.ErrNoTrash) {
 			t.Errorf("%s: %v", remote, err)
 		}
@@ -158,7 +158,7 @@ func TestEmptyTrash(t *testing.T) {
 		t.Errorf("rclone ran\n%q, want\n%q", got, want)
 	}
 
-	b.flags = append(b.flags, "--user-agent=falha")
+	b.flags = append(b.flags, "--user-agent=failing")
 	if err := empty(list("gd:")); err == nil || !strings.Contains(err.Error(), "rate limit") {
 		t.Errorf("err = %v, want the reason", err)
 	}
@@ -197,10 +197,10 @@ func TestReadFlags(t *testing.T) {
 // is in its name.
 func TestPeekAlone(t *testing.T) {
 	s := newSpread(t, 1)
-	s.upload(map[string]string{"ep1.mkv": "um"}, archive.IfExistsAdd)
-	s.upload(map[string]string{"ep2.mkv": "dois"}, archive.IfExistsAdd)
+	s.upload(map[string]string{"ep1.mkv": "one"}, archive.IfExistsAdd)
+	s.upload(map[string]string{"ep2.mkv": "two"}, archive.IfExistsAdd)
 	s.want("1:Letra S/Show.part2.tar.enc", "1:Letra S/Show.tar.enc")
-	const odd = "[Grupo] {Show} *1? & 100%.tar.enc"
+	const odd = "[Group] {Show} *1? & 100%.tar.enc"
 	dir := filepath.Join(s.dirs[0], "Letra S")
 	if err := os.Rename(filepath.Join(dir, "Show.tar.enc"), filepath.Join(dir, odd)); err != nil {
 		t.Fatal(err)

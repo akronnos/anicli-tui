@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"anicli-tui/internal/albums"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/releases"
 	"anicli-tui/internal/seasons"
@@ -54,3 +55,19 @@ func TestMain(m *testing.M) {
 	os.RemoveAll(dir)
 	os.Exit(code)
 }
+
+// inEveryLanguage runs f in each language of aniCLI: their texts differ in
+// length, so a window with room for those of one may cut those of the other.
+func inEveryLanguage(t *testing.T, f func(t *testing.T)) {
+	t.Cleanup(func() { i18n.Use("") }) // once the variable is as it was
+	for _, lang := range i18n.Langs {
+		t.Run(lang, func(t *testing.T) {
+			t.Setenv(i18n.EnvVar, lang) // it wins, should a test save the settings
+			i18n.Use("")
+			f(t)
+		})
+	}
+}
+
+// inEnglish reports whether the screens are in the language that tests expect.
+func inEnglish() bool { return i18n.Lang() == i18n.English }

@@ -155,18 +155,18 @@ func TestMuxPresets(t *testing.T) {
 	// Saving over it replaces it in place, and deleting that brings it back.
 	changed := dual
 	changed.Audio.Default = "por"
-	s.SetMuxPreset(MuxPreset{Name: "Só legendas", Subs: MuxTracks{Langs: []string{"por"}}})
+	s.SetMuxPreset(MuxPreset{Name: "Subs only", Subs: MuxTracks{Langs: []string{"por"}}})
 	before := s.MuxPresets
 	s.SetMuxPreset(changed)
 	if got, _ := s.FindMuxPreset("dual"); !got.Equal(changed) || got.Equal(dual) || len(s.AllMuxPresets()) != 2 || len(before) != 1 {
 		t.Errorf("after saving: %+v", s.AllMuxPresets())
 	}
 	renamed := changed
-	renamed.Name, renamed.Audio.Langs = "outro nome", []string{"POR"}
+	renamed.Name, renamed.Audio.Langs = "another container name", []string{"POR"}
 	if !renamed.Equal(changed) {
 		t.Error("the name and the case of a language make no difference to what a preset does")
 	}
-	if !s.DeleteMuxPreset("Dual") || !s.DeleteMuxPreset("só legendas") || len(s.MuxPresets) != 0 {
+	if !s.DeleteMuxPreset("Dual") || !s.DeleteMuxPreset("subs only") || len(s.MuxPresets) != 0 {
 		t.Errorf("left after deleting: %+v", s.MuxPresets)
 	}
 	if got, _ := s.FindMuxPreset("dual"); !got.Equal(dual) {

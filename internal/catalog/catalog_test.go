@@ -12,8 +12,8 @@ func TestNormalizeAndSearch(t *testing.T) {
 	if got := Normalize("Re:Zero"); got != "rezero" {
 		t.Fatalf("Normalize(Re:Zero) = %q", got)
 	}
-	if got := Normalize("Ação & Aventura!"); got != "acaoaventura" {
-		t.Fatalf("Normalize(Ação & Aventura!) = %q", got)
+	if got := Normalize("Café & Résumé!"); got != "caferesume" {
+		t.Fatalf("Normalize(Café & Résumé!) = %q", got)
 	}
 
 	// Plain text takes a shorter way to the same.

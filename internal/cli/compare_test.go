@@ -26,17 +26,17 @@ func comparedSource(target, label string, picture, total int, audio, subs string
 func TestPrintComparison(t *testing.T) {
 	sources := []compare.Source{
 		comparedSource("local:/a/It's BD", "BD", 25, 80, "jpn", "eng"),
-		{Target: "nyaa:1", Label: "Morto", Badge: "[Nyaa]", Err: "demorou demais (torrent sem peers?)"},
+		{Target: "nyaa:1", Label: "Dead", Badge: "[Nyaa]", Err: "it took too long (a torrent without peers?)"},
 		comparedSource("local:/a/Dub", "Dub", 20, 70, "jpn por", "por"),
 	}
 	var wide, narrow bytes.Buffer
 	printComparison(&wide, sources, 160)
 	printComparison(&narrow, sources, 80)
 	rows := strings.Split(strings.TrimSpace(wide.String()), "\n")
-	if len(rows) != 4 || !strings.Contains(rows[1], "★") || strings.Contains(rows[3], "★") || !strings.Contains(rows[2], "demorou demais") {
+	if len(rows) != 4 || !strings.Contains(rows[1], "★") || strings.Contains(rows[3], "★") || !strings.Contains(rows[2], "it took too long") {
 		t.Errorf("table:\n%s", wide.String())
 	}
-	for _, want := range []string{"1. [Local] BD", "12 episódio(s) de 24 min · 1.0 GiB/ep · 12.0 GiB", "áudio:    jpn AAC 2.0 · por AAC 2.0", "80/100 (A) ★", "não lida: demorou demais"} {
+	for _, want := range []string{"1. [Local] BD", "12 episode(s) of 24 min · 1.0 GiB/ep · 12.0 GiB", "audio:     jpn AAC 2.0 · por AAC 2.0", "80/100 (A) ★", "not read: it took too long"} {
 		if !strings.Contains(narrow.String(), want) {
 			t.Errorf("no %q in\n%s", want, narrow.String())
 		}
@@ -48,7 +48,7 @@ func TestPrintComparison(t *testing.T) {
 		var out bytes.Buffer
 		printComparison(&out, cut, width)
 		printSuggestion(&out, cut, compare.Suggest(cut))
-		if !strings.Contains(out.String(), "Outra edição: episódios de 50 min, os da 1 têm 24") || !strings.Contains(out.String(), "cada fonte é de uma edição diferente") || strings.Contains(out.String(), "Sugestão") {
+		if !strings.Contains(out.String(), "Another edition: episodes of 50 min, those of 1 have 24") || !strings.Contains(out.String(), "each source is of a different edition") || strings.Contains(out.String(), "Suggested") {
 			t.Errorf("%d columns:\n%s", width, out.String())
 		}
 	}
@@ -56,7 +56,7 @@ func TestPrintComparison(t *testing.T) {
 	var sug bytes.Buffer
 	printSuggestion(&sug, sources, compare.Suggest(sources))
 	want := `anicli mux download --video 'local:/a/It'\''s BD' --audio local:/a/Dub --audio-lang por --keep-audio --subs local:/a/Dub --subs-lang por`
-	if !strings.Contains(sug.String(), want) || !strings.Contains(sug.String(), "vídeo da 1, áudio em português da 3, legendas em português da 3") {
+	if !strings.Contains(sug.String(), want) || !strings.Contains(sug.String(), "video of 1, Portuguese audio of 3, Portuguese subtitles of 3") {
 		t.Errorf("suggestion:\n%s", sug.String())
 	}
 	sug.Reset()

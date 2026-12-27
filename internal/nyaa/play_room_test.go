@@ -240,11 +240,11 @@ func TestPlayingRefusesWhatDoesNotFit(t *testing.T) {
 	d := newSmallDisk(t, 3*mib)
 	p := openPlayback(t, files, d.dir, nyaa.PlaybackOptions{MustFit: true})
 
-	if w, err := p.CheckRoom(p.Files); err != nil || w != "ep02.mkv não cabe em "+d.dir+": são 4.0 MiB e há 3.0 MiB livres" {
+	if w, err := p.CheckRoom(p.Files); err != nil || w != "ep02.mkv doesn't fit in "+d.dir+": it takes 4.0 MiB, and there are 3.0 MiB free" {
 		t.Errorf("before playing: %q, %v", w, err)
 	}
 	d.size.Store(p.Files[0].Size) // the third is a little larger
-	if w, err := p.CheckRoom(p.Files); err != nil || w != "2 de 3 arquivos não cabem em "+d.dir+": o menor deles tem 1.1 MiB e há 1.0 MiB livres" {
+	if w, err := p.CheckRoom(p.Files); err != nil || w != "2 of 3 files don't fit in "+d.dir+": the smallest of them has 1.1 MiB, and there are 1.0 MiB free" {
 		t.Errorf("with room for the first: %q, %v", w, err)
 	}
 	d.size.Store(3 * mib)
@@ -252,11 +252,11 @@ func TestPlayingRefusesWhatDoesNotFit(t *testing.T) {
 		t.Errorf("before playing one that fits: %q, %v", w, err)
 	}
 	var full *transfer.NoRoomError
-	if _, err := p.CheckRoom(p.Files[1:2]); !errors.As(err, &full) || full.Need != p.Files[1].Size || full.Dir != d.dir || !strings.HasPrefix(err.Error(), "ep02.mkv não cabe em ") {
+	if _, err := p.CheckRoom(p.Files[1:2]); !errors.As(err, &full) || full.Need != p.Files[1].Size || full.Dir != d.dir || !strings.HasPrefix(err.Error(), "ep02.mkv doesn't fit in ") {
 		t.Errorf("before playing one that doesn't fit: %v", err)
 	}
 	d.size.Store(mib)
-	if _, err := p.CheckRoom(p.Files); !errors.As(err, &full) || full.Need != p.Files[0].Size || !strings.HasPrefix(err.Error(), "o menor dos 3 arquivos não cabe em ") {
+	if _, err := p.CheckRoom(p.Files); !errors.As(err, &full) || full.Need != p.Files[0].Size || !strings.HasPrefix(err.Error(), "the smallest of the 3 files doesn't fit in ") {
 		t.Errorf("before playing when nothing fits: %v", err)
 	}
 	d.size.Store(3 * mib)
@@ -270,11 +270,11 @@ func TestPlayingRefusesWhatDoesNotFit(t *testing.T) {
 		t.Errorf("the first episode went for one that doesn't fit: %d bytes are left", n)
 	}
 	why := p.Trouble()
-	if !strings.HasPrefix(why, "ep02.mkv não cabe em "+d.dir+": são 4.0 MiB e há ") || !strings.HasSuffix(why, " MiB livres, mais 1.0 MiB dos outros arquivos") {
+	if !strings.HasPrefix(why, "ep02.mkv doesn't fit in "+d.dir+": it takes 4.0 MiB, and there are ") || !strings.HasSuffix(why, " MiB free, plus 1.0 MiB of the other files") {
 		t.Errorf("trouble: %q", why)
 	}
 	p.play(2)
-	p.until("both others count", func() bool { return strings.HasSuffix(p.Trouble(), " livres, mais 2.1 MiB dos outros arquivos") })
+	p.until("both others count", func() bool { return strings.HasSuffix(p.Trouble(), " free, plus 2.1 MiB of the other files") })
 
 	d.size.Store(7 * mib)
 	p.until("the trouble is over", func() bool { return p.Trouble() == "" })
@@ -303,7 +303,7 @@ func TestPlayingKeepsWhatIsBeingRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.until("only what is played next comes", func() bool {
-		return strings.HasSuffix(p.Status(), " · disco quase cheio: só vem o trecho que toca")
+		return strings.HasSuffix(p.Status(), " · disk nearly full: only the stretch being played is fetched")
 	})
 	time.Sleep(300 * time.Millisecond) // several times what all of it takes
 	if n, m := d.taken("ep01"), d.taken("ep02"); n < 12*mib || m > 7*mib || p.Trouble() != "" {
@@ -314,7 +314,7 @@ func TestPlayingKeepsWhatIsBeingRead(t *testing.T) {
 	if n := d.taken("ep01"); n > 64<<10 {
 		t.Errorf("the first one still takes %d bytes", n)
 	}
-	if strings.Contains(p.Status(), "cheio") {
+	if strings.Contains(p.Status(), "full") {
 		t.Errorf("status: %s", p.Status())
 	}
 	p.rest(b, 1, 100)
@@ -335,14 +335,14 @@ func TestPlayingWhatDoesNotFitByItself(t *testing.T) {
 	p.play(1)
 	r := p.open(2)
 	p.until("the others are gone", func() bool { return d.taken("ep01")+d.taken("ep02") <= 64<<10 })
-	if !strings.HasSuffix(p.Status(), "só vem o trecho que toca") {
+	if !strings.HasSuffix(p.Status(), "only the stretch being played is fetched") {
 		t.Errorf("status: %s", p.Status())
 	}
 	_ = r.Close()
 
 	p.Files[2].Discard() // nothing needs room any more
 	d.size.Store(0)
-	p.until("the disk doesn't matter", func() bool { return !strings.Contains(p.Status(), "cheio") })
+	p.until("the disk doesn't matter", func() bool { return !strings.Contains(p.Status(), "full") })
 	time.Sleep(50 * time.Millisecond)
 	if p.Trouble() != "" {
 		t.Errorf("trouble with nothing being played: %s", p.Trouble())
@@ -371,9 +371,9 @@ func TestPlayingOnADiskThatFillsUp(t *testing.T) {
 	}
 
 	room.Store(mib)
-	const why = "disco quase cheio: só toca o que já baixou. Falta baixar "
+	const why = "disk nearly full: only what was downloaded plays. "
 	p.until("nothing more comes", func() bool { return strings.HasPrefix(p.Trouble(), why) })
-	if !strings.HasSuffix(p.Trouble(), " MiB em "+dir+" e há 1.0 MiB livres") {
+	if !strings.HasSuffix(p.Trouble(), " MiB still to download in "+dir+", and there are 1.0 MiB free") {
 		t.Errorf("trouble: %s", p.Trouble())
 	}
 	got, err := io.ReadAll(r)
@@ -441,7 +441,7 @@ func TestPlayingEndsReadsThatWaitWhenTheDiskFillsUp(t *testing.T) {
 	room.Store(1000)
 	select {
 	case err := <-done:
-		if err == nil || !strings.HasPrefix(err.Error(), "disco quase cheio: ") {
+		if err == nil || !strings.HasPrefix(err.Error(), "disk nearly full: ") {
 			t.Errorf("the read ended with %v", err)
 		}
 	case <-time.After(10 * time.Second):

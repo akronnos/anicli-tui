@@ -83,7 +83,7 @@ func TestCoverOfAnAlbum(t *testing.T) {
 	files["Show/OST/A/cover.jpg"] = append(bytes.Clone(pic), make([]byte, 5000)...)
 	buildArchive(t, p, "pw", names[1:], files)
 	box = NewContainer(t.Context(), idx, ResolveOptions{Password: "pw"})
-	if got, err := box.Cover(t.Context(), "Show/OST/A"); err == nil || !strings.Contains(err.Error(), "imagens") {
+	if got, err := box.Cover(t.Context(), "Show/OST/A"); err == nil || !strings.Contains(err.Error(), "pictures") {
 		t.Errorf("a changed container: %d bytes, %v", len(got), err)
 	}
 }

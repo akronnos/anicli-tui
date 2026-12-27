@@ -92,7 +92,7 @@ func TestMergeListsReleasesOnce(t *testing.T) {
 	if n := len(merge(nil, []tosho.Item{{Title: "a"}, {Title: "b"}}, 1)); n != 1 {
 		t.Fatalf("limit ignored: %d", n)
 	}
-	if s := got[4].Summary(); !strings.Contains(s, "600 seeders") || !strings.Contains(s, "2 episódios soltos, este é um") {
+	if s := got[4].Summary(); !strings.Contains(s, "600 seeders") || !strings.Contains(s, "2 loose episodes, this is one") {
 		t.Fatalf("summary %q", s)
 	}
 }
@@ -116,7 +116,7 @@ func TestLooseEpisodes(t *testing.T) {
 
 func TestSearchSurvivesOneSiteFailing(t *testing.T) {
 	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "fora do ar", http.StatusInternalServerError)
+		http.Error(w, "is down", http.StatusInternalServerError)
 	}))
 	defer down.Close()
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -156,7 +156,7 @@ func src(height, picture, total int, audio, subs string) Source {
 }
 
 func TestSuggest(t *testing.T) {
-	failed := Source{Err: "sem peers"}
+	failed := Source{Err: "no peers"}
 	bd := src(1080, 25, 80, "jpn", "eng")
 	dub := src(720, 15, 60, "por jpn", "")
 	web := src(1080, 22, 75, "jpn", "por eng")
@@ -197,7 +197,7 @@ func TestEditions(t *testing.T) {
 		return s
 	}
 	all := []Source{{Err: "x"}, min(50, 78), min(23.9, 93), min(52.7, 89)}
-	if got := EditionNote(all, 2); got != "Outra edição: episódios de 24 min, os da 2 têm 50" {
+	if got := EditionNote(all, 2); got != "Another edition: episodes of 24 min, those of 2 have 50" {
 		t.Errorf("note %q", got)
 	}
 	if EditionNote(all, 3) != "" || EditionNote(all, 0) != "" || EditionNote(all, 1) != "" {
@@ -214,7 +214,7 @@ func TestEditions(t *testing.T) {
 			t.Errorf("%v and %v min: same = %v", c.a, c.b, got)
 		}
 	}
-	if got := Nothing(all[1:3]); got != "Nada a juntar: cada fonte é de uma edição diferente." {
+	if got := Nothing(all[1:3]); got != "Nothing to merge: each source is of a different edition." {
 		t.Errorf("why %q", got)
 	}
 	if Nothing(all[1:2]) != "" || Nothing(all) == "" {

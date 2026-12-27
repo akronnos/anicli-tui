@@ -114,7 +114,7 @@ func TestCheck(t *testing.T) {
 	if got.Anime.AniDB != 19000 || got.Anime.TVDB != 4 || got.Checked.IsZero() || got.Trouble != "" {
 		t.Errorf("%+v", got)
 	}
-	if want := []string{"[ReinForce] Re Zero kara Hajimeru Isekai Seikatsu S4 Vol 1 (BDRip 1920x1080 x264 FLAC)"}; !slices.Equal(titles(got.Found), want) || len(got.Out()) != 0 || got.Why(got.Found[0]) != "só o volume 1" {
+	if want := []string{"[ReinForce] Re Zero kara Hajimeru Isekai Seikatsu S4 Vol 1 (BDRip 1920x1080 x264 FLAC)"}; !slices.Equal(titles(got.Found), want) || len(got.Out()) != 0 || got.Why(got.Found[0]) != "only volume 1" {
 		t.Fatalf("%q", titles(got.Found))
 	}
 	if asked := w.sites.Asked(); !slices.Contains(asked, "tosho 19000 bd|bluray") || !slices.Contains(asked, "nyaa zero hajimeru (bd|bluray|blu)") && !slices.ContainsFunc(asked, func(s string) bool {
@@ -138,7 +138,7 @@ func TestCheck(t *testing.T) {
 		t.Errorf("the tables were asked again: %q", asked)
 	}
 	got = w.only()
-	if len(got.New()) != 1 || len(got.Found) != 3 || got.Found[0].Title != db.Title || got.Why(got.Found[1]) != "sem legendas" {
+	if len(got.New()) != 1 || len(got.Found) != 3 || got.Found[0].Title != db.Title || got.Why(got.Found[1]) != "no subtitles" {
 		t.Errorf("%q, new %q", titles(got.Found), titles(got.New()))
 	}
 	if news := w.check(); len(news) != 0 {
@@ -220,7 +220,7 @@ func TestCheckWhenSitesFail(t *testing.T) {
 		t.Fatalf("%+v", news)
 	}
 	got := w.only()
-	if !got.Checked.IsZero() || !got.Tried.Equal(started) || got.Trouble != "Nyaa está fora do ar; AnimeTosho está fora do ar" {
+	if !got.Checked.IsZero() || !got.Tried.Equal(started) || got.Trouble != "Nyaa is down; AnimeTosho is down" {
 		t.Errorf("%+v", got)
 	}
 	if got.Anime.AniDB != 19000 {
@@ -231,13 +231,13 @@ func TestCheckWhenSitesFail(t *testing.T) {
 	if news := w.check(); len(news) != 1 {
 		t.Fatalf("%+v", news)
 	}
-	if got := w.only(); got.Checked.IsZero() || got.Trouble != "Nyaa está fora do ar" {
+	if got := w.only(); got.Checked.IsZero() || got.Trouble != "Nyaa is down" {
 		t.Errorf("%+v", got)
 	}
 	w.sites.Down("nyaa", 0)
 	w.sites.Down("tosho", 404)
 	w.check()
-	if got := w.only(); got.Trouble != "AnimeTosho respondeu com erro 404" || len(got.Out()) != 1 {
+	if got := w.only(); got.Trouble != "AnimeTosho answered with error 404" || len(got.Out()) != 1 {
 		t.Errorf("%+v", got)
 	}
 
@@ -290,9 +290,9 @@ func TestCheckTellsSubtitles(t *testing.T) {
 		want[r.Title] = why
 	}
 	post("", releasestest.Torrent{Title: "[Erai-raws] Re:Zero kara Hajimeru Isekai Seikatsu 4th Season [BD 1080p]", Only: "tosho"})
-	post("sem legendas", releasestest.Torrent{Title: "[H-Raws] Re:Zero kara Hajimeru Isekai Seikatsu 4th Season [BD 1080p]", Only: "tosho"})
-	post("sem legendas", releasestest.Torrent{Title: "[X] Re:Zero kara Hajimeru Isekai Seikatsu 4th Season [BD 1080p]", Cat: "1_4"})
-	post("legendas em outro idioma", releasestest.Torrent{Title: "[Y] Re:Zero kara Hajimeru Isekai Seikatsu 4th Season [BD 1080p]", Cat: "1_3"})
+	post("no subtitles", releasestest.Torrent{Title: "[H-Raws] Re:Zero kara Hajimeru Isekai Seikatsu 4th Season [BD 1080p]", Only: "tosho"})
+	post("no subtitles", releasestest.Torrent{Title: "[X] Re:Zero kara Hajimeru Isekai Seikatsu 4th Season [BD 1080p]", Cat: "1_4"})
+	post("subtitles in another language", releasestest.Torrent{Title: "[Y] Re:Zero kara Hajimeru Isekai Seikatsu 4th Season [BD 1080p]", Cat: "1_3"})
 	post("", releasestest.Torrent{Title: "[Z] Re:Zero kara Hajimeru Isekai Seikatsu 4th Season [BD 1080p] [PT-BR]", Cat: "1_3"})
 	w.wait(reZero4)
 	w.check()

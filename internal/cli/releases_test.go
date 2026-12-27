@@ -64,21 +64,21 @@ func (r *relCLI) says(want string, args ...string) {
 
 func TestReleasesCommand(t *testing.T) {
 	r := newRelCLI(t)
-	r.says("Nada ainda. Exemplo: anicli releases add mushoku tensei 3\n")
-	r.run(`nada com o nome "xyz"`, "", "add", "xyz")
-	r.run("não é um número da lista", "9\n", "add", "re:zero", "3rd")
-	r.run("nada escolhido", "", "add", "re:zero", "3rd")
+	r.says("Nothing yet. Example: anicli releases add mushoku tensei 3\n")
+	r.run(`nothing is called "xyz"`, "", "add", "xyz")
+	r.run("isn't a number of the list", "9\n", "add", "re:zero", "3rd")
+	r.run("nothing was chosen", "", "add", "re:zero", "3rd")
 
 	// Of those with that name, the second. Its raw doesn't do.
 	r.sites.Post(releasestest.Torrent{Title: "[H-Raws] Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season [BD 1080p]", Cat: "1_4", Files: 16, Size: 90 << 30, Seeders: 5, At: time.Now().Add(-50 * time.Hour)})
 	_, asked := r.run("", "\n", "add", "re:zero", "kara", "3rd", "--words", "")
-	if !strings.Contains(asked, " 1. Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season\n    Série · 10/2024 · 16 ep. · mal:54857\n 2. ") || !strings.HasSuffix(asked, "Qual deles? [1] ") {
+	if !strings.Contains(asked, " 1. Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season\n    Series · 10/2024 · 16 ep. · mal:54857\n 2. ") || !strings.HasSuffix(asked, "Which one? [1] ") {
 		t.Errorf("asks\n%s", asked)
 	}
 	const name = "Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season"
-	r.says(" 1. " + name + "\n    Por enquanto: sem legendas\n")
-	r.says(name+" já está na lista.\n", "add", "https://myanimelist.net/anime/54857/ReZero")
-	r.says(name+" já está na lista.\nPara mudar o que serve: anicli releases set 1 …\n", "add", "mal:54857", "--web")
+	r.says(" 1. " + name + "\n    For now: no subtitles\n")
+	r.says(name+" is on the list already.\n", "add", "https://myanimelist.net/anime/54857/ReZero")
+	r.says(name+" is on the list already.\nTo change what will do: anicli releases set 1 …\n", "add", "mal:54857", "--web")
 	if len(r.rang) != 0 {
 		t.Errorf("rang %q", r.rang)
 	}
@@ -87,21 +87,21 @@ func TestReleasesCommand(t *testing.T) {
 	r.says("", "check")
 	r.sites.Post(releasestest.Torrent{Title: "[DB] Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season [Dual Audio 10bit BD1080p][HEVC-x265]", Files: 18, Size: 8 << 30, Seeders: 80, At: time.Now().Add(-3 * time.Hour)})
 	out, _ := r.run("", "", "check")
-	if !strings.HasPrefix(out, "Saiu: "+name+"\n  [DB] Re:Zero") || !strings.Contains(out, "\n  [DB] BD 1080p") || !strings.Contains(out, " · 8.0 GiB · S:80 · há 3 h\n") || !strings.Contains(out, "\n  anicli download \"nyaa:"+r.sites.URL+"/view/") {
+	if !strings.HasPrefix(out, "Out: "+name+"\n  [DB] Re:Zero") || !strings.Contains(out, "\n  [DB] BD 1080p") || !strings.Contains(out, " · 8.0 GiB · S:80 · 3 h ago\n") || !strings.Contains(out, "\n  anicli download \"nyaa:"+r.sites.URL+"/view/") {
 		t.Errorf("says\n%s", out)
 	}
-	if len(r.rang) != 1 || r.rang[0] != "Saiu: "+name {
+	if len(r.rang) != 1 || r.rang[0] != "Out: "+name {
 		t.Errorf("rang %q", r.rang)
 	}
 	r.says("", "check")
-	if out, _ := r.run("", ""); !strings.HasPrefix(out, " 1. "+name+"\n    Saiu · novo\n    [DB] BD") {
+	if out, _ := r.run("", ""); !strings.HasPrefix(out, " 1. "+name+"\n    Out · new\n    [DB] BD") {
 		t.Errorf("lists\n%s", out)
 	}
-	if out, _ := r.run("", ""); !strings.HasPrefix(out, " 1. "+name+"\n    Saiu\n") {
+	if out, _ := r.run("", ""); !strings.HasPrefix(out, " 1. "+name+"\n    Out\n") {
 		t.Errorf("still new:\n%s", out)
 	}
 	out, _ = r.run("", "", "show", "3rd season")
-	if !strings.HasPrefix(out, name+"\nServe: BD\nProcurado agora\n\n[DB] Re:Zero") || !strings.Contains(out, "[H-Raws] ") || !strings.Contains(out, " · não serve: sem legendas\n") {
+	if !strings.HasPrefix(out, name+"\nWill do: BD\nLooked for now\n\n[DB] Re:Zero") || !strings.Contains(out, "[H-Raws] ") || !strings.Contains(out, " · won't do: no subtitles\n") {
 		t.Errorf("shows\n%s", out)
 	}
 
@@ -115,28 +115,28 @@ func TestReleasesCommand(t *testing.T) {
 		}
 	}
 	out, _ = r.run("", "", "--json")
-	if err := json.Unmarshal([]byte(out), &list); err != nil || len(list) != 1 || list[0].State != "out" || list[0].MAL != 54857 || len(list[0].Releases) != 2 || list[0].Releases[0].WhyNot != "" || list[0].Releases[1].WhyNot != "sem legendas" {
+	if err := json.Unmarshal([]byte(out), &list); err != nil || len(list) != 1 || list[0].State != "out" || list[0].MAL != 54857 || len(list[0].Releases) != 2 || list[0].Releases[0].WhyNot != "" || list[0].Releases[1].WhyNot != "no subtitles" {
 		t.Errorf("%v: %s", err, out)
 	}
 
-	r.run("diga o que mudar", "", "set", "1")
-	r.says(name+": serve BD, ou WEB completo · -dual\n", "set", "1", "--web", "--words", " -dual ")
-	if out, _ := r.run("", ""); !strings.Contains(out, "Por enquanto: ") {
+	r.run("say what to change", "", "set", "1")
+	r.says(name+": now waits for BD, or complete WEB · -dual\n", "set", "1", "--web", "--words", " -dual ")
+	if out, _ := r.run("", ""); !strings.Contains(out, "For now: ") {
 		t.Errorf("it still does:\n%s", out)
 	}
-	r.says(name+": serve BD, também disco, sem legendas ou em outro idioma\n", "set", "1", "--web=false", "--any", "--words=")
-	if out, _ := r.run("", ""); !strings.Contains(out, "Saiu: 2 lançamentos") {
+	r.says(name+": now waits for BD, discs too, without subtitles or in another language\n", "set", "1", "--web=false", "--any", "--words=")
+	if out, _ := r.run("", ""); !strings.Contains(out, "Out: 2 releases") {
 		t.Errorf("the raw doesn't do:\n%s", out)
 	}
-	r.says(name+": você já tem, não é mais procurado\n", "got", "1")
-	r.says(" 1. " + name + "\n    Você já tem\n")
+	r.says(name+": you have it, not looked for any more\n", "got", "1")
+	r.says(" 1. " + name + "\n    You have it\n")
 	r.sites.Asked()
 	r.says("", "check")
 	if asked := r.sites.Asked(); len(asked) != 0 {
 		t.Errorf("asked %q for what the user has", asked)
 	}
-	r.says(name+": volta a ser esperado\n", "got", "1", "--undo")
-	r.run(`"2" não está na lista`, "", "rm", "2")
+	r.says(name+": waited for again\n", "got", "1", "--undo")
+	r.run(`"2" isn't on the list`, "", "rm", "2")
 
 	// Downloaded: nothing else to wait for.
 	list = nil
@@ -146,11 +146,11 @@ func TestReleasesCommand(t *testing.T) {
 	}
 	var told strings.Builder
 	gotReleases(&told, []string{list[0].Releases[0].Target})
-	if want := "Você já tem " + name + ": não é mais procurado (anicli releases).\n"; told.String() != want {
+	if want := "You have " + name + ": not looked for any more (anicli releases).\n"; told.String() != want {
 		t.Errorf("says %q, want %q", told.String(), want)
 	}
-	r.says(name+": saiu da lista\n", "rm", "re:zero")
-	r.says("Nada ainda. Exemplo: anicli releases add mushoku tensei 3\n")
+	r.says(name+": is off the list\n", "rm", "re:zero")
+	r.says("Nothing yet. Example: anicli releases add mushoku tensei 3\n")
 }
 
 // The sites may not answer: what does is used, and none is an error, for who
@@ -163,7 +163,7 @@ func TestReleasesCommandWithoutTheSites(t *testing.T) {
 		t.Errorf("says %q", beside)
 	}
 	r.sites.Down("tosho", 503)
-	if out, beside := r.run("nenhum site respondeu", "", "check"); out != "" || !strings.Contains(beside, "AnimeTosho") {
+	if out, beside := r.run("no site answered", "", "check"); out != "" || !strings.Contains(beside, "AnimeTosho") {
 		t.Errorf("says %q, and %q", out, beside)
 	}
 	seasons.APIURL = "http://127.0.0.1:1"

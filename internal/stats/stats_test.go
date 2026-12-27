@@ -280,7 +280,7 @@ func kept(t *testing.T, target string, files map[string]int64) map[string]any {
 	}
 	return map[string]any{
 		"name": filepath.Base(target), "size": sum, "files": list,
-		"sign": fmt.Sprintf("%s|%d|%d|%s|%d|%d|", target, at(20).Unix(), sum-10, strings.Replace(target, ".tar", ".parte2.tar", 1), at(2).Unix(), 10),
+		"sign": fmt.Sprintf("%s|%d|%d|%s|%d|%d|", target, at(20).Unix(), sum-10, strings.Replace(target, ".tar", ".part2.tar", 1), at(2).Unix(), 10),
 	}
 }
 
@@ -289,9 +289,9 @@ func TestBackupStatistics(t *testing.T) {
 	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
 	twice := map[string]int64{"Akira/[G] Akira [BD 2160p x265].mkv": 4000}
 	raw, err := json.Marshal(map[string]any{
-		"conta:Animes/Letra S/Show.tar.enc":  kept(t, "conta:Animes/Letra S/Show.tar.enc", map[string]int64{"Show/[Anitsu] Show - 01 [BD 1080p x265].mkv": 300, "Show/[anitsu] Show - 02 [BD 1080p x265].mkv": 310, "Show/Show - 03.mkv": 100}), // both spellings once: capitals win
-		"conta:Animes/Letra A/Akira.tar.enc": kept(t, "conta:Animes/Letra A/Akira.tar.enc", twice),
-		"outra:Animes/Letra A/Akira.tar.enc": kept(t, "outra:Animes/Letra A/Akira.tar.enc", twice),
+		"account:Animes/Letra S/Show.tar.enc":  kept(t, "account:Animes/Letra S/Show.tar.enc", map[string]int64{"Show/[Anitsu] Show - 01 [BD 1080p x265].mkv": 300, "Show/[anitsu] Show - 02 [BD 1080p x265].mkv": 310, "Show/Show - 03.mkv": 100}), // both spellings once: capitals win
+		"account:Animes/Letra A/Akira.tar.enc": kept(t, "account:Animes/Letra A/Akira.tar.enc", twice),
+		"another:Animes/Letra A/Akira.tar.enc": kept(t, "another:Animes/Letra A/Akira.tar.enc", twice),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -320,7 +320,7 @@ func TestBackupStatistics(t *testing.T) {
 	same(t, b, &Backup{
 		ReadAt: read, Containers: 3, Videos: 5, Bytes: 8710, Twice: 4000,
 		Anime:     []Named{{Name: "Akira", Count: 1, Bytes: 8000}, {Name: "Show", Count: 3, Bytes: 710}},
-		Remotes:   []Named{{Name: "conta", Count: 2, Bytes: 4710}, {Name: "outra", Count: 1, Bytes: 4000}},
+		Remotes:   []Named{{Name: "account", Count: 2, Bytes: 4710}, {Name: "another", Count: 1, Bytes: 4000}},
 		Groups:    []Named{{Name: "Anitsu", Count: 2, Bytes: 610}, {Name: "G", Count: 2, Bytes: 8000}, {Name: "", Count: 1, Bytes: 100}},
 		Quality:   []Named{{Name: "2160p", Count: 2, Bytes: 8000}, {Name: "1080p", Count: 2, Bytes: 610}, {Name: "", Count: 1, Bytes: 100}},
 		Codecs:    []Named{{Name: "HEVC", Count: 4, Bytes: 8610}, {Name: "", Count: 1, Bytes: 100}},

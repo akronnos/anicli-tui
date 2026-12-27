@@ -246,7 +246,7 @@ func TestPlayKeyServesSiblingsFromFocusedEpisodeLaunchesAndStops(t *testing.T) {
 
 	// y copies the item URL through OSC 52.
 	toast, _ := next[msgToast](runCmd(pressKey(m, 'y')), 2*time.Second)
-	if !strings.Contains(toast.text, "copiada") {
+	if !strings.Contains(toast.text, "copied") {
 		t.Fatalf("expected copy toast, got %#v", toast)
 	}
 	enc := base64.StdEncoding.EncodeToString([]byte(m.play.sess.ShareItemURL(2)))
@@ -254,7 +254,7 @@ func TestPlayKeyServesSiblingsFromFocusedEpisodeLaunchesAndStops(t *testing.T) {
 		t.Fatalf("OSC 52 clipboard sequence missing: %q", clip.String())
 	}
 
-	// Esc keeps serving in the background; Transferências shows the session.
+	// Esc keeps serving in the background; Transfers shows the session.
 	pressKey(m, 'q')
 	if m.modal != ModalNone || m.play.sess == nil {
 		t.Fatalf("Esc/q must hide the modal and keep serving")
@@ -265,8 +265,8 @@ func TestPlayKeyServesSiblingsFromFocusedEpisodeLaunchesAndStops(t *testing.T) {
 		m.Update(tea.WindowSizeMsg{Width: dim[0], Height: dim[1]})
 		view := ansi.Strip(m.View())
 		assertFits(t, m.View(), dim[0], dim[1], "transfers with play job")
-		if !strings.Contains(view, "Play") || !strings.Contains(view, "servidos") {
-			t.Fatalf("Transferências must show the live play card at %dx%d:\n%s", dim[0], dim[1], view)
+		if !strings.Contains(view, "Play") || !strings.Contains(view, "served") {
+			t.Fatalf("Transfers must show the live play card at %dx%d:\n%s", dim[0], dim[1], view)
 		}
 	}
 	// Space does not pause a playback job; Enter reopens its window.
@@ -320,7 +320,7 @@ func TestPlayAndroidGetsPlaylistAndFallsBackToEpisodeWithoutM3U(t *testing.T) {
 	if m.modal == ModalPlay || m.play.job != nil {
 		t.Fatalf("P without a .tar.enc password must not start a session")
 	}
-	if !m.statusIsErr || !strings.Contains(m.statusMsg, "Senha") {
+	if !m.statusIsErr || !strings.Contains(m.statusMsg, "password") {
 		t.Fatalf("expected a password error toast, got %q", m.statusMsg)
 	}
 
@@ -398,7 +398,7 @@ func TestPlayAndroidGetsPlaylistAndFallsBackToEpisodeWithoutM3U(t *testing.T) {
 		t.Fatalf("q must hide the play modal first, got modal=%d", m.modal)
 	}
 	pressKey(m, 'q')
-	if m.modal != ModalConfirm || !strings.Contains(strings.Join(m.confirm.lines, " "), "reprodução") {
+	if m.modal != ModalConfirm || !strings.Contains(strings.Join(m.confirm.lines, " "), "playback") {
 		t.Fatalf("quit must confirm stopping the playback, got modal=%d lines=%q", m.modal, m.confirm.lines)
 	}
 	m.cancelAllJobs()
@@ -433,7 +433,7 @@ func TestPlayLANPicksTheSharedIPCopiedByY(t *testing.T) {
 	copied := func() string {
 		t.Helper()
 		clip.Reset()
-		if toast, _ := next[msgToast](runCmd(pressKey(m, 'y')), 2*time.Second); !strings.Contains(toast.text, "copiada") {
+		if toast, _ := next[msgToast](runCmd(pressKey(m, 'y')), 2*time.Second); !strings.Contains(toast.text, "copied") {
 			t.Fatalf("expected copy toast, got %#v", toast)
 		}
 		return clip.String()
@@ -457,7 +457,7 @@ func TestPlayLANPicksTheSharedIPCopiedByY(t *testing.T) {
 	if sess.ShareIP() != "192.0.2.10" {
 		t.Fatalf("without a choice the default-route address is shared, got %s", sess.ShareIP())
 	}
-	if view := ansi.Strip(m.View()); !strings.Contains(view, "IP do link: 192.0.2.10 (eth0) · i troca") || !strings.Contains(view, "i:IP") {
+	if view := ansi.Strip(m.View()); !strings.Contains(view, "IP of the link: 192.0.2.10 (eth0) · i changes") || !strings.Contains(view, "i:IP") {
 		t.Fatalf("the ▶ window must name the shared IP and the key to switch it:\n%s", view)
 	}
 
@@ -544,10 +544,10 @@ func TestPlayLANPicksTheSharedIPCopiedByY(t *testing.T) {
 	m.settings.PlayerBind = ""
 	play()
 	pressKey(m, 'i')
-	if !m.statusIsErr || !strings.Contains(m.statusMsg, "rede local") || strings.Contains(m.play.sess.ShareItemURL(0), "192.0.2.10") {
+	if !m.statusIsErr || !strings.Contains(m.statusMsg, "local network") || strings.Contains(m.play.sess.ShareItemURL(0), "192.0.2.10") {
 		t.Fatalf("i on a local-only session must explain the lan mode, got %q", m.statusMsg)
 	}
-	if strings.Contains(ansi.Strip(m.View()), "IP do link") {
+	if strings.Contains(ansi.Strip(m.View()), "IP of the link") {
 		t.Fatalf("local-only sessions must not show the IP line")
 	}
 	m.stopPlay()
@@ -561,7 +561,7 @@ func TestPlaySaysWhatDoesNotFit(t *testing.T) {
 	m.authLoading = false
 	m.loggedIn = true
 	m.Update(tea.WindowSizeMsg{Width: 42, Height: 37})
-	const warning = "2 de 12 arquivos não cabem em /home/user/.cache/anicli-tui/tmp: o menor deles tem 1.4 GiB e há 900.0 MiB livres"
+	const warning = "2 of 12 files don't fit in /home/user/.cache/anicli-tui/tmp: the smallest of them has 1.4 GiB, and there are 900.0 MiB free"
 	var trouble atomic.Value
 	trouble.Store("")
 	m.playResolve = func(context.Context, []string, player.ResolveOptions) (*player.Library, error) {
@@ -585,7 +585,7 @@ func TestPlaySaysWhatDoesNotFit(t *testing.T) {
 		t.Errorf("the ▶ window doesn't say beforehand what doesn't fit:\n%s", v)
 	}
 
-	const why = "[Grp] Show - 02 [1080p].mkv não cabe em /home/user/.cache/anicli-tui/tmp: são 1.4 GiB e só cabem 900.0 MiB (o disco do Linux fica no C: do Windows: 2.9 GiB livres, menos uma reserva)"
+	const why = "[Grp] Show - 02 [1080p].mkv doesn't fit in /home/user/.cache/anicli-tui/tmp: it takes 1.4 GiB, and only 900.0 MiB fit (Linux's disk is on Windows' C:, with 2.9 GiB free, minus a reserve)"
 	trouble.Store(why)
 	for _, h := range []int{37, 21} {
 		m.Update(tea.WindowSizeMsg{Width: 42, Height: h})
@@ -596,7 +596,7 @@ func TestPlaySaysWhatDoesNotFit(t *testing.T) {
 		}
 		m.modal, m.tab = ModalNone, TabTransfers
 		assertFits(t, m.View(), 42, h, "card")
-		if v := flat(m); !strings.Contains(v, glyphErr+" [Grp] Show - 02 [1080p].mkv não cabe") {
+		if v := flat(m); !strings.Contains(v, glyphErr+" [Grp] Show - 02 [1080p].mkv doesn't fit") {
 			t.Errorf("the card doesn't say why at %d rows:\n%s", h, v)
 		}
 		m.tab = TabSearch

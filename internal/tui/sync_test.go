@@ -29,7 +29,7 @@ func TestSyncWhatWasWatched(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts := appsync.DefaultOptions()
-	opts.RemoteOverride, opts.Password = folder, "senha"
+	opts.RemoteOverride, opts.Password = folder, "password"
 	if _, err := appsync.Run(context.Background(), opts); err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestSyncWhatWasWatched(t *testing.T) {
 	device()
 	m := muxTestModel(t, 42, 37)
 	m.watch = watch.Open()
-	m.settings.SyncRemote, m.settings.DefaultPassword = folder, "senha"
+	m.settings.SyncRemote, m.settings.DefaultPassword = folder, "password"
 	if err := config.Save(m.settings); err != nil {
 		t.Fatal(err)
 	}
@@ -45,27 +45,27 @@ func TestSyncWhatWasWatched(t *testing.T) {
 
 	m.tab = TabLists
 	keys(m, "Y")
-	wantOnScreen(t, m, "[✓] O que você assistiu (Espaço)")
+	wantOnScreen(t, m, "[✓] What you watched (Space)")
 	keys(m, "down", " ", "down", " ", "down", " ", "down", " ", "down", " ", "down", " ")
-	wantOnScreen(t, m, "› [ ] Estatísticas (Espaço)", "[ ] Lançamentos esperados (Espaço)", "[ ] O que você assistiu (Espaço)", "[ ] Listas salvas (Espaço)")
+	wantOnScreen(t, m, "› [ ] Statistics (Space)", "[ ] Awaited releases (Space)", "[ ] What you watched (Space)", "[ ] Saved lists (Space)")
 	if cmd := keys(m, "enter"); cmd != nil {
 		t.Error("synced nothing")
 	}
-	wantOnScreen(t, m, "Marque ao menos um dos itens", "› [ ] Listas salvas")
+	wantOnScreen(t, m, "Mark at least one of the items", "› [ ] Saved lists")
 	keys(m, "down", "down", "down", " ", "down", "down", "down")
-	wantOnScreen(t, m, "[✓] O que você assistiu (Espaço)", "› Conflitos: Mesclar listas + campos")
+	wantOnScreen(t, m, "[✓] What you watched (Space)", "› Conflicts: Merge lists + fields")
 	keys(m, "right")
-	wantOnScreen(t, m, "› Conflitos: Local vence")
+	wantOnScreen(t, m, "› Conflicts: Local wins")
 	keys(m, "left", "down")
-	wantOnScreen(t, m, "› Remoto sync")
+	wantOnScreen(t, m, "› Sync remote")
 	keys(m, "up")
 
 	follow(m, keys(m, "enter"))
 	if m.syncErr != "" || m.syncReport == nil || len(m.syncReport.Items) != 1 {
 		t.Fatalf("error %q, report %+v", m.syncErr, m.syncReport)
 	}
-	wantOnScreen(t, m, "[⇄] watched · episódios: 2 de outros dispositivos, 1 deste")
-	if m.statusMsg != "Sync ok (↑0 ↓0 ⇄1 -0 =0). Daqui em diante ele acontece sozinho" {
+	wantOnScreen(t, m, "[⇄] watched · episodes: 2 from other devices, 1 from this one")
+	if m.statusMsg != "Sync ok (↑0 ↓0 ⇄1 -0 =0). From now on it happens by itself" {
 		t.Errorf("toast %q", m.statusMsg)
 	}
 	if len(m.watchUI.rows) != 2 {
@@ -73,18 +73,18 @@ func TestSyncWhatWasWatched(t *testing.T) {
 	}
 	m.syncModeIdx, m.syncFocus = 1, 9
 	keys(m, " ")
-	wantOnScreen(t, m, "› [✓] Forçar sobrescrita (--force)")
+	wantOnScreen(t, m, "› [✓] Force overwriting (--force)")
 
 	// One is on Anitsu, the other only there.
 	m.modal = ModalNone
 	keys(m, "W")
-	wantOnScreen(t, m, "› Akira Próximo: ep 2 · há 1 h · não está aqui", "Monster Próximo: ep 4 · há 3 h")
-	if v := flat(m); strings.Count(v, "não está aqui") != 1 {
+	wantOnScreen(t, m, "› Akira Next: ep 2 · 1 h ago · not here", "Monster Next: ep 4 · 3 h ago")
+	if v := flat(m); strings.Count(v, "not here") != 1 {
 		t.Errorf("not here:\n%s", v)
 	}
 	for _, key := range []string{"enter", "b"} {
 		m.statusMsg = ""
-		if cmd := keys(m, key); m.modal != ModalWatch || !strings.HasPrefix(m.statusMsg, "Não está neste dispositivo nem no Anitsu") {
+		if cmd := keys(m, key); m.modal != ModalWatch || !strings.HasPrefix(m.statusMsg, "It is neither on this device nor on Anitsu") {
 			t.Errorf("%s: %v, window %d, toast %q", key, cmd, m.modal, m.statusMsg)
 		}
 	}
@@ -92,7 +92,7 @@ func TestSyncWhatWasWatched(t *testing.T) {
 		t.Error("looks for it, or plays it")
 	}
 	keys(m, "u") // that needs no file
-	if m.statusMsg != "Não visto: Akira ep 1" {
+	if m.statusMsg != "Not watched: Akira ep 1" {
 		t.Errorf("toast %q", m.statusMsg)
 	}
 
@@ -109,7 +109,7 @@ func TestSyncWhatWasWatched(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := appsync.DecodeBundle(raw, "senha")
+	b, err := appsync.DecodeBundle(raw, "password")
 	if err == nil {
 		err = st.Import(b.Sums[appsync.KindWatched])
 	}

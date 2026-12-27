@@ -47,7 +47,7 @@ func compareModel(t *testing.T, srcs []compare.Source, found []compare.Found) (m
 				return s
 			}
 		}
-		return compare.Source{Target: target, Label: "?", Err: "demorou demais (torrent sem peers?)"}
+		return compare.Source{Target: target, Label: "?", Err: "it took too long (a torrent without peers?)"}
 	}
 	searches = new([]string)
 	m.compareSearch = func(_ context.Context, q string, _ compare.SearchOptions) ([]compare.Found, []string, error) {
@@ -78,7 +78,7 @@ func settle(m *Model, cmd tea.Cmd) {
 	}
 }
 
-func TestCompareFromTheAcervoToMux(t *testing.T) {
+func TestCompareFromTheBrowseTabToMux(t *testing.T) {
 	const anime = "Animes/Letra F/Frieren"
 	bd, dub := "nyaa:https://nyaa.si/view/1", "tosho:2"
 	eps := int64(28)
@@ -99,7 +99,7 @@ func TestCompareFromTheAcervoToMux(t *testing.T) {
 	if m.modal != ModalCompare || !slices.Equal(*searches, []string{"Frieren"}) {
 		t.Fatalf("modal %d, searched %q", m.modal, *searches)
 	}
-	for _, want := range []string{"1. [Nyaa] Frieren", "70/100 (A) · 24 de 28 ep", "HEVC 1080p 10-bit · 1.0 GiB/ep", "Áudio: jpn Opus 2.0 · por Opus", "Leg.: por", "[K] Frieren BD", "139 seeders", "↵ Mux · v/a/l Faixas"} {
+	for _, want := range []string{"1. [Nyaa] Frieren", "70/100 (A) · 24 of 28 ep", "HEVC 1080p 10-bit · 1.0 GiB/ep", "Audio: jpn Opus 2.0 · por Opus", "Subs: por", "[K] Frieren BD", "139 seeders", "↵ Mux · v/a/l Tracks"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("no %q in\n%s", want, view)
 		}
@@ -117,8 +117,8 @@ func TestCompareFromTheAcervoToMux(t *testing.T) {
 	if m.compare.focusTarget() != dub { // stays on the releases
 		t.Fatalf("focus went to %q", m.compare.focusTarget())
 	}
-	view = screen(m)
-	if !strings.Contains(view, "✓ Mux: vídeo daqui") || !strings.Contains(view, "✓ Mux: áudio, legendas daqui") || !strings.Contains(view, "80/100 (A) ★") {
+	view = flat(m)
+	if !strings.Contains(view, "✓ Mux: video from here") || !strings.Contains(view, "✓ Mux: audio, subtitles from here") || !strings.Contains(view, "80/100 (A) ★") {
 		t.Fatalf("no suggestion:\n%s", view)
 	}
 
@@ -131,7 +131,7 @@ func TestCompareFromTheAcervoToMux(t *testing.T) {
 	if s.in[mfAudioLang].Value() != "por" || s.in[mfSubsLang].Value() != "por" || !s.keep[muxAudio] || s.focus != mfCheck {
 		t.Fatalf("langs %q %q, keep %v, focus %d", s.in[mfAudioLang].Value(), s.in[mfSubsLang].Value(), s.keep, s.focus)
 	}
-	if view := screen(m); !strings.Contains(view, "Fontes escolhidas na comparação") || strings.Contains(view, "Abra com M") {
+	if view := screen(m); !strings.Contains(view, "Sources chosen in the comparison") || strings.Contains(view, "Open with M") {
 		t.Fatalf("mux window:\n%s", view)
 	}
 	keys(m, "esc")
@@ -161,7 +161,7 @@ func TestCompareMarkedSources(t *testing.T) {
 	}
 	settle(m, keys(m, "F"))
 	view := screen(m)
-	if len(m.compare.rows) != 3 || len(*searches) != 0 || !strings.Contains(view, "demorou demais") {
+	if len(m.compare.rows) != 3 || len(*searches) != 0 || !strings.Contains(view, "it took too long") {
 		t.Fatalf("%d sources, searched %q:\n%s", len(m.compare.rows), *searches, view)
 	}
 	if m.compare.role != [muxRoles]string{b, a, ""} {
@@ -219,8 +219,8 @@ func TestCompareSearchByHand(t *testing.T) {
 		t.Fatalf("searched %q:\n%s", *searches, screen(m))
 	}
 	// An older search's answer is dropped.
-	m.Update(msgCompareFound{seq: m.compare.searchSeq - 1, found: []compare.Found{{Title: "velho"}}})
-	if strings.Contains(screen(m), "velho") {
+	m.Update(msgCompareFound{seq: m.compare.searchSeq - 1, found: []compare.Found{{Title: "old"}}})
+	if strings.Contains(screen(m), "old") {
 		t.Fatal("an old answer was shown")
 	}
 }
@@ -231,7 +231,7 @@ func TestInspectTorrentFromSearch(t *testing.T) {
 	m, reads, _ := compareModel(t, []compare.Source{compareSource(target, "[B] Ano", 12, 25, 80, "jpn", "por")}, nil)
 	m.tab, m.searchSource, m.nyaaItems = TabSearch, searchNyaa, []nyaa.TorrentItem{it}
 	cmd := keys(m, "i")
-	if m.modal != ModalInspect || !strings.Contains(screen(m), "Lendo um episódio do torrent…") {
+	if m.modal != ModalInspect || !strings.Contains(screen(m), "Reading an episode of the torrent…") {
 		t.Fatalf("modal %d:\n%s", m.modal, screen(m))
 	}
 	settle(m, cmd)

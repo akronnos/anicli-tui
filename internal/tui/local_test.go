@@ -124,13 +124,13 @@ func TestLocalTabIsReadAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys(m, "u")
-	wantOnScreen(t, m, "no such file or directory", "u atualizar")
+	wantOnScreen(t, m, "no such file or directory", "u list again")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	keys(m, "u")
-	wantOnScreen(t, m, "Diretório vazio.")
-	put("novo.mkv")
+	wantOnScreen(t, m, "Empty directory.")
+	put("new.mkv")
 	keys(m, "u")
-	wantOnScreen(t, m, "novo.mkv")
+	wantOnScreen(t, m, "new.mkv")
 }

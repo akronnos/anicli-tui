@@ -271,7 +271,7 @@ func TestRead(t *testing.T) {
 		{"[/a/nonymous] Mushoku Tensei: Jobless Reincarnation S03E01-E07 (1080p BD Remux 2.0 pcm)",
 			Title{Source: BD, Remux: true, Height: 1080, seasons: []int{3}, episodes: span{1, 7}}, "BD remux 1080p"},
 		{"[PMR] [BDMV][Mushoku Tensei Jobless Reincarnation Season 3[Vol.1][JPN] | Mushoku Tensei III: Isekai Ittara Honki Dasu",
-			Title{Source: BD, Disc: true, seasons: []int{3}, volumes: span{1, 1}}, "BD disco"},
+			Title{Source: BD, Disc: true, seasons: []int{3}, volumes: span{1, 1}}, "BD disc"},
 		{"[rosie x WonderhoyRips] Puella Magi Madoka Magica the Movie -Walpurgisnacht Rising- (2026) [1080p CAM V2][HEVC][FLAC][JPN][ENG Sub]",
 			Title{Source: Cam, Height: 1080, Codec: "HEVC", years: []int{2026}, film: true}, "1080p HEVC"},
 		{"[WF] Oshi no Ko 2nd Season [BD 1080p x265 OPUS][DUAL][PT-BR] (My Star! | S02 | Dublado)",

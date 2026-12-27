@@ -47,26 +47,26 @@ func TestMarkEpisodesByHand(t *testing.T) {
 		}
 	}
 	keys(m, " ", " ", "b") // the marked ones, whose marks go away
-	want("1 2", "Vistos: 2 episódios de Frieren")
-	if len(m.selected) != 0 || strings.Count(screen(m), "✓ Frieren") != 2 || strings.Contains(screen(m), "✓ VISTO") {
+	want("1 2", "Watched: 2 episodes of Frieren")
+	if len(m.selected) != 0 || strings.Count(screen(m), "✓ Frieren") != 2 || strings.Contains(screen(m), "✓ WATCHED") {
 		t.Errorf("selected %v\n%s", m.selected, screen(m))
 	}
 	keys(m, "b") // the one in focus, and back
-	want("1 2 3", "Visto: Frieren ep 3")
-	wantOnScreen(t, m, "✓ VISTO · 10 B")
+	want("1 2 3", "Watched: Frieren ep 3")
+	wantOnScreen(t, m, "✓ WATCHED · 10 B")
 	keys(m, "b")
-	want("1 2", "Não visto: Frieren ep 3")
+	want("1 2", "Not watched: Frieren ep 3")
 	keys(m, "k", " ", " ", "b") // of those marked, only what wasn't
-	want("1 2 3", "Visto: Frieren ep 3")
+	want("1 2 3", "Watched: Frieren ep 3")
 	keys(m, "k", "b")
-	want("1 2", "Não visto: Frieren ep 3")
+	want("1 2", "Not watched: Frieren ep 3")
 	keys(m, "G", "b") // a folder
-	want("1 2", "Abra e marque os episódios: b marca o que está em foco, ou os marcados com Espaço")
+	want("1 2", "Open it and mark the episodes: b marks the one in focus, or those marked with Space")
 	keys(m, " ", "g", "b") // only it is marked
-	want("1 2", "Não há vídeo entre os marcados daqui")
+	want("1 2", "There is no video among the marked ones here")
 	m.selected = map[string]bool{}
 
-	// In "Continuar assistindo" the next one is looked up in the folder.
+	// In "Continue watching" the next one is looked up in the folder.
 	m.playResolve = func(_ context.Context, targets []string, opts player.ResolveOptions) (*player.Library, error) {
 		if len(targets) != 1 || targets[0] != m.curPath || !opts.ListOnly {
 			t.Errorf("looked in %q, list only %v", targets, opts.ListOnly)
@@ -75,14 +75,14 @@ func TestMarkEpisodesByHand(t *testing.T) {
 	}
 	keys(m, "W")
 	follow(m, keys(m, "b"))
-	want("1 2 3", "Visto: Frieren ep 3")
+	want("1 2 3", "Watched: Frieren ep 3")
 	follow(m, keys(m, "b"))
-	want("1 2 3 4", "Visto: Frieren ep 4")
+	want("1 2 3 4", "Watched: Frieren ep 4")
 	follow(m, keys(m, "b")) // the ending isn't an episode
-	want("1 2 3 4", "Frieren: ep 4 é o último da pasta")
+	want("1 2 3 4", "Frieren: ep 4 is the last of its folder")
 	keys(m, "u")
-	want("1 2 3", "Não visto: Frieren ep 4")
-	wantOnScreen(t, m, "› Frieren Próximo: ep 4 · agora")
+	want("1 2 3", "Not watched: Frieren ep 4")
+	wantOnScreen(t, m, "› Frieren Next: ep 4 · now")
 }
 
 // torrentOf writes a .torrent of files called title.
@@ -140,7 +140,7 @@ func TestMarkedInAnyList(t *testing.T) {
 		t.Helper()
 		want(target, false)
 		keys(m, "b")
-		if m.statusMsg != "Visto: "+name {
+		if m.statusMsg != "Watched: "+name {
 			t.Errorf("toast %q, want %q", m.statusMsg, name)
 		}
 		want(target, true)
@@ -180,12 +180,12 @@ func TestMarkedInAnyList(t *testing.T) {
 	keys(m, " ", "b") // by its mark
 	want("local:"+filepath.Join(dir, "Akira - 01.mkv"), true)
 	keys(m, "up")
-	wantOnScreen(t, m, "✓ VISTO · 1 B")
+	wantOnScreen(t, m, "✓ WATCHED · 1 B")
 	if len(m.selected) != 0 {
 		t.Errorf("still marked: %v", m.selected)
 	}
 	keys(m, "down", "b")
-	if !strings.HasPrefix(m.statusMsg, "Abra e marque os episódios") {
+	if !strings.HasPrefix(m.statusMsg, "Open it and mark the episodes") {
 		t.Errorf("on a container: %q", m.statusMsg)
 	}
 
@@ -197,13 +197,13 @@ func TestMarkedInAnyList(t *testing.T) {
 		t.Fatal("the container isn't open")
 	}
 	keys(m, "b")
-	if !strings.HasPrefix(m.statusMsg, "Abra e marque os episódios") {
+	if !strings.HasPrefix(m.statusMsg, "Open it and mark the episodes") {
 		t.Errorf("on its folder: %q", m.statusMsg)
 	}
 	keys(m, "enter")
 	toggle("Show ep 1", "remote:"+box+"|Show/ep1.mkv")
 	keys(m, " ", "down", " ", "b")
-	if m.statusMsg != "Vistos: 2 episódios de Show" || len(m.peekSelected) != 0 {
+	if m.statusMsg != "Watched: 2 episodes of Show" || len(m.peekSelected) != 0 {
 		t.Errorf("toast %q, still marked: %v", m.statusMsg, m.peekSelected)
 	}
 	want("remote:"+box+"|Show/ep2.mkv", true)
@@ -227,12 +227,12 @@ func TestMarkedInAnyList(t *testing.T) {
 	m.remoteEntries = []archive.RemoteEntry{{Name: "Mushishi - 01.mkv", RemotePath: "g:Animes/Letra M/Mushishi/Mushishi - 01.mkv", Size: 10}, {Name: "Extras", RemotePath: "g:Animes/Letra M/Mushishi/Extras", IsDir: true}}
 	m.remoteVis, m.remoteCur = m.remoteEntries, 0
 	keys(m, "b")
-	if it := player.RemoteFile(m.remoteEntries[0].RemotePath, 10); !m.watch.Watched(it) || m.statusMsg != "Visto: Mushishi ep 1" || !strings.Contains(screen(m), glyphOK+" Mushishi") {
+	if it := player.RemoteFile(m.remoteEntries[0].RemotePath, 10); !m.watch.Watched(it) || m.statusMsg != "Watched: Mushishi ep 1" || !strings.Contains(screen(m), glyphOK+" Mushishi") {
 		t.Errorf("toast %q\n%s", m.statusMsg, screen(m))
 	}
 	folder := func(where string) {
 		t.Helper()
-		if keys(m, "b"); !strings.HasPrefix(m.statusMsg, "Abra e marque os episódios") {
+		if keys(m, "b"); !strings.HasPrefix(m.statusMsg, "Open it and mark the episodes") {
 			t.Errorf("on a folder of %s: %q", where, m.statusMsg)
 		}
 	}
@@ -245,7 +245,7 @@ func TestMarkedInAnyList(t *testing.T) {
 		t.Errorf("found:\n%s", screen(m))
 	}
 	keys(m, "b")
-	if m.statusMsg != "Visto: Mushishi ep 2" || marks(m) != 2 {
+	if m.statusMsg != "Watched: Mushishi ep 2" || marks(m) != 2 {
 		t.Errorf("toast %q\n%s", m.statusMsg, screen(m))
 	}
 	keys(m, "down")
@@ -255,19 +255,19 @@ func TestMarkedInAnyList(t *testing.T) {
 		m.selected[m.gSearchHits[i].Path] = true
 	}
 	keys(m, "b") // the one that wasn't
-	if m.statusMsg != "Visto: Monster ep 1" {
+	if m.statusMsg != "Watched: Monster ep 1" {
 		t.Errorf("toast %q", m.statusMsg)
 	}
 	for _, i := range []int{0, 1, 3} {
 		m.selected[m.gSearchHits[i].Path] = true
 	}
 	keys(m, "b")
-	if m.statusMsg != "Não vistos: 3 episódios de 2 animes" || marks(m) != 0 {
+	if m.statusMsg != "Not watched: 3 episodes of 2 anime" || marks(m) != 0 {
 		t.Errorf("toast %q\n%s", m.statusMsg, screen(m))
 	}
 }
 
-// What b and u do in "Continuar assistindo" while the next episode is looked
+// What b and u do in "Continue watching" while the next episode is looked
 // up, and what they say.
 func TestMarkNextOnesByHand(t *testing.T) {
 	m := muxTestModel(t, 42, 37)
@@ -311,76 +311,76 @@ func TestMarkNextOnesByHand(t *testing.T) {
 	}
 
 	keys(m, "W", "u") // the one in the middle
-	want("Akira Filme está pela metade: b marca como visto", "› Akira Parou no Filme, aos 50 de 120 min · há 1 h Sousou no Frieren")
+	want("Akira Movie was left midway: b marks it as watched", "› Akira Stopped at Movie, at 50 of 120 min · 1 h ago Sousou no Frieren")
 
 	// What u or x says while the next one is looked up counts, not what is
 	// found after.
 	keys(m, "down")
 	found := keys(m, "b")
-	wantOnScreen(t, m, "› Sousou no Frieren Procurando o próximo…")
+	wantOnScreen(t, m, "› Sousou no Frieren Looking for the next…")
 	if keys(m, "b") != nil {
 		t.Error("looks for it twice")
 	}
-	want("Ainda procurando o próximo de Sousou no Frieren")
+	want("Still looking for the next of Sousou no Frieren")
 	keys(m, "u")
-	want("O próximo de Sousou no Frieren fica como está", "› Sousou no Frieren Próximo: ep 6 · há 2 h")
+	want("The next of Sousou no Frieren stays as it is", "› Sousou no Frieren Next: ep 6 · 2 h ago")
 	follow(m, found)
 	if m.watch.Watched(file(6)) || !m.watch.Watched(file(5)) {
 		t.Error("u didn't stop b")
 	}
 	// The row stays where it was, and MAL can be told.
 	follow(m, keys(m, "b"))
-	want("Visto: Sousou no Frieren ep 6 · m atualiza o MAL", "Akira Parou no Filme, aos 50 de 120 min · há 1 h › Sousou no Frieren Próximo: ep 7 · agora MAL: Sousou no Frieren: 5 → 6 de 28 m atualiza o MAL")
+	want("Watched: Sousou no Frieren ep 6 · m updates MAL", "Akira Stopped at Movie, at 50 of 120 min · 1 h ago › Sousou no Frieren Next: ep 7 · now MAL: Sousou no Frieren: 5 → 6 of 28 m updates MAL")
 	keys(m, "up")
-	if v := flat(m); strings.Contains(v, "n deixa como está") || !strings.Contains(v, "5 → 6") {
+	if v := flat(m); strings.Contains(v, "n leaves it as it is") || !strings.Contains(v, "5 → 6") {
 		t.Errorf("on the row above\n%s", screen(m))
 	}
 	keys(m, "down", "u")
-	want("Não visto: Sousou no Frieren ep 6", "› Sousou no Frieren Próximo: ep 6 · ")
+	want("Not watched: Sousou no Frieren ep 6", "› Sousou no Frieren Next: ep 6 · ")
 	if v := flat(m); strings.Contains(v, "5 → 6") {
 		t.Errorf("still to tell MAL\n%s", screen(m))
 	}
 	keys(m, "u") // MAL was told of this one
-	want("Não visto: Sousou no Frieren ep 5 · o MAL fica como está", "› Sousou no Frieren Próximo: ep 5 · ")
+	want("Not watched: Sousou no Frieren ep 5 · MAL stays as it is", "› Sousou no Frieren Next: ep 5 · ")
 	keys(m, "u")
-	want("Não há episódio visto antes deste em Sousou no Frieren")
+	want("No episode before this one was watched in Sousou no Frieren")
 	follow(m, keys(m, "b")) // nothing to look up, and MAL already has it
-	want("Visto: Sousou no Frieren ep 5", "› Sousou no Frieren Próximo: ep 6 · agora ╰")
+	want("Watched: Sousou no Frieren ep 5", "› Sousou no Frieren Next: ep 6 · now ╰")
 
-	fails = errors.New("sem rede")
+	fails = errors.New("no network")
 	follow(m, keys(m, "b"))
-	want("Não achei o próximo de Sousou no Frieren: sem rede", "› Sousou no Frieren Próximo: ep 6 · ")
+	want("Couldn't find the next of Sousou no Frieren: no network", "› Sousou no Frieren Next: ep 6 · ")
 	fails = nil
 	there := m.playResolve
 	m.playResolve = func(context.Context, []string, player.ResolveOptions) (*player.Library, error) {
 		return &player.Library{Items: []player.Item{file(7), file(8)}}, nil
 	}
 	follow(m, keys(m, "b"))
-	want("Não achei o próximo de Sousou no Frieren: ep 5 não está mais na pasta dele")
+	want("Couldn't find the next of Sousou no Frieren: ep 5 isn't in its folder any more")
 	m.playResolve = there
 
 	// Another one begins to be played meanwhile: it comes on top, and the
 	// cursor stays with its anime.
 	put(watch.Episode{Anime: "Mushishi", Rel: "Mushishi - 01.mkv", Number: "1", Duration: 1440, Position: 60}, 0)
 	m.Update(msgWatchEvent{})
-	wantOnScreen(t, m, "Mushishi Parou no ep 1, aos 1 de 24 min · agora Akira", "› Sousou no Frieren")
+	wantOnScreen(t, m, "Mushishi Stopped at ep 1, at 1 of 24 min · now Akira", "› Sousou no Frieren")
 	keys(m, "up", "up", "x", "down")
-	wantOnScreen(t, m, "u volta um. Akira", "› Sousou no Frieren")
+	wantOnScreen(t, m, "u goes back one. Akira", "› Sousou no Frieren")
 	found = keys(m, "b")
 	keys(m, "x")
 	follow(m, found)
-	want("Sousou no Frieren saiu da lista; volta se você assistir de novo", "› Akira")
+	want("Sousou no Frieren is off the list; it is back if you watch it again", "› Akira")
 	if v := screen(m); strings.Contains(v, "Frieren ·") || m.watch.Watched(file(6)) {
 		t.Errorf("it is back\n%s", v)
 	}
 	keys(m, "b") // the movie, to its end
-	want("Visto: Akira Filme")
+	want("Watched: Akira Movie")
 
 	// From the lists, it says where MAL can be told.
 	m.modal, m.tab, m.curPath = ModalNone, TabBrowser, dir
 	m.visFiles = []anitsu.FileInfo{{Name: "Frieren - 08.mkv", Size: 10}}
 	keys(m, "b")
-	want("Visto: Sousou no Frieren ep 8 · W atualiza o MAL")
+	want("Watched: Sousou no Frieren ep 8 · W updates MAL")
 	keys(m, "b")
 
 	// Seen again, what comes next is the first one that wasn't watched.
@@ -388,13 +388,13 @@ func TestMarkNextOnesByHand(t *testing.T) {
 	put(last, -time.Minute)
 	keys(m, "W")
 	follow(m, keys(m, "b"))
-	want("Visto: Sousou no Frieren ep 7 · m atualiza o MAL")
+	want("Watched: Sousou no Frieren ep 7 · m updates MAL")
 	m.watch.Unmark(m.watch.Of(file(6), file(7))...)
 
 	// Opened again, the newest is first.
 	put(last, -time.Minute)
 	keys(m, "esc", "W")
-	wantOnScreen(t, m, "› Sousou no Frieren Próximo: ep 6", "Akira")
+	wantOnScreen(t, m, "› Sousou no Frieren Next: ep 6", "Akira")
 }
 
 // A container is only read with its password, which nobody is asked for.
@@ -406,12 +406,12 @@ func TestMarkNextInAContainer(t *testing.T) {
 	box, _ := boxOf(t, 3)
 	m.watch.Mark(m.watch.Of(player.ContainerFile(box, "Show/ep1.mkv", 8<<10))...)
 	keys(m, "W")
-	if keys(m, "b") != nil || !strings.HasPrefix(m.statusMsg, "Senha do .tar.enc necessária para achar o próximo") {
+	if keys(m, "b") != nil || !strings.HasPrefix(m.statusMsg, "The password of the .tar.enc is needed to find the next one") {
 		t.Errorf("without the password: %q", m.statusMsg)
 	}
 	m.settings.DefaultPassword = roomPass
 	follow(m, keys(m, "b"))
-	if m.statusMsg != "Visto: Show ep 2" || m.peekCache[box] == nil {
+	if m.statusMsg != "Watched: Show ep 2" || m.peekCache[box] == nil {
 		t.Errorf("toast %q, kept %v", m.statusMsg, m.peekCache)
 	}
 }

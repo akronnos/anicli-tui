@@ -14,7 +14,7 @@ import (
 	"anicli-tui/internal/transfer"
 )
 
-// remoteTest runs `anicli remote` on the remotes conta:, conta2: and outra:,
+// remoteTest runs `anicli remote` on the remotes account:, account2: and another:,
 // which are folders of root.
 type remoteTest struct {
 	t    *testing.T
@@ -25,14 +25,14 @@ type remoteTest struct {
 func newRemoteTest(t *testing.T) *remoteTest {
 	t.Helper()
 	if _, err := exec.LookPath("rclone"); err != nil {
-		t.Skip("rclone indisponível")
+		t.Skip("rclone isn't available")
 	}
 	for _, env := range []string{"ANICLI_CONFIG_DIR", "ANICLI_DATA_DIR", "ANICLI_CACHE_DIR"} {
 		t.Setenv(env, t.TempDir())
 	}
 	t.Cleanup(func() { archive.SetBackupRemotes(nil) })
 	r, conf := &remoteTest{t: t, root: t.TempDir()}, ""
-	for _, name := range []string{"conta", "conta2", "outra"} {
+	for _, name := range []string{"account", "account2", "another"} {
 		dir := filepath.Join(r.root, name)
 		if err := os.MkdirAll(filepath.Join(dir, "Animes"), 0o755); err != nil {
 			t.Fatal(err)
@@ -84,7 +84,7 @@ func TestRemoteMove(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(p, []byte("conteúdo"), 0o644); err != nil {
+		if err := os.WriteFile(p, []byte("content"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -93,34 +93,34 @@ func TestRemoteMove(t *testing.T) {
 		r.run(wantErr, want, append([]string{"move"}, args...)...)
 	}
 	has, save := r.has, func(remotes ...string) { r.save(config.Settings{}, remotes...) }
-	for _, p := range []string{"conta/Animes/Letra S/Show.tar.enc", "conta/Animes/Letra S/Show.part2.tar.enc", "conta/Animes/Letra T/Um.tar.enc", "conta/Animes/Letra T/Dois.tar.enc"} {
+	for _, p := range []string{"account/Animes/Letra S/Show.tar.enc", "account/Animes/Letra S/Show.part2.tar.enc", "account/Animes/Letra T/One.tar.enc", "account/Animes/Letra T/Two.tar.enc"} {
 		put(p)
 	}
 
-	save("conta:Animes")
-	run("adicione outro", "", "Show.tar.enc", "--to", "conta2")
-	save("conta:Animes", "conta2:Animes", "outra:Animes")
-	run("não é um dos remotos", "", "Show.tar.enc", "--to", "gdrive")
-	run("não é um dos remotos", "", "Show.tar.enc", "--to", "")
-	run("não é um dos remotos", "", "Show.tar.enc", "--to", "co") // more than one starts so
+	save("account:Animes")
+	run("add another", "", "Show.tar.enc", "--to", "account2")
+	save("account:Animes", "account2:Animes", "another:Animes")
+	run("isn't one of the backup's remotes", "", "Show.tar.enc", "--to", "gdrive")
+	run("isn't one of the backup's remotes", "", "Show.tar.enc", "--to", "")
+	run("isn't one of the backup's remotes", "", "Show.tar.enc", "--to", "ac") // more than one starts so
 	run("to", "", "Show.tar.enc")
-	has("conta/Animes/Letra S/Show.tar.enc")
+	has("account/Animes/Letra S/Show.tar.enc")
 
-	run("", "✓ Show.tar.enc: 2 arquivo(s) movido(s) para outra:Animes", "Show.tar.enc", "--to", "ou")
-	has("outra/Animes/Letra S/Show.tar.enc", "outra/Animes/Letra S/Show.part2.tar.enc")
-	run("", "já está em outra:Animes", "Letra S/Show.tar.enc", "--to", "outra:Animes/")
-	run("", "movido(s) para conta:Animes", "outra:Animes/Letra S/Show.tar.enc", "--to", "conta") // not conta2
-	has("conta/Animes/Letra S/Show.tar.enc")
-	run("1 de 2 não foram movidos", "✗ Letra T/Nada.tar.enc: ", "Letra T/Nada.tar.enc", "Letra T", "--to", "conta2", "--no-trash")
-	has("conta2/Animes/Letra T/Um.tar.enc", "conta2/Animes/Letra T/Dois.tar.enc")
+	run("", "✓ Show.tar.enc: 2 file(s) moved to another:Animes", "Show.tar.enc", "--to", "an")
+	has("another/Animes/Letra S/Show.tar.enc", "another/Animes/Letra S/Show.part2.tar.enc")
+	run("", "is already on another:Animes", "Letra S/Show.tar.enc", "--to", "another:Animes/")
+	run("", "moved to account:Animes", "another:Animes/Letra S/Show.tar.enc", "--to", "account") // not account2
+	has("account/Animes/Letra S/Show.tar.enc")
+	run("1 of 2 weren't moved", "✗ Letra T/Nothing.tar.enc: ", "Letra T/Nothing.tar.enc", "Letra T", "--to", "account2", "--no-trash")
+	has("account2/Animes/Letra T/One.tar.enc", "account2/Animes/Letra T/Two.tar.enc")
 }
 
 func TestRemoteJoin(t *testing.T) {
 	r := newRemoteTest(t)
 	t.Setenv(config.EnvPasswordVar, "")
-	r.save(config.Settings{}, "conta:Animes")
-	r.run("senha", "", "join", "Show.tar.enc")
-	r.save(config.Settings{DefaultPassword: "segredo"}, "conta:Animes")
+	r.save(config.Settings{}, "account:Animes")
+	r.run("set ANICLI_PASSWORD", "", "join", "Show.tar.enc")
+	r.save(config.Settings{DefaultPassword: "secret"}, "account:Animes")
 	add := func(name string) {
 		t.Helper()
 		src := filepath.Join(t.TempDir(), "Show")
@@ -131,29 +131,29 @@ func TestRemoteJoin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := archive.Upload(t.Context(), nil, plan, transfer.StreamOptions{RemoteDir: "conta:Animes", Password: "segredo"}, archive.IfExistsAdd); err != nil {
+		if _, err := archive.Upload(t.Context(), nil, plan, transfer.StreamOptions{RemoteDir: "account:Animes", Password: "secret"}, archive.IfExistsAdd); err != nil {
 			t.Fatal(err)
 		}
 	}
 	add("ep1.mkv")
 	add("ep2.mkv")
-	r.has("conta/Animes/Letra S/Show.part2.tar.enc")
-	r.run("adicione outro", "", "join", "Show.tar.enc", "--to", "conta2")
-	r.run("1 de 2 não foram juntados", "✓ Show.tar.enc: Show.tar.enc agora é um arquivo só", "join", "Show.tar.enc", "Nada.tar.enc")
-	r.run("", "já é um arquivo só", "juntar", "Letra S/Show.tar.enc")
+	r.has("account/Animes/Letra S/Show.part2.tar.enc")
+	r.run("add another", "", "join", "Show.tar.enc", "--to", "account2")
+	r.run("1 of 2 weren't joined", "✓ Show.tar.enc: Show.tar.enc is now a single file", "join", "Show.tar.enc", "Nothing.tar.enc")
+	r.run("", "is a single file already", "join", "Letra S/Show.tar.enc")
 
-	r.save(config.Settings{DefaultPassword: "outra"}, "conta:Animes", "conta2:Animes")
+	r.save(config.Settings{DefaultPassword: "another"}, "account:Animes", "account2:Animes")
 	add("ep3.mkv")
-	t.Setenv(config.EnvPasswordVar, "segredo")
-	r.run("", "em conta2:Animes", "join", "conta:Animes/Letra S/Show.tar.enc", "--to", "conta2")
-	r.has("conta2/Animes/Letra S/Show.tar.enc")
+	t.Setenv(config.EnvPasswordVar, "secret")
+	r.run("", "on account2:Animes", "join", "account:Animes/Letra S/Show.tar.enc", "--to", "account2")
+	r.has("account2/Animes/Letra S/Show.tar.enc")
 	r.run("", "", "peek", "Show.tar.enc")
 
 	// Only its name was left to do.
-	dir := filepath.Join(r.root, "conta2", "Animes", "Letra S")
+	dir := filepath.Join(r.root, "account2", "Animes", "Letra S")
 	if err := os.Rename(filepath.Join(dir, "Show.tar.enc"), filepath.Join(dir, "Show.part5.tar.enc")); err != nil {
 		t.Fatal(err)
 	}
-	r.run("", "agora é um arquivo só", "join", "Show.tar.enc")
-	r.has("conta2/Animes/Letra S/Show.tar.enc")
+	r.run("", "is now a single file", "join", "Show.tar.enc")
+	r.has("account2/Animes/Letra S/Show.tar.enc")
 }

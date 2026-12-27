@@ -368,7 +368,7 @@ func TestDirectStreamNeedsRoomForTwoFiles(t *testing.T) {
 		t.Fatalf("direct PrepareStream with room for two files: %v", err)
 	}
 	_ = prep.FinishAndCleanup(context.Background(), nil)
-	if _, err := PrepareStream(context.Background(), groups, BuildOptions{DisableNet: true, StageFirst: true}); err == nil || !strings.Contains(err.Error(), "não cabe em") {
+	if _, err := PrepareStream(context.Background(), groups, BuildOptions{DisableNet: true, StageFirst: true}); err == nil || !strings.Contains(err.Error(), "it doesn't fit in") {
 		t.Fatalf("staged PrepareStream error = %v, want insufficient space", err)
 	}
 }

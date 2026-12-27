@@ -18,10 +18,10 @@ func TestRefreshFinishesOnceItAsked(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked.Add(1)
 		giveUp()
-		_, _ = io.WriteString(w, `{"access_token":"novo","refresh_token":"b","expires_in":3600}`)
+		_, _ = io.WriteString(w, `{"access_token":"new","refresh_token":"b","expires_in":3600}`)
 	}))
 	defer srv.Close()
-	old := Session{"access_token": "velho", "refresh_token": "a"}
+	old := Session{"access_token": "old", "refresh_token": "a"}
 	got, err := RefreshWithBase(ctx, srv.URL, old)
 	if err != nil || strField(got, "refresh_token") != "b" {
 		t.Errorf("got %v, %v", got, err)

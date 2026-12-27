@@ -44,7 +44,7 @@ func TestShrink(t *testing.T) {
 // batchOf has n files to make of videos of 1 GiB, after some that were made.
 func batchOf(b Batch, n int, m Making, made ...int64) *Batch {
 	m.Of = gib
-	b.Dir = "/disco/anicli-1"
+	b.Dir = "/disk/anicli-1"
 	b.todo = slices.Repeat([]Making{m}, n+len(made))
 	for _, size := range made {
 		b.Now(size/2, 0.5) // on the way
@@ -54,7 +54,7 @@ func batchOf(b Batch, n int, m Making, made ...int64) *Batch {
 }
 
 func TestWhatABatchTakes(t *testing.T) {
-	const tempRemote = "temp_remote (--temp-remote) guarda os prontos no remoto, e "
+	const tempRemote = "temp_remote (--temp-remote) keeps the finished ones on the remote, and "
 	raw := Making{Beside: gib}
 	torrent := Making{Beside: gib, Stays: true, There: func() int64 { return gib / 4 }}
 	for _, tc := range []struct {
@@ -65,25 +65,25 @@ func TestWhatABatchTakes(t *testing.T) {
 		says          string // with 1 KiB free
 	}{
 		{"nothing tells yet", batchOf(Batch{}, 12, Making{}), 64 * mib, 64 * mib,
-			"o re-encode pede pelo menos 64.0 MiB temporários em /disco e há 1.0 KiB livres; temp_dir (--temp-dir) muda de disco"},
+			"the re-encode takes at least 64.0 MiB of temporary files in /disk, and there are 1.0 KiB free; temp_dir (--temp-dir) changes the disk"},
 		{"downloaded first", batchOf(Batch{}, 12, raw), 1088 * mib, 1088 * mib,
-			"o re-encode pede pelo menos 1.1 GiB temporários em /disco e há 1.0 KiB livres; temp_dir (--temp-dir) muda de disco"},
+			"the re-encode takes at least 1.1 GiB of temporary files in /disk, and there are 1.0 KiB free; temp_dir (--temp-dir) changes the disk"},
 		{"torrents", batchOf(Batch{}, 4, torrent), 3*gib + 64*mib, 3*gib + 64*mib,
-			"o re-encode pede pelo menos 3.1 GiB temporários em /disco e há 1.0 KiB livres; temp_dir (--temp-dir) muda de disco"},
+			"the re-encode takes at least 3.1 GiB of temporary files in /disk, and there are 1.0 KiB free; temp_dir (--temp-dir) changes the disk"},
 		{"after two", batchOf(Batch{}, 10, Making{}, 256*mib, 768*mib), 5*gib + gib/4, 5 * gib / 2,
-			"o re-encode pede ainda cerca de 5.0 GiB temporários em /disco e há 1.0 KiB livres; " + tempRemote + "temp_dir (--temp-dir) muda de disco"},
+			"the re-encode still takes about 5.0 GiB of temporary files in /disk, and there are 1.0 KiB free; " + tempRemote + "temp_dir (--temp-dir) changes the disk"},
 		{"after two, downloaded first", batchOf(Batch{}, 10, raw, 256*mib, 768*mib), 6*gib + gib/4, 7 * gib / 2,
-			"o re-encode pede ainda cerca de 6.0 GiB temporários em /disco e há 1.0 KiB livres; " + tempRemote + "temp_dir (--temp-dir) muda de disco"},
+			"the re-encode still takes about 6.0 GiB of temporary files in /disk, and there are 1.0 KiB free; " + tempRemote + "temp_dir (--temp-dir) changes the disk"},
 		{"after two, on temp_remote", batchOf(Batch{Moved: true}, 10, Making{}, 256*mib, 768*mib), 5376 * mib / 10, 256 * mib,
-			"o re-encode pede ainda cerca de 512.0 MiB temporários em /disco e há 1.0 KiB livres; temp_dir (--temp-dir) muda de disco"},
+			"the re-encode still takes about 512.0 MiB of temporary files in /disk, and there are 1.0 KiB free; temp_dir (--temp-dir) changes the disk"},
 		{"merges", batchOf(Batch{Merge: true}, 4, Making{}), 4*gib + gib/5, 2 * gib,
-			"a mesclagem pede cerca de 4.0 GiB temporários em /disco e há 1.0 KiB livres; " + tempRemote + "temp_dir (--temp-dir) muda de disco"},
+			"the merge takes about 4.0 GiB of temporary files in /disk, and there are 1.0 KiB free; " + tempRemote + "temp_dir (--temp-dir) changes the disk"},
 		{"merges, after one", batchOf(Batch{Merge: true}, 4, Making{}, gib/2), 2*gib + gib/10, 9 * gib / 5,
-			"a mesclagem pede ainda cerca de 2.0 GiB temporários em /disco e há 1.0 KiB livres; " + tempRemote + "temp_dir (--temp-dir) muda de disco"},
+			"the merge still takes about 2.0 GiB of temporary files in /disk, and there are 1.0 KiB free; " + tempRemote + "temp_dir (--temp-dir) changes the disk"},
 		{"merges of torrents", batchOf(Batch{Merge: true}, 2, Making{Beside: gib, Stays: true}), 4*gib + gib/10, gib,
-			"a mesclagem pede cerca de 4.0 GiB temporários em /disco e há 1.0 KiB livres; " + tempRemote + "temp_dir (--temp-dir) muda de disco"},
+			"the merge takes about 4.0 GiB of temporary files in /disk, and there are 1.0 KiB free; " + tempRemote + "temp_dir (--temp-dir) changes the disk"},
 		{"merges that stay", batchOf(Batch{Merge: true, Final: true}, 2, Making{}), 2*gib + gib/10, gib,
-			"a mesclagem pede cerca de 2.0 GiB em /disco/anicli-1 e há 1.0 KiB livres"},
+			"the merge takes about 2.0 GiB in /disk/anicli-1, and there are 1.0 KiB free"},
 	} {
 		check := func(free int64) (string, error) { return tc.batch.CheckIn(Room{Bytes: free}) }
 		if warning, err := check(tc.quiet + mib); warning != "" || err != nil {
@@ -91,7 +91,7 @@ func TestWhatABatchTakes(t *testing.T) {
 		}
 		if tc.quiet > tc.enough {
 			for _, free := range []int64{tc.quiet - mib, tc.enough + mib} {
-				if warning, err := check(free); !strings.HasPrefix(warning, "talvez não caiba: "+strings.Split(tc.says, " e há ")[0]) || err != nil {
+				if warning, err := check(free); !strings.HasPrefix(warning, "maybe it doesn't fit: "+strings.Split(tc.says, ", and there are ")[0]) || err != nil {
 					t.Errorf("%s: with %s, warns %q and says %v", tc.name, FormatBytes(free), warning, err)
 				}
 			}
@@ -100,8 +100,8 @@ func TestWhatABatchTakes(t *testing.T) {
 			warning, err := check(free)
 			if warning != "" || !errors.Is(err, syscall.ENOSPC) {
 				t.Errorf("%s: with %s, warns %q and says %v", tc.name, FormatBytes(free), warning, err)
-			} else if free == kib && err.Error() != "não cabe: "+tc.says {
-				t.Errorf("%s: says\n%v, want\nnão cabe: %s", tc.name, err, tc.says)
+			} else if free == kib && err.Error() != "it doesn't fit: "+tc.says {
+				t.Errorf("%s: says\n%v, want\nit doesn't fit: %s", tc.name, err, tc.says)
 			}
 		}
 		if warning, err := check(-1); warning != "" || err != nil {
@@ -160,7 +160,7 @@ func TestBatchAsksTheRemotes(t *testing.T) {
 	fits := func(l Load) string {
 		got = append(got, l)
 		if l.Made+l.AsIs > free {
-			return "em x: " + FormatBytes(l.Made+l.AsIs)
+			return "on x: " + FormatBytes(l.Made+l.AsIs)
 		}
 		return ""
 	}
@@ -172,7 +172,7 @@ func TestBatchAsksTheRemotes(t *testing.T) {
 		t.Errorf("says %q and %v, asked %+v", w, err, got[0])
 	}
 	free = gib / 2
-	if _, err := b.CheckIn(room); err == nil || err.Error() != "não cabe em x: 1.0 GiB" || !errors.Is(err, syscall.ENOSPC) {
+	if _, err := b.CheckIn(room); err == nil || err.Error() != "it doesn't fit on x: 1.0 GiB" || !errors.Is(err, syscall.ENOSPC) {
 		t.Errorf("without room for the rest, says %v", err)
 	}
 
@@ -183,15 +183,15 @@ func TestBatchAsksTheRemotes(t *testing.T) {
 		t.Errorf("says %q and %v, asked %+v", w, err, got)
 	}
 	free = 3 * gib // of 3.5
-	if w, err := b.CheckIn(room); w != "talvez não caiba em x: 3.6 GiB" || err != nil {
+	if w, err := b.CheckIn(room); w != "maybe it doesn't fit on x: 3.6 GiB" || err != nil {
 		t.Errorf("says %q and %v", w, err)
 	}
 	free = 2 * gib
-	if w, err := b.CheckIn(room); w != "" || err == nil || err.Error() != "não cabe em x: 3.5 GiB" {
+	if w, err := b.CheckIn(room); w != "" || err == nil || err.Error() != "it doesn't fit on x: 3.5 GiB" {
 		t.Errorf("says %q and %v", w, err)
 	}
 	// The disk comes first.
-	if _, err := b.CheckIn(Room{Bytes: kib}); err == nil || !strings.Contains(err.Error(), "o re-encode pede") {
+	if _, err := b.CheckIn(Room{Bytes: kib}); err == nil || !strings.Contains(err.Error(), "the re-encode still takes") {
 		t.Errorf("says %v", err)
 	}
 }
@@ -254,7 +254,7 @@ esac
 
 func TestReencodeEndsOnceTheRestDoesNotFit(t *testing.T) {
 	dir := t.TempDir()
-	src, dst := filepath.Join(dir, "ep.mkv"), filepath.Join(dir, "out", "novo.mkv")
+	src, dst := filepath.Join(dir, "ep.mkv"), filepath.Join(dir, "out", "new.mkv")
 	writeFile(t, src, 100*kib)
 	opts := ReencodeOptions{Enabled: true, Bin: encoder(t, 40*kib), Shrink: new(Shrink)}
 
@@ -329,16 +329,16 @@ func TestUploadWhoseVideosDoNotFit(t *testing.T) {
 		free      int64
 		want      string // "" if it goes
 	}{
-		"local":                       {"local", true, 110 * kib, "não cabe: o re-encode pede ainda cerca de "},
-		"local, no room":              {"local", true, 90 * kib, "não cabe: o re-encode pede pelo menos 100.0 KiB temporários em "},
+		"local":                       {"local", true, 110 * kib, "it doesn't fit: the re-encode still takes about "},
+		"local, no room":              {"local", true, 90 * kib, "it doesn't fit: the re-encode takes at least 100.0 KiB of temporary files in "},
 		"local, with room":            {"local", true, 220 * kib, ""},
-		"read from the site":          {"cloud", true, 110 * kib, "não cabe: o re-encode pede ainda cerca de "},
+		"read from the site":          {"cloud", true, 110 * kib, "it doesn't fit: the re-encode still takes about "},
 		"read from the site, fits":    {"cloud", true, 220 * kib, ""},
-		"downloaded first":            {"cloud", false, 210 * kib, "não cabe: o re-encode pede ainda cerca de "},
-		"downloaded first, no room":   {"cloud", false, 150 * kib, "não cabe: o re-encode pede pelo menos 200.0 KiB temporários em "},
+		"downloaded first":            {"cloud", false, 210 * kib, "it doesn't fit: the re-encode still takes about "},
+		"downloaded first, no room":   {"cloud", false, 150 * kib, "it doesn't fit: the re-encode takes at least 200.0 KiB of temporary files in "},
 		"downloaded first, with room": {"cloud", false, 320 * kib, ""},
-		"torrents, no room":           {"torrent", true, 550 * kib, "não cabe: o re-encode pede pelo menos 600.0 KiB temporários em "},
-		"torrents":                    {"torrent", true, 610 * kib, "não cabe: o re-encode pede ainda cerca de "},
+		"torrents, no room":           {"torrent", true, 550 * kib, "it doesn't fit: the re-encode takes at least 600.0 KiB of temporary files in "},
+		"torrents":                    {"torrent", true, 610 * kib, "it doesn't fit: the re-encode still takes about "},
 		"torrents, with room":         {"torrent", true, 720 * kib, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -353,7 +353,7 @@ func TestUploadWhoseVideosDoNotFit(t *testing.T) {
 				Reencode: ReencodeOptions{Enabled: true, Bin: bin, HTTPInput: tc.httpInput, TempDir: temp},
 			})
 			snap := tracker.Snapshot()
-			if _, never := os.Stat(filepath.Join(filepath.Dir(bin), "runs")); (never != nil) != strings.Contains(tc.want, "pelo menos") {
+			if _, never := os.Stat(filepath.Join(filepath.Dir(bin), "runs")); (never != nil) != strings.Contains(tc.want, "at least") {
 				t.Errorf("ffmpeg ran: %t", never == nil)
 			}
 			if tc.want == "" {
@@ -362,7 +362,7 @@ func TestUploadWhoseVideosDoNotFit(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || !strings.HasPrefix(err.Error(), tc.want) || !IsNoSpaceError(err) || !strings.Contains(err.Error(), " em "+temp+" e há ") {
+			if err == nil || !strings.HasPrefix(err.Error(), tc.want) || !IsNoSpaceError(err) || !strings.Contains(err.Error(), " in "+temp+", and there are ") {
 				t.Errorf("got %v", err)
 			}
 			if len(calls()) != 0 || snap.Stage != StageError || snap.Caution != "" {
@@ -412,7 +412,7 @@ func TestUploadThatMayNotFit(t *testing.T) {
 			if warned := len(said) > 1; warned != tc.warns || said[0] != "" || said[len(said)-1] != "" {
 				t.Errorf("said %q", said)
 			}
-			if tc.warns && len(said) > 1 && !strings.HasPrefix(said[1], "talvez não caiba: o re-encode pede ainda cerca de 1") {
+			if tc.warns && len(said) > 1 && !strings.HasPrefix(said[1], "maybe it doesn't fit: the re-encode still takes about 1") {
 				t.Errorf("warned with %q", said[1])
 			}
 			if want := map[bool]int{true: 5, false: 0}[tc.tempRemote != ""]; len(calls()) < want+1 {
@@ -428,9 +428,9 @@ func TestUploadThatDoesNotFitTheRemote(t *testing.T) {
 		temp := t.TempDir()
 		client, plan := uploads(t, source, 5, temp)
 		if others > 0 { // which are sent as they are
-			extra := filepath.Join(t.TempDir(), "notas.txt")
+			extra := filepath.Join(t.TempDir(), "notes.txt")
 			writeFile(t, extra, others)
-			plan.Items = append(plan.Items, paths.PlannedItem{LocalPath: extra, RelPath: "Show/notas.txt", Size: others})
+			plan.Items = append(plan.Items, paths.PlannedItem{LocalPath: extra, RelPath: "Show/notes.txt", Size: others})
 		}
 		rclone, calls := sink(t)
 		var mu sync.Mutex
@@ -446,12 +446,12 @@ func TestUploadThatDoesNotFitTheRemote(t *testing.T) {
 					most = l
 				}
 				if l.Made+l.AsIs > 90*kib+others { // half of what it takes is 100
-					return "em x"
+					return "on x"
 				}
 				return ""
 			},
 		})
-		if err == nil || err.Error() != "não cabe em x" || len(calls()) != 0 {
+		if err == nil || err.Error() != "it doesn't fit on x" || len(calls()) != 0 {
 			t.Errorf("%s: got %v, rclone %q", source, err, calls())
 		}
 		if most.AsIs != others || most.Made < 195*kib || most.Made > 215*kib || tracker.Snapshot().DoneFiles > 1 {
@@ -472,11 +472,11 @@ func TestDownloadOfReencodedVideosThatDoNotFit(t *testing.T) {
 		want      int // episodes there after it
 		says      string
 	}{
-		"of this device":             {"local", true, 0, 130 * kib, false, 3, "talvez não caiba tudo: o re-encode pede ainda cerca de "},
-		"read from the site":         {"cloud", true, 0, 130 * kib, false, 3, "talvez não caiba tudo: o re-encode pede ainda cerca de "},
-		"downloaded first":           {"cloud", false, 0, 270 * kib, false, 4, "talvez não caiba tudo: o re-encode pede ainda cerca de "},
+		"of this device":             {"local", true, 0, 130 * kib, false, 3, "maybe not everything fits: the re-encode still takes about "},
+		"read from the site":         {"cloud", true, 0, 130 * kib, false, 3, "maybe not everything fits: the re-encode still takes about "},
+		"downloaded first":           {"cloud", false, 0, 270 * kib, false, 4, "maybe not everything fits: the re-encode still takes about "},
 		"certain from the start":     {"local", true, 2, 50 * kib, false, 2, ""},
-		"certain, but what fits":     {"local", true, 2, 50 * kib, true, 3, "não cabe tudo: o re-encode pede ainda cerca de "},
+		"certain, but what fits":     {"local", true, 2, 50 * kib, true, 3, "not everything fits: the re-encode still takes about "},
 		"with room":                  {"cloud", true, 0, 210 * kib, false, 5, ""},
 		"downloaded first, no room":  {"cloud", false, 0, 90 * kib, false, 0, ""},
 		"with room for the original": {"cloud", false, 4, 150 * kib, false, 5, ""},

@@ -59,7 +59,7 @@ func TestMuxWindowGathersSourcesAcrossTabs(t *testing.T) {
 	var got mux.Options
 	m.muxPrepare = func(_ context.Context, opts mux.Options) (*mux.Plan, error) {
 		got = opts
-		return nil, errors.New("fonte fora do ar")
+		return nil, errors.New("the source is down")
 	}
 
 	// Video: a Nyaa release.
@@ -84,7 +84,7 @@ func TestMuxWindowGathersSourcesAcrossTabs(t *testing.T) {
 		t.Fatalf("no reminder in the header:\n%s", screen(m))
 	}
 
-	// Audio: a folder of the Acervo. The header chip opens the window too.
+	// Audio: a folder of the Browse tab. The header chip opens the window too.
 	m.tab = TabBrowser
 	m.applyListing(&anitsu.DirectoryListing{Path: "Animes/Letra F/Frieren", Files: []anitsu.FileInfo{{Name: "Season 1", IsDirectory: true}}})
 	m.View()
@@ -109,7 +109,7 @@ func TestMuxWindowGathersSourcesAcrossTabs(t *testing.T) {
 	}
 	m.tab = TabLocal
 	keys(m, "M")
-	if m.mux.focus != mfSubs || !strings.Contains(screen(m), "2 marcados") {
+	if m.mux.focus != mfSubs || !strings.Contains(screen(m), "2 marked") {
 		t.Fatalf("focus %d:\n%s", m.mux.focus, screen(m))
 	}
 	keys(m, "right", "right", "enter")
@@ -135,7 +135,7 @@ func TestMuxWindowGathersSourcesAcrossTabs(t *testing.T) {
 
 	// The check gets all of it, and its failure is shown in the form.
 	_, cmd := m.Update(keyMsgFromString("enter"))
-	if m.mux.phase != muxChecking || !strings.Contains(screen(m), "Procurando") {
+	if m.mux.phase != muxChecking || !strings.Contains(screen(m), "Looking") {
 		t.Fatalf("not checking:\n%s", screen(m))
 	}
 	msg, ok := next[msgMuxChecked](runCmd(cmd), 5*time.Second)
@@ -148,7 +148,7 @@ func TestMuxWindowGathersSourcesAcrossTabs(t *testing.T) {
 		!slices.Equal(got.Audio.Targets, wantAudio.Targets) || !slices.Equal(got.Audio.Langs, wantAudio.Langs) || !slices.Equal(got.Audio.Delays, wantAudio.Delays) || !got.Audio.Keep {
 		t.Fatalf("options = %+v", got)
 	}
-	if m.mux.phase != muxForm || !strings.Contains(screen(m), "fonte fora do ar") {
+	if m.mux.phase != muxForm || !strings.Contains(screen(m), "the source is down") {
 		t.Fatalf("the error is not shown:\n%s", screen(m))
 	}
 	for _, size := range [][2]int{{36, 60}, {36, 14}, {60, 20}, {120, 35}} {
@@ -165,10 +165,10 @@ func TestMuxWindowGathersSourcesAcrossTabs(t *testing.T) {
 
 func TestMuxWindowAsksForWhatIsMissing(t *testing.T) {
 	if _, err := exec.LookPath("rclone"); err != nil {
-		t.Skip("rclone indisponível")
+		t.Skip("rclone isn't available")
 	}
 	m := muxTestModel(t, 80, 40)
-	m.muxPrepare = func(context.Context, mux.Options) (*mux.Plan, error) { return nil, errors.New("parou aqui") }
+	m.muxPrepare = func(context.Context, mux.Options) (*mux.Plan, error) { return nil, errors.New("stopped here") }
 	expect := func(f muxField) {
 		t.Helper()
 		if cmd := m.checkMux(); cmd != nil || m.mux.focus != f || m.mux.phase != muxForm || !m.statusIsErr {
@@ -184,14 +184,14 @@ func TestMuxWindowAsksForWhatIsMissing(t *testing.T) {
 	expect(mfAudioDelay)
 	m.mux.in[mfAudioDelay].SetValue("")
 	expect(mfSourcePass)
-	m.mux.in[mfSourcePass].SetValue("fonte")
+	m.mux.in[mfSourcePass].SetValue("source")
 	m.mux.stream = true
 	expect(mfRemote)
 	m.mux.in[mfRemote].SetValue("gdrive:Animes")
 	expect(mfUploadPass)
-	m.mux.in[mfUploadPass].SetValue("envio")
+	m.mux.in[mfUploadPass].SetValue("upload")
 	req, ok := m.readMuxForm()
-	if !ok || req.opts.Resolve.Password != "fonte" || req.upload.Password != "envio" || req.upload.RemoteDir != "gdrive:Animes" {
+	if !ok || req.opts.Resolve.Password != "source" || req.upload.Password != "upload" || req.upload.RemoteDir != "gdrive:Animes" {
 		t.Fatalf("request = %+v, %v", req, ok)
 	}
 	assertFits(t, m.View(), 80, 40, "upload form")
@@ -240,10 +240,10 @@ func TestMuxWindowFromPeek(t *testing.T) {
 func muxFixture(t *testing.T) (videos, subs string) {
 	t.Helper()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("ffmpeg indisponível")
+		t.Skip("ffmpeg isn't available")
 	}
 	dir := t.TempDir()
-	videos, subs = filepath.Join(dir, "Frieren"), filepath.Join(dir, "Legendas")
+	videos, subs = filepath.Join(dir, "Frieren"), filepath.Join(dir, "Subtitles")
 	for _, d := range []string{videos, subs} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
@@ -261,8 +261,8 @@ func muxFixture(t *testing.T) (videos, subs string) {
 	for name, content := range map[string][]byte{
 		filepath.Join(videos, "Frieren - 02.mkv"):   data,
 		filepath.Join(videos, "Frieren - 03.mkv"):   data,
-		filepath.Join(subs, "Frieren - 01.por.srt"): []byte("1\n00:00:00,100 --> 00:00:00,900\num\n\n"),
-		filepath.Join(subs, "Frieren - 02.por.srt"): []byte("1\n00:00:00,100 --> 00:00:00,900\ndois\n\n"),
+		filepath.Join(subs, "Frieren - 01.por.srt"): []byte("1\n00:00:00,100 --> 00:00:00,900\none\n\n"),
+		filepath.Join(subs, "Frieren - 02.por.srt"): []byte("1\n00:00:00,100 --> 00:00:00,900\ntwo\n\n"),
 	} {
 		if err := os.WriteFile(name, content, 0o600); err != nil {
 			t.Fatal(err)
@@ -320,7 +320,7 @@ func TestMuxWindowReviewsAndMerges(t *testing.T) {
 	}
 	gather()
 	view := screen(m)
-	for _, want := range []string{"2 de 2 episódios", "Frieren/Frieren - 01.mkv", "legenda por", "● E02 · Frieren - 02.mkv", "Sem par, ficam de fora (1):", "– E03 · Frieren - 03"} {
+	for _, want := range []string{"2 of 2 episodes", "Frieren/Frieren - 01.mkv", "subtitle por", "● E02 · Frieren - 02.mkv", "Without a match, left out (1):", "– E03 · Frieren - 03"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("review lacks %q:\n%s", want, view)
 		}
@@ -340,7 +340,7 @@ func TestMuxWindowReviewsAndMerges(t *testing.T) {
 	keys(m, "esc")
 	m.mux.in[mfAudioLang].SetValue("por")
 	checked(t, m, m.checkMux())
-	if view := screen(m); !strings.Contains(view, "Nenhum par pode ser mesclado") || !strings.Contains(view, "não tem áudio em por") || strings.Contains(view, "Mesclar ·") {
+	if view := screen(m); !strings.Contains(view, "No match can be merged") || !strings.Contains(view, "has no audio in por") || strings.Contains(view, "Merge ·") {
 		t.Fatalf("hopeless review:\n%s", view)
 	}
 	if keys(m, "enter"); len(m.jobs) != 0 {
@@ -369,7 +369,7 @@ func TestMuxWindowReviewsAndMerges(t *testing.T) {
 		seeRoom(t, m)
 		return flat(m)
 	}
-	if v := look(func(string) transfer.Room { return transfer.Room{Bytes: 1 << 10} }); !strings.Contains(v, "não cabe: a mesclagem pede cerca de") || !strings.Contains(v, "e há 1.0 KiB livres") {
+	if v := look(func(string) transfer.Room { return transfer.Room{Bytes: 1 << 10} }); !strings.Contains(v, "it doesn't fit: the merge takes about") || !strings.Contains(v, ", and there are 1.0 KiB free") {
 		t.Errorf("without room:\n%s", screen(m))
 	}
 	if keys(m, "enter"); len(m.jobs) != 0 || m.modal != ModalMux {
@@ -379,16 +379,16 @@ func TestMuxWindowReviewsAndMerges(t *testing.T) {
 	if _, warn, err := m.muxSpace(); warn != "" || err != nil {
 		t.Errorf("with room again: %q, %v", warn, err)
 	}
-	if v := look(func(string) transfer.Room { return transfer.Room{Bytes: 3 << 30} }); !strings.Contains(v, "✓ Cabe: são cerca de ") || !strings.Contains(v, " e há lugar para 3.0 GiB") {
+	if v := look(func(string) transfer.Room { return transfer.Room{Bytes: 3 << 30} }); !strings.Contains(v, "✓ It fits: it takes about ") || !strings.Contains(v, " and there is room for 3.0 GiB") {
 		t.Errorf("with room:\n%s", screen(m))
 	}
-	if v := look(func(string) transfer.Room { return transfer.Room{Bytes: -1} }); strings.Contains(v, "✓ Cabe") || !strings.Contains(v, "? Espaço livre desconhecido: são cerca de ") {
+	if v := look(func(string) transfer.Room { return transfer.Room{Bytes: -1} }); strings.Contains(v, "✓ It fits") || !strings.Contains(v, "? Unknown free space: it takes about ") {
 		t.Errorf("without knowing:\n%s", screen(m))
 	}
 
 	// Leave episode 1 out and merge.
 	keys(m, "g", " ")
-	if !strings.Contains(screen(m), "1 de 2 episódios") {
+	if !strings.Contains(screen(m), "1 of 2 episodes") {
 		t.Fatalf("Space did not leave the episode out:\n%s", screen(m))
 	}
 	keys(m, "enter")
@@ -408,17 +408,17 @@ func TestMuxWindowReviewsAndMerges(t *testing.T) {
 	keys(m, "M", "r")
 	m.mux.in[mfDest].SetValue(dest)
 	checked(t, m, m.checkMux())
-	if got := m.mux.review.rows; len(got) != 3 || got[0].exists || !got[1].exists || !strings.Contains(screen(m), "já existe") {
+	if got := m.mux.review.rows; len(got) != 3 || got[0].exists || !got[1].exists || !strings.Contains(screen(m), "exists already") {
 		t.Fatalf("rows = %+v\n%s", got, screen(m))
 	}
 	keys(m, "enter")
-	if snap := waitJob(t, m, m.jobs[0]); snap.Message != "1 episódio(s) mesclado(s), 1 já existia(m)" {
+	if snap := waitJob(t, m, m.jobs[0]); snap.Message != "1 episode(s) merged, 1 already there" {
 		t.Fatalf("job = %+v", snap)
 	}
 
 	// Upload, over a container that is already there.
 	if _, err := exec.LookPath("rclone"); err != nil {
-		t.Skip("rclone indisponível")
+		t.Skip("rclone isn't available")
 	}
 	remote := t.TempDir()
 	m.settings.DefaultRemote, m.settings.DefaultPassword = remote, "pw"
@@ -438,10 +438,10 @@ func TestMuxWindowReviewsAndMerges(t *testing.T) {
 		n := len(m.jobs)
 		keys(m, "enter")
 		if m.modal == ModalConfirm {
-			if len(m.jobs) != n || !strings.Contains(screen(m), "2 arquivo(s) só existem no contêiner") {
+			if len(m.jobs) != n || !strings.Contains(screen(m), "2 file(s) are only in the container") {
 				t.Fatalf("confirmation:\n%s", screen(m))
 			}
-			keys(m, "s")
+			keys(m, "y")
 		}
 		snap := waitJob(t, m, m.jobs[0])
 		if len(m.jobs) != n+1 || snap.Stage != transfer.StageDone {
@@ -461,7 +461,7 @@ func TestMuxWindowReviewsAndMerges(t *testing.T) {
 	}
 	upload(1, "")
 	parts("Frieren.tar.enc")
-	if snap := upload(-1, "o que falta será adicionado: "+target); snap.Message != "1 arquivo(s) adicionado(s) a Frieren.tar.enc; 1 já estava(m) lá" {
+	if snap := upload(-1, "what is missing will be added: "+target); snap.Message != "1 file(s) added to Frieren.tar.enc; 1 already there" {
 		t.Errorf("job says %q", snap.Message)
 	}
 	parts("Frieren.part2.tar.enc", "Frieren.tar.enc")
@@ -470,7 +470,7 @@ func TestMuxWindowReviewsAndMerges(t *testing.T) {
 	}
 	keys(m, "esc", "esc")
 	m.mux.ifExists = archive.IfExistsSkip
-	upload(-1, "nada será enviado: "+target)
+	upload(-1, "nothing will be sent: "+target)
 	parts("Frieren.part2.tar.enc", "Frieren.tar.enc")
 	// Episodes 1 and 2 are only there once these sources are renamed away.
 	for _, n := range []string{"01", "02"} {
@@ -479,7 +479,7 @@ func TestMuxWindowReviewsAndMerges(t *testing.T) {
 		}
 	}
 	m.mux.ifExists = archive.IfExistsReplace
-	upload(-1, "será substituído: "+target)
+	upload(-1, "will be replaced: "+target)
 	parts("Frieren.tar.enc")
 	assertEmptyDir(t, m.settings.TempDir, "after the uploads")
 }
@@ -493,7 +493,7 @@ func TestMuxWindowSeveralSourcesAndTracks(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"[Fan] Frieren - 01.por.srt", "[Fan] Frieren - 02.por.srt", "[Fan] Frieren - 01.eng.srt", "[Fan] Frieren - 02.eng.srt"} {
-		if err := os.WriteFile(filepath.Join(more, name), []byte("1\n00:00:00,100 --> 00:00:00,900\nfã\n\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(more, name), []byte("1\n00:00:00,100 --> 00:00:00,900\nné\n\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -510,19 +510,19 @@ func TestMuxWindowSeveralSourcesAndTracks(t *testing.T) {
 	m.openMux(ModalNone, []string{"local:" + more}, false)
 	m.mux.setFocus(mfCheck) // the shortcuts work away from the sources too
 	keys(m, "l")
-	if len(m.mux.src[muxSubs]) != 2 || !strings.Contains(screen(m), "1. [Local]") || !strings.Contains(screen(m), "2. [Local]") || !strings.Contains(screen(m), "Atrasos (ms): auto") {
+	if len(m.mux.src[muxSubs]) != 2 || !strings.Contains(screen(m), "1. [Local]") || !strings.Contains(screen(m), "2. [Local]") || !strings.Contains(screen(m), "Delays (ms): auto") {
 		t.Fatalf("subs = %q\n%s", m.mux.src[muxSubs], screen(m))
 	}
 	assertFits(t, m.View(), 36, 60, "two sources")
 
 	m.mux.setFocus(mfSubsDelay)
 	keys(m, strings.Split("0,100,5", "")...)
-	if cmd := m.checkMux(); cmd != nil || m.mux.focus != mfSubsDelay || m.mux.err != "Use 1 atraso, ou 2 (1 por fonte)" {
+	if cmd := m.checkMux(); cmd != nil || m.mux.focus != mfSubsDelay || m.mux.err != "Use 1 delay, or 2 (1 per source)" {
 		t.Fatalf("three delays for two sources were taken:\n%s", screen(m))
 	}
 	keys(m, "backspace", "backspace")
 	checked(t, m, m.checkMux())
-	if view := screen(m); m.mux.phase != muxReview || !strings.Contains(view, "2 de 2 episódios") || !strings.Contains(view, "t Faixas") {
+	if view := screen(m); m.mux.phase != muxReview || !strings.Contains(view, "2 of 2 episodes") || !strings.Contains(view, "t Tracks") {
 		t.Fatalf("no pairs: %s\n%s", m.mux.err, view)
 	}
 
@@ -558,7 +558,7 @@ func TestMuxWindowSeveralSourcesAndTracks(t *testing.T) {
 		t.Fatalf("tracks = %q\n%s", got, screen(m))
 	}
 	keys(m, "esc")
-	if view := screen(m); m.mux.phase != muxReview || !strings.Contains(view, "1 de 2 episódios") {
+	if view := screen(m); m.mux.phase != muxReview || !strings.Contains(view, "1 of 2 episodes") {
 		t.Fatalf("Esc left the pairs:\n%s", view)
 	}
 
@@ -579,7 +579,7 @@ func TestMuxWindowSeveralSourcesAndTracks(t *testing.T) {
 		t.Fatalf("job = %+v", snap)
 	}
 	out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-i", filepath.Join(m.settings.DownloadDir, "Frieren", "Frieren - 02.mkv"), "-map", "0:s", "-f", "srt", "-").CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "fã") || !strings.Contains(string(out), "00:00:00,300") {
+	if err != nil || !strings.Contains(string(out), "né") || !strings.Contains(string(out), "00:00:00,300") {
 		t.Fatalf("subtitle = %s, %v", out, err)
 	}
 
@@ -622,7 +622,7 @@ func TestMuxPlansAreReleased(t *testing.T) {
 		t.Fatalf("Esc stopped the check (phase %d)", m.mux.phase)
 	}
 	checked(t, m, cmd)
-	if m.modal != ModalNone || !strings.Contains(m.statusMsg, "2 episódios") {
+	if m.modal != ModalNone || !strings.Contains(m.statusMsg, "2 episodes") {
 		t.Fatalf("hidden check: modal %d, %q", m.modal, m.statusMsg)
 	}
 	keys(m, "M")
@@ -646,7 +646,7 @@ func TestMuxPlansAreReleased(t *testing.T) {
 
 	// Taken off the queue before its turn.
 	block := make(chan struct{})
-	m.enqueueJob("download", "antes", func(context.Context, *TransferJob) { <-block })
+	m.enqueueJob("download", "before", func(context.Context, *TransferJob) { <-block })
 	checked(t, m, begin())
 	keys(m, "enter")
 	queued := m.jobs[0]
@@ -683,21 +683,21 @@ func TestMuxWindowPreset(t *testing.T) {
 	}
 
 	open(videos)
-	if m.mux.preset != "" || !strings.Contains(screen(m), "‹ nenhuma ›") {
+	if m.mux.preset != "" || !strings.Contains(screen(m), "‹ none ›") {
 		t.Fatalf("starts with a preset:\n%s", screen(m))
 	}
 	keys(m, "up", "right")
-	if m.mux.preset != "dual" || !strings.Contains(screen(m), "‹ dual ›") || !strings.Contains(screen(m), "jpn do vídeo") || saved().MuxPreset != "dual" {
+	if m.mux.preset != "dual" || !strings.Contains(screen(m), "‹ dual ›") || !strings.Contains(screen(m), "the video's jpn") || saved().MuxPreset != "dual" {
 		t.Fatalf("→ did not choose the preset:\n%s", screen(m))
 	}
 	m.mux.setFocus(mfTag)
-	keys(m, strings.Split("[Eu]", "")...)
-	if !strings.Contains(screen(m), "Tag no nome: [Eu]") {
+	keys(m, strings.Split("[Me]", "")...)
+	if !strings.Contains(screen(m), "Tag in the name: [Me]") {
 		t.Errorf("no tag:\n%s", screen(m))
 	}
 	m.mux.setFocus(mfVideo)
 	keys(m, "enter")
-	if m.mux.focus != mfAudio || !strings.Contains(screen(m), "Áudio e legendas") {
+	if m.mux.focus != mfAudio || !strings.Contains(screen(m), "Audio and subtitles") {
 		t.Fatalf("focus %d after the video:\n%s", m.mux.focus, screen(m))
 	}
 	keys(m, "esc")
@@ -716,31 +716,31 @@ func TestMuxWindowPreset(t *testing.T) {
 	if m.mux.phase != muxReview || len(m.mux.review.chosen()) != 2 {
 		t.Fatalf("phase %d, %d episode(s): %s\n%s", m.mux.phase, len(m.mux.review.chosen()), m.mux.err, screen(m))
 	}
-	if got, want := m.mux.review.chosen()[0].Tracks(), "vídeo H.264 36p · áudio jpn FLAC (do vídeo) · legenda por SRT"; got != want {
+	if got, want := m.mux.review.chosen()[0].Tracks(), "video H.264 36p · audio jpn FLAC (of the video) · subtitle por SRT"; got != want {
 		t.Errorf("tracks = %q, want %q", got, want)
 	}
-	if m.mux.review.rows[0].name != "Frieren/[Eu] Frieren - 01.mkv" {
+	if m.mux.review.rows[0].name != "Frieren/[Me] Frieren - 01.mkv" {
 		t.Errorf("the review does not show the new name:\n%s", screen(m))
 	}
 	// Another tag does not take another check of the sources.
 	keys(m, "esc")
-	m.mux.in[mfTag].SetValue("Nós")
+	m.mux.in[mfTag].SetValue("Zoë")
 	checked(t, m, m.checkMux())
-	if m.mux.review.rows[0].name != "Frieren/[Nós] Frieren - 01.mkv" {
+	if m.mux.review.rows[0].name != "Frieren/[Zoë] Frieren - 01.mkv" {
 		t.Errorf("after changing the tag:\n%s", screen(m))
 	}
 	keys(m, "enter")
-	if snap := waitJob(t, m, m.jobs[0]); snap.Stage != transfer.StageDone || snap.DoneFiles != 2 || snap.Files[0].Name != "Frieren/[Nós] Frieren - 01.mkv" {
+	if snap := waitJob(t, m, m.jobs[0]); snap.Stage != transfer.StageDone || snap.DoneFiles != 2 || snap.Files[0].Name != "Frieren/[Zoë] Frieren - 01.mkv" {
 		t.Fatalf("job = %+v", snap)
 	}
-	if saved().MuxTag != "Nós" {
+	if saved().MuxTag != "Zoë" {
 		t.Errorf("tag remembered: %q", saved().MuxTag)
 	}
 
 	// The next merge starts with it too, whatever this one had changed.
 	m.mux.in[mfAudioDefault].SetValue("eng")
 	open(videos)
-	if m.mux.preset != "dual" || m.mux.in[mfAudioDefault].Value() != "jpn" || m.mux.focus != mfVideo || strings.Contains(screen(m), "dual*") || m.mux.in[mfTag].Value() != "Nós" {
+	if m.mux.preset != "dual" || m.mux.in[mfAudioDefault].Value() != "jpn" || m.mux.focus != mfVideo || strings.Contains(screen(m), "dual*") || m.mux.in[mfTag].Value() != "Zoë" {
 		t.Fatalf("second merge:\n%s", screen(m))
 	}
 
@@ -771,20 +771,20 @@ func TestMuxWindowPreset(t *testing.T) {
 	m.mux.setFocus(mfPreset)
 	keys(m, "s")
 	m.mux.nameIn.SetValue("")
-	keys(m, strings.Split("minha", "")...)
+	keys(m, strings.Split("mine", "")...)
 	for _, size := range sizes {
 		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 		assertFits(t, m.View(), size[0], size[1], "naming a preset")
-		if !strings.Contains(screen(m), "Salvar como: minha") {
+		if !strings.Contains(screen(m), "Save as: mine") {
 			t.Errorf("the name being typed is not shown at %v:\n%s", size, screen(m))
 		}
 	}
 	keys(m, "enter")
 	fits("closed preset")
-	if p, ok := saved().FindMuxPreset("minha"); !ok || !slices.Equal(p.Audio.Langs, []string{"por", "eng"}) || !p.SameSource || saved().MuxPreset != "minha" || m.mux.details {
+	if p, ok := saved().FindMuxPreset("mine"); !ok || !slices.Equal(p.Audio.Langs, []string{"por", "eng"}) || !p.SameSource || saved().MuxPreset != "mine" || m.mux.details {
 		t.Fatalf("saved %+v, %v, last used %q", p, ok, saved().MuxPreset)
 	}
-	if again := NewModel(context.Background()); again.settings.MuxPreset != "minha" {
+	if again := NewModel(context.Background()); again.settings.MuxPreset != "mine" {
 		t.Error("not remembered by the next run")
 	}
 
@@ -795,7 +795,7 @@ func TestMuxWindowPreset(t *testing.T) {
 		t.Errorf("without a preset: %+v", m.mux.rules())
 	}
 	keys(m, "left", "x")
-	if _, ok := saved().FindMuxPreset("minha"); ok || m.mux.preset != "" {
+	if _, ok := saved().FindMuxPreset("mine"); ok || m.mux.preset != "" {
 		t.Error("x did not delete the preset")
 	}
 	keys(m, "right", "x")
@@ -810,7 +810,7 @@ func TestMuxWindowJointSource(t *testing.T) {
 	var got mux.Options
 	m.muxPrepare = func(_ context.Context, opts mux.Options) (*mux.Plan, error) {
 		got = opts
-		return nil, errors.New("parou aqui")
+		return nil, errors.New("stopped here")
 	}
 	m.openMux(ModalNone, []string{"nyaa:2"}, false)
 	m.addMuxSource(muxVideo, []string{"nyaa:1"})
@@ -846,7 +846,7 @@ func TestMuxWindowJointSource(t *testing.T) {
 // episode cut differently starts unmarked, with the reason.
 func TestMuxReviewMeasuresTheSync(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("ffmpeg indisponível")
+		t.Skip("ffmpeg isn't available")
 	}
 	dir := t.TempDir()
 	videos, dubs := filepath.Join(dir, "BD"), filepath.Join(dir, "TV")
@@ -872,7 +872,7 @@ func TestMuxReviewMeasuresTheSync(t *testing.T) {
 	m.openMux(ModalNone, []string{"local:" + dubs}, false)
 	keys(m, "a")
 	m.mux.setFocus(mfAudioDelay)
-	if view := screen(m); !strings.Contains(view, "Atraso (ms): auto") || !strings.Contains(view, "Vazio: medido pelo áudio") {
+	if view := screen(m); !strings.Contains(view, "Delay (ms): auto") || !strings.Contains(view, "Empty: measured by the audio") {
 		t.Fatalf("the delay field doesn't say it is measured:\n%s", view)
 	}
 	checked(t, m, m.checkMux())
@@ -881,17 +881,17 @@ func TestMuxReviewMeasuresTheSync(t *testing.T) {
 		t.Fatalf("no review: %s\n%s", m.mux.err, screen(m))
 	}
 	one, two := v.rows[0], v.rows[1]
-	if one.off || one.sync != "+0,75 s" || !two.off || !strings.Contains(strings.Join(two.notes, " "), "os cortes são diferentes") {
+	if one.off || one.sync != "+0.75 s" || !two.off || !strings.Contains(strings.Join(two.notes, " "), "they were cut differently") {
 		t.Fatalf("rows: %+v\n%+v", one, two)
 	}
-	if view := screen(m); !strings.Contains(view, "≈ sincronia pelo áudio: +0,75 s") || !strings.Contains(view, "1 de 2 episódios") {
+	if view := screen(m); !strings.Contains(view, "≈ sync by the audio: +0.75 s") || !strings.Contains(view, "1 of 2 episodes") {
 		t.Errorf("review:\n%s", view)
 	}
 	keys(m, "down", " ")
 	if len(v.chosen()) != 2 {
 		t.Error("the episode cut differently can't be marked")
 	}
-	if view := screen(m); !strings.Contains(view, "muda entre 00:15 e 00:47") {
+	if view := screen(m); !strings.Contains(view, "changes between 00:15 and 00:47") {
 		t.Errorf("the reason isn't shown:\n%s", view)
 	}
 }

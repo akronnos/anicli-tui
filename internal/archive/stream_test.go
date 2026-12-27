@@ -44,7 +44,7 @@ type provider struct {
 func newProvider(t *testing.T, indexed bool, files ...string) *provider {
 	t.Helper()
 	if _, err := exec.LookPath("rclone"); err != nil {
-		t.Skip("rclone indisponível")
+		t.Skip("rclone isn't available")
 	}
 	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
 	p := &provider{t: t, dir: t.TempDir(), target: "web:Letra S/Show.tar.enc"}
@@ -184,12 +184,12 @@ func usePool(t *testing.T) {
 // is what takes long.
 func TestLongReadsAreASingleRequest(t *testing.T) {
 	ep1, ep2 := string(makePattern(9<<20, 3)), string(makePattern(6<<20, 4))
-	p := newProvider(t, true, "ep1.mkv", ep1, "ep2.mkv", ep2, "nota.txt", "oi")
+	p := newProvider(t, true, "ep1.mkv", ep1, "ep2.mkv", ep2, "note.txt", "hi")
 	dest := t.TempDir()
 	if res := p.mustRestore(dest, nil); res.Files != 3 || res.Partial {
 		t.Errorf("restored %+v", res)
 	}
-	if got := readTree(t, dest); got["Show/ep1.mkv"] != ep1 || got["Show/ep2.mkv"] != ep2 || got["Show/nota.txt"] != "oi" {
+	if got := readTree(t, dest); got["Show/ep1.mkv"] != ep1 || got["Show/ep2.mkv"] != ep2 || got["Show/note.txt"] != "hi" {
 		t.Errorf("restored %d files, not what was sent", len(got))
 	}
 	// The start and the end at once for the index, then the files.
@@ -238,7 +238,7 @@ func TestStreamGoesOnWhereItWasCut(t *testing.T) {
 			return false
 		}
 		if long++; long > 1 && long < 5 {
-			http.Error(w, "limite do dia", http.StatusForbidden)
+			http.Error(w, "daily limit", http.StatusForbidden)
 			return true
 		} else if long > 5 {
 			return false
@@ -252,7 +252,7 @@ func TestStreamGoesOnWhereItWasCut(t *testing.T) {
 	src := p.stream()
 	var mu sync.Mutex
 	var said []string
-	tracker := transfer.NewTracker("teste", func(s transfer.Snapshot) {
+	tracker := transfer.NewTracker("test", func(s transfer.Snapshot) {
 		mu.Lock()
 		said = append(said, s.Activity)
 		mu.Unlock()
@@ -325,7 +325,7 @@ func TestStreamWithoutItsServer(t *testing.T) {
 			return false
 		}
 		refused++
-		http.Error(w, "não", http.StatusForbidden)
+		http.Error(w, "no", http.StatusForbidden)
 		return true
 	})
 	cats := len(p.ran("cat"))
@@ -340,7 +340,7 @@ func TestStreamWithoutItsServer(t *testing.T) {
 func TestOneRcloneForAllFolders(t *testing.T) {
 	p := newProvider(t, true, "ep1.mkv", string(makePattern(30<<20, 3)))
 	whole, _ := os.ReadFile(filepath.Join(p.dir, "Letra S", "Show.tar.enc"))
-	other := []byte("de outra pasta")
+	other := []byte("of another folder")
 	if err := os.MkdirAll(filepath.Join(p.dir, "0-9", "a [b] 100%"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +392,7 @@ func TestOneRcloneForAllFolders(t *testing.T) {
 	}
 	// A file that isn't there has the daemon replaced, in case it is what it
 	// knows that is old. The other goes on through the one it has.
-	if _, err := archive.OpenRemoteStreamSource(t.Context(), "web:Letra S/nada.tar.enc", p.bin, nil, 0); err == nil {
+	if _, err := archive.OpenRemoteStreamSource(t.Context(), "web:Letra S/nothing.tar.enc", p.bin, nil, 0); err == nil {
 		t.Error("opened a file that isn't there")
 	}
 	list("web:Letra S")
@@ -430,7 +430,7 @@ func TestRemoteWithParametersInItsName(t *testing.T) {
 
 // An rclone that can't run the shared server isn't asked to each time.
 func TestSharedServerThatDoesntStart(t *testing.T) {
-	p := newProvider(t, true, "ep1.mkv", "um")
+	p := newProvider(t, true, "ep1.mkv", "one")
 	p.bin = fakeRclone(t, fmt.Sprintf("echo \"$$ $all\" >> %q\n[ \"$1\" = rcd ] && exit 1", p.calls))
 	usePool(t)
 	archive.EnableRemoteListDaemon(true)
@@ -439,7 +439,7 @@ func TestSharedServerThatDoesntStart(t *testing.T) {
 		if _, err := archive.ListRemote(t.Context(), archive.ListOptions{RemoteDir: "web:Letra S", RcloneBin: p.bin}); err != nil {
 			t.Fatal(err)
 		}
-		if got := readTree(t, func() string { d := t.TempDir(); p.mustRestore(d, nil); return d }()); got["Show/ep1.mkv"] != "um" {
+		if got := readTree(t, func() string { d := t.TempDir(); p.mustRestore(d, nil); return d }()); got["Show/ep1.mkv"] != "one" {
 			t.Errorf("restored %q", got)
 		}
 	}
@@ -556,7 +556,7 @@ func TestWholeRestoreWithoutIndexIsStreamed(t *testing.T) {
 	if got := readTree(t, dest); len(got) != 40 || got["Show/ep39.mkv"] != files[79] {
 		t.Errorf("restored %d files", len(got))
 	}
-	if _, err := p.restore(t.TempDir(), func(o *archive.RestoreOptions) { o.Password = "outra" }); err == nil {
+	if _, err := p.restore(t.TempDir(), func(o *archive.RestoreOptions) { o.Password = "another" }); err == nil {
 		t.Error("restored with another password")
 	}
 }
@@ -564,11 +564,11 @@ func TestWholeRestoreWithoutIndexIsStreamed(t *testing.T) {
 // Of a file that a container has twice, the last counts, also when the
 // destination has it already.
 func TestWholeRestoreOfAFileThatIsThereTwice(t *testing.T) {
-	p := newProvider(t, false, "ep1.mkv", "antigo", "ep2.mkv", "dois", "ep1.mkv", "novo")
+	p := newProvider(t, false, "ep1.mkv", "old", "ep2.mkv", "two", "ep1.mkv", "new")
 	dest := t.TempDir()
 	for _, there := range []int{0, 2} {
 		res := p.mustRestore(dest, nil)
-		if got := readTree(t, dest); got["Show/ep1.mkv"] != "novo" || res.Skipped != there {
+		if got := readTree(t, dest); got["Show/ep1.mkv"] != "new" || res.Skipped != there {
 			t.Errorf("restored %q, %+v", got, res)
 		}
 	}

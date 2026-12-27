@@ -48,7 +48,7 @@ func artServer(t *testing.T, fails ...string) (entries []catalog.Entry, aniList 
 	return []catalog.Entry{
 		{ID: 1, MALID: 31240, Name: reZero, Path: "Animes/Letra R", Title: "Re:ZERO", Image: srv.URL + "/rezero.jpg", Year: year(2016)},
 		{ID: 2, MALID: 2167, Name: "CLANNAD", Path: "Animes/Letra C", Title: "Clannad", Image: srv.URL + "/clannad.jpg", Year: year(2007)},
-		{ID: 3, Name: "Sem ID", Path: "Animes/Letra S", Title: "Sem ID", Image: srv.URL + "/semid.jpg"},
+		{ID: 3, Name: "No ID", Path: "Animes/Letra S", Title: "No ID", Image: srv.URL + "/semid.jpg"},
 	}, seasonstest.Serve(t, &seasons.APIURL, func(id int64) string { return fmt.Sprintf("%s/%d.png", srv.URL, id) })
 }
 
@@ -125,7 +125,7 @@ func TestOneSeasonNeedsOneCover(t *testing.T) {
 		"what is in a season is of it": {[]string{r + "/Season 2/" + reZero + "/Season 1/ep1.mkv", r + "/Season 2/Season 3/ep1.mkv"}, map[string]string{
 			reZero + "/cover.jpg": "/rezero.jpg", reZero + "/Season 2/cover.png": "/39587.png",
 		}, family},
-		"of what has no MAL ID": {[]string{"Animes/Letra S/Sem ID/Season 2/ep1.mkv"}, map[string]string{"Sem ID/cover.jpg": "/semid.jpg"}, 0},
+		"of what has no MAL ID": {[]string{"Animes/Letra S/No ID/Season 2/ep1.mkv"}, map[string]string{"No ID/cover.jpg": "/semid.jpg"}, 0},
 		"of what isn't in it":   {[]string{"Animes/Letra Z/Zero/Season 2/ep1.mkv"}, map[string]string{}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -219,7 +219,7 @@ func TestSeasonCoversOutsideTheClouds(t *testing.T) {
 
 func TestDownloadKeepsCoversThatAreThere(t *testing.T) {
 	dest := t.TempDir()
-	plan := paths.Plan{Items: []paths.PlannedItem{{RelPath: "Show/cover.jpg", IsCover: true, CoverData: []byte("nova"), Size: 4}}}
+	plan := paths.Plan{Items: []paths.PlannedItem{{RelPath: "Show/cover.jpg", IsCover: true, CoverData: []byte("new"), Size: 4}}}
 	run := func(force bool) error {
 		return transfer.DownloadLocal(t.Context(), nil, plan, transfer.LocalDownloadOptions{DestDir: dest, Force: force, Tracker: transfer.NewTracker("", nil)})
 	}
@@ -227,19 +227,19 @@ func TestDownloadKeepsCoversThatAreThere(t *testing.T) {
 		data, _ := os.ReadFile(filepath.Join(dest, "Show", name))
 		return string(data)
 	}
-	if err := run(false); err != nil || inShow("cover.jpg") != "nova" {
+	if err := run(false); err != nil || inShow("cover.jpg") != "new" {
 		t.Errorf("saved %q: %v", inShow("cover.jpg"), err)
 	}
 	if err := os.Remove(filepath.Join(dest, "Show", "cover.jpg")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dest, "Show", "Cover.PNG"), []byte("minha"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dest, "Show", "Cover.PNG"), []byte("mine"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(false); err != nil || inShow("cover.jpg") != "" || inShow("Cover.PNG") != "minha" {
+	if err := run(false); err != nil || inShow("cover.jpg") != "" || inShow("Cover.PNG") != "mine" {
 		t.Errorf("saved %q over mine: %v", inShow("cover.jpg"), err)
 	}
-	if err := run(true); err != nil || inShow("cover.jpg") != "nova" {
+	if err := run(true); err != nil || inShow("cover.jpg") != "new" {
 		t.Errorf("--force saved %q: %v", inShow("cover.jpg"), err)
 	}
 

@@ -55,7 +55,7 @@ func TestMuxSourceArgs(t *testing.T) {
 func ffmpegGen(t *testing.T, args ...string) {
 	t.Helper()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("ffmpeg indisponível")
+		t.Skip("ffmpeg isn't available")
 	}
 	out, err := exec.Command("ffmpeg", append([]string{"-nostdin", "-v", "error", "-y"}, args...)...).CombinedOutput()
 	if err != nil {
@@ -118,10 +118,10 @@ func TestMuxFileKeepsTracksInTime(t *testing.T) {
 func TestMuxFileKeepsWhatTheSourcesSay(t *testing.T) {
 	dir := t.TempDir()
 	sub, font := filepath.Join(dir, "s.ass"), filepath.Join(dir, "f.ttf")
-	if err := os.WriteFile(sub, []byte("[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,F,20\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,um\nDialogue: 0,0:00:07.00,0:00:08.00,Default,,0,0,0,,dois\n"), 0o600); err != nil {
+	if err := os.WriteFile(sub, []byte("[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,F,20\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,one\nDialogue: 0,0:00:07.00,0:00:08.00,Default,,0,0,0,,two\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(font, bytes.Repeat([]byte("fonte"), 60000), 0o600); err != nil {
+	if err := os.WriteFile(font, bytes.Repeat([]byte("source"), 60000), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	meta := filepath.Join(dir, "meta")
@@ -136,8 +136,8 @@ func TestMuxFileKeepsWhatTheSourcesSay(t *testing.T) {
 			"-metadata:s:a:0", "title="+title, "-metadata:s:a:0", "BPS=1234", "-metadata:s:s:1", "language=por",
 			"-attach", font, "-metadata:s:t", "mimetype=font/ttf", "-metadata:s:t", "filename="+title+".ttf", out)
 	}
-	gen(video, "Um")
-	gen(other, "Outro")
+	gen(video, "One")
+	gen(other, "Other")
 	out := filepath.Join(dir, "out.mkv")
 	err := MuxFile(context.Background(), "", MuxSpec{
 		Inputs: []MuxInput{{Src: video}, {Src: other}},
@@ -222,11 +222,11 @@ func TestMuxFileFailsWhenASourceDies(t *testing.T) {
 
 	out := filepath.Join(dir, "out.mkv")
 	err = MuxFile(context.Background(), "", MuxSpec{
-		Inputs:      []MuxInput{{Src: video, Name: "v.mkv"}, {Src: srv.URL + "/a.mkv", Name: "dublagem.mkv"}},
+		Inputs:      []MuxInput{{Src: video, Name: "v.mkv"}, {Src: srv.URL + "/a.mkv", Name: "dub.mkv"}},
 		Tracks:      []MuxTrack{{Kind: MuxAudio, Input: 1, Codec: "FLAC"}},
 		DurationSec: 20,
 	}, out, nil, "out.mkv", nil)
-	if !errors.Is(err, ErrMergeSource) || !strings.Contains(err.Error(), "dublagem.mkv") {
+	if !errors.Is(err, ErrMergeSource) || !strings.Contains(err.Error(), "dub.mkv") {
 		t.Fatalf("err = %v, want ErrMergeSource naming the source", err)
 	}
 	if _, serr := os.Stat(out); !os.IsNotExist(serr) {

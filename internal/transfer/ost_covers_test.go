@@ -311,8 +311,8 @@ func TestCoversOnlyForOSTs(t *testing.T) {
 		"OST/Nothing/01.mp3":    "no tags",
 		"Season 1/ep1.mkv":      "video",
 		"Audio PT-BR/01.aac":    "a dub",
-		"Clipes/STYX HELIX.mp3": string(helix),
-		"Clipes/STYX HELIX.mkv": "video",
+		"Clips/STYX HELIX.mp3":  string(helix),
+		"Clips/STYX HELIX.mkv":  "video",
 	}
 
 	// A folder of this device, wherever it is.
@@ -329,7 +329,7 @@ func TestCoversOnlyForOSTs(t *testing.T) {
 	}
 	wantCovers(t, jpegsIn(mine), want)
 	wantCovers(t, jpegsIn(dest), map[string]string{reZero + "/cover.jpg": "/rezero.jpg"})
-	if !slices.Contains(said, "Procurando capas para a OST...") {
+	if !slices.Contains(said, "Looking for covers for the OST...") {
 		t.Errorf("said %q", said)
 	}
 	store.Asked()
@@ -477,7 +477,7 @@ func TestCoversOnlyForOSTs(t *testing.T) {
 	lost := another(entries, "Zzyzx", "x")
 	lost.ID = 77 // no other has its place in the cache
 	lost.Image = "http://127.0.0.1:1/x.jpg"
-	if n, err = transfer.DownloadCoversOnly(t.Context(), nil, []string{"Animes/Letra Z/Zzyzx"}, []catalog.Entry{lost}, t.TempDir(), nil); n != 0 || err == nil || !strings.HasPrefix(err.Error(), "nenhuma capa salva: ") {
+	if n, err = transfer.DownloadCoversOnly(t.Context(), nil, []string{"Animes/Letra Z/Zzyzx"}, []catalog.Entry{lost}, t.TempDir(), nil); n != 0 || err == nil || !strings.HasPrefix(err.Error(), "no cover saved: ") {
 		t.Errorf("of one that can't be fetched: saved %d, %v", n, err)
 	}
 	// What nobody knows is told.
@@ -528,7 +528,7 @@ func TestAlbumsThatAreThereGetCovers(t *testing.T) {
 	albumstest.Serve(t, &albums.APIURL, nil)
 	dest, src := t.TempDir(), t.TempDir()
 	writeAll(t, dest, map[string]string{
-		reZero + "/OST/One/01.mp3": "there", reZero + "/OST/Mine/01.mp3": "there", reZero + "/OST/Mine/foto.png": "mine", "CLANNAD/OST/Other/01.mp3": "there",
+		reZero + "/OST/One/01.mp3": "there", reZero + "/OST/Mine/01.mp3": "there", reZero + "/OST/Mine/photo.png": "mine", "CLANNAD/OST/Other/01.mp3": "there",
 	})
 	writeAll(t, src, map[string]string{"01.mp3": "to come"})
 	coming := func(rel string) paths.PlannedItem {
@@ -584,15 +584,15 @@ func TestAlbumCoversDoNotReplacePictures(t *testing.T) {
 	if got := names(); !slices.Equal(got, []string{"01.mp3", "cover.jpg"}) {
 		t.Fatalf("there is %q", got)
 	}
-	if err := os.Rename(filepath.Join(dir, "cover.jpg"), filepath.Join(dir, "minha foto.png")); err != nil {
+	if err := os.Rename(filepath.Join(dir, "cover.jpg"), filepath.Join(dir, "my photo.png")); err != nil {
 		t.Fatal(err)
 	}
 	run(false)
-	if got := names(); !slices.Equal(got, []string{"01.mp3", "minha foto.png"}) {
+	if got := names(); !slices.Equal(got, []string{"01.mp3", "my photo.png"}) {
 		t.Errorf("again, there is %q", got)
 	}
 	run(true)
-	if got := names(); !slices.Equal(got, []string{"01.mp3", "cover.jpg", "minha foto.png"}) {
+	if got := names(); !slices.Equal(got, []string{"01.mp3", "cover.jpg", "my photo.png"}) {
 		t.Errorf("forced, there is %q", got)
 	}
 }

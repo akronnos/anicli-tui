@@ -44,7 +44,7 @@ func with(p *archive.UploadPreview, change func(*archive.UploadPreview)) *archiv
 func uploadModel(t *testing.T, w, h int, look func(ctx context.Context, jobs []queue.Job, env queue.Env) (*queue.Preview, error)) *Model {
 	t.Helper()
 	m := muxTestModel(t, w, h)
-	m.settings.DefaultRemote, m.settings.DefaultPassword = "bk:Animes", "segredo"
+	m.settings.DefaultRemote, m.settings.DefaultPassword = "bk:Animes", "secret"
 	archive.SetBackupRemotes(m.settings.Remotes())
 	t.Cleanup(func() { archive.SetBackupRemotes(nil) })
 	m.previewWith = look
@@ -73,7 +73,7 @@ func TestUploadWindowTellsWhatItWouldDo(t *testing.T) {
 	add, replace, skip := archive.IfExistsAdd, archive.IfExistsReplace, archive.IfExistsSkip
 	type says map[archive.IfExists]string
 	all := func(text string) says { return says{add: text, replace: text, skip: text} }
-	locked := errors.New("Show.tar.enc já existe no remoto e não abre com esta senha")
+	locked := errors.New("Show.tar.enc is already on the remote and can't be opened with this password")
 	for name, tc := range map[string]struct {
 		seen queue.Preview
 		big  bool
@@ -81,95 +81,95 @@ func TestUploadWindowTellsWhatItWouldDo(t *testing.T) {
 	}{
 		"a new one": {
 			queue.Preview{Uploads: []*archive.UploadPreview{ahead(12, 0, false)}}, false,
-			all("Contêiner novo em bk: Letra S/Show.tar.enc Vão todos os 12 arquivos, 12.0 GiB"),
+			all("New container on bk: Letra S/Show.tar.enc All 12 files go, 12.0 GiB"),
 		},
 		"a new one, of one file that is re-encoded": {
 			queue.Preview{Uploads: []*archive.UploadPreview{ahead(1, 0, false)}}, true,
-			all("Contêiner novo em bk: Letra S/Show.tar.enc Vai 1 arquivo, até 1.0 GiB"),
+			all("New container on bk: Letra S/Show.tar.enc 1 file goes, up to 1.0 GiB"),
 		},
 		"some are there": {
 			queue.Preview{Uploads: []*archive.UploadPreview{with(ahead(12, 4, true), func(p *archive.UploadPreview) { p.Changed, p.Lost = 1, 3 })}}, false,
 			says{
-				add:     "Já existe em bk: Letra S/Show.tar.enc Vão 4 de 12 arquivos, 4.0 GiB. 1 deles já está lá com outro tamanho",
-				replace: "! Vão todos os 12 arquivos, 12.0 GiB, no lugar do que está lá: 3 arquivos que só existem lá se perdem",
-				skip:    "Nada será enviado. Lá faltam 4 de 12 arquivos, 4.0 GiB",
+				add:     "Exists already on bk: Letra S/Show.tar.enc 4 of 12 files go, 4.0 GiB. 1 is there with another size",
+				replace: "! All 12 files go, 12.0 GiB, in place of what is there: 3 files that are only there are lost",
+				skip:    "Nothing will be sent. It lacks 4 of 12 files, 4.0 GiB",
 			},
 		},
 		"one is missing": {
 			queue.Preview{Uploads: []*archive.UploadPreview{with(ahead(12, 1, true), func(p *archive.UploadPreview) { p.Lost = 1 })}}, false,
 			says{
-				add:     "Vai 1 de 12 arquivos, 1.0 GiB",
-				replace: "1 arquivo que só existe lá se perde",
-				skip:    "Lá falta 1 de 12 arquivos, 1.0 GiB",
+				add:     "1 of 12 files goes, 1.0 GiB",
+				replace: "1 file that is only there is lost",
+				skip:    "It lacks 1 of 12 files, 1.0 GiB",
 			},
 		},
 		"all are there": {
 			queue.Preview{Uploads: []*archive.UploadPreview{ahead(12, 0, true)}}, false,
 			says{
-				add:     "✓ Nada a enviar: os 12 arquivos já estão lá",
-				replace: "Vão todos os 12 arquivos, 12.0 GiB, no lugar do que está lá. Nada se perde",
-				skip:    "Letra S/Show.tar.enc Nada será enviado",
+				add:     "✓ Nothing to send: the 12 files are there already",
+				replace: "All 12 files go, 12.0 GiB, in place of what is there. Nothing is lost",
+				skip:    "Letra S/Show.tar.enc Nothing will be sent",
 			},
 		},
 		"the only one is there": {
 			queue.Preview{Uploads: []*archive.UploadPreview{ahead(1, 0, true)}}, false,
-			says{add: "✓ Nada a enviar: o arquivo já está lá"},
+			says{add: "✓ Nothing to send: the file is there already"},
 		},
 		"another release is there": {
 			queue.Preview{Uploads: []*archive.UploadPreview{with(ahead(12, 12, true), func(p *archive.UploadPreview) { p.Lost = 24 })}}, false,
 			says{
-				add:     "Vão todos os 12 arquivos, 12.0 GiB. Nenhum deles está lá, só 24 outros",
-				replace: "24 arquivos que só existem lá se perdem",
-				skip:    "Nada será enviado. Lá não há nenhum destes 12 arquivos",
+				add:     "All 12 files go, 12.0 GiB. None of them is there, only 24 others",
+				replace: "24 files that are only there are lost",
+				skip:    "Nothing will be sent. None of these 12 files is there",
 			},
 		},
 		"only a cover is there": {
 			queue.Preview{Uploads: []*archive.UploadPreview{ahead(2, 2, true)}}, false,
-			says{add: "Vão os 2 arquivos, 2.0 GiB. Nenhum deles está lá ╰"},
+			says{add: "Both files go, 2.0 GiB. None of them is there ╰"},
 		},
 		"an episode more": {
 			queue.Preview{Uploads: []*archive.UploadPreview{with(ahead(1, 1, true), func(p *archive.UploadPreview) { p.Lost = 12 })}}, false,
 			says{
-				add:     "Vai 1 arquivo, 1.0 GiB. Lá há 12 outros",
-				replace: "! Vai 1 arquivo, 1.0 GiB, no lugar do que está lá: 12 arquivos que só existem lá se perdem",
-				skip:    "Nada será enviado. O arquivo não está lá",
+				add:     "1 file goes, 1.0 GiB. There it has 12 others",
+				replace: "! 1 file goes, 1.0 GiB, in place of what is there: 12 files that are only there are lost",
+				skip:    "Nothing will be sent. The file isn't there",
 			},
 		},
 		"empty folders": {
 			queue.Preview{Uploads: []*archive.UploadPreview{with(ahead(3, 0, true), func(p *archive.UploadPreview) { p.Lacks.Folders = 2 })}}, false,
-			says{add: "Vão só 2 pastas vazias"},
+			says{add: "Only 2 empty folders go"},
 		},
 		"another password": {
 			queue.Preview{Uploads: []*archive.UploadPreview{with(ahead(12, 0, true), func(p *archive.UploadPreview) { p.Unread = locked })}}, false,
 			says{
-				add:     "Já existe em bk: Letra S/Show.tar.enc ✗ Show.tar.enc já existe no remoto e não abre com esta senha",
-				replace: "no lugar do que está lá, e não deu para ver o que se perde",
-				skip:    "Letra S/Show.tar.enc Nada será enviado",
+				add:     "Exists already on bk: Letra S/Show.tar.enc ✗ Show.tar.enc is already on the remote and can't be opened with this password",
+				replace: "in place of what is there, and what is lost couldn't be seen",
+				skip:    "Letra S/Show.tar.enc Nothing will be sent",
 			},
 		},
 		"no room": {
-			queue.Preview{Uploads: []*archive.UploadPreview{ahead(12, 0, false)}, NoRoom: map[archive.IfExists]string{add: "em bk: o envio tem 12.0 GiB e há 5 B livres"}}, false,
-			says{add: "Vão todos os 12 arquivos, 12.0 GiB ✗ Não cabe em bk: o envio tem 12.0 GiB e há 5 B livres"},
+			queue.Preview{Uploads: []*archive.UploadPreview{ahead(12, 0, false)}, NoRoom: map[archive.IfExists]string{add: "on bk: the upload has 12.0 GiB, and there are 5 B free"}}, false,
+			says{add: "All 12 files go, 12.0 GiB ✗ Doesn't fit on bk: the upload has 12.0 GiB, and there are 5 B free"},
 		},
 		"what can't be sent": {
-			queue.Preview{Failed: []error{errors.New("nenhum arquivo encontrado")}}, false,
-			all("✗ Não dá para enviar: nenhum arquivo encontrado"),
+			queue.Preview{Failed: []error{errors.New("no file found")}}, false,
+			all("✗ Can't be sent: no file found"),
 		},
 		"several": {
 			queue.Preview{Uploads: []*archive.UploadPreview{ahead(12, 4, true), ahead(3, 0, false), ahead(5, 0, false)}}, false,
 			says{
-				add:     "3 contêineres: 2 novos e 1 que já existe Vão 12 de 20 arquivos, 12.0 GiB",
-				replace: "Vão todos os 20 arquivos, 20.0 GiB, no lugar do que está lá. Nada se perde",
-				skip:    "Vão 8 de 20 arquivos, 8.0 GiB, só dos que ainda não existem",
+				add:     "3 containers: 2 new and 1 that exists already 12 of 20 files go, 12.0 GiB",
+				replace: "All 20 files go, 20.0 GiB, in place of what is there. Nothing is lost",
+				skip:    "8 of 20 files go, 8.0 GiB, only of those that don't exist yet",
 			},
 		},
 		"several, all of them there": {
 			queue.Preview{Uploads: []*archive.UploadPreview{ahead(12, 0, true), ahead(3, 0, true)}}, false,
-			says{add: "2 contêineres: já existem todos ✓ Nada a enviar: os 15 arquivos já estão lá"},
+			says{add: "2 containers: all exist already ✓ Nothing to send: the 15 files are there already"},
 		},
 		"several, with one that opens with another password, and one that isn't there": {
-			queue.Preview{Uploads: []*archive.UploadPreview{ahead(3, 0, false), with(ahead(12, 0, true), func(p *archive.UploadPreview) { p.Unread = locked })}, Failed: []error{errors.New("sumiu")}}, false,
-			says{add: "! Vão 3 de 15 arquivos, 3.0 GiB. 1 não dá para completar: Show.tar.enc já existe no remoto e não abre com esta senha ✗ 1 não dá para enviar: sumiu"},
+			queue.Preview{Uploads: []*archive.UploadPreview{ahead(3, 0, false), with(ahead(12, 0, true), func(p *archive.UploadPreview) { p.Unread = locked })}, Failed: []error{errors.New("it is gone")}}, false,
+			says{add: "! 3 of 15 files go, 3.0 GiB. 1 can't be completed: Show.tar.enc is already on the remote and can't be opened with this password ✗ 1 can't be sent: it is gone"},
 		},
 	} {
 		m := uploadModel(t, 42, 60, func(context.Context, []queue.Job, queue.Env) (*queue.Preview, error) { return &tc.seen, nil })
@@ -195,11 +195,11 @@ func TestUploadWindowNamesTheRemotes(t *testing.T) {
 	})
 	m.settings.ExtraRemotes = []string{"hd:Backup", "extra:Animes"}
 	found(t, m, sized(m))
-	if v := flat(m); !strings.Contains(v, "Já existe em bk e hd: Letra S/Show.tar.enc Vai 1 de 3 arquivos, 1.0 GiB. Vai para extra") {
+	if v := flat(m); !strings.Contains(v, "Exists already on bk and hd: Letra S/Show.tar.enc 1 of 3 files goes, 1.0 GiB. Goes to extra") {
 		t.Errorf("to another remote:\n%s", screen(m))
 	}
 	seen.Lacks.Target = "hd:Backup/Letra S/Show.part3.tar.enc"
-	if v := flat(m); strings.Contains(v, "Vai para") {
+	if v := flat(m); strings.Contains(v, "p goesara") {
 		t.Errorf("to one that it is on:\n%s", screen(m))
 	}
 }
@@ -240,17 +240,17 @@ func TestUploadWindowLooksAgain(t *testing.T) {
 		}
 	}
 	none("before the size is known", keys(m, "tab"))
-	if v := flat(m); !strings.Contains(v, "Vendo o que já está lá") {
+	if v := flat(m); !strings.Contains(v, "Looking at what is there already") {
 		t.Errorf("nothing tells that it is being looked up:\n%s", screen(m))
 	}
 	keys(m, "shift+tab")
 
 	found(t, m, sized(m))
 	a := last()
-	if j := a.jobs[0]; len(a.jobs) != 1 || j.Kind != queue.Stream || !slices.Equal(j.Targets, []string{"Animes/Letra S/Show"}) || j.RemoteDir != "bk:Animes" || j.RemoteChosen || a.env.Password != "segredo" {
+	if j := a.jobs[0]; len(a.jobs) != 1 || j.Kind != queue.Stream || !slices.Equal(j.Targets, []string{"Animes/Letra S/Show"}) || j.RemoteDir != "bk:Animes" || j.RemoteChosen || a.env.Password != "secret" {
 		t.Errorf("asked for %+v with %q", j, a.env.Password)
 	}
-	if !strings.Contains(flat(m), "Vão 4 de 12 arquivos") || m.isAnimating() {
+	if !strings.Contains(flat(m), "4 of 12 files go") || m.isAnimating() {
 		t.Errorf("found, animated %v:\n%s", m.isAnimating(), screen(m))
 	}
 	none("nothing changed", keys(m, "tab"))
@@ -261,7 +261,7 @@ func TestUploadWindowLooksAgain(t *testing.T) {
 	for _, k := range "Out" {
 		cmds = append(cmds, keys(m, string(k)))
 	}
-	if v := flat(m); !strings.Contains(v, "Vendo o que já está lá") || !m.isAnimating() {
+	if v := flat(m); !strings.Contains(v, "Looking at what is there already") || !m.isAnimating() {
 		t.Errorf("while it is typed:\n%s", screen(m))
 	}
 	for i, cmd := range cmds {
@@ -279,7 +279,7 @@ func TestUploadWindowLooksAgain(t *testing.T) {
 	if j := last().jobs[0]; j.Container != "Out" {
 		t.Errorf("asked for %q", j.Container)
 	}
-	if !strings.Contains(flat(m), "Contêiner novo") {
+	if !strings.Contains(flat(m), "New container") {
 		t.Errorf("under the name:\n%s", screen(m))
 	}
 
@@ -310,7 +310,7 @@ func TestUploadWindowLooksAgain(t *testing.T) {
 		t.Fatalf("the first goes on: %v, %v, %v", ok, one.ctx.Err(), two.ctx.Err())
 	}
 	m.Update(msg)
-	if v := flat(m); !strings.Contains(v, "Vendo o que já está lá") {
+	if v := flat(m); !strings.Contains(v, "Looking at what is there already") {
 		t.Errorf("the one that was given up is told:\n%s", screen(m))
 	}
 	keys(m, "esc")
@@ -325,64 +325,66 @@ func TestUploadWindowLooksAgain(t *testing.T) {
 // What the window tells stays on screen on a phone, with the keyboard open and
 // whatever is in focus, and so does the row in focus.
 func TestUploadWindowOnNarrowScreens(t *testing.T) {
-	long := with(ahead(24, 7, true), func(p *archive.UploadPreview) {
-		p.Name = "Re_Zero_kara_Hajimeru_Isekai_Seikatsu_-_Hyouketsu_no_Kizuna.tar.enc"
-		p.Place = "bk:Animes/Letra R/" + p.Name
-		p.Changed, p.Lost = 2, 3
-	})
-	for name, seen := range map[string]queue.Preview{
-		"new":     {Uploads: []*archive.UploadPreview{ahead(12, 0, false)}},
-		"long":    {Uploads: []*archive.UploadPreview{long}},
-		"no room": {Uploads: []*archive.UploadPreview{long}, NoRoom: map[archive.IfExists]string{archive.IfExistsAdd: "em bk: o envio tem 7.0 GiB e há 5 B livres; esvaziar a lixeira dele (1.0 TiB) basta, ou abra espaço nele ou envie para outro remoto"}},
-	} {
-		for _, size := range [][2]int{{36, 14}, {36, 20}, {42, 21}, {42, 37}, {100, 30}} {
-			m := uploadModel(t, size[0], size[1], func(context.Context, []queue.Job, queue.Env) (*queue.Preview, error) { return &seen, nil })
-			if name != "new" {
-				m.settings.ExtraRemotes = []string{"ex:Animes"}
-			}
-			found(t, m, sized(m))
-			_, _, _, last := m.streamExtraFocusIndices()
-			for focus := 0; focus <= last; focus++ {
-				view := m.View()
-				assertFits(t, view, size[0], size[1], name)
-				if cut := cutTexts(t, screen(m)); size[0] < 50 && len(cut) > 0 {
-					t.Errorf("%s at %v cuts %q", name, size, cut)
+	inEveryLanguage(t, func(t *testing.T) {
+		long := with(ahead(24, 7, true), func(p *archive.UploadPreview) {
+			p.Name = "Re_Zero_kara_Hajimeru_Isekai_Seikatsu_-_Hyouketsu_no_Kizuna.tar.enc"
+			p.Place = "bk:Animes/Letra R/" + p.Name
+			p.Changed, p.Lost = 2, 3
+		})
+		for name, seen := range map[string]queue.Preview{
+			"new":     {Uploads: []*archive.UploadPreview{ahead(12, 0, false)}},
+			"long":    {Uploads: []*archive.UploadPreview{long}},
+			"no room": {Uploads: []*archive.UploadPreview{long}, NoRoom: map[archive.IfExists]string{archive.IfExistsAdd: "on bk: the upload has 7.0 GiB, and there are 5 B free; emptying its trash (1.0 TiB) is enough, or make room on it, or send to another remote"}},
+		} {
+			for _, size := range [][2]int{{36, 14}, {36, 20}, {42, 21}, {42, 37}, {100, 30}} {
+				m := uploadModel(t, size[0], size[1], func(context.Context, []queue.Job, queue.Env) (*queue.Preview, error) { return &seen, nil })
+				if name != "new" {
+					m.settings.ExtraRemotes = []string{"ex:Animes"}
 				}
-				v := flat(m)
-				if !strings.Contains(v, "› ") {
-					t.Errorf("%s at %v: row %d is out of sight\n%s", name, size, focus, screen(m))
-				}
-				for _, want := range map[string][]string{
-					"new":     {"Contêiner novo em bk:", "Vão todos os 12 arquivos, 12.0 GiB"},
-					"long":    {"Já existe em bk:", "Vão 7 de 24 arquivos, 7.0 GiB"},
-					"no room": {"Já existe em bk:", "Vão 7 de 24 arquivos, 7.0 GiB", "✗ Não cabe"},
-				}[name] {
-					if size[1] >= 20 && !strings.Contains(v, want) {
+				found(t, m, sized(m))
+				_, _, _, last := m.streamExtraFocusIndices()
+				for focus := 0; focus <= last; focus++ {
+					view := m.View()
+					assertFits(t, view, size[0], size[1], name)
+					if cut := cutTexts(t, screen(m)); size[0] < 50 && len(cut) > 0 {
+						t.Errorf("%s at %v cuts %q", name, size, cut)
+					}
+					v := flat(m)
+					if !strings.Contains(v, "› ") {
+						t.Errorf("%s at %v: row %d is out of sight\n%s", name, size, focus, screen(m))
+					}
+					for _, want := range map[string][]string{
+						"new":     {"New container on bk:", "All 12 files go, 12.0 GiB"},
+						"long":    {"Exists already on bk:", "7 of 24 files go, 7.0 GiB"},
+						"no room": {"Exists already on bk:", "7 of 24 files go, 7.0 GiB", "✗ Doesn't fit"},
+					}[name] {
+						if size[1] >= 20 && inEnglish() && !strings.Contains(v, want) {
+							t.Errorf("%s at %v, row %d: want %q in\n%s", name, size, focus, want, screen(m))
+						}
+					}
+					// What is typed is on the screen with what it is for.
+					want := map[int]string{0: "(optional): > ", 1: "folder): > bk:Animes", 2: "default): > "}[focus]
+					if hint := m.destinationHint(m.streamRemoteIn); focus == 1 && hint != "" {
+						want = hint
+					}
+					if size[0] < 50 && inEnglish() && !strings.Contains(v, want) {
 						t.Errorf("%s at %v, row %d: want %q in\n%s", name, size, focus, want, screen(m))
 					}
+					if name == "long" && size == [2]int{42, 37} && (!strings.Contains(v, "…/Re_Zero") || strings.Contains(v, "Letra R")) {
+						t.Errorf("at %v, row %d: the name isn't short\n%s", size, focus, screen(m))
+					}
+					if want := "or send to another remote"; name == "no room" && focus == last && size[0] >= 42 && !strings.Contains(v, want) {
+						t.Errorf("at %v, with the last row: want %q in\n%s", size, want, screen(m))
+					}
+					if want := "Hyouketsu_no_Kizuna.tar.enc"; name == "long" && focus == last && size[0] >= 42 && !strings.Contains(strings.ReplaceAll(v, " ", ""), want) {
+						t.Errorf("at %v, with the last row: want %q in\n%s", size, want, screen(m))
+					}
+					keys(m, "tab")
 				}
-				// What is typed is on the screen with what it is for.
-				want := map[int]string{0: "(opcional): > ", 1: "pasta): > bk:Animes", 2: "padrão): > "}[focus]
-				if hint := m.destinationHint(m.streamRemoteIn); focus == 1 && hint != "" {
-					want = hint
-				}
-				if size[0] < 50 && !strings.Contains(v, want) {
-					t.Errorf("%s at %v, row %d: want %q in\n%s", name, size, focus, want, screen(m))
-				}
-				if name == "long" && size == [2]int{42, 37} && (!strings.Contains(v, "…/Re_Zero") || strings.Contains(v, "Letra R")) {
-					t.Errorf("at %v, row %d: the name isn't short\n%s", size, focus, screen(m))
-				}
-				if want := "ou envie para outro remoto"; name == "no room" && focus == last && size[0] >= 42 && !strings.Contains(v, want) {
-					t.Errorf("at %v, with the last row: want %q in\n%s", size, want, screen(m))
-				}
-				if want := "Hyouketsu_no_Kizuna.tar.enc"; name == "long" && focus == last && size[0] >= 42 && !strings.Contains(strings.ReplaceAll(v, " ", ""), want) {
-					t.Errorf("at %v, with the last row: want %q in\n%s", size, want, screen(m))
-				}
-				keys(m, "tab")
+				m.modal = ModalNone
 			}
-			m.modal = ModalNone
 		}
-	}
+	})
 }
 
 // Before one takes the place of another, what is known of it is said.
@@ -391,16 +393,16 @@ func TestReplaceTellsWhatIsLost(t *testing.T) {
 		seen queue.Preview
 		want string
 	}{
-		"something":        {queue.Preview{Uploads: []*archive.UploadPreview{with(ahead(3, 1, true), func(p *archive.UploadPreview) { p.Lost = 2 })}}, "2 arquivos só existem no que já está no remoto, e se perdem."},
-		"nothing":          {queue.Preview{Uploads: []*archive.UploadPreview{ahead(3, 1, true)}}, "que tem todos os arquivos dele."},
-		"none is there":    {queue.Preview{Uploads: []*archive.UploadPreview{ahead(3, 0, false)}}, "Ainda não há nada no remoto que este envio substitua."},
-		"it can't be read": {queue.Preview{Uploads: []*archive.UploadPreview{with(ahead(3, 0, true), func(p *archive.UploadPreview) { p.Unread = errors.New("x") })}}, "O que só existe lá se perde."},
+		"something":        {queue.Preview{Uploads: []*archive.UploadPreview{with(ahead(3, 1, true), func(p *archive.UploadPreview) { p.Lost = 2 })}}, "2 files are only in what is on the remote, and are lost."},
+		"nothing":          {queue.Preview{Uploads: []*archive.UploadPreview{ahead(3, 1, true)}}, "which has all of its files."},
+		"none is there":    {queue.Preview{Uploads: []*archive.UploadPreview{ahead(3, 0, false)}}, "There is nothing on the remote yet for this upload to replace."},
+		"it can't be read": {queue.Preview{Uploads: []*archive.UploadPreview{with(ahead(3, 0, true), func(p *archive.UploadPreview) { p.Unread = errors.New("x") })}}, "What is only there is lost."},
 	} {
 		m := uploadModel(t, 42, 40, func(context.Context, []queue.Job, queue.Env) (*queue.Preview, error) { return &tc.seen, nil })
 		cmd := sized(m)
 		m.streamIfExists = archive.IfExistsReplace
 		keys(m, "enter") // it doesn't wait for what is being looked up
-		if m.modal != ModalConfirm || !strings.Contains(flat(m), "O que só existe lá se perde.") {
+		if m.modal != ModalConfirm || !strings.Contains(flat(m), "What is only there is lost.") {
 			t.Errorf("%s, not known yet:\n%s", name, screen(m))
 		}
 		keys(m, "esc")
@@ -416,12 +418,12 @@ func TestReplaceTellsWhatIsLost(t *testing.T) {
 // From the disk to a remote, with nothing made up.
 func TestUploadWindowLooksAtTheRemote(t *testing.T) {
 	if _, err := exec.LookPath("rclone"); err != nil {
-		t.Skip("rclone indisponível")
+		t.Skip("rclone isn't available")
 	}
 	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
 	m := muxTestModel(t, 42, 40)
 	remote, show := t.TempDir(), filepath.Join(t.TempDir(), "Show")
-	m.settings.DefaultRemote, m.settings.DefaultPassword = ":local:"+remote, "segredo"
+	m.settings.DefaultRemote, m.settings.DefaultPassword = ":local:"+remote, "secret"
 	t.Cleanup(func() { archive.SetBackupRemotes(nil) })
 	put := func(name string) {
 		if err := os.MkdirAll(show, 0o755); err != nil {
@@ -442,7 +444,7 @@ func TestUploadWindowLooksAtTheRemote(t *testing.T) {
 		return flat(m)
 	}
 	put("ep1.mkv")
-	if v := look(); !strings.Contains(v, "Contêiner novo em ") || !strings.Contains(v, "Vai 1 arquivo, 7 B") {
+	if v := look(); !strings.Contains(v, "New container on ") || !strings.Contains(v, "1 file goes, 7 B") {
 		t.Errorf("a new one:\n%s", screen(m))
 	}
 	keys(m, "enter")
@@ -453,7 +455,7 @@ func TestUploadWindowLooksAtTheRemote(t *testing.T) {
 		t.Fatal(s.Err)
 	}
 	put("ep2.mkv")
-	if v := look(); !strings.Contains(v, "Já existe em ") || !strings.Contains(v, "Vai 1 de 2 arquivos, 7 B") {
+	if v := look(); !strings.Contains(v, "Exists already on ") || !strings.Contains(v, "1 of 2 files goes, 7 B") {
 		t.Errorf("one that is there:\n%s", screen(m))
 	}
 }

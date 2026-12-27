@@ -1,6 +1,8 @@
 package catalog
 
 import (
+	"anicli-tui/internal/i18n"
+
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -86,15 +88,15 @@ func TestFilterPicks(t *testing.T) {
 		{Filter{Genres: []string{"Drama"}}, "Frieren Air", "Drama"},
 		{Filter{Genres: []string{"Drama", "Romance"}}, "Air", "Drama · Romance"},
 		{Filter{Studios: []string{"Madhouse"}}, "Frieren Paprika", "Madhouse"},
-		{Filter{Studios: []string{"Madhouse", "Kyoto Animation"}, Types: []string{"TV"}}, "Frieren K-On Air", "Madhouse ou Kyoto Animation · TV"},
-		{Filter{Types: []string{"Movie"}}, "Paprika", "Filme"},
-		{Filter{Years: []Years{{2000, 2009}}}, "Paprika K-On Air", "2000 a 2009"},
-		{Filter{Years: []Years{{2005, 2005}, {2020, 2029}}}, "Frieren Air", "2005 ou 2020 a 2029"},
-		{Filter{Score: 7.9}, "Frieren Paprika K-On", "nota 7.9 ou mais"},
-		{Filter{Order: ByScore}, "Frieren Paprika K-On Air Unknown", "por nota"},
-		{Filter{Order: ByYear}, "Frieren K-On Paprika Air Unknown", "por ano"},
-		{Filter{Order: ByFame, Types: []string{"TV"}}, "Frieren K-On Air", "TV · por popularidade"},
-		{Filter{Order: ByFame}, "Frieren K-On Paprika Air Unknown", "por popularidade"},
+		{Filter{Studios: []string{"Madhouse", "Kyoto Animation"}, Types: []string{"TV"}}, "Frieren K-On Air", "Madhouse or Kyoto Animation · TV"},
+		{Filter{Types: []string{"Movie"}}, "Paprika", "Movie"},
+		{Filter{Years: []Years{{2000, 2009}}}, "Paprika K-On Air", "2000 to 2009"},
+		{Filter{Years: []Years{{2005, 2005}, {2020, 2029}}}, "Frieren Air", "2005 or 2020 to 2029"},
+		{Filter{Score: 7.9}, "Frieren Paprika K-On", "score 7.9 or more"},
+		{Filter{Order: ByScore}, "Frieren Paprika K-On Air Unknown", "by score"},
+		{Filter{Order: ByYear}, "Frieren K-On Paprika Air Unknown", "by year"},
+		{Filter{Order: ByFame, Types: []string{"TV"}}, "Frieren K-On Air", "TV · by popularity"},
+		{Filter{Order: ByFame}, "Frieren K-On Paprika Air Unknown", "by popularity"},
 		{Filter{Genres: []string{"Mecha"}}, "", "Mecha"},
 	} {
 		if got := names(c.f.Pick(es)); got != c.want {
@@ -128,11 +130,11 @@ func TestFilterChoices(t *testing.T) {
 		on   string
 		want string // before
 	}{
-		{Genre, "Drama", "Drama:2 A New Theme:1 Aventura:1 Comédia:1 Escola:1 Ficção científica:1 Música:1 Psicológico:1 Romance:1 Shounen:1 Suspense:1"},
+		{Genre, "Drama", "Drama:2 Adventure:1 A New Theme:1 Comedy:1 Music:1 Psychological:1 Romance:1 School:1 Sci-Fi:1 Shounen:1 Suspense:1"},
 		{Studio, "Kyoto Animation", "Kyoto Animation:1 Madhouse:1"},
 		{Type, "TV", "TV:1"},
-		{Year, "2000-2009", "2000 a 2009:1 2005:1"},
-		{Score, "7", "9 ou mais:0 8.5 ou mais:0 8 ou mais:0 7.5 ou mais:0 7 ou mais:1 6.5 ou mais:1 6 ou mais:1 5 ou mais:1"},
+		{Year, "2000-2009", "2000 to 2009:1 2005:1"},
+		{Score, "7", "9 or more:0 8.5 or more:0 8 or more:0 7.5 or more:0 7 or more:1 6.5 or more:1 6 or more:1 5 or more:1"},
 	} {
 		if got := show(f, c.k); got != c.want {
 			t.Errorf("%s lists %q, want %q", c.k, got, c.want)
@@ -149,22 +151,22 @@ func TestFilterChoices(t *testing.T) {
 	if got := show(Filter{Studios: []string{"Madhouse"}}, Studio); got != "Kyoto Animation:2 *Madhouse:2" {
 		t.Errorf("another studio can't be added: %q", got)
 	}
-	if got := show(Filter{Types: []string{"TV"}}, Type); got != "*TV:3 Filme:1" {
+	if got := show(Filter{Types: []string{"TV"}}, Type); got != "*TV:3 Movie:1" {
 		t.Errorf("nor another type: %q", got)
 	}
-	if got := show(Filter{Years: []Years{{2023, 2023}}}, Year); got != "2020 a 2029:1 2000 a 2009:3 *2023:1 2009:1 2006:1 2005:1" {
+	if got := show(Filter{Years: []Years{{2023, 2023}}}, Year); got != "2020 to 2029:1 2000 to 2009:3 *2023:1 2009:1 2006:1 2005:1" {
 		t.Errorf("nor another year: %q", got)
 	}
-	if got := show(Filter{Score: 9}, Score); !strings.HasPrefix(got, "*9 ou mais:1 8.5 ou mais:1 8 ou mais:2 ") {
+	if got := show(Filter{Score: 9}, Score); !strings.HasPrefix(got, "*9 or more:1 8.5 or more:1 8 or more:2 ") {
 		t.Errorf("nor a lower score: %q", got)
 	}
 	if got := show(Filter{Genres: []string{"Mecha"}, Studios: []string{"Gone"}}, Studio); got != "*Gone:0" {
 		t.Errorf("what is asked for vanished: %q", got)
 	}
-	if got := show(Filter{Order: ByYear}, Sorting); got != "Título:0 Nota:0 *Mais novos:0 Mais populares no MyAnimeList:0" {
+	if got := show(Filter{Order: ByYear}, Sorting); got != "Title:0 Score:0 *Newest:0 Most popular on MyAnimeList:0" {
 		t.Errorf("orders %q", got)
 	}
-	for k, want := range map[Kind]string{Genre: "Drama", Studio: "Kyoto Animation", Type: "TV", Year: "2000 a 2009", Score: "7 ou mais", Sorting: "Título"} {
+	for k, want := range map[Kind]string{Genre: "Drama", Studio: "Kyoto Animation", Type: "TV", Year: "2000 to 2009", Score: "7 or more", Sorting: "Title"} {
 		if got := f.Asked(k); got != want {
 			t.Errorf("%s says %q, want %q", k, got, want)
 		}
@@ -190,7 +192,7 @@ func TestParseWhatAFilterAsksFor(t *testing.T) {
 			t.Errorf("genre %q is %q, %v", in, got, ok)
 		}
 	}
-	for in, want := range map[string]string{"filme": "Movie", "movie": "Movie", "tv": "TV", "ona": "ONA", "especial": "Special", "especial de tv": "TV Special", "xyz": "", "": ""} {
+	for in, want := range map[string]string{"movie": "Movie", "tv": "TV", "ona": "ONA", "special": "Special", "tv special": "TV Special", "xyz": "", "": ""} {
 		if got, ok := ParseType(in); got != want || ok != (want != "") {
 			t.Errorf("type %q is %q, %v", in, got, ok)
 		}
@@ -200,9 +202,11 @@ func TestParseWhatAFilterAsksFor(t *testing.T) {
 			t.Errorf("years %q are %v, %v", in, got, err)
 		}
 	}
-	for g, pt := range genreNames { // each has one name, and is found by it
-		if got, ok := ParseGenre(pt); !ok || got != g {
-			t.Errorf("%q finds %q, not %q", pt, got, g)
+	for _, g := range genreNames { // each is found by its name in any language
+		for _, lang := range i18n.Langs {
+			if got, ok := ParseGenre(i18n.In(lang, g)); !ok || got != string(g) {
+				t.Errorf("%q finds %q, not %q", i18n.In(lang, g), got, g)
+			}
 		}
 	}
 }

@@ -459,7 +459,7 @@ func TestResolveEncryptedArchiveEntriesAndSeek(t *testing.T) {
 	buildArchive(t, arch, "pw", names, data)
 
 	target := "remote:" + arch + "|Show/Season 1"
-	if _, err := Resolve(context.Background(), []string{target}, ResolveOptions{}); err == nil || !strings.Contains(err.Error(), "senha") {
+	if _, err := Resolve(context.Background(), []string{target}, ResolveOptions{}); err == nil || !strings.Contains(err.Error(), "password") {
 		t.Fatalf("expected a password error, got %v", err)
 	}
 	var indexed *archive.ArchiveIndex
@@ -685,7 +685,7 @@ func TestResolveTorrentOnASmallDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	why := "Show - 02.mkv não cabe em " + opts.TempDir + ": são 390.6 KiB e há 293.0 KiB livres"
+	why := "Show - 02.mkv doesn't fit in " + opts.TempDir + ": it takes 390.6 KiB, and there are 293.0 KiB free"
 	if len(lib.Warnings) != 1 || lib.Warnings[0] != why {
 		t.Errorf("warnings: %q, want %q", lib.Warnings, why)
 	}
@@ -745,11 +745,11 @@ func TestLauncherDetectionCommandsAndLaunch(t *testing.T) {
 	if l, err := ResolveLauncher("none"); err != nil || l.Enabled() {
 		t.Fatalf("none must disable launching: %+v %v", l, err)
 	}
-	l, err = ResolveLauncher(`mpv --fs "--title=Meu Anime"`)
+	l, err = ResolveLauncher(`mpv --fs "--title=My Anime"`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := l.ExpandArgs("U", "M", "T"); strings.Join(got, "|") != "--fs|--title=Meu Anime|U" {
+	if got := l.ExpandArgs("U", "M", "T"); strings.Join(got, "|") != "--fs|--title=My Anime|U" {
 		t.Fatalf("args = %q", got)
 	}
 	l, err = ResolveLauncher("vlc --meta-title={title} {url} --play-and-exit")
@@ -759,10 +759,10 @@ func TestLauncherDetectionCommandsAndLaunch(t *testing.T) {
 	if got := l.ExpandArgs("U", "M", "T"); strings.Join(got, "|") != "--meta-title=T|U|--play-and-exit" {
 		t.Fatalf("template args = %q", got)
 	}
-	if _, err := ResolveLauncher("nao-existe-player"); err == nil {
+	if _, err := ResolveLauncher("no-such-player"); err == nil {
 		t.Fatalf("expected an error for a missing player")
 	}
-	if _, err := splitCommand(`mpv "aberto`); err == nil {
+	if _, err := splitCommand(`mpv "open`); err == nil {
 		t.Fatalf("expected an error for an unclosed quote")
 	}
 
@@ -803,7 +803,7 @@ func TestNeedsForAndClassify(t *testing.T) {
 		"gdrive:Backup/Show.tar.enc",
 		"gdrive:Videos/ep.mkv",
 		"nyaa:123456",
-		"# comentário",
+		"# comment",
 		"",
 	})
 	if len(n.Anitsu) != 2 || !n.Password || !n.Torrent {
@@ -812,7 +812,7 @@ func TestNeedsForAndClassify(t *testing.T) {
 	if n := NeedsFor([]string{vid, "gdrive:Videos", "Letra R/Re:Zero"}); len(n.Anitsu) != 1 || n.Password || n.Torrent {
 		t.Fatalf("only the Anitsu path needs a client: %+v", n)
 	}
-	c := classify("remote:gdrive:Backup/A.tar.enc|Show/S1 => Outro Nome")
+	c := classify("remote:gdrive:Backup/A.tar.enc|Show/S1 => Other Name")
 	if c.kind != kindArchive || c.src != "gdrive:Backup/A.tar.enc" || c.inner != "Show/S1" {
 		t.Fatalf("unexpected archive classification %+v", c)
 	}
@@ -837,7 +837,7 @@ func TestFocusIndexMatchesAcrossPrefixes(t *testing.T) {
 		"remote:gdrive:B/Show.tar.enc|Show/Season 2/02.mkv": 2,
 		"nyaa:123|[Grp] Show/Show - 03.mkv":                 3,
 		"Animes/Show/Season 2/01.MKV":                       1,
-		"nada.mkv":                                          -1,
+		"nothing.mkv":                                       -1,
 		"":                                                  -1,
 	}
 	for focus, want := range cases {
@@ -990,7 +990,7 @@ func TestServerResumesUpstreamDropsAtCurrentOffset(t *testing.T) {
 func TestResolveRcloneRemoteFolderServesRangesAcrossRequests(t *testing.T) {
 	rclone, err := exec.LookPath("rclone")
 	if err != nil {
-		t.Skip("rclone não instalado")
+		t.Skip("rclone isn't installed")
 	}
 	// An env-defined remote of type local exercises the real rclone path
 	// (lsjson listing + loopback serve http) without a config file.
@@ -1011,7 +1011,7 @@ func TestResolveRcloneRemoteFolderServesRangesAcrossRequests(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(season, "notas.txt"), []byte("x"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(season, "notes.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	s2 := filepath.Join(root, "Show", "Season 2")
@@ -1148,7 +1148,7 @@ func TestLaunchForRoutesPlaylistsAndWatchDetectsPlayersWithoutM3U(t *testing.T) 
 // Episodes spread over two remotes play in their order.
 func TestResolveFolderOnSeveralRemotes(t *testing.T) {
 	if _, err := exec.LookPath("rclone"); err != nil {
-		t.Skip("rclone indisponível")
+		t.Skip("rclone isn't available")
 	}
 	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
 	var remotes []string
@@ -1186,7 +1186,7 @@ func TestResolveFolderOnSeveralRemotes(t *testing.T) {
 // What the player keeps of a container that was moved is where it is now.
 func TestResolveMovedContainer(t *testing.T) {
 	if _, err := exec.LookPath("rclone"); err != nil {
-		t.Skip("rclone indisponível")
+		t.Skip("rclone isn't available")
 	}
 	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
 	one, two := t.TempDir(), t.TempDir()

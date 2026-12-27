@@ -19,18 +19,18 @@ import (
 func trashDir(t *testing.T, password string, containers map[string][]string) (dir string, tr archive.Trash) {
 	t.Helper()
 	if _, err := exec.LookPath("rclone"); err != nil {
-		t.Skip("rclone indisponível")
+		t.Skip("rclone isn't available")
 	}
 	dir = t.TempDir()
 	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
-	t.Setenv("RCLONE_CONFIG_LIXO_TYPE", "alias")
-	t.Setenv("RCLONE_CONFIG_LIXO_REMOTE", dir)
+	t.Setenv("RCLONE_CONFIG_BIN_TYPE", "alias")
+	t.Setenv("RCLONE_CONFIG_BIN_REMOTE", dir)
 	archive.SetBackupRemotes(nil)
 	for name, files := range containers {
 		made := t.TempDir()
-		t.Setenv("RCLONE_CONFIG_FEITO_TYPE", "alias")
-		t.Setenv("RCLONE_CONFIG_FEITO_REMOTE", made)
-		upload(t, "feito:", password, "X", files...)
+		t.Setenv("RCLONE_CONFIG_MADE_TYPE", "alias")
+		t.Setenv("RCLONE_CONFIG_MADE_REMOTE", made)
+		upload(t, "made:", password, "X", files...)
 		found, _ := filepath.Glob(filepath.Join(made, "*.tar.enc"))
 		if deeper, _ := filepath.Glob(filepath.Join(made, "*", "*.tar.enc")); len(found) == 0 {
 			found = deeper
@@ -46,7 +46,7 @@ func trashDir(t *testing.T, password string, containers map[string][]string) (di
 			t.Fatal(err)
 		}
 	}
-	tr.Root = "lixo:"
+	tr.Root = "bin:"
 	return dir, tr
 }
 
@@ -56,7 +56,7 @@ func trashFile(t *testing.T, dir, name string) archive.RemoteEntry {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return archive.RemoteEntry{Name: filepath.Base(name), RelPath: name, RemotePath: "lixo:" + name, Size: info.Size(), ModTime: info.ModTime(), IsArchive: true}
+	return archive.RemoteEntry{Name: filepath.Base(name), RelPath: name, RemotePath: "bin:" + name, Size: info.Size(), ModTime: info.ModTime(), IsArchive: true}
 }
 
 func numbered(format string, from, to int) (out []string) {
@@ -67,25 +67,25 @@ func numbered(format string, from, to int) (out []string) {
 }
 
 func TestEmptied(t *testing.T) {
-	const higu, kai = "Higurashi no Naku Koro Ni/[Azul] Higurashi no Naku Koro ni/Higurashi no Naku Koro ni - %02d.mkv", "Higurashi no Naku Koro Ni/[Azul] Higurashi no Naku Koro ni Kai/Higurashi no Naku Koro ni Kai - %02d.mkv"
-	dir, tr := trashDir(t, "senha", map[string][]string{
+	const higu, kai = "Higurashi no Naku Koro Ni/[Blue] Higurashi no Naku Koro ni/Higurashi no Naku Koro ni - %02d.mkv", "Higurashi no Naku Koro Ni/[Blue] Higurashi no Naku Koro ni Kai/Higurashi no Naku Koro ni Kai - %02d.mkv"
+	dir, tr := trashDir(t, "password", map[string][]string{
 		"Animes/Letra H/S1.tar.enc": numbered(higu, 1, 3), // the backup has another at the same place
 		"Animes/Kai.tar.enc":        numbered(kai, 1, 2),
 		"Animes/Kai_2.tar.enc":      numbered(kai, 1, 2),
 	})
-	if err := os.WriteFile(filepath.Join(dir, "Animes", "Quebrado.tar.enc"), []byte(strings.Repeat("não é", 50)), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "Animes", "Broken.tar.enc"), []byte(strings.Repeat("not a", 50)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	seasonstest.Serve(t, &seasons.APIURL)
 	var es []archive.RemoteEntry
-	for _, n := range []string{"Animes/Letra H/S1.tar.enc", "Animes/Kai.tar.enc", "Animes/Kai_2.tar.enc", "Animes/Quebrado.tar.enc"} {
+	for _, n := range []string{"Animes/Letra H/S1.tar.enc", "Animes/Kai.tar.enc", "Animes/Kai_2.tar.enc", "Animes/Broken.tar.enc"} {
 		es = append(es, trashFile(t, dir, n))
 	}
 	tr.Files = es
 	// Both seasons are in the backup, but one of the containers is gone.
 	cs := []Container{
-		box("Letra H/S1.tar.enc", episodes("Higurashi no Naku Koro Ni/[Verde] Higurashi no Naku Koro ni/Higurashi no Naku Koro ni - %02d.mkv", 1, 26)),
-		box("Letra H/Kai.tar.enc", episodes("Higurashi no Naku Koro Ni/[Verde] Higurashi no Naku Koro ni Kai/Higurashi no Naku Koro ni Kai - %02d.mkv", 1, 24)),
+		box("Letra H/S1.tar.enc", episodes("Higurashi no Naku Koro Ni/[Green] Higurashi no Naku Koro ni/Higurashi no Naku Koro ni - %02d.mkv", 1, 26)),
+		box("Letra H/Kai.tar.enc", episodes("Higurashi no Naku Koro Ni/[Green] Higurashi no Naku Koro ni Kai/Higurashi no Naku Koro ni Kai - %02d.mkv", 1, 24)),
 	}
 	there := entryOf(&cs[0])
 	entryOf(&cs[1])
@@ -104,7 +104,7 @@ func TestEmptied(t *testing.T) {
 		}
 		return out
 	}
-	opts := Options{Password: "senha"}
+	opts := Options{Password: "password"}
 	seen, last := 0, 0
 	run := func(ctx context.Context) TrashFates {
 		return Emptied(ctx, cs, tr, es, anime(), look, opts, func(sofar TrashFates) {
@@ -123,10 +123,10 @@ func TestEmptied(t *testing.T) {
 	}
 	got := run(t.Context())
 	want := []string{
-		"✓ Higurashi: When They Cry (3 ep): fica outra versão em gdrive:Animes/Letra H/S1: 26 ep · 28.2 KiB · [Verde]",
-		"✗ Você perde: Higurashi no Naku Koro ni Kai (2 ep)", // neither copy counts on the other
-		"✗ Você perde: Higurashi no Naku Koro ni Kai (2 ep)",
-		"? Não deu para ler o que há nele: outra senha, ou o arquivo está incompleto",
+		"✓ Higurashi: When They Cry (3 ep): another version stays in gdrive:Animes/Letra H/S1: 26 ep · 28.2 KiB · [Green]",
+		"✗ You lose: Higurashi no Naku Koro ni Kai (2 ep)", // neither copy counts on the other
+		"✗ You lose: Higurashi no Naku Koro ni Kai (2 ep)",
+		"? Couldn't read what is in it: another password, or the file is incomplete",
 	}
 	if lines := say(got); !slices.Equal(lines, want) {
 		t.Errorf("got\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
@@ -157,7 +157,7 @@ func TestEmptied(t *testing.T) {
 }
 
 func TestEmptiedStops(t *testing.T) {
-	dir, tr := trashDir(t, "senha", map[string][]string{"A.tar.enc": {"Show/01.mkv"}, "B.tar.enc": {"Show/02.mkv"}, "C.tar.enc": {"Show/03.mkv"}, "D.tar.enc": {"Show/04.mkv"}, "E.tar.enc": {"Show/05.mkv"}, "F.tar.enc": {"Show/06.mkv"}})
+	dir, tr := trashDir(t, "password", map[string][]string{"A.tar.enc": {"Show/01.mkv"}, "B.tar.enc": {"Show/02.mkv"}, "C.tar.enc": {"Show/03.mkv"}, "D.tar.enc": {"Show/04.mkv"}, "E.tar.enc": {"Show/05.mkv"}, "F.tar.enc": {"Show/06.mkv"}})
 	var es []archive.RemoteEntry
 	for _, n := range []string{"A", "B", "C", "D", "E", "F"} {
 		es = append(es, trashFile(t, dir, n+".tar.enc"))
@@ -167,7 +167,7 @@ func TestEmptiedStops(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	told := 0
 	start := time.Now()
-	Emptied(ctx, nil, tr, es, anime(), look, Options{Password: "senha"}, func(TrashFates) { told++; cancel() })
+	Emptied(ctx, nil, tr, es, anime(), look, Options{Password: "password"}, func(TrashFates) { told++; cancel() })
 	if told != 1 {
 		t.Errorf("told %d times after it was left", told-1)
 	}
@@ -177,10 +177,10 @@ func TestEmptiedStops(t *testing.T) {
 	if n := children(t); n != 0 {
 		t.Errorf("%d rclone left running", n)
 	}
-	if got := Emptied(ctx, nil, tr, es, anime(), look, Options{Password: "senha"}, func(TrashFates) { t.Error("told of a trash nobody waits for") }); got.Read != 0 {
+	if got := Emptied(ctx, nil, tr, es, anime(), look, Options{Password: "password"}, func(TrashFates) { t.Error("told of a trash nobody waits for") }); got.Read != 0 {
 		t.Errorf("read %d", got.Read)
 	}
-	if got := Emptied(t.Context(), nil, tr, nil, anime(), look, Options{Password: "senha"}, nil); len(got.Fates) != 0 {
+	if got := Emptied(t.Context(), nil, tr, nil, anime(), look, Options{Password: "password"}, nil); len(got.Fates) != 0 {
 		t.Errorf("of nothing: %+v", got)
 	}
 }

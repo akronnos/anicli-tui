@@ -107,7 +107,7 @@ func TestMixedDownloadOfATorrentThatDoesNotFit(t *testing.T) {
 func TestTorrentVideosTheCodecRulesKeepAreMoved(t *testing.T) {
 	bin, err := exec.LookPath("ffmpeg")
 	if err != nil {
-		t.Skip("ffmpeg indisponível")
+		t.Skip("ffmpeg isn't available")
 	}
 	release := filepath.Join(t.TempDir(), "[Grp] Show (1080p)")
 	dest := t.TempDir()
@@ -116,10 +116,10 @@ func TestTorrentVideosTheCodecRulesKeepAreMoved(t *testing.T) {
 	}
 	for name, codec := range map[string]string{"ep01.mkv": "libx264", "ep02.mkv": "mpeg4"} {
 		if out, err := exec.Command(bin, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x120:d=1", "-c:v", codec, "-pix_fmt", "yuv420p", filepath.Join(release, name)).CombinedOutput(); err != nil {
-			t.Skipf("sem amostra: %v (%s)", err, out)
+			t.Skipf("no sample: %v (%s)", err, out)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(release, "ep01.ass"), []byte("legenda"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(release, "ep01.ass"), []byte("subtitle"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	torrent, stage := torrentOf(t, release, dest)

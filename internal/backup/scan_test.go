@@ -49,7 +49,7 @@ func children(t *testing.T) int {
 
 func TestScan(t *testing.T) {
 	if _, err := exec.LookPath("rclone"); err != nil {
-		t.Skip("rclone indisponível")
+		t.Skip("rclone isn't available")
 	}
 	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
 	t.Setenv("RCLONE_CONFIG_BKONE_TYPE", "alias")
@@ -62,14 +62,14 @@ func TestScan(t *testing.T) {
 		archive.EnableWarmServePool(false)
 		archive.SetBackupRemotes(nil)
 	})
-	upload(t, "bkone:Animes", "certa", "Alfa", "S1/01.mkv", "S1/02.mkv", "S1/capa.jpg")
-	upload(t, "bktwo:", "certa", "Beta", "01.mkv")
-	upload(t, "bkone:Animes", "outra", "Gama", "01.mkv")
+	upload(t, "bkone:Animes", "right", "Alpha", "S1/01.mkv", "S1/02.mkv", "S1/capa.jpg")
+	upload(t, "bktwo:", "right", "Beta", "01.mkv")
+	upload(t, "bkone:Animes", "another", "Gamma", "01.mkv")
 
 	scan := func(refresh bool) (cs map[string]Container, reads int, warning string) {
 		t.Helper()
 		last := -1
-		list, warning, err := Scan(t.Context(), Options{Remote: "bkone:Animes", Password: "certa", Refresh: refresh, OnRead: func(done, total int, sofar []Container) {
+		list, warning, err := Scan(t.Context(), Options{Remote: "bkone:Animes", Password: "right", Refresh: refresh, OnRead: func(done, total int, sofar []Container) {
 			if done != last+1 {
 				t.Errorf("%d read after %d", done, last)
 			}
@@ -91,21 +91,21 @@ func TestScan(t *testing.T) {
 	if len(cs) != 3 || reads != 3 || warning != "" {
 		t.Fatalf("%d containers, %d read, %q", len(cs), reads, warning)
 	}
-	if a := cs["Alfa.tar.enc"]; !a.Read || len(a.Files) != 2 || a.Files[0].Path != "Alfa/S1/01.mkv" || a.Files[0].Size != 9 || a.Size == 0 {
-		t.Errorf("Alfa: %+v", a)
+	if a := cs["Alpha.tar.enc"]; !a.Read || len(a.Files) != 2 || a.Files[0].Path != "Alpha/S1/01.mkv" || a.Files[0].Size != 9 || a.Size == 0 {
+		t.Errorf("Alpha: %+v", a)
 	}
-	if g := cs["Gama.tar.enc"]; g.Read || !strings.Contains(g.Err, "outra senha") {
-		t.Errorf("Gama: %+v", g)
+	if g := cs["Gamma.tar.enc"]; g.Read || !strings.Contains(g.Err, "another password") {
+		t.Errorf("Gamma: %+v", g)
 	}
 	if n := children(t); n != 0 {
 		t.Errorf("%d rclone left running", n)
 	}
 
 	// Only what is new or couldn't be read is read again.
-	upload(t, "bkone:Animes", "certa", "Alfa", "S1/01.mkv", "S1/03.mkv")
+	upload(t, "bkone:Animes", "right", "Alpha", "S1/01.mkv", "S1/03.mkv")
 	cs, reads, _ = scan(false)
-	if a := cs["Alfa.tar.enc"]; reads != 2 || len(a.Files) != 3 {
-		t.Errorf("%d read, Alfa %+v", reads, a)
+	if a := cs["Alpha.tar.enc"]; reads != 2 || len(a.Files) != 3 {
+		t.Errorf("%d read, Alpha %+v", reads, a)
 	}
 	if known := Known(); len(known) != 2 || len(known[0].Files) != 3 {
 		t.Errorf("known: %+v", known)
@@ -115,7 +115,7 @@ func TestScan(t *testing.T) {
 	}
 
 	// A remote that doesn't answer doesn't take its containers away.
-	t.Setenv("RCLONE_CONFIG_BKTWO_TYPE", "inexistente")
+	t.Setenv("RCLONE_CONFIG_BKTWO_TYPE", "not on the remote")
 	cs, _, warning = scan(false)
 	if b := cs["Beta.tar.enc"]; !b.Away || !b.Read || !strings.Contains(warning, "bktwo:") {
 		t.Errorf("Beta %+v, warning %q", b, warning)
@@ -135,7 +135,7 @@ func TestScan(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, _, err := Scan(ctx, Options{Remote: "bkone:Animes", Password: "certa", Refresh: true}); err == nil {
+	if _, _, err := Scan(ctx, Options{Remote: "bkone:Animes", Password: "right", Refresh: true}); err == nil {
 		t.Error("cancelled without an error")
 	}
 	if len(Known()) != 1 {

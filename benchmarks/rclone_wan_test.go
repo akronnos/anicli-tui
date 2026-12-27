@@ -178,7 +178,7 @@ func (s *wanDirServer) serveDir(w http.ResponseWriter, dir string) {
 func startWANRemote(tb testing.TB, s *wanDirServer) {
 	tb.Helper()
 	if _, err := exec.LookPath("rclone"); err != nil {
-		tb.Skip("rclone não instalado")
+		tb.Skip("rclone isn't installed")
 	}
 	srv := httptest.NewServer(s)
 	tb.Cleanup(srv.Close)

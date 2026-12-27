@@ -71,7 +71,7 @@ func TestInspectRealMKVLocalRemoteRangeAndNativeEBML(t *testing.T) {
 	tmp := t.TempDir()
 	subFile := filepath.Join(tmp, "ptbr.ass")
 	assContent := `[Script Info]
-Title: Teste PT-BR
+Title: PT-BR Test
 ScriptType: v4.00+
 
 [V4+ Styles]
@@ -80,7 +80,7 @@ Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Olá mundo!
+Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Hello world!
 `
 	if err := os.WriteFile(subFile, []byte(assContent), 0o644); err != nil {
 		t.Fatal(err)

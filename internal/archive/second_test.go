@@ -31,7 +31,7 @@ type secondTest struct {
 
 func newSecond(t *testing.T, n int, remote bool) *secondTest {
 	t.Helper()
-	s := &secondTest{spread: newAccounts(t, n), dir: filepath.Join(t.TempDir(), "Segunda")}
+	s := &secondTest{spread: newAccounts(t, n), dir: filepath.Join(t.TempDir(), "Second")}
 	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
 	if err := os.Mkdir(s.dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -84,7 +84,7 @@ func (s *secondTest) notes() []string {
 	if s.to != s.dir {
 		return nil
 	}
-	return []string{s.dir + " fica no mesmo disco que o sistema: se era para ser um disco externo, ele não está montado aí"}
+	return []string{s.dir + " is on the same disk as the system: if it was meant to be an external disk, that isn't mounted there"}
 }
 
 func filesIn(dir string) (out []string) {
@@ -182,10 +182,10 @@ const partRel, otherRel = "Letra S/Show.part2.tar.enc", "Letra T/T.tar.enc"
 func TestSecondCopy(t *testing.T) {
 	onBoth(t, 2, func(t *testing.T, s *secondTest) {
 		s.upload(map[string]string{"ep1.mkv": episode(1)}, archive.IfExistsAdd)
-		s.on(1).upload(map[string]string{"ep2.mkv": "dois"}, archive.IfExistsAdd)
+		s.on(1).upload(map[string]string{"ep2.mkv": "two"}, archive.IfExistsAdd)
 		writeContainer(t, s.onDisk(1, otherRel), "ep1.mkv", "t")
 		dated(t, s.onDisk(1, otherRel), 40)
-		s.put(0, "Letra T/nota.txt", "n")
+		s.put(0, "Letra T/note.txt", "n")
 		s.put(1, ".anicli/anicli-sync.tar.enc", "x")
 
 		if p := archive.KnownSecond(s.to); p != nil {
@@ -194,13 +194,13 @@ func TestSecondCopy(t *testing.T) {
 		snap := s.mustCopy()
 		s.has("2:"+partRel, "1:"+showRel, "2:"+otherRel)
 		size := s.sizeOf(0, showRel) + s.sizeOf(1, partRel) + s.sizeOf(1, otherRel)
-		if snap.Stage != transfer.StageDone || snap.DoneFiles != 3 || snap.TotalFiles != 3 || snap.DoneBytes != size || snap.TotalBytes != size || !strings.HasPrefix(snap.Message, "2 contêiner(es) copiado(s) para "+s.to+" (") || !slices.Equal(snap.Warnings, s.notes()) {
+		if snap.Stage != transfer.StageDone || snap.DoneFiles != 3 || snap.TotalFiles != 3 || snap.DoneBytes != size || snap.TotalBytes != size || !strings.HasPrefix(snap.Message, "2 container(s) copied to "+s.to+" (") || !slices.Equal(snap.Warnings, s.notes()) {
 			t.Errorf("told %+v", snap)
 		}
 		if w := snap.Work; w.Moved.Bytes != size || w.Sent.Bytes+w.Received.Bytes+w.Checked.Bytes != 0 {
 			t.Errorf("counted as %+v, not as %d bytes moved", w, size)
 		}
-		if got := s.restored(s.to + "/" + showRel); !sameTree(got, map[string]string{"ep1.mkv": episode(1), "ep2.mkv": "dois"}) {
+		if got := s.restored(s.to + "/" + showRel); !sameTree(got, map[string]string{"ep1.mkv": episode(1), "ep2.mkv": "two"}) {
 			t.Errorf("restored %q", names(got))
 		}
 		p := archive.KnownSecond(s.to + "/")
@@ -220,14 +220,14 @@ func TestSecondCopy(t *testing.T) {
 		}
 
 		ran := s.ran("")
-		if snap := s.mustCopy(); snap.Message != "2 já estava(m) lá" || snap.TotalBytes != 0 {
+		if snap := s.mustCopy(); snap.Message != "2 already there" || snap.TotalBytes != 0 {
 			t.Errorf("again: %+v", snap)
 		}
 		if c := ran("cat", "rcat", "copyto", "moveto", "deletefile", "touch"); len(c) > 0 {
 			t.Errorf("did %q", c)
 		}
 
-		s.on(0).upload(map[string]string{"ep3.mkv": "tres"}, archive.IfExistsAdd)
+		s.on(0).upload(map[string]string{"ep3.mkv": "three"}, archive.IfExistsAdd)
 		if err := os.Remove(s.onDisk(1, otherRel)); err != nil {
 			t.Fatal(err)
 		}
@@ -248,8 +248,8 @@ func TestSecondCopy(t *testing.T) {
 // nothing that it, with the others of its container, lacks.
 func TestSecondCopyReplaces(t *testing.T) {
 	onBoth(t, 1, func(t *testing.T, s *secondTest) {
-		s.upload(map[string]string{"cover.jpg": "capa", "S1/cover.jpg": "outra", "ep1.mkv": "um", "ep2.mkv": "dois"}, archive.IfExistsAdd)
-		s.upload(map[string]string{"ep3.mkv": "tres"}, archive.IfExistsAdd)
+		s.upload(map[string]string{"cover.jpg": "cover", "S1/cover.jpg": "another", "ep1.mkv": "one", "ep2.mkv": "two"}, archive.IfExistsAdd)
+		s.upload(map[string]string{"ep3.mkv": "three"}, archive.IfExistsAdd)
 		s.mustCopy()
 		s.has("1:"+partRel, "1:"+showRel)
 
@@ -259,7 +259,7 @@ func TestSecondCopyReplaces(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err := s.copy(nil)
-		if tr := s.trouble(err); len(tr.Stayed) != 1 || tr.Stayed[0] != "Show.tar.enc (só ela tem ep3.mkv)" || !tr.More {
+		if tr := s.trouble(err); len(tr.Stayed) != 1 || tr.Stayed[0] != "Show.tar.enc (only it has ep3.mkv)" || !tr.More {
 			t.Errorf("trouble: %+v", tr)
 		}
 		s.has(partRel, "1:"+showRel)
@@ -287,17 +287,17 @@ func TestSecondCopyReplaces(t *testing.T) {
 
 		// Now there is less in the backup, and another version of something. Covers
 		// come and go.
-		writeContainer(t, s.onDisk(0, showRel), "cover.jpg", "nova capa", "ep1.mkv", "um, melhor", "ep3.mkv", "tres")
+		writeContainer(t, s.onDisk(0, showRel), "cover.jpg", "new cover", "ep1.mkv", "one, better", "ep3.mkv", "three")
 		was, _ := os.ReadFile(filepath.Join(s.dir, showRel))
 		_, err = s.copy(nil)
-		if tr := s.trouble(err); len(tr.Stayed) != 1 || tr.Stayed[0] != "Show.tar.enc (só ela tem ep2.mkv, e ela tem outra versão de ep1.mkv)" || len(tr.Failed)+len(tr.Damaged)+len(tr.NoRoom) > 0 {
+		if tr := s.trouble(err); len(tr.Stayed) != 1 || tr.Stayed[0] != "Show.tar.enc (only it has ep2.mkv, and it has another version of ep1.mkv)" || len(tr.Failed)+len(tr.Damaged)+len(tr.NoRoom) > 0 {
 			t.Errorf("trouble: %+v", tr)
 		}
 		if now, _ := os.ReadFile(filepath.Join(s.dir, showRel)); !bytes.Equal(was, now) {
 			t.Error("it was replaced")
 		}
 		s.has(showRel)
-		if _, err := s.copy(func(o *archive.SecondOptions) { o.Password = "" }); !strings.Contains(fmt.Sprint(err), "sem a senha não dá para ver se ela tem mais") {
+		if _, err := s.copy(func(o *archive.SecondOptions) { o.Password = "" }); !strings.Contains(fmt.Sprint(err), "without the password there is no telling whether it has more") {
 			t.Errorf("without the password: %v", err)
 		}
 		if _, err := s.copy(func(o *archive.SecondOptions) { o.Replace = true }); err != nil {
@@ -311,7 +311,7 @@ func TestSecondCopyReplaces(t *testing.T) {
 // not over what is whole. It is said each time.
 func TestSecondCopyOfWhatIsDamaged(t *testing.T) {
 	onBoth(t, 1, func(t *testing.T, s *secondTest) {
-		writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "um", "ep2.mkv", episode(2), "ep3.mkv", "tres")
+		writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "one", "ep2.mkv", episode(2), "ep3.mkv", "three")
 		s.mustCopy()
 		s.has("1:" + showRel)
 		cutShort(t, s.onDisk(0, showRel))
@@ -323,11 +323,11 @@ func TestSecondCopyOfWhatIsDamaged(t *testing.T) {
 			ran := s.ran("")
 			_, err := s.copy(func(o *archive.SecondOptions) { o.Replace = i == 2 }) // which is about other things
 			tr := s.trouble(err)
-			if want := []string{"Show.tar.enc (o do backup tem defeito)"}; !slices.Equal(tr.Stayed, want) || len(tr.Failed) > 0 {
+			if want := []string{"Show.tar.enc (the backup's is damaged)"}; !slices.Equal(tr.Stayed, want) || len(tr.Failed) > 0 {
 				t.Errorf("%d stayed: %q, failed: %v", i, tr.Stayed, tr.Failed)
 			}
 			slices.Sort(tr.Damaged)
-			if want := []string{"Show.tar.enc (ep2.mkv está cortado, e falta o que vinha depois)", "T.tar.enc (ep1.mkv está cortado, e falta o que vinha depois)"}; !slices.Equal(tr.Damaged, want) {
+			if want := []string{"Show.tar.enc (ep2.mkv is cut, and what came after it is missing)", "T.tar.enc (ep1.mkv is cut, and what came after it is missing)"}; !slices.Equal(tr.Damaged, want) {
 				t.Errorf("%d damaged: %q", i, tr.Damaged)
 			}
 			if c := ran("cat", "rcat"); i > 0 && slices.ContainsFunc(c, func(c string) bool {
@@ -342,10 +342,10 @@ func TestSecondCopyOfWhatIsDamaged(t *testing.T) {
 		}
 
 		// Once it is whole again, it goes, if it is clear that nothing gets lost.
-		writeContainer(t, s.onDisk(0, otherRel), "ep1.mkv", episode(1), "ep2.mkv", "dois")
-		writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "um", "ep2.mkv", episode(2), "ep3.mkv", "tres", "ep4.mkv", "quatro")
+		writeContainer(t, s.onDisk(0, otherRel), "ep1.mkv", episode(1), "ep2.mkv", "two")
+		writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "one", "ep2.mkv", episode(2), "ep3.mkv", "three", "ep4.mkv", "four")
 		_, err := s.copy(nil)
-		if tr := s.trouble(err); !tr.More || !slices.Equal(tr.Stayed, []string{"T.tar.enc (a de lá está incompleta ou tem outra senha)"}) || len(tr.Failed)+len(tr.Damaged) > 0 {
+		if tr := s.trouble(err); !tr.More || !slices.Equal(tr.Stayed, []string{"T.tar.enc (the one there is incomplete or has another password)"}) || len(tr.Failed)+len(tr.Damaged) > 0 {
 			t.Errorf("ended with %v", err)
 		}
 		s.has("1:"+showRel, otherRel)
@@ -366,25 +366,25 @@ func TestSecondCopyOfWhatIsBroken(t *testing.T) {
 
 func secondCopyOfWhatIsBroken(t *testing.T, s *secondTest, indexed bool) {
 	t.Helper()
-	writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "um", "ep2.mkv", episode(2), "ep3.mkv", "tres")
+	writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "one", "ep2.mkv", episode(2), "ep3.mkv", "three")
 	dated(t, s.onDisk(0, showRel), 3)
 	s.mustCopy()
 	if indexed {
 		if err := os.Remove(s.onDisk(0, showRel)); err != nil {
 			t.Fatal(err)
 		}
-		s.upload(map[string]string{"ep1.mkv": "um", "ep2.mkv": episode(2), "ep3.mkv": "tres", "ep4.mkv": "quatro"}, archive.IfExistsAdd)
+		s.upload(map[string]string{"ep1.mkv": "one", "ep2.mkv": episode(2), "ep3.mkv": "three", "ep4.mkv": "four"}, archive.IfExistsAdd)
 	} else {
-		writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "um", "ep2.mkv", episode(2), "ep3.mkv", "tres", "ep4.mkv", "quatro")
+		writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "one", "ep2.mkv", episode(2), "ep3.mkv", "three", "ep4.mkv", "four")
 	}
 	breakEntry(t, s.onDisk(0, showRel), "ep3.mkv")
 	for i := range 2 {
 		_, err := s.copy(func(o *archive.SecondOptions) { o.Replace = i == 1 })
 		tr := s.trouble(err)
-		if want := []string{"Show.tar.enc (o do backup tem defeito)"}; !slices.Equal(tr.Stayed, want) {
+		if want := []string{"Show.tar.enc (the backup's is damaged)"}; !slices.Equal(tr.Stayed, want) {
 			t.Errorf("%d stayed: %q", i, tr.Stayed)
 		}
-		if want := []string{"Show.tar.enc (está quebrado depois de ep2.mkv)"}; !slices.Equal(tr.Damaged, want) {
+		if want := []string{"Show.tar.enc (it is broken after ep2.mkv)"}; !slices.Equal(tr.Damaged, want) {
 			t.Errorf("%d damaged: %q", i, tr.Damaged)
 		}
 		s.has(showRel)
@@ -408,7 +408,7 @@ func secondCopyOfWhatIsBroken(t *testing.T, s *secondTest, indexed bool) {
 // backup turns out to be damaged too: it may be the worse one.
 func TestSecondCopyDamagedOnBothSides(t *testing.T) {
 	onBoth(t, 1, func(t *testing.T, s *secondTest) {
-		writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "um", "ep2.mkv", episode(2), "ep3.mkv", "tres")
+		writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "one", "ep2.mkv", episode(2), "ep3.mkv", "three")
 		s.mustCopy()
 		there := filepath.Join(s.dir, showRel)
 		breakEntry(t, there, "ep3.mkv")
@@ -422,10 +422,10 @@ func TestSecondCopyDamagedOnBothSides(t *testing.T) {
 		}
 		_, err = s.copy(nil)
 		tr := s.trouble(err)
-		if want := []string{"Show.tar.enc (o do backup tem defeito)"}; !slices.Equal(tr.Stayed, want) {
+		if want := []string{"Show.tar.enc (the backup's is damaged)"}; !slices.Equal(tr.Stayed, want) {
 			t.Errorf("stayed: %q", tr.Stayed)
 		}
-		if want := []string{"Show.tar.enc (está quebrado depois de ep1.mkv)"}; !slices.Equal(tr.Damaged, want) || tr.Did != "" {
+		if want := []string{"Show.tar.enc (it is broken after ep1.mkv)"}; !slices.Equal(tr.Damaged, want) || tr.Did != "" {
 			t.Errorf("damaged: %q, did %q", tr.Damaged, tr.Did)
 		}
 		s.has(showRel)
@@ -439,18 +439,18 @@ func TestSecondCopyDamagedOnBothSides(t *testing.T) {
 // others.
 func TestSecondCopyRepairsEachPart(t *testing.T) {
 	onBoth(t, 1, func(t *testing.T, s *secondTest) {
-		writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "um", "ep2.mkv", "dois")
+		writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "one", "ep2.mkv", "two")
 		s.mustCopy()
 		breakEntry(t, filepath.Join(s.dir, showRel), "ep2.mkv")
 		if _, err := s.check(func(o *archive.CheckOptions) { o.Again = true }, s.to); len(s.trouble(err).Damaged) != 1 {
 			t.Fatalf("the check ended with %v", err)
 		}
-		writeContainer(t, s.onDisk(0, partRel), "ep3.mkv", "tres", "ep4.mkv", "quatro")
+		writeContainer(t, s.onDisk(0, partRel), "ep3.mkv", "three", "ep4.mkv", "four")
 		breakEntry(t, s.onDisk(0, partRel), "ep4.mkv")
-		for i, did := range []string{"1 contêiner(es) copiado(s)", "1 já estava(m) lá"} {
+		for i, did := range []string{"1 container(s) copied", "1 already there"} {
 			_, err := s.copy(nil)
 			tr := s.trouble(err)
-			if want := []string{"Show.part2.tar.enc (está quebrado depois de ep3.mkv)"}; !slices.Equal(tr.Damaged, want) || len(tr.Stayed) != 0 || !strings.HasPrefix(tr.Did, did) {
+			if want := []string{"Show.part2.tar.enc (it is broken after ep3.mkv)"}; !slices.Equal(tr.Damaged, want) || len(tr.Stayed) != 0 || !strings.HasPrefix(tr.Did, did) {
 				t.Errorf("copy %d ended with %v", i+1, err)
 			}
 			s.has("1:"+showRel, "1:"+partRel)
@@ -463,7 +463,7 @@ func TestSecondCopyRepairsEachPart(t *testing.T) {
 func TestSecondCopyDamagedAndOlder(t *testing.T) {
 	onBoth(t, 1, func(t *testing.T, s *secondTest) {
 		box, there := s.onDisk(0, showRel), filepath.Join(s.dir, showRel)
-		writeContainer(t, box, "ep1.mkv", episode(1), "ep2.mkv", "dois", "ep3.mkv", "tres")
+		writeContainer(t, box, "ep1.mkv", episode(1), "ep2.mkv", "two", "ep3.mkv", "three")
 		s.mustCopy()
 		st, err := os.Stat(there)
 		if err != nil {
@@ -480,7 +480,7 @@ func TestSecondCopyDamagedAndOlder(t *testing.T) {
 		writeContainer(t, box, "ep1.mkv", episode(1))
 		dated(t, box, 1)
 		_, err = s.copy(nil)
-		if tr := s.trouble(err); !tr.More || !slices.Equal(tr.Stayed, []string{"Show.tar.enc (só ela tem ep2.mkv, ep3.mkv)"}) {
+		if tr := s.trouble(err); !tr.More || !slices.Equal(tr.Stayed, []string{"Show.tar.enc (only it has ep2.mkv, ep3.mkv)"}) {
 			t.Errorf("ended with %v", err)
 		}
 		if now, err := os.ReadFile(there); err != nil || !bytes.Equal(now, bad) {
@@ -620,7 +620,7 @@ func TestSecondCopyReadsItBack(t *testing.T) {
 			}
 		})
 		_, err := s.copy(nil)
-		if tr := s.trouble(err); len(tr.Failed) != 1 || !strings.Contains(err.Error(), "devolveu outra coisa do que foi gravado") {
+		if tr := s.trouble(err); len(tr.Failed) != 1 || !strings.Contains(err.Error(), "gave back something else than what was written") {
 			t.Errorf("wrong at %d: ended with %v", wrong, err)
 		}
 		s.has() // nothing to go on with
@@ -631,7 +631,7 @@ func TestSecondCopyReadsItBack(t *testing.T) {
 func TestSecondCopyToASlowDisk(t *testing.T) {
 	archive.DisksOpenAfter(t, 200*time.Millisecond)
 	s := newSecond(t, 1, false)
-	writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "um")
+	writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "one")
 	ended := make(chan error, 1)
 	go func() {
 		_, err := s.copy(nil)
@@ -663,7 +663,7 @@ func TestSecondCopyThatDoesntFit(t *testing.T) {
 		if len(tr.NoRoom) != 1 || !strings.HasPrefix(tr.NoRoom[0], "B.tar.enc (3.0 MiB") || len(tr.Failed)+len(tr.Damaged)+len(tr.Stayed) > 0 || snap.Stage != transfer.StageError {
 			t.Errorf("trouble: %+v, told %+v", tr, snap)
 		}
-		if !strings.Contains(err.Error(), "sem espaço para: B.tar.enc (3.0 MiB) · 1 contêiner(es) copiado(s) para ") {
+		if !strings.Contains(err.Error(), "no room for: B.tar.enc (3.0 MiB) · 1 container(s) copied to ") {
 			t.Errorf("says %q", err)
 		}
 		s.has("1:" + small)
@@ -698,9 +698,9 @@ func TestSecondCopyThatDoesntFit(t *testing.T) {
 		for _, n := range []string{"A", "B", "C", "D"} {
 			writeContainer(t, s.onDisk(0, "Letra "+n+"/"+n+".tar.enc"), "ep1.mkv", string(makePattern(1<<20, 1)))
 		}
-		writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "um")
+		writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "one")
 		_, err := s.copy(nil)
-		if tr := s.trouble(err); len(tr.Large) != 4 || len(tr.Failed) != 0 || !strings.HasPrefix(err.Error(), "o disco não aceita arquivos de mais de 4 GiB (deve ser FAT32; em exFAT ou NTFS, aceitaria): A.tar.enc (1.0 MiB), ") {
+		if tr := s.trouble(err); len(tr.Large) != 4 || len(tr.Failed) != 0 || !strings.HasPrefix(err.Error(), "the disk takes no files over 4 GiB (it must be FAT32; with exFAT or NTFS it would): A.tar.enc (1.0 MiB), ") {
 			t.Errorf("ended with %v", err)
 		}
 		s.has("1:" + showRel)
@@ -711,8 +711,8 @@ func TestSecondCopyThatDoesntFit(t *testing.T) {
 // deleted from it.
 func TestSecondCopyAtTheTopOfADisk(t *testing.T) {
 	s := newSecond(t, 1, false)
-	writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "um")
-	writeContainer(t, filepath.Join(s.dir, "$Recycle.Bin/S-1/T.tar.enc"), "ep1.mkv", "um")
+	writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "one")
+	writeContainer(t, filepath.Join(s.dir, "$Recycle.Bin/S-1/T.tar.enc"), "ep1.mkv", "one")
 	for _, name := range []string{"lost+found", "System Volume Information", "WindowsApps", ".Trash-1000", "$Recycle.Bin/S-2"} {
 		dir := filepath.Join(s.dir, name)
 		if err := errors.Join(os.MkdirAll(dir, 0o755), os.Chmod(dir, 0)); err != nil {
@@ -725,7 +725,7 @@ func TestSecondCopyAtTheTopOfADisk(t *testing.T) {
 		t.Errorf("it has %d containers", n)
 	}
 	s.has("1:"+showRel, "$Recycle.Bin/S-1/T.tar.enc")
-	if snap, err := s.check(func(o *archive.CheckOptions) { o.Again = true }, s.to); err != nil || snap.Message != "1 arquivo(s) inteiro(s)" {
+	if snap, err := s.check(func(o *archive.CheckOptions) { o.Again = true }, s.to); err != nil || snap.Message != "1 whole file(s)" {
 		t.Errorf("%v, told %+v", err, snap)
 	}
 	entries, err := archive.ListRemote(t.Context(), archive.ListOptions{RemoteDir: s.to})
@@ -737,14 +737,14 @@ func TestSecondCopyAtTheTopOfADisk(t *testing.T) {
 // A disk that isn't there must not be taken for one that lost all.
 func TestSecondPlaceThatIsGone(t *testing.T) {
 	s := newSecond(t, 1, false)
-	s.upload(map[string]string{"ep1.mkv": "um"}, archive.IfExistsAdd)
+	s.upload(map[string]string{"ep1.mkv": "one"}, archive.IfExistsAdd)
 	s.mustCopy()
 	if err := os.RemoveAll(filepath.Join(s.dir, "Letra S")); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
 		var gone *archive.SecondGoneError
-		if _, err := s.copy(nil); !errors.As(err, &gone) || gone.Containers != 1 || !strings.Contains(err.Error(), "o disco está ligado?") {
+		if _, err := s.copy(nil); !errors.As(err, &gone) || gone.Containers != 1 || !strings.Contains(err.Error(), "is the disk connected?") {
 			t.Errorf("an empty folder: %v", err)
 		}
 		for _, target := range []string{s.to, filepath.Join(s.dir, showRel)} {
@@ -766,11 +766,11 @@ func TestSecondPlaceThatIsGone(t *testing.T) {
 		t.Errorf("a new folder: %v", err)
 	}
 	s.has("1:" + showRel)
-	s.to = filepath.Join(s.dir, "falta", "Anime")
-	if _, err := s.copy(nil); err == nil || !strings.Contains(err.Error(), "não existe: ligue o disco") {
+	s.to = filepath.Join(s.dir, "is missing", "Anime")
+	if _, err := s.copy(nil); err == nil || !strings.Contains(err.Error(), "doesn't exist: connect the disk") {
 		t.Errorf("no such disk: %v", err)
 	}
-	for to, want := range map[string]string{"": "falta dizer onde fica", s.remotes[0] + "/Letra S": "é do próprio backup"} {
+	for to, want := range map[string]string{"": "where the second copy goes is missing", s.remotes[0] + "/Letra S": "is part of the backup itself"} {
 		s.to = to
 		if _, err := s.copy(nil); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("to %q: %v", to, err)
@@ -817,8 +817,8 @@ func TestSeveralSecondPlaces(t *testing.T) {
 // copy of, and otherwise found out from both ends of it.
 func TestSecondCopyWithoutDates(t *testing.T) {
 	s := newSecond(t, 1, true)
-	s.upload(map[string]string{"ep1.mkv": "um"}, archive.IfExistsAdd)
-	s.upload(map[string]string{"ep2.mkv": "dois"}, archive.IfExistsAdd)
+	s.upload(map[string]string{"ep1.mkv": "one"}, archive.IfExistsAdd)
+	s.upload(map[string]string{"ep2.mkv": "two"}, archive.IfExistsAdd)
 	for _, rel := range []string{showRel, partRel} {
 		dated(t, s.onDisk(0, rel), 30)
 	}
@@ -826,7 +826,7 @@ func TestSecondCopyWithoutDates(t *testing.T) {
 	s.mustCopy()
 	s.has(partRel, showRel)
 	ran()
-	if snap := s.mustCopy(); snap.Message != "1 já estava(m) lá" {
+	if snap := s.mustCopy(); snap.Message != "1 already there" {
 		t.Errorf("told %+v", snap)
 	}
 	if c := ran("cat", "rcat", "deletefile"); len(c) > 0 {
@@ -835,7 +835,7 @@ func TestSecondCopyWithoutDates(t *testing.T) {
 	if err := os.Remove(filepath.Join(os.Getenv("ANICLI_DATA_DIR"), "second.json")); err != nil {
 		t.Fatal(err)
 	}
-	if snap := s.mustCopy(); snap.Message != "1 já estava(m) lá" || snap.DoneBytes != 0 {
+	if snap := s.mustCopy(); snap.Message != "1 already there" || snap.DoneBytes != 0 {
 		t.Errorf("on another device: %+v", snap)
 	}
 	if c := ran("rcat", "deletefile"); len(c) > 0 {
@@ -850,7 +850,7 @@ func TestSecondCopyWithoutDates(t *testing.T) {
 	}
 	dated(t, s.onDisk(0, showRel), 3)
 	_, err := s.copy(nil)
-	if tr := s.trouble(err); !slices.Equal(tr.Stayed, []string{"Show.tar.enc (o do backup tem defeito)"}) || !slices.Equal(tr.Damaged, []string{"Show.tar.enc (está cortado depois de ep1.mkv)"}) {
+	if tr := s.trouble(err); !slices.Equal(tr.Stayed, []string{"Show.tar.enc (the backup's is damaged)"}) || !slices.Equal(tr.Damaged, []string{"Show.tar.enc (it is cut after ep1.mkv)"}) {
 		t.Errorf("trouble: %+v", tr)
 	}
 }
@@ -873,7 +873,7 @@ func TestSecondCopyDamagedWithoutDates(t *testing.T) {
 	if err := os.Remove(filepath.Join(os.Getenv("ANICLI_DATA_DIR"), "second.json")); err != nil {
 		t.Fatal(err)
 	}
-	if snap := s.mustCopy(); !strings.HasPrefix(snap.Message, "1 contêiner(es) copiado(s)") {
+	if snap := s.mustCopy(); !strings.HasPrefix(snap.Message, "1 container(s) copied") {
 		t.Errorf("told %q", snap.Message)
 	}
 	want, err := os.ReadFile(s.onDisk(0, showRel))
@@ -927,7 +927,7 @@ func TestSecondCopyThatWasKilled(t *testing.T) {
 	if err := os.WriteFile(there+".copiando", whole[:100], 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s.upload(map[string]string{"ep2.mkv": "dois"}, archive.IfExistsAdd)
+	s.upload(map[string]string{"ep2.mkv": "two"}, archive.IfExistsAdd)
 	s.mustJoin(s.at(0, showRel), nil)
 	s.mustCopy()
 	s.has("1:" + showRel)
@@ -961,7 +961,7 @@ func TestSecondCopyInBetween(t *testing.T) {
 			return false
 		}
 	})
-	if tr := s.trouble(err); len(tr.Failed) != 1 || !strings.Contains(err.Error(), "B.tar.enc: já há outro arquivo em ") {
+	if tr := s.trouble(err); len(tr.Failed) != 1 || !strings.Contains(err.Error(), "B.tar.enc: there already is another file in ") {
 		t.Errorf("ended with %v", err)
 	}
 	if raw, _ := os.ReadFile(theirs); string(raw) != "x" {
@@ -972,7 +972,7 @@ func TestSecondCopyInBetween(t *testing.T) {
 // While others send to a container, it waits.
 func TestSecondCopyWaits(t *testing.T) { // and then copies what is there by then
 	s := newSecond(t, 1, false)
-	s.upload(map[string]string{"ep1.mkv": "um"}, archive.IfExistsAdd)
+	s.upload(map[string]string{"ep1.mkv": "one"}, archive.IfExistsAdd)
 	for _, busy := range []string{s.at(0, showRel), s.to} {
 		unlock, _ := archive.TryLockContainer(busy)
 		tr, done := transfer.NewTracker("", nil), make(chan error, 1)
@@ -982,11 +982,11 @@ func TestSecondCopyWaits(t *testing.T) { // and then copies what is there by the
 		}()
 		waitFor(t, func() bool {
 			snap := tr.Snapshot()
-			return strings.Contains(snap.Activity+snap.Message, "Esperando outra")
+			return strings.Contains(snap.Activity+snap.Message, "Waiting for another")
 		})
 		s.has()
-		writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "um", "ep2.mkv", "de "+busy)
-		writeContainer(t, s.onDisk(0, partRel), "ep3.mkv", "tres")
+		writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "one", "ep2.mkv", "de "+busy)
+		writeContainer(t, s.onDisk(0, partRel), "ep3.mkv", "three")
 		unlock()
 		if err := <-done; err != nil {
 			t.Fatal(err)
@@ -1011,7 +1011,7 @@ func TestSecondCopyThatFails(t *testing.T) {
 	}
 	s.opts.RcloneBin = fails(`cat*[BDF].tar.enc*`)
 	_, err := s.copy(nil)
-	if tr := s.trouble(err); len(tr.Failed) != 3 || !strings.Contains(tr.Failed[0].Error(), "B.tar.enc: ") || !strings.HasPrefix(tr.Did, "4 contêiner(es) copiado(s)") || strings.Contains(tr.Did, "parou") {
+	if tr := s.trouble(err); len(tr.Failed) != 3 || !strings.Contains(tr.Failed[0].Error(), "B.tar.enc: ") || !strings.HasPrefix(tr.Did, "4 container(s) copied") || strings.Contains(tr.Did, "it stopped") {
 		t.Errorf("trouble: %+v", tr)
 	}
 	s.has("1:Letra A/A.tar.enc", "1:Letra C/C.tar.enc", "1:Letra E/E.tar.enc", "1:Letra G/G.tar.enc")
@@ -1022,10 +1022,10 @@ func TestSecondCopyThatFails(t *testing.T) {
 	}
 	s.opts.RcloneBin = fails(`cat*A.tar.enc*) ;; cat*`)
 	_, err = s.copy(nil)
-	if tr := s.trouble(err); len(tr.Failed) != 3 || !strings.HasSuffix(tr.Did, "parou aí, com 1 por copiar") {
+	if tr := s.trouble(err); len(tr.Failed) != 3 || !strings.HasSuffix(tr.Did, "it stopped there, with 1 left to copy") {
 		t.Errorf("trouble: %+v", tr)
 	}
-	if _, err := s.copy(nil, s.at(0, "Letra X/X.tar.enc")); err == nil || !strings.Contains(err.Error(), "X.tar.enc não está mais lá") {
+	if _, err := s.copy(nil, s.at(0, "Letra X/X.tar.enc")); err == nil || !strings.Contains(err.Error(), "X.tar.enc isn't there any more") {
 		t.Errorf("one that isn't there: %v", err)
 	}
 }
@@ -1033,11 +1033,11 @@ func TestSecondCopyThatFails(t *testing.T) {
 // Without the right password, it is copied as it is.
 func TestSecondCopyUnseen(t *testing.T) {
 	onBoth(t, 1, func(t *testing.T, s *secondTest) {
-		for i, pass := range []string{"", "outra"} {
+		for i, pass := range []string{"", "another"} {
 			rel := fmt.Sprintf("Letra S/S%d.tar.enc", i)
 			writeContainer(t, s.onDisk(0, rel), "ep1.mkv", episode(1))
 			snap, err := s.copy(func(o *archive.SecondOptions) { o.Password = pass }, s.at(0, rel))
-			if err != nil || !strings.Contains(snap.Message, "1 arquivo(s) sem conferir por dentro") {
+			if err != nil || !strings.Contains(snap.Message, "1 file(s) not looked into") {
 				t.Errorf("%v, told %q", err, snap.Message)
 			}
 		}
@@ -1045,9 +1045,9 @@ func TestSecondCopyUnseen(t *testing.T) {
 
 		// Whether another version of it has all that this one has, nobody can tell,
 		// and all of it isn't read to find that out.
-		writeContainer(t, s.onDisk(0, "Letra S/S1.tar.enc"), "ep1.mkv", episode(1), "ep2.mkv", "dois")
-		snap, err := s.copy(func(o *archive.SecondOptions) { o.Password = "outra" }, s.at(0, "Letra S/S1.tar.enc"))
-		if tr := s.trouble(err); !slices.Equal(tr.Stayed, []string{"S1.tar.enc (o do backup não abre com esta senha)"}) || snap.DoneBytes != 0 {
+		writeContainer(t, s.onDisk(0, "Letra S/S1.tar.enc"), "ep1.mkv", episode(1), "ep2.mkv", "two")
+		snap, err := s.copy(func(o *archive.SecondOptions) { o.Password = "another" }, s.at(0, "Letra S/S1.tar.enc"))
+		if tr := s.trouble(err); !slices.Equal(tr.Stayed, []string{"S1.tar.enc (the backup's can't be opened with this password)"}) || snap.DoneBytes != 0 {
 			t.Errorf("ended with %v, after %d bytes", err, snap.DoneBytes)
 		}
 	})
@@ -1056,10 +1056,10 @@ func TestSecondCopyUnseen(t *testing.T) {
 // Two files with one name, which two remotes can have, have no place there.
 func TestSecondCopyOfTwoWithOneName(t *testing.T) {
 	s := newSecond(t, 2, false)
-	writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "um")
-	writeContainer(t, s.onDisk(1, showRel), "ep2.mkv", "dois")
+	writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "one")
+	writeContainer(t, s.onDisk(1, showRel), "ep2.mkv", "two")
 	_, err := s.copy(nil)
-	if tr := s.trouble(err); len(tr.Failed) != 1 || !strings.Contains(err.Error(), "junte-os antes") {
+	if tr := s.trouble(err); len(tr.Failed) != 1 || !strings.Contains(err.Error(), "join them first") {
 		t.Errorf("ended with %v", err)
 	}
 	s.has()
@@ -1077,18 +1077,18 @@ func TestSecondCopyByGoogle(t *testing.T) {
 		"by itself":      {"", false, []string{"copyto"}},
 		"it can't":       {"\n" + `[ "$1" = copyto ] && { echo '{"level":"notice","msg":"Failed to copyto: googleapi: Error 404: File not found: abc., notFound"}' >&2; exit 1; }`, false, []string{"copyto", "rcat", "rcat"}},
 		"looked into":    {"", true, []string{"rcat", "rcat"}},
-		"copied in part": {"\n" + `case "$all" in copyto*Show*) echo x > "$SEGUNDA/Letra S/Show.tar.enc"; exit;; esac`, false, []string{"copyto", "rcat", "rcat"}},
+		"copied in part": {"\n" + `case "$all" in copyto*Show*) echo x > "$SECOND/Letra S/Show.tar.enc"; exit;; esac`, false, []string{"copyto", "rcat", "rcat"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSecond(t, 1, true)
-			t.Setenv("SEGUNDA", s.dir)
+			t.Setenv("SECOND", s.dir)
 			if err := os.Mkdir(filepath.Join(s.dir, "Letra S"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "um")
-			writeContainer(t, s.onDisk(0, otherRel), "ep1.mkv", "um")
-			s.rename("[outro]\ntype = alias\nremote = "+s.dir+"\n", "gd8")
-			s.to = "outro:"
+			writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "one")
+			writeContainer(t, s.onDisk(0, otherRel), "ep1.mkv", "one")
+			s.rename("[other]\ntype = alias\nremote = "+s.dir+"\n", "gd8")
+			s.to = "other:"
 			ran := s.ran(google + c.script)
 			snap, err := s.copy(func(o *archive.SecondOptions) { o.Through = c.through }, s.at(0, showRel), s.at(0, otherRel))
 			if err != nil {
@@ -1108,7 +1108,7 @@ func TestSecondCopyByGoogle(t *testing.T) {
 			if !slices.Equal(did, c.want) {
 				t.Errorf("did %q, want %q", did, c.want)
 			}
-			if unseen := strings.Contains(snap.Message, "2 arquivo(s) sem conferir por dentro"); unseen != (name == "by itself") {
+			if unseen := strings.Contains(snap.Message, "2 file(s) not looked into"); unseen != (name == "by itself") {
 				t.Errorf("told %q", snap.Message)
 			}
 		})
@@ -1123,10 +1123,10 @@ func TestSecondCopyByGoogleOfWhatIsBroken(t *testing.T) {
 		t.Fatal(err)
 	}
 	box, there := s.onDisk(0, showRel), filepath.Join(s.dir, showRel)
-	writeContainer(t, box, "ep1.mkv", episode(1), "ep2.mkv", "dois")
+	writeContainer(t, box, "ep1.mkv", episode(1), "ep2.mkv", "two")
 	breakEntry(t, box, "ep2.mkv")
-	s.rename("[outro]\ntype = alias\nremote = "+s.dir+"\n", "gd9")
-	s.to = "outro:"
+	s.rename("[other]\ntype = alias\nremote = "+s.dir+"\n", "gd9")
+	s.to = "other:"
 	ran := s.ran(`[ "$1" = config ] && { echo 'type = drive'; exit; }`)
 	did := func(want ...string) {
 		t.Helper()
@@ -1140,7 +1140,7 @@ func TestSecondCopyByGoogleOfWhatIsBroken(t *testing.T) {
 	}
 	damaged := func(err error, stayed ...string) {
 		t.Helper()
-		if tr := s.trouble(err); !slices.Equal(tr.Damaged, []string{"Show.tar.enc (está quebrado depois de ep1.mkv)"}) || !slices.Equal(tr.Stayed, stayed) {
+		if tr := s.trouble(err); !slices.Equal(tr.Damaged, []string{"Show.tar.enc (it is broken after ep1.mkv)"}) || !slices.Equal(tr.Stayed, stayed) {
 			t.Errorf("ended with %v", err)
 		}
 	}
@@ -1149,7 +1149,7 @@ func TestSecondCopyByGoogleOfWhatIsBroken(t *testing.T) {
 	_, err := s.check(nil, s.to)
 	damaged(err)
 	_, err = s.copy(nil)
-	damaged(err, "Show.tar.enc (o do backup tem defeito)")
+	damaged(err, "Show.tar.enc (the backup's is damaged)")
 	did("rcat", "deletefile")
 	_, err = s.copy(nil) // which is known by now
 	damaged(err)
@@ -1157,7 +1157,7 @@ func TestSecondCopyByGoogleOfWhatIsBroken(t *testing.T) {
 
 	// Another one is no reason to read it here, and later only the copy is
 	// damaged.
-	writeContainer(t, box, "ep1.mkv", episode(1), "ep2.mkv", "dois")
+	writeContainer(t, box, "ep1.mkv", episode(1), "ep2.mkv", "two")
 	dated(t, box, 1)
 	if _, err := s.copy(func(o *archive.SecondOptions) { o.Replace = true }); err != nil {
 		t.Error(err)
@@ -1172,7 +1172,7 @@ func TestSecondCopyByGoogleOfWhatIsBroken(t *testing.T) {
 		}
 		did([]string{"rcat", "copyto"}[i], "deletefile", "moveto")
 		s.has("1:" + showRel)
-		if snap := s.mustCopy(); snap.Message != "1 já estava(m) lá" { // what was said was about the other one
+		if snap := s.mustCopy(); snap.Message != "1 already there" { // what was said was about the other one
 			t.Errorf("told %q", snap.Message)
 		}
 		did()
@@ -1207,7 +1207,7 @@ func TestSecondCopyFromGoogle(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap := s.mustCopy()
-	if want := append(s.notes(), "Show.tar.enc veio com defeito, então precisou vir de novo"); !slices.Equal(snap.Warnings, want) {
+	if want := append(s.notes(), "Show.tar.enc came damaged, so it had to come again"); !slices.Equal(snap.Warnings, want) {
 		t.Errorf("told %q", snap.Warnings)
 	}
 	if got, _ := os.ReadFile(filepath.Join(s.dir, showRel)); !bytes.Equal(got, raw) {
@@ -1216,25 +1216,25 @@ func TestSecondCopyFromGoogle(t *testing.T) {
 	s.has(showRel)
 }
 
-// tellsOtherSums is an rclone for which the files of remotes called "soma" have
+// tellsOtherSums is an rclone for which the files of remotes called "sums" have
 // other MD5s than what comes.
 func tellsOtherSums(t *testing.T) string {
 	return fakeRclone(t, `case "$all" in
-"backend features"*soma*) echo '{"Hashes": ["md5"], "Features": {"SlowHash": false}}'; exit;;
-lsjson*md5*soma*|lsjson*soma*md5*) rclone "$@" | sed 's/"md5": "[0-9a-f]*/"md5": "0123/'; exit;;
+"backend features"*sums*) echo '{"Hashes": ["md5"], "Features": {"SlowHash": false}}'; exit;;
+lsjson*md5*sums*|lsjson*sums*md5*) rclone "$@" | sed 's/"md5": "[0-9a-f]*/"md5": "0123/'; exit;;
 esac`)
 }
 
 // It isn't tried for ever.
 func TestSecondCopyThatAlwaysComesDamaged(t *testing.T) {
 	onBoth(t, 1, func(t *testing.T, s *secondTest) {
-		writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "um")
-		s.rename("", map[bool]string{true: "soma1", false: "soma2"}[s.to == s.dir])
+		writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "one")
+		s.rename("", map[bool]string{true: "sums1", false: "sums2"}[s.to == s.dir])
 		s.opts.RcloneBin = tellsOtherSums(t)
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
 		_, err := s.copyIn(ctx, nil)
-		if tr := s.trouble(err); len(tr.Failed) != 1 || !strings.Contains(err.Error(), "não é o que o serviço diz ter (MD5), duas vezes seguidas") {
+		if tr := s.trouble(err); len(tr.Failed) != 1 || !strings.Contains(err.Error(), "isn't what the service says it has (MD5), twice in a row") {
 			t.Errorf("ended with %v", err)
 		}
 		s.has()
@@ -1249,10 +1249,10 @@ func TestSecondCopyToGoogle(t *testing.T) {
 	g, _ := os.ReadFile(flags[1])
 	useConfig(t, string(conf)+string(g))
 	flags = flags[2:]
-	s.to, s.opts.RcloneFlags = drivetest.Remote+"Segunda", flags
-	writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "um")
+	s.to, s.opts.RcloneFlags = drivetest.Remote+"Second", flags
+	writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "one")
 	s.mustCopy()
-	writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "um", "ep2.mkv", "dois")
+	writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", "one", "ep2.mkv", "two")
 	d.Damage(1) // sent once more
 	snap, err := s.copy(nil)
 	if err != nil {
@@ -1261,13 +1261,13 @@ func TestSecondCopyToGoogle(t *testing.T) {
 	if len(snap.Warnings) == 0 {
 		t.Error("said nothing of what arrived damaged")
 	}
-	if got := d.Paths(false); !slices.Equal(got, []string{"Segunda/" + showRel}) {
+	if got := d.Paths(false); !slices.Equal(got, []string{"Second/" + showRel}) {
 		t.Errorf("has %q", got)
 	}
-	if got := d.Paths(true); !slices.Contains(got, "Segunda/"+showRel) {
+	if got := d.Paths(true); !slices.Contains(got, "Second/"+showRel) {
 		t.Errorf("in the trash: %q", got)
 	}
-	if snap := s.mustCopy(); snap.Message != "1 já estava(m) lá" {
+	if snap := s.mustCopy(); snap.Message != "1 already there" {
 		t.Errorf("again: %+v", snap)
 	}
 }

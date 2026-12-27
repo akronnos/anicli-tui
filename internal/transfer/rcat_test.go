@@ -53,7 +53,7 @@ func give(data []byte) func(func(io.Reader) error) error {
 func TestWhatIsDamagedOnTheWay(t *testing.T) {
 	const (
 		there = "Animes/Show.tar.enc"
-		stuck = "não deu para apagar"
+		stuck = "couldn't be deleted"
 	)
 	data := content(600 << 10)
 	bad := slices.Clone(data)
@@ -69,7 +69,7 @@ func TestWhatIsDamagedOnTheWay(t *testing.T) {
 	}{
 		"nothing":                   {there: data, did: "receive"},
 		"once":                      {damage: 1, there: data, trash: 1, did: "receive trash receive"},
-		"twice":                     {damage: 2, trash: 2, did: "receive trash receive trash", reason: "duas vezes"},
+		"twice":                     {damage: 2, trash: 2, did: "receive trash receive trash", reason: "twice in a row"},
 		"once, and it stays there":  {damage: 1, denied: true, there: data, did: "receive replace"},
 		"twice, and it stays there": {damage: 2, denied: true, there: bad, did: "receive replace", reason: stuck},
 	} {
@@ -88,10 +88,10 @@ func TestWhatIsDamagedOnTheWay(t *testing.T) {
 					if c.reason == "" && (err != nil || !same) || c.reason != "" && (!errors.Is(err, ErrDamaged) || !strings.Contains(err.Error(), c.reason) || same) {
 						t.Errorf("sent: %v, %v", same, err)
 					}
-					if c.reason == stuck && !strings.Contains(err.Error(), "apague gd:"+there) {
+					if c.reason == stuck && !strings.Contains(err.Error(), "delete gd:"+there) {
 						t.Errorf("doesn't say what to delete: %v", err)
 					}
-					if warned := strings.Join(tr.Snapshot().Warnings, "; "); (c.damage > 0) != (warned == "Show.tar.enc chegou com defeito ao remoto, então precisou ser enviado de novo") {
+					if warned := strings.Join(tr.Snapshot().Warnings, "; "); (c.damage > 0) != (warned == "Show.tar.enc arrived damaged on the remote, so it had to be sent again") {
 						t.Errorf("warned %q", warned)
 					}
 					var did []string
@@ -121,7 +121,7 @@ func TestWhatIsDamagedOnTheWay(t *testing.T) {
 // look complete: a container has its list of files at the start.
 func TestSourceThatFails(t *testing.T) {
 	data := content(300 << 10)
-	broken := errors.New("caiu a rede")
+	broken := errors.New("the network dropped")
 	for name, c := range map[string]struct {
 		from io.Reader
 		want error
@@ -150,8 +150,8 @@ func TestSourceThatFails(t *testing.T) {
 // A folder keeps what is cut short, and it would be in the way of the next try.
 func TestWhatIsCutShortInAFolder(t *testing.T) {
 	data := content(5 << 20)
-	other := bytes.Repeat([]byte("de outro aparelho"), 100)
-	broken := errors.New("caiu a rede")
+	other := bytes.Repeat([]byte("from another device"), 100)
+	broken := errors.New("the network dropped")
 	for name, c := range map[string]struct {
 		n     int  // of data, before it fails or is cancelled
 		stops bool // cancelled
@@ -238,10 +238,10 @@ func TestWhatCantBeCompared(t *testing.T) {
 		"it can":                      {same: true},
 		"no MD5":                      {script: `[ $1 = lsjson ] && { rclone "$@" | sed 's/"md5": *"[0-9a-f]*"//'; exit; }`},
 		"no MD5 nor size":             {script: `[ $1 = lsjson ] && { echo '{"Size": -1}'; exit; }`},
-		"it is asked twice":           {script: `[ $1 = lsjson ] && [ ! -e "$0.asked" ] && { touch "$0.asked"; echo 'conexão perdida' >&2; exit 1; }`, same: true},
-		"no answer":                   {script: `[ $1 = lsjson ] && { echo '2026/12/23 10:00:00 ERROR : conexão perdida' >&2; exit 1; }`, warned: "ERROR : conexão perdida"},
-		"what was there before":       {script: `[ $1 = lsjson ] && { echo '{"Size": 5000, "ModTime": "2020-01-01T00:00:00Z", "Hashes": {"md5": "00"}}'; exit; }`, warned: "o remoto ainda mostra o anterior"},
-		"another device sent its own": {script: `[ $1 = lsjson ] && { for f; do :; done; printf '%5000s' x > "${f#:local:}"; }`, warned: "há outro arquivo no lugar"},
+		"it is asked twice":           {script: `[ $1 = lsjson ] && [ ! -e "$0.asked" ] && { touch "$0.asked"; echo 'connection lost' >&2; exit 1; }`, same: true},
+		"no answer":                   {script: `[ $1 = lsjson ] && { echo '2026/12/23 10:00:00 ERROR : connection lost' >&2; exit 1; }`, warned: "ERROR : connection lost"},
+		"what was there before":       {script: `[ $1 = lsjson ] && { echo '{"Size": 5000, "ModTime": "2020-01-01T00:00:00Z", "Hashes": {"md5": "00"}}'; exit; }`, warned: "the remote still shows the earlier one"},
+		"another device sent its own": {script: `[ $1 = lsjson ] && { for f; do :; done; printf '%5000s' x > "${f#:local:}"; }`, warned: "there is another file in its place"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir, sends := t.TempDir(), 0
@@ -295,7 +295,7 @@ func TestDamagedAndNotSentAgain(t *testing.T) {
 			}
 			tr := NewTracker("", nil)
 			_, err := Rcat{Bin: wrapRclone(t, ""), Flags: flags, Target: "gd:Show.tar.enc", Size: int64(len(data)), Once: true, Tracker: tr}.Send(t.Context(), give(data))
-			if err == nil || !strings.Contains(err.Error(), "chegou com defeito ao remoto e ") || errors.Is(err, ErrDamaged) != denied || len(d.Paths(false)) > 0 != denied {
+			if err == nil || !strings.Contains(err.Error(), "arrived damaged on the remote and ") || errors.Is(err, ErrDamaged) != denied || len(d.Paths(false)) > 0 != denied {
 				t.Errorf("err = %v, and there is %q", err, d.Paths(false))
 			}
 			want := []string{"receive Show.tar.enc", "trash Show.tar.enc"}
@@ -326,15 +326,15 @@ func TestDamagedAndThenAnotherIsThere(t *testing.T) {
 	file, sends := filepath.Join(dir, "Show.tar.enc"), 0
 	tr := NewTracker("", nil)
 	to := Rcat{Target: ":local:" + file, Size: int64(len(data)), Tracker: tr, Bin: wrapRclone(t, `[ $1 = rcat ] && {
-cat > /dev/null; echo "de outro aparelho" > '`+file+`'; echo 'Failed to rcat: corrupted on transfer: md5 hashes differ' >&2; exit 1; }`)}
+cat > /dev/null; echo "from another device" > '`+file+`'; echo 'Failed to rcat: corrupted on transfer: md5 hashes differ' >&2; exit 1; }`)}
 	_, err := to.Send(t.Context(), func(rcat func(io.Reader) error) error {
 		sends++
 		return rcat(bytes.NewReader(data))
 	})
-	if err == nil || !strings.Contains(err.Error(), "há outro arquivo no lugar") || errors.Is(err, ErrDamaged) || sends != 1 || len(tr.Snapshot().Warnings) > 0 {
+	if err == nil || !strings.Contains(err.Error(), "there is another file in its place") || errors.Is(err, ErrDamaged) || sends != 1 || len(tr.Snapshot().Warnings) > 0 {
 		t.Errorf("sent %d times: %v, %q", sends, err, tr.Snapshot().Warnings)
 	}
-	if got, err := os.ReadFile(file); string(got) != "de outro aparelho\n" {
+	if got, err := os.ReadFile(file); string(got) != "from another device\n" {
 		t.Errorf("there is %q, %v", got, err)
 	}
 }
@@ -394,7 +394,7 @@ func TestCancelWhileComparing(t *testing.T) {
 	if same, err := to.Send(ctx, give(data)); same || err != nil {
 		t.Errorf("sent: %v, %v", same, err)
 	}
-	if got := tr.Snapshot().Warnings; len(got) != 1 || !strings.HasSuffix(got[0], ": cancelado") {
+	if got := tr.Snapshot().Warnings; len(got) != 1 || !strings.HasSuffix(got[0], ": cancelled") {
 		t.Errorf("warned %q", got)
 	}
 }
@@ -415,7 +415,7 @@ func TestIgnoreChecksum(t *testing.T) {
 func TestWhichRclonesCompare(t *testing.T) {
 	for says, want := range map[string]bool{
 		"rclone v1.76.0": true, "rclone v1.76.1\n- os/version: arch": true, "rclone v1.77.0-beta.9001.abcdef": true, "rclone v2.0.0": true, "rclone v1.100.3": true,
-		"rclone v1.75.2": false, "rclone v1.60.1-DEV": false, "": false, "outro programa": false,
+		"rclone v1.75.2": false, "rclone v1.60.1-DEV": false, "": false, "another program": false,
 	} {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "said"), []byte(says), 0o644); err != nil {
@@ -459,7 +459,7 @@ func TestParkedEpisodeThatArrivesDamaged(t *testing.T) {
 	if _, err := os.Stat(ep); !os.IsNotExist(err) {
 		t.Errorf("the one on this device: %v", err)
 	}
-	if warned := tr.Snapshot().Warnings; len(warned) != 1 || !strings.HasPrefix(warned[0], "Show/ep1.mkv chegou com defeito") {
+	if warned := tr.Snapshot().Warnings; len(warned) != 1 || !strings.HasPrefix(warned[0], "Show/ep1.mkv arrived damaged") {
 		t.Errorf("warned %q", warned)
 	}
 	if trash := d.Paths(true); len(trash) > 0 {

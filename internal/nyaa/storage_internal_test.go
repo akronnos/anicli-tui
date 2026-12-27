@@ -169,7 +169,7 @@ func TestPrepareFailsWhenStageDiskTooSmall(t *testing.T) {
 
 	stage := filepath.Join(t.TempDir(), "stage")
 	_, err := PrepareDownload(context.Background(), groups, "", BuildOptions{TempDir: stage, DisableNet: true})
-	if err == nil || !strings.Contains(err.Error(), "não cabe em") {
+	if err == nil || !strings.Contains(err.Error(), "it doesn't fit in") {
 		t.Fatalf("PrepareDownload error = %v, want insufficient space", err)
 	}
 	if _, serr := os.Stat(stage); !os.IsNotExist(serr) {
@@ -178,7 +178,7 @@ func TestPrepareFailsWhenStageDiskTooSmall(t *testing.T) {
 
 	for _, stageFirst := range []bool{false, true} {
 		_, err := PrepareStream(context.Background(), groups, BuildOptions{DisableNet: true, StageFirst: stageFirst})
-		if err == nil || !strings.Contains(err.Error(), "não cabe em") {
+		if err == nil || !strings.Contains(err.Error(), "it doesn't fit in") {
 			t.Fatalf("PrepareStream(stageFirst=%v) error = %v, want insufficient space", stageFirst, err)
 		}
 	}

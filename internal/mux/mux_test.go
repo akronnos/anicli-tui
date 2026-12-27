@@ -58,7 +58,7 @@ func TestMain(m *testing.M) {
 func run(t *testing.T, name string, args ...string) string {
 	t.Helper()
 	if _, err := exec.LookPath(name); err != nil {
-		t.Skip(name + " indisponível")
+		t.Skip(name + " unavailable")
 	}
 	out, err := exec.Command(name, args...).CombinedOutput()
 	if err != nil {
@@ -221,8 +221,8 @@ func TestMergeAcrossSources(t *testing.T) {
 	for _, n := range []string{"1", "2"} {
 		makeVideo(t, filepath.Join(src, "vid", "ep0"+n+".mkv"), "3"+n, "jpn")
 		makeVideo(t, filepath.Join(src, "[Dub] Show (1080p)", "[Dub] Show - 0"+n+" [ABCDEF12].mkv"), "5"+n, "eng", "por")
-		// "ação" in Windows-1252, as old subtitle files come.
-		write(t, filepath.Join(src, "subs", "Show - 0"+n+".pt-BR.srt"), strings.ReplaceAll(srt, "%", "a\xe7\xe3o "+n))
+		// "café" in Windows-1252, as old subtitle files come.
+		write(t, filepath.Join(src, "subs", "Show - 0"+n+".pt-BR.srt"), strings.ReplaceAll(srt, "%", "caf\xe9 "+n))
 	}
 	torrentFile, seeder := seedTorrent(t, filepath.Join(src, "[Dub] Show (1080p)"))
 	tmp := t.TempDir()
@@ -255,7 +255,7 @@ func TestMergeAcrossSources(t *testing.T) {
 		if s := info.Subtitles; len(s) != 2 || normLang(s[0].Language) != "por" || !s[0].Default || normLang(s[1].Language) != "eng" || s[1].Default {
 			t.Fatalf("ep%s subtitles = %+v", n, info.Subtitles)
 		}
-		if got := ffmpeg(t, "-i", out, "-map", "0:s:0", "-f", "srt", "-"); !strings.Contains(got, "ação "+n) {
+		if got := ffmpeg(t, "-i", out, "-map", "0:s:0", "-f", "srt", "-"); !strings.Contains(got, "café "+n) {
 			t.Errorf("ep%s subtitle text = %q", n, got)
 		}
 	}
@@ -290,7 +290,7 @@ func TestMergeAcrossSources(t *testing.T) {
 	}
 
 	if _, err := exec.LookPath("rclone"); err != nil {
-		t.Skip("rclone indisponível")
+		t.Skip("rclone isn't available")
 	}
 	// The same from the local dub (a seeder serves one session only),
 	// uploaded through a temporary remote.
@@ -389,7 +389,7 @@ func TestSourcesInOneReleaseShareASession(t *testing.T) {
 	})
 	t.Run("container", func(t *testing.T) {
 		if _, err := exec.LookPath("rclone"); err != nil {
-			t.Skip("rclone indisponível")
+			t.Skip("rclone isn't available")
 		}
 		var plan paths.Plan
 		_ = filepath.WalkDir(release, func(f string, d os.DirEntry, err error) error {
@@ -421,7 +421,7 @@ func TestDownloadNeverReplacesASource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	subs := write(t, filepath.Join(dir, "legenda.srt"), strings.ReplaceAll(srt, "%", "oi"))
+	subs := write(t, filepath.Join(dir, "subtitle.srt"), strings.ReplaceAll(srt, "%", "hi"))
 	opts := Options{
 		Video:   []string{filepath.Join(dir, "Show")},
 		Subs:    TrackSource{Targets: []string{subs}, Langs: []string{"por"}},
@@ -482,11 +482,11 @@ func TestAnalyzeReportsProblems(t *testing.T) {
 		t.Fatalf("pairs = %+v, %+v", p.Pairs(), p.Unpaired)
 	}
 	// 01: untagged, so taken for Portuguese, but 5 s longer than the video.
-	if n := p.Jobs[0].Notes(); p.Jobs[0].Err != nil || len(n) != 1 || !strings.Contains(n[0], "dura 00:09 e o vídeo 00:04") {
+	if n := p.Jobs[0].Notes(); p.Jobs[0].Err != nil || len(n) != 1 || !strings.Contains(n[0], "lasts 00:09 and the video 00:04") {
 		t.Errorf("job 1: %v, notes %q", p.Jobs[0].Err, n)
 	}
 	// 02: tagged Japanese, so it is not what was asked for.
-	if err := p.Jobs[1].Err; err == nil || !strings.Contains(err.Error(), "não tem áudio em por (tem: jpn)") {
+	if err := p.Jobs[1].Err; err == nil || !strings.Contains(err.Error(), "has no audio in por (it has: jpn)") {
 		t.Errorf("job 2: %v", err)
 	}
 
@@ -561,7 +561,7 @@ func TestWhatMergesTake(t *testing.T) {
 		t.Errorf("takes %.2f GiB beside what is there", float64(n)/gb)
 	}
 	if _, err := os.Stat("/dev/shm"); err == nil && !transfer.SameDisk("/dev/shm", here) {
-		if n := p.DownloadBytes(DownloadOptions{DestDir: "/dev/shm/anicli-nada"}); n != gb {
+		if n := p.DownloadBytes(DownloadOptions{DestDir: "/dev/shm/anicli-nothing"}); n != gb {
 			t.Errorf("takes %.2f GiB of another disk", float64(n)/gb)
 		}
 	}
@@ -572,7 +572,7 @@ func TestWhatMergesTake(t *testing.T) {
 func TestStreamWhereAPartIsLeft(t *testing.T) {
 	rclone, err := exec.LookPath("rclone")
 	if err != nil {
-		t.Skip("rclone indisponível")
+		t.Skip("rclone isn't available")
 	}
 	dir, remote := t.TempDir(), t.TempDir()
 	stream := func(episodes ...string) (transfer.StreamResult, error) {
@@ -614,7 +614,7 @@ func TestStreamThatDoesNotFit(t *testing.T) {
 	ctx := context.Background()
 	rclone, err := exec.LookPath("rclone")
 	if err != nil {
-		t.Skip("rclone indisponível")
+		t.Skip("rclone isn't available")
 	}
 	dir := t.TempDir()
 	for _, n := range []string{"01", "02", "03"} { // with the dub, they get larger than their videos
@@ -658,16 +658,16 @@ func TestStreamThatDoesNotFit(t *testing.T) {
 		done         int // episodes, until it ends
 		warned, want string
 	}{
-		"the remote, from the start":  {disk: plenty, remote: size, want: "não cabe em %s: o envio fica com cerca de "},
-		"the remote, after one":       {disk: plenty, remote: 3*size + size/20, done: 1, warned: "talvez não caiba em %s: o envio fica com cerca de ", want: "não cabe em %s: o envio fica com cerca de "},
-		"the disk, from the start":    {disk: size, remote: plenty, want: "não cabe: a mesclagem pede cerca de "},
-		"the disk, after one":         {disk: 3*size + size/20, remote: plenty, done: 1, warned: "talvez não caiba: a mesclagem pede cerca de ", want: "não cabe: a mesclagem pede ainda cerca de "},
+		"the remote, from the start":  {disk: plenty, remote: size, want: "it doesn't fit on %s: the upload comes to about "},
+		"the remote, after one":       {disk: plenty, remote: 3*size + size/20, done: 1, warned: "maybe it doesn't fit on %s: the upload comes to about ", want: "it doesn't fit on %s: the upload comes to about "},
+		"the disk, from the start":    {disk: size, remote: plenty, want: "it doesn't fit: the merge takes about "},
+		"the disk, after one":         {disk: 3*size + size/20, remote: plenty, done: 1, warned: "maybe it doesn't fit: the merge takes about ", want: "it doesn't fit: the merge still takes about "},
 		"it fits":                     {disk: 4 * made, remote: 4 * made, done: 3},
 		"it fits with temp_remote":    {disk: made * 11 / 10, remote: 8 * made, tempRemote: true, done: 3},
-		"but temp_remote is there":    {disk: plenty, remote: 4 * made, tempRemote: true, done: 1, warned: "talvez não caiba em %s: o envio fica com cerca de ", want: "não cabe em %s: o envio fica com cerca de "},
+		"but temp_remote is there":    {disk: plenty, remote: 4 * made, tempRemote: true, done: 1, warned: "maybe it doesn't fit on %s: the upload comes to about ", want: "it doesn't fit on %s: the upload comes to about "},
 		"the container has two":       {disk: 2 * made, remote: 2 * made, there: true, done: 3},
 		"they are replaced":           {disk: plenty, remote: 2 * made, there: true, replace: true, done: 3},
-		"they are replaced, too many": {disk: plenty, remote: made / 4, there: true, replace: true, done: 1, warned: "talvez não caiba em %s: o envio fica com cerca de ", want: "não cabe em %s: o envio fica com cerca de "},
+		"they are replaced, too many": {disk: plenty, remote: made / 4, there: true, replace: true, done: 1, warned: "maybe it doesn't fit on %s: the upload comes to about ", want: "it doesn't fit on %s: the upload comes to about "},
 	} {
 		t.Run(name, func(t *testing.T) {
 			remote, bin := t.TempDir(), filepath.Join(t.TempDir(), "rclone")
@@ -713,7 +713,7 @@ func TestStreamThatDoesNotFit(t *testing.T) {
 				folder = filepath.Join(remote, "Letra S")
 			}
 			at := func(s string) string { return strings.Replace(s, "%s", folder, 1) }
-			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.HasPrefix(err.Error(), at(tc.want)) || !strings.HasSuffix(err.Error(), "(nada foi enviado)") || !transfer.IsNoSpaceError(err)) {
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.HasPrefix(err.Error(), at(tc.want)) || !strings.HasSuffix(err.Error(), "(nothing was sent)") || !transfer.IsNoSpaceError(err)) {
 				t.Fatalf("got %v", err)
 			}
 			if tc.warned == "" && len(said) > 0 || tc.warned != "" && (len(said) == 0 || !strings.HasPrefix(said[0], at(tc.warned))) {
@@ -739,9 +739,9 @@ func TestStreamThatDoesNotFit(t *testing.T) {
 	ask := func(_ context.Context, remote string) (archive.Space, error) {
 		return archive.Space{Free: size, Total: 10 * size, Used: 9 * size}, nil
 	}
-	opts := StreamOptions{StreamOptions: transfer.StreamOptions{RemoteDir: "conta:Animes", Password: "pw"}}
+	opts := StreamOptions{StreamOptions: transfer.StreamOptions{RemoteDir: "account:Animes", Password: "pw"}}
 	remotes := p.AskRoom(ctx, nil, opts, ask)
-	if _, err := p.CheckSpace(transfer.Room{Bytes: plenty}, "", nil, remotes); err == nil || !strings.HasPrefix(err.Error(), "não cabe em conta: o envio fica com cerca de ") {
+	if _, err := p.CheckSpace(transfer.Room{Bytes: plenty}, "", nil, remotes); err == nil || !strings.HasPrefix(err.Error(), "it doesn't fit on account: the upload comes to about ") {
 		t.Errorf("the review says %v", err)
 	}
 	if n := p.UploadBytes(nil); n < 3*size-3000 || n > 3*size+3000 {
@@ -755,7 +755,7 @@ func TestDownloadThatDoesNotFit(t *testing.T) {
 	dir := t.TempDir()
 	for _, n := range []string{"01", "02", "03"} {
 		makeVideo(t, filepath.Join(dir, "Show", "Show - "+n+".mkv"), "30", "jpn")
-		write(t, filepath.Join(dir, "leg", "Show - "+n+".srt"), strings.ReplaceAll(srt, "%", "oi"))
+		write(t, filepath.Join(dir, "subs", "Show - "+n+".srt"), strings.ReplaceAll(srt, "%", "hi"))
 	}
 	st, err := os.Stat(filepath.Join(dir, "Show", "Show - 01.mkv"))
 	if err != nil {
@@ -764,7 +764,7 @@ func TestDownloadThatDoesNotFit(t *testing.T) {
 	size := st.Size()
 	p := prepared(t, ctx, Options{
 		Video:   []string{filepath.Join(dir, "Show")},
-		Subs:    TrackSource{Targets: []string{filepath.Join(dir, "leg")}, Langs: []string{"por"}},
+		Subs:    TrackSource{Targets: []string{filepath.Join(dir, "subs")}, Langs: []string{"por"}},
 		Resolve: player.ResolveOptions{TempDir: t.TempDir()},
 	})
 	dest := t.TempDir()
@@ -797,7 +797,7 @@ func TestDownloadThatDoesNotFit(t *testing.T) {
 	})
 	opts.Tracker = tracker
 	res, err := p.Download(ctx, opts)
-	if len(said) == 0 || !strings.HasPrefix(said[0], "talvez não caiba: a mesclagem pede cerca de ") || !strings.Contains(said[0], " em "+dest+" e há ") || tracker.Snapshot().Caution != "" {
+	if len(said) == 0 || !strings.HasPrefix(said[0], "maybe it doesn't fit: the merge takes about ") || !strings.Contains(said[0], " in "+dest+", and there are ") || tracker.Snapshot().Caution != "" {
 		t.Errorf("warned with %q, and then %q", said, tracker.Snapshot().Caution)
 	}
 	var full *transfer.NoRoomError
@@ -819,10 +819,10 @@ func TestFailedMergeSaysWhatKeepsASourceFromBeingRead(t *testing.T) {
 	video := makeVideo(t, filepath.Join(dir, "Show", "Show - 01.mkv"), "30", "jpn")
 	p := prepared(t, ctx, Options{
 		Video:   []string{video},
-		Subs:    TrackSource{Targets: []string{write(t, filepath.Join(dir, "legenda.srt"), strings.ReplaceAll(srt, "%", "oi"))}, Langs: []string{"por"}},
+		Subs:    TrackSource{Targets: []string{write(t, filepath.Join(dir, "subtitle.srt"), strings.ReplaceAll(srt, "%", "hi"))}, Langs: []string{"por"}},
 		Resolve: player.ResolveOptions{TempDir: t.TempDir()},
 	})
-	const why = "disco quase cheio: só toca o que já baixou"
+	const why = "disk nearly full: only what was downloaded plays"
 	lib := &player.Library{Items: []player.Item{{Name: "x.mkv", Size: 1}}}
 	lib.AddTrouble(func() string { return why })
 	sess, err := player.Serve(ctx, lib, player.ServeOptions{})
@@ -909,7 +909,7 @@ func TestSeveralSourcesAndTracks(t *testing.T) {
 		if n == "2" {
 			titles = titles[:1]
 		}
-		makeSubbed(t, in("s", "[Grupo] Show - 0"+n+".mkv"), titles...)
+		makeSubbed(t, in("s", "[Group] Show - 0"+n+".mkv"), titles...)
 		write(t, in("fan", "[Fansub] Show - 0"+n+".por.srt"), strings.ReplaceAll(srt, "%", "fã"))
 	}
 	base := Options{
@@ -940,10 +940,10 @@ func TestSeveralSourcesAndTracks(t *testing.T) {
 		}
 	}
 	expect("audio", groups(transfer.MuxAudio),
-		">1. por FLAC mono [pt] 2", " 2. jpn FLAC mono [en] 2", "*3. eng FLAC mono [en] 2", " 4. jpn FLAC mono [do próprio vídeo] 2")
+		">1. por FLAC mono [pt] 2", " 2. jpn FLAC mono [en] 2", "*3. eng FLAC mono [en] 2", " 4. jpn FLAC mono [of the video itself] 2")
 	expect("subtitles", groups(transfer.MuxSubtitle),
-		">1. por “Completa” SRT [s] 2", "*2. por “Placas” SRT (forçada) [s] 1", "*3. eng “Full” SRT [s] 1", "*4. por SRT [fan] 2",
-		" 5. eng ASS/SSA [do próprio vídeo] 2")
+		">1. por “Completa” SRT [s] 2", "*2. por “Placas” SRT (forced) [s] 1", "*3. eng “Full” SRT [s] 1", "*4. por SRT [fan] 2",
+		" 5. eng ASS/SSA [of the video itself] 2")
 
 	// Nothing is read again from here on.
 	for _, j := range p.Jobs {
@@ -955,21 +955,21 @@ func TestSeveralSourcesAndTracks(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect("picked", groups(transfer.MuxSubtitle),
-		" 1. por “Completa” SRT [s] 2", ">2. por “Placas” SRT (forçada) [s] 1", " 3. eng “Full” SRT [s] 1", "*4. por SRT [fan] 2",
-		" 5. eng ASS/SSA [do próprio vídeo] 2")
-	if n := p.Jobs[1].Notes(); p.Jobs[1].Err != nil || !slices.Equal(n, []string{"sem legenda por “Placas” neste episódio"}) {
+		" 1. por “Completa” SRT [s] 2", ">2. por “Placas” SRT (forced) [s] 1", " 3. eng “Full” SRT [s] 1", "*4. por SRT [fan] 2",
+		" 5. eng ASS/SSA [of the video itself] 2")
+	if n := p.Jobs[1].Notes(); p.Jobs[1].Err != nil || !slices.Equal(n, []string{"no subtitle por “Placas” in this episode"}) {
 		t.Errorf("episode without a picked track: %v, %q", p.Jobs[1].Err, n)
 	}
-	if got := p.Jobs[1].reads(); len(got) != 4 { // [Grupo] 02 gives nothing now
+	if got := p.Jobs[1].reads(); len(got) != 4 { // [Group] 02 gives nothing now
 		t.Errorf("episode 2 reads %d files", len(got))
 	}
-	for pat, want := range map[string]string{"9": "número 9", "klingon": "klingon"} {
+	for pat, want := range map[string]string{"9": "number 9", "klingon": "klingon"} {
 		if err := p.SelectTracks(transfer.MuxSubtitle, []string{pat}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("SelectTracks(%q) = %v", pat, err)
 		}
 	}
-	completa := p.TrackGroups(transfer.MuxSubtitle)[0].TrackID
-	p.SetDefaultTrack(transfer.MuxSubtitle, completa)
+	full := p.TrackGroups(transfer.MuxSubtitle)[0].TrackID
+	p.SetDefaultTrack(transfer.MuxSubtitle, full)
 	// A new delay keeps what was picked; other languages do not.
 	next := base.Audio
 	next.Delays = []time.Duration{0, 500 * time.Millisecond}
@@ -977,14 +977,14 @@ func TestSeveralSourcesAndTracks(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect("after a new delay", groups(transfer.MuxSubtitle),
-		">1. por “Completa” SRT [s] 2", "*2. por “Placas” SRT (forçada) [s] 1", " 3. eng “Full” SRT [s] 1", "*4. por SRT [fan] 2",
-		" 5. eng ASS/SSA [do próprio vídeo] 2")
+		">1. por “Completa” SRT [s] 2", "*2. por “Placas” SRT (forced) [s] 1", " 3. eng “Full” SRT [s] 1", "*4. por SRT [fan] 2",
+		" 5. eng ASS/SSA [of the video itself] 2")
 
 	res, err := p.Download(ctx, DownloadOptions{DestDir: t.TempDir()})
 	if err != nil || len(res.Files) != 2 {
 		t.Fatalf("Download = %+v, %v", res, err)
 	}
-	if got, want := p.Jobs[1].Tracks(), "vídeo H.264 90p · áudio por FLAC · áudio eng FLAC +500 ms · legenda por “Fansub” SRT · legenda por “Completa” SRT"; got != want {
+	if got, want := p.Jobs[1].Tracks(), "video H.264 90p · audio por FLAC · audio eng FLAC +500 ms · subtitle por “Fansub” SRT · subtitle por “Completa” SRT"; got != want {
 		t.Errorf("Tracks = %q, want %q", got, want)
 	}
 	info := probe(t, res.Files[0])
@@ -1025,7 +1025,7 @@ func ffprobeStart(t *testing.T, file, stream string) string {
 	t.Helper()
 	out, err := exec.Command("ffprobe", "-v", "error", "-select_streams", stream, "-show_entries", "packet=pts_time", "-of", "csv=p=0", "-read_intervals", "%+#1", file).Output()
 	if err != nil {
-		t.Skip("ffprobe indisponível")
+		t.Skip("ffprobe isn't available")
 	}
 	return strings.Trim(strings.TrimSpace(string(out)), ",")
 }
@@ -1041,17 +1041,17 @@ func TestMergesGetTheirCovers(t *testing.T) {
 	seasonstest.Serve(t, &anilist.APIURL, func(id int64) string { return fmt.Sprintf("%s/%d.png", srv.URL, id) })
 	p := &Plan{
 		opts: Options{IncludeCovers: true, Catalog: []catalog.Entry{{ID: 2, MALID: 2167, Name: "CLANNAD", Path: "Animes/Letra C", Title: "Clannad", Image: srv.URL + "/clannad.jpg"}}},
-		Jobs: []*Job{{Rel: "CLANNAD/CLANNAD After Story/01.mkv"}, {Rel: "CLANNAD/CLANNAD After Story/02.mkv"}, {Rel: "CLANNAD/CLANNAD Movie/01.mkv"}, {Rel: "Outro/01.mkv"}, {Rel: "Outro/02.mkv"}},
+		Jobs: []*Job{{Rel: "CLANNAD/CLANNAD After Story/01.mkv"}, {Rel: "CLANNAD/CLANNAD After Story/02.mkv"}, {Rel: "CLANNAD/CLANNAD Movie/01.mkv"}, {Rel: "Other/01.mkv"}, {Rel: "Other/02.mkv"}},
 	}
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "CLANNAD", "CLANNAD After Story", "01.mkv"), "")
-	write(t, filepath.Join(dir, "Outro", "01.mkv"), "")                         // the 02 of each failed
+	write(t, filepath.Join(dir, "Other", "01.mkv"), "")                         // the 02 of each failed
 	for _, own := range []string{"", "CLANNAD/CLANNAD After Story/cover.jpg"} { // the second time, one of the user's own is there
 		if own != "" {
 			if err := os.Remove(filepath.Join(dir, "CLANNAD", "CLANNAD After Story", "cover.png")); err != nil {
 				t.Fatal(err)
 			}
-			write(t, filepath.Join(dir, filepath.FromSlash(own)), "minha")
+			write(t, filepath.Join(dir, filepath.FromSlash(own)), "mine")
 		}
 		p.saveCovers(t.Context(), dir)
 		var got []string
@@ -1065,7 +1065,7 @@ func TestMergesGetTheirCovers(t *testing.T) {
 		})
 		want := []string{"CLANNAD/CLANNAD After Story/cover.png /4181.png", "CLANNAD/cover.jpg /clannad.jpg"}
 		if own != "" {
-			want[0] = own + " minha"
+			want[0] = own + " mine"
 		}
 		if !slices.Equal(got, want) {
 			t.Errorf("saved %q", got)

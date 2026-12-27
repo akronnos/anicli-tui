@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"anicli-tui/internal/i18n"
+
 	"bytes"
 	"context"
 	"fmt"
@@ -689,10 +691,10 @@ func TestCoverGraphicsSettingCycles(t *testing.T) {
 		t.Fatal("cover_graphics row missing")
 		return cfgRow{}
 	}
-	if r := row(); r.label != "Capas como foto" || r.value != "Automático (Sixel)" {
+	if r := row(); r.label != "Covers as pictures" || r.value != "Automatic (Sixel)" {
 		t.Fatalf("row = %+v", r)
 	}
-	if !strings.Contains(settingDocs["cover_graphics"], "0.118.3") {
+	if !strings.Contains(i18n.T(settingDocs["cover_graphics"]), "0.118.3") {
 		t.Fatal("the setting's help must say which Termux versions draw images")
 	}
 	for i, r := range m.configRows() {
@@ -701,11 +703,11 @@ func TestCoverGraphicsSettingCycles(t *testing.T) {
 		}
 	}
 	for _, want := range []struct{ saved, label string }{
-		{"off", "Desligado (blocos)"},
-		{"sixel", "Sixel (forçado)"},
-		{"iterm2", "iTerm2 (forçado)"},
-		{"kitty", "Kitty (forçado)"},
-		{"", "Automático (Sixel)"},
+		{"off", "Off (blocks)"},
+		{"sixel", "Sixel (forced)"},
+		{"iterm2", "iTerm2 (forced)"},
+		{"kitty", "Kitty (forced)"},
+		{"", "Automatic (Sixel)"},
 	} {
 		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 		if m.settings.CoverGraphics != want.saved || row().value != want.label {
@@ -724,11 +726,11 @@ func TestCoverGraphicsSettingCycles(t *testing.T) {
 	}
 
 	m.cover.detected, m.cover.queried = termimg.ProtoNone, true
-	if v := row().value; v != "Automático (terminal sem suporte)" {
+	if v := row().value; v != "Automatic (the terminal has no support)" {
 		t.Fatalf("unsupported terminal label = %q", v)
 	}
 	m.cover.queried = false
-	if v := row().value; v != "Automático (reabra o app para detectar)" {
+	if v := row().value; v != "Automatic (open the app again to detect)" {
 		t.Fatalf("undetected label = %q", v)
 	}
 

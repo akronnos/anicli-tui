@@ -55,7 +55,7 @@ func trackLag(t *testing.T, file, stream string) (early, late float64) {
 	read := func(sel string) (pts, pos []float64) {
 		out, err := exec.Command("ffprobe", "-v", "error", "-select_streams", sel, "-show_entries", "packet=pts_time,pos", "-of", "csv=p=0", file).Output()
 		if err != nil {
-			t.Skip("ffprobe indisponível")
+			t.Skip("ffprobe isn't available")
 		}
 		for _, l := range strings.Fields(string(out)) {
 			f := strings.Split(l, ",")
@@ -81,14 +81,14 @@ func trackLag(t *testing.T, file, stream string) (early, late float64) {
 
 func TestMuxKeepsTracksNextToTheVideo(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("ffmpeg indisponível")
+		t.Skip("ffmpeg isn't available")
 	}
 	dir := t.TempDir()
 	const seconds = 600
 	var srt strings.Builder
 	at := func(s int) string { return fmt.Sprintf("00:%02d:%02d,000", s/60, s%60) }
 	for i, s := 1, 2; s < seconds-5; i++ {
-		fmt.Fprintf(&srt, "%d\n%s --> %s\nlinha %d\n\n", i, at(s), at(s+2), i)
+		fmt.Fprintf(&srt, "%d\n%s --> %s\nline %d\n\n", i, at(s), at(s+2), i)
 		if s += 4; s == 202 {
 			s = 380 // a long silence
 		}
@@ -98,7 +98,7 @@ func TestMuxKeepsTracksNextToTheVideo(t *testing.T) {
 		t.Fatal(err)
 	}
 	signs := filepath.Join(dir, "signs.srt")
-	if err := os.WriteFile(signs, []byte("1\n00:00:05,000 --> 00:00:06,000\nplaca\n\n2\n00:08:20,000 --> 00:08:21,000\nplaca\n\n"), 0o600); err != nil {
+	if err := os.WriteFile(signs, []byte("1\n00:00:05,000 --> 00:00:06,000\nsign\n\n2\n00:08:20,000 --> 00:08:21,000\nsign\n\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	video, other := filepath.Join(dir, "v.mkv"), filepath.Join(dir, "o.mkv")

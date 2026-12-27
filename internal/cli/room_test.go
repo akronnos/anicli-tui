@@ -25,17 +25,17 @@ func TestCautionIsPrintedOnce(t *testing.T) {
 		p.Update(snap)
 		drawn := out.Len()
 		for _, free := range []string{"3.0 GiB", "2.0 GiB", ""} {
-			if snap.Caution = "talvez não caiba: há " + free; free == "" {
+			if snap.Caution = "maybe it doesn't fit: there are " + free; free == "" {
 				snap.Caution, snap.Stage = "", transfer.StageDone
 			}
 			p.Update(snap)
 		}
 		p.Finish(snap)
 		got := out.String()[drawn:]
-		if strings.Count(got, "Aviso: ") != 1 || !strings.Contains(got, "Aviso: talvez não caiba: há 3.0 GiB\n") {
+		if strings.Count(got, "Warning: ") != 1 || !strings.Contains(got, "Warning: maybe it doesn't fit: there are 3.0 GiB\n") {
 			t.Errorf("terminal %t: printed %q", tty, got)
 		}
-		if clears := strings.Contains(got[:strings.Index(got, "Aviso: ")], "A\x1b[J"); clears != tty {
+		if clears := strings.Contains(got[:strings.Index(got, "Warning: ")], "A\x1b[J"); clears != tty {
 			t.Errorf("terminal %t: printed %q", tty, got)
 		}
 	}
@@ -46,16 +46,16 @@ func TestCautionIsPrintedOnce(t *testing.T) {
 func TestMuxStreamLooksAtTheRemote(t *testing.T) {
 	r := newRemoteTest(t)
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("ffmpeg indisponível")
+		t.Skip("ffmpeg isn't available")
 	}
 	rclone, err := exec.LookPath("rclone")
 	if err != nil {
-		t.Skip("rclone indisponível")
+		t.Skip("rclone isn't available")
 	}
 	dir := t.TempDir()
 	for _, n := range []string{"01", "02"} {
-		video, subs := filepath.Join(dir, "Show", "Show - "+n+".mkv"), filepath.Join(dir, "Leg", "Show - "+n+".por.srt")
-		if err := errors.Join(os.MkdirAll(filepath.Dir(video), 0o755), os.MkdirAll(filepath.Dir(subs), 0o755), os.WriteFile(subs, []byte("1\n00:00:00,100 --> 00:00:00,900\num\n\n"), 0o644)); err != nil {
+		video, subs := filepath.Join(dir, "Show", "Show - "+n+".mkv"), filepath.Join(dir, "Subs", "Show - "+n+".por.srt")
+		if err := errors.Join(os.MkdirAll(filepath.Dir(video), 0o755), os.MkdirAll(filepath.Dir(subs), 0o755), os.WriteFile(subs, []byte("1\n00:00:00,100 --> 00:00:00,900\none\n\n"), 0o644)); err != nil {
 			t.Fatal(err)
 		}
 		if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x36:r=5:d=1", "-c:v", "libx264", "-preset", "ultrafast", video).CombinedOutput(); err != nil {
@@ -69,32 +69,32 @@ func TestMuxStreamLooksAtTheRemote(t *testing.T) {
 		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		r.save(config.Settings{RcloneBin: bin, TempDir: t.TempDir()}, "conta:Animes")
+		r.save(config.Settings{RcloneBin: bin, TempDir: t.TempDir()}, "account:Animes")
 	}
-	t.Setenv("ANICLI_PASSWORD", "senha")
-	archive.SetBackupRemotes([]string{"conta:Animes"}) // as Execute does
+	t.Setenv("ANICLI_PASSWORD", "password")
+	archive.SetBackupRemotes([]string{"account:Animes"}) // as Execute does
 	run := func(args ...string) error {
 		t.Helper()
 		root := NewRootCmd(nil)
-		root.SetArgs(append([]string{"mux", "stream", "--video", "local:" + filepath.Join(dir, "Show"), "--subs", "local:" + filepath.Join(dir, "Leg")}, args...))
+		root.SetArgs(append([]string{"mux", "stream", "--video", "local:" + filepath.Join(dir, "Show"), "--subs", "local:" + filepath.Join(dir, "Subs")}, args...))
 		root.SetOut(&r.out)
 		root.SetErr(&r.out)
 		return root.ExecuteContext(t.Context())
 	}
 	sent := func() bool {
-		_, err := os.Stat(filepath.Join(r.root, "conta", "Animes", "Letra S", "Show.tar.enc"))
+		_, err := os.Stat(filepath.Join(r.root, "account", "Animes", "Letra S", "Show.tar.enc"))
 		return err == nil
 	}
 
 	free(100)
-	for args, after := range map[string]string{"--dry-run": "", "--no-covers": " (nada foi enviado)"} {
+	for args, after := range map[string]string{"--dry-run": "", "--no-covers": " (nothing was sent)"} {
 		err := run(args)
-		if err == nil || !strings.HasPrefix(err.Error(), "não cabe em conta:Animes: o envio fica com cerca de ") || !strings.HasSuffix(err.Error(), " e há 100 B livres; abra espaço nele ou envie para outro remoto"+after) {
+		if err == nil || !strings.HasPrefix(err.Error(), "it doesn't fit on account:Animes: the upload comes to about ") || !strings.HasSuffix(err.Error(), " and there are 100 B free; make room on it, or send to another remote"+after) {
 			t.Errorf("%s: %v", args, err)
 		}
 	}
 	// To another remote, that one counts.
-	if err := run("--dry-run", "-r", "conta2:"); err == nil || !strings.HasPrefix(err.Error(), "não cabe em conta2: o envio ") {
+	if err := run("--dry-run", "-r", "account2:"); err == nil || !strings.HasPrefix(err.Error(), "it doesn't fit on account2: the upload ") {
 		t.Errorf("to another remote: %v", err)
 	}
 	free(1 << 20)

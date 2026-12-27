@@ -13,7 +13,7 @@ func TestListSaveLoadAddRemove(t *testing.T) {
 	t.Setenv("ANICLI_DATA_DIR", tmp)
 	t.Setenv("ANICLI_CONFIG_DIR", tmp)
 
-	p, err := Save("favoritos", []string{
+	p, err := Save("favorites", []string{
 		"Animes/Letra R/Re-Zero",
 		"Animes/Letra B/Bleach",
 		"Animes/Letra R/Re-Zero", // dup
@@ -21,18 +21,18 @@ func TestListSaveLoadAddRemove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Base(p) != "favoritos.txt" {
+	if filepath.Base(p) != "favorites.txt" {
 		t.Fatalf("unexpected path: %s", p)
 	}
-	items, err := Load("favoritos")
+	items, err := Load("favorites")
 	if err != nil || len(items) != 2 {
 		t.Fatalf("Load = (%v, %v)", items, err)
 	}
-	_, count, err := Add("favoritos", []string{"Animes/0-9/86 Eighty-Six"})
+	_, count, err := Add("favorites", []string{"Animes/0-9/86 Eighty-Six"})
 	if err != nil || count != 3 {
 		t.Fatalf("Add = (%d, %v)", count, err)
 	}
-	removed, err := Remove("favoritos", []string{"Animes/Letra B/Bleach"})
+	removed, err := Remove("favorites", []string{"Animes/Letra B/Bleach"})
 	if err != nil || removed != 1 {
 		t.Fatalf("Remove = (%d, %v)", removed, err)
 	}
@@ -52,10 +52,10 @@ func TestMixedListImportExportAndRoundTrip(t *testing.T) {
 		"local:/tmp/videos/Bonus.mkv",
 		"remote:gdrive:Animes/Letra R/Re-Zero.tar.enc|Re-Zero/ep12.mkv",
 	}
-	if _, err := Save("mista", mixed); err != nil {
+	if _, err := Save("mixed", mixed); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := Load("mista")
+	loaded, err := Load("mixed")
 	if err != nil || len(loaded) != 3 {
 		t.Fatalf("Load mixed = (%v, %v)", loaded, err)
 	}
@@ -68,16 +68,16 @@ func TestMixedListImportExportAndRoundTrip(t *testing.T) {
 	if err := os.MkdirAll(exportDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	expPath, expCount, err := Export("mista", exportDir)
+	expPath, expCount, err := Export("mixed", exportDir)
 	if err != nil || expCount != 3 {
 		t.Fatalf("Export = (%q, %d, %v)", expPath, expCount, err)
 	}
-	if filepath.Base(expPath) != "mista.txt" {
-		t.Fatalf("expected exported file mista.txt, got %q", expPath)
+	if filepath.Base(expPath) != "mixed.txt" {
+		t.Fatalf("expected exported file mixed.txt, got %q", expPath)
 	}
 
 	// Import into new list name + merge another file cleanly.
-	impPath, impCount, err := Import(expPath, "importada", false)
+	impPath, impCount, err := Import(expPath, "imported", false)
 	if err != nil || impCount != 3 {
 		t.Fatalf("Import = (%q, %d, %v)", impPath, impCount, err)
 	}
@@ -85,13 +85,13 @@ func TestMixedListImportExportAndRoundTrip(t *testing.T) {
 	if err := os.WriteFile(extraFile, []byte("# comment\nAnimes/Letra L/Lain\nlocal:/tmp/videos/Bonus.mkv\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, mergedCount, err := Import(extraFile, "importada", true)
+	_, mergedCount, err := Import(extraFile, "imported", true)
 	if err != nil || mergedCount != 4 {
 		t.Fatalf("Import merge = (%d, %v)", mergedCount, err)
 	}
 
 	var buf bytes.Buffer
-	wCount, err := ExportToWriter("importada", &buf)
+	wCount, err := ExportToWriter("imported", &buf)
 	if err != nil || wCount != 4 || !strings.Contains(buf.String(), "Animes/Letra L/Lain") {
 		t.Fatalf("ExportToWriter = (%d, %v): %s", wCount, err, buf.String())
 	}

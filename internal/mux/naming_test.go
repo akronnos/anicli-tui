@@ -40,7 +40,7 @@ func TestMergedName(t *testing.T) {
 		// Scene names have the group last.
 		{"Frieren.S01E05v2.1080p.CR.WEB-DL.DUAL.AAC2.0.H.264-VARYG", "X", 1, "Frieren.S01E05.1080p.CR.WEB-DL.AAC2.0.H.264-X"},
 		{"Frieren.S01E05.1080p.CR.WEB-DL.AAC2.0.H.264-VARYG", "", 2, "Frieren.S01E05.1080p.CR.WEB-DL.AAC2.0.H.264.Dual-Audio"},
-		{"Frieren S01E05 1080p CR WEB-DL AAC2.0 H 264-VARYG", "Meu Tag", 1, "Frieren S01E05 1080p CR WEB-DL AAC2.0 H 264-Meu Tag"},
+		{"Frieren S01E05 1080p CR WEB-DL AAC2.0 H 264-VARYG", "My Tag", 1, "Frieren S01E05 1080p CR WEB-DL AAC2.0 H 264-My Tag"},
 		// Nothing here is a group, a version, a checksum or a count.
 		{"Frieren - 01", "", 1, "Frieren - 01"},
 		{"Frieren - 01", "X", 2, "[X] Frieren - 01 [Dual-Audio]"},
@@ -69,14 +69,14 @@ func TestMergedFolder(t *testing.T) {
 		langs     int
 		want      string
 	}{
-		{ozr, "Eu", 1, "The Eminence in Shadow S01 (BD 1080p HEVC Opus) [Eu]"},
-		{ozr, "Eu", 2, "The Eminence in Shadow S01 (BD 1080p HEVC Opus) [Dual-Audio] [Eu]"},
+		{ozr, "Me", 1, "The Eminence in Shadow S01 (BD 1080p HEVC Opus) [Me]"},
+		{ozr, "Me", 2, "The Eminence in Shadow S01 (BD 1080p HEVC Opus) [Dual-Audio] [Me]"},
 		{ozr, "", 1, "The Eminence in Shadow S01 (BD 1080p HEVC Opus)"},
-		{"The Eminence in Shadow S01 (BD 1080p HEVC Opus) [OZR]", "Eu", 2, "The Eminence in Shadow S01 (BD 1080p HEVC Opus) [Dual-Audio] [Eu]"},
-		{"[SubsPlease] Sousou no Frieren (01-28) (1080p) [Batch]", "Eu", 1, "[Eu] Sousou no Frieren (01-28) (1080p) [Batch]"},
-		{"[Anitsu] NGNL [ABCDEF12]", "Eu", 1, "[Eu] NGNL"},
-		{"Frieren.S01.1080p.CR.WEB-DL.DUAL.AAC2.0.H.264-VARYG", "Eu", 1, "Frieren.S01.1080p.CR.WEB-DL.AAC2.0.H.264-Eu"},
-		{"Show S01v2 [Dual Audio][1080p]", "Eu", 1, "Show S01 [1080p]"},
+		{"The Eminence in Shadow S01 (BD 1080p HEVC Opus) [OZR]", "Me", 2, "The Eminence in Shadow S01 (BD 1080p HEVC Opus) [Dual-Audio] [Me]"},
+		{"[SubsPlease] Sousou no Frieren (01-28) (1080p) [Batch]", "Me", 1, "[Me] Sousou no Frieren (01-28) (1080p) [Batch]"},
+		{"[Anitsu] NGNL [ABCDEF12]", "Me", 1, "[Me] NGNL"},
+		{"Frieren.S01.1080p.CR.WEB-DL.DUAL.AAC2.0.H.264-VARYG", "Me", 1, "Frieren.S01.1080p.CR.WEB-DL.AAC2.0.H.264-Me"},
+		{"Show S01v2 [Dual Audio][1080p]", "Me", 1, "Show S01 [1080p]"},
 	} {
 		if got := mergedName(tc.name, tc.tag, tc.langs, true); got != tc.want {
 			t.Errorf("%s, tag %q, %d language(s):\n%s\nwant\n%s", tc.name, tc.tag, tc.langs, got, tc.want)
@@ -88,7 +88,7 @@ func TestMergedFolder(t *testing.T) {
 		"Show (TV)", "Show S01 (BD 1080p)", "Show S01 1080p [Multi-Subs]", "Letra K", "-", "Spider-Man 1080p WEB-DL",
 	} {
 		for languages := range 4 {
-			if got := mergedName(name, "Eu", languages, true); got != name {
+			if got := mergedName(name, "Me", languages, true); got != name {
 				t.Errorf("%q became %q", name, got)
 			}
 		}
@@ -112,14 +112,14 @@ func TestRenameFolders(t *testing.T) {
 		pending bool
 	}{
 		{"one language", []*Job{job("Anime/"+release+"/Season 1/[OZR] 01.mkv", 0, "jpn"), job("Anime/"+release+"/Season 2/[OZR] 01.mkv", 0, "jpn", "jpn")},
-			[]string{"Anime/Show S01 (BD 1080p) [Eu]/Season 1/[Eu] 01.mkv", "Anime/Show S01 (BD 1080p) [Eu]/Season 2/[Eu] 01.mkv"}, false},
+			[]string{"Anime/Show S01 (BD 1080p) [Me]/Season 1/[Me] 01.mkv", "Anime/Show S01 (BD 1080p) [Me]/Season 2/[Me] 01.mkv"}, false},
 		{"not all with two", []*Job{job("Anime/"+release+"/[OZR] 01.mkv", 1, "jpn"), job("Anime/"+release+"/[OZR] 02.mkv", 1, "jpn", "por")},
-			[]string{"Anime/Show S01 (BD 1080p) [Dual-Audio] [Eu]/[Eu] 01.mkv", "Anime/Show S01 (BD 1080p) [Dual-Audio] [Eu]/[Eu] 02 [Dual-Audio].mkv"}, false},
-		{"release folder first", []*Job{job(release+"/[OZR] 01.mkv", 0, "jpn")}, []string{"Show S01 (BD 1080p) [Eu]/[Eu] 01.mkv"}, true},
-		{"chosen folder", []*Job{job(release+"/[G] Extras/[OZR] 01.mkv", 1, "jpn")}, []string{release + "/[Eu] Extras/[Eu] 01.mkv"}, false},
+			[]string{"Anime/Show S01 (BD 1080p) [Dual-Audio] [Me]/[Me] 01.mkv", "Anime/Show S01 (BD 1080p) [Dual-Audio] [Me]/[Me] 02 [Dual-Audio].mkv"}, false},
+		{"release folder first", []*Job{job(release+"/[OZR] 01.mkv", 0, "jpn")}, []string{"Show S01 (BD 1080p) [Me]/[Me] 01.mkv"}, true},
+		{"chosen folder", []*Job{job(release+"/[G] Extras/[OZR] 01.mkv", 1, "jpn")}, []string{release + "/[Me] Extras/[Me] 01.mkv"}, false},
 		{"chosen file", []*Job{job("Show/[OZR] 01v2.mkv", 2, "jpn")}, []string{"Show/[OZR] 01v2.mkv"}, false},
 	} {
-		p := &Plan{Jobs: tc.jobs, opts: Options{Tag: "Eu"}}
+		p := &Plan{Jobs: tc.jobs, opts: Options{Tag: "Me"}}
 		if got := p.ContainerPending(); got != tc.pending {
 			t.Errorf("%s: ContainerPending = %v", tc.name, got)
 		}
@@ -135,9 +135,9 @@ func TestRenameFolders(t *testing.T) {
 // A name too long to be kept whole loses the end of the title, not the
 // checksum.
 func TestMergedNameKeepsTheChecksumOfLongNames(t *testing.T) {
-	for _, title := range []string{strings.Repeat("Título ", 19), strings.Repeat("Título ", 40)} {
-		got := mergedName("[G] "+title+"- 01 [ABCDEF12].mkv", "Uma tag comprida", 1, false)
-		if !strings.HasPrefix(got, "[Uma tag comprida] Título") || !strings.HasSuffix(got, crcMark+".mkv") || paths.SafeName(got) != got {
+	for _, title := range []string{strings.Repeat("Title ", 19), strings.Repeat("Title ", 40)} {
+		got := mergedName("[G] "+title+"- 01 [ABCDEF12].mkv", "Some lengthy tag", 1, false)
+		if !strings.HasPrefix(got, "[Some lengthy tag] Title") || !strings.HasSuffix(got, crcMark+".mkv") || paths.SafeName(got) != got {
 			t.Errorf("%q", got)
 		}
 		if sealed := strings.Replace(got, crcMark, "[12345678]", 1); paths.SafeName(sealed) != sealed {
@@ -151,23 +151,23 @@ func TestOwnOutputs(t *testing.T) {
 		tag   string
 		files map[string]bool
 	}{
-		{"Eu", map[string]bool{
-			"d/[G] Show - 01v2 [Dual-Audio] [AAAAAAAA].mkv": false, "d/[Eu] Show - 01 [BBBBBBBB].mkv": true, "d/[Eu] Show - 01 [Dual-Audio] [CCCCCCCC].mkv": true,
+		{"Me", map[string]bool{
+			"d/[G] Show - 01v2 [Dual-Audio] [AAAAAAAA].mkv": false, "d/[Me] Show - 01 [BBBBBBBB].mkv": true, "d/[Me] Show - 01 [Dual-Audio] [CCCCCCCC].mkv": true,
 			"d/Show - 01 [DDDDDDDD].mkv":      true, // from before there was a tag
-			"d/[Eu] Show - 02 [BBBBBBBB].mkv": false, "e/[Eu] Show - 01 [BBBBBBBB].mkv": false,
+			"d/[Me] Show - 02 [BBBBBBBB].mkv": false, "e/[Me] Show - 01 [BBBBBBBB].mkv": false,
 		}},
 		{"", map[string]bool{"Show - 01.mkv": false, "Show - 01 [mux].mkv": true, "Show - 01 [mux 2].mkv": true, "Show - 02 [mux].mkv": false}},
 		{"", map[string]bool{"Show - 01.mp4": false, "Show - 01 [Dual-Audio].mkv": true}},
 		// Two that may each come from the other.
 		{"", map[string]bool{"Show - 01.mkv": false, "Show - 01 [Dual-Audio].mkv": false}},
 		// The release's folder has another name then, wherever it is.
-		{"Eu", map[string]bool{
+		{"Me", map[string]bool{
 			"/d/[X] y/Anime/Show (v2) (1080p) [OZR]/S1/[OZR] 01 [AAAAAAAA].mkv":             false,
-			"/d/[X] y/Anime/Show (1080p) [Eu]/S1/[Eu] 01 [BBBBBBBB].mkv":                    true,
-			"/d/[X] y/Anime/Show (1080p) [Dual-Audio] [Eu]/S1/[Eu] 01 [BBBBBBBB].mkv":       true,
-			"/d/[X] y/Anime/Show (1080p) [Dual-Audio] [Eu]/S1/[Eu] 02 [BBBBBBBB].mkv":       false,
-			"/d/[X] y/Anime/Show (v2) (1080p) [OZR]/S1/[Eu] 01 [Dual-Audio] [CCCCCCCC].mkv": true,
-			"/d/[X] y/Anime 2/Show (1080p) [Eu]/S1/[Eu] 01 [BBBBBBBB].mkv":                  false,
+			"/d/[X] y/Anime/Show (1080p) [Me]/S1/[Me] 01 [BBBBBBBB].mkv":                    true,
+			"/d/[X] y/Anime/Show (1080p) [Dual-Audio] [Me]/S1/[Me] 01 [BBBBBBBB].mkv":       true,
+			"/d/[X] y/Anime/Show (1080p) [Dual-Audio] [Me]/S1/[Me] 02 [BBBBBBBB].mkv":       false,
+			"/d/[X] y/Anime/Show (v2) (1080p) [OZR]/S1/[Me] 01 [Dual-Audio] [CCCCCCCC].mkv": true,
+			"/d/[X] y/Anime 2/Show (1080p) [Me]/S1/[Me] 01 [BBBBBBBB].mkv":                  false,
 		}},
 		// Only the checksum tells these apart: neither is taken for the other's result.
 		{"G", map[string]bool{"[G] Show - 01 [AAAAAAAA].mkv": false, "[G] Show - 01 [BBBBBBBB].mkv": false, "[G] Show - 01 [CCCCCCCC] [mux].mkv": true}},
@@ -196,13 +196,13 @@ func TestMergedNames(t *testing.T) {
 	video := makeVideo(t, filepath.Join(shows, original), "30", "jpn", "eng")
 	makeVideo(t, filepath.Join(shows, "[OZR] Show - 02 (BD 1080p) [Dual-Audio] [0A1B2C3D].mkv"), "35", "jpn", "eng")
 	for _, n := range []string{"1", "2"} {
-		write(t, filepath.Join(subs, "ep0"+n+".por.srt"), strings.ReplaceAll(srt, "%", "oi"))
+		write(t, filepath.Join(subs, "ep0"+n+".por.srt"), strings.ReplaceAll(srt, "%", "hi"))
 	}
 	opts := Options{
 		Video: []string{shows},
 		Subs:  TrackSource{Targets: []string{subs}},
 		Audio: TrackSource{Langs: []string{"jpn"}},
-		Tag:   "Eu", Resolve: player.ResolveOptions{TempDir: t.TempDir()},
+		Tag:   "Me", Resolve: player.ResolveOptions{TempDir: t.TempDir()},
 	}
 	list := func(dir string) []string {
 		t.Helper()
@@ -216,7 +216,7 @@ func TestMergedNames(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			found[i] = strings.Replace(found[i], fmt.Sprintf("[%08X]", crc32.ChecksumIEEE(data)), "[certo]", 1)
+			found[i] = strings.Replace(found[i], fmt.Sprintf("[%08X]", crc32.ChecksumIEEE(data)), "[right]", 1)
 		}
 		slices.Sort(found)
 		return found
@@ -245,16 +245,16 @@ func TestMergedNames(t *testing.T) {
 		return res
 	}
 	sources := []string{"[OZR] Show - 01v2 (BD 1080p) [Dual-Audio] [DF94E169].mkv", "[OZR] Show - 02 (BD 1080p) [Dual-Audio] [0A1B2C3D].mkv"}
-	want := append([]string{"[Eu] Show - 01 (BD 1080p) [certo].mkv", "[Eu] Show - 02 (BD 1080p) [certo].mkv"}, sources...)
-	first := merge(false, "Eu") // into the folder of the sources
+	want := append([]string{"[Me] Show - 01 (BD 1080p) [right].mkv", "[Me] Show - 02 (BD 1080p) [right].mkv"}, sources...)
+	first := merge(false, "Me") // into the folder of the sources
 	if got := list(shows); !slices.Equal(got, want) {
 		t.Fatalf("after merging:\n%s", strings.Join(got, "\n"))
 	}
-	if res := merge(false, "Eu"); !slices.Equal(res.Skipped, first.Files) {
+	if res := merge(false, "Me"); !slices.Equal(res.Skipped, first.Files) {
 		t.Errorf("not found again: %+v", res)
 	}
 	// Done again, it takes the place of the earlier one.
-	if res := merge(true, "Eu"); len(res.Files) != 2 || !slices.Equal(list(shows), want) {
+	if res := merge(true, "Me"); len(res.Files) != 2 || !slices.Equal(list(shows), want) {
 		t.Errorf("after merging again: %+v\n%s", res, strings.Join(list(shows), "\n"))
 	}
 
@@ -265,14 +265,14 @@ func TestMergedNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range mine {
-		if strings.HasPrefix(e.Name(), "[Eu]") {
+		if strings.HasPrefix(e.Name(), "[Me]") {
 			_ = os.Remove(filepath.Join(shows, e.Name()))
 		}
 	}
 	for range 2 {
 		merge(true, "OZR")
 	}
-	want = []string{"[OZR] Show - 01 (BD 1080p) [Dual-Audio] [certo].mkv", sources[0], sources[1], "[OZR] Show - 02 (BD 1080p) [Dual-Audio] [certo] [mux].mkv"}
+	want = []string{"[OZR] Show - 01 (BD 1080p) [Dual-Audio] [right].mkv", sources[0], sources[1], "[OZR] Show - 02 (BD 1080p) [Dual-Audio] [right] [mux].mkv"}
 	slices.Sort(want)
 	if got := list(shows); !slices.Equal(got, want) {
 		t.Errorf("with the group's own tag:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -282,7 +282,7 @@ func TestMergedNames(t *testing.T) {
 	}
 
 	if _, err := exec.LookPath("rclone"); err != nil {
-		t.Skip("rclone indisponível")
+		t.Skip("rclone isn't available")
 	}
 	so := StreamOptions{StreamOptions: transfer.StreamOptions{RemoteDir: t.TempDir(), Password: "pw", DriveChunkSize: "8M"}}
 	p := prepared(t, ctx, opts)
@@ -338,15 +338,15 @@ func TestMergedIntoRenamedFolder(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	dir := t.TempDir()
-	const release, renamed = "Show S01 (v2) (BD 1080p) [Dual-Audio] [OZR]", "Show S01 (BD 1080p) [Eu]"
+	const release, renamed = "Show S01 (v2) (BD 1080p) [Dual-Audio] [OZR]", "Show S01 (BD 1080p) [Me]"
 	anime := filepath.Join(dir, "Kage no Jitsuryokusha")
 	makeVideo(t, filepath.Join(anime, release, "[OZR] Show - S01E01 (v2) (BD 1080p) [Dual-Audio] [DF94E169].mkv"), "30", "jpn", "eng")
-	subs := write(t, filepath.Join(dir, "subs", "ep01.por.srt"), strings.ReplaceAll(srt, "%", "oi"))
+	subs := write(t, filepath.Join(dir, "subs", "ep01.por.srt"), strings.ReplaceAll(srt, "%", "hi"))
 	opts := Options{
 		Video: []string{anime},
 		Subs:  TrackSource{Targets: []string{subs}},
 		Audio: TrackSource{Langs: []string{"jpn"}},
-		Tag:   "Eu", Resolve: player.ResolveOptions{TempDir: t.TempDir()},
+		Tag:   "Me", Resolve: player.ResolveOptions{TempDir: t.TempDir()},
 	}
 	var merged string
 	for run, force := range []bool{false, false, true} {
@@ -361,7 +361,7 @@ func TestMergedIntoRenamedFolder(t *testing.T) {
 		}
 		if run == 0 {
 			merged = res.Files[0]
-			if data, err := os.ReadFile(merged); err != nil || merged != filepath.Join(anime, renamed, fmt.Sprintf("[Eu] Show - S01E01 (BD 1080p) [%08X].mkv", crc32.ChecksumIEEE(data))) {
+			if data, err := os.ReadFile(merged); err != nil || merged != filepath.Join(anime, renamed, fmt.Sprintf("[Me] Show - S01E01 (BD 1080p) [%08X].mkv", crc32.ChecksumIEEE(data))) {
 				t.Fatalf("merged as %s (%v)", merged, err)
 			}
 		}
@@ -377,7 +377,7 @@ func TestMergedIntoRenamedFolder(t *testing.T) {
 	so := transfer.StreamOptions{RemoteDir: t.TempDir(), Password: "pw"}
 	p := prepared(t, ctx, opts)
 	defer p.Close()
-	if got, want := p.UploadTarget(so), filepath.Join(so.RemoteDir, "Letra S", "Show_S01_(BD_1080p)_[Eu].tar.enc"); got != want || !p.ContainerPending() {
+	if got, want := p.UploadTarget(so), filepath.Join(so.RemoteDir, "Letra S", "Show_S01_(BD_1080p)_[Me].tar.enc"); got != want || !p.ContainerPending() {
 		t.Errorf("would be uploaded to %s, want %s", got, want)
 	}
 }

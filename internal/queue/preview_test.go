@@ -18,7 +18,7 @@ import (
 // others as they are.
 func TestPreviewUploads(t *testing.T) {
 	if _, err := exec.LookPath("rclone"); err != nil {
-		t.Skip("rclone indisponível")
+		t.Skip("rclone isn't available")
 	}
 	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
 	remote, disk := ":local:"+t.TempDir(), t.TempDir()
@@ -37,12 +37,12 @@ func TestPreviewUploads(t *testing.T) {
 	env := Env{Settings: config.Settings{RcloneBin: "rclone"}, Password: "x"}
 	job := func(target string) Job { return Job{Kind: Stream, Targets: []string{target}, RemoteDir: remote} }
 
-	first := job(show("Um", "ep1.mkv"))
+	first := job(show("One", "ep1.mkv"))
 	if err := Run(t.Context(), first, env, transfer.NewTracker("t", nil)); err != nil {
 		t.Fatal(err)
 	}
-	show("Um", "ep2.mkv")
-	jobs := []Job{first, job(show("Dois", "ep1.mkv")), job(paths.FormatLocalTarget(filepath.Join(disk, "Sumiu")))}
+	show("One", "ep2.mkv")
+	jobs := []Job{first, job(show("Two", "ep1.mkv")), job(paths.FormatLocalTarget(filepath.Join(disk, "Gone")))}
 	p, err := PreviewUploads(t.Context(), jobs, env)
 	if err != nil {
 		t.Fatal(err)
@@ -50,10 +50,10 @@ func TestPreviewUploads(t *testing.T) {
 	if len(p.Uploads) != 2 || len(p.Failed) != 1 {
 		t.Fatalf("%d told, and %v", len(p.Uploads), p.Failed)
 	}
-	if u := p.Uploads[0]; u.Name != "Um.tar.enc" || u.There == nil || u.Lacks.Files != 1 || u.Present != 1 {
+	if u := p.Uploads[0]; u.Name != "One.tar.enc" || u.There == nil || u.Lacks.Files != 1 || u.Present != 1 {
 		t.Errorf("the one that is there: %+v", u)
 	}
-	if u := p.Uploads[1]; u.Name != "Dois.tar.enc" || u.There != nil || u.All.Files != 1 {
+	if u := p.Uploads[1]; u.Name != "Two.tar.enc" || u.There != nil || u.All.Files != 1 {
 		t.Errorf("the new one: %+v", u)
 	}
 	for _, answer := range []archive.IfExists{archive.IfExistsAdd, archive.IfExistsReplace, archive.IfExistsSkip} {

@@ -242,7 +242,7 @@ func buildLongIndexArchive(t *testing.T, n int, password string) ([]byte, int64)
 // another (two round trips each through a Peek daemon).
 func TestPeekFetchesLongEmbeddedIndexInParallel(t *testing.T) {
 	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
-	const password = "senha-longa"
+	const password = "long-password"
 	cipherData, paxSize := buildLongIndexArchive(t, 8000, password)
 	if paxSize < 3*peekPrefetchHeadBytes {
 		t.Fatalf("index of %d bytes is too short for this test", paxSize)
@@ -330,7 +330,7 @@ func TestPrewarmServeDirListsTheFolderOnce(t *testing.T) {
 // credentials, and stops, socket folder and all, when closed.
 func TestListRemoteThroughDaemonMatchesLsjson(t *testing.T) {
 	if _, err := exec.LookPath("rclone"); err != nil {
-		t.Skip("rclone não instalado")
+		t.Skip("rclone isn't installed")
 	}
 	t.Setenv("RCLONE_CONFIG", filepath.Join(t.TempDir(), "rclone.conf")) // never the user's remotes
 	root := t.TempDir()

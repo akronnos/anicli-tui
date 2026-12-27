@@ -22,12 +22,12 @@ import (
 func TestJoinReadsEachStretchOnce(t *testing.T) {
 	const mb = 1 << 20
 	eps := []string{string(makePattern(3*mb, 1)), string(makePattern(3*mb, 2)), string(makePattern(3*mb, 3)), string(makePattern(9*mb, 4)), string(makePattern(3*mb, 5))}
-	p := newProvider(t, false, "ep1.mkv", eps[0], "ep2.mkv", "velho"+eps[1], "ep3.mkv", eps[2], "ep4.mkv", eps[3], "ep5.mkv", eps[4])
+	p := newProvider(t, false, "ep1.mkv", eps[0], "ep2.mkv", "old"+eps[1], "ep3.mkv", eps[2], "ep4.mkv", eps[3], "ep5.mkv", eps[4])
 	writeContainer(t, filepath.Join(p.dir, "Letra S", "Show.part2.tar.enc"), "ep2.mkv", eps[1], "ep4.mkv", eps[3][1:])
 	here := t.TempDir()
 	conf, _ := os.ReadFile(os.Getenv("RCLONE_CONFIG"))
-	useConfig(t, string(conf)+"[aqui]\ntype = alias\nremote = "+here+"\n")
-	archive.SetBackupRemotes([]string{"web:", "aqui:"})
+	useConfig(t, string(conf)+"[here]\ntype = alias\nremote = "+here+"\n")
+	archive.SetBackupRemotes([]string{"web:", "here:"})
 	t.Cleanup(func() { archive.SetBackupRemotes(nil) })
 	if _, err := archive.Peek(t.Context(), p.target, archive.PeekOptions{Password: partsPass, RcloneBin: p.bin}); err != nil { // so that the index isn't among what is asked for
 		t.Fatal(err)
@@ -35,7 +35,7 @@ func TestJoinReadsEachStretchOnce(t *testing.T) {
 	p.asked()
 
 	bin := fakeRclone(t, `[ "$1" = deletefile ] && exit 0`) // a web server lets nobody delete
-	err := archive.Join(t.Context(), p.target, archive.JoinOptions{DeleteOptions: archive.DeleteOptions{RcloneBin: bin}, Password: partsPass, To: "aqui:"})
+	err := archive.Join(t.Context(), p.target, archive.JoinOptions{DeleteOptions: archive.DeleteOptions{RcloneBin: bin}, Password: partsPass, To: "here:"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestJoinReadsEachStretchOnce(t *testing.T) {
 		t.Errorf("read stretches of %d MiB", long)
 	}
 	dest := t.TempDir()
-	if _, err := archive.Restore(t.Context(), "aqui:"+showRel, archive.RestoreOptions{DestDir: dest, Password: partsPass}); err != nil {
+	if _, err := archive.Restore(t.Context(), "here:"+showRel, archive.RestoreOptions{DestDir: dest, Password: partsPass}); err != nil {
 		t.Fatal(err)
 	}
 	if got := readTree(t, dest); !sameTree(got, map[string]string{"ep1.mkv": eps[0], "ep2.mkv": eps[1], "ep3.mkv": eps[2], "ep4.mkv": eps[3][1:], "ep5.mkv": eps[4]}) {
@@ -65,7 +65,7 @@ func TestReadsGoOnAcrossAJoin(t *testing.T) {
 	for _, how := range []string{"rcd", "pool", "serve", "cat"} {
 		t.Run(how, func(t *testing.T) {
 			s := newAccounts(t, 2)
-			s.upload(map[string]string{"ep1.mkv": "um"}, archive.IfExistsAdd)
+			s.upload(map[string]string{"ep1.mkv": "one"}, archive.IfExistsAdd)
 			s.upload(map[string]string{"ep2.mkv": string(ep)}, archive.IfExistsAdd)
 			pids, calls := filepath.Join(t.TempDir(), "pids"), filepath.Join(t.TempDir(), "calls")
 			listings := func() (n int) {
@@ -138,7 +138,7 @@ func TestReadsGoOnAcrossAJoin(t *testing.T) {
 			}
 			read(5 << 20)
 			// And again, on the other remote.
-			writeContainer(t, s.onDisk(0, "Letra S/Show.part2.tar.enc"), "ep3.mkv", "tres")
+			writeContainer(t, s.onDisk(0, "Letra S/Show.part2.tar.enc"), "ep3.mkv", "three")
 			s.mustJoin(show, func(o *archive.JoinOptions) { o.RcloneBin, o.To = "", s.remotes[1] })
 			s.want("2:" + showRel)
 			read(7 << 20)
@@ -266,7 +266,7 @@ func TestReadsNoticeAReplacement(t *testing.T) {
 					defer rc.Close()
 					got, err := io.ReadAll(rc)
 					if name == "with another file" {
-						if err == nil || !strings.Contains(err.Error(), "trocado por outro") || !strings.HasPrefix(ep1[1000:], string(got)) {
+						if err == nil || !strings.Contains(err.Error(), "replaced by another") || !strings.HasPrefix(ep1[1000:], string(got)) {
 							t.Errorf("read %d bytes of another file, %v", len(got), err)
 						}
 					} else if err != nil || string(got) != ep1[1000:] {
@@ -279,10 +279,10 @@ func TestReadsNoticeAReplacement(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer rc.Close()
-					if got, err := io.ReadAll(rc); err == nil || !strings.Contains(err.Error(), "trocado por outro") || !bytes.HasPrefix(whole, got) {
+					if got, err := io.ReadAll(rc); err == nil || !strings.Contains(err.Error(), "replaced by another") || !bytes.HasPrefix(whole, got) {
 						t.Errorf("read %d bytes, %v", len(got), err)
 					}
-					if _, err := src.ReadAt(make([]byte, 1000), 5<<20); err == nil || !strings.Contains(err.Error(), "trocado por outro") {
+					if _, err := src.ReadAt(make([]byte, 1000), 5<<20); err == nil || !strings.Contains(err.Error(), "replaced by another") {
 						t.Errorf("read a block of it: %v", err)
 					}
 				}
@@ -296,7 +296,7 @@ func TestRestoreOfWhatIsDeleted(t *testing.T) {
 	archive.OnRenewPause(t, func() {})
 	s := newAccounts(t, 1)
 	writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", string(makePattern(3<<20, 1)))
-	writeContainer(t, s.onDisk(0, "Letra S/Show.part2.tar.enc"), "ep2.mkv", "dois")
+	writeContainer(t, s.onDisk(0, "Letra S/Show.part2.tar.enc"), "ep2.mkv", "two")
 	show, tr, done := s.at(0, showRel), transfer.NewTracker("", nil), make(chan error, 1)
 	go func() {
 		_, err := archive.Restore(t.Context(), show, archive.RestoreOptions{DestDir: t.TempDir(), Password: partsPass, Tracker: tr, RcloneFlags: []string{"--bwlimit", "2M"}})
@@ -308,7 +308,7 @@ func TestRestoreOfWhatIsDeleted(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr.Resume()
-	waitFor(t, func() bool { return tr.Snapshot().Activity == "O contêiner mudou: abrindo de novo…" })
+	waitFor(t, func() bool { return tr.Snapshot().Activity == "The container changed: opening it again…" })
 	select {
 	case err := <-done:
 		if snap := tr.Snapshot(); err == nil || snap.Stage != transfer.StageError || snap.Err == nil || snap.Activity != "" {

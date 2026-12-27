@@ -25,7 +25,7 @@ type owner struct {
 }
 
 // has puts an anime on the list, and what files name in the backup, n of
-// each: "[Grupo] Nome - %02d.mkv". Each container is one of files.
+// each: "[Group] Name - %02d.mkv". Each container is one of files.
 func (o *owner) has(id int64, title, ended string, score, n int, files ...string) *mal.UserAnimeItem {
 	e := catalog.Entry{ID: id, MALID: id, Name: title, Title: title, Path: "Animes/Letra X", Episodes: new(int64(n))}
 	o.entries = append(o.entries, e)
@@ -91,9 +91,9 @@ func TestSuggest(t *testing.T) {
 	o.has(28, "Victor", "", 0, 12) // it ended, nobody says when
 	o.has(29, "Whiskey", "2026", 0, 12).ListStatus.Status = mal.StatusPlanToWatch
 	// Folders that nobody recognises: the first may be it, the others can't.
-	o.has(30, "X-Ray", "2026-09-19", 0, 12, "Algo Que Ninguem Conhece/Parte %02d.mkv")
-	o.has(31, "Xadrez", "2026-08-19", 0, 12, "[2019] Outra Coisa/Parte %02d.mkv").Node.StartSeason.Year = 2026
-	o.has(32, "Xerife", "2026-07-19", 0, 12, "Mais Outra/Parte %02d.mkv|Mais Outra/Parte 1%02d.mkv")
+	o.has(30, "X-Ray", "2026-09-19", 0, 12, "Something Nobody Knows/Part %02d.mkv")
+	o.has(31, "Chess", "2026-08-19", 0, 12, "[2019] Another Thing/Part %02d.mkv").Node.StartSeason.Year = 2026
+	o.has(32, "Sheriff", "2026-07-19", 0, 12, "Yet Another/Part %02d.mkv|Yet Another/Part 1%02d.mkv")
 
 	// In the backup, and not on the list.
 	o.has(40, "Yankee", "", 0, 12, "[X] Yankee - %02d [WEB 1080p].mkv")
@@ -101,20 +101,20 @@ func TestSuggest(t *testing.T) {
 	o.list = o.list[:len(o.list)-2]
 
 	want := []string{
-		"Kilo: só em WEB, 12 ep. · nota 10",
-		"Bravo: só em WEB, 12 ep. · nota 9",
-		"Charlie: só em DVD, 12 ep. · nota 8",
-		"Alpha: só em WEB, 12 ep. · nota 7",
-		"Hotel: 12 ep. em WEB e 3 em BD",
-		"Juliett: só em WEB",
-		"Yankee: só em WEB, 12 ep.",
-		"Oscar: acabou em 06/2026 · nota 10",
-		"Papa: acabou em 01/2025 · nota 10",
-		"November: acabou em 09/2026",
-		"Romeo: estreou em 09/2026",
-		"Xadrez: acabou em 08/2026",
-		"Xerife: acabou em 07/2026",
-		"Whiskey: acabou em 2026",
+		"Kilo: only in WEB, 12 ep. · score 10",
+		"Bravo: only in WEB, 12 ep. · score 9",
+		"Charlie: only in DVD, 12 ep. · score 8",
+		"Alpha: only in WEB, 12 ep. · score 7",
+		"Hotel: 12 ep. in WEB and 3 in BD",
+		"Juliett: only in WEB",
+		"Yankee: only in WEB, 12 ep.",
+		"Oscar: ended in 06/2026 · score 10",
+		"Papa: ended in 01/2025 · score 10",
+		"November: ended in 09/2026",
+		"Romeo: premiered in 09/2026",
+		"Chess: ended in 08/2026",
+		"Sheriff: ended in 07/2026",
+		"Whiskey: ended in 2026",
 	}
 	if got := told(Suggest(o.report(), nil, christmas)); !slices.Equal(got, want) {
 		t.Errorf("suggested\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

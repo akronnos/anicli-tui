@@ -20,10 +20,10 @@ func TestLongQuestion(t *testing.T) {
 		t.Fatal("the help doesn't scroll")
 	}
 	ran := false
-	m.openConfirm(confirmState{title: "Sair?", lines: slices.Repeat([]string{"! Uma linha que ocupa mais do que a largura da tela", ""}, 9), yesLabel: "Sair", danger: true, onYes: func() tea.Cmd { ran = true; return nil }})
+	m.openConfirm(confirmState{title: "Quit?", lines: slices.Repeat([]string{"! A line that takes up more than the whole screen has", ""}, 9), yesLabel: "Quit", danger: true, onYes: func() tea.Cmd { ran = true; return nil }})
 	first := screen(m)
 	for range 40 {
-		if v := screen(m); !strings.Contains(v, "S · Sair") || !strings.Contains(v, "N · Voltar") {
+		if v := screen(m); !strings.Contains(v, "Y · Quit") || !strings.Contains(v, "N · Back") {
 			t.Fatalf("no buttons:\n%s", v)
 		}
 		keys(m, "down")

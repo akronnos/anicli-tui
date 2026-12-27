@@ -28,7 +28,7 @@ func TestMuxFlagsThatWouldDoNothing(t *testing.T) {
 		"mux download --video x --subs y --keep-audio":    "--keep-audio",
 		"mux download --video x --audio y --subs-delay 5": "--subs-delay",
 		"mux stream --video x --audio y":                  "--remote",
-		"mux download --video local:x --audio local:y --audio local:z --audio-delay 1,2,3": "3 atrasos para 2",
+		"mux download --video local:x --audio local:y --audio local:z --audio-delay 1,2,3": "3 delays for 2",
 		"mux download --video x --subs y --subs-lang por --subs-track signs":               "--subs-track",
 	} {
 		root := NewRootCmd(nil)
@@ -93,20 +93,20 @@ func TestMuxPresetsCommands(t *testing.T) {
 			t.Errorf("anicli mux %q: %v, %q, want %q", args, err, out, want)
 		}
 	}
-	expect("dual\n    Áudio: por da mesma fonte + jpn do vídeo (padrão jpn).", "presets")
-	expect("(padrão por)", "presets", "save", "dual", "--audio-default", "por")
-	expect("+ jpn do vídeo (padrão por)", "presets") // the rest stays as it was
-	expect("salva", "presets", "save", "só legendas", "--subs-lang", "por,eng", "--keep-subs")
-	expect("Legendas: por/eng da fonte + todas do vídeo", "presets")
+	expect("dual\n    Audio: por from the same source + the video's jpn (default jpn).", "presets")
+	expect("(default por)", "presets", "save", "dual", "--audio-default", "por")
+	expect("+ the video's jpn (default por)", "presets") // the rest stays as it was
+	expect("saved", "presets", "save", "subs only", "--subs-lang", "por,eng", "--keep-subs")
+	expect("Subtitles: por/eng from the source + the video's all", "presets")
 	expect("original", "presets", "rm", "dual")
-	expect("jpn do vídeo (padrão jpn)", "presets")
-	expect("removida", "presets", "rm", "Só Legendas")
-	if out, _ := anicli("presets"); strings.Contains(out, "só legendas") {
+	expect("the video's jpn (default jpn)", "presets")
+	expect("removed", "presets", "rm", "Subs Only")
+	if out, _ := anicli("presets"); strings.Contains(out, "subs only") {
 		t.Errorf("still there:\n%s", out)
 	}
 	for want, args := range map[string][]string{
-		"não há predefinição salva": {"presets", "rm", "dual"},
-		`"nada" (há: dual)`:         {"download", "--video", "v", "--subs", "s", "--preset", "nada"},
+		"there is no saved preset":    {"presets", "rm", "dual"},
+		`"nothing" (there are: dual)`: {"download", "--video", "v", "--subs", "s", "--preset", "nothing"},
 	} {
 		if _, err := anicli(args...); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("anicli mux %q: %v, want %q", args, err, want)

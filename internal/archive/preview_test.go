@@ -99,7 +99,7 @@ func (s spread) asTold(client *anitsu.Client, targets []string, opts archive.Mix
 			says.target = ""
 		}
 		if says.why = archive.NoRoomFor(s.t.Context(), []*archive.UploadPreview{p}, answer, opts.StreamOptions); says.why != "" {
-			says = told{why: "não cabe " + says.why}
+			says = told{why: "it doesn't fit " + says.why}
 		} else if p.Unread != nil && answer == archive.IfExistsAdd {
 			says = told{why: p.Unread.Error()}
 		}
@@ -127,7 +127,7 @@ func (s spread) asTold(client *anitsu.Client, targets []string, opts archive.Mix
 func TestPreviewIsWhatAnUploadDoes(t *testing.T) {
 	s := newSpread(t, 1)
 	opts := archive.MixedStreamOptions{StreamOptions: s.opts}
-	three := folder(t, "Show", map[string]string{"S1/ep1.mkv": "um", "S1/ep2.mkv": "dois", "S1/ep3.mkv": "três!"})
+	three := folder(t, "Show", map[string]string{"S1/ep1.mkv": "one", "S1/ep2.mkv": "two", "S1/ep3.mkv": "three!"})
 	place := s.remotes[0] + "/Letra S/Show.tar.enc"
 
 	p := s.asTold(nil, []string{three}, opts)
@@ -135,9 +135,9 @@ func TestPreviewIsWhatAnUploadDoes(t *testing.T) {
 		t.Errorf("a new one: %+v", p)
 	}
 
-	s.upload(map[string]string{"S1/ep1.mkv": "um", "S1/ep2.mkv": "dois, mas outro", "S1/ep9.mkv": "nove", "cover.jpg": "capa"}, archive.IfExistsAdd)
+	s.upload(map[string]string{"S1/ep1.mkv": "one", "S1/ep2.mkv": "two, but another", "S1/ep9.mkv": "nine", "cover.jpg": "cover"}, archive.IfExistsAdd)
 	p = s.asTold(nil, []string{three}, opts)
-	if p.There == nil || p.Place != place || p.Lacks.Files != 2 || p.Lacks.Bytes != int64(len("dois"+"três!")) || p.Changed != 1 || p.Present != 1 || p.Lost != 2 {
+	if p.There == nil || p.Place != place || p.Lacks.Files != 2 || p.Lacks.Bytes != int64(len("two"+"three!")) || p.Changed != 1 || p.Present != 1 || p.Lost != 2 {
 		t.Errorf("added to one: %+v", p)
 	}
 	opts.IncludeCovers = true
@@ -146,7 +146,7 @@ func TestPreviewIsWhatAnUploadDoes(t *testing.T) {
 	}
 	opts.IncludeCovers = false
 
-	one := folder(t, "Show", map[string]string{"S1/ep1.mkv": "um"})
+	one := folder(t, "Show", map[string]string{"S1/ep1.mkv": "one"})
 	if p := s.asTold(nil, []string{one}, opts); p.Lacks.Files != 0 || p.Present != 1 || p.Lost != 3 {
 		t.Errorf("nothing new: %+v", p)
 	}
@@ -157,30 +157,30 @@ func TestPreviewIsWhatAnUploadDoes(t *testing.T) {
 func TestPreviewUnderOtherNamesAndPasswords(t *testing.T) {
 	s := newSpread(t, 1)
 	opts := archive.MixedStreamOptions{StreamOptions: s.opts}
-	three := folder(t, "Show", map[string]string{"S1/ep1.mkv": "um", "S1/ep2.mkv": "dois", "S1/ep3.mkv": "três!"})
-	s.upload(map[string]string{"S1/ep1.mkv": "um"}, archive.IfExistsAdd)
+	three := folder(t, "Show", map[string]string{"S1/ep1.mkv": "one", "S1/ep2.mkv": "two", "S1/ep3.mkv": "three!"})
+	s.upload(map[string]string{"S1/ep1.mkv": "one"}, archive.IfExistsAdd)
 
 	named := opts
 	named.ContainerName = "Shwo" // a slip
 	if p := s.asTold(nil, []string{three}, named); p.There != nil || p.Place != s.remotes[0]+"/Letra S/Shwo.tar.enc" {
 		t.Errorf("under a name that isn't there: %+v", p)
 	}
-	apart := s.asTold(nil, []string{three, folder(t, "Outro", map[string]string{"x.mkv": "x"})}, opts)
+	apart := s.asTold(nil, []string{three, folder(t, "Other", map[string]string{"x.mkv": "x"})}, opts)
 	if apart.There != nil || apart.Name == "Show.tar.enc" || apart.All.Files != 4 { // of the folder that both are in
 		t.Errorf("two folders together: %+v", apart)
 	}
 
 	locked := opts
-	locked.Password = "outra"
+	locked.Password = "another"
 	p := s.asTold(nil, []string{three}, locked)
-	if p.Unread == nil || !strings.Contains(p.Unread.Error(), "não abre com esta senha") || p.Sends(archive.IfExistsAdd).Files != 0 || p.Sends(archive.IfExistsReplace).Files != 3 {
+	if p.Unread == nil || !strings.Contains(p.Unread.Error(), "can't be opened with this password") || p.Sends(archive.IfExistsAdd).Files != 0 || p.Sends(archive.IfExistsReplace).Files != 3 {
 		t.Errorf("with another password: %+v", p)
 	}
 	// As one after the other is typed in a window.
 	ctx := once.With(t.Context(), &once.Memory{})
 	for _, o := range []archive.MixedStreamOptions{locked, opts, locked} {
 		p, err := archive.PreviewUpload(ctx, nil, []string{three}, o)
-		if err != nil || (p.Unread != nil) != (o.Password == "outra") {
+		if err != nil || (p.Unread != nil) != (o.Password == "another") {
 			t.Errorf("with %q: %+v, %v", o.Password, p, err)
 		}
 	}
@@ -190,15 +190,15 @@ func TestPreviewUnderOtherNamesAndPasswords(t *testing.T) {
 func TestPreviewOfFoldersAndReencodedVideos(t *testing.T) {
 	s := newSpread(t, 1)
 	opts := archive.MixedStreamOptions{StreamOptions: s.opts}
-	s.upload(map[string]string{"ep1.mkv": "um"}, archive.IfExistsAdd)
-	show := folder(t, "Show", map[string]string{"ep1.mkv": "um"})
+	s.upload(map[string]string{"ep1.mkv": "one"}, archive.IfExistsAdd)
+	show := folder(t, "Show", map[string]string{"ep1.mkv": "one"})
 	if p := s.asTold(nil, []string{show, paths.FormatDirTarget("Show/Extras")}, opts); p.All.Folders != 1 || p.Lacks.Folders != 1 || p.Lacks.Files != 0 {
 		t.Errorf("an empty folder: %+v", p)
 	}
 
 	opts.Reencode.Enabled = true
-	larger := folder(t, "Show", map[string]string{"ep1.mp4": "um, maior", "ep2.mp4": "dois"})
-	if p, err := s.ahead(nil, []string{larger}, opts); err != nil || p.Lacks.Files != 1 || p.Present != 1 || p.Changed != 0 || p.Lacks.Bytes != 4 {
+	larger := folder(t, "Show", map[string]string{"ep1.mp4": "one, larger", "ep2.mp4": "two"})
+	if p, err := s.ahead(nil, []string{larger}, opts); err != nil || p.Lacks.Files != 1 || p.Present != 1 || p.Changed != 0 || p.Lacks.Bytes != 3 {
 		t.Errorf("re-encoded: %+v, %v", p, err)
 	}
 }
@@ -207,8 +207,8 @@ func TestPreviewOfFoldersAndReencodedVideos(t *testing.T) {
 func TestPreviewOverSeveralRemotes(t *testing.T) {
 	s := newSpread(t, 2)
 	s.opts.RemoteDir, s.opts.RemoteChosen = s.remotes[1], true
-	s.upload(map[string]string{"ep1.mkv": "um"}, archive.IfExistsAdd)
-	files := []string{folder(t, "Show", map[string]string{"ep1.mkv": "um", "ep2.mkv": "dois"})}
+	s.upload(map[string]string{"ep1.mkv": "one"}, archive.IfExistsAdd)
+	files := []string{folder(t, "Show", map[string]string{"ep1.mkv": "one", "ep2.mkv": "two"})}
 
 	s.opts.RemoteDir, s.opts.RemoteChosen = s.remotes[0], false
 	p := s.asTold(nil, files, archive.MixedStreamOptions{StreamOptions: s.opts})
@@ -221,7 +221,7 @@ func TestPreviewOverSeveralRemotes(t *testing.T) {
 		t.Errorf("to the remote that was chosen: %s and %s, want %s", p.Lacks.Target, p.All.Target, want)
 	}
 
-	s.opts.RemoteDir = "naoexiste:Animes"
+	s.opts.RemoteDir = "nosuch:Animes"
 	if p, err := s.ahead(nil, files, archive.MixedStreamOptions{StreamOptions: s.opts}); err == nil {
 		t.Errorf("a remote that can't be read has %+v", p)
 	}
@@ -230,11 +230,11 @@ func TestPreviewOverSeveralRemotes(t *testing.T) {
 // Files of another container are chosen by their paths in it, renamed ones too.
 func TestPreviewOfFilesOfAContainer(t *testing.T) {
 	s := newSpread(t, 1)
-	s.upload(map[string]string{"S1/ep1.mkv": "um", "S1/ep2.mkv": "dois", "S2/ep1.mkv": "três"}, archive.IfExistsAdd)
+	s.upload(map[string]string{"S1/ep1.mkv": "one", "S1/ep2.mkv": "second", "S2/ep1.mkv": "three"}, archive.IfExistsAdd)
 	from := s.remotes[0] + "/Letra S/Show.tar.enc"
 	opts := archive.MixedStreamOptions{StreamOptions: s.opts}
-	opts.ContainerName = "Copia"
-	if p := s.asTold(nil, []string{paths.FormatRemotePartialTarget(from, "Show/S1")}, opts); p.There != nil || p.All.Files != 2 || p.All.Bytes != 6 {
+	opts.ContainerName = "Copy"
+	if p := s.asTold(nil, []string{paths.FormatRemotePartialTarget(from, "Show/S1")}, opts); p.There != nil || p.All.Files != 2 || p.All.Bytes != 9 {
 		t.Errorf("a folder of it: %+v", p)
 	}
 	renamed := paths.FormatRemotePartialTarget(from, "Show/S1/ep1.mkv") + " => Show/S1/ep2.mkv"
@@ -255,13 +255,13 @@ func TestPreviewOfWhatDoesNotFit(t *testing.T) {
 	opts := archive.MixedStreamOptions{StreamOptions: s.opts}
 	files := folder(t, "Show", map[string]string{"ep1.mkv": strings.Repeat("x", 3000), "ep2.mkv": strings.Repeat("y", 2000)})
 	p := s.asTold(nil, []string{files}, opts)
-	if why := archive.NoRoomFor(t.Context(), []*archive.UploadPreview{p}, archive.IfExistsAdd, s.opts); !strings.Contains(why, "o envio tem 2.0 KiB e há 1000 B livres") {
+	if why := archive.NoRoomFor(t.Context(), []*archive.UploadPreview{p}, archive.IfExistsAdd, s.opts); !strings.Contains(why, "the upload has 2.0 KiB, and there are 1000 B free") {
 		t.Errorf("added: %q", why)
 	}
 
 	// Each fits alone.
 	var two []*archive.UploadPreview
-	for _, name := range []string{"Um", "Dois"} {
+	for _, name := range []string{"One", "Two"} {
 		p, err := s.ahead(nil, []string{folder(t, name, map[string]string{"a.mkv": strings.Repeat("z", 600)})}, opts)
 		if err != nil {
 			t.Fatal(err)
@@ -271,7 +271,7 @@ func TestPreviewOfWhatDoesNotFit(t *testing.T) {
 		}
 		two = append(two, p)
 	}
-	if why := archive.NoRoomFor(t.Context(), two, archive.IfExistsAdd, s.opts); !strings.Contains(why, "o envio tem 1.2 KiB") {
+	if why := archive.NoRoomFor(t.Context(), two, archive.IfExistsAdd, s.opts); !strings.Contains(why, "the upload has 1.2 KiB") {
 		t.Errorf("both: %q", why)
 	}
 }
@@ -283,11 +283,11 @@ func TestPreviewAsksOnce(t *testing.T) {
 	calls := filepath.Join(t.TempDir(), "calls")
 	s.opts.RcloneBin = fakeRclone(t, `echo "$all" >> '`+calls+`'`)
 	cloud := anitsutest.Serve(t, map[string][]byte{
-		"Animes/Letra S/Show/S1/ep1.mkv": []byte("um"),
-		"Animes/Letra S/Show/S1/ep2.mkv": []byte("dois"),
-		"Animes/Letra S/Show/S2/ep1.mkv": []byte("três"),
+		"Animes/Letra S/Show/S1/ep1.mkv": []byte("one"),
+		"Animes/Letra S/Show/S1/ep2.mkv": []byte("two"),
+		"Animes/Letra S/Show/S2/ep1.mkv": []byte("three"),
 	})
-	s.upload(map[string]string{"S1/ep1.mkv": "um"}, archive.IfExistsAdd)
+	s.upload(map[string]string{"S1/ep1.mkv": "one"}, archive.IfExistsAdd)
 	opts := archive.MixedStreamOptions{StreamOptions: s.opts}
 	targets := []string{"Animes/Letra S/Show"}
 	if p := s.asTold(cloud.Client, targets, opts); p.Lacks.Files != 2 || p.Present != 1 {
@@ -326,7 +326,7 @@ func TestPreviewAsksOnce(t *testing.T) {
 		t.Errorf("then the cloud was asked %d times more, and rclone %d", folders-size, first-before)
 	}
 	other := opts
-	other.ContainerName = "Sem Igual" // of the same letter
+	other.ContainerName = "Sole One" // of the same letter
 	if p := look(other); p.There != nil {
 		t.Errorf("%+v", p)
 	}

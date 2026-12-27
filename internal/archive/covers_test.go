@@ -35,10 +35,10 @@ func TestRestoreGivesEachSeasonItsCover(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "CLANNAD.tar.enc")
 	want := map[string]string{
-		"CLANNAD/[2007] CLANNAD/01.mkv":     "um",
-		"CLANNAD/[2007] CLANNAD/cover.jpg":  "do backup",
-		"CLANNAD/CLANNAD After Story/1.mkv": "dois",
-		"CLANNAD/CLANNAD Movie/1.mkv":       "três",
+		"CLANNAD/[2007] CLANNAD/01.mkv":     "one",
+		"CLANNAD/[2007] CLANNAD/cover.jpg":  "of the backup",
+		"CLANNAD/CLANNAD After Story/1.mkv": "two",
+		"CLANNAD/CLANNAD Movie/1.mkv":       "three",
 	}
 	files, order := map[string][]byte{}, []string{}
 	for p, data := range want {
@@ -51,8 +51,8 @@ func TestRestoreGivesEachSeasonItsCover(t *testing.T) {
 	opts := archive.RestoreOptions{DestDir: t.TempDir(), Password: partsPass, IncludeCovers: true, Catalog: cat}
 	for _, own := range []string{"", "CLANNAD/CLANNAD Movie/cover.png"} { // the second time, one of the user's own is there
 		if own != "" {
-			want[own] = "minha"
-			if err := os.WriteFile(filepath.Join(opts.DestDir, filepath.FromSlash(own)), []byte("minha"), 0o644); err != nil {
+			want[own] = "mine"
+			if err := os.WriteFile(filepath.Join(opts.DestDir, filepath.FromSlash(own)), []byte("mine"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -83,13 +83,13 @@ func TestRestoreGivesAlbumsTheirCovers(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "CLANNAD.tar.enc")
 	files, order := map[string][]byte{
-		"CLANNAD/01.mkv":                              []byte("um"),
+		"CLANNAD/01.mkv":                              []byte("one"),
 		"CLANNAD/OST/Toki/01.mp3":                     albumstest.MP3("TALB", "Toki wo Kizamu Uta", "TPE1", "Lia"),
-		"CLANNAD/OST/Outro/01.mp3":                    []byte("sem nada"),
-		"CLANNAD/OST/CLANNAD After Story/Mais/01.mp3": []byte("sem nada"),
-		"CLANNAD/OST/Com foto/01.mp3":                 albumstest.MP3("TALB", "Toki wo Kizamu Uta", "TPE1", "Lia"),
-		"CLANNAD/OST/Com foto/scan.jpg":               []byte("do backup"),
-		"CLANNAD/OST/Com foto dentro/01.mp3":          albumstest.MP3("TALB", "Toki wo Kizamu Uta", "APIC", string(make([]byte, 600))),
+		"CLANNAD/OST/Other/01.mp3":                    []byte("without anything"),
+		"CLANNAD/OST/CLANNAD After Story/More/01.mp3": []byte("without anything"),
+		"CLANNAD/OST/With a photo/01.mp3":             albumstest.MP3("TALB", "Toki wo Kizamu Uta", "TPE1", "Lia"),
+		"CLANNAD/OST/With a photo/scan.jpg":           []byte("of the backup"),
+		"CLANNAD/OST/With a photo inside/01.mp3":      albumstest.MP3("TALB", "Toki wo Kizamu Uta", "APIC", string(make([]byte, 600))),
 	}, []string{}
 	want := map[string]string{}
 	for p, data := range files {
@@ -98,8 +98,8 @@ func TestRestoreGivesAlbumsTheirCovers(t *testing.T) {
 	buildTestArchiveFile(t, path, partsPass, files, order)
 	want["CLANNAD/cover.jpg"] = "/clannad.jpg"
 	want["CLANNAD/OST/Toki/cover.jpg"] = "Toki wo Kizamu Uta - Single"
-	want["CLANNAD/OST/Outro/cover.jpg"] = "/clannad.jpg"
-	want["CLANNAD/OST/CLANNAD After Story/Mais/cover.jpg"] = "/4181.png"
+	want["CLANNAD/OST/Other/cover.jpg"] = "/clannad.jpg"
+	want["CLANNAD/OST/CLANNAD After Story/More/cover.jpg"] = "/4181.png"
 	want["CLANNAD/OST/CLANNAD After Story/cover.png"] = "/4181.png" // of a season's folder, wherever it is
 	opts := archive.RestoreOptions{DestDir: t.TempDir(), Password: partsPass, IncludeCovers: true, Catalog: cat}
 	for range 2 {
@@ -122,8 +122,8 @@ func TestRestoreGivesAlbumsTheirCovers(t *testing.T) {
 		}
 		// The next time a picture of the user's is there instead, and stays.
 		toki := filepath.Join(opts.DestDir, "CLANNAD", "OST", "Toki")
-		if err := os.Rename(filepath.Join(toki, "cover.jpg"), filepath.Join(toki, "minha foto.png")); err == nil {
-			want["CLANNAD/OST/Toki/minha foto.png"] = want["CLANNAD/OST/Toki/cover.jpg"]
+		if err := os.Rename(filepath.Join(toki, "cover.jpg"), filepath.Join(toki, "my photo.png")); err == nil {
+			want["CLANNAD/OST/Toki/my photo.png"] = want["CLANNAD/OST/Toki/cover.jpg"]
 			delete(want, "CLANNAD/OST/Toki/cover.jpg")
 		}
 	}
@@ -157,9 +157,9 @@ func TestMixedDownloadsGiveAlbumsTheirCovers(t *testing.T) {
 	toki := albumstest.MP3("TALB", "Toki wo Kizamu Uta", "TPE1", "Lia")
 	cloud := anitsutest.Serve(t, map[string][]byte{"OSTs/Animes/C/CLANNAD (2007)/Toki/01.mp3": toki})
 	src := filepath.Join(t.TempDir(), "CLANNAD")
-	for _, p := range []string{"01.mkv", "OST/Outro/01.mp3", "OST/Com foto/01.mp3", "OST/Com foto/scan.jpg"} {
+	for _, p := range []string{"01.mkv", "OST/Other/01.mp3", "OST/With a photo/01.mp3", "OST/With a photo/scan.jpg"} {
 		p = filepath.Join(src, filepath.FromSlash(p))
-		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte("daqui"), 0o644)); err != nil {
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte("here"), 0o644)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -172,8 +172,8 @@ func TestMixedDownloadsGiveAlbumsTheirCovers(t *testing.T) {
 		{"OSTs/Animes/C/CLANNAD (2007) => Musicas/Da Lia", false, map[string]string{"Musicas/Da Lia/Toki/01.mp3": string(toki), "Musicas/Da Lia/Toki/cover.jpg": cover}},
 		{"OSTs/Animes/C/CLANNAD (2007) => Musicas/Da Lia", true, map[string]string{"Musicas/Da Lia/Toki/01.mp3": string(toki), "Musicas/Da Lia/Toki/cover.jpg": cover}},
 		{paths.FormatLocalTarget(src), false, map[string]string{
-			"CLANNAD/01.mkv": "daqui", "CLANNAD/cover.jpg": "/clannad.jpg", "CLANNAD/OST/Outro/01.mp3": "daqui", "CLANNAD/OST/Outro/cover.jpg": "/clannad.jpg",
-			"CLANNAD/OST/Com foto/01.mp3": "daqui", "CLANNAD/OST/Com foto/scan.jpg": "daqui",
+			"CLANNAD/01.mkv": "here", "CLANNAD/cover.jpg": "/clannad.jpg", "CLANNAD/OST/Other/01.mp3": "here", "CLANNAD/OST/Other/cover.jpg": "/clannad.jpg",
+			"CLANNAD/OST/With a photo/01.mp3": "here", "CLANNAD/OST/With a photo/scan.jpg": "here",
 		}},
 	} {
 		dest := t.TempDir()

@@ -221,7 +221,7 @@ func TestTorrentWriteErrorFailsDownload(t *testing.T) {
 	_, err := nyaa.PrepareDownload(ctx, []nyaa.GroupedTarget{{Source: sw.torrentFile}}, "", nyaa.BuildOptions{
 		TempDir: stage, ExtraPeers: sw.peers, DisableNet: true,
 	})
-	if err == nil || errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "falha ao gravar dados do torrent") {
+	if err == nil || errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "couldn't write the torrent's data") {
 		t.Fatalf("PrepareDownload error = %v, want the storage write error", err)
 	}
 	if took := time.Since(start); took > 10*time.Second {
@@ -327,7 +327,7 @@ func TestSeedingEndsWithJobDone(t *testing.T) {
 	if snap.Stage != transfer.StageDone {
 		t.Fatalf("stage after seeding = %s (%q), want %s", snap.Stage, snap.Message, transfer.StageDone)
 	}
-	if !strings.HasPrefix(snap.Message, "Arquivos torrent salvos em") || !strings.Contains(snap.Message, "semeadura encerrada") {
+	if !strings.HasPrefix(snap.Message, "Torrent files saved in") || !strings.Contains(snap.Message, "seeding stopped") {
 		t.Errorf("message after seeding = %q, want the save location and the seeding summary", snap.Message)
 	}
 	time.Sleep(300 * time.Millisecond)

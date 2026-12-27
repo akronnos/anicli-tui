@@ -37,20 +37,20 @@ func TestCatalogCommand(t *testing.T) {
 		return out.String(), err
 	}
 	for _, c := range []struct{ args, want, not string }{
-		{"", "Catálogo: 4 anime(s)\n   1. Frieren (2023 • 28 eps • ★9.3)\n      Animes/Letra S/Sousou no Frieren\n   2. Paprika", "Madhouse"},
-		{"--genre drama", "Catálogo: 2 anime(s) · Drama\n   1. Frieren|TV · Aventura, Drama, Shounen · Madhouse|2. Toradora!", "Paprika"},
-		{"-g drama -g comedia", "Catálogo: 1 anime(s) · Drama · Comédia\n   1. Toradora!", ""},
-		{"--studio mad --type filme --synopsis", "Catálogo: 1 anime(s) · Madhouse · Filme\n   1. Paprika|      Dreams.\n", ""},
-		{"--studio mad --studio staff --sort popularidade --limit 2", "3 anime(s) · Madhouse ou J.C.Staff · por popularidade\n   1. Toradora!|2. Frieren|(mostrando 2 de 3;", "Paprika"},
-		{"--year 2000-2007,2023 --sort ano", "2 anime(s) · 2000 a 2007 ou 2023 · por ano\n   1. Frieren|2. Paprika", ""},
-		{"--score 8.1 --sort nota", "2 anime(s) · nota 8.1 ou mais · por nota\n   1. Frieren|2. Paprika", "Toradora"},
-		{"--genres --studio madhouse", "    1  Aventura (Adventure)\n    1  Drama\n    1  Ficção científica (Sci-Fi)\n    1  Shounen\n", "Romance"},
-		{"--studios", "    2  Madhouse\n    1  J.C.Staff\n", "anime(s)"},
-		{"sousou", "Catálogo: 1 anime(s)\n   1. Frieren", ""},
-		{"--letter p", "Catálogo: 1 anime(s)\n   1. Paprika", ""},
-		{"--worldsub --genre romance --synopsis", "Catálogo: 1 anime(s) · Romance\n   1. Toradora! (2008 • ★8.0)\n      worldsub:/0:/Toradora [BD]\n      TV · Comédia, Drama, Romance · J.C.Staff\n      Two neighbours.\n", ""},
-		{"info frieren", "Frieren (2023 • 28 eps • ★9.3)\nOutros nomes: Sousou no Frieren\nTipo: TV\nGêneros: Aventura, Drama, Shounen\nEstúdio: Madhouse\nPasta: Animes/Letra S/Sousou no Frieren\n\nThe party won, and the elf goes on.\n", ""},
-		{"info unknown", "Unknown\nPasta: Animes/Letra U/Unknown\n", "Tipo"},
+		{"", "Catalog: 4 anime\n   1. Frieren (2023 • 28 eps • ★9.3)\n      Animes/Letra S/Sousou no Frieren\n   2. Paprika", "Madhouse"},
+		{"--genre drama", "Catalog: 2 anime · Drama\n   1. Frieren|TV · Adventure, Drama, Shounen · Madhouse|2. Toradora!", "Paprika"},
+		{"-g drama -g comedia", "Catalog: 1 anime · Drama · Comedy\n   1. Toradora!", ""},
+		{"--studio mad --type movie --synopsis", "Catalog: 1 anime · Madhouse · Movie\n   1. Paprika|      Dreams.\n", ""},
+		{"--studio mad --studio staff --sort popularity --limit 2", "3 anime · Madhouse or J.C.Staff · by popularity\n   1. Toradora!|2. Frieren|(showing 2 of 3;", "Paprika"},
+		{"--year 2000-2007,2023 --sort year", "2 anime · 2000 to 2007 or 2023 · by year\n   1. Frieren|2. Paprika", ""},
+		{"--score 8.1 --sort score", "2 anime · score 8.1 or more · by score\n   1. Frieren|2. Paprika", "Toradora"},
+		{"--genres --studio madhouse", "    1  Adventure\n    1  Drama\n    1  Sci-Fi\n    1  Shounen\n", "Romance"},
+		{"--studios", "    2  Madhouse\n    1  J.C.Staff\n", "anime"},
+		{"sousou", "Catalog: 1 anime\n   1. Frieren", ""},
+		{"--letter p", "Catalog: 1 anime\n   1. Paprika", ""},
+		{"--worldsub --genre romance --synopsis", "Catalog: 1 anime · Romance\n   1. Toradora! (2008 • ★8.0)\n      worldsub:/0:/Toradora [BD]\n      TV · Comedy, Drama, Romance · J.C.Staff\n      Two neighbours.\n", ""},
+		{"info frieren", "Frieren (2023 • 28 eps • ★9.3)\nOther names: Sousou no Frieren\nType: TV\nGenres: Adventure, Drama, Shounen\nStudio: Madhouse\nFolder: Animes/Letra S/Sousou no Frieren\n\nThe party won, and the elf goes on.\n", ""},
+		{"info unknown", "Unknown\nFolder: Animes/Letra U/Unknown\n", "Type"},
 	} {
 		out, err := run(strings.Fields(c.args)...)
 		if err != nil {
@@ -68,8 +68,8 @@ func TestCatalogCommand(t *testing.T) {
 	if out, err := run("info", "Animes/Letra P/Paprika"); err != nil || !strings.HasPrefix(out, "Paprika (2006") {
 		t.Errorf("by its folder: %q, %v", out, err)
 	}
-	for args, want := range map[string]string{"--genre xyz": "gênero desconhecido", "--type xyz": "tipo desconhecido", "--year 12": "ano inválido",
-		"--sort xyz": "ordem desconhecida", "--studio xyz": "nenhum estúdio", "info xyz": "nenhum anime"} {
+	for args, want := range map[string]string{"--genre xyz": "unknown genre", "--type xyz": "unknown type", "--year 12": "invalid year",
+		"--sort xyz": "unknown order", "--studio xyz": "no studio", "info xyz": "no anime"} {
 		if _, err := run(strings.Fields(args)...); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v", args, err)
 		}

@@ -62,7 +62,7 @@ func TestWhatADownloadTakes(t *testing.T) {
 		{RelPath: "Show/ep2.mkv", Size: 80 * kib},
 		{RelPath: "Show/ep3.mkv", Size: 40 * kib},
 		{RelPath: "Show/ep3.ass", Size: 4 * kib},
-		{RelPath: "Show/desconhecido.mkv"},
+		{RelPath: "Show/unknown.mkv"},
 	}}
 	for name, tc := range map[string]struct {
 		there map[string]int64
@@ -110,7 +110,7 @@ func TestWhatADownloadTakes(t *testing.T) {
 
 // A file that doesn't fit doesn't keep the smaller ones after it from coming.
 func TestWhatFits(t *testing.T) {
-	size := func(n int64) Writing { return Writing{Part: "/nada", Size: n} }
+	size := func(n int64) Writing { return Writing{Part: "/nothing", Size: n} }
 	for _, tc := range []struct {
 		room    int64
 		fit     string
@@ -191,7 +191,7 @@ func TestDownloadThatDoesNotFit(t *testing.T) {
 	if full == nil || full.Begun || full.Need != 256*kib || tr.Snapshot().Stage != StageError {
 		t.Fatalf("got %+v at stage %v", full, tr.Snapshot().Stage)
 	}
-	if want := "não cabe em " + dir + ": são 256.0 KiB e há 150.0 KiB livres"; full.Error() != want {
+	if want := "it doesn't fit in " + dir + ": it takes 256.0 KiB, and there are 150.0 KiB free"; full.Error() != want {
 		t.Errorf("says %q, want %q", full, want)
 	}
 	if got := asked(); len(got) != 0 || len(whole(t, dir)) != 0 {
@@ -236,11 +236,11 @@ func TestDownloadWaitsForTheRoomOthersLeave(t *testing.T) {
 func TestDownloadOfKeptVideosThatDoNotFit(t *testing.T) {
 	bin, err := ResolveFFmpeg("")
 	if err != nil {
-		t.Skip("ffmpeg indisponível")
+		t.Skip("ffmpeg isn't available")
 	}
 	sample := filepath.Join(t.TempDir(), "ep.mkv")
 	if out, err := exec.Command(bin, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=3", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", sample).CombinedOutput(); err != nil {
-		t.Skipf("sem amostra: %v (%s)", err, out)
+		t.Skipf("no sample: %v (%s)", err, out)
 	}
 	data, err := os.ReadFile(sample)
 	if err != nil || len(data) < 64*kib {
@@ -307,7 +307,7 @@ func TestDownloadStopsWhenTheDiskFillsUp(t *testing.T) {
 	if !errors.As(err, &full) || !full.Begun || full.Need != 192*kib {
 		t.Fatalf("got %v", err)
 	}
-	if want := "não cabe mais em " + dir + ": faltam 192.0 KiB e há 10.0 KiB livres. O que já está completo fica"; err.Error() != want {
+	if want := "it doesn't fit in " + dir + " any more: 192.0 KiB are missing, and there are 10.0 KiB free. What is complete already stays"; err.Error() != want {
 		t.Errorf("says %q, want %q", err, want)
 	}
 	if got := asked(); len(got) != 2 || len(whole(t, dir)) != 2 {
@@ -348,16 +348,16 @@ func TestReencodeSparesTheWindowsDrive(t *testing.T) {
 
 	bin, err := ResolveFFmpeg("")
 	if err != nil {
-		t.Skip("ffmpeg indisponível")
+		t.Skip("ffmpeg isn't available")
 	}
 	dir := t.TempDir()
-	src, dst := filepath.Join(dir, "ep.mkv"), filepath.Join(dir, "novo.mkv")
+	src, dst := filepath.Join(dir, "ep.mkv"), filepath.Join(dir, "new.mkv")
 	if out, err := exec.Command(bin, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=60", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", src).CombinedOutput(); err != nil {
-		t.Skipf("sem amostra: %v (%s)", err, out)
+		t.Skipf("no sample: %v (%s)", err, out)
 	}
 	setRoom(t, func(string) Room { return Room{Bytes: 100 << 20, Host: "C:", HostFree: 400 << 20} })
 	err = ReencodeFile(t.Context(), src, dst, ReencodeOptions{Enabled: true, VideoCodec: "libx265", Preset: "slow"}, nil, "ep.mkv")
-	want := "ffmpeg (ep.mkv): sem espaço em disco em " + dir + " (só cabem 100.0 MiB (o disco do Linux fica no C: do Windows: 400.0 MiB livres, menos uma reserva)): no space left on device"
+	want := "ffmpeg (ep.mkv): no disk space in " + dir + " (only 100.0 MiB fit (Linux's disk is on Windows' C:, with 400.0 MiB free, minus a reserve)): no space left on device"
 	if err == nil || err.Error() != want || !IsNoSpaceError(err) {
 		t.Errorf("got %v, want %s", err, want)
 	}
@@ -413,7 +413,7 @@ func TestRoomIsWaitedForUntilCancelled(t *testing.T) {
 	if err := g.enter(t.Context(), "b", Writing{Part: "/d/b.part", Size: 80}); err != nil {
 		t.Errorf("after the first left: %v", err)
 	}
-	if err := (&roomGate{}).enter(t.Context(), "c", Writing{Part: "/d/c.part", Size: 101}); err == nil || !strings.Contains(err.Error(), "não cabe") {
+	if err := (&roomGate{}).enter(t.Context(), "c", Writing{Part: "/d/c.part", Size: 101}); err == nil || !strings.Contains(err.Error(), "doesn't fit") {
 		t.Errorf("one that never fits got %v", err)
 	}
 }

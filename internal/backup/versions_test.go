@@ -24,18 +24,18 @@ func again() []Container {
 		return fs
 	}
 	return []Container{
-		box("Letra H/S1.tar.enc", big(episodes(higu+"Higurashi no Naku Koro ni [Azul] [BD 1080p]/[Azul] Higurashi no Naku Koro ni - %02d [BD 1080p][ABCDEF01].mkv", 1, 26)),
-			episodes(higu+"Higurashi no Naku Koro ni [Azul] [BD 1080p]/NC/[Azul] Higurashi no Naku Koro ni - NCOP%d.mkv", 1, 2)),
-		box("Letra H/Kai.tar.enc", big(episodes(higu+"Higurashi no Naku Koro ni Kai [Azul] [BD 1080p]/[Azul] Higurashi no Naku Koro ni Kai - %02d [BD 1080p].mkv", 1, 24))),
+		box("Letra H/S1.tar.enc", big(episodes(higu+"Higurashi no Naku Koro ni [Blue] [BD 1080p]/[Blue] Higurashi no Naku Koro ni - %02d [BD 1080p][ABCDEF01].mkv", 1, 26)),
+			episodes(higu+"Higurashi no Naku Koro ni [Blue] [BD 1080p]/NC/[Blue] Higurashi no Naku Koro ni - NCOP%d.mkv", 1, 2)),
+		box("Letra H/Kai.tar.enc", big(episodes(higu+"Higurashi no Naku Koro ni Kai [Blue] [BD 1080p]/[Blue] Higurashi no Naku Koro ni Kai - %02d [BD 1080p].mkv", 1, 24))),
 		box("When_They_Cry.tar.enc",
-			episodes(higu+"[2006] Higurashi no Naku Koro ni [Verde] [DVD 480p]/Higurashi no Naku Koro ni - %02d [DVD].mkv", 1, 26),
+			episodes(higu+"[2006] Higurashi no Naku Koro ni [Green] [DVD 480p]/Higurashi no Naku Koro ni - %02d [DVD].mkv", 1, 26),
 			// Numbered on from the first season.
-			episodes(higu+"[2007.2] Higurashi no Naku Koro ni Kai [Verde] [DVD 480p]/Higurashi no Naku Koro ni Kai - %02d [DVD].mkv", 27, 50)),
-		box("Letra D/Death_Note.tar.enc", episodes("Death Note/Death Note [Azul]/Death Note - %02d.mkv", 1, 13), []File{{"Death Note/Death Note [Azul]/Death Note 14 Especial [BD].mkv", 1}}),
-		box("Death_Note.tar.enc", episodes("Death Note [Verde] [BD]/[Verde] Death Note - %02d [BD].mkv", 1, 13), []File{{"Death Note [Verde] [BD]/[Verde] Death Note - 14 OVA [BD].mkv", 1}}),
+			episodes(higu+"[2007.2] Higurashi no Naku Koro ni Kai [Green] [DVD 480p]/Higurashi no Naku Koro ni Kai - %02d [DVD].mkv", 27, 50)),
+		box("Letra D/Death_Note.tar.enc", episodes("Death Note/Death Note [Blue]/Death Note - %02d.mkv", 1, 13), []File{{"Death Note/Death Note [Blue]/Death Note 14 Especial [BD].mkv", 1}}),
+		box("Death_Note.tar.enc", episodes("Death Note [Green] [BD]/[Green] Death Note - %02d [BD].mkv", 1, 13), []File{{"Death Note [Green] [BD]/[Green] Death Note - 14 OVA [BD].mkv", 1}}),
 		box("TNK.tar.enc", []File{{"Tenki no Ko/Tenki no Ko [BD 1080p].mkv", 9000}}),
 		box("Weathering_with_You.tar.enc", []File{{"Tenki no Ko/Tenki no Ko [BD 1080p].mkv", 9000}}),
-		box("WWY.tar.enc", []File{{"Weathering with You (2019) [Verde][WEB 720p]/Weathering with You.mkv", 5000}}),
+		box("WWY.tar.enc", []File{{"Weathering with You (2019) [Green][WEB 720p]/Weathering with You.mkv", 5000}}),
 		box("KJ_1.tar.enc", episodes("Kodomo no Jikan/A/Kodomo no Jikan - %02d.mkv", 1, 3)), // half of it here and half there isn't twice
 		box("KJ_2.tar.enc", episodes("Kodomo no Jikan/B/Kodomo no Jikan - %02d.mkv", 4, 7)),
 	}
@@ -64,17 +64,17 @@ func TestVersions(t *testing.T) {
 	}
 	want := []string{
 		"Higurashi: When They Cry",
-		"  26 ep + 2 extras · 78.0 MiB · [Azul] [BD 1080p] @ gdrive:Animes/Letra H/S1 > Higurashi no Naku Koro Ni/Higurashi no Naku Koro ni [Azul] [BD 1080p]",
-		"  26 ep · 28.8 KiB · [Verde] [DVD 480p] @ gdrive:Animes/When_They_Cry > Higurashi no Naku Koro Ni/[2006] Higurashi no Naku Koro ni [Verde] [DVD 480p]",
+		"  26 ep + 2 extras · 78.0 MiB · [Blue] [BD 1080p] @ gdrive:Animes/Letra H/S1 > Higurashi no Naku Koro Ni/Higurashi no Naku Koro ni [Blue] [BD 1080p]",
+		"  26 ep · 28.8 KiB · [Green] [DVD 480p] @ gdrive:Animes/When_They_Cry > Higurashi no Naku Koro Ni/[2006] Higurashi no Naku Koro ni [Green] [DVD 480p]",
 		"Higurashi no Naku Koro ni Kai",
-		"  24 ep · 72.0 MiB · [Azul] [BD 1080p] @ gdrive:Animes/Letra H/Kai > Higurashi no Naku Koro Ni/Higurashi no Naku Koro ni Kai [Azul] [BD 1080p]",
-		"  24 ep · 27.4 KiB · [Verde] [DVD 480p] @ gdrive:Animes/When_They_Cry > Higurashi no Naku Koro Ni/[2007.2] Higurashi no Naku Koro ni Kai [Verde] [DVD 480p]",
+		"  24 ep · 72.0 MiB · [Blue] [BD 1080p] @ gdrive:Animes/Letra H/Kai > Higurashi no Naku Koro Ni/Higurashi no Naku Koro ni Kai [Blue] [BD 1080p]",
+		"  24 ep · 27.4 KiB · [Green] [DVD 480p] @ gdrive:Animes/When_They_Cry > Higurashi no Naku Koro Ni/[2007.2] Higurashi no Naku Koro ni Kai [Green] [DVD 480p]",
 		"Death Note",
-		"  14 ep · 13.5 KiB · [Verde] [BD] @ gdrive:Animes/Death_Note > Death Note [Verde] [BD]",
-		"  13 ep + 1 extra · 13.4 KiB · [Azul] @ gdrive:Animes/Letra D/Death_Note > Death Note/Death Note [Azul]",
+		"  14 ep · 13.5 KiB · [Green] [BD] @ gdrive:Animes/Death_Note > Death Note [Green] [BD]",
+		"  13 ep + 1 extra · 13.4 KiB · [Blue] @ gdrive:Animes/Letra D/Death_Note > Death Note/Death Note [Blue]",
 		"Weathering with You",
 		"  1 ep · 8.8 KiB · [BD 1080p] @ gdrive:Animes/TNK gdrive:Animes/Weathering_with_You > Tenki no Ko",
-		"  1 ep · 4.9 KiB · [Verde] [WEB 720p] @ gdrive:Animes/WWY > Weathering with You (2019) [Verde][WEB 720p]",
+		"  1 ep · 4.9 KiB · [Green] [WEB 720p] @ gdrive:Animes/WWY > Weathering with You (2019) [Green][WEB 720p]",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("versions:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -114,17 +114,17 @@ func TestWhatIsLost(t *testing.T) {
 		loses       bool
 	}{
 		// Each can go while the others stay...
-		{at("S1"), nil, "S1:\n! Você perde 2 extras (aberturas, especiais, menus)\n✓ Higurashi: When They Cry (26 ep): fica outra versão em " + animes + "When_They_Cry: 26 ep · 28.8 KiB · [Verde] [DVD 480p]", false},
-		{at("When_They_Cry"), nil, "When_They_Cry:\n✓ Higurashi: When They Cry (26 ep): fica outra versão em " + animes + "Letra H/S1: 26 ep + 2 extras · 78.0 MiB · [Azul] [BD 1080p]\n" +
-			"✓ Higurashi no Naku Koro ni Kai (24 ep): fica outra versão em " + animes + "Letra H/Kai: 24 ep · 72.0 MiB · [Azul] [BD 1080p]", false},
+		{at("S1"), nil, "S1:\n! You lose 2 extras (openings, specials, menus)\n✓ Higurashi: When They Cry (26 ep): another version stays in " + animes + "When_They_Cry: 26 ep · 28.8 KiB · [Green] [DVD 480p]", false},
+		{at("When_They_Cry"), nil, "When_They_Cry:\n✓ Higurashi: When They Cry (26 ep): another version stays in " + animes + "Letra H/S1: 26 ep + 2 extras · 78.0 MiB · [Blue] [BD 1080p]\n" +
+			"✓ Higurashi no Naku Koro ni Kai (24 ep): another version stays in " + animes + "Letra H/Kai: 24 ep · 72.0 MiB · [Blue] [BD 1080p]", false},
 		// ...but not all of them.
-		{at("When_They_Cry", "S1"), nil, "When_They_Cry:\n✗ Você perde: Higurashi: When They Cry (26 ep)\n✓ Higurashi no Naku Koro ni Kai (24 ep): fica outra versão em " + animes + "Letra H/Kai: 24 ep · 72.0 MiB · [Azul] [BD 1080p]\n" +
-			"S1:\n✗ Você perde: Higurashi: When They Cry (26 ep)\n! Você perde 2 extras (aberturas, especiais, menus)", true},
-		{at("When_They_Cry"), at("S1", "Kai"), "When_They_Cry:\n✗ Você perde: Higurashi: When They Cry (26 ep) e Higurashi no Naku Koro ni Kai (24 ep)", true},
-		{at("TNK"), nil, "TNK:\n✓ Igual em " + animes + "Weathering_with_You: Weathering with You", false},
-		{at("TNK", "Weathering_with_You"), nil, "TNK:\n✓ Weathering with You: fica outra versão em " + animes + "WWY: 1 ep · 4.9 KiB · [Verde] [WEB 720p]\nWeathering_with_You:\n✓ Weathering with You: fica outra versão em " + animes + "WWY: 1 ep · 4.9 KiB · [Verde] [WEB 720p]", false},
-		{at("TNK", "Weathering_with_You", "WWY"), nil, "TNK:\n✗ Você perde: Weathering with You\nWeathering_with_You:\n✗ Você perde: Weathering with You\nWWY:\n✗ Você perde: Weathering with You", true},
-		{at("KJ_1"), nil, "KJ_1:\n✗ Você perde: A Forbidden Time (3 ep)", true},
+		{at("When_They_Cry", "S1"), nil, "When_They_Cry:\n✗ You lose: Higurashi: When They Cry (26 ep)\n✓ Higurashi no Naku Koro ni Kai (24 ep): another version stays in " + animes + "Letra H/Kai: 24 ep · 72.0 MiB · [Blue] [BD 1080p]\n" +
+			"S1:\n✗ You lose: Higurashi: When They Cry (26 ep)\n! You lose 2 extras (openings, specials, menus)", true},
+		{at("When_They_Cry"), at("S1", "Kai"), "When_They_Cry:\n✗ You lose: Higurashi: When They Cry (26 ep) and Higurashi no Naku Koro ni Kai (24 ep)", true},
+		{at("TNK"), nil, "TNK:\n✓ Identical in " + animes + "Weathering_with_You: Weathering with You", false},
+		{at("TNK", "Weathering_with_You"), nil, "TNK:\n✓ Weathering with You: another version stays in " + animes + "WWY: 1 ep · 4.9 KiB · [Green] [WEB 720p]\nWeathering_with_You:\n✓ Weathering with You: another version stays in " + animes + "WWY: 1 ep · 4.9 KiB · [Green] [WEB 720p]", false},
+		{at("TNK", "Weathering_with_You", "WWY"), nil, "TNK:\n✗ You lose: Weathering with You\nWeathering_with_You:\n✗ You lose: Weathering with You\nWWY:\n✗ You lose: Weathering with You", true},
+		{at("KJ_1"), nil, "KJ_1:\n✗ You lose: A Forbidden Time (3 ep)", true},
 	} {
 		got := inv.After(tc.gone, tc.doubt)
 		if text := fates(got); text != tc.want {
@@ -141,17 +141,17 @@ func TestWhatIsLost(t *testing.T) {
 		t.Errorf("the special is said to be lost: %+v", dn)
 	}
 	dn = inv.After([]string{animes + "Death_Note.tar.enc"}, nil)[0]
-	if dn.Loses() || dn.Other != 200<<20 || !strings.Contains(strings.Join(dn.Lines(), "\n"), "! 200.0 MiB não são vídeo") {
+	if dn.Loses() || dn.Other != 200<<20 || !strings.Contains(strings.Join(dn.Lines(), "\n"), "! 200.0 MiB aren't video") {
 		t.Errorf("episode 14 is said to be lost: %s", fates([]Fate{dn}))
 	}
-	if s := dn.Short(); s != "✓ Os episódios dele também estão em outro" {
+	if s := dn.Short(); s != "✓ Its episodes are in another one too" {
 		t.Errorf("Short() = %s", s)
 	}
-	if s := inv.After(at("KJ_2"), nil)[0].Short(); s != "✗ Sem ele, você perde A Forbidden Time (4 ep)" {
+	if s := inv.After(at("KJ_2"), nil)[0].Short(); s != "✗ Without it, you lose A Forbidden Time (4 ep)" {
 		t.Errorf("Short() = %s", s)
 	}
-	unread := inv.After([]string{"gdrive:Animes/Outro.tar.enc"}, nil)
-	if fates(unread) != "Outro:\n? Ainda não foi lido, então não sei o que há nele. D lê o backup." || unread[0].Short() != "" {
+	unread := inv.After([]string{"gdrive:Animes/Other.tar.enc"}, nil)
+	if fates(unread) != "Other:\n? It wasn't read yet, so I don't know what is in it. D reads the backup." || unread[0].Short() != "" {
 		t.Errorf("one that wasn't read: %s", fates(unread))
 	}
 }
@@ -164,7 +164,7 @@ func TestSomeEpisodesAreLost(t *testing.T) {
 		box("D.tar.enc", episodes("K-On/[D] K-On - %02d.mkv", 1, 2)),
 	}
 	inv := inventory(t, cs)
-	if got := fates(inv.After([]string{cs[0].Target, cs[2].Target}, nil)); got != "A:\n✗ Death Note (12 ep): você perde ep 10, 11, 12\nC:\n✗ K-ON! (12 ep): você perde 10 deles" {
+	if got := fates(inv.After([]string{cs[0].Target, cs[2].Target}, nil)); got != "A:\n✗ Death Note (12 ep): you lose ep 10, 11, 12\nC:\n✗ K-ON! (12 ep): you lose 10 of them" {
 		t.Error(got)
 	}
 }
@@ -213,7 +213,7 @@ func TestCountsOnlyOnWhatIsThere(t *testing.T) {
 	// The one to delete isn't what was read either.
 	tnk.ModTime = tnk.ModTime.Add(time.Hour)
 	fs, _ = inv.Fates([]archive.RemoteEntry{tnk}, look)
-	if got := fates(fs); fs[0].Loses() || got != "TNK:\n? Mudou depois que foi lido, então não sei o que há nele. D lê de novo." {
+	if got := fates(fs); fs[0].Loses() || got != "TNK:\n? It changed after it was read, so I don't know what is in it. D reads it again." {
 		t.Error(got)
 	}
 }
@@ -225,12 +225,12 @@ func TestLoose(t *testing.T) {
 	for i := range cs {
 		there[cs[i].Target] = entryOf(&cs[i])
 	}
-	mine := archive.RemoteEntry{RemotePath: "/baixados", Name: "baixados", Size: 300 << 20, IsDir: true}
-	files := slices.Concat(episodes("Death Note/[Azul] Death Note - %02d.mkv", 12, 15), []File{{"Tenki no Ko/Tenki no Ko [BD 1080p].mkv", 9000}, {"Ferias.mp4", 7}})
+	mine := archive.RemoteEntry{RemotePath: "/downloads", Name: "downloads", Size: 300 << 20, IsDir: true}
+	files := slices.Concat(episodes("Death Note/[Blue] Death Note - %02d.mkv", 12, 15), []File{{"Tenki no Ko/Tenki no Ko [BD 1080p].mkv", 9000}, {"Holidays.mp4", 7}})
 	inv := inventory(t, append(cs, Loose(mine, files)))
 	look := func([]string) map[string]archive.RemoteEntry { return there }
 	fs, doubt := inv.Fates([]archive.RemoteEntry{mine}, look)
-	want := "baixados:\n✗ Você perde: Ferias (1 ep)\n✗ Death Note (4 ep): você perde ep 15\n! 300.0 MiB não são vídeo (músicas, capas): isso não foi comparado\n✓ Igual em gdrive:Animes/TNK e gdrive:Animes/Weathering_with_You: Weathering with You"
+	want := "downloads:\n✗ You lose: Holidays (1 ep)\n✗ Death Note (4 ep): you lose ep 15\n! 300.0 MiB aren't video (songs, covers): that wasn't compared\n✓ Identical in gdrive:Animes/TNK and gdrive:Animes/Weathering_with_You: Weathering with You"
 	if got := fates(fs); got != want || len(doubt) != 0 {
 		t.Errorf("%s\nwant\n%s\ndoubt %q", got, want, doubt)
 	}
@@ -264,7 +264,7 @@ func TestDropAndForget(t *testing.T) {
 		t.Error("still counts on what was dropped")
 	}
 
-	Forget(append(gone, "gdrive:Animes/Nunca.tar.enc"))
+	Forget(append(gone, "gdrive:Animes/Never.tar.enc"))
 	if known := Known(); len(known) != len(cs)-3 || slices.ContainsFunc(known, func(c Container) bool { return slices.Contains(gone, c.Target) }) {
 		t.Errorf("%d are known", len(known))
 	}
@@ -273,7 +273,7 @@ func TestDropAndForget(t *testing.T) {
 func TestReleaseNames(t *testing.T) {
 	for file, want := range map[string]string{
 		"KNJNN/Kage S01 [akronnos] [BDRip 1080p HEVC FLAC]/01.mkv":    "[akronnos] [BDRip 1080p HEVC FLAC]",
-		"[2006] Show [S1]/[Grupo] Show - 01 [BD 1080p][0A1B2C3D].mkv": "[Grupo] [BD 1080p]",
+		"[2006] Show [S1]/[Group] Show - 01 [BD 1080p][0A1B2C3D].mkv": "[Group] [BD 1080p]",
 		"Show (2018)/Show.mkv": "",
 		"[EA] Show (Season 01) (BDRip 1080p) [x]/Extras/01.mkv":                          "[EA] (Season 01) (BDRip 1080p) [x]",
 		"Charlotte/Charlotte + Especial [Emmid & Ot4co] [BD 1080p]/Charlotte 01 [A].mkv": "[Emmid & Ot4co] [BD 1080p]",
@@ -291,7 +291,7 @@ func TestReleaseNames(t *testing.T) {
 // Openings, menus and such: the very same ones, the same ones encoded again,
 // and some that nothing else has.
 func TestExtrasThatStay(t *testing.T) {
-	const dn = "Death Note/Death Note [Azul]/"
+	const dn = "Death Note/Death Note [Blue]/"
 	extra := func(size int64, names ...string) (fs []File) {
 		for _, n := range names {
 			fs = append(fs, File{dn + n, size})
@@ -299,10 +299,10 @@ func TestExtrasThatStay(t *testing.T) {
 		return fs
 	}
 	cs := []Container{
-		box("Tudo.tar.enc", episodes(dn+"Death Note - %02d.mkv", 1, 13), extra(9, "Extras/NCOP.mkv", "Extras/[Azul] Menu [01].mkv")),
-		box("Extras.tar.enc", []File{{"Extras/NCOP.mkv", 9}, {"Extras/[Azul] Menu [01].mkv", 9}}),
-		box("Original.tar.enc", episodes(dn+"Death Note - %02d.mkv", 1, 13), extra(70, "Extras/NCOP.mp4", "Extras/[Azul] Menu [01].mkv", "Extras/[Azul] Menu [02].mkv")),
-		box("De_outro.tar.enc", []File{{"Steins;Gate/Extras/NCOP.mkv", 50}, {"Steins;Gate/Extras/NCED.mkv", 50}}),
+		box("All.tar.enc", episodes(dn+"Death Note - %02d.mkv", 1, 13), extra(9, "Extras/NCOP.mkv", "Extras/[Blue] Menu [01].mkv")),
+		box("Extras.tar.enc", []File{{"Extras/NCOP.mkv", 9}, {"Extras/[Blue] Menu [01].mkv", 9}}),
+		box("Original.tar.enc", episodes(dn+"Death Note - %02d.mkv", 1, 13), extra(70, "Extras/NCOP.mp4", "Extras/[Blue] Menu [01].mkv", "Extras/[Blue] Menu [02].mkv")),
+		box("From_another.tar.enc", []File{{"Steins;Gate/Extras/NCOP.mkv", 50}, {"Steins;Gate/Extras/NCED.mkv", 50}}),
 	}
 	for i := range cs[2].Files { // another version
 		cs[2].Files[i].Size += 500
@@ -319,14 +319,14 @@ func TestExtrasThatStay(t *testing.T) {
 		want  string
 		doubt []string
 	}{
-		{[]int{1}, []int{0, 2, 3}, "Extras:\n✓ Também em " + at + "Tudo: 2 extras (aberturas, especiais, menus)", nil},
+		{[]int{1}, []int{0, 2, 3}, "Extras:\n✓ Also in " + at + "All: 2 extras (openings, specials, menus)", nil},
 		// The one that has them went meanwhile.
-		{[]int{1}, []int{2, 3}, "Extras:\n! Você perde 2 extras (aberturas, especiais, menus)", []string{at + "Tudo.tar.enc"}},
-		{[]int{1, 0}, []int{2, 3}, "Extras:\n! Você perde 2 extras (aberturas, especiais, menus)\nTudo:\n✓ Death Note (13 ep): fica outra versão em " + at + "Original: 13 ep + 3 extras · 21.4 KiB · [Azul]", nil},
+		{[]int{1}, []int{2, 3}, "Extras:\n! You lose 2 extras (openings, specials, menus)", []string{at + "All.tar.enc"}},
+		{[]int{1, 0}, []int{2, 3}, "Extras:\n! You lose 2 extras (openings, specials, menus)\nAll:\n✓ Death Note (13 ep): another version stays in " + at + "Original: 13 ep + 3 extras · 21.4 KiB · [Blue]", nil},
 		// The tags tell the second menu from the first.
-		{[]int{2}, []int{0, 1, 3}, "Original:\n! Você perde 1 extra (aberturas, especiais, menus)\n✓ Death Note (13 ep): fica outra versão em " + at + "Tudo: 13 ep + 2 extras · 13.4 KiB · [Azul]", nil},
+		{[]int{2}, []int{0, 1, 3}, "Original:\n! You lose 1 extra (openings, specials, menus)\n✓ Death Note (13 ep): another version stays in " + at + "All: 13 ep + 2 extras · 13.4 KiB · [Blue]", nil},
 		// An opening by the same name, of another anime, isn't the same.
-		{[]int{3}, []int{0, 1, 2}, "De_outro:\n! Você perde 2 extras (aberturas, especiais, menus)", nil},
+		{[]int{3}, []int{0, 1, 2}, "From_another:\n! You lose 2 extras (openings, specials, menus)", nil},
 	} {
 		var gone []archive.RemoteEntry
 		for _, i := range tc.gone {
@@ -345,11 +345,11 @@ func TestExtrasThatStay(t *testing.T) {
 			t.Errorf("without %d:\n%s\nwant\n%s\ndoubt %q, want %q", tc.gone, text, tc.want, doubt, tc.doubt)
 		}
 	}
-	if got := fates(inv.After([]string{at + "Nada.tar.enc"}, nil)); !strings.Contains(got, "Ainda não foi lido") {
+	if got := fates(inv.After([]string{at + "Nothing.tar.enc"}, nil)); !strings.Contains(got, "It wasn't read yet") {
 		t.Errorf("one that isn't known: %s", got)
 	}
-	empty := box("Vazio.tar.enc")
-	if got := fates(inventory(t, []Container{empty}).After([]string{empty.Target}, nil)); got != "Vazio:\n? Nenhum vídeo nele." {
+	empty := box("Empty.tar.enc")
+	if got := fates(inventory(t, []Container{empty}).After([]string{empty.Target}, nil)); got != "Empty:\n? No video in it." {
 		t.Errorf("one without videos: %s", got)
 	}
 }
@@ -360,11 +360,11 @@ func TestSeasonsNobodyKnows(t *testing.T) {
 	const dn = "Death Note/"
 	cs := []Container{
 		box("A.tar.enc", episodes(dn+"[OZR] Death_Note_-_Shin_Henshuu-ban_[BD 1080p]/[OZR] Death_Note_-_Shin_Henshuu-ban_%02d.mkv", 1, 13)),
-		box("B.tar.enc", episodes(dn+"[2019] Death Note Shin Henshuu-ban/[Eu] Death Note - Director's Cut - %02d.mkv", 1, 13)),
+		box("B.tar.enc", episodes(dn+"[2019] Death Note Shin Henshuu-ban/[Me] Death Note - Director's Cut - %02d.mkv", 1, 13)),
 		box("C.tar.enc", episodes(dn+"[2006] Death Note Relight/Death Note Relight - %02d.mkv", 1, 2)),
 		box("D.tar.enc", episodes(dn+"[2019] Death Note Relight/Death Note Relight - %02d.mkv", 1, 2)),       // a remake
-		box("E.tar.enc", episodes(dn+"[Verde] Death Note Relight [BD]/Death Note Relight - %02d.mkv", 1, 2)), // of which?
-		box("F.tar.enc", episodes(dn+"[Verde] Death Note Outra Coisa/Death Note - %02d.mkv", 1, 2)),
+		box("E.tar.enc", episodes(dn+"[Green] Death Note Relight [BD]/Death Note Relight - %02d.mkv", 1, 2)), // of which?
+		box("F.tar.enc", episodes(dn+"[Green] Death Note Another Thing/Death Note - %02d.mkv", 1, 2)),
 	}
 	inv := inventory(t, cs)
 	var got []string

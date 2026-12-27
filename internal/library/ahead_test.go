@@ -92,7 +92,7 @@ func TestCoversAreLookedForAsAFolderIsOpened(t *testing.T) {
 	after(t, 10*time.Millisecond)
 	c := ofAlbums(t, "A", "B", "C", "D")
 	c.files["OSTs/Show/D/2.mp3"] = mp3(300_000, "APIC", strings.Repeat("x", 600))
-	c.files["OSTs/Show/ep01.mkv"] = blob("um", 3000)
+	c.files["OSTs/Show/ep01.mkv"] = blob("one", 3000)
 	l := start(t, Sources{Client: c.client(t)}, withCovers)
 	const show = "/Anitsu/OSTs/Show"
 	l.ls(show)
@@ -232,7 +232,7 @@ func TestCoversAheadOfTheBackupAndOfDownloads(t *testing.T) {
 	remote := ":local:" + there
 	upload(t, remote, "Show", files)
 	l := start(t, Sources{LocalDir: dir, RemoteDir: remote, Password: key}, withCovers)
-	for _, p := range []string{"/Baixados/Show", "/Backup/Letra S/Show", "/Backup/Plain"} {
+	for _, p := range []string{"/Downloads/Show", "/Backup/Letra S/Show", "/Backup/Plain"} {
 		song, err := l.at(t.Context(), p+"/OST/Album/01.mp3")
 		if err != nil {
 			t.Fatal(p, err)
@@ -259,7 +259,7 @@ func TestCoversAheadDontJoinTorrents(t *testing.T) {
 	sw.add("1001", "Show", map[string][]byte{"A/1.mp3": mp3(900_000), "B/1.mp3": mp3(900_000), "B/cover.jpg": drawn(t)})
 	temp := t.TempDir()
 	l := start(t, Sources{TempDir: temp}, withCovers)
-	saveList(t, "fila", "nyaa:1001")
+	saveList(t, "todo", "nyaa:1001")
 	came := func() (n int64) {
 		_ = filepath.WalkDir(temp, func(p string, _ os.DirEntry, err error) error {
 			if err == nil && strings.HasPrefix(filepath.Base(p), "cover.jpg") {
@@ -269,10 +269,10 @@ func TestCoversAheadDontJoinTorrents(t *testing.T) {
 		})
 		return n
 	}
-	l.ls("/Listas/fila/Show/B")
+	l.ls("/Lists/todo/Show/B")
 	time.Sleep(150 * time.Millisecond)
 	sw.wantJoined()
-	_, closeIt, err := l.play("/Listas/fila/Show/A/1.mp3", 1000)
+	_, closeIt, err := l.play("/Lists/todo/Show/A/1.mp3", 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestCoversAheadDontJoinTorrents(t *testing.T) {
 	}
 	played := func() string { return l.Stats().Swarm[strings.LastIndex(l.Stats().Swarm, "/"):] }
 	size := played() // of what is fetched for a player
-	l.ls("/Listas/fila/Show/B")
+	l.ls("/Lists/todo/Show/B")
 	for start := time.Now(); came() == 0; time.Sleep(10 * time.Millisecond) {
 		if time.Since(start) > 20*time.Second {
 			t.Fatal("the cover of the album isn't looked for")

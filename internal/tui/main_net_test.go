@@ -15,7 +15,7 @@ func TestTestsCantReachTheUsersFiles(t *testing.T) {
 	if err := os.Symlink("/", link); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"/nao-existe-anicli", "nao-existe-anicli", os.TempDir() + "/nao-existe-anicli", t.TempDir() + "/../../nao-existe-anicli", link + "/nao-existe-anicli"} {
+	for _, p := range []string{"/no-such-anicli", "no-such-anicli", os.TempDir() + "/no-such-anicli", t.TempDir() + "/../../no-such-anicli", link + "/no-such-anicli"} {
 		func() {
 			defer func() {
 				if recover() == nil {
@@ -25,7 +25,7 @@ func TestTestsCantReachTheUsersFiles(t *testing.T) {
 			_ = removeAll(p)
 		}()
 	}
-	if err := removeAll(filepath.Join(t.TempDir(), "nada")); err != nil {
+	if err := removeAll(filepath.Join(t.TempDir(), "nothing")); err != nil {
 		t.Errorf("a test can't delete its own: %v", err)
 	}
 	if out, err := exec.Command("rclone", "listremotes").CombinedOutput(); err == nil && strings.TrimSpace(string(out)) != "" {

@@ -29,6 +29,7 @@ import (
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/lists"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
@@ -36,8 +37,8 @@ import (
 )
 
 const (
-	pass = "senha-do-app"
-	key  = "senha-dos-conteineres"
+	pass = "app-password"
+	key  = "container-password"
 )
 
 // blob is content that differs everywhere, so a wrong offset shows.
@@ -261,14 +262,14 @@ func upload(t *testing.T, remote, show string, files map[string][]byte) {
 func needRclone(t *testing.T) {
 	t.Helper()
 	if _, err := exec.LookPath("rclone"); err != nil {
-		t.Skip("rclone indisponível")
+		t.Skip("rclone isn't available")
 	}
 }
 
 func TestBackupIsBrowsedAndPlayed(t *testing.T) {
 	needRclone(t)
 	l := start(t, Sources{})
-	ep1, ep2, ep3 := blob("um", 400_000), blob("dois", 300_000), blob("tres", 200_000)
+	ep1, ep2, ep3 := blob("one", 400_000), blob("two", 300_000), blob("three", 200_000)
 	dir := t.TempDir()
 	remote := ":local:" + dir
 	upload(t, remote, "Frieren", map[string][]byte{"S1/ep01.mkv": ep1, "S1/ep02.mkv": ep2})
@@ -305,7 +306,7 @@ func TestContainerIsClosedWhenNobodyReadsIt(t *testing.T) {
 	idleClose = 50 * time.Millisecond
 	defer func() { idleClose = old }()
 	l := start(t, Sources{})
-	ep := blob("um", 100_000)
+	ep := blob("one", 100_000)
 	remote := ":local:" + t.TempDir()
 	upload(t, remote, "Show", map[string][]byte{"ep01.mkv": ep})
 	l.from = Sources{RemoteDir: remote, Password: key}
@@ -328,10 +329,10 @@ func TestWrongPasswordSaysSo(t *testing.T) {
 	needRclone(t)
 	l := start(t, Sources{})
 	remote := ":local:" + t.TempDir()
-	upload(t, remote, "Show", map[string][]byte{"ep01.mkv": blob("um", 5000)})
-	for _, p := range []string{"", "outra"} {
+	upload(t, remote, "Show", map[string][]byte{"ep01.mkv": blob("one", 5000)})
+	for _, p := range []string{"", "another"} {
 		l.from = Sources{RemoteDir: remote, Password: p}
-		if resp, body := l.do("PROPFIND", "/Backup/Letra S/Show", "Depth", "1"); resp.StatusCode != http.StatusBadGateway || !strings.Contains(strings.ToLower(string(body)), "senha") {
+		if resp, body := l.do("PROPFIND", "/Backup/Letra S/Show", "Depth", "1"); resp.StatusCode != http.StatusBadGateway || !strings.Contains(strings.ToLower(string(body)), "password") {
 			t.Errorf("password %q: %s: %s", p, resp.Status, body)
 		}
 	}
@@ -342,25 +343,25 @@ func TestWrongPasswordSaysSo(t *testing.T) {
 func TestCloudAndNamesThatBreakURLs(t *testing.T) {
 	ep := blob("ep", 50_000)
 	c := &cloud{files: map[string][]byte{
-		"Animes/Letra C/[#AnimeNSK]_Corpse_Party/ep 01 [100%].mkv": ep,
-		"Animes/Letra C/[#AnimeNSK]_Corpse_Party/Quem é você?.mkv": ep[:100],
-		"Animes/Letra C/＃1/a.mkv":                                  ep[:200],
-		"Animes/Letra C/#1/b.mkv":                                  ep[:300],
+		"Animes/Letra C/[#AnimeNSK]_Corpse_Party/ep 01 [100%].mkv":       ep,
+		"Animes/Letra C/[#AnimeNSK]_Corpse_Party/Where is the café?.mkv": ep[:100],
+		"Animes/Letra C/＃1/a.mkv":                                        ep[:200],
+		"Animes/Letra C/#1/b.mkv":                                        ep[:300],
 	}}
 	l := start(t, Sources{Client: c.client(t)})
 	l.wantLs("/", "Anitsu/", "World Cloud/")
 	l.wantLs("/Anitsu/Animes/Letra C", "[＃AnimeNSK]_Corpse_Party/", "＃1/", "＃1 (2)/")
 	dir := "/Anitsu/Animes/Letra C/[＃AnimeNSK]_Corpse_Party"
-	l.wantLs(dir, "ep 01 [100％].mkv 50000", "Quem é você？.mkv 100")
+	l.wantLs(dir, "ep 01 [100％].mkv 50000", "Where is the café？.mkv 100")
 	l.wantBytes(dir+"/ep 01 [100％].mkv", ep)
-	l.wantBytes(dir+"/Quem é você？.mkv", ep[:100])
+	l.wantBytes(dir+"/Where is the café？.mkv", ep[:100])
 
 	n := c.lists.Load()
-	l.wantLs(dir, "ep 01 [100％].mkv 50000", "Quem é você？.mkv 100")
+	l.wantLs(dir, "ep 01 [100％].mkv 50000", "Where is the café？.mkv 100")
 	if got := c.lists.Load(); got != n {
 		t.Errorf("listed the cloud again %d time(s)", got-n)
 	}
-	if resp, _ := l.do("PROPFIND", "/Anitsu/Animes/nada", "Depth", "1"); resp.StatusCode != http.StatusNotFound {
+	if resp, _ := l.do("PROPFIND", "/Anitsu/Animes/nothing", "Depth", "1"); resp.StatusCode != http.StatusNotFound {
 		t.Errorf("missing folder = %s", resp.Status)
 	}
 }
@@ -432,29 +433,29 @@ func TestListsShowWhatTheyPointTo(t *testing.T) {
 	l := start(t, Sources{Client: c.client(t)})
 	remote, local := ":local:"+t.TempDir(), t.TempDir()
 	upload(t, remote, "Show", map[string][]byte{"S1/ep01.mkv": ep, "OST/01.flac": song})
-	if err := os.WriteFile(filepath.Join(local, "aqui.mkv"), song, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(local, "here.mkv"), song, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	l.from.RemoteDir, l.from.Password = remote, key
 	box := remote + "/Letra S/Show.tar.enc"
-	if _, err := lists.Save("fila", []string{
+	if _, err := lists.Save("todo", []string{
 		"Animes/Letra F/Frieren", "Animes/Letra M/Movie.mkv", "Animes/Letra M/Gone.mkv", "nyaa:1234567",
 		"remote:" + box, "remote:" + box + "|Show/OST", "remote:" + box + "|Show/S1/ep01.mkv",
-		"local:" + filepath.Join(local, "aqui.mkv"),
+		"local:" + filepath.Join(local, "here.mkv"),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	l.wantLs("/Listas", "fila/")
-	l.wantLs("/Listas/fila", "Frieren/", "Movie.mkv 700", "Show/", "OST/", "ep01.mkv 9000", "aqui.mkv 4000")
-	l.wantLs("/Listas/fila/Frieren", "ep01.mkv 9000", "ep02.mkv 500")
-	l.wantBytes("/Listas/fila/Frieren/ep01.mkv", ep)
-	l.wantBytes("/Listas/fila/OST/01.flac", song)
-	l.wantBytes("/Listas/fila/ep01.mkv", ep)
-	l.wantBytes("/Listas/fila/aqui.mkv", song)
+	l.wantLs("/Lists", "todo/")
+	l.wantLs("/Lists/todo", "Frieren/", "Movie.mkv 700", "Show/", "OST/", "ep01.mkv 9000", "here.mkv 4000")
+	l.wantLs("/Lists/todo/Frieren", "ep01.mkv 9000", "ep02.mkv 500")
+	l.wantBytes("/Lists/todo/Frieren/ep01.mkv", ep)
+	l.wantBytes("/Lists/todo/OST/01.flac", song)
+	l.wantBytes("/Lists/todo/ep01.mkv", ep)
+	l.wantBytes("/Lists/todo/here.mkv", song)
 
 	// The bytes in RAM belong to the entry: each request must find the same.
 	ids := map[int]bool{}
-	for _, p := range []string{"/Listas/fila/ep01.mkv", "/Listas/fila/ep01.mkv", "/Listas/fila/Show/S1/ep01.mkv", "/Backup/Letra S/Show/S1/ep01.mkv"} {
+	for _, p := range []string{"/Lists/todo/ep01.mkv", "/Lists/todo/ep01.mkv", "/Lists/todo/Show/S1/ep01.mkv", "/Backup/Letra S/Show/S1/ep01.mkv"} {
 		c, err := l.at(context.Background(), p)
 		if err != nil {
 			t.Fatal(p, err)
@@ -466,14 +467,14 @@ func TestListsShowWhatTheyPointTo(t *testing.T) {
 	}
 
 	// Saved again, or pointing elsewhere: seen at once.
-	if _, err := lists.Save("fila", []string{"Animes/Letra M/Movie.mkv"}); err != nil {
+	if _, err := lists.Save("todo", []string{"Animes/Letra M/Movie.mkv"}); err != nil {
 		t.Fatal(err)
 	}
-	l.wantLs("/Listas/fila", "Movie.mkv 700")
+	l.wantLs("/Lists/todo", "Movie.mkv 700")
 	l.from.LocalDir = local
-	l.wantLs("/Baixados", "aqui.mkv 4000")
+	l.wantLs("/Downloads", "here.mkv 4000")
 	l.from.LocalDir = t.TempDir()
-	l.wantLs("/Baixados")
+	l.wantLs("/Downloads")
 }
 
 func TestDownloadsFolder(t *testing.T) {
@@ -489,9 +490,9 @@ func TestDownloadsFolder(t *testing.T) {
 		}
 	}
 	l := start(t, Sources{LocalDir: dir})
-	l.wantLs("/Baixados", "Show/", "Box/")
-	l.wantBytes("/Baixados/Show/ep01.mkv", ep)
-	for _, p := range []string{"/Baixados/../../etc/passwd", "/Baixados/.tmp/x.mkv", "/Baixados/Show/ep01.mkv/x"} {
+	l.wantLs("/Downloads", "Show/", "Box/")
+	l.wantBytes("/Downloads/Show/ep01.mkv", ep)
+	for _, p := range []string{"/Downloads/../../etc/passwd", "/Downloads/.tmp/x.mkv", "/Downloads/Show/ep01.mkv/x"} {
 		if resp, _ := l.do(http.MethodGet, strings.ReplaceAll(p, "..", "%2e%2e")); resp.StatusCode != http.StatusNotFound {
 			t.Errorf("GET %s = %s", p, resp.Status)
 		}
@@ -519,7 +520,7 @@ func TestSongsCarryTheirCover(t *testing.T) {
 	upload(t, remote, "Show", files)
 	l := start(t, Sources{LocalDir: dir, RemoteDir: remote, Password: key}, func(o *Options) { o.CoverSongs = true })
 	size := len(song) + albums.Room
-	for _, album := range []string{"/Baixados/Show/OST/Album", "/Backup/Letra S/Show/OST/Album"} {
+	for _, album := range []string{"/Downloads/Show/OST/Album", "/Backup/Letra S/Show/OST/Album"} {
 		l.wantLs(album, fmt.Sprintf("01.mp3 %d", size), fmt.Sprintf("02.ogg %d", len(song)), fmt.Sprintf("cover.jpg %d", len(pic)))
 		if _, page := l.do(http.MethodGet, album+"/"); !bytes.Contains(page, []byte(transfer.FormatBytes(int64(size)))) {
 			t.Errorf("%s: the page tells another length", album)
@@ -549,7 +550,7 @@ func TestOnlyReadsAndOnlySignedIn(t *testing.T) {
 	}
 	l := start(t, Sources{LocalDir: dir})
 	for _, m := range []string{http.MethodPut, http.MethodDelete, http.MethodPost, "MKCOL", "MOVE", "COPY", "PROPPATCH", "LOCK"} {
-		if resp, _ := l.do(m, "/Baixados/a.mkv", "Destination", l.URL()+"b.mkv"); resp.StatusCode != http.StatusMethodNotAllowed {
+		if resp, _ := l.do(m, "/Downloads/a.mkv", "Destination", l.URL()+"b.mkv"); resp.StatusCode != http.StatusMethodNotAllowed {
 			t.Errorf("%s = %s", m, resp.Status)
 		}
 	}
@@ -557,8 +558,8 @@ func TestOnlyReadsAndOnlySignedIn(t *testing.T) {
 		t.Errorf("the file changed: %q %v", b, err)
 	}
 	for _, m := range []string{http.MethodGet, http.MethodHead, http.MethodOptions, "PROPFIND"} {
-		for _, auth := range [][2]string{{}, {User, "errada"}, {"outro", pass}, {User, ""}} {
-			req, _ := http.NewRequest(m, l.URL()+"Baixados/a.mkv", nil)
+		for _, auth := range [][2]string{{}, {User, "wrong"}, {"other", pass}, {User, ""}} {
+			req, _ := http.NewRequest(m, l.URL()+"Downloads/a.mkv", nil)
 			if auth[0] != "" {
 				req.SetBasicAuth(auth[0], auth[1])
 			}
@@ -579,13 +580,13 @@ func TestOnlyReadsAndOnlySignedIn(t *testing.T) {
 	if resp, body := l.do("PROPFIND", "/", "Depth", "infinity"); resp.StatusCode != http.StatusForbidden || !bytes.Contains(body, []byte("propfind-finite-depth")) {
 		t.Errorf("everything at once = %s: %s", resp.Status, body)
 	}
-	if resp, _ := l.do(http.MethodHead, "/Baixados"); resp.StatusCode != http.StatusOK {
+	if resp, _ := l.do(http.MethodHead, "/Downloads"); resp.StatusCode != http.StatusOK {
 		t.Errorf("HEAD of a folder = %s", resp.Status)
 	}
-	if resp, _ := l.do(http.MethodHead, "/Baixados/a.mkv"); resp.StatusCode != http.StatusOK || resp.ContentLength != 3 {
+	if resp, _ := l.do(http.MethodHead, "/Downloads/a.mkv"); resp.StatusCode != http.StatusOK || resp.ContentLength != 3 {
 		t.Errorf("HEAD of a file = %s, %d bytes", resp.Status, resp.ContentLength)
 	}
-	if resp, body := l.do(http.MethodGet, "/Baixados/"); resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(`href="/Baixados/a.mkv"`)) {
+	if resp, body := l.do(http.MethodGet, "/Downloads/"); resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(`href="/Downloads/a.mkv"`)) {
 		t.Errorf("page = %s: %s", resp.Status, body)
 	}
 }
@@ -642,9 +643,9 @@ func TestBackupOnSeveralRemotes(t *testing.T) {
 	needRclone(t)
 	l := start(t, Sources{})
 	one, two := ":local:"+t.TempDir(), ":local:"+t.TempDir()
-	ep1, ep2, other := blob("um", 100_000), blob("dois", 90_000), blob("x", 5000)
+	ep1, ep2, other := blob("one", 100_000), blob("two", 90_000), blob("x", 5000)
 	upload(t, one, "Frieren", map[string][]byte{"ep01.mkv": ep1})
-	upload(t, two, "Akira", map[string][]byte{"filme.mkv": other})
+	upload(t, two, "Akira", map[string][]byte{"movie.mkv": other})
 	archive.SetBackupRemotes([]string{one, two})
 	t.Cleanup(func() { archive.SetBackupRemotes(nil) })
 	src := filepath.Join(t.TempDir(), "Frieren")
@@ -668,7 +669,7 @@ func TestBackupOnSeveralRemotes(t *testing.T) {
 	l.wantLs("/Backup/Letra F/Frieren", "ep01.mkv 100000", "ep02.mkv 90000") // half on each
 	l.wantBytes("/Backup/Letra F/Frieren/ep01.mkv", ep1)
 	l.wantBytes("/Backup/Letra F/Frieren/ep02.mkv", ep2)
-	l.wantBytes("/Backup/Letra A/Akira/filme.mkv", other)
+	l.wantBytes("/Backup/Letra A/Akira/movie.mkv", other)
 }
 
 func TestContinueWatching(t *testing.T) {
@@ -686,16 +687,27 @@ func TestContinueWatching(t *testing.T) {
 	store := watch.New(filepath.Join(t.TempDir(), "watch.json"), nil)
 	l.opts.Watch = store
 	l.from = Sources{LocalDir: dl}
-	l.wantLs("/", "Baixados/")
+	l.wantLs("/", "Downloads/")
 
 	ep2 := filepath.Join(show, "ep02.mkv")
 	store.Put(watch.Episode{Anime: "Sousou no Frieren", Rel: "S1/ep02.mkv", Target: ep2, Dir: show, At: time.Now().Add(-time.Hour)})
 	store.Put(watch.Episode{Anime: "On another device", Rel: "ep01.mkv", Target: "/home/other/Anime/ep01.mkv", Dir: "/home/other/Anime", At: time.Now()})
-	l.wantLs("/", "Continuar assistindo/", "Baixados/")
-	l.wantLs("/Continuar assistindo", "Sousou no Frieren/")
-	l.wantLs("/Continuar assistindo/Sousou no Frieren", "ep02.mkv 8", "ep02.ass 8", "ep03.mkv 8", "ep10.mkv 8")
-	l.wantBytes("/Continuar assistindo/Sousou no Frieren/ep03.mkv", []byte("ep03.mkv"))
+	l.wantLs("/", "Continue watching/", "Downloads/")
+	l.wantLs("/Continue watching", "Sousou no Frieren/")
+	l.wantLs("/Continue watching/Sousou no Frieren", "ep02.mkv 8", "ep02.ass 8", "ep03.mkv 8", "ep10.mkv 8")
+	l.wantBytes("/Continue watching/Sousou no Frieren/ep03.mkv", []byte("ep03.mkv"))
+
+	// An app that kept the address from when aniCLI spoke another language.
+	defer i18n.Set(i18n.Lang())
+	const also = "/Continuar assistindo/Sousou no Frieren/ep03.mkv"
+	l.wantBytes(also, []byte("ep03.mkv"))
+	l.wantBytes("/Baixados/Sousou no Frieren/S1/ep03.mkv", []byte("ep03.mkv"))
+	i18n.Set(i18n.Portuguese)
+	l.wantLs("/", "Baixados/", "Continuar assistindo/")
+	l.wantBytes(also, []byte("ep03.mkv"))
+	l.wantBytes("/Continue watching/Sousou no Frieren/ep03.mkv", []byte("ep03.mkv"))
+	i18n.Set(i18n.English)
 
 	store.Put(watch.Episode{Anime: "Sousou no Frieren", Rel: "S1/ep02.mkv", Target: ep2, Dir: show, Watched: true, At: time.Now().Add(-time.Hour)})
-	l.wantLs("/Continuar assistindo/Sousou no Frieren", "ep03.mkv 8", "ep10.mkv 8")
+	l.wantLs("/Continue watching/Sousou no Frieren", "ep03.mkv 8", "ep10.mkv 8")
 }

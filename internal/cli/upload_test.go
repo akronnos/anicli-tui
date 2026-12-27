@@ -39,11 +39,11 @@ func TestUploadResultSaysWhatWasCompared(t *testing.T) {
 		t.Errorf("nothing was compared: %q", got)
 	}
 	res.SameMD5 = true
-	if got := said(res); !strings.HasPrefix(got, "Concluído: g:A/Show.tar.enc (") || !strings.HasSuffix(got, " • MD5 conferido)") {
+	if got := said(res); !strings.HasPrefix(got, "Done: g:A/Show.tar.enc (") || !strings.HasSuffix(got, " • MD5 checked)") {
 		t.Errorf("a new one: %q", got)
 	}
 	res.AddedTo = "g:A/Show.tar.enc"
-	if got := said(res); !strings.HasPrefix(got, "Adicionado(s) 1 arquivo(s) a g:A/Show.tar.enc") || !strings.HasSuffix(got, " • MD5 conferido)") {
+	if got := said(res); !strings.HasPrefix(got, "1 file(s) added to g:A/Show.tar.enc") || !strings.HasSuffix(got, " • MD5 checked)") {
 		t.Errorf("a part: %q", got)
 	}
 }

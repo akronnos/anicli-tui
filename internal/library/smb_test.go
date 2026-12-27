@@ -29,7 +29,7 @@ func (l *lib) smbRun(user, password string, args ...string) (string, error) {
 func TestSMBBrowsesAndPlaysTheBackup(t *testing.T) {
 	needRclone(t)
 	isolate(t)
-	ep1, ep2 := blob("um", 3_000_000), blob("dois", 2_500_000)
+	ep1, ep2 := blob("one", 3_000_000), blob("two", 2_500_000)
 	remote := ":local:" + t.TempDir()
 	upload(t, remote, "[#x] 100% a+b", map[string][]byte{"S1/ep 01.mkv": ep1})
 	upload(t, remote, "[#x] 100% a+b", map[string][]byte{"S1/ep 02.mkv": ep2})
@@ -73,19 +73,19 @@ func TestSMBRefusesStrangersAndChanges(t *testing.T) {
 	if out, err := l.smbRun(User, pass, "lsf", "-R", ":smb:"+Share); err != nil || !strings.Contains(out, "ep.mkv") {
 		t.Fatalf("lsf = %q, %v", out, err)
 	}
-	for _, who := range [][2]string{{User, "errada"}, {"outra", pass}, {"", ""}} {
+	for _, who := range [][2]string{{User, "wrong"}, {"another", pass}, {"", ""}} {
 		if out, err := l.smbRun(who[0], who[1], "lsf", ":smb:"+Share); err == nil {
 			t.Errorf("%q got in: %q", who, out)
 		}
 	}
 	src := t.TempDir()
-	if err := os.WriteFile(src+"/novo.mkv", []byte("x"), 0o644); err != nil {
+	if err := os.WriteFile(src+"/new.mkv", []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{
-		{"copy", src, ":smb:" + Share + "/Baixados"},
-		{"deletefile", ":smb:" + Share + "/Baixados/ep.mkv"},
-		{"mkdir", ":smb:" + Share + "/Baixados/nova"},
+		{"copy", src, ":smb:" + Share + "/Downloads"},
+		{"deletefile", ":smb:" + Share + "/Downloads/ep.mkv"},
+		{"mkdir", ":smb:" + Share + "/Downloads/new"},
 	} {
 		if _, err := l.smbRun(User, pass, args...); err == nil {
 			t.Errorf("%q worked", args)

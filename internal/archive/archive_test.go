@@ -1552,7 +1552,7 @@ func TestRemoteRestoreDownloadMixedAndStreamMixedWithCoversAndOST(t *testing.T) 
 	if got := names(readTree(t, small)); got != "No Game No Life/OST/cover.jpg No Game No Life/cover.jpg No Game No Life/ep01.mkv" {
 		t.Errorf("without room for the OST: %s", got)
 	}
-	if w := tracker.Snapshot().Warnings; len(w) != 1 || !strings.HasPrefix(w[0], "Capa/OST parcial: não cabe") {
+	if w := tracker.Snapshot().Warnings; len(w) != 1 || !strings.HasPrefix(w[0], "Cover/OST in part: it doesn't fit") {
 		t.Errorf("warned of %q", w)
 	}
 	smallDisk(t, small, 1<<40)
@@ -1842,7 +1842,7 @@ func TestPartialRestoreOfOnlyEmptyFilesHonoursLayoutMapping(t *testing.T) {
 		Password:    "pass",
 		SelectPaths: []string{"Show/notes.nfo"},
 		MapRelPath: func(rel string) string {
-			return "Renomeado/" + strings.TrimPrefix(rel, "Show/")
+			return "Renamed/" + strings.TrimPrefix(rel, "Show/")
 		},
 	})
 	if err != nil {
@@ -1851,7 +1851,7 @@ func TestPartialRestoreOfOnlyEmptyFilesHonoursLayoutMapping(t *testing.T) {
 	if res.Files != 1 {
 		t.Fatalf("expected 1 restored file, got %+v", res)
 	}
-	if _, err := os.Stat(filepath.Join(dest, "Renomeado", "notes.nfo")); err != nil {
+	if _, err := os.Stat(filepath.Join(dest, "Renamed", "notes.nfo")); err != nil {
 		t.Fatalf("empty file should follow the layout mapping: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dest, "Show", "notes.nfo")); !os.IsNotExist(err) {

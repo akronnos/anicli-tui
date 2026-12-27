@@ -23,14 +23,14 @@ func TestHostRoom(t *testing.T) {
 		}
 	}
 	r := Room{Bytes: 45 * gib, Host: "C:", HostFree: 47 * gib}
-	if got, want := (&NoRoomError{Dir: "/d", Need: 60 * gib, Room: r}).Error(), "não cabe em /d: são 60.0 GiB e só cabem 45.0 GiB (o disco do Linux fica no C: do Windows: 47.0 GiB livres, menos uma reserva)"; got != want {
+	if got, want := (&NoRoomError{Dir: "/d", Need: 60 * gib, Room: r}).Error(), "it doesn't fit in /d: it takes 60.0 GiB, and only 45.0 GiB fit (Linux's disk is on Windows' C:, with 47.0 GiB free, minus a reserve)"; got != want {
 		t.Errorf("says %q", got)
 	}
 }
 
 func TestSameDisk(t *testing.T) {
 	dir := t.TempDir()
-	if !SameDisk(dir, filepath.Join(dir, "nova", "pasta")) || SameDisk(filepath.Join(dir, "nova"), "/proc/nada") {
+	if !SameDisk(dir, filepath.Join(dir, "new", "folder")) || SameDisk(filepath.Join(dir, "new"), "/proc/nothing") {
 		t.Error("two folders that aren't there yet go by the nearest that is")
 	}
 }
@@ -59,9 +59,9 @@ func TestWindowsDrives(t *testing.T) {
 drivers /usr/lib/wsl/drivers 9p ro,nosuid 0 0
 /dev/sdd / ext4 rw,relatime 0 0
 C:\134 /mnt/c 9p rw,noatime,aname=drvfs;path=C:\;uid=1000 0 0
-d:\134 /mnt/meu\040disco 9p rw 0 0
+d:\134 /mnt/my\040disk 9p rw 0 0
 `)
-	if len(got) != 2 || got["C:"] != "/mnt/c" || got["D:"] != "/mnt/meu disco" {
+	if len(got) != 2 || got["C:"] != "/mnt/c" || got["D:"] != "/mnt/my disk" {
 		t.Errorf("found %q", got)
 	}
 }
@@ -69,25 +69,25 @@ d:\134 /mnt/meu\040disco 9p rw 0 0
 func TestDiskIn(t *testing.T) {
 	c, d := t.TempDir(), t.TempDir()
 	drives := map[string]string{"C:": c, "D:": d}
-	arch := filepath.Join(c, "Users/João/AppData/Local/Packages/Arch_1x/LocalState/ext4.vhdx")
-	deb := filepath.Join(d, "wsl/debian/disco.vhdx")
+	arch := filepath.Join(c, "Users/Zoë/AppData/Local/Packages/Arch_1x/LocalState/ext4.vhdx")
+	deb := filepath.Join(d, "wsl/debian/disk.vhdx")
 	for _, f := range []string{arch, deb} {
 		writeFile(t, f, 4096)
 	}
 	const key = `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Lxss`
-	// As reg.exe writes it: ã is a byte of its code page.
+	// As reg.exe writes it: ë is a byte of its code page.
 	one := key + "\r\n    DefaultDistribution    REG_SZ    {1111}\r\n\r\n" +
 		key + "\\{1111}\r\n    State    REG_DWORD    0x1\r\n    DistributionName    REG_SZ    Arch Linux\r\n" +
-		"    BasePath    REG_SZ    \\\\?\\C:\\Users\\Jo\xc6o\\AppData\\Local\\Packages\\Arch_1x\\LocalState\r\n\r\n"
+		"    BasePath    REG_SZ    \\\\?\\C:\\Users\\Zo\x89\\AppData\\Local\\Packages\\Arch_1x\\LocalState\r\n\r\n"
 	two := one + key + "\\{2222}\r\n    DistributionName    REG_SZ    debian\r\n" +
-		"    BasePath    REG_SZ    D:\\wsl\\debian\r\n    VhdFileName    REG_SZ    disco.vhdx\r\n"
+		"    BasePath    REG_SZ    D:\\wsl\\debian\r\n    VhdFileName    REG_SZ    disk.vhdx\r\n"
 	for _, tc := range []struct{ reg, name, drive, file string }{
 		{one, "", "C:", arch},
-		{one, "outro", "C:", arch},
+		{one, "other", "C:", arch},
 		{two, "arch linux", "C:", arch},
 		{two, "Debian", "D:", deb},
 		{two, "", "", ""},
-		{two, "outro", "", ""},
+		{two, "other", "", ""},
 		{key + "\r\n    DefaultDistribution    REG_SZ    {1111}\r\n", "x", "", ""},
 		{"", "x", "", ""},
 	} {
@@ -110,7 +110,7 @@ func TestDiskIn(t *testing.T) {
 	if got := diskIn(one, "", drives); got == nil || got.drive != "C:" || got.file != "" {
 		t.Errorf("without the file: %+v", got) // the drive still limits it
 	}
-	if strings.Contains(one, "João") {
+	if strings.Contains(one, "Zoë") {
 		t.Fatal("the sample must not be UTF-8")
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/tally"
 	"anicli-tui/internal/watch"
@@ -60,7 +61,7 @@ func sample() *Stats {
 		Sent:    []Sent{{day(8), 5 << 30}, {day(2), 9 << 30}},
 	}
 	for i := range 12 {
-		st.Backup.Groups = append(st.Backup.Groups, Named{Name: fmt.Sprintf("Grupo %d", i), Count: 200 - 15*i})
+		st.Backup.Groups = append(st.Backup.Groups, Named{Name: fmt.Sprintf("Group %d", i), Count: 200 - 15*i})
 	}
 	return st
 }
@@ -68,11 +69,18 @@ func sample() *Stats {
 // The pages as they are read, at the width that a phone leaves them. With
 // -update, they are written anew: read them.
 func TestPages(t *testing.T) {
+	defer i18n.Set(i18n.Lang())
+	for _, lang := range i18n.Langs {
+		i18n.Set(lang)
+		t.Run(lang, func(t *testing.T) { pagesAre(t, "testdata/pages."+lang+".txt") })
+	}
+}
+
+func pagesAre(t *testing.T, file string) {
 	var got strings.Builder
 	for _, s := range sample().Sections() {
 		fmt.Fprintf(&got, "===== %s =====\n%s\n\n", s.Title, strings.Join(s.Draw(38, Ink{}), "\n"))
 	}
-	const file = "testdata/pages.txt"
 	if *update {
 		if err := os.WriteFile(file, []byte(got.String()), 0o644); err != nil {
 			t.Fatal(err)
@@ -107,11 +115,11 @@ func TestPagesSayNoMoreThanThereIs(t *testing.T) {
 	st.Backup.Remotes, st.Backup.Groups, st.Backup.Unread, st.Backup.Twice = st.Backup.Remotes[:1], st.Backup.Groups[:10], 1, 0
 	st.Transfers.After, st.Transfers.Here, st.Transfers.Moved.Bytes = 21<<30, nil, 0
 	for key, c := range map[string]struct{ has, hasnt []string }{
-		"resumo":         {[]string{"1 h 30 min anime episódios de vídeo"}, []string{"Nota média"}},
-		"lista":          {[]string{"1 h 30 min"}, []string{"sem parar", "nota média", "Suas notas", "Falta ver", "ainda não se sabe", "não diz a duração", "O ano com mais"}},
-		"vistos":         {[]string{"Últimos 30 dias 15 min Dia com mais 21/12/26: 10 min Animes"}, []string{"Horas, por dia", "episódio, ", "Maior sequência", "seguidos", "só marcado"}},
-		"backup":         {[]string{"1 contêiner não pôde ser lido: os vídeos dele não contam."}, []string{"Onde estão", "E mais", "em mais de um contêiner"}},
-		"transferencias": {[]string{"de 20,0 GiB para 21,0 GiB Baixado é"}, []string{"menos", "Movido", "Neste dispositivo"}},
+		"summary":   {[]string{"1 h 30 min anime episodes of video"}, []string{"Mean score"}},
+		"list":      {[]string{"1 h 30 min"}, []string{"non-stop", "mean score", "Your scores", "Left to watch", "isn't known yet", "doesn't tell", "The year with the most"}},
+		"watched":   {[]string{"Last 30 days 15 min Day with the most 2026-12-21: 10 min Anime"}, []string{"Hours, by day", "episode, ", "Longest streak", "in a row", "only marked"}},
+		"backup":    {[]string{"1 container couldn't be read: its videos don't count."}, []string{"Where they are", "And ", "in more than one container"}},
+		"transfers": {[]string{"from 20.0 GiB to 21.0 GiB Downloaded is"}, []string{"less", "Moved", "On this device"}},
 	} {
 		got := page(st, key)
 		for _, s := range c.has {
@@ -126,7 +134,7 @@ func TestPagesSayNoMoreThanThereIs(t *testing.T) {
 		}
 	}
 	st.Backup.Unread, st.Transfers.Failed = 0, 0
-	if got := page(st, "backup") + page(st, "transferencias"); strings.Contains(got, "ser lido") || strings.Contains(got, "falh") {
+	if got := page(st, "backup") + page(st, "transfers"); strings.Contains(got, "be read") || strings.Contains(got, "fail") {
 		t.Errorf("with nothing wrong:\n%s", got)
 	}
 	var many []mal.UserAnimeItem
@@ -134,7 +142,7 @@ func TestPagesSayNoMoreThanThereIs(t *testing.T) {
 		many = append(many, entry("Many", mal.StatusCompleted, 1, 1, 9, 9, "a", "b", "c", "d", "e", "f", "g", "h", "i", "j"))
 	}
 	st.List = listOf(many)
-	if n := strings.Count(page(st, "gostos"), "em 5 notas"); n != 8 {
+	if n := strings.Count(page(st, "tastes"), "over 5 scores"); n != 8 {
 		t.Errorf("%d genres have the best scores", n)
 	}
 	empty := Section{blocks: []block{note("a"), note(""), note("b"), note("")}}

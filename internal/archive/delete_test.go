@@ -44,12 +44,12 @@ func (s spread) at(i int, rel string) string { return s.remotes[i] + "/" + rel }
 
 func TestDeleteContainer(t *testing.T) {
 	s := newSpread(t, 2)
-	s.upload(map[string]string{"ep1.mkv": "um"}, archive.IfExistsAdd)
-	s.on(1).upload(map[string]string{"ep2.mkv": "dois"}, archive.IfExistsAdd)
-	s.upload(map[string]string{"ep3.mkv": "tres"}, archive.IfExistsAdd)
+	s.upload(map[string]string{"ep1.mkv": "one"}, archive.IfExistsAdd)
+	s.on(1).upload(map[string]string{"ep2.mkv": "two"}, archive.IfExistsAdd)
+	s.upload(map[string]string{"ep3.mkv": "three"}, archive.IfExistsAdd)
 	s.want("1:Letra S/Show.tar.enc", "2:Letra S/Show.part2.tar.enc", "2:Letra S/Show.part3.tar.enc")
 	other := filepath.Join(s.dirs[0], "Letra S", "Showa.tar.enc")
-	if err := os.WriteFile(other, []byte("outro"), 0o644); err != nil {
+	if err := os.WriteFile(other, []byte("other"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -81,7 +81,7 @@ func TestDeleteContainer(t *testing.T) {
 		t.Errorf("not for good: %s", c[len(c)-1])
 	}
 	s.want()
-	if err := s.find(show)[0].Err; err == nil || !strings.Contains(err.Error(), "não está mais lá") {
+	if err := s.find(show)[0].Err; err == nil || !strings.Contains(err.Error(), "isn't there any more") {
 		t.Errorf("what is gone: %v", err)
 	}
 }
@@ -89,15 +89,15 @@ func TestDeleteContainer(t *testing.T) {
 // If a part can't be deleted, what is left has to open.
 func TestDeleteThatFailsHalfWay(t *testing.T) {
 	s := newSpread(t, 1)
-	s.upload(map[string]string{"ep1.mkv": "um"}, archive.IfExistsAdd)
-	s.upload(map[string]string{"ep2.mkv": "dois"}, archive.IfExistsAdd)
-	other := s.at(0, "Letra S/Outro.tar.enc")
-	if err := os.WriteFile(filepath.Join(s.dirs[0], "Letra S", "Outro.tar.enc"), []byte("x"), 0o644); err != nil {
+	s.upload(map[string]string{"ep1.mkv": "one"}, archive.IfExistsAdd)
+	s.upload(map[string]string{"ep2.mkv": "two"}, archive.IfExistsAdd)
+	other := s.at(0, "Letra S/Other.tar.enc")
+	if err := os.WriteFile(filepath.Join(s.dirs[0], "Letra S", "Other.tar.enc"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s.calls(`case "$all" in deletefile*part2*) printf '2026/12/22 09:10:11 ERROR : Attempt 1/3 failed\n2026/12/22 09:10:11 NOTICE: Failed to deletefile: sem permissão\n' >&2; exit 1;; esac`)
+	s.calls(`case "$all" in deletefile*part2*) printf '2026/12/22 09:10:11 ERROR : Attempt 1/3 failed\n2026/12/22 09:10:11 NOTICE: Failed to deletefile: no permission\n' >&2; exit 1;; esac`)
 	errs := s.remove(archive.DeleteOptions{}, s.at(0, "Letra S/Show.tar.enc"), other)
-	if errs[0] == nil || !strings.Contains(errs[0].Error(), "(sem permissão); uma parte pode ter sido apagada") || strings.Contains(errs[0].Error(), "Attempt") || strings.Contains(errs[0].Error(), "Failed") {
+	if errs[0] == nil || !strings.Contains(errs[0].Error(), "(no permission); a part of it may have been deleted") || strings.Contains(errs[0].Error(), "Attempt") || strings.Contains(errs[0].Error(), "Failed") {
 		t.Errorf("err = %v", errs[0])
 	}
 	if errs[1] != nil {
@@ -112,9 +112,9 @@ func TestDeleteThatFailsHalfWay(t *testing.T) {
 // Only what the user was shown goes.
 func TestDeleteWhatChanged(t *testing.T) {
 	s := newSpread(t, 2)
-	s.upload(map[string]string{"ep1.mkv": "um"}, archive.IfExistsAdd)
+	s.upload(map[string]string{"ep1.mkv": "one"}, archive.IfExistsAdd)
 	ds := s.find(s.at(0, "Letra S/Show.tar.enc"), s.at(0, "Letra S"))
-	s.on(1).upload(map[string]string{"ep2.mkv": "dois"}, archive.IfExistsAdd) // meanwhile, from the phone
+	s.on(1).upload(map[string]string{"ep2.mkv": "two"}, archive.IfExistsAdd) // meanwhile, from the phone
 	heard := 0
 	archive.DeleteRemote(context.Background(), ds, archive.DeleteOptions{}, func(i int, err error) {
 		heard++
@@ -130,13 +130,13 @@ func TestDeleteWhatChanged(t *testing.T) {
 
 func TestDeleteWhileUploading(t *testing.T) {
 	s := newSpread(t, 2)
-	s.upload(map[string]string{"ep1.mkv": "um"}, archive.IfExistsAdd)
+	s.upload(map[string]string{"ep1.mkv": "one"}, archive.IfExistsAdd)
 	unlock, free := archive.TryLockContainer(s.at(0, "Letra S/Show.tar.enc"))
 	if !free {
 		t.Fatal("locked already")
 	}
 	for _, target := range []string{s.at(0, "Letra S/Show.tar.enc"), s.at(0, "Letra S")} {
-		if err := s.remove(archive.DeleteOptions{}, target)[0]; err == nil || !strings.Contains(err.Error(), "enviado") {
+		if err := s.remove(archive.DeleteOptions{}, target)[0]; err == nil || !strings.Contains(err.Error(), "being sent") {
 			t.Errorf("%s: %v", target, err)
 		}
 	}
@@ -160,9 +160,9 @@ func TestDeleteWhileUploading(t *testing.T) {
 
 func TestDeleteFolder(t *testing.T) {
 	s := newSpread(t, 2)
-	s.upload(map[string]string{"ep1.mkv": "um"}, archive.IfExistsAdd)
-	s.on(1).upload(map[string]string{"ep2.mkv": "dois"}, archive.IfExistsAdd)
-	for i, rel := range []string{"Letra S/Solto/video.mkv", "Letra S/nota.txt"} { // the browser doesn't show these
+	s.upload(map[string]string{"ep1.mkv": "one"}, archive.IfExistsAdd)
+	s.on(1).upload(map[string]string{"ep2.mkv": "two"}, archive.IfExistsAdd)
+	for i, rel := range []string{"Letra S/Loose/video.mkv", "Letra S/note.txt"} { // the browser doesn't show these
 		p := filepath.Join(s.dirs[i], filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
@@ -196,7 +196,7 @@ func TestDeleteFolder(t *testing.T) {
 // keeps on a remote must not go by mistake.
 func TestDeleteProtects(t *testing.T) {
 	s := newSpread(t, 2)
-	s.upload(map[string]string{"ep1.mkv": "um"}, archive.IfExistsAdd)
+	s.upload(map[string]string{"ep1.mkv": "one"}, archive.IfExistsAdd)
 	sync := filepath.Join(s.dirs[0], "Letra Z", "sync")
 	if err := os.MkdirAll(sync, 0o755); err != nil {
 		t.Fatal(err)
@@ -225,11 +225,11 @@ func TestDeleteProtects(t *testing.T) {
 // Parts may be on a remote that doesn't answer.
 func TestDeleteWithoutAllRemotes(t *testing.T) {
 	s := newSpread(t, 2)
-	s.upload(map[string]string{"ep1.mkv": "um"}, archive.IfExistsAdd)
+	s.upload(map[string]string{"ep1.mkv": "one"}, archive.IfExistsAdd)
 	ds := s.find(s.at(0, "Letra S/Show.tar.enc"))
-	s.opts.RcloneBin = fakeRclone(t, `case "$all" in *conta2*) echo "token expirado" >&2; exit 1;; esac`)
+	s.opts.RcloneBin = fakeRclone(t, `case "$all" in *account2*) echo "token expired" >&2; exit 1;; esac`)
 	archive.DeleteRemote(context.Background(), ds, archive.DeleteOptions{RcloneBin: s.opts.RcloneBin}, func(_ int, err error) {
-		if err == nil || !strings.Contains(err.Error(), "token expirado") {
+		if err == nil || !strings.Contains(err.Error(), "token expired") {
 			t.Errorf("err = %v", err)
 		}
 	})
@@ -242,12 +242,12 @@ func TestDeleteWithoutAllRemotes(t *testing.T) {
 func TestHasTrash(t *testing.T) {
 	s := newSpread(t, 1)
 	conf := filepath.Join(t.TempDir(), "rclone.conf")
-	if err := os.WriteFile(conf, []byte("[gd]\ntype = drive\n[enc]\ntype = crypt\nremote = gd:x\n[ap]\ntype = alias\nremote = enc:y\n[disco]\ntype = local\n[eco]\ntype = alias\nremote = eco:\n"), 0o600); err != nil {
+	if err := os.WriteFile(conf, []byte("[gd]\ntype = drive\n[enc]\ntype = crypt\nremote = gd:x\n[ap]\ntype = alias\nremote = enc:y\n[disc]\ntype = local\n[eco]\ntype = alias\nremote = eco:\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for target, want := range map[string]bool{
 		"gd:Animes/X.tar.enc": true, "enc:a": true, "ap:": true, ":drive,scope=drive:x": true, "gd,chunk_size=8M:x": true,
-		"gd,use_trash=false:x": false, "disco:/x": false, "nada:x": false, "eco:x": false, ":local:/x": false, "/x": false, s.at(0, "x"): false,
+		"gd,use_trash=false:x": false, "disk:/x": false, "nothing:x": false, "eco:x": false, ":local:/x": false, "/x": false, s.at(0, "x"): false,
 	} {
 		for range 2 { // the second time it knows
 			if got := archive.HasTrash(context.Background(), target, "", []string{"--config", conf}); got != want {
@@ -262,8 +262,8 @@ func TestHasTrash(t *testing.T) {
 func TestRemoteOverItsLimit(t *testing.T) {
 	s := newSpread(t, 2)
 	s.opts.RcloneBin = fakeRclone(t, `case "$all" in
-about*conta1*) echo '{"total": 1000, "used": 5000, "trashed": 700, "free": -4000}'; exit;;
-about*conta2*) echo '{"free": 2147483648}'; exit;;
+about*account1*) echo '{"total": 1000, "used": 5000, "trashed": 700, "free": -4000}'; exit;;
+about*account2*) echo '{"free": 2147483648}'; exit;;
 esac`)
 	got, err := archive.RemoteSpace(context.Background(), ":local:"+s.dirs[0], s.opts.RcloneBin, nil)
 	if want := (archive.Space{Free: 0, Total: 1000, Used: 5000, Trashed: 700}); err != nil || got != want {
@@ -274,9 +274,9 @@ esac`)
 	}
 	for _, reencode := range []bool{false, true} { // nothing fits, so there is no use in encoding first
 		s.opts.Reencode = transfer.ReencodeOptions{Enabled: reencode}
-		if _, err := s.try(map[string]string{"ep1.mkv": "um"}, archive.IfExistsAdd); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("escolha outro remoto para este envio: :local:%s", s.dirs[1])) {
+		if _, err := s.try(map[string]string{"ep1.mkv": "one"}, archive.IfExistsAdd); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("choose another remote for this upload: :local:%s", s.dirs[1])) {
 			t.Errorf("reencode %v: %v", reencode, err)
-		} else if !strings.Contains(err.Error(), "acima do limite") {
+		} else if !strings.Contains(err.Error(), "over its limit") {
 			t.Errorf("reencode %v: doesn't say why: %v", reencode, err)
 		}
 	}
@@ -285,12 +285,12 @@ esac`)
 
 func TestSpaceSays(t *testing.T) {
 	for want, s := range map[string]archive.Space{
-		"14.3 GiB livres de 15.0 GiB":                                                           {Free: 14<<30 + 300<<20, Total: 15 << 30, Used: 700 << 20, Trashed: 110 << 20},
-		"1.0 GiB livres de 15.0 GiB · 3.0 GiB na lixeira":                                       {Free: 1 << 30, Total: 15 << 30, Used: 14 << 30, Trashed: 3 << 30},
-		"acima do limite, não aceita envios: 1.7 TiB em uso de 15.0 GiB · 620.0 GiB na lixeira": {Total: 15 << 30, Used: 1741 << 30, Trashed: 620 << 30},
-		"2.0 GiB livres":            {Free: 2 << 30, Total: -1, Used: -1, Trashed: -1},
-		"espaço livre desconhecido": {Free: -1, Total: 15 << 30, Used: -1, Trashed: -1},
-		"0 B livres de 15.0 GiB":    {Total: 15 << 30, Used: 15 << 30, Trashed: 0},
+		"14.3 GiB free of 15.0 GiB":                                                             {Free: 14<<30 + 300<<20, Total: 15 << 30, Used: 700 << 20, Trashed: 110 << 20},
+		"1.0 GiB free of 15.0 GiB · 3.0 GiB in the trash":                                       {Free: 1 << 30, Total: 15 << 30, Used: 14 << 30, Trashed: 3 << 30},
+		"over its limit, takes no uploads: 1.7 TiB in use of 15.0 GiB · 620.0 GiB in the trash": {Total: 15 << 30, Used: 1741 << 30, Trashed: 620 << 30},
+		"2.0 GiB free":         {Free: 2 << 30, Total: -1, Used: -1, Trashed: -1},
+		"unknown free space":   {Free: -1, Total: 15 << 30, Used: -1, Trashed: -1},
+		"0 B free of 15.0 GiB": {Total: 15 << 30, Used: 15 << 30, Trashed: 0},
 	} {
 		if got := s.String(); got != want {
 			t.Errorf("%+v says %q, want %q", s, got, want)

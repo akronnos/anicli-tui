@@ -65,7 +65,7 @@ func TestShortName(t *testing.T) {
 		{"COTE/S2/" + ep, 0, 20, "[G] Classroom 2nd S…"},
 		{"A/OST/Album/05 - Song.flac", 0, 20, "…lbum/05 - Song.flac"},
 		{"A/OST/Album/05 - Song.flac", 5, 14, "05 - Song.flac"},
-		{"A/Um show - Encerramento.mkv", 10, 12, "…Encerramen…"},
+		{"A/A show - Ending.mkv", 10, 12, "… Ending.mkv"},
 	} {
 		got := shortName(c.p, alike{c.start, c.start + 1}, c.w)
 		if ansi.StringWidth(got) > c.w {
@@ -82,8 +82,8 @@ func TestShortName(t *testing.T) {
 		want  string
 	}{
 		{"OST/", 0, 30, "OST/ (12·3 GiB)"},
-		{"A/B/C/Album um/", 0, 24, "…/C/Album um/ (12·3 GiB)"},
-		{"A/Album de nome longo/", 0, 24, "Album de nome longo/ (1…"},
+		{"A/B/C/Album one/", 0, 24, "…C/Album one/ (12·3 GiB)"},
+		{"A/Album of great size/", 0, 24, "Album of great size/ (1…"},
 		{"[G] Show 2nd Season [BD 1080p]/", 9, 24, "…2nd Season [BD 1080p]/"},
 	} {
 		if got := shortFolder(c.p, " (12·3 GiB)", alike{c.start, c.start + 15}, c.w); got != c.want {
@@ -118,7 +118,7 @@ func TestContentsTellFilesApart(t *testing.T) {
 	for _, s := range []string{"1st", "2nd"} {
 		for i := range 12 {
 			idx.Entries = append(idx.Entries, crypto.TarEntryMeta{Size: 1 << 30,
-				Path: fmt.Sprintf("Show/%s Season/[Grupo] Um anime de nome longo %s Season - %02d [BD 1080p x265 AAC].mkv", s, s, i+1)})
+				Path: fmt.Sprintf("Show/%s Season/[Group] An anime of long names %s Season - %02d [BD 1080p x265 AAC].mkv", s, s, i+1)})
 		}
 	}
 	m := muxTestModel(t, 42, 37)
@@ -176,7 +176,7 @@ func TestFolderOfTarget(t *testing.T) {
 	for raw, want := range map[string]string{
 		"Animes/Letra A/Ano/01.mkv":            "Animes/Letra A/Ano",
 		"Animes/Letra A/Ano/":                  "Animes/Letra A",
-		paths.FormatDirTarget("Ano/Extras"):    "link Nova pasta -> Ano/Extras",
+		paths.FormatDirTarget("Ano/Extras"):    "link New folder -> Ano/Extras",
 		"Animes":                               "",
 		"Animes/Ano/01.mkv => X/Y":             "Animes/Ano",
 		paths.FormatLocalTarget("/home/x/Ano"): "/home/x",
@@ -203,13 +203,13 @@ func TestFolderOfTarget(t *testing.T) {
 func TestSelectionTellsFolders(t *testing.T) {
 	const (
 		cont   = "gdrive:Animes/Clannad.tar.enc"
-		season = "[Grupo] Clannad After Story [BD 1080p HEVC FLAC]"
+		season = "[Group] Clannad After Story [BD 1080p HEVC FLAC]"
 	)
 	var items []string
 	for i := range 12 {
-		items = append(items, paths.FormatRemotePartialTarget(cont, fmt.Sprintf("Clannad/[2008] After Story/%s/[Grupo] Clannad After Story - %02d [BD 1080p HEVC FLAC].mkv", season, i+1)))
+		items = append(items, paths.FormatRemotePartialTarget(cont, fmt.Sprintf("Clannad/[2008] After Story/%s/[Group] Clannad After Story - %02d [BD 1080p HEVC FLAC].mkv", season, i+1)))
 	}
-	song := paths.FormatRemotePartialTarget(cont, "Clannad/OST/Album de nome longo que não cabe/CD 02/01 - Uma.mp3")
+	song := paths.FormatRemotePartialTarget(cont, "Clannad/OST/Album of great size and not tiny/CD 02/01 - One.mp3")
 	open := func(h int, items ...string) *Model {
 		m := muxTestModel(t, 42, h)
 		for _, it := range items {
@@ -233,10 +233,10 @@ func TestSelectionTellsFolders(t *testing.T) {
 
 	m := open(37, append(items, song)...)
 	got := body(m, 12)
-	if want := "\n▾ [Grupo] Clannad After Story [BD 1…\n1. [Rem] …01 [BD 1080p HEVC FLAC]…\n2. "; !strings.Contains(got, want) || strings.Count(got, "▾") != 2 {
+	if want := "\n▾ [Group] Clannad After Story [BD 1…\n1. [Rem] …01 [BD 1080p HEVC FLAC]…\n2. "; !strings.Contains(got, want) || strings.Count(got, "▾") != 2 {
 		t.Errorf("no heading over the first episode, or not two of them:\n%s", got)
 	}
-	if want := "12. [Rem] …12 [BD 1080p HEVC FLAC…\n▾ …/OST/Album de nome longo que não\ncabe/CD 02\n┃ 13. [Rem] 01 - Uma.mp3\n"; !strings.Contains(got, want) {
+	if want := "12. [Rem] …12 [BD 1080p HEVC FLAC…\n▾ …/OST/Album of great size and not\ntiny/CD 02\n┃ 13. [Rem] 01 - One.mp3\n"; !strings.Contains(got, want) {
 		t.Errorf("no song under its folder, which is whole:\n%s", got)
 	}
 
@@ -245,9 +245,9 @@ func TestSelectionTellsFolders(t *testing.T) {
 	for _, i := range []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0} {
 		got := body(m, i)
 		flat := strings.Join(strings.Fields(strings.NewReplacer("┃", "", "▾", "").Replace(got)), " ")
-		folder, name := "/"+season, fmt.Sprintf("%d. [Rem] [Grupo] Clannad After Story - %02d [BD 1080p HEVC FLAC].mkv", i+1, i+1)
+		folder, name := "/"+season, fmt.Sprintf("%d. [Rem] [Group] Clannad After Story - %02d [BD 1080p HEVC FLAC].mkv", i+1, i+1)
 		if i == 12 {
-			folder, name = "…/OST/Album de nome longo que não cabe/CD 02", "13. [Rem] 01 - Uma.mp3"
+			folder, name = "…/OST/Album of great size and not tiny/CD 02", "13. [Rem] 01 - One.mp3"
 		}
 		if strings.Count(flat, folder) != 1 || !strings.Contains(flat, name) {
 			t.Fatalf("row %d isn't there with its folder, once:\n%s", i, got)
@@ -257,7 +257,7 @@ func TestSelectionTellsFolders(t *testing.T) {
 	// What is in no folder doesn't seem to be in the one above.
 	magnet, dir := "nyaa:https://nyaa.si/view/12", paths.FormatDirTarget("Clannad/Extras")
 	got = body(open(37, "Animes/Letra C/Clannad/01.mkv", magnet, dir), 0)
-	for _, want := range []string{"▾ Animes/Letra C/Clannad\n", "▾ Torrents inteiros\n", "▾ Novas pastas\n", "\nhttps://nyaa.si/view/12", "\nNova pasta -> Clannad/Extras"} {
+	for _, want := range []string{"▾ Animes/Letra C/Clannad\n", "▾ Whole torrents\n", "▾ New folders\n", "\nhttps://nyaa.si/view/12", "\nNew folder -> Clannad/Extras"} {
 		if strings.Count(got, want) != 1 {
 			t.Errorf("%q isn't there once:\n%s", want, got)
 		}
@@ -274,7 +274,7 @@ func TestListsTellFilesApart(t *testing.T) {
 	files := make(map[string][]byte)
 	for _, s := range []string{"1st", "2nd"} {
 		for i := range 5 {
-			files[fmt.Sprintf("%s/%s Season/[Grupo] Um anime de nome longo %s Season - %02d [BD 1080p x265 AAC].mkv", dir, s, s, i+1)] = []byte("x")
+			files[fmt.Sprintf("%s/%s Season/[Group] An anime of long names %s Season - %02d [BD 1080p x265 AAC].mkv", dir, s, s, i+1)] = []byte("x")
 		}
 	}
 	m := muxTestModel(t, 42, 37)
@@ -307,9 +307,9 @@ func TestListsTellFilesApart(t *testing.T) {
 	m.modal = ModalPlay
 	check("two seasons", "1st Season - 02…", "2nd Season - 02…")
 
-	m.selected["Animes/Letra B/Outro [BD 1080p x265 AAC DUAL].mkv"] = true
+	m.selected["Animes/Letra B/Other [BD 1080p x265 AAC DUAL].mkv"] = true
 	for i := 7; i < 10; i++ { // these are only alike in what the number and the source leave
-		m.selected[fmt.Sprintf("Animes/Letra C/Nome de poucas colunas - %02d [BD 1080p x265].mkv", i)] = true
+		m.selected[fmt.Sprintf("Animes/Letra C/Names of a few columns - %02d [BD 1080p x265].mkv", i)] = true
 	}
 	for p := range files {
 		if strings.HasPrefix(p, second) {
@@ -317,7 +317,7 @@ func TestListsTellFilesApart(t *testing.T) {
 		}
 	}
 	m.openSelectionModal()
-	check("selection", "[Anitsu] …02 [BD", "[Anitsu] …05 [BD", "[Anitsu] Outro [BD", "[Anitsu] …08 [BD")
+	check("selection", "[Anitsu] …02 [BD", "[Anitsu] …05 [BD", "[Anitsu] Other [BD", "[Anitsu] …08 [BD")
 	m.openLayoutEditorFrom(ModalNone, m.selectedList())
-	check("layout", "[Anitsu] …02 [BD", "[Anitsu] …05 [BD", "[Anitsu] Outro [BD", "[Anitsu] …08 [BD")
+	check("layout", "[Anitsu] …02 [BD", "[Anitsu] …05 [BD", "[Anitsu] Other [BD", "[Anitsu] …08 [BD")
 }

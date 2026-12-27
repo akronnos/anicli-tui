@@ -157,10 +157,10 @@ func TestBufferedBlockReaderAtDeduplicationPrefetchAndLRU(t *testing.T) {
 func TestInspectRemoteFileUsesBufferedBlocksAndMinimalRangeCalls(t *testing.T) {
 	ffmpegBin, err := exec.LookPath("ffmpeg")
 	if err != nil {
-		t.Skip("ffmpeg não instalado")
+		t.Skip("ffmpeg isn't installed")
 	}
 	if _, err := exec.LookPath("ffprobe"); err != nil {
-		t.Skip("ffprobe não instalado")
+		t.Skip("ffprobe isn't installed")
 	}
 
 	dir := t.TempDir()

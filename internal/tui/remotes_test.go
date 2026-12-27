@@ -27,7 +27,7 @@ func withRemotes(t *testing.T, m *Model, remotes ...string) {
 		case "g2:Animes":
 			return archive.Space{Free: 9 << 30, Total: -1}, nil
 		}
-		return archive.Space{Free: -1, Total: -1}, errors.New("não tem about")
+		return archive.Space{Free: -1, Total: -1}, errors.New("has no about")
 	}
 }
 
@@ -46,7 +46,7 @@ func TestRemotesWindow(t *testing.T) {
 	}
 	_, cmd := m.Update(keyMsgFromString("o"))
 	deliver(t, m, cmd)
-	if view := screen(m); m.modal != ModalRemotes || !strings.Contains(view, "★ gdrive:Animes") || !strings.Contains(view, "1.0 GiB livres de 15.0 GiB") {
+	if view := screen(m); m.modal != ModalRemotes || !strings.Contains(view, "★ gdrive:Animes") || !strings.Contains(view, "1.0 GiB free of 15.0 GiB") {
 		t.Fatalf("o:\n%s", view)
 	}
 
@@ -59,7 +59,7 @@ func TestRemotesWindow(t *testing.T) {
 	m.remotes.in.SetValue("g2:Animes")
 	_, cmd = m.Update(keyMsgFromString("enter"))
 	deliver(t, m, cmd)
-	if got := saved(); !slices.Equal(got, []string{"gdrive:Animes", "g2:Animes"}) || !strings.Contains(screen(m), "9.0 GiB livres") {
+	if got := saved(); !slices.Equal(got, []string{"gdrive:Animes", "g2:Animes"}) || !strings.Contains(screen(m), "9.0 GiB free") {
 		t.Fatalf("saved %q\n%s", got, screen(m))
 	}
 	if !slices.Equal(archive.BackupRemotes(), saved()) {
@@ -100,22 +100,22 @@ func TestUploadDestination(t *testing.T) {
 		if d, c := m.destination(m.streamRemoteIn); d != dir || c != chosen {
 			t.Errorf("destination %q, %v, want %q, %v", d, c, dir, chosen)
 		}
-		if view := screen(m); !strings.Contains(view, text) {
+		if view := flat(m); !strings.Contains(view, text) {
 			t.Errorf("no %q in\n%s", text, view)
 		}
 	}
-	want("gdrive:Animes", false, "automático: gdrive:Animes")
+	want("gdrive:Animes", false, "automatic: gdrive:Animes")
 	keys(m, "right")
-	want("gdrive:Animes", true, "mesmo que o anime")
+	want("gdrive:Animes", true, "even if the anime")
 	keys(m, "right")
 	want("g2:Animes", true, "g2:Animes")
 	keys(m, "right")
-	want("gdrive:Animes", false, "automático")
+	want("gdrive:Animes", false, "automatic")
 	keys(m, "left")
 	want("g2:Animes", true, "g2:Animes")
-	m.streamRemoteIn.SetValue("outro:lugar") // typed: ←→ move the cursor
+	m.streamRemoteIn.SetValue("other:place") // typed: ←→ move the cursor
 	keys(m, "left")
-	want("outro:lugar", true, "outro:lugar")
+	want("other:place", true, "other:place")
 }
 
 func TestRemoteTabWithSeveralRemotes(t *testing.T) {
@@ -123,38 +123,38 @@ func TestRemoteTabWithSeveralRemotes(t *testing.T) {
 	m := newRemoteBrowserModel(t, f)
 	m.loggedIn = true
 	withRemotes(t, m, "gdrive:Animes", "g2:Animes")
-	both := remoteArchEntry("gdrive:Animes", "Ambos.tar.enc")
-	both.Parts = []archive.RemoteEntry{remoteArchEntry("g2:Animes", "Ambos.part2.tar.enc")}
-	f.set("gdrive:Animes", remoteArchEntry("gdrive:Animes", "Um.tar.enc"), remoteArchEntry("g2:Animes", "Dois.tar.enc"), both)
+	both := remoteArchEntry("gdrive:Animes", "Both.tar.enc")
+	both.Parts = []archive.RemoteEntry{remoteArchEntry("g2:Animes", "Both.part2.tar.enc")}
+	f.set("gdrive:Animes", remoteArchEntry("gdrive:Animes", "One.tar.enc"), remoteArchEntry("g2:Animes", "Two.tar.enc"), both)
 	deliver(t, m, m.ensureRemoteLoaded())
 
 	rows := map[string]string{}
 	for line := range strings.Lines(screen(m)) {
-		for _, name := range []string{"Um.tar.enc", "Dois.tar.enc", "Ambos.tar.enc"} {
+		for _, name := range []string{"One.tar.enc", "Two.tar.enc", "Both.tar.enc"} {
 			if strings.Contains(line, name) && rows[name] == "" {
 				rows[name] = line
 			}
 		}
 	}
-	if strings.Contains(rows["Um.tar.enc"], "gdrive") || !strings.Contains(rows["Dois.tar.enc"], "g2") || !strings.Contains(rows["Ambos.tar.enc"], "gdrive+g2") {
+	if strings.Contains(rows["One.tar.enc"], "gdrive") || !strings.Contains(rows["Two.tar.enc"], "g2") || !strings.Contains(rows["Both.tar.enc"], "gdrive+g2") {
 		t.Errorf("rows %q", rows)
 	}
-	if !strings.Contains(screen(m), "Backup em 2 remotos") {
+	if !strings.Contains(screen(m), "Backup on 2 remotes") {
 		t.Errorf("title:\n%s", screen(m))
 	}
 
 	// A remote that doesn't answer: the rest shows, and is asked for again.
 	m.remoteListFn = func(ctx context.Context, dir string, forget bool) ([]archive.RemoteEntry, error) {
 		entries, err := f.list(ctx, dir, forget)
-		return entries, errors.Join(err, &archive.PartialError{Remotes: []string{"g2:Animes"}, Err: errors.New("token expirado")})
+		return entries, errors.Join(err, &archive.PartialError{Remotes: []string{"g2:Animes"}, Err: errors.New("token expired")})
 	}
 	deliver(t, m, m.openRemoteDir("gdrive:Animes", "", true))
-	if view := screen(m); !strings.Contains(view, "token expirado") || !strings.Contains(view, "Um.tar.enc") || m.remoteErr != "" {
+	if view := screen(m); !strings.Contains(view, "token expired") || !strings.Contains(view, "One.tar.enc") || m.remoteErr != "" {
 		t.Errorf("with a remote missing (%s):\n%s", m.remoteErr, view)
 	}
 	m.remoteListFn = f.list
 	deliver(t, m, m.openRemoteDir("gdrive:Animes", "", true))
-	if strings.Contains(screen(m), "token expirado") {
+	if strings.Contains(screen(m), "token expired") {
 		t.Error("the warning stays")
 	}
 }
@@ -162,20 +162,20 @@ func TestRemoteTabWithSeveralRemotes(t *testing.T) {
 // What is renamed in the view of every remote stays on its own.
 func TestRenameKeepsTheRemote(t *testing.T) {
 	if _, err := exec.LookPath("rclone"); err != nil {
-		t.Skip("rclone indisponível")
+		t.Skip("rclone isn't available")
 	}
 	f := &fakeRemote{dirs: map[string][]archive.RemoteEntry{}}
 	m := newRemoteBrowserModel(t, f)
 	one, two := t.TempDir(), t.TempDir()
 	withRemotes(t, m, ":local:"+one, ":local:"+two)
-	if err := os.WriteFile(filepath.Join(two, "Velho.tar.enc"), []byte("x"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(two, "Old.tar.enc"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	msg := m.cmdRenameRemote(":local:"+one, ":local:"+two+"/Velho.tar.enc", "Novo.tar.enc")().(msgRemoteFsOpDone)
+	msg := m.cmdRenameRemote(":local:"+one, ":local:"+two+"/Old.tar.enc", "New.tar.enc")().(msgRemoteFsOpDone)
 	if msg.err != nil || msg.dir != ":local:"+one {
 		t.Fatalf("rename: %+v", msg)
 	}
-	if _, err := os.Stat(filepath.Join(two, "Novo.tar.enc")); err != nil {
+	if _, err := os.Stat(filepath.Join(two, "New.tar.enc")); err != nil {
 		t.Error(err)
 	}
 }

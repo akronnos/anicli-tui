@@ -30,7 +30,7 @@ func testRole(name string, files []string) role {
 		if n < 0 {
 			n = len(files)
 		}
-		r.sources = append(r.sources, source{"fonte " + string(rune('1'+len(r.sources))), testFiles(files[:n]...)})
+		r.sources = append(r.sources, source{"source " + string(rune('1'+len(r.sources))), testFiles(files[:n]...)})
 		files = files[min(n+1, len(files)):]
 	}
 	return r
@@ -38,7 +38,7 @@ func testRole(name string, files []string) role {
 
 // pairing renders what pairFiles did, one line per pair or leftover.
 func pairing(videos, audio, subs []string) []string {
-	pairs, left := pairFiles(testFiles(videos...), testRole("áudio", audio), testRole("legenda", subs))
+	pairs, left := pairFiles(testFiles(videos...), testRole("audio", audio), testRole("subtitle", subs))
 	var out []string
 	for _, p := range pairs {
 		parts := []string{p.video.item.Title}
@@ -74,10 +74,10 @@ func TestPairFiles(t *testing.T) {
 			want: []string{
 				"Show S01E01.mkv a:[A] Show - 01.mkv s:S/ep01.mkv",
 				"Show S01E02.mkv a:[A] Show - 02.mkv s:S/ep02.mkv",
-				"- Show S01E03.mkv: sem legenda para S01E03",
-				"- Show NCOP1.mkv: sem áudio para NCOP1; sem legenda para NCOP1",
-				"- [A] Show - 03.mkv: fonte de áudio sem vídeo correspondente",
-				"- S/ep04.mkv: fonte de legenda sem vídeo correspondente",
+				"- Show S01E03.mkv: no subtitle for S01E03",
+				"- Show NCOP1.mkv: no audio for NCOP1; no subtitle for NCOP1",
+				"- [A] Show - 03.mkv: source of audio without a matching video",
+				"- S/ep04.mkv: source of subtitle without a matching video",
 			},
 		},
 		{
@@ -94,10 +94,10 @@ func TestPairFiles(t *testing.T) {
 			videos: []string{"S01E01.mkv", "S02E01.mkv"},
 			audio:  []string{"Show - 01.mkv", "Show - 02.mkv"},
 			want: []string{
-				"- S01E01.mkv: sem áudio para S01E01",
-				"- S02E01.mkv: sem áudio para S02E01",
-				"- Show - 01.mkv: fonte de áudio sem vídeo correspondente",
-				"- Show - 02.mkv: fonte de áudio sem vídeo correspondente",
+				"- S01E01.mkv: no audio for S01E01",
+				"- S02E01.mkv: no audio for S02E01",
+				"- Show - 01.mkv: source of audio without a matching video",
+				"- Show - 02.mkv: source of audio without a matching video",
 			},
 		},
 		{
@@ -106,10 +106,10 @@ func TestPairFiles(t *testing.T) {
 			audio:  []string{"A - 01.mkv", "A - 01v2.mkv", "A - 02.mkv", "B - 02.mkv"},
 			want: []string{
 				"Show - 01.mkv a:A - 01v2.mkv",
-				"- Show - 02.mkv: 2 arquivos de áudio para o mesmo episódio em uma só fonte (A - 02.mkv, B - 02.mkv); indique cada pasta ou arquivo como uma fonte",
-				"- A - 01.mkv: fonte de áudio sem vídeo correspondente",
-				"- A - 02.mkv: fonte de áudio sem vídeo correspondente",
-				"- B - 02.mkv: fonte de áudio sem vídeo correspondente",
+				"- Show - 02.mkv: 2 files of audio for the same episode in a single source (A - 02.mkv, B - 02.mkv); give each folder or file as a source",
+				"- A - 01.mkv: source of audio without a matching video",
+				"- A - 02.mkv: source of audio without a matching video",
+				"- B - 02.mkv: source of audio without a matching video",
 			},
 		},
 		{
@@ -119,21 +119,21 @@ func TestPairFiles(t *testing.T) {
 			want: []string{
 				"Show - 01.mkv s:01.por.ass s:01.eng.ass",
 				"Show - 02.mkv s:02.mkv",
-				"- 01.mkv: fonte de legenda sem vídeo correspondente",
+				"- 01.mkv: source of subtitle without a matching video",
 			},
 		},
 		{
 			name:   "one of each needs no numbers",
 			videos: []string{"Kimi no Na wa (2016).mkv"},
 			audio:  []string{"Your Name.mkv"},
-			subs:   []string{"legenda.srt"},
-			want:   []string{"Kimi no Na wa (2016).mkv a:Your Name.mkv s:legenda.srt"},
+			subs:   []string{"subtitle.srt"},
+			want:   []string{"Kimi no Na wa (2016).mkv a:Your Name.mkv s:subtitle.srt"},
 		},
 		{
 			name:   "one of each that disagree get a note",
 			videos: []string{"Show - 05.mkv"},
 			audio:  []string{"Show - 06.mkv"},
-			want:   []string{"Show - 05.mkv a:Show - 06.mkv !os nomes indicam episódios diferentes (vídeo E05, áudio E06)"},
+			want:   []string{"Show - 05.mkv a:Show - 06.mkv !the names say different episodes (video E05, audio E06)"},
 		},
 		{
 			name:   "a film takes all its subtitle files",
@@ -148,10 +148,10 @@ func TestPairFiles(t *testing.T) {
 			subs:   []string{"A/01.mkv", "A/02.mkv", "|", "B/01.por.ass", "B/01.eng.ass", "B/02.por.ass", "|", "C/01.mkv"},
 			want: []string{
 				"Show - 01.mkv a:PT/01.mkv a:EN/01.mkv s:A/01.mkv s:B/01.por.ass s:B/01.eng.ass s:C/01.mkv",
-				"Show - 02.mkv a:PT/02.mkv s:A/02.mkv s:B/02.por.ass !sem áudio para E02 em fonte 2",
-				"- Show NCOP1.mkv: sem legenda para NCOP1",
-				"- EN/03.mkv: fonte de áudio sem vídeo correspondente",
-				"- EN/NCOP1.mkv: fonte de áudio sem vídeo correspondente",
+				"Show - 02.mkv a:PT/02.mkv s:A/02.mkv s:B/02.por.ass !no audio for E02 in source 2",
+				"- Show NCOP1.mkv: no subtitle for NCOP1",
+				"- EN/03.mkv: source of audio without a matching video",
+				"- EN/NCOP1.mkv: source of audio without a matching video",
 			},
 		},
 		{
@@ -176,11 +176,11 @@ func TestPairFiles(t *testing.T) {
 			videos: []string{"Show - 01.mkv"},
 			audio:  []string{"S01E01.mkv", "S01E02.mkv", "|", "S02E01.mkv", "S02E02.mkv"},
 			want: []string{
-				"- Show - 01.mkv: sem áudio para E01",
-				"- S01E01.mkv: fonte de áudio sem vídeo correspondente",
-				"- S01E02.mkv: fonte de áudio sem vídeo correspondente",
-				"- S02E01.mkv: fonte de áudio sem vídeo correspondente",
-				"- S02E02.mkv: fonte de áudio sem vídeo correspondente",
+				"- Show - 01.mkv: no audio for E01",
+				"- S01E01.mkv: source of audio without a matching video",
+				"- S01E02.mkv: source of audio without a matching video",
+				"- S02E01.mkv: source of audio without a matching video",
+				"- S02E02.mkv: source of audio without a matching video",
 			},
 		},
 		{
@@ -238,7 +238,7 @@ func TestLanguages(t *testing.T) {
 
 // One source for both roles does not have to have both for every episode.
 func TestPairFilesOptional(t *testing.T) {
-	audio, subs := testRole("áudio", []string{"D - 01.mkv", "D - 02.mkv"}), testRole("legenda", []string{"L - 01.srt", "L - 03.srt"})
+	audio, subs := testRole("audio", []string{"D - 01.mkv", "D - 02.mkv"}), testRole("subtitle", []string{"L - 01.srt", "L - 03.srt"})
 	audio.optional, subs.optional = true, true
 	pairs, left := pairFiles(testFiles("Show - 01.mkv", "Show - 02.mkv", "Show - 03.mkv", "Show - 04.mkv"), audio, subs)
 	var got []string
@@ -248,9 +248,9 @@ func TestPairFilesOptional(t *testing.T) {
 	for _, u := range left {
 		got = append(got, "- "+u.Name+": "+u.Reason)
 	}
-	want := []string{"E01 1 1 ", "E02 1 0 sem legenda para E02", "E03 0 1 sem áudio para E03", "- Show - 04.mkv: sem áudio para E04; sem legenda para E04"}
+	want := []string{"E01 1 1 ", "E02 1 0 no subtitle for E02", "E03 0 1 no audio for E03", "- Show - 04.mkv: no audio for E04; no subtitle for E04"}
 	for i, g := range got { // a source that has other episodes says which one it lacks
-		got[i] = strings.NewReplacer("sem áudio para E03 em fonte 1; ", "", "sem legenda para E02 em fonte 1; ", "", "sem áudio para E04 em fonte 1; ", "", "sem legenda para E04 em fonte 1; ", "").Replace(g)
+		got[i] = strings.NewReplacer("no audio for E03 in source 1; ", "", "no subtitle for E02 in source 1; ", "", "no audio for E04 in source 1; ", "", "no subtitle for E04 in source 1; ", "").Replace(g)
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -264,7 +264,7 @@ func TestSharedSourceWithNothingToTake(t *testing.T) {
 	dual, _ := config.Settings{}.FindMuxPreset("dual")
 	audio, subs := PresetSources(dual, nil, []string{dir + "/o"})
 	_, err := Prepare(context.Background(), Options{Video: []string{dir + "/v"}, Audio: audio, Subs: subs, Resolve: player.ResolveOptions{TempDir: t.TempDir()}})
-	if err == nil || !strings.Contains(err.Error(), "nenhum vídeo ou áudio") {
+	if err == nil || !strings.Contains(err.Error(), "no video or audio") {
 		t.Errorf("err = %v", err)
 	}
 }

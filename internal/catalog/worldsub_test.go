@@ -49,7 +49,7 @@ func TestWorldsubCatalogCrawlCacheAndCoverMatching(t *testing.T) {
 					Link: srv.URL + "/serie/no-cloud-links/",
 					Title: struct {
 						Rendered string `json:"rendered"`
-					}{Rendered: "Sem Nuvem"},
+					}{Rendered: "No Cloud"},
 				},
 			})
 			return
@@ -77,7 +77,7 @@ func TestWorldsubCatalogCrawlCacheAndCoverMatching(t *testing.T) {
 
 		case r.URL.Path == "/serie/no-cloud-links/":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = w.Write([]byte(`<html><body>Sem links ainda</body></html>`))
+			_, _ = w.Write([]byte(`<html><body>No links yet</body></html>`))
 			return
 		}
 		http.NotFound(w, r)

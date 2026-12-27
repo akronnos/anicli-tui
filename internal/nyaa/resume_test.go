@@ -254,12 +254,12 @@ func TestFilesAtDestinationAreSkipped(t *testing.T) {
 	}
 	skippedShown := false
 	for _, f := range snap.Files {
-		if strings.HasSuffix(f.Name, "/ep01.mkv") && f.Status == "pulado" {
+		if strings.HasSuffix(f.Name, "/ep01.mkv") && f.Status == "skipped" {
 			skippedShown = true
 		}
 	}
 	if !skippedShown {
-		t.Fatalf("progress should list ep01.mkv as pulado: %+v", snap.Files)
+		t.Fatalf("progress should list ep01.mkv as skipped: %+v", snap.Files)
 	}
 	placeAndFinish(t, dest, prep)
 	if got := filesUnder(t, dest); len(got) != 1 || got["ep02.mkv"] == nil {
@@ -305,7 +305,7 @@ func TestDownloadMixedSkipsExistingTorrentFiles(t *testing.T) {
 	if err := archive.DownloadMixed(ctx, nil, []string{"nyaa:" + sw.torrentFile}, archive.MixedDownloadOptions{DestDir: dest, Tracker: tracker}); err != nil {
 		t.Fatalf("DownloadMixed with every file in place: %v", err)
 	}
-	if snap := tracker.Snapshot(); snap.Stage != transfer.StageDone || !strings.Contains(snap.Message, "Nada a baixar") {
+	if snap := tracker.Snapshot(); snap.Stage != transfer.StageDone || !strings.Contains(snap.Message, "Nothing to download") {
 		t.Fatalf("stage = %s %q, want done with nothing to download", snap.Stage, snap.Message)
 	}
 	for _, it := range rels {

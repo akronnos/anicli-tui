@@ -30,13 +30,13 @@ type driveTrashTest struct {
 func newDriveTrashTest(t *testing.T, h int) *driveTrashTest {
 	t.Helper()
 	if _, err := exec.LookPath("rclone"); err != nil {
-		t.Skip("rclone indisponível")
+		t.Skip("rclone isn't available")
 	}
 	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
 	x := &driveTrashTest{deleteTest: &deleteTest{Model: muxTestModel(t, 42, h), t: t}}
 	s := &x.settings
 	x.drive, s.RcloneFlags = drivetest.Serve(t)
-	s.DefaultRemote, s.DefaultPassword, s.RcloneBin = drivetest.Remote+"Animes", "senha", "rclone"
+	s.DefaultRemote, s.DefaultPassword, s.RcloneBin = drivetest.Remote+"Animes", "password", "rclone"
 	archive.SetBackupRemotes(s.Remotes())
 	t.Cleanup(func() { archive.SetBackupRemotes(nil) })
 	x.catAll, x.catLoaded, x.tab = backupCatalog(), true, TabRemote
@@ -51,7 +51,7 @@ func newDriveTrashTest(t *testing.T, h int) *driveTrashTest {
 // without any.
 func (x *driveTrashTest) put(name string, day int, files ...string) (id string) {
 	x.t.Helper()
-	data := []byte("algo")
+	data := []byte("some")
 	if len(files) > 0 {
 		data = containerOf(x.t, files...)
 	}
@@ -82,7 +82,7 @@ func containerOf(t *testing.T, files ...string) (data []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := archive.Upload(context.Background(), nil, plan, transfer.StreamOptions{RemoteDir: ":local:" + made, RemoteChosen: true, Password: "senha", DriveChunkSize: "8M"}, archive.IfExistsAdd); err != nil {
+	if _, err := archive.Upload(context.Background(), nil, plan, transfer.StreamOptions{RemoteDir: ":local:" + made, RemoteChosen: true, Password: "password", DriveChunkSize: "8M"}, archive.IfExistsAdd); err != nil {
 		t.Fatal(err)
 	}
 	if err := filepath.WalkDir(made, func(p string, _ fs.DirEntry, err error) error {
@@ -146,16 +146,16 @@ func (x *driveTrashTest) wantDid(want ...string) {
 
 func TestTrashRestores(t *testing.T) {
 	x := newDriveTrashTest(t, 90)
-	x.put("Animes/Letra S/SG.tar.enc", 1, steins("[Azul] [BD 1080p]")...)
-	x.trash("Animes/Letra S/SG2.tar.enc", 2, steins("[Verde] [WEB 720p]")...)
-	x.trash("Animes/0-9/86.tar.enc", 3, oito()[:6]...)
-	x.trash("Animes/0-9/86.part2.tar.enc", 4, oito()[6:]...)
+	x.put("Animes/Letra S/SG.tar.enc", 1, steins("[Blue] [BD 1080p]")...)
+	x.trash("Animes/Letra S/SG2.tar.enc", 2, steins("[Green] [WEB 720p]")...)
+	x.trash("Animes/0-9/86.tar.enc", 3, eightySix()[:6]...)
+	x.trash("Animes/0-9/86.part2.tar.enc", 4, eightySix()[6:]...)
 	x.trash("Uploads/a", 4)
 	x.drive.Did()
 
 	x.press("o", "e")
-	x.shows("✗ 2 contêineres têm episódios que não estão no backup", "✓ 1 contêiner é outra versão do que está no backup",
-		"○ 86.tar.enc · ", "○ 86.part2.tar.enc · ", "R · Restaurar X · Apagar S · Esvaziar N · Voltar", "␣ Marcar · A Marcar os ✓ · Esc")
+	x.shows("✗ 2 containers have episodes that aren't in the backup", "✓ 1 container is another version of what is in the backup",
+		"○ 86.tar.enc · ", "○ 86.part2.tar.enc · ", "R · Restore X · Delete Y · Empty N · Back", "␣ Mark · A Mark the ✓ · Esc")
 	x.hides("› ○", "●")
 
 	// Only one of its two parts.
@@ -163,25 +163,25 @@ func TestTrashRestores(t *testing.T) {
 	x.shows("› ○ 86.tar.enc")
 	x.press("r")
 	x.wantModal(ModalConfirm)
-	x.shows("Restaurar?", "Volta para onde estava: 1 contêiner, ", "! Fica na lixeira outra parte: 86.part2.tar.enc. Para voltar inteiro, marque também. 86.tar.enc · ", "Animes/0-9")
+	x.shows("Restore?", "Goes back to where it was: 1 container, ", "! Another part stays in the trash: 86.part2.tar.enc. To have it back whole, mark that too. 86.tar.enc · ", "Animes/0-9")
 	x.press("n")
 	x.wantModal(ModalTrash)
 	x.wantDid()
 
 	scans := x.scans
 	x.press(" ", " ")
-	x.shows("● 2 marcados · ", "● 86.tar.enc", "● 86.part2.tar.enc", "› ○ SG2.tar.enc")
+	x.shows("● 2 marked · ", "● 86.tar.enc", "● 86.part2.tar.enc", "› ○ SG2.tar.enc")
 	x.press("r")
-	x.shows("Voltam para onde estavam: 2 contêineres, ", "KiB. 86.tar.enc · ", "Animes/0-9 86.part2.tar.enc · ")
-	x.hides("Fica na lixeira", "SG2")
+	x.shows("Go back to where they were: 2 containers, ", "KiB. 86.tar.enc · ", "Animes/0-9 86.part2.tar.enc · ")
+	x.hides("stays in the trash", "SG2")
 	x.press("enter")
 	x.wantModal(ModalTrash)
-	x.wantToast("2 contêineres voltaram para onde estavam", false)
+	x.wantToast("2 containers went back to where they were", false)
 	x.wantPaths(false, "Animes/0-9/86.part2.tar.enc", "Animes/0-9/86.tar.enc", "Animes/Letra S/SG.tar.enc")
 	x.wantPaths(true, "Animes/Letra S/SG2.tar.enc", "Uploads/a")
 	x.wantDid("untrash Animes/0-9/86.part2.tar.enc", "untrash Animes/0-9/86.tar.enc")
-	x.shows("gd · 2 arquivos", "✓ 1 contêiner é outra versão do que está no backup")
-	x.hides("86", "marcados", "› ○")
+	x.shows("gd · 2 files", "✓ 1 container is another version of what is in the backup")
+	x.hides("86", "marked", "› ○")
 	if x.scans != scans+1 || x.deleting != 0 {
 		t.Errorf("read the backup %d times, %d still going", x.scans-scans, x.deleting)
 	}
@@ -199,7 +199,7 @@ func TestTrashRestores(t *testing.T) {
 	x.openDir("gd:Animes/0-9")
 	names("86.tar.enc")
 	x.press("o", "e", "down", "r", "enter")
-	x.wantToast("SG2.tar.enc voltou para Animes/Letra S", false)
+	x.wantToast("SG2.tar.enc went back to Animes/Letra S", false)
 	x.openDir("gd:Animes/Letra S")
 	names("SG.tar.enc", "SG2.tar.enc")
 
@@ -214,70 +214,70 @@ func TestTrashRestores(t *testing.T) {
 
 func TestTrashDeletesSome(t *testing.T) {
 	x := newDriveTrashTest(t, 90)
-	x.put("Animes/Letra S/SG.tar.enc", 1, steins("[Azul] [BD 1080p]")...)
-	x.trash("Animes/Letra S/SG2.tar.enc", 2, steins("[Verde] [WEB 720p]")...)
-	x.trash("Animes/Letra S/SG3.tar.enc", 2, steins("[Azul] [BD 1080p]")...)
-	x.trash("Animes/0-9/86.tar.enc", 3, oito()...)
-	x.trash("Animes/Ruim.tar.enc", 3)
+	x.put("Animes/Letra S/SG.tar.enc", 1, steins("[Blue] [BD 1080p]")...)
+	x.trash("Animes/Letra S/SG2.tar.enc", 2, steins("[Green] [WEB 720p]")...)
+	x.trash("Animes/Letra S/SG3.tar.enc", 2, steins("[Blue] [BD 1080p]")...)
+	x.trash("Animes/0-9/86.tar.enc", 3, eightySix()...)
+	x.trash("Animes/Bad.tar.enc", 3)
 	x.trash("Uploads/a", 4)
 	x.drive.Did()
 
 	x.press("o", "e")
-	x.shows("✓ 1 contêiner é igual ao que está no backup", "Iguais ○ SG3.tar.enc")
+	x.shows("✓ 1 container is the same as what is in the backup", "The same ○ SG3.tar.enc")
 	x.press("a")
-	x.shows("● 2 marcados · ", "● SG2.tar.enc", "● SG3.tar.enc", "○ 86.tar.enc", "○ Ruim.tar.enc")
+	x.shows("● 2 marked · ", "● SG2.tar.enc", "● SG3.tar.enc", "○ 86.tar.enc", "○ Bad.tar.enc")
 	x.press("a")
-	x.hides("●", "marcados")
+	x.hides("●", "marked")
 	x.press("a", "x")
 	x.wantModal(ModalConfirm)
-	x.shows("Apagar de vez?", "Some de vez, sem volta: 2 contêineres, ", "O resto da lixeira fica como está.",
-		"SG2.tar.enc · ", "✓ Steins;Gate (24 ep): fica outra versão em Letra S/SG", "SG3.tar.enc · ", "✓ Igual ao que está no backup", "O Google libera o espaço aos poucos")
+	x.shows("Delete for good?", "Goes for good, with no way back: 2 containers, ", "The rest of the trash stays as it is.",
+		"SG2.tar.enc · ", "✓ Steins;Gate (24 ep): another version stays in Letra S/SG", "SG3.tar.enc · ", "✓ The same as what is in the backup", "Google frees the space little by little")
 	x.press("enter") // no
 	x.wantModal(ModalTrash)
 	x.wantDid()
 
 	scans := x.scans
-	x.press("x", "s")
+	x.press("x", "y")
 	x.wantModal(ModalTrash)
 	x.wantDid("delete Animes/Letra S/SG2.tar.enc", "delete Animes/Letra S/SG3.tar.enc")
-	x.wantPaths(true, "Animes/0-9/86.tar.enc", "Animes/Ruim.tar.enc", "Uploads/a")
-	if !strings.HasPrefix(x.statusMsg, "2 contêineres apagados de vez · ") || x.statusIsErr {
+	x.wantPaths(true, "Animes/0-9/86.tar.enc", "Animes/Bad.tar.enc", "Uploads/a")
+	if !strings.HasPrefix(x.statusMsg, "2 containers deleted for good · ") || x.statusIsErr {
 		t.Errorf("toast %q", x.statusMsg)
 	}
-	x.shows("gd · 3 arquivos", "✗ 1 contêiner tem", "? Não sei o que há em 1 contêiner")
-	x.hides("SG2", "SG3", "marcados", "Em outra versão", "Iguais", "Vendo")
+	x.shows("gd · 3 files", "✗ 1 container has", "? I don't know what is in 1 container")
+	x.hides("SG2", "SG3", "marked", "In another version", "The same", "Looking at")
 	if x.scans != scans {
 		t.Error("read the backup again, which is the same")
 	}
 
 	// The one in focus. The next one takes its place.
 	x.press("a")
-	x.wantToast("Nenhum dos que vi está todo no backup", false)
+	x.wantToast("None of those I have seen is all in the backup", false)
 	x.press("x")
 	x.wantModal(ModalTrash)
-	x.wantToast("Escolha um contêiner com ↑↓, ou marque vários com ␣", false)
+	x.wantToast("Choose a container with ↑↓, or mark several with ␣", false)
 	x.shows("› ○ 86.tar.enc")
 	x.press("x")
-	x.shows("Some de vez, sem volta: 1 contêiner, ", "✗ Você perde: 86 (11 ep)")
-	x.hides("Ruim")
-	x.press("s")
-	x.shows("gd · 2 arquivos", "› ○ Ruim.tar.enc")
+	x.shows("Goes for good, with no way back: 1 container, ", "✗ You lose: 86 (11 ep)")
+	x.hides("Bad")
+	x.press("y")
+	x.shows("gd · 2 files", "› ○ Bad.tar.enc")
 	x.press(" ") // and a mark on it can be taken back
-	x.shows("● 1 marcado · 4 B")
+	x.shows("● 1 marked · 4 B")
 	x.press(" ")
 	x.hides("●")
-	if !strings.HasPrefix(x.statusMsg, "86.tar.enc apagado de vez · ") {
+	if !strings.HasPrefix(x.statusMsg, "86.tar.enc deleted for good · ") {
 		t.Errorf("toast %q", x.statusMsg)
 	}
 	x.press("delete")
-	x.shows("Ruim.tar.enc · 4 B ? Não deu para ler o que há nele: outra senha, ou o arquivo está incompleto")
-	x.press("s")
-	x.shows("gd · 1 arquivo · 4 B", "Uploads/", "S · Esvaziar N · Voltar", "←→ Escolher · Esc")
-	x.hides("Restaurar", "○")
-	x.wantDid("delete Animes/0-9/86.tar.enc", "delete Animes/Ruim.tar.enc")
+	x.shows("Bad.tar.enc · 4 B ? Couldn't read what is in it: another password, or the file is incomplete")
+	x.press("y")
+	x.shows("gd · 1 file · 4 B", "Uploads/", "Y · Empty N · Back", "←→ Choose · Esc")
+	x.hides("Restore", "○")
+	x.wantDid("delete Animes/0-9/86.tar.enc", "delete Animes/Bad.tar.enc")
 
 	// What is left goes as before.
-	x.press("s", "s")
+	x.press("y", "y")
 	x.wantModal(ModalRemotes)
 	x.wantDid("empty the trash")
 	x.wantPaths(true)
@@ -290,46 +290,46 @@ func TestTrashAsksOfUnread(t *testing.T) {
 	trashScreen(m)
 	m.trash.marked = map[string]bool{"e": true, "g": true}
 	m.askTrashDelete()
-	wantOnScreen(t, m, "45.0 GiB ✓ Igual ao que está no backup [Shadow_Garden]", "45.0 GiB ? Não sei o que há nele")
+	wantOnScreen(t, m, "45.0 GiB ✓ The same as what is in the backup [Shadow_Garden]", "45.0 GiB ? I don't know what is in it")
 }
 
 // What doesn't work out is told in the window, and stays there to be read.
 func TestTrashThatFails(t *testing.T) {
 	x := newDriveTrashTest(t, 90)
-	no := x.trash("Animes/A.tar.enc", 1, oito()...)
-	x.trash("Animes/B.tar.enc", 1, oito()...)
+	no := x.trash("Animes/A.tar.enc", 1, eightySix()...)
+	x.trash("Animes/B.tar.enc", 1, eightySix()...)
 	x.trash("Animes/Letra C/C.tar.enc", 1)
 	x.put("Animes/Letra C/C.tar.enc", 2)
 	x.drive.Deny(no)
 	x.drive.Did()
 
 	x.press("o", "e", " ", "a", " ", " ", " ")
-	x.shows("● 3 marcados")
+	x.shows("● 3 marked")
 	x.press("r")
-	x.shows("Voltam para onde estavam: 2 contêineres", "✗ Não dá para restaurar C.tar.enc: já há outro C.tar.enc no lugar dele: apague ou mova o de lá antes")
+	x.shows("Go back to where they were: 2 containers", "✗ Can't restore C.tar.enc: there already is another C.tar.enc in its place: delete or move that one first")
 	x.press("enter")
-	x.shows("✗ Não deu para restaurar. A.tar.enc: o Google respondeu: The user does not have sufficient permissions for this file. C.tar.enc: já há outro")
+	x.shows("✗ Couldn't restore. A.tar.enc: Google answered: The user does not have sufficient permissions for this file. C.tar.enc: there already is another")
 	x.wantDid("untrash Animes/B.tar.enc")
 	if !x.statusIsErr {
 		t.Errorf("toast %q", x.statusMsg)
 	}
-	x.shows("gd · 2 arquivos") // and yet it was read again
+	x.shows("gd · 2 files") // and yet it was read again
 
 	// None can.
 	x.press("down", "r")
 	x.wantModal(ModalTrash)
-	x.shows("✗ Não deu para restaurar. C.tar.enc: já há outro C.tar.enc no lugar dele")
+	x.shows("✗ Couldn't restore. C.tar.enc: there already is another C.tar.enc in its place")
 	x.press("down", "x")
-	x.shows("Apagar de vez?", "A.tar.enc · ", "✓ Igual ao que está no backup")
+	x.shows("Delete for good?", "A.tar.enc · ", "✓ The same as what is in the backup")
 	x.hides("C.tar.enc")
-	x.press("s")
-	x.shows("✗ Não deu para apagar. A.tar.enc: o Google respondeu: The user does not", "gd · 2 arquivos")
+	x.press("y")
+	x.shows("✗ Couldn't delete. A.tar.enc: Google answered: The user does not", "gd · 2 files")
 
 	// It was brought back from another device.
 	x.drive.Allow(no)
 	x.settings.RcloneFlags = append(x.settings.RcloneFlags, "-v") // with a log that says more
 	x.press("r")
-	x.shows("Volta para onde estava: 1 contêiner, 13.0 KiB. A.tar.enc")
+	x.shows("Goes back to where it was: 1 container, 13.0 KiB. A.tar.enc")
 	tr, err := archive.ListTrash(t.Context(), "gd:Animes", "", x.settings.RcloneFlags)
 	if err != nil {
 		t.Fatal(err)
@@ -339,7 +339,7 @@ func TestTrashThatFails(t *testing.T) {
 		t.Fatalf("%+v, %v", u, err)
 	}
 	x.press("enter")
-	x.wantToast("A.tar.enc voltou para Animes", false) // which is what was wanted
+	x.wantToast("A.tar.enc went back to Animes", false) // which is what was wanted
 	x.wantPaths(true, "Animes/Letra C/C.tar.enc")
 
 	// What was wrong isn't said for ever.
@@ -347,11 +347,11 @@ func TestTrashThatFails(t *testing.T) {
 	x.press("esc", "e")
 	x.focus("C.tar.enc")
 	x.press("r")
-	x.shows("✗ Não deu para restaurar. C.tar.enc: já há outro")
+	x.shows("✗ Couldn't restore. C.tar.enc: there already is another")
 	x.focus("C.tar.enc")
-	x.press("x", "s")
-	x.shows("gd · 1 arquivo", "○ D.tar.enc")
-	x.hides("Não deu para restaurar")
+	x.press("x", "y")
+	x.shows("gd · 1 file", "○ D.tar.enc")
+	x.hides("Couldn't restore")
 }
 
 // Wherever in the list it was done, what went wrong is on screen.
@@ -362,8 +362,8 @@ func TestTrashFailsInSight(t *testing.T) {
 	}
 	x.press("o", "e")
 	x.focus("D.tar.enc")
-	x.press("x", "s")
-	x.shows("✗ Não deu para apagar. D.tar.enc: o Google respondeu")
+	x.press("x", "y")
+	x.shows("✗ Couldn't delete. D.tar.enc: Google answered")
 }
 
 // focus goes to a container of the window.
@@ -395,24 +395,24 @@ func (x *driveTrashTest) trashed(name string) archive.RemoteEntry {
 // A folder that was deleted whole comes back whole, which is asked first.
 func TestTrashRestoresAFolder(t *testing.T) {
 	x := newDriveTrashTest(t, 90)
-	x.put("Animes/Letra S/SG.tar.enc", 1, steins("[Azul] [BD 1080p]")...)
-	x.put("Animes/Letra S/SG2.tar.enc", 1, steins("[Verde] [WEB 720p]")...)
+	x.put("Animes/Letra S/SG.tar.enc", 1, steins("[Blue] [BD 1080p]")...)
+	x.put("Animes/Letra S/SG2.tar.enc", 1, steins("[Green] [WEB 720p]")...)
 	x.put("Animes/Letra S/capa.jpg", 1)
 	x.drive.Trash("Animes/Letra S")
 	x.drive.Did()
 	x.press("o", "e", "down", "r")
-	x.shows("Volta para onde estava: 1 contêiner, ", "! A pasta Animes/Letra S foi apagada inteira, então volta com tudo o que tinha: mais 2 arquivos, ", "KiB. SG.tar.enc · ")
+	x.shows("Goes back to where it was: 1 container, ", "! The folder Animes/Letra S was deleted whole, so it comes back with all it had: 2 files more, ", "KiB. SG.tar.enc · ")
 	x.press("enter")
-	x.wantToast("SG.tar.enc voltou para Animes/Letra S", false)
+	x.wantToast("SG.tar.enc went back to Animes/Letra S", false)
 	x.wantDid("untrash Animes/Letra S")
-	x.shows("Não há nada na lixeira de gd.")
+	x.shows("There is nothing in the trash of gd.")
 }
 
 // While it is being done the window can be left, and quitting asks.
 func TestTrashRestoredMeanwhile(t *testing.T) {
 	x := newDriveTrashTest(t, 90)
-	x.trash("Animes/A.tar.enc", 1, oito()...)
-	x.trash("Animes/B.tar.enc", 1, oito()...)
+	x.trash("Animes/A.tar.enc", 1, eightySix()...)
+	x.trash("Animes/B.tar.enc", 1, eightySix()...)
 	step := func(k string) (finish func()) {
 		t.Helper()
 		_ = x.View()
@@ -424,8 +424,8 @@ func TestTrashRestoredMeanwhile(t *testing.T) {
 
 	// What was looked up isn't asked once it was left.
 	finish := step("r")
-	x.shows("Vendo como restaurar…", "Esc Voltar")
-	x.press("x", "s", " ", "a")
+	x.shows("Looking at how to restore…", "Esc Back")
+	x.press("x", "y", " ", "a")
 	x.wantModal(ModalTrash)
 	x.setToast("", false)
 	x.press("esc")
@@ -441,7 +441,7 @@ func TestTrashRestoredMeanwhile(t *testing.T) {
 	x.press("esc", "e", "down")
 	x.Update(found) // for the window before this one
 	x.wantModal(ModalTrash)
-	x.hides("Não deu para restaurar")
+	x.hides("Couldn't restore")
 	finish = step("r")
 	x.deleting++ // something else
 	if x.quitCmd(); x.modal != ModalConfirm {
@@ -449,47 +449,47 @@ func TestTrashRestoredMeanwhile(t *testing.T) {
 	}
 	x.deleting--
 	finish()
-	x.shows("Sair do aniCLI?")
+	x.shows("Quit aniCLI?")
 	x.press("n")
 	x.wantModal(ModalTrash)
 	x.wantDid()
 
 	x.press("r")
 	x.wantModal(ModalConfirm)
-	finish = step("s")
-	x.shows("Restaurando…", "Esc Deixar restaurando")
+	finish = step("y")
+	x.shows("Restoring…", "Esc Leave it restoring")
 	if x.quitCmd(); x.modal != ModalConfirm {
 		t.Fatalf("quits in the middle of it: modal %v", x.modal)
 	}
-	x.shows("Ainda está apagando, ou restaurando, o que você pediu")
+	x.shows("It is still deleting, or restoring, what you asked for")
 	finish() // under the question
-	x.shows("Sair do aniCLI?")
+	x.shows("Quit aniCLI?")
 	x.press("n")
 	x.wantModal(ModalTrash)
-	x.shows("gd · 1 arquivo")
+	x.shows("gd · 1 file")
 
 	x.press("down", "x")
-	finish = step("s")
-	x.shows("Apagando…", "Esc Deixar apagando")
+	finish = step("y")
+	x.shows("Deleting…", "Esc Leave it deleting")
 	x.press("esc")
-	x.wantToast("Ainda apagando; o aniCLI avisa quando terminar", false)
+	x.wantToast("Still deleting; aniCLI tells you when it is done", false)
 	x.press("e")
-	x.shows("Apagando…")
+	x.shows("Deleting…")
 	x.press("esc", "esc")
 	finish()
 	x.wantModal(ModalNone)
-	if !strings.HasPrefix(x.statusMsg, "B.tar.enc apagado de vez · ") || x.deleting != 0 {
+	if !strings.HasPrefix(x.statusMsg, "B.tar.enc deleted for good · ") || x.deleting != 0 {
 		t.Errorf("toast %q, %d still going", x.statusMsg, x.deleting)
 	}
 	x.press("o", "e")
-	x.shows("Não há nada na lixeira de gd.")
+	x.shows("There is nothing in the trash of gd.")
 }
 
 // What is being read when something is deleted goes on being read.
 func TestTrashDeletedWhileReading(t *testing.T) {
 	x := newDriveTrashTest(t, 90)
-	x.trash("Animes/A.tar.enc", 1, oito()...)
-	x.trash("Animes/B.tar.enc", 1, steins("[Azul] [BD 1080p]")...)
+	x.trash("Animes/A.tar.enc", 1, eightySix()...)
+	x.trash("Animes/B.tar.enc", 1, steins("[Blue] [BD 1080p]")...)
 	x.press("o")
 	_, cmd := x.Update(keyMsgFromString("e"))
 	var judge tea.Cmd // the reading, that is held here
@@ -518,33 +518,33 @@ func TestTrashDeletedWhileReading(t *testing.T) {
 	if judge == nil {
 		t.Fatal("isn't reading")
 	}
-	x.shows("Vendo o que há nos contêineres… 0 de 2", "Ainda não vi ○ ", "A.tar.enc", "B.tar.enc")
+	x.shows("Looking at what is in the containers… 0 of 2", "Not seen yet ○ ", "A.tar.enc", "B.tar.enc")
 	x.focus("B.tar.enc")
 	x.press("x")
-	x.shows("B.tar.enc · ", "? Não sei o que há nele")
+	x.shows("B.tar.enc · ", "? I don't know what is in it")
 	x.hides("A.tar.enc")
-	x.press("s")
-	x.shows("Ainda não vi › ○ A.tar.enc")
+	x.press("y")
+	x.shows("Not seen yet › ○ A.tar.enc")
 	x.hides("○ B.tar.enc")
 	follow(x.Model, judge)
-	x.shows("✗ 1 contêiner tem episódios que não estão no backup", "› ○ A.tar.enc", "✗ Você perde: 86 (11 ep)")
-	x.hides("○ B.tar.enc", "Vendo", "Não sei")
+	x.shows("✗ 1 container has episodes that aren't in the backup", "› ○ A.tar.enc", "✗ You lose: 86 (11 ep)")
+	x.hides("○ B.tar.enc", "Looking at", "I don't know")
 }
 
 // After the last one is deleted, the one before it is in focus.
 func TestTrashDeletesTheLast(t *testing.T) {
 	x := newDriveTrashTest(t, 90)
-	x.trash("Animes/A.tar.enc", 1, oito()...)
-	x.trash("Animes/B.tar.enc", 1, steins("[Azul] [BD 1080p]")...)
+	x.trash("Animes/A.tar.enc", 1, eightySix()...)
+	x.trash("Animes/B.tar.enc", 1, steins("[Blue] [BD 1080p]")...)
 	x.trash("Animes/C.tar.enc", 1)
 	x.press("o", "e", "down", "down", "down", "down") // there is no fourth
 	x.shows("› ○ C.tar.enc")
-	x.press("up", "x", "s")
+	x.press("up", "x", "y")
 	x.shows("› ○ C.tar.enc")
 	x.hides("○ A.tar.enc")
 	x.press("right", "right", "enter") // X, among the buttons
-	x.shows("Apagar de vez?", "C.tar.enc · ")
-	x.press("s")
+	x.shows("Delete for good?", "C.tar.enc · ")
+	x.press("y")
 	x.shows("› ○ B.tar.enc")
 	x.hides("○ C.tar.enc")
 	x.wantPaths(true, "Animes/B.tar.enc")

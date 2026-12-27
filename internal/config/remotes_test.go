@@ -38,7 +38,7 @@ func TestBackupRemotes(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("gdrive:Animes", "g2:Animes", ":local:/x", "gdrive:Animes2")
-	if s.RemoveRemote("nada:x") == nil || s.SetDefaultRemote("nada:x") == nil {
+	if s.RemoveRemote("nothing:x") == nil || s.SetDefaultRemote("nothing:x") == nil {
 		t.Error("changed a remote that isn't there")
 	}
 	// Typed as the default: a known one changes places, another replaces it.
@@ -60,19 +60,19 @@ func TestBackupRemotes(t *testing.T) {
 
 // The second copy can't be a part of the backup, nor the backup one of it.
 func TestSecondCopySetting(t *testing.T) {
-	t.Setenv("HOME", "/home/eu")
+	t.Setenv("HOME", "/home/me")
 	t.Setenv("WSL_DISTRO_NAME", "Arch")
 	s := Settings{DefaultRemote: "gdrive:Animes", ExtraRemotes: []string{"/mnt/hd/Animes", "g2:"}}
 	for _, c := range []struct{ typed, want string }{
 		{" /mnt/d/Anime/ ", "/mnt/d/Anime"},
-		{`"D:\Meus animes"`, "/mnt/d/Meus animes"},
+		{`"D:\My animes"`, "/mnt/d/My animes"},
 		{"e:/", "/mnt/e"},
 		{"E:", "/mnt/e"},
-		{"~/Segunda", "/home/eu/Segunda"},
-		{"outro:Anime/", "outro:Anime"},
-		{"outro:", "outro:"},
+		{"~/Second", "/home/me/Second"},
+		{"other:Anime/", "other:Anime"},
+		{"other:", "other:"},
 		{":local:/x/", ":local:/x"},
-		{"gdrive:Outra", "gdrive:Outra"},
+		{"gdrive:Another", "gdrive:Another"},
 		{"/", "/"},
 		{"", ""},
 	} {
@@ -84,18 +84,18 @@ func TestSecondCopySetting(t *testing.T) {
 			t.Errorf("typed %q: %q, %v, want %q", c.typed, s.SecondCopy, err, c.want)
 		}
 	}
-	s.SecondCopy = "outro:Anime"
-	for _, bad := range []string{"Anime", "Anime/x:y", "gdrive:Animes", "gdrive:Animes/Letra A", "gdrive:", "/mnt/hd", `/mnt/hd/Animes/`, ":local:/mnt/hd/Animes", "g2:Qualquer"} {
-		if err := s.SetSecondCopy(bad); err == nil || s.SecondCopy != "outro:Anime" {
+	s.SecondCopy = "other:Anime"
+	for _, bad := range []string{"Anime", "Anime/x:y", "gdrive:Animes", "gdrive:Animes/Letra A", "gdrive:", "/mnt/hd", `/mnt/hd/Animes/`, ":local:/mnt/hd/Animes", "g2:Any"} {
+		if err := s.SetSecondCopy(bad); err == nil || s.SecondCopy != "other:Anime" {
 			t.Errorf("typed %q: %q, %v", bad, s.SecondCopy, err)
 		}
 	}
-	for _, r := range []string{"outro:Anime", "outro:Anime/Letra A", "outro:"} {
+	for _, r := range []string{"other:Anime", "other:Anime/Letra A", "other:"} {
 		if err := s.AddRemote(r); err == nil {
 			t.Errorf("%s was added to the backup, with its second copy there", r)
 		}
 	}
-	for to, want := range map[string]bool{"outro:Anime": false, "gdrive:Outra": true, "/mnt/hd/Outra": false, "": false} {
+	for to, want := range map[string]bool{"other:Anime": false, "gdrive:Another": true, "/mnt/hd/Another": false, "": false} {
 		s.SecondCopy = to
 		if note := s.SecondCopyNote(); (note != "") != want {
 			t.Errorf("of %q it says %q", to, note)
@@ -118,8 +118,8 @@ func TestSyncStaysWhereItIs(t *testing.T) {
 	step(s.SetDefaultRemote, "gdrive:Animes", "") // back in the default
 	step(s.RemoveRemote, "gdrive:Animes", "gdrive:Animes/.anicli")
 	step(s.AddRemote, "g3:Animes", "gdrive:Animes/.anicli")
-	s.SyncRemote = "outro:sync" // chosen
-	step(s.SetDefaultRemote, "g3:Animes", "outro:sync")
+	s.SyncRemote = "other:sync" // chosen
+	step(s.SetDefaultRemote, "g3:Animes", "other:sync")
 	s.SyncRemote = "g3:Animes" // chosen, and the default: kept in its .anicli
 	step(s.SetDefaultRemote, "g2:", "g3:Animes/.anicli")
 	s.SyncRemote = ""

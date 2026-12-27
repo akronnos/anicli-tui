@@ -19,7 +19,7 @@ func TestSyncThatArrivesDamaged(t *testing.T) {
 	d, flags := drivetest.Serve(t)
 	b := &appsync.RcloneBackend{RcloneBin: bin, RcloneFlags: flags}
 	const target = "gd:.anicli/anicli-sync.tar.enc"
-	for _, data := range [][]byte{bytes.Repeat([]byte("um"), 5000), bytes.Repeat([]byte("dois"), 5000)} {
+	for _, data := range [][]byte{bytes.Repeat([]byte("one"), 5000), bytes.Repeat([]byte("two"), 5000)} {
 		d.Damage(1)
 		if err := b.Upload(t.Context(), target, data); err != nil {
 			t.Fatal(err)
@@ -29,7 +29,7 @@ func TestSyncThatArrivesDamaged(t *testing.T) {
 		}
 	}
 	d.Damage(2)
-	if err := b.Upload(t.Context(), target, []byte("tres")); err == nil {
+	if err := b.Upload(t.Context(), target, []byte("three")); err == nil {
 		t.Error("damaged twice, and nobody says so")
 	}
 }

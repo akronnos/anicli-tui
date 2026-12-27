@@ -123,7 +123,7 @@ func TestSettingsThatBeginAnew(t *testing.T) {
 	a, b := s.ready(), s.ready()
 	s.on(a)
 	s.set(func(c *config.Settings) { c.Threads = 7 })
-	s.write(list("fila"), "x\n")
+	s.write(list("todo"), "x\n")
 	s.auto(a, 0)
 	threads := func(dev string) {
 		t.Helper()
@@ -145,7 +145,7 @@ func TestSettingsThatBeginAnew(t *testing.T) {
 	threads(a)
 	s.byHand(b)
 	threads(b)
-	s.wantFile(list("fila"), "x\n")
+	s.wantFile(list("todo"), "x\n")
 	s.auto(a, 0)
 	threads(a)
 }
@@ -218,11 +218,11 @@ func TestWhatCameFromOtherDevices(t *testing.T) {
 		return appsync.PlanItem{Kind: k, Action: a}
 	}
 	for want, items := range map[string][]appsync.PlanItem{
-		"":                    {item(appsync.KindList, appsync.ActionPush), item(appsync.KindSettings, appsync.ActionSame), item(appsync.KindList, appsync.ActionDeleteRemote)},
-		"o que você assistiu": {item(appsync.KindWatched, appsync.ActionMerge), item(appsync.KindStats, appsync.ActionMerge)}, // the numbers aren't told
-		"2 lista(s) e configurações": {item(appsync.KindSettings, appsync.ActionPull), item(appsync.KindList, appsync.ActionPull),
+		"":                 {item(appsync.KindList, appsync.ActionPush), item(appsync.KindSettings, appsync.ActionSame), item(appsync.KindList, appsync.ActionDeleteRemote)},
+		"what you watched": {item(appsync.KindWatched, appsync.ActionMerge), item(appsync.KindStats, appsync.ActionMerge)}, // the numbers aren't told
+		"2 list(s) and settings": {item(appsync.KindSettings, appsync.ActionPull), item(appsync.KindList, appsync.ActionPull),
 			item(appsync.KindList, appsync.ActionDeleteLocal), item(appsync.KindSession, appsync.ActionPull)},
-		"o que você assistiu, 1 lista(s) e configurações": {item(appsync.KindSettings, appsync.ActionMerge), item(appsync.KindList, appsync.ActionMerge), item(appsync.KindWatched, appsync.ActionPull)},
+		"what you watched, 1 list(s) and settings": {item(appsync.KindSettings, appsync.ActionMerge), item(appsync.KindList, appsync.ActionMerge), item(appsync.KindWatched, appsync.ActionPull)},
 	} {
 		if got := (appsync.Report{Pulled: true, Items: items}).Brought(); got != want {
 			t.Errorf("says %q, want %q", got, want)
@@ -322,7 +322,7 @@ func TestOpeningSyncs(t *testing.T) {
 		s.write(config.SyncStatePath(), strings.Join(out, ""))
 	}
 	old(2 * time.Minute)
-	if rep, err := new(appsync.Auto).Look(t.Context(), false); err != nil || rep == nil || rep.Brought() != "1 lista(s)" {
+	if rep, err := new(appsync.Auto).Look(t.Context(), false); err != nil || rep == nil || rep.Brought() != "1 list(s)" {
 		t.Errorf("synced %+v, %v", rep, err)
 	}
 	s.wantFile(list("a"), "x\n")

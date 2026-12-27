@@ -89,12 +89,12 @@ func TestReleasesAreAddedUp(t *testing.T) {
 
 	sync(pc, "") // nothing to tell
 	madoka := s.waitFor(pc, "Madoka", 1)
-	sync(pc, "push animes: 1 deste")
+	sync(pc, "push anime: 1 from this one")
 	mushoku := s.waitFor(phone, "Mushoku", 2)
-	if rep := sync(phone, "merge animes: 1 de outros dispositivos, 1 deste"); rep.Brought() != "lançamentos esperados" {
+	if rep := sync(phone, "merge anime: 1 from other devices, 1 from this one"); rep.Brought() != "awaited releases" {
 		t.Errorf("brought %q", rep.Brought())
 	}
-	sync(pc, "pull animes: 1 de outros dispositivos")
+	sync(pc, "pull anime: 1 from other devices")
 	both("Madoka Mushoku")
 	list, err := releases.Open().List() // the phone's
 	if err != nil || len(list) != 2 || len(list[0].Found)+len(list[1].Found) != 1 {
@@ -103,17 +103,17 @@ func TestReleasesAreAddedUp(t *testing.T) {
 
 	change(pc, madoka, func(w *releases.Wait) { w.State = releases.Got })
 	change(phone, mushoku, func(w *releases.Wait) { w.Words = "dual" })
-	sync(pc, "push animes: 1 deste")
-	sync(phone, "merge animes: 1 de outros dispositivos, 1 deste")
-	sync(pc, "pull animes: 1 de outros dispositivos")
+	sync(pc, "push anime: 1 from this one")
+	sync(phone, "merge anime: 1 from other devices, 1 from this one")
+	sync(pc, "pull anime: 1 from other devices")
 	both("Madoka(got) Mushoku(dual)")
 
 	// Left out, it stays here; and the next one has it.
 	change(pc, mushoku, func(w *releases.Wait) { w.State = releases.Gone })
 	sync(pc, "", func(o *appsync.Options) { o.IncludeReleases = false })
 	sync(phone, "same")
-	sync(pc, "push animes: 1 deste")
-	sync(phone, "pull animes: 1 de outros dispositivos")
+	sync(pc, "push anime: 1 from this one")
+	sync(phone, "pull anime: 1 from other devices")
 	both("Madoka(got)")
 	for _, dev := range []string{pc, phone} {
 		if rep := sync(dev, "same"); rep.Pushed || rep.Pulled {

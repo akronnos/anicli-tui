@@ -92,37 +92,37 @@ func (d *driveTest) untrash(t archive.Trash, files []archive.RemoteEntry) *archi
 // What is chosen comes back, and nothing else that is with it in the trash.
 func TestUntrash(t *testing.T) {
 	d := newDriveTest(t)
-	a := d.Put("Animes/Letra F/A.tar.enc", []byte("um"), dayOf(1))
+	a := d.Put("Animes/Letra F/A.tar.enc", []byte("one"), dayOf(1))
 	d.Trash("Animes/Letra F/A.tar.enc")
-	older := d.Put("Animes/Letra F/A.tar.enc", []byte("dois"), dayOf(2)) // at the same place
+	older := d.Put("Animes/Letra F/A.tar.enc", []byte("two"), dayOf(2)) // at the same place
 	d.Trash("Animes/Letra F/A.tar.enc")
-	part := d.Put("Animes/Letra F/A.part2.tar.enc", []byte("três"), dayOf(3))
+	part := d.Put("Animes/Letra F/A.part2.tar.enc", []byte("three"), dayOf(3))
 	d.Trash("Animes/Letra F/A.part2.tar.enc")
-	d.Put("Animes/Letra F/dentro/B.tar.enc", []byte("quatro"), dayOf(3))
-	d.Trash("Animes/Letra F/dentro/B.tar.enc")
-	d.Put("Animes/Letra F/C.tar.enc", []byte("cinco"), dayOf(3))
-	loose := d.Put("solto.txt", []byte("seis"), dayOf(3))
-	d.Trash("solto.txt")
+	d.Put("Animes/Letra F/inside/B.tar.enc", []byte("four"), dayOf(3))
+	d.Trash("Animes/Letra F/inside/B.tar.enc")
+	d.Put("Animes/Letra F/C.tar.enc", []byte("five"), dayOf(3))
+	loose := d.Put("loose.txt", []byte("six"), dayOf(3))
+	d.Trash("loose.txt")
 
 	tr, choose := d.list()
 	both := d.untrash(tr, choose(a, older))
-	wantErrs(t, both.Errs, "", "há mais de um A.tar.enc na lixeira, e só um pode voltar")
+	wantErrs(t, both.Errs, "", "there is more than one A.tar.enc in the trash, and only one can come back")
 	u := d.untrash(tr, choose(older, part, loose))
 	if u.Can() != 3 || len(u.Dirs) > 0 || len(u.Along) > 0 {
 		t.Errorf("found %+v", u)
 	}
 	wantErrs(t, u.Run(t.Context(), d.opts), "", "", "")
-	d.want(false, "Animes/Letra F/A.part2.tar.enc três", "Animes/Letra F/A.tar.enc dois", "Animes/Letra F/C.tar.enc cinco", "solto.txt seis")
-	d.want(true, "Animes/Letra F/A.tar.enc um", "Animes/Letra F/dentro/B.tar.enc quatro")
+	d.want(false, "Animes/Letra F/A.part2.tar.enc three", "Animes/Letra F/A.tar.enc two", "Animes/Letra F/C.tar.enc five", "loose.txt six")
+	d.want(true, "Animes/Letra F/A.tar.enc one", "Animes/Letra F/inside/B.tar.enc four")
 	did := d.Did()
-	if slices.Sort(did); !slices.Equal(did, []string{"untrash Animes/Letra F/A.part2.tar.enc", "untrash Animes/Letra F/A.tar.enc", "untrash solto.txt"}) {
+	if slices.Sort(did); !slices.Equal(did, []string{"untrash Animes/Letra F/A.part2.tar.enc", "untrash Animes/Letra F/A.tar.enc", "untrash loose.txt"}) {
 		t.Errorf("Google was told %q", did)
 	}
 
 	// Its place is taken now. And what came back isn't there any more.
 	u = d.untrash(tr, choose(a, older))
-	wantErrs(t, u.Errs, "já há outro A.tar.enc no lugar dele", "não está mais na lixeira")
-	wantErrs(t, u.Run(t.Context(), d.opts), "já há outro A.tar.enc no lugar dele", "não está mais na lixeira")
+	wantErrs(t, u.Errs, "there already is another A.tar.enc in its place", "it isn't in the trash any more")
+	wantErrs(t, u.Run(t.Context(), d.opts), "there already is another A.tar.enc in its place", "it isn't in the trash any more")
 	if did := d.Did(); len(did) > 0 {
 		t.Errorf("Google was told %q", did)
 	}
@@ -132,15 +132,15 @@ func TestUntrash(t *testing.T) {
 // that along. What had been deleted by itself stays.
 func TestUntrashWithItsFolder(t *testing.T) {
 	d := newDriveTest(t)
-	before := d.Put("Animes/Letra F/Antes.tar.enc", []byte("um"), dayOf(1))
-	d.Trash("Animes/Letra F/Antes.tar.enc")
-	a := d.Put("Animes/Letra F/A.tar.enc", []byte("dois"), dayOf(2))
-	d.Put("Animes/Letra F/dentro/B.tar.enc", []byte("três"), dayOf(2))
-	d.Put("Animes/Letra F/dentro/solto.txt", []byte("quatro"), dayOf(2))
-	d.Trash("Animes/Letra F/dentro")
-	c := d.Put("Animes/Letra F/extras/C.tar.enc", []byte("cinco"), dayOf(2))
+	before := d.Put("Animes/Letra F/Before.tar.enc", []byte("one"), dayOf(1))
+	d.Trash("Animes/Letra F/Before.tar.enc")
+	a := d.Put("Animes/Letra F/A.tar.enc", []byte("two"), dayOf(2))
+	d.Put("Animes/Letra F/inside/B.tar.enc", []byte("three"), dayOf(2))
+	d.Put("Animes/Letra F/inside/loose.txt", []byte("four"), dayOf(2))
+	d.Trash("Animes/Letra F/inside")
+	c := d.Put("Animes/Letra F/extras/C.tar.enc", []byte("five"), dayOf(2))
 	d.Trash("Animes/Letra F")
-	d.Put("Animes/Letra G/D.tar.enc", []byte("seis"), dayOf(2))
+	d.Put("Animes/Letra G/D.tar.enc", []byte("six"), dayOf(2))
 	d.Trash("Animes/Letra G/D.tar.enc")
 
 	tr, choose := d.list()
@@ -152,8 +152,8 @@ func TestUntrashWithItsFolder(t *testing.T) {
 		t.Errorf("two of one folder: %v, %q and %q", both.Errs, both.Dirs, relPaths(both.Along))
 	}
 	wantErrs(t, u.Run(t.Context(), d.opts), "")
-	d.want(false, "Animes/Letra F/A.tar.enc dois", "Animes/Letra F/extras/C.tar.enc cinco")
-	d.want(true, "Animes/Letra F/Antes.tar.enc um", "Animes/Letra F/dentro/B.tar.enc três", "Animes/Letra F/dentro/solto.txt quatro", "Animes/Letra G/D.tar.enc seis")
+	d.want(false, "Animes/Letra F/A.tar.enc two", "Animes/Letra F/extras/C.tar.enc five")
+	d.want(true, "Animes/Letra F/Before.tar.enc one", "Animes/Letra F/inside/B.tar.enc three", "Animes/Letra F/inside/loose.txt four", "Animes/Letra G/D.tar.enc six")
 	if did := d.Did(); !slices.Equal(did, []string{"untrash Animes/Letra F"}) {
 		t.Errorf("Google was told %q", did)
 	}
@@ -166,16 +166,16 @@ func TestUntrashWithItsFolder(t *testing.T) {
 		t.Errorf("comes back with it: %q", relPaths(u.Along))
 	}
 	wantErrs(t, u.Run(t.Context(), d.opts), "")
-	if did := d.Did(); !slices.Equal(did, []string{"untrash Animes/Letra F", "untrash Animes/Letra F/Antes.tar.enc"}) {
+	if did := d.Did(); !slices.Equal(did, []string{"untrash Animes/Letra F", "untrash Animes/Letra F/Before.tar.enc"}) {
 		t.Errorf("Google was told %q", did)
 	}
 
 	// With another folder in its place there would be two.
 	d.Trash("Animes/Letra F")
-	d.Put("Animes/Letra F/Novo.tar.enc", []byte("sete"), dayOf(3))
+	d.Put("Animes/Letra F/New.tar.enc", []byte("seven"), dayOf(3))
 	tr, choose = d.list()
 	u = d.untrash(tr, choose(a))
-	wantErrs(t, u.Errs, "a pasta em que estava, Animes/Letra F, também está na lixeira, e já há outra no lugar dela")
+	wantErrs(t, u.Errs, "the folder it was in, Animes/Letra F, is in the trash too, and there already is another in its place")
 	if u.Can() != 0 || len(u.Dirs) > 0 || len(u.Along) > 0 {
 		t.Errorf("found %+v", u)
 	}
@@ -197,7 +197,7 @@ func TestUntrashWithLogFlags(t *testing.T) {
 			t.Setenv(k, v)
 		}
 		name := fmt.Sprintf("Animes/%d.tar.enc", i)
-		id := d.Put(name, []byte("um"), dayOf(1))
+		id := d.Put(name, []byte("one"), dayOf(1))
 		d.Trash(name)
 		opts := d.opts
 		opts.RcloneFlags = slices.Concat(c.flags, d.opts.RcloneFlags)
@@ -215,26 +215,26 @@ func TestUntrashWithLogFlags(t *testing.T) {
 
 func TestUntrashThatFails(t *testing.T) {
 	d := newDriveTest(t)
-	a := d.Put("Animes/A.tar.enc", []byte("um"), dayOf(1))
+	a := d.Put("Animes/A.tar.enc", []byte("one"), dayOf(1))
 	d.Trash("Animes/A.tar.enc")
-	b := d.Put("Animes/B.tar.enc", []byte("dois"), dayOf(1))
+	b := d.Put("Animes/B.tar.enc", []byte("two"), dayOf(1))
 	d.Trash("Animes/B.tar.enc")
 	tr, choose := d.list()
 	d.Deny(a)
-	wantErrs(t, d.untrash(tr, choose(a, b)).Run(t.Context(), d.opts), "o Google respondeu: The user does not have sufficient permissions", "")
-	d.want(false, "Animes/B.tar.enc dois")
-	wantErrs(t, tr.Delete(t.Context(), choose(a), d.opts), "o Google respondeu: The user does not have sufficient permissions")
-	d.want(true, "Animes/A.tar.enc um")
+	wantErrs(t, d.untrash(tr, choose(a, b)).Run(t.Context(), d.opts), "Google answered: The user does not have sufficient permissions", "")
+	d.want(false, "Animes/B.tar.enc two")
+	wantErrs(t, tr.Delete(t.Context(), choose(a), d.opts), "Google answered: The user does not have sufficient permissions")
+	d.want(true, "Animes/A.tar.enc one")
 
 	// rclone may say that all went well when it didn't.
 	dry := d.opts
 	dry.RcloneFlags = append(slices.Clone(dry.RcloneFlags), "--dry-run")
-	wantErrs(t, tr.Delete(t.Context(), choose(a), dry), "o Google não deixou apagar")
+	wantErrs(t, tr.Delete(t.Context(), choose(a), dry), "Google didn't allow the deletion")
 	u, err := tr.FindUntrash(t.Context(), choose(a), dry)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantErrs(t, u.Run(t.Context(), dry), "o rclone não achou na lixeira tudo o que tinha de voltar")
+	wantErrs(t, u.Run(t.Context(), dry), "rclone didn't find in the trash all that had to come back")
 
 	// Without an answer nothing is known, so nothing is done.
 	d.Did()
@@ -247,7 +247,7 @@ func TestUntrashThatFails(t *testing.T) {
 
 	// Nor by a rclone from before there was a way to ask.
 	old := archive.DeleteOptions{RcloneBin: fakeRclone(t, `echo '2026/12/23 10:00:00 NOTICE: Failed to backend: command "query" failed: command not found' >&2; exit 1`)}
-	if _, err := tr.FindUntrash(t.Context(), choose(a), old); err == nil || !strings.Contains(err.Error(), "antigo demais") {
+	if _, err := tr.FindUntrash(t.Context(), choose(a), old); err == nil || !strings.Contains(err.Error(), "too old") {
 		t.Errorf("an old rclone: %v", err)
 	}
 	if did := d.Did(); len(did) > 0 {
@@ -265,33 +265,33 @@ func TestDeleteOfTheTrash(t *testing.T) {
 		d.Trash(p)
 		return id
 	}
-	a := at("Animes/A.tar.enc", "um", 1)
-	at("Animes/A.tar.enc", "dois", 1)                 // of another size
-	at("Animes/A.tar.enc", "eu", 2)                   // of another date
-	at("Animes/dentro/A.tar.enc", "um", 1)            // of another folder
-	d.Put("Animes/A.tar.enc", []byte("um"), dayOf(1)) // out of the trash
-	o := at(odd, "três", 1)
-	at("Animes/xx y zz .tar.enc", "três", 1)
-	in := d.Put("Animes/Letra F/B.tar.enc", []byte("quatro"), dayOf(1))
-	d.Put("Animes/Letra F/C.tar.enc", []byte("cinco"), dayOf(1))
+	a := at("Animes/A.tar.enc", "one", 1)
+	at("Animes/A.tar.enc", "seven", 1)                 // of another size
+	at("Animes/A.tar.enc", "own", 2)                   // of another date
+	at("Animes/inside/A.tar.enc", "one", 1)            // of another folder
+	d.Put("Animes/A.tar.enc", []byte("one"), dayOf(1)) // out of the trash
+	o := at(odd, "three", 1)
+	at("Animes/xx y zz .tar.enc", "three", 1)
+	in := d.Put("Animes/Letra F/B.tar.enc", []byte("four"), dayOf(1))
+	d.Put("Animes/Letra F/C.tar.enc", []byte("five"), dayOf(1))
 	d.Trash("Animes/Letra F")
 	d.Did()
 
 	tr, choose := d.list()
 	wantErrs(t, tr.Delete(t.Context(), choose(a, o, in), d.opts), "", "", "")
-	d.want(false, "Animes/A.tar.enc um")
-	d.want(true, "Animes/A.tar.enc dois", "Animes/A.tar.enc eu", "Animes/Letra F/C.tar.enc cinco", "Animes/dentro/A.tar.enc um", "Animes/xx y zz .tar.enc três")
+	d.want(false, "Animes/A.tar.enc one")
+	d.want(true, "Animes/A.tar.enc own", "Animes/A.tar.enc seven", "Animes/Letra F/C.tar.enc five", "Animes/inside/A.tar.enc one", "Animes/xx y zz .tar.enc three")
 	did := d.Did()
 	if slices.Sort(did); !slices.Equal(did, []string{"delete Animes/A.tar.enc", "delete Animes/Letra F/B.tar.enc", "delete " + odd}) {
 		t.Errorf("Google was told %q", did)
 	}
-	wantErrs(t, tr.Delete(t.Context(), choose(a), d.opts), "não está mais na lixeira")
+	wantErrs(t, tr.Delete(t.Context(), choose(a), d.opts), "it isn't in the trash any more")
 
 	// rclone couldn't tell these from each other.
-	same := at("Animes/S.tar.enc", "seis", 3)
-	twin := at("Animes/S.tar.enc", "sete", 3)
+	same := at("Animes/S.tar.enc", "six", 3)
+	twin := at("Animes/S.tar.enc", "ten", 3)
 	tr, choose = d.list()
-	wantErrs(t, tr.Delete(t.Context(), choose(same), d.opts), "há outro S.tar.enc igual na lixeira")
+	wantErrs(t, tr.Delete(t.Context(), choose(same), d.opts), "there is another S.tar.enc just like it in the trash")
 	if did := d.Did(); len(did) > 0 {
 		t.Errorf("Google was told %q", did)
 	}
@@ -301,18 +301,18 @@ func TestDeleteOfTheTrash(t *testing.T) {
 // One that was brought back meanwhile, from another device, isn't deleted.
 func TestDeleteOfWhatLeftTheTrash(t *testing.T) {
 	d := newDriveTest(t)
-	a := d.Put("Animes/A.tar.enc", []byte("um"), dayOf(1))
+	a := d.Put("Animes/A.tar.enc", []byte("one"), dayOf(1))
 	d.Trash("Animes/A.tar.enc")
 	tr, choose := d.list()
 	files := choose(a)
 	wantErrs(t, d.untrash(tr, files).Run(t.Context(), d.opts), "")
-	wantErrs(t, tr.Delete(t.Context(), files, d.opts), "não está mais na lixeira")
-	d.want(false, "Animes/A.tar.enc um")
+	wantErrs(t, tr.Delete(t.Context(), files, d.opts), "it isn't in the trash any more")
+	d.want(false, "Animes/A.tar.enc one")
 
 	// Something else is being done to it.
 	d.Trash("Animes/A.tar.enc")
 	unlock, _ := archive.TryLockContainer(drivetest.Remote + "Animes/A.tar.enc")
 	defer unlock()
-	wantErrs(t, d.untrash(tr, files).Run(t.Context(), d.opts), "A.tar.enc está sendo enviado ou movido agora")
-	d.want(true, "Animes/A.tar.enc um")
+	wantErrs(t, d.untrash(tr, files).Run(t.Context(), d.opts), "A.tar.enc is being sent or moved now")
+	d.want(true, "Animes/A.tar.enc one")
 }

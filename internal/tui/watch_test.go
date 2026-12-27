@@ -63,7 +63,7 @@ func TestContinueWatchingWindow(t *testing.T) {
 	m.malRaw[0].ListStatus.NumEpisodesWatched = 5
 	m.rematchMAL()
 	keys(m, "W")
-	if v := flat(m); strings.Contains(v, "não sei a que entrada") {
+	if v := flat(m); strings.Contains(v, "I can't tell which entry") {
 		t.Errorf("MAL has them all:\n%s", v)
 	}
 	m.modal = ModalNone
@@ -74,7 +74,7 @@ func TestContinueWatchingWindow(t *testing.T) {
 
 	keys(m, "W")
 	view := screen(m)
-	for _, want := range []string{"Continuar assistindo", "Sousou no Frieren", "Próximo: ep 6 · há 2 h", "4 → 5 de", "Parou no ep 1, aos 12 de", "há 2"} {
+	for _, want := range []string{"Continue watching", "Sousou no Frieren", "Next: ep 6 · 2 h ago", "4 → 5 of", "Stopped at ep 1, at 12 of", "2"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("no %q in\n%s", want, view)
 		}
@@ -84,7 +84,7 @@ func TestContinueWatchingWindow(t *testing.T) {
 	if len(sent) != 1 || sent[0] != "PUT /anime/52991/my_list_status num_watched_episodes=5&status=watching" {
 		t.Errorf("sent to MAL: %q", sent)
 	}
-	if p := m.watch.Pending(); len(p) != 0 || strings.Contains(screen(m), "4 → 5") || !strings.Contains(m.statusMsg, "MAL atualizado") {
+	if p := m.watch.Pending(); len(p) != 0 || strings.Count(flat(m), "4 → 5") > 1 || !strings.Contains(m.statusMsg, "MAL updated") {
 		t.Errorf("after MAL: pending %+v, toast %q\n%s", p, m.statusMsg, screen(m))
 	}
 	if m.malRaw[0].ListStatus.NumEpisodesWatched != 5 {
@@ -123,7 +123,7 @@ func TestToastWhenAnEpisodeEnds(t *testing.T) {
 	m := muxTestModel(t, 42, 30)
 	m.watch = newWatch(t, nil)
 	m.handleWatchEvent(watch.Event{Finished: true, Episode: watch.Episode{Anime: "Akira", Number: "3"}})
-	if m.statusMsg != "Assistido: Akira ep 3" {
+	if m.statusMsg != "Watched: Akira ep 3" {
 		t.Errorf("toast %q", m.statusMsg)
 	}
 }

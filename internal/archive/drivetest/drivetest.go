@@ -66,7 +66,7 @@ type File struct {
 // nothing else of the internet. RcloneFlags is what they need.
 func Serve(t testing.TB) (d *Drive, rcloneFlags []string) {
 	t.Helper()
-	d = &Drive{t: t, files: []*File{{ID: "root", Name: "Meu Drive", Dir: true}}, deny: make(map[string]bool), coming: make(map[string]*File)}
+	d = &Drive{t: t, files: []*File{{ID: "root", Name: "My Drive", Dir: true}}, deny: make(map[string]bool), coming: make(map[string]*File)}
 	dir := t.TempDir()
 	cert, authority := certificate(t)
 	ca, conf := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "rclone.conf")
@@ -74,7 +74,7 @@ func Serve(t testing.TB) (d *Drive, rcloneFlags []string) {
 	if err := os.WriteFile(ca, authority, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(conf, []byte("[gd]\ntype = drive\nscope = drive\ntoken = "+token+"\n[apelido]\ntype = alias\nremote = gd:\n"), 0o600); err != nil {
+	if err := os.WriteFile(conf, []byte("[gd]\ntype = drive\nscope = drive\ntoken = "+token+"\n[nickname]\ntype = alias\nremote = gd:\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -84,7 +84,7 @@ func Serve(t testing.TB) (d *Drive, rcloneFlags []string) {
 	go func() { _ = google.Serve(conns) }()
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodConnect || !strings.HasSuffix(r.URL.Hostname(), "googleapis.com") {
-			http.Error(w, "não há internet aqui", http.StatusBadGateway)
+			http.Error(w, "there is no internet here", http.StatusBadGateway)
 			return
 		}
 		conn, _, err := http.NewResponseController(w).Hijack()

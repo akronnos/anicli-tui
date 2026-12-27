@@ -79,7 +79,7 @@ func (p *playTest) quiet(d time.Duration) {
 	})
 }
 
-const passing = " · não cabe inteiro: o que já passou é apagado"
+const passing = " · it doesn't fit whole: what was played is deleted"
 
 // An episode that is larger than the disk is played to its end, and once more
 // from anywhere, without ever filling the disk.
@@ -135,7 +135,7 @@ func TestPlayingWhatIsLargerThanTheDisk(t *testing.T) {
 	} else {
 		t.Logf("up to %d bytes on a disk of %d", n, d.size.Load())
 	}
-	if s := p.Status(); strings.Contains(s, "cabe") || strings.Contains(s, "cheio") || p.Trouble() != "" {
+	if s := p.Status(); strings.Contains(s, "fits") || strings.Contains(s, "full") || p.Trouble() != "" {
 		t.Errorf("with one that fits: %s (trouble: %q)", s, p.Trouble())
 	}
 }
@@ -379,13 +379,15 @@ func TestAStretchOnADiskThatFillsUp(t *testing.T) {
 
 	d.size.Store(left + 2*mib) // that is less than lets one be played
 	p.until("it takes next to nothing", func() bool { return d.taken("") <= 2*mib })
-	p.until("it says so", func() bool { return strings.HasSuffix(p.Status(), " · disco quase cheio: só vem o trecho que toca") })
+	p.until("it says so", func() bool {
+		return strings.HasSuffix(p.Status(), " · disk nearly full: only the stretch being played is fetched")
+	})
 	p.next(r, 0, 35*mib, 5*mib)
 
 	d.size.Store(0)
-	const full = "disco quase cheio: só toca o que já baixou. Falta baixar "
+	const full = "disk nearly full: only what was downloaded plays. "
 	p.until("nothing more comes", func() bool { return strings.HasPrefix(p.Trouble(), full) })
-	if s := p.Status(); strings.Contains(s, "cabe") || strings.Contains(s, "cheio") {
+	if s := p.Status(); strings.Contains(s, "fits") || strings.Contains(s, "full") {
 		t.Errorf("both say it: %s", s)
 	}
 	got, err := io.ReadAll(r)
@@ -398,7 +400,7 @@ func TestAStretchOnADiskThatFillsUp(t *testing.T) {
 	if f.Has(5*mib, 20*mib) {
 		t.Error("what was played came again")
 	}
-	if s := p.Status(); strings.Contains(s, "cabe") || strings.Contains(s, "cheio") || p.Trouble() != "" {
+	if s := p.Status(); strings.Contains(s, "fits") || strings.Contains(s, "full") || p.Trouble() != "" {
 		t.Errorf("with room: %s (trouble: %q)", s, p.Trouble())
 	}
 	p.from(r, 0, 3*mib, 40*mib) // now all of it fits
@@ -437,7 +439,7 @@ func TestAStretchThatReachesTheEnd(t *testing.T) {
 	if n := first.BytesCompleted(); n != had {
 		t.Errorf("%d bytes are there of the first one, after %d", n, had)
 	}
-	if s := p.Status(); strings.Contains(s, "cabe") || strings.Contains(s, "cheio") || p.Trouble() != "" {
+	if s := p.Status(); strings.Contains(s, "fits") || strings.Contains(s, "full") || p.Trouble() != "" {
 		t.Errorf("with all of it there: %s (trouble: %q)", s, p.Trouble())
 	}
 }
@@ -446,15 +448,15 @@ func TestAStretchThatReachesTheEnd(t *testing.T) {
 func TestPlayingNeedsRoomForAStretch(t *testing.T) {
 	d, p := openStretch(t, 60*mib, mib)
 	d.size.Store(left + 3*mib - 1)
-	const enough = ". Com 7.0 MiB livres já tocaria, apagando o que passou"
-	if w, err := p.CheckRoom(p.Files); err != nil || w != "ep01.mkv não cabe em "+d.dir+": são 60.0 MiB e há 7.0 MiB livres"+enough {
+	const enough = ". With 7.0 MiB free it would play, deleting what was watched"
+	if w, err := p.CheckRoom(p.Files); err != nil || w != "ep01.mkv doesn't fit in "+d.dir+": it takes 60.0 MiB, and there are 7.0 MiB free"+enough {
 		t.Errorf("before playing: %q, %v", w, err)
 	}
 	if _, err := p.CheckRoom(p.Files[:1]); err == nil || !strings.HasSuffix(err.Error(), enough) {
 		t.Errorf("before playing it alone: %v", err)
 	}
 	var full *transfer.NoRoomError
-	if _, err := p.Files[0].Open(p.ctx); !errors.As(err, &full) || err.Error() != "ep01.mkv não cabe em "+d.dir+": são 60.0 MiB e há 7.0 MiB livres"+enough {
+	if _, err := p.Files[0].Open(p.ctx); !errors.As(err, &full) || err.Error() != "ep01.mkv doesn't fit in "+d.dir+": it takes 60.0 MiB, and there are 7.0 MiB free"+enough {
 		t.Fatalf("opened with %v", err)
 	}
 	p.play(1) // it is deleted for the first, which then fits
@@ -462,7 +464,7 @@ func TestPlayingNeedsRoomForAStretch(t *testing.T) {
 	if err == nil {
 		t.Fatal("there is no room for it, whatever is deleted")
 	}
-	if !strings.HasSuffix(err.Error(), " livres, mais 1.0 MiB dos outros arquivos"+enough) {
+	if !strings.HasSuffix(err.Error(), " free, plus 1.0 MiB of the other files"+enough) {
 		t.Errorf("with something to delete: %v", err)
 	}
 	d.size.Store(left + 3*mib)

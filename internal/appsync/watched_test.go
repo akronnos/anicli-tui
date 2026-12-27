@@ -164,10 +164,10 @@ func TestWatchedIsAddedUp(t *testing.T) {
 
 	s.saw(pc, 1, 24)
 	s.saw(pc, 2, 12)
-	if rep := s.sync(pc, appsync.ModeStatus, "push episódios: 2 deste"); rep.Pushed || len(s.bundle().Sums[appsync.KindWatched]) != 0 {
+	if rep := s.sync(pc, appsync.ModeStatus, "push episodes: 2 from this one"); rep.Pushed || len(s.bundle().Sums[appsync.KindWatched]) != 0 {
 		t.Error("a look at it sent something")
 	}
-	if rep := s.sync(pc, appsync.ModeMerge, "push episódios: 2 deste"); !rep.Pushed || rep.Pulled {
+	if rep := s.sync(pc, appsync.ModeMerge, "push episodes: 2 from this one"); !rep.Pushed || rep.Pulled {
 		t.Errorf("sent %v, received %v", rep.Pushed, rep.Pulled)
 	}
 	s.wantRemote("1 2@12")
@@ -175,7 +175,7 @@ func TestWatchedIsAddedUp(t *testing.T) {
 	// The phone went on, and only takes what it doesn't have.
 	s.saw(phone, 2, 20)
 	s.saw(phone, 3, 5)
-	if rep := s.sync(phone, appsync.ModePull, "pull episódios: 1 de outros dispositivos"); rep.Pushed || !rep.Pulled {
+	if rep := s.sync(phone, appsync.ModePull, "pull episodes: 1 from other devices"); rep.Pushed || !rep.Pulled {
 		t.Errorf("sent %v, received %v", rep.Pushed, rep.Pulled)
 	}
 	s.want(phone, "1 2@20 3@5")
@@ -185,22 +185,22 @@ func TestWatchedIsAddedUp(t *testing.T) {
 
 	// Only sent, even by force: what the others know stays there, and this
 	// one isn't told.
-	s.sync(phone, appsync.ModePush, "push episódios: 2 deste")
+	s.sync(phone, appsync.ModePush, "push episodes: 2 from this one")
 	s.wantRemote("1 2@20 3@5")
 	s.saw(pc, 4, 24)
-	if rep := s.sync(pc, appsync.ModePush, "push episódios: 1 deste", force); rep.Pulled {
+	if rep := s.sync(pc, appsync.ModePush, "push episodes: 1 from this one", force); rep.Pulled {
 		t.Error("a push changed this device")
 	}
 	s.want(pc, "1 2@12 4")
 	s.wantRemote("1 2@20 3@5 4")
 
-	s.sync(pc, appsync.ModeMerge, "pull episódios: 2 de outros dispositivos")
+	s.sync(pc, appsync.ModeMerge, "pull episodes: 2 from other devices")
 	s.want(pc, "1 2@20 3@5 4")
 	s.saw(phone, 5, 24)
-	if rep := s.sync(phone, appsync.ModeMerge, "merge episódios: 1 de outros dispositivos, 1 deste"); !rep.Pushed || !rep.Pulled {
+	if rep := s.sync(phone, appsync.ModeMerge, "merge episodes: 1 from other devices, 1 from this one"); !rep.Pushed || !rep.Pulled {
 		t.Errorf("sent %v, received %v", rep.Pushed, rep.Pulled)
 	}
-	s.sync(pc, appsync.ModeMerge, "pull episódios: 1 de outros dispositivos")
+	s.sync(pc, appsync.ModeMerge, "pull episodes: 1 from other devices")
 	for _, dev := range []string{pc, phone} {
 		s.want(dev, "1 2@20 3@5 4 5")
 		if rep := s.sync(dev, appsync.ModeMerge, "same"); rep.Pushed || rep.Pulled {
@@ -226,7 +226,7 @@ func TestWatchedLeftOutOfTheSync(t *testing.T) {
 	s := &synced{t: t, folder: t.TempDir(), at: time.Date(2026, 12, 20, 20, 0, 0, 0, time.UTC)}
 	pc := s.device()
 	s.saw(pc, 1, 24)
-	s.sync(pc, appsync.ModeMerge, "push episódios: 1 deste")
+	s.sync(pc, appsync.ModeMerge, "push episodes: 1 from this one")
 
 	// Left out, the remote keeps what it has.
 	s.saw(pc, 2, 24)
@@ -236,7 +236,7 @@ func TestWatchedLeftOutOfTheSync(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	list("ver")
+	list("see")
 	if rep := s.sync(pc, appsync.ModeMerge, "", noWatched); !rep.Pushed || len(s.bundle().Lists) != 1 {
 		t.Error("the list wasn't sent")
 	}
@@ -254,9 +254,9 @@ func TestWatchedLeftOutOfTheSync(t *testing.T) {
 	s.wantRemote("1")
 
 	// Alone, it touches nothing else.
-	list("depois")
+	list("after")
 	only := func(o *appsync.Options) { o.IncludeLists, o.IncludeSettings, o.IncludeSessions = false, false, false }
-	if rep := s.sync(pc, appsync.ModeMerge, "push episódios: 1 deste", only); len(rep.Items) != 1 || len(s.bundle().Lists) != 1 || s.bundle().Settings == nil {
+	if rep := s.sync(pc, appsync.ModeMerge, "push episodes: 1 from this one", only); len(rep.Items) != 1 || len(s.bundle().Lists) != 1 || s.bundle().Settings == nil {
 		t.Errorf("synced %+v", rep.Items)
 	}
 	s.wantRemote("1 2")
@@ -265,14 +265,14 @@ func TestWatchedLeftOutOfTheSync(t *testing.T) {
 	s.change(func(b *appsync.Bundle) { delete(b.Sums, appsync.KindWatched) })
 	s.sync(pc, appsync.ModePull, "same", force)
 	s.want(pc, "1 2")
-	s.sync(pc, appsync.ModeMerge, "push episódios: 2 deste")
+	s.sync(pc, appsync.ModeMerge, "push episodes: 2 from this one")
 	s.wantRemote("1 2")
 
 	// What can't be read stops the sync before it changes anything, and is
 	// replaced by force.
 	s.change(func(b *appsync.Bundle) { b.Sums[appsync.KindWatched] = []byte("{") })
 	for _, mode := range []appsync.Mode{appsync.ModeMerge, appsync.ModePush, appsync.ModePull} {
-		if _, err := s.run(pc, mode); err == nil || !strings.Contains(err.Error(), "ilegível") || !strings.Contains(err.Error(), "--no-watched") {
+		if _, err := s.run(pc, mode); err == nil || !strings.Contains(err.Error(), "can't be read") || !strings.Contains(err.Error(), "--no-watched") {
 			t.Errorf("%s: %v", mode, err)
 		}
 	}
@@ -284,6 +284,6 @@ func TestWatchedLeftOutOfTheSync(t *testing.T) {
 		t.Errorf("the remote has %q", s.bundle().Sums[appsync.KindWatched])
 	}
 	s.sync(pc, appsync.ModeMerge, "", noWatched)
-	s.sync(pc, appsync.ModePush, "push episódios: 2 deste", force)
+	s.sync(pc, appsync.ModePush, "push episodes: 2 from this one", force)
 	s.wantRemote("1 2")
 }

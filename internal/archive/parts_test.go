@@ -19,7 +19,7 @@ import (
 	"anicli-tui/internal/transfer"
 )
 
-const partsPass = "partes"
+const partsPass = "parts"
 
 // partsRemote is a remote folder backed by a local one.
 type partsRemote struct {
@@ -30,7 +30,7 @@ type partsRemote struct {
 func newPartsRemote(t *testing.T, prefix string) partsRemote {
 	t.Helper()
 	if _, err := exec.LookPath("rclone"); err != nil {
-		t.Skip("rclone indisponível")
+		t.Skip("rclone isn't available")
 	}
 	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
 	dir := t.TempDir()
@@ -126,12 +126,12 @@ func sameTree(got, want map[string]string) bool {
 }
 
 func TestUploadAddsWhatAContainerLacks(t *testing.T) {
-	long := strings.Repeat("episódio três ", 40_000)
+	long := strings.Repeat("episode three ", 40_000)
 	for _, prefix := range []string{"", ":local:"} {
 		t.Run("remote "+prefix, func(t *testing.T) {
 			ctx := context.Background()
 			r := newPartsRemote(t, prefix)
-			first := r.mustUpload(t, map[string]string{"S1/ep01.mkv": "um", "S1/ep02.mkv": "dois"}, archive.IfExistsAdd)
+			first := r.mustUpload(t, map[string]string{"S1/ep01.mkv": "one", "S1/ep02.mkv": "two"}, archive.IfExistsAdd)
 			if first.AddedTo != "" || first.RemoteTarget != r.target() {
 				t.Fatalf("first upload = %+v", first)
 			}
@@ -141,17 +141,17 @@ func TestUploadAddsWhatAContainerLacks(t *testing.T) {
 			}
 
 			// ep01 is not there any more, ep02 is another version, ep03 is new.
-			res := r.mustUpload(t, map[string]string{"S1/ep02.mkv": "dois, versão 2", "S1/ep03.mkv": long}, archive.IfExistsAdd)
+			res := r.mustUpload(t, map[string]string{"S1/ep02.mkv": "two, version 2", "S1/ep03.mkv": long}, archive.IfExistsAdd)
 			if res.AddedTo != r.target() || res.ContainerName != "Show.part2.tar.enc" || res.FilesCount != 2 || res.FilesPresent != 0 || res.Skipped {
 				t.Fatalf("second upload = %+v", res)
 			}
-			want := map[string]string{"S1/ep01.mkv": "um", "S1/ep02.mkv": "dois, versão 2", "S1/ep03.mkv": long}
+			want := map[string]string{"S1/ep01.mkv": "one", "S1/ep02.mkv": "two, version 2", "S1/ep03.mkv": long}
 
 			// Everything there: nothing is sent.
 			if res := r.mustUpload(t, want, archive.IfExistsAdd); !res.Skipped || res.AddedTo != r.target() || res.FilesPresent != 3 {
 				t.Fatalf("upload of what is there = %+v", res)
 			}
-			want["S1/ep04.mkv"] = "quatro"
+			want["S1/ep04.mkv"] = "four"
 			if res := r.mustUpload(t, want, archive.IfExistsAdd); res.ContainerName != "Show.part3.tar.enc" || res.FilesCount != 1 || res.FilesPresent != 3 {
 				t.Fatalf("third upload = %+v", res)
 			}
@@ -198,7 +198,7 @@ func TestUploadAddsWhatAContainerLacks(t *testing.T) {
 			if _, err := archive.Restore(ctx, r.target(), archive.RestoreOptions{DestDir: dest, Password: partsPass, SelectPaths: []string{"Show/S1/ep01.mkv", "Show/S1/ep03.mkv", "Show/S1/ep04.mkv"}}); err != nil {
 				t.Fatal(err)
 			}
-			if got := readTree(t, dest); !sameTree(got, map[string]string{"S1/ep01.mkv": "um", "S1/ep03.mkv": long, "S1/ep04.mkv": "quatro"}) {
+			if got := readTree(t, dest); !sameTree(got, map[string]string{"S1/ep01.mkv": "one", "S1/ep03.mkv": long, "S1/ep04.mkv": "four"}) {
 				t.Errorf("partial restore gave %d files", len(got))
 			}
 
@@ -228,7 +228,7 @@ func TestUploadAddsWhatAContainerLacks(t *testing.T) {
 // Covers that a container lacks don't make a part of it by themselves.
 func TestCoversWaitForSomethingToGoWith(t *testing.T) {
 	r := newPartsRemote(t, "")
-	files := map[string]string{"Season 1/ep01.mkv": "um", "Season 2/ep01.mkv": "dois"}
+	files := map[string]string{"Season 1/ep01.mkv": "one", "Season 2/ep01.mkv": "two"}
 	r.mustUpload(t, files, archive.IfExistsAdd)
 	send := func(ifExists archive.IfExists) (transfer.StreamResult, transfer.Snapshot) {
 		t.Helper()
@@ -245,14 +245,14 @@ func TestCoversWaitForSomethingToGoWith(t *testing.T) {
 		return res, opts.Tracker.Snapshot()
 	}
 	res, snap := send(archive.IfExistsAdd)
-	if !res.Skipped || res.FilesPresent != 2 || res.CoversLeft != 2 || snap.Message != "Nada a enviar: Show.tar.enc já tem os 2 arquivo(s), e 2 capa(s) nova(s) vão quando houver mais o que enviar" {
+	if !res.Skipped || res.FilesPresent != 2 || res.CoversLeft != 2 || snap.Message != "Nothing to send: Show.tar.enc already has the 2 file(s), and 2 new cover(s) go once there is something else to send" {
 		t.Errorf("sent %+v: %s", res, snap.Message)
 	}
 	if got := r.files(t); !slices.Equal(got, []string{"Show.tar.enc"}) {
 		t.Errorf("remote has %q", got)
 	}
 
-	files["Season 2/ep02.mkv"] = "três"
+	files["Season 2/ep02.mkv"] = "three"
 	if res, _ := send(archive.IfExistsAdd); res.FilesCount != 3 || res.FilesPresent != 2 {
 		t.Errorf("sent %+v", res)
 	}
@@ -268,17 +268,17 @@ func TestCoversWaitForSomethingToGoWith(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("container has %q", got)
 	}
-	if res, snap := send(archive.IfExistsAdd); !res.Skipped || res.CoversLeft != 0 || snap.Message != "Nada a enviar: Show.tar.enc já tem os 5 arquivo(s)" {
+	if res, snap := send(archive.IfExistsAdd); !res.Skipped || res.CoversLeft != 0 || snap.Message != "Nothing to send: Show.tar.enc already has the 5 file(s)" {
 		t.Errorf("sent %+v: %s", res, snap.Message)
 	}
 }
 
 func TestUploadReplacesOrSkipsAContainer(t *testing.T) {
 	r := newPartsRemote(t, "")
-	r.mustUpload(t, map[string]string{"ep01.mkv": "um"}, archive.IfExistsAdd)
-	r.mustUpload(t, map[string]string{"ep02.mkv": "dois"}, archive.IfExistsAdd)
+	r.mustUpload(t, map[string]string{"ep01.mkv": "one"}, archive.IfExistsAdd)
+	r.mustUpload(t, map[string]string{"ep02.mkv": "two"}, archive.IfExistsAdd)
 
-	if res := r.mustUpload(t, map[string]string{"ep03.mkv": "três"}, archive.IfExistsSkip); !res.Skipped || res.AddedTo != "" || res.RemoteTarget != r.target() {
+	if res := r.mustUpload(t, map[string]string{"ep03.mkv": "three"}, archive.IfExistsSkip); !res.Skipped || res.AddedTo != "" || res.RemoteTarget != r.target() {
 		t.Fatalf("skip = %+v", res)
 	}
 	if idx := r.peek(t); idx.TotalFiles != 2 {
@@ -286,7 +286,7 @@ func TestUploadReplacesOrSkipsAContainer(t *testing.T) {
 	}
 
 	// The parts go too, or they would come back over the new files.
-	if res := r.mustUpload(t, map[string]string{"ep02.mkv": "dois de novo"}, archive.IfExistsReplace); res.Skipped || res.AddedTo != "" {
+	if res := r.mustUpload(t, map[string]string{"ep02.mkv": "two again"}, archive.IfExistsReplace); res.Skipped || res.AddedTo != "" {
 		t.Fatalf("replace = %+v", res)
 	}
 	if got := r.files(t); !slices.Equal(got, []string{"Show.tar.enc"}) {
@@ -296,7 +296,7 @@ func TestUploadReplacesOrSkipsAContainer(t *testing.T) {
 	if _, err := archive.Restore(context.Background(), r.target(), archive.RestoreOptions{DestDir: dest, Password: partsPass}); err != nil {
 		t.Fatal(err)
 	}
-	if got := readTree(t, dest); !sameTree(got, map[string]string{"ep02.mkv": "dois de novo"}) {
+	if got := readTree(t, dest); !sameTree(got, map[string]string{"ep02.mkv": "two again"}) {
 		t.Errorf("replaced container holds %q", got)
 	}
 }
@@ -305,8 +305,8 @@ func TestUploadReplacesOrSkipsAContainer(t *testing.T) {
 // around it unreadable, and what it held counts as missing.
 func TestDamagedPartIsLeftOut(t *testing.T) {
 	r := newPartsRemote(t, "")
-	r.mustUpload(t, map[string]string{"ep01.mkv": "um"}, archive.IfExistsAdd)
-	r.mustUpload(t, map[string]string{"ep02.mkv": strings.Repeat("dois", 5000)}, archive.IfExistsAdd)
+	r.mustUpload(t, map[string]string{"ep01.mkv": "one"}, archive.IfExistsAdd)
+	r.mustUpload(t, map[string]string{"ep02.mkv": strings.Repeat("two", 5000)}, archive.IfExistsAdd)
 	part := filepath.Join(r.dir, "Show.part2.tar.enc")
 	data, err := os.ReadFile(part)
 	if err != nil {
@@ -321,7 +321,7 @@ func TestDamagedPartIsLeftOut(t *testing.T) {
 			t.Errorf("cut to %d: %d files, warnings %q", cut, idx.TotalFiles, idx.Warnings)
 		}
 	}
-	res := r.mustUpload(t, map[string]string{"ep01.mkv": "um", "ep02.mkv": strings.Repeat("dois", 5000)}, archive.IfExistsAdd)
+	res := r.mustUpload(t, map[string]string{"ep01.mkv": "one", "ep02.mkv": strings.Repeat("two", 5000)}, archive.IfExistsAdd)
 	if res.ContainerName != "Show.part3.tar.enc" || res.FilesCount != 1 {
 		t.Errorf("upload after the damage = %+v", res)
 	}
@@ -332,11 +332,11 @@ func TestDamagedPartIsLeftOut(t *testing.T) {
 
 func TestUploadLeavesAContainerItCantReadAlone(t *testing.T) {
 	r := newPartsRemote(t, "")
-	r.mustUpload(t, map[string]string{"ep01.mkv": "um"}, archive.IfExistsAdd)
+	r.mustUpload(t, map[string]string{"ep01.mkv": "one"}, archive.IfExistsAdd)
 	before, _ := os.ReadFile(filepath.Join(r.dir, "Show.tar.enc"))
 
-	r.opts.Password = "outra"
-	if _, err := r.upload(t, map[string]string{"ep02.mkv": "dois"}, archive.IfExistsAdd); err == nil || !strings.Contains(err.Error(), "não abre com esta senha") {
+	r.opts.Password = "another"
+	if _, err := r.upload(t, map[string]string{"ep02.mkv": "two"}, archive.IfExistsAdd); err == nil || !strings.Contains(err.Error(), "can't be opened with this password") {
 		t.Errorf("with another password: %v", err)
 	}
 	r.opts.Password = partsPass
@@ -350,7 +350,7 @@ func TestUploadLeavesAContainerItCantReadAlone(t *testing.T) {
 	}
 	r.opts.RcloneBin = fake
 	for _, policy := range []archive.IfExists{archive.IfExistsAdd, archive.IfExistsReplace, archive.IfExistsSkip} {
-		if _, err := r.upload(t, map[string]string{"ep02.mkv": "dois"}, policy); err == nil || !strings.Contains(err.Error(), "não deu para ver o que já existe") {
+		if _, err := r.upload(t, map[string]string{"ep02.mkv": "two"}, policy); err == nil || !strings.Contains(err.Error(), "couldn't see what is already in") {
 			t.Errorf("%s with rclone failing: %v", policy, err)
 		}
 	}
@@ -368,7 +368,7 @@ func TestSimultaneousUploadsAreAllKept(t *testing.T) {
 	const n = 4
 	plans := make([]paths.Plan, n)
 	for i := range plans {
-		plans[i] = planOf(t, map[string]string{fmt.Sprintf("ep%02d.mkv", i): fmt.Sprint("episódio ", i)})
+		plans[i] = planOf(t, map[string]string{fmt.Sprintf("ep%02d.mkv", i): fmt.Sprint("episode ", i)})
 	}
 	errs := make([]error, n)
 	var wg sync.WaitGroup
@@ -400,10 +400,10 @@ func TestUploadFindsContainersFromEarlierVersions(t *testing.T) {
 			r.opts.Flat = false
 			r.opts.RcloneFlags = []string{"--config", conf}
 			existing := filepath.Join(r.dir, filepath.FromSlash(rel))
-			buildTestArchiveFile(t, existing, partsPass, map[string][]byte{"No Game No Life/ep01.mkv": []byte("um")}, []string{"No Game No Life/ep01.mkv"})
+			buildTestArchiveFile(t, existing, partsPass, map[string][]byte{"No Game No Life/ep01.mkv": []byte("one")}, []string{"No Game No Life/ep01.mkv"})
 
 			src := filepath.Join(t.TempDir(), "No Game No Life")
-			for name, data := range map[string]string{"ep01.mkv": "um", "ep02.mkv": "dois"} {
+			for name, data := range map[string]string{"ep01.mkv": "one", "ep02.mkv": "two"} {
 				if err := os.MkdirAll(src, 0o755); err != nil {
 					t.Fatal(err)
 				}
@@ -434,19 +434,19 @@ func TestUploadFindsContainersFromEarlierVersions(t *testing.T) {
 func TestRenameRemoteTakesThePartsAlong(t *testing.T) {
 	ctx := context.Background()
 	r := newPartsRemote(t, "")
-	r.mustUpload(t, map[string]string{"ep01.mkv": "um"}, archive.IfExistsAdd)
-	r.mustUpload(t, map[string]string{"ep02.mkv": "dois"}, archive.IfExistsAdd)
+	r.mustUpload(t, map[string]string{"ep01.mkv": "one"}, archive.IfExistsAdd)
+	r.mustUpload(t, map[string]string{"ep02.mkv": "two"}, archive.IfExistsAdd)
 
-	if err := archive.RenameRemote(ctx, r.target(), r.dir+"/Outro", "", nil); err == nil {
+	if err := archive.RenameRemote(ctx, r.target(), r.dir+"/Other", "", nil); err == nil {
 		t.Error("renamed to a name its parts can't follow")
 	}
 	if got := r.files(t); !slices.Equal(got, []string{"Show.part2.tar.enc", "Show.tar.enc"}) {
 		t.Fatalf("after the refusal: %q", got)
 	}
-	if err := archive.RenameRemote(ctx, r.target(), r.dir+"/Outro.tar.enc", "", nil); err != nil {
+	if err := archive.RenameRemote(ctx, r.target(), r.dir+"/Other.tar.enc", "", nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.files(t); !slices.Equal(got, []string{"Outro.part2.tar.enc", "Outro.tar.enc"}) {
+	if got := r.files(t); !slices.Equal(got, []string{"Other.part2.tar.enc", "Other.tar.enc"}) {
 		t.Fatalf("renamed to %q", got)
 	}
 }
@@ -456,12 +456,12 @@ func TestRenameRemoteTakesThePartsAlong(t *testing.T) {
 func TestStreamMixedReadsAContainerInParts(t *testing.T) {
 	ctx := context.Background()
 	r := newPartsRemote(t, ":local:")
-	r.mustUpload(t, map[string]string{"ep01.mkv": "um"}, archive.IfExistsAdd)
+	r.mustUpload(t, map[string]string{"ep01.mkv": "one"}, archive.IfExistsAdd)
 	stale := r.peek(t)
-	r.mustUpload(t, map[string]string{"ep02.mkv": "dois"}, archive.IfExistsAdd)
+	r.mustUpload(t, map[string]string{"ep02.mkv": "two"}, archive.IfExistsAdd)
 
 	opts := r.opts
-	opts.ContainerName = "Copia"
+	opts.ContainerName = "Copy"
 	res, err := archive.StreamMixed(ctx, nil, []string{paths.FormatRemotePartialTarget(r.target(), "")}, archive.MixedStreamOptions{
 		StreamOptions: opts,
 		IndexCache:    map[string]*archive.ArchiveIndex{r.target(): stale},
@@ -473,7 +473,7 @@ func TestStreamMixedReadsAContainerInParts(t *testing.T) {
 	if _, err := archive.Restore(ctx, res.RemoteTarget, archive.RestoreOptions{DestDir: dest, Password: partsPass}); err != nil {
 		t.Fatal(err)
 	}
-	if got := readTree(t, dest); !sameTree(got, map[string]string{"ep01.mkv": "um", "ep02.mkv": "dois"}) {
+	if got := readTree(t, dest); !sameTree(got, map[string]string{"ep01.mkv": "one", "ep02.mkv": "two"}) {
 		t.Errorf("the copy holds %q", got)
 	}
 }

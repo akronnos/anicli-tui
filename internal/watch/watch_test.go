@@ -460,8 +460,8 @@ func TestWhichAnimeAndEpisode(t *testing.T) {
 		{"remote:gdrive:Animes/Letra K/Kage.tar.enc|Kage no Jitsuryokusha ni Naritakute!/Season 2/Kage - 03.mkv", "Kage no Jitsuryokusha ni Naritakute!/Season 2/Kage - 03.mkv", player.SourceArchive, "",
 			"Kage no Jitsuryokusha ni Naritakute!", "Season 2/Kage - 03.mkv", 2, "3", "remote:gdrive:Animes/Letra K/Kage.tar.enc|Kage no Jitsuryokusha ni Naritakute!/Season 2"},
 		{"remote:gdrive:Animes/Letra B/Show.tar.enc|Show/E01.mkv", "Show/E01.mkv", player.SourceArchive, "", "Show", "E01.mkv", 0, "1", "remote:gdrive:Animes/Letra B/Show.tar.enc|Show"},
-		{"/home/u/Downloads/Anitsu/Outro Anime/S2/[Grp] Outro - 07.mkv", "/home/u/Downloads/Anitsu/Outro Anime/S2/[Grp] Outro - 07.mkv", player.SourceLocal, "",
-			"Outro Anime", "S2/[Grp] Outro - 07.mkv", 2, "7", "/home/u/Downloads/Anitsu/Outro Anime/S2"},
+		{"/home/u/Downloads/Anitsu/Other Anime/S2/[Grp] Other - 07.mkv", "/home/u/Downloads/Anitsu/Other Anime/S2/[Grp] Other - 07.mkv", player.SourceLocal, "",
+			"Other Anime", "S2/[Grp] Other - 07.mkv", 2, "7", "/home/u/Downloads/Anitsu/Other Anime/S2"},
 		{"gdrive:Videos/Letra M/Mob/[G] Mob - 02 [1080p]/ep02.mkv", "gdrive:Videos/Letra M/Mob/[G] Mob - 02 [1080p]/ep02.mkv", player.SourceRclone, "",
 			"Mob", "[G] Mob - 02 [1080p]/ep02.mkv", 0, "2", "gdrive:Videos/Letra M/Mob/[G] Mob - 02 [1080p]"},
 		{"nyaa:123|[Grp] Sousou no Frieren (BD 1080p)/Sousou no Frieren - 08.mkv", "[Grp] Sousou no Frieren (BD 1080p)/Sousou no Frieren - 08.mkv", player.SourceTorrent, "[Grp] Sousou no Frieren (BD 1080p)",
@@ -503,21 +503,21 @@ func TestProposals(t *testing.T) {
 					cov++
 				}
 			}
-			out = append(out, strings.Join([]string{p.Node.Title, map[bool]string{true: "na lista"}[p.InList], itoa(p.From) + "→" + itoa(p.To), p.Status, itoa(cov)}, " "))
+			out = append(out, strings.Join([]string{p.Node.Title, map[bool]string{true: "on the list"}[p.InList], itoa(p.From) + "→" + itoa(p.To), p.Status, itoa(cov)}, " "))
 		}
 		return strings.Join(out, " | ")
 	}
 	for _, c := range []struct{ got, want string }{
-		{propose([]mal.MatchedAnime{inList(s1, mal.StatusWatching, 4)}, nil, ep(1, "5"), ep(1, "4")), "Sousou no Frieren na lista 4→5 watching 2"},
+		{propose([]mal.MatchedAnime{inList(s1, mal.StatusWatching, 4)}, nil, ep(1, "5"), ep(1, "4")), "Sousou no Frieren on the list 4→5 watching 2"},
 		{propose([]mal.MatchedAnime{inList(s1, mal.StatusWatching, 6)}, nil, ep(1, "5")), ""},
-		{propose([]mal.MatchedAnime{inList(s1, mal.StatusWatching, 27)}, nil, ep(1, "28")), "Sousou no Frieren na lista 27→28 completed 1"},
+		{propose([]mal.MatchedAnime{inList(s1, mal.StatusWatching, 27)}, nil, ep(1, "28")), "Sousou no Frieren on the list 27→28 completed 1"},
 		{propose([]mal.MatchedAnime{inList(s1, mal.StatusCompleted, 28)}, nil, ep(1, "3")), ""},
 		{propose(nil, nil, ep(0, "1")), "Sousou no Frieren  0→1 watching 1"},
 		// Season 2, in the list.
-		{propose([]mal.MatchedAnime{inList(s2, mal.StatusWatching, 0), inList(movie, "", 0), inList(s1, mal.StatusCompleted, 28)}, nil, ep(2, "3")), "Sousou no Frieren 2nd Season na lista 0→3 watching 1"},
+		{propose([]mal.MatchedAnime{inList(s2, mal.StatusWatching, 0), inList(movie, "", 0), inList(s1, mal.StatusCompleted, 28)}, nil, ep(2, "3")), "Sousou no Frieren 2nd Season on the list 0→3 watching 1"},
 		// Numbered on from the first season.
-		{propose([]mal.MatchedAnime{inList(s2, mal.StatusWatching, 0), inList(s1, mal.StatusCompleted, 28)}, nil, ep(0, "31")), "Sousou no Frieren 2nd Season na lista 0→3 watching 1"},
-		{propose([]mal.MatchedAnime{inList(s2, mal.StatusWatching, 0), inList(s1, mal.StatusCompleted, 28)}, nil, ep(2, "31")), "Sousou no Frieren 2nd Season na lista 0→3 watching 1"},
+		{propose([]mal.MatchedAnime{inList(s2, mal.StatusWatching, 0), inList(s1, mal.StatusCompleted, 28)}, nil, ep(0, "31")), "Sousou no Frieren 2nd Season on the list 0→3 watching 1"},
+		{propose([]mal.MatchedAnime{inList(s2, mal.StatusWatching, 0), inList(s1, mal.StatusCompleted, 28)}, nil, ep(2, "31")), "Sousou no Frieren 2nd Season on the list 0→3 watching 1"},
 		// Season 2, not in the list: MAL relates it.
 		{propose(nil, map[int64][]mal.RelatedAnime{1: {{MALID: 9, Title: "Frieren Movie", RelationType: "side_story"}, {MALID: 2, Title: "Sousou no Frieren 2nd Season", RelationType: "sequel"}}}, ep(2, "1")), "Sousou no Frieren 2nd Season  0→1 watching 1"},
 		{propose(nil, nil, ep(2, "1")), ""}, // nobody knows which it is

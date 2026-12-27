@@ -89,14 +89,14 @@ func TestOSTFoldersShowACover(t *testing.T) {
 		m.applyListing(&anitsu.DirectoryListing{Path: c.dir, Files: []anitsu.FileInfo{{Name: c.name, IsDirectory: c.isDir}}})
 		m.browserCur = 0
 		if w := width(c.name); w != c.want {
-			t.Errorf("Acervo, %s in %s: %d wide, not %d", c.name, c.dir, w, c.want)
+			t.Errorf("Browse, %s in %s: %d wide, not %d", c.name, c.dir, w, c.want)
 		}
 	}
 	m.tab = TabSearch
 	for _, c := range onCloud {
 		m.gSearchHits, m.gSearchCur = []catalog.UnifiedHit{{Path: c.dir + "/" + c.name, Name: c.name}}, 0
 		if w := width(c.name); w != c.want {
-			t.Errorf("Busca, %s in %s: %d wide, not %d", c.name, c.dir, w, c.want)
+			t.Errorf("Search, %s in %s: %d wide, not %d", c.name, c.dir, w, c.want)
 		}
 	}
 
@@ -131,7 +131,7 @@ func TestOSTFoldersShowACover(t *testing.T) {
 		m.filterRemoteEntries()
 		m.remoteCur = 0
 		if w := width(c.path); w != c.want {
-			t.Errorf("Remoto, %s: %d wide, not %d", c.path, w, c.want)
+			t.Errorf("Remote, %s: %d wide, not %d", c.path, w, c.want)
 		}
 	}
 

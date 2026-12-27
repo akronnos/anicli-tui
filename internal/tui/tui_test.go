@@ -67,7 +67,7 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 			ListStatus: mal.ListStatus{Status: mal.StatusWatching, Score: 9, NumEpisodesWatched: 12},
 		},
 		{
-			Node:       mal.AnimeNode{ID: 99999, Title: "Anime Sem Pasta no Anitsu", NumEpisodes: 12},
+			Node:       mal.AnimeNode{ID: 99999, Title: "Anime Without Folder on Anitsu", NumEpisodes: 12},
 			ListStatus: mal.ListStatus{Status: mal.StatusPlanToWatch},
 		},
 	}
@@ -93,7 +93,7 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 	}
 	m.filterRemoteEntries()
 
-	// Populate global search results to exercise Buscar rendering at all widths.
+	// Populate global search results to exercise Search rendering at all widths.
 	m.gSearchQuery = "re:zero"
 	m.gSearchInput.SetValue("re:zero")
 	m.gSearchServer = []anitsu.SearchResult{
@@ -140,7 +140,7 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 					t.Errorf("%dx%d tab %q overflows width (end=%d)", dim[0], dim[1], sl.label, sl.end)
 				}
 			}
-			if dim[0] >= 99 && !strings.Contains(tabRow, "3 Catálogo") {
+			if dim[0] >= 99 && !strings.Contains(tabRow, "3 Catalog") {
 				t.Errorf("%dx%d expected full tab names on wide terminals, got %q", dim[0], dim[1], tabRow)
 			}
 			if active := slots[tab].label; dim[0] >= 52 && !strings.Contains(active, " ") {
@@ -195,7 +195,7 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 		m.modalScroll = 0
 		m.modal = ModalInspect
 		iv := m.View()
-		if !strings.Contains(ansi.Strip(iv), "Nota ") {
+		if !strings.Contains(ansi.Strip(iv), "Grade ") {
 			t.Errorf("inspect modal missing quality grade at %dx%d:\n%s", dim[0], dim[1], ansi.Strip(iv))
 		}
 		if gotLines := len(strings.Split(iv, "\n")); gotLines > dim[1] {
@@ -240,7 +240,7 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 		m.selected["Animes/Letra R/Re-Zero/Season 2"] = true
 		m.openSelectionModal()
 		selv := m.View()
-		if !strings.Contains(ansi.Strip(selv), "Seleção (2)") || !strings.Contains(ansi.Strip(selv), "Re-Zero") {
+		if !strings.Contains(ansi.Strip(selv), "Selection (2)") || !strings.Contains(ansi.Strip(selv), "Re-Zero") {
 			t.Errorf("Selection modal missing expected content at %dx%d:\n%s", dim[0], dim[1], ansi.Strip(selv))
 		}
 		if gotLines := len(strings.Split(selv, "\n")); gotLines > dim[1] {
@@ -289,7 +289,7 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 		for focus := 0; focus <= 3; focus++ {
 			m.dlFocus = focus
 			dlv := m.View()
-			if focus == 2 && !strings.Contains(ansi.Strip(dlv), "Baixar OST") {
+			if focus == 2 && !strings.Contains(ansi.Strip(dlv), "Download the OST") {
 				t.Errorf("download modal missing OST option at %dx%d focus=%d:\n%s", dim[0], dim[1], focus, ansi.Strip(dlv))
 			}
 			if focus == 3 && !strings.Contains(ansi.Strip(dlv), "FFmpeg") {
@@ -303,15 +303,15 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 		// Verify Import/Export list modals + SkipCodecs fit every size cleanly!
 		m.openImportListModal()
 		imv := m.View()
-		if !strings.Contains(ansi.Strip(imv), "Importar") {
+		if !strings.Contains(ansi.Strip(imv), "Import") {
 			t.Errorf("import list modal missing title at %dx%d:\n%s", dim[0], dim[1], ansi.Strip(imv))
 		}
 		if gotLines := len(strings.Split(imv, "\n")); gotLines > dim[1] {
 			t.Errorf("import list modal height overflow at %dx%d: %d > %d lines", dim[0], dim[1], gotLines, dim[1])
 		}
-		m.openExportListModal("minha-lista", "")
+		m.openExportListModal("my-list", "")
 		exv := m.View()
-		if !strings.Contains(ansi.Strip(exv), "Exportar") {
+		if !strings.Contains(ansi.Strip(exv), "Export") {
 			t.Errorf("export list modal missing title at %dx%d:\n%s", dim[0], dim[1], ansi.Strip(exv))
 		}
 		if gotLines := len(strings.Split(exv, "\n")); gotLines > dim[1] {
@@ -338,8 +338,8 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 
 		m.openRemoteRestoreModal(m.peekTarget, m.peekName, m.peekSize, m.peekIndex, []string{"SAO/Season 1/ep01.mkv"}, true)
 		rrv := m.View()
-		if !strings.Contains(ansi.Strip(rrv), "PARCIAL") {
-			t.Errorf("remote restore modal missing PARCIAL at %dx%d:\n%s", dim[0], dim[1], ansi.Strip(rrv))
+		if !strings.Contains(ansi.Strip(rrv), "PARTIAL") {
+			t.Errorf("remote restore modal missing PARTIAL at %dx%d:\n%s", dim[0], dim[1], ansi.Strip(rrv))
 		}
 		if gotLines := len(strings.Split(rrv, "\n")); gotLines > dim[1] {
 			t.Errorf("remote restore modal height overflow at %dx%d: %d > %d lines", dim[0], dim[1], gotLines, dim[1])
@@ -352,24 +352,24 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 		m.modal = ModalNone
 	}
 
-	// Verify Configurações scrolls all the way to the last item ("Sair da conta") even at 36x14 (keyboard open)!
+	// Verify Settings scrolls all the way to the last item ("Log out") even at 36x14 (keyboard open)!
 	m.Update(tea.WindowSizeMsg{Width: 36, Height: 14})
 	m.tab = TabSettings
 	m.cfgCur = len(m.configRows()) - 1
 	cfgOut := ansi.Strip(m.View())
-	if !strings.Contains(cfgOut, "Sair da conta") {
-		t.Fatalf("Configurações failed to scroll to bottom item at 36x14:\n%s", cfgOut)
+	if !strings.Contains(cfgOut, "Sign out") {
+		t.Fatalf("Settings failed to scroll to bottom item at 36x14:\n%s", cfgOut)
 	}
 	if gotLines := len(strings.Split(cfgOut, "\n")); gotLines > 14 {
-		t.Fatalf("Configurações height overflow at 36x14: %d > 14 lines", gotLines)
+		t.Fatalf("Settings height overflow at 36x14: %d > 14 lines", gotLines)
 	}
 
-	// Verify '/' from Acervo opens global Search tab with input focused,
-	// and 'f' in Acervo keeps in-folder filter after Enter and clears on Esc.
+	// Verify '/' from Browse opens global Search tab with input focused,
+	// and 'f' in Browse keeps in-folder filter after Enter and clears on Esc.
 	m.tab = TabBrowser
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
 	if m.tab != TabSearch || !m.gSearchFocused {
-		t.Fatalf("expected '/' from Acervo to open TabSearch focused, got tab=%d focused=%v", m.tab, m.gSearchFocused)
+		t.Fatalf("expected '/' from Browse to open TabSearch focused, got tab=%d focused=%v", m.tab, m.gSearchFocused)
 	}
 	m.tab = TabBrowser
 	m.gSearchFocused = false
@@ -419,10 +419,10 @@ func TestNarrow920AndWideTUIRendering(t *testing.T) {
 	// Visual smoke check at exact 48x24 narrow terminal
 	m.Update(tea.WindowSizeMsg{Width: 48, Height: 24})
 	m.tab = TabBrowser
-	t.Logf("48x24 Acervo snapshot:\n%s", ansi.Strip(m.View()))
+	t.Logf("48x24 Browse snapshot:\n%s", ansi.Strip(m.View()))
 	m.tab = TabSearch
 	m.gSearchFocused = false
-	t.Logf("48x24 Buscar snapshot:\n%s", ansi.Strip(m.View()))
+	t.Logf("48x24 Search snapshot:\n%s", ansi.Strip(m.View()))
 }
 
 func TestTransfersViewShowsStageBadgeFirstActivityAndErrors(t *testing.T) {
@@ -436,23 +436,23 @@ func TestTransfersViewShowsStageBadgeFirstActivityAndErrors(t *testing.T) {
 
 	j1, _ := m.addJob("stream", "↑ Stream Sword Art Online Alicization [BD 1080p Dual Audio]")
 	j1.Tracker.SetTotalBytes(53 * 1024 * 1024 * 1024)
-	j1.Tracker.SetStage(transfer.StageStreaming, "Transmitindo")
-	j1.Tracker.SetActivity("↑ Enviando chunk p/ Google Drive…")
+	j1.Tracker.SetStage(transfer.StageStreaming, "Streaming")
+	j1.Tracker.SetActivity("↑ Sending chunk to Google Drive…")
 	j1.Tracker.SetCurrentFile("Sword Art Online/ep01.mkv", 1024, 2048)
 
 	j2, _ := m.addJob("stream", "↑ Stream Re-Zero kara Hajimeru Isekai Seikatsu Complete")
-	j2.Tracker.SetError(errors.New("rclone rcat falhou: Error 403 rateLimitExceeded"))
+	j2.Tracker.SetError(errors.New("rclone rcat failed: Error 403 rateLimitExceeded"))
 
 	for _, dim := range [][2]int{{36, 14}, {48, 28}, {100, 30}} {
 		m.Update(tea.WindowSizeMsg{Width: dim[0], Height: dim[1]})
-		// Note: addJob prepends newest job at index 0 (j2=Erro, j1=Transm).
+		// Note: addJob prepends newest job at index 0 (j2=Error, j1=Transm).
 		m.transfCur = 1
 		out := ansi.Strip(m.View())
-		if !strings.Contains(out, "[Transm]") {
-			t.Errorf("expected [Transm] stage badge visible before long label at %dx%d:\n%s", dim[0], dim[1], out)
+		if !strings.Contains(out, "[Stream]") {
+			t.Errorf("expected [Stream] stage badge visible before long label at %dx%d:\n%s", dim[0], dim[1], out)
 		}
-		if dim[1] >= 20 && (!strings.Contains(out, "Google Drive") || !strings.Contains(out, "Tempo ") || !strings.Contains(out, "Méd")) {
-			t.Errorf("expected live Activity, Tempo, and average speed Méd visible at %dx%d:\n%s", dim[0], dim[1], out)
+		if dim[1] >= 20 && (!strings.Contains(out, "Google Drive") || !strings.Contains(out, "Time ") || !strings.Contains(out, "Avg")) {
+			t.Errorf("expected live Activity, Time, and average speed Avg visible at %dx%d:\n%s", dim[0], dim[1], out)
 		}
 		lines := strings.Split(out, "\n")
 		if len(lines) > dim[1] {
@@ -464,11 +464,11 @@ func TestTransfersViewShowsStageBadgeFirstActivityAndErrors(t *testing.T) {
 			}
 		}
 
-		// Focus errored job (index 0) and verify [Erro] badge and error text appear.
+		// Focus errored job (index 0) and verify [Error] badge and error text appear.
 		m.transfCur = 0
 		outErr := ansi.Strip(m.View())
-		if !strings.Contains(outErr, "[Erro]") || !strings.Contains(outErr, "Error 403") {
-			t.Errorf("expected [Erro] badge and error message at %dx%d:\n%s", dim[0], dim[1], outErr)
+		if !strings.Contains(outErr, "[Error]") || !strings.Contains(outErr, "Error 403") {
+			t.Errorf("expected [Error] badge and error message at %dx%d:\n%s", dim[0], dim[1], outErr)
 		}
 		if dim[1] >= 20 && !strings.Contains(outErr, "rateLimit") {
 			t.Errorf("expected wrapped error details on tall screen at %dx%d:\n%s", dim[0], dim[1], outErr)
@@ -587,7 +587,7 @@ func TestBackNavigationRestoresExitedDirAndOpenLocation(t *testing.T) {
 		t.Fatalf("expected TabRemote back to focus Re-Zero (idx 1), got cur=%d", m.remoteCur)
 	}
 
-	// 4. Open selected file location from ModalSelection ('o') focuses exact file in Acervo!
+	// 4. Open selected file location from ModalSelection ('o') focuses exact file in Browse!
 	m.tab = TabBrowser
 	m.selected = map[string]bool{
 		"Animes/Letra R/Re-Zero/ep02.mkv": true,
@@ -600,7 +600,7 @@ func TestBackNavigationRestoresExitedDirAndOpenLocation(t *testing.T) {
 	}
 	m.Update(msgDirLoaded{seq: m.browserSeq, path: childListing.Path, listing: childListing})
 	if m.curPath != "Animes/Letra R/Re-Zero" || m.visFiles[m.browserCur].Name != "ep02.mkv" {
-		t.Fatalf("expected Acervo focused on ep02.mkv, got path=%q cur=%d", m.curPath, m.browserCur)
+		t.Fatalf("expected Browse focused on ep02.mkv, got path=%q cur=%d", m.curPath, m.browserCur)
 	}
 
 	// 5. Folder with dot in name ("Dr. Stone") is NOT misclassified as a file on Enter in ModalSelection,
@@ -623,14 +623,14 @@ func TestBackNavigationRestoresExitedDirAndOpenLocation(t *testing.T) {
 		t.Fatalf("expected automatic parent fallback focused on README.custom, got %q", m.browserPendingFocus)
 	}
 
-	// 6. TabMAL 'O' opens matched anime location in Acervo, or jumps to Buscar for unmatched anime!
+	// 6. TabMAL 'O' opens matched anime location in Browse, or jumps to Search for unmatched anime!
 	m.catAll = []catalog.Entry{
 		{ID: 1, MALID: 31240, Name: "Re-Zero", Path: "Animes/Letra R", Title: "Re:Zero"},
 	}
 	m.malConnected = true
 	m.malRaw = []mal.UserAnimeItem{
 		{Node: mal.AnimeNode{ID: 31240, Title: "Re:Zero kara Hajimeru Isekai Seikatsu"}},
-		{Node: mal.AnimeNode{ID: 99999, Title: "Anime Inexistente Teste"}},
+		{Node: mal.AnimeNode{ID: 99999, Title: "Nonexistent Test Anime"}},
 	}
 	m.rematchMAL()
 	m.tab = TabMAL
@@ -642,7 +642,7 @@ func TestBackNavigationRestoresExitedDirAndOpenLocation(t *testing.T) {
 	m.tab = TabMAL
 	m.malCur = 1
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'O'}})
-	if m.tab != TabSearch || m.gSearchQuery != "Anime Inexistente Teste" {
+	if m.tab != TabSearch || m.gSearchQuery != "Nonexistent Test Anime" {
 		t.Fatalf("expected 'O' on unmatched MAL entry to open TabSearch with title, got tab=%d query=%q", m.tab, m.gSearchQuery)
 	}
 
@@ -690,7 +690,7 @@ func TestBackNavigationRestoresExitedDirAndOpenLocation(t *testing.T) {
 	jActive.Tracker.SetTotalBytes(1000)
 	jActive.Tracker.AddBytes(400)
 	m.tab = TabBrowser
-	m.statusMsg = "Aviso temporário"
+	m.statusMsg = "Temporary notice"
 	m.modal = ModalHelp
 	rendered := ansi.Strip(m.View())
 	miniRow := -1
@@ -746,10 +746,10 @@ func TestTransferQueueFIFOAndPriorityAndCancel(t *testing.T) {
 		defer recordDone()
 		j.Tracker.SetTotalBytes(1000)
 		j.Tracker.AddBytes(250)
-		j.Tracker.SetStage(transfer.StageStreaming, "Transmitindo")
+		j.Tracker.SetStage(transfer.StageStreaming, "Streaming")
 		close(j1Started)
 		<-j1Release
-		j.Tracker.SetStage(transfer.StageDone, "Concluído")
+		j.Tracker.SetStage(transfer.StageDone, "Done")
 	})
 
 	<-j1Started
@@ -757,22 +757,22 @@ func TestTransferQueueFIFOAndPriorityAndCancel(t *testing.T) {
 	m.enqueueJob("download", "↓ Download Ep02", func(ctx context.Context, j *TransferJob) {
 		recordStart("J2")
 		defer recordDone()
-		j.Tracker.SetStage(transfer.StageDone, "Concluído")
+		j.Tracker.SetStage(transfer.StageDone, "Done")
 	})
 	m.enqueueJob("upload", "↑ Upload Ep03", func(ctx context.Context, j *TransferJob) {
 		recordStart("J3")
 		defer recordDone()
-		j.Tracker.SetStage(transfer.StageDone, "Concluído")
+		j.Tracker.SetStage(transfer.StageDone, "Done")
 	})
-	m.enqueueJob("restore", "↓ Restaurar Ep04", func(ctx context.Context, j *TransferJob) {
+	m.enqueueJob("restore", "↓ Restore Ep04", func(ctx context.Context, j *TransferJob) {
 		recordStart("J4")
 		defer recordDone()
-		j.Tracker.SetStage(transfer.StageDone, "Concluído")
+		j.Tracker.SetStage(transfer.StageDone, "Done")
 	})
 
-	// While J1 runs, TabTransfers must show queued jobs as [Fila] and mini-bar must follow J1 +3!
+	// While J1 runs, TabTransfers must show queued jobs as [Queue] and mini-bar must follow J1 +3!
 	trView := ansi.Strip(m.View())
-	if !strings.Contains(trView, "3 na fila") || !strings.Contains(trView, "[Fila]") {
+	if !strings.Contains(trView, "3 in the queue") || !strings.Contains(trView, "[Queue]") {
 		t.Fatalf("expected queue indicators in TabTransfers:\n%s", trView)
 	}
 	m.tab = TabBrowser
@@ -852,7 +852,7 @@ func TestSelectionClearedAfterListStreamAndDownload(t *testing.T) {
 		"Animes/Letra R/Re-Zero": true,
 		"Animes/Letra L/Lain":    true,
 	}
-	m.selOriginList = "antiga"
+	m.selOriginList = "old"
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'w'}})
 	if m.modal != ModalSaveList {
 		t.Fatalf("expected 'w' to open ModalSaveList, got %d", m.modal)
@@ -862,7 +862,7 @@ func TestSelectionClearedAfterListStreamAndDownload(t *testing.T) {
 		t.Fatalf("expected canceling ModalSaveList with Esc to preserve selection, got %d", len(m.selected))
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'w'}})
-	for _, r := range "minha-lista" {
+	for _, r := range "my-list" {
 		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -870,9 +870,9 @@ func TestSelectionClearedAfterListStreamAndDownload(t *testing.T) {
 		t.Fatalf("expected successful save list to clear selection, got modal=%d len=%d origin=%q err=%v",
 			m.modal, len(m.selected), m.selOriginList, m.statusMsg)
 	}
-	items, err := lists.Load(lists.ResolvePath("minha-lista"))
+	items, err := lists.Load(lists.ResolvePath("my-list"))
 	if err != nil || len(items) != 2 {
-		t.Fatalf("expected 2 saved items in minha-lista, got len=%d err=%v", len(items), err)
+		t.Fatalf("expected 2 saved items in my-list, got len=%d err=%v", len(items), err)
 	}
 
 	// 2. 'd' opens ModalDownload (prompting covers, OST, FFmpeg), preserving
@@ -884,7 +884,7 @@ func TestSelectionClearedAfterListStreamAndDownload(t *testing.T) {
 		t.Fatalf("expected 'd' to open ModalDownload prompting covers/OST/FFmpeg, got %d", m.modal)
 	}
 	dlOut := ansi.Strip(m.viewModal(60, 22))
-	if !strings.Contains(dlOut, "Incluir capas") || !strings.Contains(dlOut, "Baixar OST junto") {
+	if !strings.Contains(dlOut, "Include covers") || !strings.Contains(dlOut, "Download the OST too") {
 		t.Fatalf("expected 'd' ModalDownload to prompt for cover and OST:\n%s", dlOut)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
@@ -944,7 +944,7 @@ func TestSelectionClearedAfterListStreamAndDownload(t *testing.T) {
 
 	m.tab = TabLists
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
-	for _, r := range "outra-lista" {
+	for _, r := range "other-list" {
 		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -976,7 +976,7 @@ func TestSkipCodecsModalSelectionAndPersistence(t *testing.T) {
 	m.loggedIn = true
 	m.tab = TabSettings
 
-	// 1. Open Skip Codecs modal from Settings ('8Cfg') on ffmpeg_skip_codecs row.
+	// 1. Open Skip Codecs modal from Settings ('9St') on ffmpeg_skip_codecs row.
 	rows := m.configRows()
 	skipIdx := -1
 	for i, r := range rows {
@@ -1128,13 +1128,13 @@ func TestMixedSelectionLocalPeekAnitsuAndListImportExport(t *testing.T) {
 	// 4. Open Selection Manager ('e') -> renders all 3 source badges cleanly & opens ModalSaveList -> Export & Import!
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
 	selView := ansi.Strip(m.View())
-	for _, tok := range []string{"Misto:", "[Anitsu]", "[Rem]", "[Local]"} {
+	for _, tok := range []string{"Mixed:", "[Anitsu]", "[Rem]", "[Local]"} {
 		if !strings.Contains(selView, tok) {
 			t.Fatalf("expected Selection modal to show %q:\n%s", tok, selView)
 		}
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'w'}})
-	for _, r := range "combinada" {
+	for _, r := range "combined" {
 		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -1166,14 +1166,14 @@ func TestMixedSelectionLocalPeekAnitsuAndListImportExport(t *testing.T) {
 		t.Fatalf("expected 'i' on TabLists to open ModalImportList, got %d", m.modal)
 	}
 	m.importSrcIn.SetValue(expPath)
-	m.importNameIn.SetValue("reimportada")
+	m.importNameIn.SetValue("reimported")
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if m.modal != ModalNone {
 		t.Fatalf("expected ModalImportList submit to close modal: %s", m.statusMsg)
 	}
-	reloaded, err := lists.Load("reimportada")
+	reloaded, err := lists.Load("reimported")
 	if err != nil || len(reloaded) != 3 {
-		t.Fatalf("expected 3 items in reimportada, got (%v, %v)", reloaded, err)
+		t.Fatalf("expected 3 items in reimported, got (%v, %v)", reloaded, err)
 	}
 }
 
@@ -1197,7 +1197,7 @@ func TestAppSyncModalShortcutsAndNarrowView(t *testing.T) {
 		t.Fatalf("expected 'Y' on login screen to open ModalAppSync in Pull mode (2), got modal=%d mode=%d", m.modal, m.syncModeIdx)
 	}
 	viewNarrow := ansi.Strip(m.View())
-	if !strings.Contains(viewNarrow, "Sync Criptografado") || !strings.Contains(viewNarrow, "Pull") {
+	if !strings.Contains(viewNarrow, "Encrypted Sync") || !strings.Contains(viewNarrow, "Pull") {
 		t.Fatalf("expected narrow ModalAppSync render cleanly:\n%s", viewNarrow)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
@@ -1205,7 +1205,7 @@ func TestAppSyncModalShortcutsAndNarrowView(t *testing.T) {
 		t.Fatalf("expected Esc to close ModalAppSync")
 	}
 
-	// 2. When logged in, TabLists 'y' and global 'Y' open ModalAppSync defaulted to Merge 3-vias.
+	// 2. When logged in, TabLists 'y' and global 'Y' open ModalAppSync defaulted to 3-way merge.
 	m.loggedIn = true
 	m.tab = TabLists
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
@@ -1218,7 +1218,7 @@ func TestAppSyncModalShortcutsAndNarrowView(t *testing.T) {
 	if m.syncModeIdx != 1 {
 		t.Fatalf("expected Space on Mode row to cycle to Push (1), got %d", m.syncModeIdx)
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyDown}) // move to Listas checkbox
+	m.Update(tea.KeyMsg{Type: tea.KeyDown}) // move to Lists checkbox
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
 	if m.syncLists {
 		t.Fatalf("expected Space to toggle syncLists=false")
@@ -1336,7 +1336,7 @@ func TestNyaaSearchPeekSelectionAndNarrowView(t *testing.T) {
 		t.Fatalf("expected Shift+Tab + Space in ModalStream to toggle streamStageFirst=true")
 	}
 	streamView := ansi.Strip(m.View())
-	if !strings.Contains(streamView, "Baixar Nyaa") {
+	if !strings.Contains(streamView, "Download Nyaa") {
 		t.Fatalf("expected ModalStream with Nyaa item to render stage-first option after scrolling to focus:\n%s", streamView)
 	}
 }
@@ -1366,7 +1366,7 @@ func TestMALSpecificListsNavigationAndRestoreReencodeModal(t *testing.T) {
 	for _, dim := range [][2]int{{36, 20}, {120, 38}} {
 		m.Update(tea.WindowSizeMsg{Width: dim[0], Height: dim[1]})
 		out := ansi.Strip(m.View())
-		if dim[0] >= 72 && !strings.Contains(out, "a:Assist(1)") {
+		if dim[0] >= 72 && !strings.Contains(out, "a:Watch(1)") {
 			t.Errorf("expected desktop TabMAL pill bar with counts, got:\n%s", out)
 		}
 		if dim[0] < 46 && !strings.Contains(out, "A:1") {
@@ -1396,17 +1396,17 @@ func TestMALSpecificListsNavigationAndRestoreReencodeModal(t *testing.T) {
 				tc.key, m.malStatusFilter, m.malVis, tc.wantStat, tc.wantTit)
 		}
 	}
-	// Back to Todos ('t') and cycle sort ('S')
+	// Back to All ('t') and cycle sort ('S')
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
 	if m.malStatusFilter != mal.StatusAll || len(m.malVis) != 5 {
-		t.Fatalf("expected 't' to restore Todos with 5 items, got status=%q len=%d", m.malStatusFilter, len(m.malVis))
+		t.Fatalf("expected 't' to restore All with 5 items, got status=%q len=%d", m.malStatusFilter, len(m.malVis))
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'S'}}) // Available first
 	if !m.malVis[0].AvailableInAnitsu() || m.malVis[0].Item.Node.Title != "Re:Zero" {
 		t.Fatalf("expected 'S' sort AvailableFirst to put Re:Zero first, got %+v", m.malVis[0].Item.Node.Title)
 	}
 
-	// Mouse click on pill row 4 clicks "Assistindo" pill in narrow 36x20 too!
+	// Mouse click on pill row 4 clicks "Watching" pill in narrow 36x20 too!
 	m.Update(tea.WindowSizeMsg{Width: 36, Height: 20})
 	pills := m.computeMALStatusPills(36)
 	var watchPill *malStatusPillSlot
@@ -1417,7 +1417,7 @@ func TestMALSpecificListsNavigationAndRestoreReencodeModal(t *testing.T) {
 		}
 	}
 	if watchPill == nil {
-		t.Fatalf("expected Assistindo pill to fit on 36-col screen, got %+v", pills)
+		t.Fatalf("expected Watching pill to fit on 36-col screen, got %+v", pills)
 	}
 	// Locate the pill row from the rendered frame instead of hard-coding it.
 	_ = m.View()
@@ -1442,7 +1442,7 @@ func TestMALSpecificListsNavigationAndRestoreReencodeModal(t *testing.T) {
 		t.Fatalf("expected Tab x3 + Space in ModalRemoteRestore to toggle restoreReencode=true")
 	}
 	rrv := ansi.Strip(m.View())
-	if !strings.Contains(rrv, "Entrada HTTP") || !strings.Contains(rrv, "Re-enc FFmpeg") {
+	if !strings.Contains(rrv, "HTTP input") || !strings.Contains(rrv, "Re-enc FFmpeg") {
 		t.Fatalf("expected ModalRemoteRestore to show FFmpeg & HTTP input toggles:\n%s", rrv)
 	}
 }
@@ -1578,9 +1578,9 @@ func TestQuitAndShutdownCancelJobsAndWaitForQueueCleanup(t *testing.T) {
 	if cmdQuits(cmd) || m.modal != ModalNone {
 		t.Fatalf("expected 'n' to dismiss the quit prompt, got modal=%d", m.modal)
 	}
-	// 'q' then 'S' (Sim) quits.
+	// 'q' then 'Y' quits.
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
-	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'S'}})
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'Y'}})
 	if !cmdQuits(cmd) {
 		t.Fatalf("expected confirming the quit prompt to return tea.Quit")
 	}
@@ -1771,14 +1771,14 @@ func TestInspectModalNarrowNoRightTruncation(t *testing.T) {
 			}
 		}
 
-		// Score breakdown, container/motor, and stream tokens must wrap cleanly at word boundaries without right truncation.
+		// Score breakdown, container/engine, and stream tokens must wrap cleanly at word boundaries without right truncation.
 		if strings.Contains(stripped, "…") {
 			t.Fatalf("ModalInspect at %dx%d still truncated text with ellipsis:\n%s", dim[0], dim[1], stripped)
 		}
 		for _, want := range []string{
-			"Res ", "Cod ", "Bit ", "Áud ", "Leg ",
-			"ffprobe", "Motor:",
-			"626.2 MiB", "24:19", "3.60 Mbps",
+			"Res ", "Cod ", "Bit ", "Aud ", "Sub ",
+			"ffprobe", "Engine:",
+			"626.2 MiB", "24:19", "3.60", "Mbps",
 			"1920x1080", "23.98fps",
 			"PT-BR", "48.0kHz", "2.0",
 			"Yami FULL", "Sinais/Placas", "English",
@@ -1788,7 +1788,7 @@ func TestInspectModalNarrowNoRightTruncation(t *testing.T) {
 			}
 		}
 		if strings.Count(stripped, "/15") < 2 {
-			t.Fatalf("ModalInspect at %dx%d clipped Áud/Leg '/15' breakdown scores:\n%s", dim[0], dim[1], stripped)
+			t.Fatalf("ModalInspect at %dx%d clipped Aud/Sub '/15' breakdown scores:\n%s", dim[0], dim[1], stripped)
 		}
 		for _, tag := range sampleInfo.Score.Tags {
 			chip := "[" + tag + "]"
@@ -1839,11 +1839,11 @@ func TestWorldsubPublicModeBrowseSearchAndModals(t *testing.T) {
 	m.Update(msgWorldsubCatalogLoaded{entries: wsEntries})
 
 	if len(m.visFiles) != 2 || !m.visFiles[0].IsDirectory {
-		t.Fatalf("expected 2 World Cloud folders in Acervo, got %+v", m.visFiles)
+		t.Fatalf("expected 2 World Cloud folders in Browse, got %+v", m.visFiles)
 	}
 	browserOut := ansi.Strip(m.View())
 	if !strings.Contains(browserOut, "World Cloud") {
-		t.Fatalf("expected World Cloud breadcrumb in Acervo:\n%s", browserOut)
+		t.Fatalf("expected World Cloud breadcrumb in Browse:\n%s", browserOut)
 	}
 
 	// Select Seitokai (or second sorted item) and open ModalStream -> verify full underscore container name.
@@ -2035,7 +2035,7 @@ func TestLocalTabMkdirAndRename(t *testing.T) {
 		t.Fatalf("expected Season_01 dir on disk: err=%v", err)
 	}
 
-	// Press 'R' in TabLocal -> renames focused folder "Season_01" -> "Temporada 1".
+	// Press 'R' in TabLocal -> renames focused folder "Season_01" -> "Season 1".
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
 	if m.localActionMode != "rename" {
 		t.Fatalf("expected localActionMode=rename, got %q", m.localActionMode)
@@ -2135,7 +2135,7 @@ func TestRemoteTabCoverOSTKeybindingsAndRestoreModal(t *testing.T) {
 		t.Fatalf("expected Space on coversIdx to toggle restoreCovers=false")
 	}
 	modalView := ansi.Strip(m.View())
-	if !strings.Contains(modalView, "Baixar capa (cover.jpg)") || !strings.Contains(modalView, "Baixar OST (Anitsu)") {
+	if !strings.Contains(modalView, "Get cover (cover.jpg)") || !strings.Contains(modalView, "Get OST (Anitsu)") {
 		t.Fatalf("expected Covers and OST options in ModalRemoteRestore:\n%s", modalView)
 	}
 	for li, ln := range strings.Split(modalView, "\n") {
@@ -2153,7 +2153,7 @@ func TestRemoteTabCoverOSTKeybindingsAndRestoreModal(t *testing.T) {
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 
-	// 2. Pressing 'v' on Tenki_no_Ko.tar.enc in [6] Remoto downloads Tenki no Ko/cover.jpg cleanly!
+	// 2. Pressing 'v' on Tenki_no_Ko.tar.enc in [6] Remote downloads Tenki no Ko/cover.jpg cleanly!
 	m.tab = TabRemote
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'v'}})
 	if m.tab != TabTransfers {
@@ -2167,10 +2167,10 @@ func TestRemoteTabCoverOSTKeybindingsAndRestoreModal(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if data, rerr := os.ReadFile(filepath.Join(dlDir, "Tenki no Ko", "cover.jpg")); rerr != nil || !bytes.Equal(data, tenkiCover) {
-		t.Fatalf("expected Tenki no Ko cover.jpg downloaded via 'v' on [6] Remoto, err=%v", rerr)
+		t.Fatalf("expected Tenki no Ko cover.jpg downloaded via 'v' on [6] Remote, err=%v", rerr)
 	}
 
-	// 3. Pressing 'O' on plain folder No Game No Life in [6] Remoto downloads cover.jpg + OST/01.flac!
+	// 3. Pressing 'O' on plain folder No Game No Life in [6] Remote downloads cover.jpg + OST/01.flac!
 	m.tab = TabRemote
 	m.remoteCur = 0
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'O'}})
@@ -2183,7 +2183,7 @@ func TestRemoteTabCoverOSTKeybindingsAndRestoreModal(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("expected No Game No Life cover.jpg and OST/01.flac downloaded via 'O' in [6] Remoto")
+	t.Fatalf("expected No Game No Life cover.jpg and OST/01.flac downloaded via 'O' in [6] Remote")
 }
 
 // cmdQuits runs cmd (expanding batches, skipping slow ticks) and reports
@@ -2227,15 +2227,15 @@ func TestCommandPaletteFiltersAndExecutes(t *testing.T) {
 	if m.modal != ModalPalette {
 		t.Fatalf("expected Ctrl+P to open the command palette, got modal=%d", m.modal)
 	}
-	// Accent-insensitive fuzzy match: "configuracoes" -> "Ir para Configurações".
-	for _, r := range "configuracoes" {
+	// Accent-insensitive fuzzy match: "sétTings" -> "Go to Settings".
+	for _, r := range "sétTings" {
 		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 	}
 	if len(m.paletteVis) == 0 || m.paletteVis[0].bind.key != "9" {
-		t.Fatalf("expected first palette hit to jump to Configurações, got %+v", m.paletteVis)
+		t.Fatalf("expected first palette hit to jump to Settings, got %+v", m.paletteVis)
 	}
 	out := ansi.Strip(m.View())
-	if !strings.Contains(out, "Comandos") || !strings.Contains(out, "Configurações") {
+	if !strings.Contains(out, "Commands") || !strings.Contains(out, "Settings") {
 		t.Fatalf("expected palette modal rendered:\n%s", out)
 	}
 	for _, line := range strings.Split(m.View(), "\n") {
@@ -2270,11 +2270,11 @@ func TestDestructiveActionsAskForConfirmation(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 48, Height: 20})
 
 	// Deleting a saved list asks first; 'n' keeps it.
-	path, err := lists.Save("fila", []string{"Animes/Letra R/Re-Zero"})
+	path, err := lists.Save("todo", []string{"Animes/Letra R/Re-Zero"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.savedLists = []lists.SavedList{{Name: "fila", Path: path, Count: 1}}
+	m.savedLists = []lists.SavedList{{Name: "todo", Path: path, Count: 1}}
 	m.tab = TabLists
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
 	if m.modal != ModalConfirm {
@@ -2283,15 +2283,15 @@ func TestDestructiveActionsAskForConfirmation(t *testing.T) {
 	if !m.confirm.danger || m.confirm.focusYes {
 		t.Fatalf("expected the safe button focused by default on danger prompts")
 	}
-	if v := ansi.Strip(m.View()); !strings.Contains(v, "Excluir lista?") {
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "Delete the list?") {
 		t.Fatalf("expected confirmation dialog rendered:\n%s", v)
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Enter on focused "Voltar"
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Enter on focused "Back"
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("expected list to survive declined delete: %v", err)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("expected list deleted after confirming, stat err=%v", err)
 	}
@@ -2322,12 +2322,12 @@ func TestStatusMessagesExpireAndLayoutStaysWithinTerminal(t *testing.T) {
 	m.loggedIn = true
 	m.userName = "akron"
 	m.tab = TabBrowser
-	long := strings.Repeat("Nome Muito Longo De Episodio ", 8) + "[1080p].mkv"
+	long := strings.Repeat("Very Long Name Of An Episode ", 8) + "[1080p].mkv"
 	m.applyListing(&anitsu.DirectoryListing{
-		Path:  "Animes/Letra R/" + strings.Repeat("Pasta Profunda/", 6),
+		Path:  "Animes/Letra R/" + strings.Repeat("Deep Folder/", 6),
 		Files: []anitsu.FileInfo{{Name: long, Size: 1 << 30}},
 	})
-	m.selected[strings.Repeat("x/", 40)+"alvo"] = true
+	m.selected[strings.Repeat("x/", 40)+"target"] = true
 
 	// Regression: the wide sidebar used to grow past the body height with
 	// long names, pushing the header off-screen.
@@ -2353,7 +2353,7 @@ func TestStatusMessagesExpireAndLayoutStaysWithinTerminal(t *testing.T) {
 
 	// Success toasts used to stick forever when set directly; all now expire.
 	m.tab = TabBrowser
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}}) // "Seleção limpa"
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}}) // "Selection cleared"
 	if m.statusMsg == "" || m.statusUntil.IsZero() {
 		t.Fatalf("expected a toast with an expiry, got %q until=%v", m.statusMsg, m.statusUntil)
 	}
@@ -2362,7 +2362,7 @@ func TestStatusMessagesExpireAndLayoutStaysWithinTerminal(t *testing.T) {
 	if m.statusMsg != "" {
 		t.Fatalf("expected toast to expire on tick, still %q", m.statusMsg)
 	}
-	m.setToast("falhou", true)
+	m.setToast("failed", true)
 	if m.statusUntil.IsZero() {
 		t.Fatalf("expected error toasts to expire too")
 	}
@@ -2392,7 +2392,7 @@ func TestMouseClicksUseRenderedZones(t *testing.T) {
 			want := "B"
 			y := -1
 			for i, l := range lines {
-				if strings.Contains(l, "▸ "+want) && !strings.Contains(l, "Filtro") {
+				if strings.Contains(l, "▸ "+want) && !strings.Contains(l, "Filter") {
 					y = i
 					break
 				}
@@ -2428,7 +2428,7 @@ func TestMouseClicksUseRenderedZones(t *testing.T) {
 		}
 	}
 	if m.modal != ModalHelp {
-		t.Fatalf("expected tapping the '? Ajuda' footer hint to open help, modal=%d", m.modal)
+		t.Fatalf("expected tapping the '? Help' footer hint to open help, modal=%d", m.modal)
 	}
 }
 
@@ -2442,11 +2442,11 @@ func TestStreamWindowAsksBeforeReplacing(t *testing.T) {
 		m.streamFocus = 7
 	}
 	open()
-	if view := screen(m); !strings.Contains(view, "Se existir: ‹ adicionar ›") || !strings.Contains(view, "Envia só o que falta") {
+	if view := screen(m); !strings.Contains(view, "If it exists: ‹ add ›") || !strings.Contains(view, "Sends only what is missing") {
 		t.Fatalf("stream window:\n%s", view)
 	}
 	keys(m, " ")
-	if view := screen(m); !strings.Contains(view, "‹ substituir ›") || !strings.Contains(view, "O que só há lá se perde") {
+	if view := screen(m); !strings.Contains(view, "‹ replace ›") || !strings.Contains(view, "What is only there is lost") {
 		t.Fatalf("after Space:\n%s", view)
 	}
 	keys(m, "enter")
@@ -2475,7 +2475,7 @@ func TestRemoteTabShowsAContainerWithItsParts(t *testing.T) {
 	m.loggedIn = true // the login window covers the list otherwise
 	deliver(t, m, m.loadRemoteDir("gdrive:Animes"))
 	size := transfer.FormatBytes(2 << 30)
-	if view := screen(m); !strings.Contains(view, "1 .tar.enc · "+size) || !strings.Contains(view, size+" (2 partes)") {
+	if view := screen(m); !strings.Contains(view, "1 .tar.enc · "+size) || !strings.Contains(view, size+" (2 parts)") {
 		t.Errorf("remote tab:\n%s", view)
 	}
 }

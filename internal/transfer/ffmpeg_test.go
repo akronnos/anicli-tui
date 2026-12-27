@@ -139,7 +139,7 @@ func TestReencodeFileRejectsAnHTTPInputThatBreaksOff(t *testing.T) {
 		got := probeInput(context.Background(), dst, "").durationSec
 		t.Fatalf("ReencodeFile accepted an input that broke off halfway: output plays %.1f s of 30 s", got)
 	}
-	if !strings.Contains(err.Error(), "leitura da entrada falhou") {
+	if !strings.Contains(err.Error(), "reading the input failed") {
 		t.Errorf("error does not say the input failed: %v", err)
 	}
 	if _, serr := os.Stat(dst); !os.IsNotExist(serr) {
@@ -381,11 +381,11 @@ func TestTrackerTranscodeProgressDoesNotGetOverwrittenByPrefetch(t *testing.T) {
 	tr := NewTracker("Stream Test", nil)
 	tr.InitFiles([]string{"ep01.mkv", "ep02.mkv"}, []int64{1000, 1000})
 	tr.SetTotalBytes(2000)
-	tr.SetStage(StageTranscoding, "Re-encodando...")
+	tr.SetStage(StageTranscoding, "Re-encoding...")
 
 	tr.UpdateFile("ep01.mkv", 1000, 1000, "re-enc", "")
 	// Prefetch of ep02 must not replace ep01 as CurrentFile while ep01 is re-encoding.
-	tr.UpdateFile("ep02.mkv", 250, 1000, "baixando", "")
+	tr.UpdateFile("ep02.mkv", 250, 1000, "running", "")
 	tr.SetTranscodeProgress(0.01, 0.5, 1980, 2000, "0.50x", "ffmpeg  1% · 00:10/16:40 · 0.50x")
 
 	snap := tr.Snapshot()
@@ -851,7 +851,7 @@ func TestReencodeFileKeepsTheSourceVideoWhenTheReencodeIsNoSmaller(t *testing.T)
 		if got := videoStreamHash(t, dst); got != srcHash {
 			t.Errorf("video was not copied from the source:\n got %s\nwant %s", got, srcHash)
 		}
-		if act := tr.Snapshot().Activity; !strings.Contains(act, "mantido o vídeo original") {
+		if act := tr.Snapshot().Activity; !strings.Contains(act, "the original video was kept") {
 			t.Errorf("activity does not say the original was kept: %q", act)
 		}
 	}
@@ -918,7 +918,7 @@ func TestReencodeFileKeepsTheSourceVideoWhenTheReencodeIsNoSmaller(t *testing.T)
 			}
 		})
 		expectReencode(t, dst)
-		if act := tr.Snapshot().Activity; !strings.Contains(act, "falhou") {
+		if act := tr.Snapshot().Activity; !strings.Contains(act, "failed") {
 			t.Errorf("activity does not say the copy failed: %q", act)
 		}
 	})
@@ -1151,7 +1151,7 @@ func TestReencodeFileKeepsTheSourceAudioWhenConvertingGrowsTheFile(t *testing.T)
 		if streamHash(t, dst, "0:a:0") != streamHash(t, src, "0:a:0") {
 			t.Errorf("audio = %v, want the source's Opus copied", audioCodecs(t, dst))
 		}
-		if act := tr.Snapshot().Activity; !strings.Contains(act, "mantido o áudio original") {
+		if act := tr.Snapshot().Activity; !strings.Contains(act, "the original audio was kept") {
 			t.Errorf("activity does not say the original audio was kept: %q", act)
 		}
 	})

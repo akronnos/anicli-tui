@@ -68,19 +68,19 @@ func statsModel(t *testing.T, w, h int) *Model {
 func TestStatsWindow(t *testing.T) {
 	m := statsModel(t, 42, 37)
 	cmd := keys(m, "H")
-	wantOnScreen(t, m, "Estatísticas", "Contando…")
+	wantOnScreen(t, m, "Statistics", "Counting…")
 	follow(m, cmd)
-	wantOnScreen(t, m, "› Resumo · Lista · Gostos · Vistos Backup · Transf.",
-		"Sua lista no MyAnimeList 6 88 37 h animes episódios 1,5 dias", "Nota média 8,8. Mais vistos: Drama e Suspense.",
-		"Assistido com o aniCLI 1 7 h 34 min 7 dias episódio assistindo seguidos",
-		"Backup 3 37 80,0 GiB contêineres vídeos ocupados", "Dos 5 animes que você completou, 1 está inteiro nele.")
+	wantOnScreen(t, m, "› Summary · List · Tastes · Watched Backup · Transf.",
+		"Your list on MyAnimeList 6 88 37 h anime episodes 1.5 days", "Mean score 8.8. Most watched: Drama and Suspense.",
+		"Watched with aniCLI 1 7 h 34 min 7 days episode watching in a row",
+		"Backup 3 37 80.0 GiB containers videos taken", "Of the 5 anime that you completed, 1 is whole in it.")
 	for _, want := range [][]string{
-		{"Resumo · › Lista", "Situação Completo ━", "Suas notas 10 ━", "Falta ver"},
-		{"Lista · › Gostos", "Gêneros que você mais vê Drama ━", "Com pelo menos 5 notas."},
-		{"Gostos · › Vistos", "Horas por dia", "Até: ░ 1 h ▒ 2 h ▓ 4 h █ mais"},
-		{"› Backup", "Do que você completou Inteiros nele ━"},
-		{"Backup · › Transf.", "18,0 GiB 6,0 GiB 12 baixados enviados concluídas", "Baixado, por dia"},
-		{"› Resumo"}, // round it goes
+		{"Summary · › List", "Status Completed ━", "Your scores 10 ━", "Left to watch"},
+		{"List · › Tastes", "The genres you watch most Drama ━", "With at least 5 scores."},
+		{"Tastes · › Watched", "Hours a day", "Up to: ░ 1 h ▒ 2 h ▓ 4 h █ more"},
+		{"› Backup", "Of what you completed Whole in it ━"},
+		{"Backup · › Transf.", "18.0 GiB 6.0 GiB 12 downloaded sent finished", "Downloaded, by day"},
+		{"› Summary"}, // round it goes
 	} {
 		keys(m, "right")
 		wantOnScreen(t, m, want...)
@@ -96,9 +96,9 @@ func TestStatsWindow(t *testing.T) {
 		t.Errorf("the wheel scrolls to %d", m.modalScroll)
 	}
 	keys(m, "G")
-	wantOnScreen(t, m, "› Backup", "Lido em")
+	wantOnScreen(t, m, "› Backup", "Read on")
 	end := m.modalScroll
-	if keys(m, "pgdown", "down"); !strings.Contains(flat(m), "Lido em") || m.modalScroll != end {
+	if keys(m, "pgdown", "down"); !strings.Contains(flat(m), "Read on") || m.modalScroll != end {
 		t.Errorf("after the end, line %d and not %d", m.modalScroll, end)
 	}
 	keys(m, "pgup")
@@ -117,7 +117,7 @@ func TestStatsWindow(t *testing.T) {
 		t.Error("esc doesn't close it")
 	}
 	keys(m, "H")
-	wantOnScreen(t, m, "› Resumo", "88") // what was there, while it counts again
+	wantOnScreen(t, m, "› Summary", "88") // what was there, while it counts again
 	keys(m, "H")
 	if m.modal != ModalNone {
 		t.Error("H doesn't close it")
@@ -130,11 +130,11 @@ func TestStatsFollowWhatChanges(t *testing.T) {
 	tr := transfer.NewTracker("", nil)
 	tr.CountAs(transfer.WayReceived)
 	tr.AddBytes(2 << 30)
-	job := &TransferJob{Label: "Baixar", Kind: "download", Tracker: tr, Running: true}
+	job := &TransferJob{Label: "Download", Kind: "download", Tracker: tr, Running: true}
 	m.jobs = append(m.jobs, job, &TransferJob{Kind: jobKindPlay, Tracker: tr, Running: true}, &TransferJob{Kind: "upload", Tracker: tr, Done: true})
 	follow(m, keys(m, "H"))
 	keys(m, "left")
-	wantOnScreen(t, m, "› Transf.", "20,0 GiB 6,0 GiB 12 baixados") // with what goes on, once
+	wantOnScreen(t, m, "› Transf.", "20.0 GiB 6.0 GiB 12 downloaded") // with what goes on, once
 	counts := func(after time.Duration) bool {
 		m.Update(msgTick{t: m.stats.at.Add(after), gen: m.tickGen})
 		return m.stats.busy
@@ -169,7 +169,7 @@ func TestStatsFollowWhatChanges(t *testing.T) {
 	follow(m, m.cmdStats())
 	keys(m, "left")
 	keys(m, "right")
-	wantOnScreen(t, m, "› Resumo", "2 41 17 h animes")
+	wantOnScreen(t, m, "› Summary", "2 41 17 h anime")
 	keys(m, "esc")
 	m.stats.stale = true
 	if counts(time.Hour) {
@@ -189,39 +189,41 @@ func TestStatsWithNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	follow(m, keys(m, "H"))
-	wantOnScreen(t, m, "› Resumo", glyphErr, "Falta a sua lista do MyAnimeList")
+	wantOnScreen(t, m, "› Summary", glyphErr, "Your MyAnimeList list is missing")
 	keys(m, "right", "right", "right")
-	wantOnScreen(t, m, "› Vistos", "Nada foi assistido com o aniCLI ainda.")
+	wantOnScreen(t, m, "› Watched", "Nothing was watched with aniCLI yet.")
 	keys(m, "right")
-	wantOnScreen(t, m, "O backup ainda não foi lido.")
+	wantOnScreen(t, m, "The backup wasn't read yet.")
 }
 
 func TestStatsOnNarrowScreens(t *testing.T) {
-	for _, dim := range [][2]int{{42, 60}, {36, 64}, {42, 37}, {42, 21}, {44, 24}, {100, 40}} {
-		m := statsModel(t, dim[0], dim[1])
-		follow(m, keys(m, "H"))
-		for i, p := range m.stats.pages {
-			at := fmt.Sprintf("%s at %dx%d", p.Name, dim[0], dim[1])
-			if m.stats.cur != i {
-				t.Fatalf("%s: page %d", at, m.stats.cur)
+	inEveryLanguage(t, func(t *testing.T) {
+		for _, dim := range [][2]int{{42, 60}, {36, 64}, {42, 37}, {42, 21}, {44, 24}, {100, 40}} {
+			m := statsModel(t, dim[0], dim[1])
+			follow(m, keys(m, "H"))
+			for i, p := range m.stats.pages {
+				at := fmt.Sprintf("%s at %dx%d", p.Name, dim[0], dim[1])
+				if m.stats.cur != i {
+					t.Fatalf("%s: page %d", at, m.stats.cur)
+				}
+				for range 40 {
+					assertFits(t, m.View(), dim[0], dim[1], at)
+					if cut := cutTexts(t, screen(m)); dim[0] < 50 && len(cut) > 0 { // wider, the page behind shows
+						t.Errorf("%s is cut: %q\n%s", at, cut, screen(m))
+					}
+					if !strings.Contains(flat(m), p.Name) {
+						t.Errorf("%s doesn't say so:\n%s", at, screen(m))
+					}
+					if one := strings.Contains(flat(m), "‹ "+p.Name+" ›"); one != (dim[1] < 30) { // short ones have no room for all the names
+						t.Errorf("%s names the page alone: %v\n%s", at, one, screen(m))
+					}
+					was := m.modalScroll
+					if keys(m, "pgdown"); m.View() != "" && m.modalScroll == was {
+						break
+					}
+				}
+				keys(m, "right")
 			}
-			for range 40 {
-				assertFits(t, m.View(), dim[0], dim[1], at)
-				if cut := cutTexts(t, screen(m)); dim[0] < 50 && len(cut) > 0 { // wider, the page behind shows
-					t.Errorf("%s is cut: %q\n%s", at, cut, screen(m))
-				}
-				if !strings.Contains(flat(m), p.Name) {
-					t.Errorf("%s doesn't say so:\n%s", at, screen(m))
-				}
-				if one := strings.Contains(flat(m), "‹ "+p.Name+" ›"); one != (dim[1] < 30) { // short ones have no room for all the names
-					t.Errorf("%s names the page alone: %v\n%s", at, one, screen(m))
-				}
-				was := m.modalScroll
-				if keys(m, "pgdown"); m.View() != "" && m.modalScroll == was {
-					break
-				}
-			}
-			keys(m, "right")
 		}
-	}
+	})
 }

@@ -69,14 +69,14 @@ func TestListOrder(t *testing.T) {
 	release := func(title string, at time.Time) Release {
 		return Release{Key: title, Target: "tosho:" + title, Title: title, Fit: All, First: at}
 	}
-	for i, name := range []string{"Nada B", "nada a", "Saiu antes", "Parcial", "Tenho", "Saiu depois"} {
+	for i, name := range []string{"Nothing B", "nothing a", "Out before", "Partial", "Have", "Out after"} {
 		w := Wait{Anime: anime(int64(i+1), name)}
 		switch name {
-		case "Saiu antes":
+		case "Out before":
 			w.Found = []Release{release("[X] A (BD)", day0)}
-		case "Saiu depois":
+		case "Out after":
 			w.Found = []Release{release("[X] B (BD)", day0.Add(time.Hour))}
-		case "Parcial":
+		case "Partial":
 			w.Found = []Release{{Key: "p", Title: "[X] C Vol 1 (BD)", Fit: Some}}
 		}
 		_, added, err := s.Add(w)
@@ -85,7 +85,7 @@ func TestListOrder(t *testing.T) {
 		}
 	}
 	must(t, s.Change("anilist:1000005", func(w *Wait) { w.State = Got }))
-	want := []string{"Saiu depois", "Saiu antes", "Parcial", "nada a", "Nada B", "Tenho got"}
+	want := []string{"Out after", "Out before", "Partial", "nothing a", "Nothing B", "Have got"}
 	if got := listed(t, s); !slices.Equal(got, want) {
 		t.Fatalf("%q", got)
 	}
@@ -94,28 +94,28 @@ func TestListOrder(t *testing.T) {
 	must(t, err)
 	must(t, s.Saw(list))
 	must(t, s.Saw(list))
-	if w := find(t, s, "Saiu antes"); len(w.New()) != 0 || len(w.Seen) != 1 {
+	if w := find(t, s, "Out before"); len(w.New()) != 0 || len(w.Seen) != 1 {
 		t.Errorf("%+v", w)
 	}
 
 	// Once more, and what isn't there.
-	if w, added, err := s.Add(Wait{Anime: anime(1, "Nada B"), Words: "dual"}); err != nil || added || w.Words != "" {
+	if w, added, err := s.Add(Wait{Anime: anime(1, "Nothing B"), Words: "dual"}); err != nil || added || w.Words != "" {
 		t.Error(w, added, err)
 	}
 	*now = now.Add(time.Minute)
-	if w, added, err := s.Add(Wait{Anime: anime(5, "Tenho")}); err != nil || !added || w.State != Waiting || !w.Added.Equal(*now) {
+	if w, added, err := s.Add(Wait{Anime: anime(5, "Have")}); err != nil || !added || w.State != Waiting || !w.Added.Equal(*now) {
 		t.Error(w, added, err)
 	}
-	if _, _, err := s.Add(Wait{Anime: Anime{Names: []string{"sem número"}}}); err == nil {
+	if _, _, err := s.Add(Wait{Anime: Anime{Names: []string{"no number"}}}); err == nil {
 		t.Error("added without a number")
 	}
 	if err := s.Change("anilist:9", func(*Wait) {}); err != ErrNotListed {
 		t.Error(err)
 	}
-	was := find(t, s, "Tenho").At
+	was := find(t, s, "Have").At
 	*now = now.Add(-time.Hour) // the clock is set back, but the last word still counts
 	must(t, s.Change("anilist:1000005", func(w *Wait) { w.Words = "dual" }))
-	if at := find(t, s, "Tenho").At; !at.After(was) {
+	if at := find(t, s, "Have").At; !at.After(was) {
 		t.Errorf("changed at %s, and before that at %s", at, was)
 	}
 	*now = now.Add(time.Hour)
@@ -123,7 +123,7 @@ func TestListOrder(t *testing.T) {
 	if err := s.Change("anilist:1000001", func(*Wait) {}); err != ErrNotListed {
 		t.Error(err)
 	}
-	if got := listed(t, s); len(got) != 5 || slices.Contains(got, "Nada B") {
+	if got := listed(t, s); len(got) != 5 || slices.Contains(got, "Nothing B") {
 		t.Errorf("%q", got)
 	}
 	*now = now.AddDate(3, 0, 0) // for good, or it would be suggested again
@@ -136,7 +136,7 @@ func TestListOrder(t *testing.T) {
 func TestIllegibleListIsKept(t *testing.T) {
 	s, _ := device(t)
 	must(t, os.WriteFile(s.path, []byte("{oops"), 0o600))
-	if _, err := s.List(); err == nil || !strings.Contains(err.Error(), "ilegível") {
+	if _, err := s.List(); err == nil || !strings.Contains(err.Error(), "can't be read") {
 		t.Error(err)
 	}
 	if _, _, err := s.Add(Wait{Anime: anime(1, "A")}); err == nil {
@@ -215,37 +215,37 @@ func TestWhy(t *testing.T) {
 		want string
 	}{
 		{Wait{}, dual, ""},
-		{Wait{}, raw, "sem legendas"},
+		{Wait{}, raw, "no subtitles"},
 		{Wait{Every: true}, raw, ""},
-		{Wait{}, other, "legendas em outro idioma"},
+		{Wait{}, other, "subtitles in another language"},
 		{Wait{Every: true}, other, ""},
-		{Wait{}, r("[BDMV] Show Season 4"), "disco (BDMV)"},
+		{Wait{}, r("[BDMV] Show Season 4"), "disc (BDMV)"},
 		{Wait{Every: true}, r("[BDMV] Show Season 4"), ""},
-		{Wait{Every: true}, some("[BDMV] Show Season 4 Vol.1", 0), "só o volume 1"},
-		{Wait{}, some("[X] Show S4 Vol 1-3 (BD)", 0), "só os volumes 1-3"},
-		{Wait{}, some("[X] Show S04E03 (BD)", 1), "só o episódio 3"},
-		{Wait{}, some("[X] Show S04E01-E07 (BD)", 7), "só os episódios 1-7"},
-		{Wait{}, some("[X] Show S4 Part 1 (BD)", 0), "só a parte 1"},
-		{Wait{}, some("[X] Show S4 (BD)", 5), "só 5 arquivos"},
-		{Wait{}, some("[X] Show S4 (BD)", 1), "só 1 arquivo"},
-		{Wait{}, some("[X] Show S4 (BD)", 0), "incompleto"},
-		{fall, early, "saiu antes do fim da temporada"},
-		{fall, late, "incompleto"},
-		{fall, some("[X] Show S4 (BD)", 0), "incompleto"}, // nobody says when
-		{Wait{}, r("Show.S04.1080p.WEB-DL-X"), "não é BD"},
+		{Wait{Every: true}, some("[BDMV] Show Season 4 Vol.1", 0), "only volume 1"},
+		{Wait{}, some("[X] Show S4 Vol 1-3 (BD)", 0), "only volumes 1-3"},
+		{Wait{}, some("[X] Show S04E03 (BD)", 1), "only episode 3"},
+		{Wait{}, some("[X] Show S04E01-E07 (BD)", 7), "only episodes 1-7"},
+		{Wait{}, some("[X] Show S4 Part 1 (BD)", 0), "only part 1"},
+		{Wait{}, some("[X] Show S4 (BD)", 5), "only 5 files"},
+		{Wait{}, some("[X] Show S4 (BD)", 1), "only 1 file"},
+		{Wait{}, some("[X] Show S4 (BD)", 0), "incomplete"},
+		{fall, early, "released before the season ended"},
+		{fall, late, "incomplete"},
+		{fall, some("[X] Show S4 (BD)", 0), "incomplete"}, // nobody says when
+		{Wait{}, r("Show.S04.1080p.WEB-DL-X"), "not a BD"},
 		{Wait{Web: true}, r("Show.S04.1080p.WEB-DL-X"), ""},
 		{Wait{Words: "dual"}, dual, ""},
 		{Wait{Words: "dual hevc 1080p DB"}, dual, ""},
-		{Wait{Words: "dual -hevc"}, dual, "tem “hevc”"},
+		{Wait{Words: "dual -hevc"}, dual, "has “hevc”"},
 		{Wait{Words: "dual -DBD"}, dual, ""},
-		{Wait{Words: "dual"}, best, "sem “dual”"},
+		{Wait{Words: "dual"}, best, "doesn't have “dual”"},
 		{Wait{Words: "seadex mtbb"}, best, ""},
-		{Wait{Words: "seadex"}, dual, "sem “seadex”"},
+		{Wait{Words: "seadex"}, dual, "doesn't have “seadex”"},
 		{Wait{Words: "pt-br"}, r("[WF] Show 4 [BD 1080p x265 OPUS][DUAL][PT-BR]"), ""},
-		{Wait{Words: "-raw", Every: true}, raw, "tem “raw”"},
+		{Wait{Words: "-raw", Every: true}, raw, "has “raw”"},
 		{Wait{Words: " - "}, dual, ""},
 		{Wait{Words: "engl"}, r("[X] Show S4 [BD 1080p][English Dub]"), ""},
-		{Wait{Words: "eng"}, r("[X] Show S4 [BD 1080p][English Dub]"), "sem “eng”"}, // as short as it is, it would be in many words
+		{Wait{Words: "eng"}, r("[X] Show S4 [BD 1080p][English Dub]"), "doesn't have “eng”"}, // as short as it is, it would be in many words
 	} {
 		if got := c.wait.Why(c.r); got != c.want {
 			t.Errorf("%q, wanted with %q (every=%v web=%v): %q, want %q", c.r.Title, c.wait.Words, c.wait.Every, c.wait.Web, got, c.want)

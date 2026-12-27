@@ -20,7 +20,7 @@ func TestContinueWhatAnotherDeviceWatched(t *testing.T) {
 			t.Setenv(env, t.TempDir())
 		}
 		s := config.DefaultSettings()
-		s.SyncRemote, s.DefaultPassword, s.DownloadDir = folder, "senha", dl
+		s.SyncRemote, s.DefaultPassword, s.DownloadDir = folder, "password", dl
 		if err := config.Save(s); err != nil {
 			t.Fatal(err)
 		}
@@ -54,7 +54,7 @@ func TestContinueWhatAnotherDeviceWatched(t *testing.T) {
 
 	device()
 	run("", "sync")
-	if out := run("", "continuar"); !strings.HasPrefix(out, "Nada ainda") {
+	if out := run("", "continue"); !strings.HasPrefix(out, "Nothing yet") {
 		t.Errorf("it was left out, and there is %q", out)
 	}
 	st = watch.Open()
@@ -67,17 +67,17 @@ func TestContinueWhatAnotherDeviceWatched(t *testing.T) {
 
 	device()
 	run("", "sync", "pull")
-	want := " 1. Frieren\n    Próximo: ep 2 · há 1 h\n 2. Akira\n    Próximo: ep 2 · há 2 h · não está neste dispositivo nem no Anitsu\n"
-	if out := run("", "continuar"); !strings.HasPrefix(out, want) {
+	want := " 1. Frieren\n    Next: ep 2 · 1 h ago\n 2. Akira\n    Next: ep 2 · 2 h ago · neither on this device nor on Anitsu\n"
+	if out := run("", "continue"); !strings.HasPrefix(out, want) {
 		t.Errorf("the list is\n%s\nwant\n%s", out, want)
 	}
-	run("Akira não está neste dispositivo nem no Anitsu (foi visto de /home/other/Akira)", "continuar", "play", "akira")
+	run("Akira is neither on this device nor on Anitsu (it was watched from /home/other/Akira)", "continue", "play", "akira")
 
 	// Downloaded, it is there.
 	if err := os.MkdirAll(filepath.Join(dl, "Akira"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if out := run("", "continuar"); strings.Contains(out, "não está") {
+	if out := run("", "continue"); strings.Contains(out, "neither on this device") {
 		t.Errorf("it is here now, and the list says\n%s", out)
 	}
 }

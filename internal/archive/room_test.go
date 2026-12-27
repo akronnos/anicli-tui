@@ -125,23 +125,23 @@ func TestRestoreThatDoesNotFit(t *testing.T) {
 func TestRestoreOfKeptVideosThatDoNotFit(t *testing.T) {
 	bin, err := exec.LookPath("ffmpeg")
 	if err != nil {
-		t.Skip("ffmpeg indisponível")
+		t.Skip("ffmpeg isn't available")
 	}
 	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
 	sample := filepath.Join(t.TempDir(), "ep.mkv")
 	if out, err := exec.Command(bin, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=3", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", sample).CombinedOutput(); err != nil {
-		t.Skipf("sem amostra: %v (%s)", err, out)
+		t.Skipf("no sample: %v (%s)", err, out)
 	}
 	b, err := os.ReadFile(sample)
 	if err != nil || len(b) < 64<<10 {
 		t.Fatalf("a sample of %d bytes: %v", len(b), err)
 	}
-	video, subs := string(b), strings.Repeat("legenda ", 100)
+	video, subs := string(b), strings.Repeat("subtitle ", 100)
 	size, end := int64(len(video)), int64(len(subs))
 	file := filepath.Join(t.TempDir(), "Show.tar.enc")
 	writeContainer(t, file, "ep1.mkv", video, "ep2.mkv", video, "ep3.mkv", video, "ep3.ass", subs)
 	withArt := filepath.Join(t.TempDir(), "Show.tar.enc")
-	writeContainer(t, withArt, "arte.zip", video+video+video, "ep1.mkv", video, "ep2.mkv", video, "ep3.mkv", video)
+	writeContainer(t, withArt, "art.zip", video+video+video, "ep1.mkv", video, "ep2.mkv", video, "ep3.mkv", video)
 
 	for i, tc := range []struct {
 		file                string
@@ -207,7 +207,7 @@ func TestMixedDownloadThatDoesNotFit(t *testing.T) {
 	from := t.TempDir()
 	var targets []string
 	cache := map[string]*archive.ArchiveIndex{}
-	for i, name := range []string{"A.tar.enc", "B.tar.enc", "Grande.tar.enc"} {
+	for i, name := range []string{"A.tar.enc", "B.tar.enc", "Large.tar.enc"} {
 		file := filepath.Join(from, name)
 		data := episode(byte(i))
 		if i == 2 {
@@ -229,7 +229,7 @@ func TestMixedDownloadThatDoesNotFit(t *testing.T) {
 	}
 	withExtra := append(slices.Clone(targets), paths.FormatLocalTarget(extra))
 	largeFirst := append([]string{large}, withExtra...)
-	elsewhere := []string{large + " => Outro", targets[0] + " => Aqui"}
+	elsewhere := []string{large + " => Other", targets[0] + " => Here"}
 
 	for _, tc := range []struct {
 		what     string
@@ -288,7 +288,7 @@ func TestWhatFitsOfAContainerPutElsewhere(t *testing.T) {
 	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
 	file := filepath.Join(t.TempDir(), "Show.tar.enc")
 	writeContainer(t, file, "ep1.mkv", episode(1), "ep2.mkv", episode(2))
-	target := paths.FormatRemotePartialTarget(file, "") + " => Outro/Nome"
+	target := paths.FormatRemotePartialTarget(file, "") + " => Other/Name"
 	dest := t.TempDir()
 	smallDisk(t, dest, 1500<<10)
 	opts := archive.MixedDownloadOptions{DestDir: dest, RemotePassword: partsPass}
@@ -298,7 +298,7 @@ func TestWhatFitsOfAContainerPutElsewhere(t *testing.T) {
 	}
 	opts.WhatFits = true
 	noRoom(t, archive.DownloadMixed(t.Context(), nil, []string{target}, opts), dest, 1<<20, true)
-	if got := readTree(t, dest); len(got) != 1 || !strings.HasPrefix(names(got), "Outro/Nome/") {
+	if got := readTree(t, dest); len(got) != 1 || !strings.HasPrefix(names(got), "Other/Name/") {
 		t.Errorf("got %s", names(got))
 	}
 }
@@ -306,7 +306,7 @@ func TestWhatFitsOfAContainerPutElsewhere(t *testing.T) {
 func TestFitOfARestore(t *testing.T) {
 	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
 	file := filepath.Join(t.TempDir(), "Show.tar.enc")
-	writeContainer(t, file, "ep1.mkv", "antigo", "ep2.mkv", episode(2), "ep1.mkv", episode(1), "ep3.mkv", episode(3), "vazio.txt", "")
+	writeContainer(t, file, "ep1.mkv", "old", "ep2.mkv", episode(2), "ep1.mkv", episode(1), "ep3.mkv", episode(3), "empty.txt", "")
 	idx, err := archive.Peek(t.Context(), file, archive.PeekOptions{Password: partsPass})
 	if err != nil {
 		t.Fatal(err)
@@ -333,7 +333,7 @@ func TestFitOfARestore(t *testing.T) {
 	if fmt.Sprint(idx.Entries) != before {
 		t.Error("the index was changed")
 	}
-	for name, data := range map[string]string{"ep1.mkv": episode(1), "ep2.mkv": "outro"} {
+	for name, data := range map[string]string{"ep1.mkv": episode(1), "ep2.mkv": "other"} {
 		if err := errors.Join(os.MkdirAll(filepath.Join(dest, "Show"), 0o755), os.WriteFile(filepath.Join(dest, "Show", name), []byte(data), 0o644)); err != nil {
 			t.Fatal(err)
 		}

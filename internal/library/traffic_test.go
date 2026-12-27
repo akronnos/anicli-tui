@@ -27,7 +27,7 @@ func (s *trickle) Read(p []byte) (int, error) {
 // What apps wait for comes before transfers, whichever protocol they use.
 func TestTransfersStandBackForApps(t *testing.T) {
 	needRclone(t)
-	c := &cloud{files: map[string][]byte{"Show/ep01.mkv": blob("um", 3000)}}
+	c := &cloud{files: map[string][]byte{"Show/ep01.mkv": blob("one", 3000)}}
 	l := start(t, Sources{Client: c.client(t)})
 	l.wantLs("/Anitsu", "Show/")
 	l.wantLs("/Anitsu/Show", "ep01.mkv 3000")
