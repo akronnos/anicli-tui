@@ -30,6 +30,13 @@ func OnRenewPause(t *testing.T, f func()) {
 	t.Cleanup(func() { renewPause = was })
 }
 
+// NothingAhead has each part of a container be asked for when its turn comes.
+func NothingAhead(t *testing.T) {
+	was := aheadAtOnce
+	aheadAtOnce = 0
+	t.Cleanup(func() { aheadAtOnce = was })
+}
+
 // RemotesFill has the room of the remotes asked for again each time.
 func RemotesFill(t *testing.T) {
 	was := roomLasts

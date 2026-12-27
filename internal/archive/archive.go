@@ -1083,6 +1083,13 @@ func restorePartial(
 
 	// Group contiguous/nearby entries into coalesced runs to minimize Range requests.
 	runs := coalesceRuns(todo, paths.MaxGap)
+	var toRead []span // where the runs are, but for those of empty files
+	for _, run := range runs {
+		last := run[len(run)-1]
+		if sp := (span{run[0].Part, run[0].DataOffset, last.DataOffset + last.Size}); sp.size() > 0 {
+			toRead = append(toRead, sp)
+		}
+	}
 	copyBuf := make([]byte, 256*1024)
 	step := transfer.RoomStep(toCome() + leftOut)
 	unseen := step // bytes since the last look at the disk
@@ -1115,23 +1122,11 @@ func restorePartial(
 			continue
 		}
 
-		cr, err := crypto.CipherRangeForPlain(runStart, runLen)
+		stream, err := c.request(ctx, toRead[0], toRead[1:], tracker)
 		if err != nil {
 			return fail(err)
 		}
-		src, err := c.source(ctx, run[0].Part)
-		if err != nil {
-			return fail(err)
-		}
-		rawStream, err := src.OpenRangeStream(ctx, cr.Offset, cr.Length, tracker)
-		if err != nil {
-			return fail(err)
-		}
-		subDec, err := crypto.NewSubrangeDecryptReader(rawStream, idx.file(run[0].Part).KeyMat, cr)
-		if err != nil {
-			_ = rawStream.Close()
-			return fail(err)
-		}
+		toRead = toRead[1:]
 
 		cursor := runStart
 		for i, e := range run {
@@ -1139,18 +1134,18 @@ func restorePartial(
 				unpacked++
 			}
 			if ctx.Err() != nil {
-				_ = rawStream.Close()
+				_ = stream.Close()
 				return fail(ctx.Err())
 			}
 			if !tracker.WaitIfPaused(ctx.Done()) {
-				_ = rawStream.Close()
+				_ = stream.Close()
 				return fail(context.Canceled)
 			}
 
 			// Discard tiny tar header gap between coalesced entries.
 			if gap := e.DataOffset - cursor; gap > 0 {
-				if _, err := io.CopyN(io.Discard, subDec, gap); err != nil {
-					_ = rawStream.Close()
+				if _, err := io.CopyN(io.Discard, stream, gap); err != nil {
+					_ = stream.Close()
 					return fail(i18n.Errorf("skip the tar range before %s: %w", e.Path, err))
 				}
 				cursor += gap
@@ -1159,7 +1154,7 @@ func restorePartial(
 			if unseen += e.Size; unseen > step { // something else may be filling it
 				unseen = 0
 				if !transfer.RoomAt(absDest).Fits(writing(e).Left()) {
-					_ = rawStream.Close()
+					_ = stream.Close()
 					return fail(noRoom(toCome() + leftOut))
 				}
 			}
@@ -1167,11 +1162,11 @@ func restorePartial(
 			outRel := mapOutRel(e.Path)
 			dest, err := crypto.SafeJoinExtract(absDest, outRel)
 			if err != nil {
-				_ = rawStream.Close()
+				_ = stream.Close()
 				return fail(err)
 			}
 			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-				_ = rawStream.Close()
+				_ = stream.Close()
 				return fail(err)
 			}
 
@@ -1184,7 +1179,7 @@ func restorePartial(
 			partPath := extractDest + ".part"
 			f, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 			if err != nil {
-				_ = rawStream.Close()
+				_ = stream.Close()
 				return fail(err)
 			}
 			bw := bufio.NewWriterSize(f, 256*1024)
@@ -1204,7 +1199,7 @@ func restorePartial(
 				if remain := e.Size - written; remain < want {
 					want = remain
 				}
-				n, rerr := subDec.Read(copyBuf[:want])
+				n, rerr := stream.Read(copyBuf[:want])
 				if n > 0 {
 					if _, werr := bw.Write(copyBuf[:n]); werr != nil {
 						writeErr = werr
@@ -1232,7 +1227,7 @@ func restorePartial(
 			}
 			if writeErr != nil {
 				_ = os.Remove(partPath)
-				_ = rawStream.Close()
+				_ = stream.Close()
 				return fail(i18n.Errorf("restore %s: %w", e.Path, writeErr))
 			}
 			if !e.ModTime.IsZero() {
@@ -1240,7 +1235,7 @@ func restorePartial(
 			}
 			if err := os.Rename(partPath, extractDest); err != nil {
 				_ = os.Remove(partPath)
-				_ = rawStream.Close()
+				_ = stream.Close()
 				return fail(err)
 			}
 
@@ -1251,7 +1246,7 @@ func restorePartial(
 				if dec.SkipAll {
 					if err := os.Rename(extractDest, dest); err != nil {
 						_ = os.Remove(extractDest)
-						_ = rawStream.Close()
+						_ = stream.Close()
 						return fail(err)
 					}
 					codecTag := transfer.FormatSkippedCodecsSummary([]string{dec.DetectedCodec}, opts.Reencode)
@@ -1267,7 +1262,7 @@ func restorePartial(
 				if rerr := transfer.ReencodeFile(ctx, extractDest, tmpOut, dec.EffectiveOpts, tracker, finalRel); rerr != nil {
 					_ = os.Remove(tmpOut)
 					_ = os.Remove(extractDest)
-					_ = rawStream.Close()
+					_ = stream.Close()
 					if full := (*transfer.NoRoomError)(nil); errors.As(rerr, &full) {
 						return fail(noRoom(max(full.Need, toCome())))
 					}
@@ -1279,7 +1274,7 @@ func restorePartial(
 				}
 				if err := os.Rename(tmpOut, finalDest); err != nil {
 					_ = os.Remove(tmpOut)
-					_ = rawStream.Close()
+					_ = stream.Close()
 					return fail(err)
 				}
 				var outSz int64 = written
@@ -1299,7 +1294,7 @@ func restorePartial(
 			tracker.IncDoneFiles()
 		}
 
-		if cerr := rawStream.Close(); cerr != nil && ctx.Err() == nil {
+		if cerr := stream.Close(); cerr != nil && ctx.Err() == nil {
 			// Ignore expected closed-pipe/EOF noise when all bytes were verified,
 			// only fail if stream returned a real non-EOF error before finishing.
 			_ = cerr

@@ -38,6 +38,8 @@ type provider struct {
 	ranges []string                                           // of the container that were asked for
 	answer func(w http.ResponseWriter, start, end int64) bool // what to answer instead, if it says so
 	refuse string                                             // what is in the name of files that can't be read
+
+	tracker *transfer.Tracker // of what it is asked to do; may be nil
 }
 
 // newProvider has a container with files, in their order, and an index of its

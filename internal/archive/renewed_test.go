@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -46,8 +47,9 @@ func TestJoinReadsEachStretchOnce(t *testing.T) {
 			long = append(long, (end-start)/mb)
 		}
 	}
+	slices.Sort(long) // some are asked for at once
 	// 1 to 3 with the old 2, the new 2 and 4, and the 5: the old 4 is too large to read past.
-	if len(long) != 3 || long[0] != 9 || long[1] != 12 || long[2] != 3 {
+	if !slices.Equal(long, []int64{3, 9, 12}) {
 		t.Errorf("read stretches of %d MiB", long)
 	}
 	dest := t.TempDir()
@@ -159,6 +161,7 @@ func TestReadsGoOnAcrossAJoin(t *testing.T) {
 
 // So does a restore, which skips what it has.
 func TestRestoreGoesOnAcrossAJoin(t *testing.T) {
+	archive.NothingAhead(t) // or the second is there before
 	s := newAccounts(t, 1)
 	eps := map[string]string{"ep1.mkv": string(makePattern(6<<20, 1)), "ep2.mkv": string(makePattern(6<<20, 2))}
 	writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", eps["ep1.mkv"])
@@ -293,6 +296,7 @@ func TestReadsNoticeAReplacement(t *testing.T) {
 
 // A restore says so when what it reads is gone and nothing takes its place.
 func TestRestoreOfWhatIsDeleted(t *testing.T) {
+	archive.NothingAhead(t) // or the second is there before
 	archive.OnRenewPause(t, func() {})
 	s := newAccounts(t, 1)
 	// Longer than what rclone lets through at once in spite of the limit.

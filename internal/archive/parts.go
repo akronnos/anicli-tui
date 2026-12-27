@@ -342,17 +342,24 @@ type container struct {
 
 	next     atomic.Pointer[container] // what took its place (renewed)
 	renewing sync.Mutex
+
+	earlyMu sync.Mutex
+	early   map[span]*early // what is read before its turn (ahead.go)
 }
 
 func newContainer(target string, idx *ArchiveIndex, files int, opts PeekOptions) *container {
 	opts.OnEntry, opts.KnownSize = nil, 0
 	c := &container{Index: idx, target: target, opts: opts, files: make([]openFile, files)}
+	for i := range c.files {
+		c.files[i].part = i
+	}
 	c.open, c.close = context.WithCancel(context.Background())
 	return c
 }
 
 // openFile is a file of a container, opened on first use.
 type openFile struct {
+	part  int
 	mu    sync.Mutex
 	src   *RemoteSource
 	still bool     // it is what its index was read from, by its folder's listing
@@ -386,31 +393,28 @@ func (c *container) piece(e crypto.TarEntryMeta) *paths.Piece {
 	return &paths.Piece{File: &c.files[e.Part], At: e.DataOffset, End: e.DataOffset + e.Size}
 }
 
-// read opens entry e from byte off on. With until, which is where what is read
-// in order ends (paths.Piece), it goes on in the request of the entry before,
-// and leaves its own to the next one once it was read to its end.
-func (c *container) read(ctx context.Context, e crypto.TarEntryMeta, off, until int64, tracker *transfer.Tracker) (io.ReadCloser, error) {
+// read opens entry e from byte off on. If p, which may be nil, says that it is
+// read in order with others, it goes on in the request of the entry before, and
+// leaves its own to the next one once it was read to its end.
+func (c *container) read(ctx context.Context, e crypto.TarEntryMeta, off int64, p *paths.Piece, tracker *transfer.Tracker) (io.ReadCloser, error) {
 	at, end := e.DataOffset+off, e.DataOffset+e.Size
-	f := &c.files[e.Part]
-	var s *stretch
-	if until > 0 {
-		s = f.take()
+	f, until := &c.files[e.Part], end
+	var (
+		s    *stretch
+		next []span
+	)
+	if p != nil && p.Until > 0 {
+		s, until, next = f.take(), p.Until, c.spanned(p.Next)
 	}
 	if s != nil && (s.until != until || at < s.at || at-s.at > paths.MaxGap) {
 		_ = s.Close()
 		s = nil
 	}
 	if s == nil {
-		src, err := c.source(ctx, e.Part)
-		if err != nil {
+		var err error
+		if s, err = c.request(ctx, span{e.Part, at, until}, next, tracker); err != nil {
 			return nil, err
 		}
-		until = max(until, end)
-		rc, err := openArchiveEntryReader(ctx, src, c.Index.file(e.Part).KeyMat, at, until-at, tracker)
-		if err != nil {
-			return nil, err
-		}
-		s = &stretch{rc, at, until}
 	}
 	if _, err := io.CopyN(io.Discard, s, at-s.at); err != nil {
 		_ = s.Close()
@@ -612,6 +616,7 @@ func (c *container) renewed(ctx context.Context) (*container, error) {
 		n, err := openContainer(ctx, c.target, containerOptions{PeekOptions: c.opts})
 		if err == nil {
 			c.next.Store(n)
+			c.closeEarly()
 			return n, nil
 		}
 		if try == renewTries || !isReplaced(err) || ctx.Err() != nil {
@@ -642,10 +647,7 @@ func (c *container) openEntry(ctx context.Context, e crypto.TarEntryMeta, off in
 	if off >= e.Size {
 		return io.NopCloser(strings.NewReader("")), nil
 	}
-	r := &entryReader{ctx: ctx, c: c, e: e, off: off, tracker: tracker}
-	if p != nil {
-		r.until = p.Until
-	}
+	r := &entryReader{ctx: ctx, c: c, e: e, off: off, p: p, tracker: tracker}
 	if err := r.open(nil); err != nil {
 		return nil, err
 	}
@@ -659,7 +661,7 @@ type entryReader struct {
 	c       *container
 	e       crypto.TarEntryMeta
 	off     int64
-	until   int64 // see container.read
+	p       *paths.Piece // see container.read
 	tracker *transfer.Tracker
 	cur     io.ReadCloser
 	renewed int // how often
@@ -683,9 +685,9 @@ func (r *entryReader) open(err error) error {
 			if !ok {
 				return fmt.Errorf("%s: %w", r.e.Path, errReplaced)
 			}
-			r.c, r.e, r.until = n, e, 0 // which is about the file that was there
+			r.c, r.e, r.p = n, e, nil // which is about the file that was there
 		}
-		if r.cur, err = r.c.read(r.ctx, r.e, r.off, r.until, r.tracker); err == nil {
+		if r.cur, err = r.c.read(r.ctx, r.e, r.off, r.p, r.tracker); err == nil {
 			return nil
 		}
 	}
@@ -715,6 +717,7 @@ func (c *container) Close() error {
 	if next != nil {
 		_ = next.Close()
 	}
+	c.closeEarly()
 	var errs []error
 	for i := range c.files {
 		f := &c.files[i]

@@ -47,6 +47,9 @@ type Piece struct {
 	// before: OpenStream then asks for the file up to there at once, as what
 	// comes next is there. It is End for the last ones, and 0 before.
 	Until int64
+	// Next are the first ones of what is read later with other requests, in
+	// their order. Only the first item of each request has them.
+	Next []*Piece
 }
 
 // MaxGap is how much between two items of a file is read and thrown away rather
@@ -55,7 +58,7 @@ type Piece struct {
 const MaxGap int64 = 4 << 20
 
 // ReadInOrder sets how far each item is read together with those that follow
-// it. There may be items of other files between them.
+// it, and what comes after that. There may be items of other files between them.
 func ReadInOrder(items []PlannedItem) {
 	next := make(map[any]*Piece) // in each file, the one that comes after this one
 	for _, it := range slices.Backward(items) {
@@ -69,7 +72,22 @@ func ReadInOrder(items []PlannedItem) {
 				p.Until = n.Until
 			}
 		}
+		p.Next, next[p.File] = nil, p
+	}
+	var firsts []*Piece
+	clear(next)
+	for _, it := range items { // now the one that came before
+		p := it.Piece
+		if p == nil || p.Until == 0 || it.OpenStream == nil || it.Size == 0 {
+			continue
+		}
+		if last := next[p.File]; last == nil || last.Until != p.Until {
+			firsts = append(firsts, p)
+		}
 		next[p.File] = p
+	}
+	for i, p := range firsts {
+		p.Next = firsts[i+1:]
 	}
 }
 

@@ -321,7 +321,7 @@ func (j *joiner) send(ctx context.Context, c *container, still func() error) err
 			p := c.piece(e)
 			plan.Items[i].Piece = p
 			// Not openEntry: what takes the place of a file isn't what is joined.
-			plan.Items[i].OpenStream = func(ctx context.Context) (io.ReadCloser, error) { return c.read(ctx, e, 0, p.Until, j.Tracker) }
+			plan.Items[i].OpenStream = func(ctx context.Context) (io.ReadCloser, error) { return c.read(ctx, e, 0, p, j.Tracker) }
 		}
 	}
 	tarSize, err := transfer.ComputeExactTarSize(plan.Items, time.Now().UTC().Truncate(time.Second))
