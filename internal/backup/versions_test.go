@@ -382,3 +382,27 @@ func TestSeasonsNobodyKnows(t *testing.T) {
 		t.Errorf("the other release doesn't count: %s", fates([]Fate{f}))
 	}
 }
+
+// What tells a version from the rest of its container: the folder of its
+// episodes, but the file itself of a film that lies beside others.
+func TestShareTarget(t *testing.T) {
+	file := func(p string) File { return File{Path: p, Size: 1} }
+	for _, c := range []struct {
+		files []File
+		want  string
+	}{
+		{[]File{file("Show/S1/01.mkv"), file("Show/S1/02.mkv")}, "remote:gdrive:a.tar.enc|Show/S1"},
+		{[]File{file("Show/S1/01.mkv"), file("Show/S2/02.mkv")}, "remote:gdrive:a.tar.enc|Show"},
+		{[]File{file("Films/One.mkv")}, "remote:gdrive:a.tar.enc|Films/One.mkv"},
+		{[]File{file("01.mkv"), file("02.mkv")}, "remote:gdrive:a.tar.enc"},
+	} {
+		s := Share{Container: "gdrive:a.tar.enc", files: c.files}
+		if got := s.Target(); got != c.want {
+			t.Errorf("%v is %q, want %q", c.files, got, c.want)
+		}
+	}
+	some := []File{file("Show/01.mkv"), file("Show/01.ass"), file("Show/Extras/Making of.mkv"), file("Show/NCOP1.mkv"), file("Show/02.mkv")}
+	if got := Regular(some); len(got) != 2 || got[1].Path != "Show/02.mkv" || len(some) != 5 || some[1].Path != "Show/01.ass" {
+		t.Errorf("the episodes among them: %v", got)
+	}
+}

@@ -27,6 +27,7 @@ type Anime struct {
 	Year     int      // of its first episode; 0 when unknown
 	Month    int
 	Image    string
+	Minutes  int // of an episode; 0 when unknown, or when it wasn't asked for
 }
 
 // Titles are all its names, the main ones first.
@@ -81,7 +82,7 @@ func (a Anime) About() string {
 
 func (m media) anime() Anime {
 	return Anime{AniList: m.ID, MALID: m.IDMal, Title: cmp.Or(m.Title.Romaji, m.Title.English), English: m.Title.English, Native: m.Title.Native, Names: m.Synonyms,
-		Format: m.Format, Status: m.Status, Episodes: m.Episodes, Year: m.StartDate.Year, Month: m.StartDate.Month, Image: m.CoverImage.Large}
+		Format: m.Format, Status: m.Status, Episodes: m.Episodes, Year: m.StartDate.Year, Month: m.StartDate.Month, Image: m.CoverImage.Large, Minutes: m.Duration}
 }
 
 const searchQuery = `query($text:String){Page(perPage:25){media(search:$text,type:ANIME,sort:SEARCH_MATCH){...m}}} ` + mediaFields
@@ -110,6 +111,25 @@ func Search(ctx context.Context, name string) ([]Anime, error) {
 	out := make([]Anime, 0, len(found))
 	for _, m := range found {
 		out = append(out, m.anime())
+	}
+	return out, nil
+}
+
+const numbersQuery = `query($ids:[Int]){Page(perPage:50){media(idMal_in:$ids,type:ANIME){...m duration}}} ` + mediaFields
+
+// ByMAL finds anime by their MAL IDs, without what is related to them. Those
+// that AniList doesn't have are left out. What was found before an error is
+// returned along with it.
+func ByMAL(ctx context.Context, malIDs []int64) (map[int64]Anime, error) {
+	out := make(map[int64]Anime, len(malIDs))
+	for ids := range slices.Chunk(malIDs, askAtOnce) {
+		found, err := patiently(ctx, true, func() ([]media, error) { return getPage(ctx, numbersQuery, map[string]any{"ids": ids}) })
+		if err != nil {
+			return out, err
+		}
+		for _, m := range found {
+			out[m.IDMal] = m.anime()
+		}
 	}
 	return out, nil
 }

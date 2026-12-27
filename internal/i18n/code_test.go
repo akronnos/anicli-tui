@@ -302,7 +302,7 @@ var flagWords = regexp.MustCompile(`^(String|Bool|Int|Int64|Float64|Duration|Str
 
 var (
 	words = regexp.MustCompile(`\pL{3}`)
-	names = regexp.MustCompile(`(?m)^ +anicli .*$|HTTP|iTunes|AniList|AnimeTosho|MAL|termimg: .*|smb: .*|exec: .*|cover_graphics: use|world (cloud|fansub)|(rclone|ffmpeg|ffprobe|exec|smb)\b[\w ]*:?|--[\w-]+|\w+_\w+|probe`)
+	names = regexp.MustCompile(`(?m)^ +anicli .*$|HTTP|iTunes|AniList|AnimeTosho|SeaDex|MAL|termimg: .*|smb: .*|exec: .*|cover_graphics: use|world (cloud|fansub)|(rclone|ffmpeg|ffprobe|exec|smb)\b[\w ]*:?|--[\w-]+|\w+_\w+|probe`)
 )
 
 func TestShownTextsAreTranslated(t *testing.T) {

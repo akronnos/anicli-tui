@@ -163,6 +163,9 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 				m.backup.warning = "dropbox:Animes didn't answer (rclone: exit status 1). What is on it doesn't show here."
 			}},
 			{"backup, copies", func(m *Model) { openTestBackup(t, m, backupCopies) }},
+			{"backup, upgrades", func(m *Model) { upgradesOnScreen(t, m) }},
+			{"backup, the last of the upgrades", func(m *Model) { upgradesOnScreen(t, m); _ = m.View(); keys(m, "end") }},
+			{"backup, upgrades not there yet", func(m *Model) { openTestBackup(t, m, backupUpgrades); m.cmdUpgrades() }},
 			{"backup, unread", func(m *Model) { openTestBackup(t, m, backupUnread) }},
 			{"backup, nothing set up", func(m *Model) { m.settings.DefaultRemote = ""; m.openBackup() }},
 			{"backup, no MAL", func(m *Model) {

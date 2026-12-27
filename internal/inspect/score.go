@@ -57,25 +57,19 @@ func Evaluate(info VideoInfo) QualityScore {
 
 	// 2. Codec & Bit Depth / HDR (max 25)
 	codecNorm := NormalizeVideoCodec(v.Codec)
-	codecEff := 1.0 // relative bitrate efficiency vs H.264
 	switch codecNorm {
 	case "AV2", "H.266", "AV1":
 		b.CodecAndDepth = 15
-		codecEff = 0.55
 	case "HEVC":
 		b.CodecAndDepth = 14
-		codecEff = 0.60
 	case "VP9":
 		b.CodecAndDepth = 12
-		codecEff = 0.65
 	case "H.264":
 		b.CodecAndDepth = 11
-		codecEff = 1.0
 	case "":
 		b.CodecAndDepth = 0
 	default:
 		b.CodecAndDepth = 5
-		codecEff = 1.4
 	}
 
 	depthTag := ""
@@ -106,33 +100,18 @@ func Evaluate(info VideoInfo) QualityScore {
 	// 3. Bitrate efficiency normalized by resolution & codec (max 20)
 	vBitrate := v.BitrateBPS
 	if vBitrate <= 0 && info.OverallBitrateBPS > 0 {
-		// Estimate video portion (~85% of total bitrate)
-		vBitrate = int64(float64(info.OverallBitrateBPS) * 0.85)
+		vBitrate = int64(float64(info.OverallBitrateBPS) * videoShare)
 	}
 	if vBitrate <= 0 && info.FileSize > 0 && info.DurationSec > 1 {
-		vBitrate = int64((float64(info.FileSize) * 8.0 / info.DurationSec) * 0.85)
+		vBitrate = VideoBitrate(info.FileSize, info.DurationSec)
 	}
 	if vBitrate > 0 && resH > 0 {
-		// Target "great anime Blu-ray encode" bitrate in kbps for H.264 baseline
-		var refKbps float64
-		switch {
-		case resH >= 2160:
-			refKbps = 18000
-		case resH >= 1080:
-			refKbps = 6000
-		case resH >= 720:
-			refKbps = 3000
-		default:
-			refKbps = 1200
-		}
-		adjRef := refKbps * codecEff
-		ratio := (float64(vBitrate) / 1000.0) / adjRef
-		switch {
+		switch ratio := Richness(v.Codec, resH, vBitrate); {
 		case ratio >= 1.15:
 			b.Bitrate = 20
 		case ratio >= 0.85:
 			b.Bitrate = 18
-		case ratio >= 0.60:
+		case ratio >= Good:
 			b.Bitrate = 15
 		case ratio >= 0.40:
 			b.Bitrate = 11
@@ -290,6 +269,50 @@ func Evaluate(info VideoInfo) QualityScore {
 		Tags:      tags,
 	}
 }
+
+// Good is the Richness from which a video is good to watch and to keep. Below
+// it, how hard it was compressed starts to show.
+const Good = 0.60
+
+// videoShare is about how much of a file is its video.
+const videoShare = 0.85
+
+// VideoBitrate is about how many bits a second the video of a file has.
+func VideoBitrate(size int64, seconds float64) int64 {
+	return int64(float64(size) * 8 / seconds * videoShare)
+}
+
+// Richness is how many bits a video has against those of a great encode from
+// a Blu-ray: 1 is as many. Some codecs do the same with fewer.
+func Richness(codec string, height int, bps int64) float64 {
+	var kbps float64 // in H.264
+	switch h := effectiveHeight(0, height); {
+	case h >= 2160:
+		kbps = 18000
+	case h >= 1080:
+		kbps = 6000
+	case h >= 720:
+		kbps = 3000
+	default:
+		kbps = 1200
+	}
+	switch NormalizeVideoCodec(codec) {
+	case "AV2", "H.266", "AV1":
+		kbps *= 0.55
+	case "HEVC":
+		kbps *= 0.60
+	case "VP9":
+		kbps *= 0.65
+	case "H.264", "":
+	default:
+		kbps *= 1.4
+	}
+	return float64(bps) / 1000 / kbps
+}
+
+// SameSize reports whether pictures of a and b lines are of about the same
+// size: a 1036 is a 1080 without its black bars.
+func SameSize(a, b int) bool { return effectiveHeight(0, a) == effectiveHeight(0, b) }
 
 func effectiveHeight(w, h int) int {
 	if h >= 2000 || w >= 3600 {

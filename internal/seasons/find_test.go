@@ -108,3 +108,26 @@ func TestFamily(t *testing.T) {
 		t.Fatalf("%+v", again)
 	}
 }
+
+func TestByMAL(t *testing.T) {
+	requests, fail := aniList(t)
+	ids := []int64{5680, 7791}
+	for i := range int64(60) {
+		ids = append(ids, 9_000_000+i) // nobody has these
+	}
+	fail.Store(1) // it is asked again
+	got, err := ByMAL(t.Context(), ids)
+	if err != nil || len(got) != 2 || requests.Load() != 3 {
+		t.Fatalf("%+v, %v, after %d requests", got, err, requests.Load())
+	}
+	if a := got[5680]; a.AniList != seasonstest.AniList(5680) || a.Minutes != seasonstest.Minutes || a.Title != "K-ON!" {
+		t.Errorf("%+v", a)
+	}
+	APIURL = "http://127.0.0.1:1"
+	if got, err := ByMAL(t.Context(), ids); err == nil || got == nil {
+		t.Errorf("%v, %v", got, err)
+	}
+	if got, err := ByMAL(t.Context(), nil); err != nil || len(got) != 0 {
+		t.Errorf("nobody to ask about: %v, %v", got, err)
+	}
+}

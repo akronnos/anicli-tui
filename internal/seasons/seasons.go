@@ -320,6 +320,7 @@ type media struct {
 	Format    string `json:"format"`
 	Status    string `json:"status,omitempty"`
 	Episodes  int    `json:"episodes"`
+	Duration  int    `json:"duration,omitempty"`
 	StartDate struct {
 		Year  int `json:"year"`
 		Month int `json:"month"`
@@ -659,7 +660,7 @@ func families(ctx context.Context, ids []int64, wait bool) (map[int64]family, er
 			batch := todo[:min(len(todo), askAtOnce)]
 			todo = todo[len(batch):]
 			var found []media
-			if found, err = fetchPatiently(ctx, batch, wait); err != nil {
+			if found, err = patiently(ctx, wait, func() ([]media, error) { return fetch(ctx, batch) }); err != nil {
 				break
 			}
 			for _, id := range batch {
@@ -712,11 +713,11 @@ type errBusy struct{ after time.Duration }
 
 func (errBusy) Error() string { return i18n.T("AniList: too many requests for now") }
 
-// fetchPatiently is fetch that, with wait, asks again when AniList has had
-// too many requests.
-func fetchPatiently(ctx context.Context, ids []int64, wait bool) ([]media, error) {
+// patiently does ask and, with wait, again when AniList has had too many
+// requests.
+func patiently(ctx context.Context, wait bool, ask func() ([]media, error)) ([]media, error) {
 	for try := 0; ; try++ {
-		found, err := fetch(ctx, ids)
+		found, err := ask()
 		var busy errBusy
 		if !wait || try == 3 || !errors.As(err, &busy) {
 			return found, err

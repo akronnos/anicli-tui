@@ -82,7 +82,7 @@ How each feature works, with all the commands and keys. The [README](../README.m
   - **Automatic sync**: the delay of each episode is measured by comparing the audio of the sources with that of the video (even a dub against the original), and episodes with a different cut are left out, with the minute where the sync changes.
   - **Presets** keep which tracks to take from each source; `dual` comes ready (Japanese audio of the video, Portuguese of the other source and the subtitles of both), and in the TUI all that is left is to choose the two items.
 - **Compare sources (`anicli compare` / `F` key)**: shows what each version of an anime offers (video, audio, subtitles, episodes, size and score), reading one episode of each, torrents included. It also finds other versions on Nyaa and AnimeTosho and suggests what to merge with `mux`. [How it works](#comparing-sources).
-- **Backup status (`anicli backup` / `D` key)**: compares what the `.tar.enc` hold with your MyAnimeList list and shows what you completed and didn't store, the seasons and episodes that are missing, and what is stored twice, alike or in another version. What is in the backup gets a `☁` in Browse, in the Catalog, in the search and in the MAL tab. [How it works](#backup-status).
+- **Backup status (`anicli backup` / `D` key)**: compares what the `.tar.enc` hold with your MyAnimeList list and shows what you completed and didn't store, the seasons and episodes that are missing, what is stored twice, alike or in another version, and what has a [clearly better release](#upgrades). What is in the backup gets a `☁` in Browse, in the Catalog, in the search and in the MAL tab. [How it works](#backup-status).
 - **Second copy of the backup (`anicli backup copy` / `C` key in `6 Remote`)**: copies the containers to an external disk or another service, beginning with the anime you rated highest, and checks each one on its way. You can stop and go on another day. `anicli backup check` reads what is stored and tells what is damaged. [How it works](#second-copy-of-the-backup).
 - **Catalog by genre and studio (`f` in `3 Catalog` / `anicli catalog`)**: picks anime by genre, studio, type, year and score, and tells what each one is about (`I`, in any tab). [How it works](#choosing-from-the-catalog).
 - **MyAnimeList integration (`anicli mal` / `[4] MAL` tab)**:
@@ -175,6 +175,7 @@ ANICLI_LANG=pt anicli              # only this time; it wins over the setting
 ./anicli backup
 ./anicli backup --missing --status watching
 ./anicli backup --status all --json
+./anicli backup upgrades                                        # what has a clearly better release, by SeaDex; --refresh, --json
 
 # Second copy of the backup, on an external disk or another service; what is there already is skipped
 ./anicli config set second_copy /mnt/d/Anime                    # or "D:\Anime", or other:Anime
@@ -353,7 +354,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `H` | **Statistics**: `←→` changes the page (summary, list, tastes, watched, backup, transfers), `↑↓` scrolls (see [below](#statistics)) |
 | `M` | **Join tracks** (`mux`): video from one item, audio and subtitles from others. `M` opens the window with the item in focus (or the marked ones, in Peek too) in hand and `Enter` gives it a role; the sources stay there while you look for the next one in another tab, and the preset (`←→` on the first line) picks the tracks (see [below](#merging-tracks-of-different-files-mux)) |
 | `F` | **Compare sources**: video, audio, subtitles, size and score of the marked items, or of the one in focus with what Nyaa and AnimeTosho have; `Enter` takes the choice to `mux` (see [below](#comparing-sources)) |
-| `D` | **Backup**: what is missing of your MAL list, what is incomplete, what is repeated and what has no second copy. `←→` changes the section, `Tab` the MAL status, `Space` marks, `s` sends just what is missing, `d` downloads, `F` compares, `f` searches Nyaa, `x` deletes a repeated one, `r` reads again (see [below](#backup-status)) |
+| `D` | **Backup**: what is missing of your MAL list, what is incomplete, what is repeated and what has no second copy. `←→` changes the section, `Tab` the MAL status, `Space` marks, `s` sends just what is missing, `d` downloads, `F` compares, `f` searches Nyaa, `x` deletes a repeated one, `r` reads again. **Upgrades** shows what has a clearly better release, and `Enter` compares yours with it (see [below](#backup-status)) |
 | `Ctrl+P` / `:` | Command palette: fuzzy search for any action of the current tab, any global one or a change of tab |
 | `?` / `Esc` / `q` | Full help (made from the shortcuts, the current tab first) / clear the filter or close the window / quit (asks first if a transfer is going on) |
 
@@ -533,7 +534,7 @@ Before a download, a restore or a merge saved to a folder, aniCLI adds up what i
 `D` in the TUI (in any tab), or `anicli backup`, answers three questions: what you completed and isn't on Drive, what is there only in part and what is there twice. Looking changes nothing on the remote; only `x` deletes, and asks first.
 
 - **How it knows**: it reads the index of each `.tar.enc` on all the remotes of the backup, without downloading the videos, and recognises the anime and the season by the folders and files inside. The container's name doesn't matter (`TNK.tar.enc` will do). Your list comes from MyAnimeList.
-- **Sections** (`←→`): **Missing** (by your score, highest first), **Incomplete** (`✗` a missing season, `…` missing episodes, `?` a folder that couldn't be recognised), **In the backup**, **Repeated**, **2nd copy** (what is [still to be copied](#second-copy-of-the-backup) elsewhere) and **Not read** (another password, an incomplete file). With little height, as with the phone's keyboard open, only the current section stays at the top, with the MAL status beside it, and `?` shows the keys.
+- **Sections** (`←→`): **Missing** (by your score, highest first), **Incomplete** (`✗` a missing season, `…` missing episodes, `?` a folder that couldn't be recognised), **In the backup**, **Repeated**, **Upgrades** (what has a [clearly better release](#upgrades)), **2nd copy** (what is [still to be copied](#second-copy-of-the-backup) elsewhere) and **Not read** (another password, an incomplete file). With little height, as with the phone's keyboard open, only the current section stays at the top, with the MAL status beside it, and `?` shows the keys.
 - **Repeated** has two groups: the identical copies, with the space they take for nothing, and the seasons stored in different versions, with the episodes, size and release of each. `F` compares the versions (video, audio, subtitles and score). `✗ Without it, you lose…` warns when a container has something that isn't in another. `Space` marks what you think of deleting, and the warnings then count on that. `x` deletes.
 - **Of which list** (`Tab`): Completed, Watching, Planned or All. In the CLI, `--status`.
 - **Getting what is missing**: `s` sends and `d` downloads just the seasons that are missing, when the anime has a folder for each on Anitsu; with several marked (`Space`), all at once. If a part of the anime already is in a container of its own, the upload window comes with that container and that remote. What isn't on Anitsu is looked for on Nyaa with `f`.
@@ -541,6 +542,18 @@ Before a download, a restore or a merge saved to a folder, aniCLI adds up what i
 - **How long it takes**: the first time, some seconds per container; after that, only the new and the changed ones are read. `Esc` closes the window and the reading goes on. Containers of the first versions, without an index, are gone through file by file and may take several minutes the first time; if you leave midway, the reading goes on from where it stopped. While a container isn't read, what is in it shows as if it were missing, and the window says so; the rest already shows recognised.
 - **Limits**: editions without an entry of their own on AniList (a Director's Cut, for example) show as `?` instead of counting as the season. Only the anime's number goes to AniList.
 - **In the CLI**: `--missing` shows only what is missing and what is incomplete, `--refresh` reads all the containers again and `--json` is for scripts.
+
+### Upgrades
+
+The **Upgrades** section of `D`, or `anicli backup upgrades`, shows the seasons and films of the backup that have a clearly better release on [SeaDex](https://seadex.moe), a list of the best releases of each anime kept by people who compare them. The ones you rated highest come first.
+
+- **What clearly better is**: the picture is larger (720p, and there is 1080p); yours is from DVD, TV or WEB, and there is a BD; or yours was compressed a lot (less than what `anicli inspect` takes for good) and the other has at least 1.5 times the quality. What is only different, or larger without looking better, isn't listed: most of what isn't SeaDex's choice is fine as it is, and the line at the top counts it.
+- **How it knows**: by the names and sizes of the files and the length of an episode, so nothing is downloaded. What the names don't say counts for yours. Of several versions of a season in the backup, the best one counts.
+- **Each release** says its picture, codec and total size. ★ is SeaDex's favourite. Below it comes what to know before taking it, such as something broken, or episodes with a smaller picture than the rest. Those that need an account on a tracker aren't listed.
+- **To be sure**: `Enter` (or `F`) [compares](#comparing-sources) yours with up to three of them, reading an episode of each. From there you download, send or merge. SeaDex looks at the picture and at the English subtitles, not at Portuguese ones: to keep yours, [merge](#merging-tracks-of-different-files-mux) the picture of the new one with your audio and subtitles.
+- **Other keys**: `c` opens the container and `f` searches Nyaa for the season.
+- **Requests**: SeaDex and AniList are only asked once the section is on screen, and only sent the numbers of the anime. The answers are kept for 3 days. `r` there, or `--refresh` in the CLI, asks SeaDex again.
+- **Limits**: what you dropped is left out, and so is what isn't on SeaDex or wasn't recognised. A season whose files say neither codec nor size may be missed.
 
 ## Merging tracks of different files (`mux`)
 

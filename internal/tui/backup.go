@@ -64,6 +64,8 @@ type backupState struct {
 	seenAt    time.Time // when
 
 	folder backupFolder
+
+	ups upgradesState
 }
 
 // backupFolder keeps the marks of the folder on screen.
@@ -81,6 +83,7 @@ const (
 	backupPartial
 	backupWhole
 	backupCopies
+	backupUpgrades
 	backupSecond
 	backupUnread
 	backupSections
@@ -385,7 +388,7 @@ func (m *Model) backupTick() tea.Cmd {
 	if b := &m.backup; b.inv != nil && b.feed == nil && m.uploadsDone.Load() != b.uploads {
 		return m.startBackupScan()
 	}
-	return nil
+	return m.cmdUpgrades()
 }
 
 // --- The marks ---
@@ -556,7 +559,12 @@ func (b *backupState) chosenContainers() (out []string) {
 	return out
 }
 
-func (b *backupState) rows(s backupSection) int { return len(b.anime(s)) + len(b.containers(s)) }
+func (b *backupState) rows(s backupSection) int {
+	if s == backupUpgrades && b.ups.found != nil {
+		return len(b.ups.found.List)
+	}
+	return len(b.anime(s)) + len(b.containers(s))
+}
 
 func (b *backupState) move(by int) {
 	b.cur[b.section] = max(0, min(b.cur[b.section]+by, b.rows(b.section)-1))
@@ -598,7 +606,7 @@ func (m *Model) openBackup() tea.Cmd {
 	if m.backup.inv == nil {
 		cmds = append(cmds, m.cmdSortBackup(false))
 	}
-	return tea.Batch(append(cmds, m.askSeasons(), m.startBackupScan(), m.lookAtSecond())...)
+	return tea.Batch(append(cmds, m.askSeasons(), m.startBackupScan(), m.lookAtSecond(), m.cmdUpgrades())...)
 }
 
 func (m *Model) handleBackupKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -618,6 +626,12 @@ func (m *Model) handleBackupKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case help:
 		if b.help, m.modalScroll = false, 0; key == "esc" || key == "q" {
 			return m, nil
+		}
+	}
+	if up := b.upgrade(); up != nil {
+		switch key {
+		case "enter", "F", "c", "f":
+			return m, m.handleUpgradeKey(key, up)
 		}
 	}
 	switch key {
@@ -642,6 +656,7 @@ func (m *Model) handleBackupKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		b.section, b.picked = (b.section+step)%backupSections, true
 		m.modalScroll = 0
+		return m, m.cmdUpgrades()
 	case "tab", "shift+tab":
 		step := 1
 		if key == "shift+tab" {
@@ -657,7 +672,8 @@ func (m *Model) handleBackupKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		b.looked = ""
-		return m, tea.Batch(m.startBackupScan(), m.lookAtSecond())
+		b.ups.of, b.ups.anew = nil, b.section == backupUpgrades
+		return m, tea.Batch(m.startBackupScan(), m.lookAtSecond(), m.cmdUpgrades())
 	case " ", "space":
 		k := ""
 		if cs := b.containers(b.section); a != nil && b.section != backupWhole {
@@ -724,7 +740,7 @@ func (m *Model) handleBackupKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if v := b.versions(); v != nil && key == "F" {
 			var targets []string
 			for _, r := range v.Releases {
-				targets = append(targets, paths.FormatRemotePartialTarget(r.Container, r.Folder()))
+				targets = append(targets, r.Target())
 			}
 			return m, m.openCompare(targets)
 		}
@@ -755,10 +771,13 @@ func (m *Model) openBackupContainer(c backup.Container) tea.Cmd {
 
 // searchBackupTitle looks for what is missing of an anime on Nyaa.
 func (m *Model) searchBackupTitle(a backup.Anime) tea.Cmd {
-	title := a.Name
 	if lacks := a.Lacks(); len(lacks) > 0 {
-		title = lacks[0].Name()
+		return m.searchNyaaFor(lacks[0].Name())
 	}
+	return m.searchNyaaFor(a.Name)
+}
+
+func (m *Model) searchNyaaFor(title string) tea.Cmd {
 	m.modal = ModalNone
 	m.openNyaaSearch()
 	m.gSearchFocused = false
@@ -950,8 +969,10 @@ func (b *backupState) label(s backupSection) string {
 		return i18n.F("2nd copy %s", glyphOK)
 	case s == backupSecond && n == 0:
 		return i18n.T("2nd copy –")
+	case s == backupUpgrades && b.ups.found == nil:
+		return i18n.T("Upgrades –")
 	}
-	return fmt.Sprintf("%s %d", [backupSections]string{i18n.T("Missing"), i18n.T("Incomplete"), i18n.T("In the backup"), i18n.T("Repeated"), i18n.T("2nd copy"), i18n.T("Not read")}[s], n)
+	return fmt.Sprintf("%s %d", [backupSections]string{i18n.T("Missing"), i18n.T("Incomplete"), i18n.T("In the backup"), i18n.T("Repeated"), i18n.T("Upgrades"), i18n.T("2nd copy"), i18n.T("Not read")}[s], n)
 }
 
 func (m *Model) backupPills() string {
@@ -989,7 +1010,7 @@ func (m *Model) backupRows(lines *[]string, innerW int) (keep inView) {
 			keep.first = len(*lines)
 			add(styleAccent.Render("› " + text))
 		} else {
-			if b.section != backupCopies && b.section != backupUnread { // of a container the end tells
+			if b.section != backupCopies && b.section != backupUnread && b.section != backupUpgrades { // of a container, and of a season, the end tells
 				text = truncW(text, innerW-2)
 			}
 			add(styleRowNormal.Render("  " + text))
@@ -1041,6 +1062,9 @@ func (m *Model) backupRows(lines *[]string, innerW int) (keep inView) {
 		name(focused, mark+" "+c.Target)
 	}
 	switch b.section {
+	case backupUpgrades:
+		m.drawUpgrades(add, name, done)
+		return keep
 	case backupCopies:
 		at := 0
 		// What only it has is told of each; that it has nothing, where asked.
@@ -1154,6 +1178,12 @@ func (b *backupState) keys(all bool) (out [][2]string) {
 		if all {
 			add(i18n.T("Space"), i18n.T("marks"))
 		}
+	case b.section == backupUpgrades:
+		if b.rows(b.section) > 0 {
+			add("Enter", i18n.T("compares yours with them"))
+			add("c", i18n.T("opens the container"))
+			add("f", i18n.T("searches Nyaa"))
+		}
 	case b.section == backupSecond:
 		if b.rows(b.section) > 0 {
 			add(i18n.T("Space"), i18n.T("marks"))
@@ -1195,6 +1225,8 @@ func (m *Model) backupHint(w int) string {
 		if b.rep != nil && b.section == backupSecond && m.settings.SecondCopy == "" {
 			acts = []string{i18n.T("↵ Choose")}
 		}
+	case b.section == backupUpgrades:
+		acts = []string{i18n.T("↵ Compare")}
 	case b.section == backupSecond:
 		acts = []string{i18n.T("c Copy"), i18n.T("C All")}
 	case a == nil:

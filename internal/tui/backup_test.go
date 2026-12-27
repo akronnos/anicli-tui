@@ -139,7 +139,7 @@ func TestBackupWindow(t *testing.T) {
 		t.Fatalf("modal %d, %+v", m.modal, m.backup)
 	}
 	// By the user's score; what isn't on Anitsu is told apart.
-	wantOnScreen(t, m, "2 anime in the backup · 81.0 GiB · gdrive + dropbox", "› Missing 2 · Incomplete 1 In the backup 1 · Repeated 1 2nd copy – · Not read 1",
+	wantOnScreen(t, m, "2 anime in the backup · 81.0 GiB · gdrive + dropbox", "› Missing 2 · Incomplete 1 In the backup 1 · Repeated 1 Upgrades – · 2nd copy – Not read 1",
 		"› ○ Steins;Gate ★10 · 24 ep", "○ One That Anitsu Has Not ★6 · 12 ep · not on Anitsu")
 
 	keys(m, "right")
@@ -149,7 +149,7 @@ func TestBackupWindow(t *testing.T) {
 	wantOnScreen(t, m, "› In the backup 1", "› 86 ★10 · 11 ep")
 	keys(m, "right")
 	wantOnScreen(t, m, "Equal copies: 20.0 GiB for nothing", "2 identical copies", "› ○ gdrive:Animes/0-9/86.tar.enc", "○ gdrive:Animes/0-9/Eight.tar.enc")
-	keys(m, "right")
+	keys(m, "right", "right") // past the upgrades
 	wantOnScreen(t, m, "› 2nd copy –", "There is no second copy of the backup yet")
 	keys(m, "right")
 	wantOnScreen(t, m, "Old.tar.enc", "another password")

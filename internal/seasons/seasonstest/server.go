@@ -32,7 +32,7 @@ func Serve(t testing.TB, apiURL *string, covers ...func(id int64) string) *Serve
 	}
 	var node func(id int64, steps int) map[string]any
 	node = func(id int64, steps int) map[string]any {
-		out := map[string]any{"type": "ANIME", "id": AniList(id)}
+		out := map[string]any{"type": "ANIME", "id": AniList(id), "duration": Minutes}
 		for k, v := range known[id] {
 			if k != "rel" {
 				out[k] = v
@@ -89,6 +89,9 @@ func Serve(t testing.TB, apiURL *string, covers ...func(id int64) string) *Serve
 	t.Cleanup(func() { *apiURL = old; srv.Close() })
 	return s
 }
+
+// Minutes is how long an episode of any anime is here.
+const Minutes = 24
 
 // AniList is the number that the anime with a MyAnimeList one has here. The
 // real ones weren't kept.

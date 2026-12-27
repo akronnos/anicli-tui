@@ -1810,6 +1810,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case msgBackupFolders:
 		return m, m.handleBackupFolders(msg)
 
+	case msgUpgrades:
+		return m, m.handleUpgrades(msg)
 	case msgDeleteFound:
 		m.handleDeleteFound(msg)
 		return m, nil

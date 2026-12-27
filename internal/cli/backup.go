@@ -47,6 +47,7 @@ func newBackupCmd() *cobra.Command {
 		Example: `  anicli backup
   anicli backup --missing --status watching
   anicli backup --status all --json
+  anicli backup upgrades
   anicli backup copy
   anicli backup check`,
 		Args: cobra.NoArgs,
@@ -90,7 +91,7 @@ func newBackupCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&asJSON, "json", false, i18n.T("JSON output"))
 	cmd.Flags().BoolVar(&askPassword, "ask-password", false, i18n.T("Ask for the password"))
 	cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, i18n.T("Read the password from the first line of stdin"))
-	cmd.AddCommand(newBackupCopyCmd(), newBackupCheckCmd())
+	cmd.AddCommand(newBackupUpgradesCmd(), newBackupCopyCmd(), newBackupCheckCmd())
 	return cmd
 }
 

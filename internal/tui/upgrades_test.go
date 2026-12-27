@@ -1,0 +1,237 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"anicli-tui/internal/backup"
+	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/compare"
+	"anicli-tui/internal/mal"
+	"anicli-tui/internal/seadex"
+	"anicli-tui/internal/seadex/seadextest"
+	"anicli-tui/internal/seasons"
+	"anicli-tui/internal/seasons/seasonstest"
+)
+
+func seaDexHas(malID int64, group string, n int, tags ...string) seadex.Entry {
+	r := seadex.Release{Group: group, Best: true, Tracker: "Nyaa", URL: "https://nyaa.si/view/" + group, Hash: strings.Repeat("ab", 20), Tags: tags}
+	for i := range n {
+		r.Files = append(r.Files, seadex.File{Name: fmt.Sprintf("[%s] Show - %02d (BD 1080p HEVC FLAC).mkv", group, i+1), Size: 1 << 30})
+	}
+	return seadex.Entry{AniList: seasonstest.AniList(malID), Releases: []seadex.Release{r}}
+}
+
+// poorBackup has K-ON! from DVD and Re:Zero's third season compressed a lot.
+func poorBackup() []backup.Container {
+	const rz = "Re-Zero kara Hajimeru Isekai Seikatsu/[2024] Re Zero kara Hajimeru Isekai Seikatsu 3rd Season/"
+	return []backup.Container{
+		backupBox("dropbox:Animes/Letra R/RZ.tar.enc", 14*200<<20, backupEpisodes(rz+"Re Zero S3 - %02d [BD 1080p x265].mkv", 14)...),
+		backupBox("gdrive:Animes/Letra K/KON.tar.enc", 13*300<<20, backupEpisodes("K-ON!/K-ON! - %02d [DVD 480p].mkv", 13)...),
+	}
+}
+
+func upgradesModel(t *testing.T, w, h int, has ...seadex.Entry) (*Model, *seadextest.Server) {
+	t.Helper()
+	m := backupModel(t, w, h)
+	m.backupScan = func(context.Context, backup.Options) ([]backup.Container, string, error) {
+		return poorBackup(), "", nil
+	}
+	knowsKON(m)
+	return m, seadextest.Serve(t, has...)
+}
+
+// knowsKON puts K-ON! into the catalog and on the user's list.
+func knowsKON(m *Model) {
+	year, eps := int64(2009), int64(13)
+	m.catAll = append(slices.Clone(m.catAll), catalog.Entry{ID: 5, MALID: 5680, Name: "K-ON!", Path: "Animes/Letra K", Title: "K-ON!", Year: &year, Episodes: &eps})
+	m.malRaw = append(slices.Clone(m.malRaw), mal.UserAnimeItem{Node: mal.AnimeNode{ID: 5680, Title: "K-ON!", NumEpisodes: 13, MediaType: "tv"}, ListStatus: mal.ListStatus{Status: mal.StatusCompleted, Score: 10}})
+	m.rematchMAL()
+}
+
+func toUpgrades(m *Model) {
+	for m.backup.section != backupUpgrades {
+		follow(m, keys(m, "right"))
+	}
+}
+
+func TestBackupUpgrades(t *testing.T) {
+	m, srv := upgradesModel(t, 42, 60, seaDexHas(5680, "koala", 13), seaDexHas(54857, "smol", 16, "Broken"))
+	follow(m, keys(m, "D"))
+	follow(m, m.backupTick())
+	if wantOnScreen(t, m, "Upgrades –"); len(srv.Asked()) != 0 {
+		t.Fatal("asked SeaDex for a section that nobody looks at")
+	}
+	toUpgrades(m)
+	if n := len(srv.Asked()); n != 1 || m.isAnimating() {
+		t.Fatalf("asked %d times; still turning: %v", n, m.isAnimating())
+	}
+	wantOnScreen(t, m, "› Upgrades 2", "2 of the 2 seasons in the backup have a clearly better release on SeaDex",
+		"› K-ON!", "480p → 1080p · DVD → BD · 300.0 MiB → 1.0 GiB per ep.", "★ koala · 1080p HEVC · 13.0 GiB", "Your score: 10", "gdrive:Animes/Letra K/ KON.tar.enc", "200.0 MiB → 1.0 GiB per ep.")
+	if strings.Contains(screen(m), "smol") {
+		t.Errorf("only the row in focus says it all:\n%s", screen(m))
+	}
+	keys(m, "down")
+	wantOnScreen(t, m, "› Re:Zero", "★ smol", "something in it is broken", "RZ.tar.enc")
+
+	// What is the same as it was isn't looked for again.
+	follow(m, m.backupTick())
+	follow(m, keys(m, "right"))
+	follow(m, keys(m, "left"))
+	if m.backup.ups.busy || len(srv.Asked()) != 0 {
+		t.Error("looked for them again")
+	}
+	// Nothing here is about sending, downloading, marking or deleting.
+	for _, k := range []string{"x", "delete", " ", "s", "d"} {
+		if follow(m, keys(m, k)); m.modal != ModalBackup || m.backup.section != backupUpgrades || len(m.backup.marked) != 0 {
+			t.Fatalf("%q did something: window %d", k, m.modal)
+		}
+	}
+
+	keys(m, "f")
+	if m.modal != ModalNone || m.tab != TabSearch || !strings.Contains(m.gSearchInput.Value(), "3rd Season") {
+		t.Errorf("f: window %d, tab %d, %q", m.modal, m.tab, m.gSearchInput.Value())
+	}
+	follow(m, keys(m, "esc", "D"))
+	if m.modal != ModalBackup {
+		follow(m, m.openBackup())
+	}
+	if toUpgrades(m); len(m.backup.ups.found.List) != 2 {
+		t.Fatal("they are gone")
+	}
+	keys(m, "home", "c")
+	if m.modal != ModalNone || m.tab != TabRemote || m.remoteDir != "gdrive:Animes/Letra K" {
+		t.Errorf("c: window %d, tab %d, folder %q", m.modal, m.tab, m.remoteDir)
+	}
+}
+
+func TestBackupUpgradesAreCompared(t *testing.T) {
+	const mine, theirs = "remote:gdrive:Animes/Letra K/KON.tar.enc|K-ON!", "nyaa:https://nyaa.si/view/koala"
+	for _, key := range []string{"enter", "F"} {
+		m, _ := upgradesModel(t, 42, 60, seaDexHas(5680, "koala", 13))
+		var read []string
+		m.compareRead = func(_ context.Context, target string, _ compare.Options) compare.Source {
+			read = append(read, target)
+			return compare.Source{Target: target, Err: "it took too long"}
+		}
+		follow(m, m.openBackup())
+		toUpgrades(m)
+		settle(m, keys(m, key))
+		if m.modal != ModalCompare || !slices.Equal(read, []string{mine, theirs}) {
+			t.Fatalf("%s: window %d, read %q", key, m.modal, read)
+		}
+		wantOnScreen(t, m, "[koala] K-ON!")
+	}
+}
+
+func TestBackupUpgradesWithoutSeaDex(t *testing.T) {
+	m, srv := upgradesModel(t, 42, 60, seaDexHas(5680, "koala", 13))
+	srv.Fail(true)
+	follow(m, keys(m, "D"))
+	toUpgrades(m)
+	wantOnScreen(t, m, "Upgrades –", "! Couldn't look for better releases: SeaDex: HTTP 502")
+	if strings.Contains(screen(m), "Nothing in the backup") {
+		t.Errorf("says that nothing is there:\n%s", screen(m))
+	}
+	srv.Asked()
+	for range 3 {
+		follow(m, m.backupTick())
+	}
+	if n := len(srv.Asked()); n != 0 {
+		t.Errorf("asked it %d more times by itself", n)
+	}
+	srv.Fail(false)
+	follow(m, keys(m, "r"))
+	wantOnScreen(t, m, "Upgrades 1", "★ koala")
+	if strings.Contains(screen(m), "Couldn't look") {
+		t.Errorf("the error stays:\n%s", screen(m))
+	}
+
+	// What was found stays when it can't be asked again, and it says so, also
+	// after the backup was read once more.
+	srv.Fail(true)
+	follow(m, keys(m, "r"))
+	follow(m, m.backupTick())
+	wantOnScreen(t, m, "Upgrades 1", "★ koala", "! Couldn't look for better releases")
+	srv.Asked()
+	srv.Fail(false)
+	follow(m, keys(m, "r"))
+	if n := len(srv.Asked()); n == 0 || strings.Contains(screen(m), "Couldn't look") {
+		t.Errorf("asked %d times:\n%s", n, screen(m))
+	}
+	// Not even with nothing kept from before do those on screen go.
+	was := seasons.APIURL
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	srv.Fail(true)
+	m.backup.ups.of = nil
+	follow(m, m.backupTick())
+	wantOnScreen(t, m, "Upgrades 1", "★ koala", "! Couldn't look for better releases")
+	// Both sites may be away, which is still one line.
+	m.handleUpgrades(msgUpgrades{of: m.backup.marks, err: errors.Join(errors.New("AniList: away"), errors.New("SeaDex: away"))})
+	if e := m.backup.ups.err; !strings.HasSuffix(e, ": AniList: away · SeaDex: away") {
+		t.Errorf("both are away: %q", e)
+	}
+	seasons.APIURL = "http://127.0.0.1:1"
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	m.backup.ups = upgradesState{}
+	follow(m, m.backupTick())
+	if e := m.backup.ups.err; !strings.Contains(e, "AniList") {
+		t.Errorf("AniList is away: %q", e)
+	}
+	seasons.APIURL = was
+	srv.Fail(false)
+	follow(m, keys(m, "r"))
+	wantOnScreen(t, m, "Upgrades 1")
+	srv.Asked()
+	// In another section r only reads the backup.
+	follow(m, keys(m, "left"))
+	follow(m, keys(m, "r"))
+	follow(m, keys(m, "right"))
+	if n := len(srv.Asked()); n != 0 {
+		t.Errorf("asked it %d times for what is known", n)
+	}
+}
+
+func TestBackupUpgradesWhileTheyAreLookedFor(t *testing.T) {
+	m, _ := upgradesModel(t, 42, 37)
+	follow(m, keys(m, "D"))
+	m.backup.section = backupUpgrades
+	cmd := m.backupTick()
+	if cmd == nil || m.backupTick() != nil || !m.isAnimating() {
+		t.Fatal("asks once, and shows it")
+	}
+	wantOnScreen(t, m, "Asking SeaDex for the best releases…")
+	follow(m, cmd)
+	wantOnScreen(t, m, "Upgrades 0", "SeaDex has nothing clearly better than what is in the backup · 2 aren't on SeaDex")
+	for _, k := range []string{"enter", "F", "c", "f", "x"} {
+		if keys(m, k); m.modal != ModalBackup {
+			t.Fatalf("%s did something with nothing there", k)
+		}
+	}
+	m.backup.ups.of = nil
+	if m.modal = ModalNone; m.cmdUpgrades() != nil {
+		t.Error("asks with the window closed")
+	}
+}
+
+// upgradesOnScreen shows long ones, for the narrow screens.
+func upgradesOnScreen(t *testing.T, m *Model) {
+	openTestBackup(t, m, backupUpgrades)
+	knowsKON(m)
+	poor := poorBackup()
+	poor[0].Target = "gdrive-second-account:Animes/Letra R/Re_Zero_kara_Hajimeru_Isekai_Seikatsu_3rd_Season.tar.enc"
+	m.backupScan = func(context.Context, backup.Options) ([]backup.Container, string, error) { return poor, "", nil }
+	third := seaDexHas(54857, "LostYears-And-Friends-Of-Theirs", 16, "Broken", "Deband Required", "YUV444P")
+	third.Releases = append(third.Releases, seaDexHas(54857, "", 16, "Deband Recommended").Releases...)
+	seadextest.Serve(t, seaDexHas(5680, "koala", 13), third)
+	follow(m, m.startBackupScan())
+	follow(m, m.backupTick())
+	if m.backup.ups.found == nil || len(m.backup.ups.found.List) != 2 {
+		t.Fatalf("%d of %d, %s", len(m.backup.ups.found.List), len(m.backup.inv.Containers), m.backup.ups.found.Summary())
+	}
+	m.backup.ups.err = "Couldn't look for better releases: SeaDex: HTTP 502"
+}

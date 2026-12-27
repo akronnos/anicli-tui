@@ -11,6 +11,7 @@ import (
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/releases"
+	"anicli-tui/internal/seadex"
 	"anicli-tui/internal/seasons"
 	"anicli-tui/internal/tosho"
 )
@@ -40,6 +41,7 @@ func TestMain(m *testing.M) {
 	}
 	// Tests that ask these serve them.
 	seasons.APIURL, tosho.FeedURL, releases.ArmURL, releases.AniZipURL = "http://127.0.0.1:1", "http://127.0.0.1:1", "http://127.0.0.1:1", "http://127.0.0.1:1"
+	seadex.URL = "http://127.0.0.1:1"
 	releasePause = time.Nanosecond
 	code := 1
 	if err := catalog.SaveCache([]catalog.Entry{{ID: 1, Name: "Frieren", Path: "Animes/Letra F", Title: "Frieren"}}); err != nil {

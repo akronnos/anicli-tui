@@ -15,6 +15,8 @@ import (
 	"anicli-tui/internal/backup"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/mal"
+	"anicli-tui/internal/seadex"
+	"anicli-tui/internal/seadex/seadextest"
 	"anicli-tui/internal/seasons"
 	"anicli-tui/internal/seasons/seasonstest"
 	"anicli-tui/internal/transfer"
@@ -144,6 +146,67 @@ func TestBackupCommand(t *testing.T) {
 	if n := srv.Requests.Load(); n != asked {
 		t.Errorf("asked AniList %d more times", n-asked)
 	}
+
+	// What is clearly worse than a release on SeaDex.
+	koala := seadex.Release{Group: "koala", Best: true, Tracker: "Nyaa", URL: "https://nyaa.si/view/7", Hash: strings.Repeat("ab", 20), Tags: []string{"Broken"}}
+	for _, f := range numbered("Re.Zero.S03E%02d.1080p.BluRay.x265-koala.mkv", 16) {
+		koala.Files = append(koala.Files, seadex.File{Name: f, Size: 1 << 30})
+	}
+	dex := seadextest.Serve(t, seadex.Entry{AniList: seasonstest.AniList(54857), Releases: []seadex.Release{koala}})
+	const third, theirs = "Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season", "nyaa:https://nyaa.si/view/7"
+	mine := "remote:" + got.Partial[1].Containers[0] + "|" + rz + "[2024] Re Zero kara Hajimeru Isekai Seikatsu 3rd Season"
+	out, warn, err = run("backup", "upgrades")
+	size := int64(len(rz + "[2024] Re Zero kara Hajimeru Isekai Seikatsu 3rd Season/Re Zero S3 - 01.mkv"))
+	wantOut := "1 of the 3 seasons in the backup have a clearly better release on SeaDex · 2 aren't on SeaDex\n\n" +
+		third + "\n  " + transfer.FormatBytes(size) + " → 1.0 GiB per ep.\n  " + mine + "\n  ★ koala · 1080p HEVC · 16.0 GiB (something in it is broken)\n    " + theirs +
+		"\n\nTo see one side by side with yours:\n  anicli compare '" + mine + "' '" + theirs + "'\n"
+	if err != nil || out != wantOut {
+		t.Errorf("%v, says\n%s\nwant\n%s", err, out, wantOut)
+	}
+	if warn != "" { // the list only gives the order
+		t.Errorf("warned %q", warn)
+	}
+	out, _, err = run("backup", "upgrades", "--json")
+	var ups struct {
+		Seasons, Best, Closed, Unknown int
+		Upgrades                       []struct {
+			Title, Target string
+			MALID         int64 `json:"mal_id"`
+			Mine          struct {
+				Size int64 `json:"episode_size"`
+			}
+			Releases []struct {
+				Group, Target, Codec, Source string
+				Height                       int
+				Best                         bool
+				Tags                         []string
+				Size                         int64
+				Episode                      int64 `json:"episode_size"`
+			}
+		}
+	}
+	if jerr := json.Unmarshal([]byte(out), &ups); err != nil || jerr != nil || ups.Seasons != 3 || ups.Unknown != 2 || len(ups.Upgrades) != 1 {
+		t.Fatalf("%v, %v\n%s", err, jerr, out)
+	}
+	if u := ups.Upgrades[0]; u.Title != third || u.Target != mine || u.MALID != 54857 || u.Mine.Size != size || len(u.Releases) != 1 {
+		t.Errorf("%+v", u)
+	} else if r := u.Releases[0]; r.Group != "koala" || r.Target != theirs || r.Codec != "HEVC" || r.Source != "bd" || r.Height != 1080 || !r.Best || r.Size != 16<<30 || r.Episode != 1<<30 || !slices.Equal(r.Tags, []string{"Broken"}) {
+		t.Errorf("%+v", r)
+	}
+	if n := len(dex.Asked()); n != 1 {
+		t.Errorf("asked SeaDex %d times", n)
+	}
+	dex.Fail(true)
+	if out, warn, err = run("backup", "upgrades", "--refresh"); err != nil || out != wantOut || !strings.Contains(warn, "this is what was known before: SeaDex: HTTP 502") {
+		t.Errorf("SeaDex is away: %v, %q\n%s", err, warn, out)
+	}
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	if err := catalog.SaveCache(cat[:2]); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, err = run("backup", "upgrades"); err == nil || !strings.Contains(err.Error(), "couldn't look for better releases: SeaDex: HTTP 502") {
+		t.Errorf("nothing is known: %v\n%s", err, out)
+	}
 }
 
 func numbered(format string, n int) (out []string) {
@@ -151,6 +214,14 @@ func numbered(format string, n int) (out []string) {
 		out = append(out, fmt.Sprintf(format, i))
 	}
 	return out
+}
+
+func TestQuoted(t *testing.T) {
+	for s, want := range map[string]string{"remote:g:a.tar.enc|A B": "'remote:g:a.tar.enc|A B'", "Hell's $HOME": `'Hell'\''s $HOME'`} {
+		if got := quoted(s); got != want {
+			t.Errorf("%s, want %s", got, want)
+		}
+	}
 }
 
 // With a list: what is on it and not in the backup, and the copies.

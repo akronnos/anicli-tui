@@ -17,7 +17,7 @@ go test -run='^$' -bench=. -benchmem ./benchmarks/...
 
 - Tests expect English: run them with `ANICLI_LANG` unset.
 - `internal/archive` runs the real `rclone` and takes about 10 minutes, hence the `-timeout`. Tests that need `rclone` or `ffmpeg` are skipped where these are missing.
-- Tests must not reach the user's home, remotes or the network. The `TestMain` of a package sees to it (temporary `HOME`, `ANICLI_*_DIR` and `RCLONE_CONFIG`, site URLs that lead nowhere). Made-up services are in `albumstest`, `anitsutest`, `seasonstest`, `releasestest` and `archive/drivetest` (a Google Drive for the real rclone, which can also damage uploads).
+- Tests must not reach the user's home, remotes or the network. The `TestMain` of a package sees to it (temporary `HOME`, `ANICLI_*_DIR` and `RCLONE_CONFIG`, site URLs that lead nowhere). Made-up services are in `albumstest`, `anitsutest`, `seasonstest`, `seadextest`, `releasestest` and `archive/drivetest` (a Google Drive for the real rclone, which can also damage uploads).
 
 ## Architecture
 
@@ -36,7 +36,7 @@ go test -run='^$' -bench=. -benchmem ./benchmarks/...
 
 **Playing.** `player.Resolve` turns targets into a `Library` that a local HTTP server gives to external players with seeking, opening `.tar.enc` and torrents as they are read. `internal/library` serves the same over WebDAV and SMB to phones. `internal/traffic` slows transfers down while a player waits, and `internal/watch` keeps what was watched.
 
-**What an anime is.** `catalog` has one entry per anime, `seasons` tells its season folders apart through AniList, and `backup` compares the containers with the MAL list. `releases`, `compare` and `mux` build on names and episode numbers parsed from files.
+**What an anime is.** `catalog` has one entry per anime, `seasons` tells its season folders apart through AniList, and `backup` compares the containers with the MAL list. `releases`, `compare` and `mux` build on names and episode numbers parsed from files. `releases/upgrades.go` holds the backup against `seadex`, a hand-kept list of the best releases.
 
 **State.** Settings are saved with `config.SaveChanges`, which writes only what changed, as a sync may have written the rest. `appsync` merges devices by adding up what each knows (`sums.go`), and overwrites nothing.
 

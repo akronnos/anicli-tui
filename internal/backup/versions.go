@@ -11,6 +11,8 @@ import (
 
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/paths"
+	"anicli-tui/internal/player"
 )
 
 // Share is what one container has of a group.
@@ -45,6 +47,20 @@ func (s *Share) Folder() string {
 		return ""
 	}
 	return dir
+}
+
+// Target is what the rest of anicli calls it: its folder, or its file when it
+// is a single one, as other films may be beside it.
+func (s *Share) Target() string {
+	if len(s.files) == 1 {
+		return paths.FormatRemotePartialTarget(s.Container, s.files[0].Path)
+	}
+	return paths.FormatRemotePartialTarget(s.Container, s.Folder())
+}
+
+// Regular are the videos among files that aren't openings, menus or specials.
+func Regular(files []File) []File {
+	return slices.DeleteFunc(slices.Clone(files), func(f File) bool { return !player.IsVideo(f.Path) || isExtra(strings.Split(f.Path, "/")) })
 }
 
 // has are the episodes by what they are of the group, so that releases that

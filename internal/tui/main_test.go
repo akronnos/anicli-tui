@@ -11,6 +11,7 @@ import (
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/releases"
+	"anicli-tui/internal/seadex"
 	"anicli-tui/internal/seasons"
 	"anicli-tui/internal/tosho"
 )
@@ -49,7 +50,7 @@ func TestMain(m *testing.M) {
 	seasons.APIURL = "http://127.0.0.1:1" // tests that look seasons up serve them
 	albums.APIURL = "http://127.0.0.1:1"
 	// The same goes for the sites that have releases.
-	tosho.FeedURL, releases.ArmURL, releases.AniZipURL = seasons.APIURL, seasons.APIURL, seasons.APIURL
+	tosho.FeedURL, releases.ArmURL, releases.AniZipURL, seadex.URL = seasons.APIURL, seasons.APIURL, seasons.APIURL, seasons.APIURL
 	nyaa.NoSwarms = true // nobody on the network is asked for what tests make up
 	code := m.Run()
 	os.RemoveAll(dir)

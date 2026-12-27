@@ -259,3 +259,25 @@ func TestNormalizeVideoCodecAliases(t *testing.T) {
 		}
 	}
 }
+
+func TestRichness(t *testing.T) {
+	for _, c := range []struct {
+		codec  string
+		height int
+		kbps   int64
+		want   float64
+	}{
+		{"h264", 1080, 6000, 1}, {"", 1080, 6000, 1}, {"x265", 1036, 3600, 1}, {"AV1", 1080, 3300, 1}, {"vp9", 720, 1950, 1},
+		{"HEVC", 2160, 10800, 1}, {"AVC", 576, 600, .5}, {"xvid", 480, 1680, 1}, {"AVC", 1080, 0, 0},
+	} {
+		if got := Richness(c.codec, c.height, c.kbps*1000); got < c.want-.001 || got > c.want+.001 {
+			t.Errorf("%s at %d lines and %d kbps: %f, want %f", c.codec, c.height, c.kbps, got, c.want)
+		}
+	}
+	if got := VideoBitrate(1_000_000, 8); got != 850_000 {
+		t.Errorf("the video has %d bits a second", got)
+	}
+	if !SameSize(1036, 1080) || !SameSize(576, 480) || SameSize(720, 1080) {
+		t.Error("sizes of pictures")
+	}
+}
