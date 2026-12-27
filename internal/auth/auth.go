@@ -281,7 +281,14 @@ func Refresh(ctx context.Context, old Session) (Session, error) {
 	return RefreshWithBase(ctx, AuthBase, old)
 }
 
+// RefreshWithBase is Refresh at another server. Once it asked, it waits for the
+// answer even if ctx is cancelled: refresh_token works once, so what comes
+// instead of it would be lost, and the login with it.
 func RefreshWithBase(ctx context.Context, authBase string, old Session) (Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ctx = context.WithoutCancel(ctx) // hc has a limit
 	refreshToken := strField(old, "refresh_token")
 	if refreshToken == "" {
 		return nil, errors.New("sessão sem refresh_token")
