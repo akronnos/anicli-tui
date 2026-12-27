@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/auth"
+	"anicli-tui/internal/once"
 	"anicli-tui/internal/paths"
 )
 
@@ -412,7 +413,22 @@ func (c *Client) doAPI(ctx context.Context, endpoint string, q url.Values, accep
 	return nil, lastErr
 }
 
+// List lists a folder. With a once.Memory in ctx, the listing is shared with
+// whoever asks for it again.
 func (c *Client) List(ctx context.Context, remotePath string) (*DirectoryListing, error) {
+	return once.Do(ctx, "list "+c.base+" "+remotePath, isAnswer, func() (*DirectoryListing, error) {
+		return c.list(ctx, remotePath)
+	})
+}
+
+// isAnswer reports whether err is what the cloud has to say about a path, which
+// it would say again: such as that a file is no folder.
+func isAnswer(err error) bool {
+	s := (*StatusError)(nil)
+	return errors.As(err, &s) && (s.Status == http.StatusBadRequest || s.Status == http.StatusNotFound)
+}
+
+func (c *Client) list(ctx context.Context, remotePath string) (*DirectoryListing, error) {
 	if target, ok := c.worldsubTarget(remotePath); ok {
 		return c.listWorldsub(ctx, target)
 	}
@@ -431,6 +447,12 @@ func (c *Client) List(ctx context.Context, remotePath string) (*DirectoryListing
 }
 
 func (c *Client) Search(ctx context.Context, query string) (*SearchResponse, error) {
+	return once.Do(ctx, "search "+c.base+" "+query, isAnswer, func() (*SearchResponse, error) {
+		return c.search(ctx, query)
+	})
+}
+
+func (c *Client) search(ctx context.Context, query string) (*SearchResponse, error) {
 	if isWorldsubHost(c.base) || c.IsPublicOnly() {
 		return c.searchWorldsub(ctx, query)
 	}
@@ -451,6 +473,12 @@ func (c *Client) Search(ctx context.Context, query string) (*SearchResponse, err
 // Probe fetches the file size without downloading the body via `Range: bytes=0-0`
 // (HEAD is not supported on nuvem.twicestans.moe).
 func (c *Client) Probe(ctx context.Context, remotePath string) (ProbeResult, error) {
+	return once.Do(ctx, "probe "+c.base+" "+remotePath, isAnswer, func() (ProbeResult, error) {
+		return c.probe(ctx, remotePath)
+	})
+}
+
+func (c *Client) probe(ctx context.Context, remotePath string) (ProbeResult, error) {
 	if target, ok := c.worldsubTarget(remotePath); ok {
 		return c.probeWorldsub(ctx, target)
 	}

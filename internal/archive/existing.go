@@ -19,6 +19,7 @@ import (
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/filelock"
+	"anicli-tui/internal/once"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
@@ -70,7 +71,9 @@ func FindExisting(ctx context.Context, plan paths.Plan, opts transfer.StreamOpti
 		ch := make(chan listing, 1)
 		listings[dir] = ch
 		go func() {
-			entries, err := ListRemote(ctx, ListOptions{RemoteDir: dir, RcloneBin: opts.RcloneBin, RcloneFlags: opts.RcloneFlags, Fresh: true})
+			entries, err := once.Do(ctx, "existing "+dir, isNotFound, func() ([]RemoteEntry, error) {
+				return ListRemote(ctx, ListOptions{RemoteDir: dir, RcloneBin: opts.RcloneBin, RcloneFlags: opts.RcloneFlags, Fresh: true})
+			})
 			ch <- listing{entries, err}
 		}()
 	}
@@ -158,12 +161,14 @@ func (c *Comparison) New() int { return len(c.Missing) - c.Changed }
 
 // Compare reads container and compares it with plan.
 func Compare(ctx context.Context, plan paths.Plan, container RemoteEntry, opts transfer.StreamOptions) (*Comparison, error) {
-	idx, err := peekWithParts(ctx, container.RemotePath, PeekOptions{
-		Password:    opts.Password,
-		RcloneBin:   opts.RcloneBin,
-		RcloneFlags: opts.RcloneFlags,
-		KnownSize:   container.Size,
-	}, func() ([]RemoteEntry, error) { return container.Parts, nil })
+	idx, err := once.Do(ctx, "index "+container.RemotePath+" "+opts.Password, nil, func() (*ArchiveIndex, error) {
+		return peekWithParts(ctx, container.RemotePath, PeekOptions{
+			Password:    opts.Password,
+			RcloneBin:   opts.RcloneBin,
+			RcloneFlags: opts.RcloneFlags,
+			KnownSize:   container.Size,
+		}, func() ([]RemoteEntry, error) { return container.Parts, nil })
+	})
 	switch {
 	case ctx.Err() != nil:
 		return nil, ctx.Err()

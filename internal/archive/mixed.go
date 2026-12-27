@@ -229,50 +229,60 @@ func buildZeroDiskRemoteStreamItems(
 			}
 		}
 
-		var sel []string
-		if !grp.FullArchive {
-			sel = grp.SelectPaths
+		got, err := grp.items(c.Index)
+		if err != nil {
+			return nil, cleanup, err
 		}
-		matched := FilterEntries(c.Index.Entries, sel)
-		if len(matched) == 0 {
-			return nil, cleanup, errors.New("nenhum arquivo no contêiner corresponde à seleção informada")
-		}
-		slices.SortFunc(matched, compareReadOrder)
-
-		for _, e := range matched {
-			safeRel, serr := sanitizeArchiveRelPath(e.Path)
-			if serr != nil {
-				return nil, cleanup, serr
-			}
-			mappedRel := safeRel
-			preserveRel := false
-			if grp.DestOverride != "" {
-				mappedRel = paths.RebaseRelPathWithOverride(safeRel, grp.Selector, grp.DestOverride)
-				preserveRel = true
-			}
-			if e.IsDir {
-				items = append(items, paths.PlannedItem{
-					RelPath:         mappedRel,
-					PreserveRelPath: preserveRel,
-					IsDir:           true,
-				})
-				continue
-			}
-			entry := e
-			items = append(items, paths.PlannedItem{
-				RelPath:         mappedRel,
-				PreserveRelPath: preserveRel,
-				Size:            entry.Size,
-				OpenStream: func(streamCtx context.Context) (io.ReadCloser, error) {
+		for _, it := range got {
+			if entry := it.entry; !entry.IsDir {
+				it.OpenStream = func(streamCtx context.Context) (io.ReadCloser, error) {
 					return transfer.NewSeekableStreamReader(streamCtx, entry.Size, 256*1024, func(reqCtx context.Context, off int64) (io.ReadCloser, error) {
 						return c.openEntry(reqCtx, entry, off, tracker)
 					}), nil
-				},
-			})
+				}
+			}
+			items = append(items, it.PlannedItem)
 		}
 	}
 
 	return items, cleanup, nil
+}
+
+// chosenEntry is a file of a container, and its place in what is sent.
+type chosenEntry struct {
+	paths.PlannedItem
+	entry crypto.TarEntryMeta
+}
+
+// items lists what grp chooses of the container of idx, in the order in which
+// they are read. None of them can be opened.
+func (grp archiveSelectGroup) items(idx *ArchiveIndex) ([]chosenEntry, error) {
+	var sel []string
+	if !grp.FullArchive {
+		sel = grp.SelectPaths
+	}
+	matched := FilterEntries(idx.Entries, sel)
+	if len(matched) == 0 {
+		return nil, errors.New("nenhum arquivo no contêiner corresponde à seleção informada")
+	}
+	slices.SortFunc(matched, compareReadOrder)
+
+	out := make([]chosenEntry, 0, len(matched))
+	for _, e := range matched {
+		rel, err := sanitizeArchiveRelPath(e.Path)
+		if err != nil {
+			return nil, err
+		}
+		it := paths.PlannedItem{RelPath: rel, IsDir: e.IsDir}
+		if grp.DestOverride != "" {
+			it.RelPath, it.PreserveRelPath = paths.RebaseRelPathWithOverride(rel, grp.Selector, grp.DestOverride), true
+		}
+		if !e.IsDir {
+			it.Size = e.Size
+		}
+		out = append(out, chosenEntry{it, e})
+	}
+	return out, nil
 }
 
 func firstPathSegment(rel string) string {
@@ -1177,45 +1187,171 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 // StreamMixed combines Anitsu remote items, remote .tar.enc partial entries,
 // local files, and Nyaa torrents into a single encrypted .tar.enc upload stream via rclone.
 func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string, opts MixedStreamOptions) (transfer.StreamResult, error) {
+	if opts.Tracker == nil {
+		opts.Tracker = transfer.NewTracker("Stream", nil)
+	}
+	tracker := opts.Tracker
+	tracker.CountAs(transfer.WaySent)
+
+	var after []func()
+	defer func() {
+		for _, fn := range slices.Backward(after) {
+			fn()
+		}
+	}()
+	plan, err := planMixed(ctx, client, rawTargets, &opts, mixedSources{
+		containers: func(groups []archiveSelectGroup, password string) ([]paths.PlannedItem, error) {
+			if opts.Reencode.Enabled && !opts.Reencode.HTTPInput {
+				stageDir, _, err := transfer.CreateReencodeTempDir(opts.Reencode, "anicli-mixed-stream-")
+				if err != nil {
+					tracker.SetError(err)
+					return nil, err
+				}
+				after = append(after, func() { os.RemoveAll(stageDir) })
+				return stagedContainerItems(ctx, groups, password, stageDir, opts)
+			}
+			items, cleanup, err := buildZeroDiskRemoteStreamItems(ctx, groups, password, opts.IndexCache, opts.StreamOptions, tracker)
+			if cleanup != nil {
+				after = append(after, cleanup)
+			}
+			if errors.Is(err, context.Canceled) {
+				tracker.SetStage(transfer.StageCancelled, "Transmissão cancelada")
+			} else if err != nil {
+				tracker.SetError(err)
+			}
+			return items, err
+		},
+		torrents: func(groups []nyaa.GroupedTarget, build nyaa.BuildOptions) (paths.Plan, error) {
+			prep, err := nyaa.PrepareStream(ctx, groups, build)
+			if err != nil {
+				tracker.SetError(err)
+				return paths.Plan{}, err
+			}
+			after = append(after, func() {
+				if prep.Session != nil {
+					prep.Session.Abort()
+				}
+			})
+			return prep.Plan, nil
+		},
+	})
+	if err != nil {
+		return transfer.StreamResult{}, err
+	}
+	return Upload(ctx, client, plan, opts.StreamOptions, opts.IfExists)
+}
+
+// stagedContainerItems brings what groups choose to stageDir, to be re-encoded
+// from there.
+func stagedContainerItems(ctx context.Context, groups []archiveSelectGroup, password, stageDir string, opts MixedStreamOptions) ([]paths.PlannedItem, error) {
+	tracker := opts.Tracker
+	restore := RestoreOptions{
+		Password:          password,
+		Force:             true,
+		SuppressDoneStage: true,
+		Threads:           opts.Threads,
+		RcloneBin:         opts.RcloneBin,
+		RcloneFlags:       opts.RcloneFlags,
+		Tracker:           tracker,
+	}
+	var defaultGroups, overrideGroups []archiveSelectGroup
+	for _, grp := range groups {
+		if grp.DestOverride != "" {
+			overrideGroups = append(overrideGroups, grp)
+		} else {
+			defaultGroups = append(defaultGroups, grp)
+		}
+	}
+	stage := func(name string, groups []archiveSelectGroup) ([]paths.PlannedItem, error) {
+		dir, err := os.MkdirTemp(stageDir, name)
+		if err != nil {
+			tracker.SetError(err)
+			return nil, err
+		}
+		restore.DestDir = dir
+		if _, _, _, err := stageRemoteArchiveGroups(ctx, groups, opts.IndexCache, restore); err != nil {
+			return nil, err
+		}
+		staged, err := walkStagedDirItems(dir)
+		if err != nil {
+			tracker.SetError(err)
+		}
+		return staged, err
+	}
+
+	var items []paths.PlannedItem
+	if len(defaultGroups) > 0 {
+		staged, err := stage("default-", defaultGroups)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, staged...)
+	}
+	for _, grp := range overrideGroups {
+		staged, err := stage("override-", []archiveSelectGroup{{
+			Archive:     grp.Archive,
+			FullArchive: grp.FullArchive,
+			SelectPaths: grp.SelectPaths,
+		}})
+		if err != nil {
+			return nil, err
+		}
+		for _, it := range staged {
+			it.RelPath = paths.RebaseRelPathWithOverride(it.RelPath, grp.Selector, grp.DestOverride)
+			it.PreserveRelPath = true
+			items = append(items, it)
+		}
+	}
+	return items, nil
+}
+
+// mixedSources is how the files of containers and torrents come into the plan
+// of an upload: ready to be sent, or only listed, to tell what it would do. They
+// tell the tracker what goes wrong.
+type mixedSources struct {
+	containers func(groups []archiveSelectGroup, password string) ([]paths.PlannedItem, error)
+	torrents   func(groups []nyaa.GroupedTarget, build nyaa.BuildOptions) (paths.Plan, error)
+	noCovers   bool // leaves them out, as each is asked of the network, and changes nothing else
+}
+
+// planMixed is what an upload of rawTargets sends, and gives opts the name of
+// the container, if nothing else does.
+func planMixed(ctx context.Context, client *anitsu.Client, rawTargets []string, opts *MixedStreamOptions, src mixedSources) (paths.Plan, error) {
 	tg := paths.PartitionAllTargets(rawTargets)
 	anitsuPaths, localPaths, remotePartials, nyaaTargets, emptyDirs := tg.Anitsu, tg.Locals, tg.Remotes, tg.Nyaas, tg.EmptyDirs
 	if len(anitsuPaths) == 0 && len(localPaths) == 0 && len(remotePartials) == 0 && len(nyaaTargets) == 0 && len(emptyDirs) == 0 {
-		return transfer.StreamResult{}, errors.New("nenhum alvo válido para transmissão")
+		return paths.Plan{}, errors.New("nenhum alvo válido para transmissão")
 	}
-
 	tracker := opts.Tracker
-	if tracker == nil {
-		tracker = transfer.NewTracker("Stream", nil)
+	fail := func(err error) (paths.Plan, error) {
+		tracker.SetError(err)
+		return paths.Plan{}, err
 	}
-	tracker.CountAs(transfer.WaySent)
-	opts.Tracker = tracker
 
 	// Pure local path without covers/OST/custom layout: the plan is the disk's.
 	if len(anitsuPaths) == 0 && len(remotePartials) == 0 && len(nyaaTargets) == 0 && !tg.HasCustomLayout() && !opts.IncludeCovers && !opts.IncludeOST {
 		plan, err := transfer.BuildLocalPlan(localPaths)
 		if err != nil {
-			tracker.SetError(err)
-			return transfer.StreamResult{}, err
+			return fail(err)
 		}
-		return Upload(ctx, nil, plan, opts.StreamOptions, opts.IfExists)
+		return plan, nil
 	}
+	covers := opts.IncludeCovers && !src.noCovers
 
-	anitsuPlan, err := resolveAnitsuMixedPlan(ctx, client, tg.AnitsuTargets, opts.Catalog, opts.IncludeCovers, opts.IncludeOST, tracker)
+	anitsuPlan, err := resolveAnitsuMixedPlan(ctx, client, tg.AnitsuTargets, opts.Catalog, covers, opts.IncludeOST, tracker)
 	if err != nil {
-		tracker.SetError(err)
-		return transfer.StreamResult{}, err
+		return fail(err)
 	}
 
 	// Fast zero-disk path for pure Anitsu batches (preserving any custom empty folders).
 	if len(localPaths) == 0 && len(remotePartials) == 0 && len(nyaaTargets) == 0 && len(anitsuPaths) > 0 {
 		appendEmptyDirsToPlan(&anitsuPlan, emptyDirs)
-		return Upload(ctx, client, anitsuPlan, opts.StreamOptions, opts.IfExists)
+		return anitsuPlan, nil
 	}
 
 	localPlan, err := buildLocalPlanForTargets(tg.LocalTargets)
 	if err != nil {
-		tracker.SetError(err)
-		return transfer.StreamResult{}, err
+		return fail(err)
 	}
 
 	groups := groupRemotePartials(remotePartials)
@@ -1227,103 +1363,17 @@ func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string
 			srcPass = opts.Password
 		}
 		if srcPass == "" {
-			tracker.SetError(crypto.ErrEmptyPassword)
-			return transfer.StreamResult{}, crypto.ErrEmptyPassword
+			return fail(crypto.ErrEmptyPassword)
 		}
 		_, firstArchFile := SplitRemoteParent(groups[0].Archive)
 		fallbackName = strings.TrimSuffix(strings.TrimSuffix(firstArchFile, ".enc"), ".tar")
-
-		if opts.Reencode.Enabled && !opts.Reencode.HTTPInput {
-			stageDir, _, serr := transfer.CreateReencodeTempDir(opts.Reencode, "anicli-mixed-stream-")
-			if serr != nil {
-				tracker.SetError(serr)
-				return transfer.StreamResult{}, serr
-			}
-			defer os.RemoveAll(stageDir)
-
-			restore := RestoreOptions{
-				Password:          srcPass,
-				Force:             true,
-				SuppressDoneStage: true,
-				Threads:           opts.Threads,
-				RcloneBin:         opts.RcloneBin,
-				RcloneFlags:       opts.RcloneFlags,
-				Tracker:           tracker,
-			}
-			var defaultGroups []archiveSelectGroup
-			var overrideGroups []archiveSelectGroup
-			for _, grp := range groups {
-				if grp.DestOverride != "" {
-					overrideGroups = append(overrideGroups, grp)
-				} else {
-					defaultGroups = append(defaultGroups, grp)
-				}
-			}
-
-			if len(defaultGroups) > 0 {
-				defaultStage, derr := os.MkdirTemp(stageDir, "default-")
-				if derr != nil {
-					tracker.SetError(derr)
-					return transfer.StreamResult{}, derr
-				}
-				restore.DestDir = defaultStage
-				if _, _, _, err := stageRemoteArchiveGroups(ctx, defaultGroups, opts.IndexCache, restore); err != nil {
-					return transfer.StreamResult{}, err
-				}
-				staged, werr := walkStagedDirItems(defaultStage)
-				if werr != nil {
-					tracker.SetError(werr)
-					return transfer.StreamResult{}, werr
-				}
-				remoteItems = append(remoteItems, staged...)
-			}
-
-			for _, grp := range overrideGroups {
-				subStage, oerr := os.MkdirTemp(stageDir, "override-")
-				if oerr != nil {
-					tracker.SetError(oerr)
-					return transfer.StreamResult{}, oerr
-				}
-				restore.DestDir = subStage
-				if _, _, _, err := stageRemoteArchiveGroups(ctx, []archiveSelectGroup{{
-					Archive:     grp.Archive,
-					FullArchive: grp.FullArchive,
-					SelectPaths: grp.SelectPaths,
-				}}, opts.IndexCache, restore); err != nil {
-					return transfer.StreamResult{}, err
-				}
-				staged, werr := walkStagedDirItems(subStage)
-				if werr != nil {
-					tracker.SetError(werr)
-					return transfer.StreamResult{}, werr
-				}
-				for _, it := range staged {
-					it.RelPath = paths.RebaseRelPathWithOverride(it.RelPath, grp.Selector, grp.DestOverride)
-					it.PreserveRelPath = true
-					remoteItems = append(remoteItems, it)
-				}
-			}
-		} else {
-			items, cleanupRemote, rerr := buildZeroDiskRemoteStreamItems(ctx, groups, srcPass, opts.IndexCache, opts.StreamOptions, tracker)
-			if cleanupRemote != nil {
-				defer cleanupRemote()
-			}
-			if rerr != nil {
-				if errors.Is(rerr, context.Canceled) {
-					tracker.SetStage(transfer.StageCancelled, "Transmissão cancelada")
-				} else {
-					tracker.SetError(rerr)
-				}
-				return transfer.StreamResult{}, rerr
-			}
-			remoteItems = items
+		if remoteItems, err = src.containers(groups, srcPass); err != nil {
+			return paths.Plan{}, err
 		}
 	}
 
-	var nyaaPrep *nyaa.PreparedTorrentPlan
 	var nyaaPlan paths.Plan
-	nyaaGroups := nyaa.GroupTargets(nyaaTargets)
-	if len(nyaaGroups) > 0 {
+	if nyaaGroups := nyaa.GroupTargets(nyaaTargets); len(nyaaGroups) > 0 {
 		baseURL := strings.TrimSpace(opts.NyaaBaseURL)
 		if baseURL == "" {
 			if cfg, cerr := config.Load(); cerr == nil {
@@ -1337,11 +1387,11 @@ func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string
 		if overrideRoot == "" {
 			overrideRoot = strings.TrimSpace(opts.ContainerName)
 		}
-		nyaaPrep, err = nyaa.PrepareStream(ctx, nyaaGroups, nyaa.BuildOptions{
+		nyaaPlan, err = src.torrents(nyaaGroups, nyaa.BuildOptions{
 			Client:        client,
 			BaseURL:       baseURL,
 			Catalog:       opts.Catalog,
-			IncludeCovers: opts.IncludeCovers,
+			IncludeCovers: covers,
 			IncludeOST:    opts.IncludeOST,
 			ContainerName: overrideRoot,
 			Reencode:      opts.Reencode,
@@ -1349,27 +1399,19 @@ func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string
 			Tracker:       tracker,
 		})
 		if err != nil {
-			tracker.SetError(err)
-			return transfer.StreamResult{}, err
+			return paths.Plan{}, err
 		}
-		seedHandled := false
-		defer func() {
-			if !seedHandled && nyaaPrep.Session != nil {
-				nyaaPrep.Session.Abort()
-			}
-		}()
-		nyaaPlan = nyaaPrep.Plan
 	}
 
 	combined := MergeMixedPlansWithNyaa(anitsuPlan, remoteItems, localPlan, nyaaPlan, fallbackName)
 	appendEmptyDirsToPlan(&combined, emptyDirs)
-	if opts.IncludeCovers || opts.IncludeOST {
+	if covers || opts.IncludeOST {
 		stRoots, stHints := collectMixedStreamExtras(combined.Items, anitsuPlan.Items, nyaaPlan.Items, groups, tg.LocalTargets, fallbackName, opts.ContainerName)
 		if len(stRoots) > 0 {
 			combined = transfer.AttachExtrasForRoots(ctx, combined, stRoots, stHints, transfer.PlanExtrasOptions{
 				Client:        client,
 				Catalog:       opts.Catalog,
-				IncludeCovers: opts.IncludeCovers,
+				IncludeCovers: covers,
 				IncludeOST:    opts.IncludeOST,
 				OnStatus: func(s string) {
 					tracker.SetActivity(s)
@@ -1378,15 +1420,12 @@ func StreamMixed(ctx context.Context, client *anitsu.Client, rawTargets []string
 		}
 	}
 	if len(combined.Items) == 0 {
-		err := errors.New("nenhum arquivo encontrado nos alvos selecionados")
-		tracker.SetError(err)
-		return transfer.StreamResult{}, err
+		return fail(errors.New("nenhum arquivo encontrado nos alvos selecionados"))
 	}
 	if combined.CommonDirName == "" && strings.TrimSpace(opts.ContainerName) == "" {
 		opts.ContainerName = "Selecao-Combinada"
 	}
-
-	return Upload(ctx, client, combined, opts.StreamOptions, opts.IfExists)
+	return combined, nil
 }
 
 // ComputeMixedSize summarizes total size and file counts across Anitsu, Local,

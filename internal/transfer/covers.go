@@ -165,7 +165,8 @@ func artworkFor(ctx context.Context, at []animeAt, files []string) []artwork {
 	return append(out, ofSeasons...)
 }
 
-func isCover(name string) bool {
+// IsCoverName tells if a file of that name is taken for the cover of its folder.
+func IsCoverName(name string) bool {
 	ext := path.Ext(name)
 	return strings.EqualFold(strings.TrimSuffix(name, ext), "cover") &&
 		slices.Contains([]string{".jpg", ".jpeg", ".png", ".webp"}, strings.ToLower(ext))
@@ -175,7 +176,7 @@ func isCover(name string) bool {
 // user's own.
 func HasCover(dir string) bool {
 	entries, _ := os.ReadDir(dir)
-	return slices.ContainsFunc(entries, func(e os.DirEntry) bool { return isCover(e.Name()) })
+	return slices.ContainsFunc(entries, func(e os.DirEntry) bool { return IsCoverName(e.Name()) })
 }
 
 // uncovered leaves out of arts those for a folder that has a cover already,
@@ -183,7 +184,7 @@ func HasCover(dir string) bool {
 func uncovered(arts []artwork, files []string) []artwork {
 	has := make(map[string]bool)
 	for _, f := range files {
-		if dir, name := path.Split(f); isCover(name) {
+		if dir, name := path.Split(f); IsCoverName(name) {
 			has[strings.ToLower(strings.Trim(dir, "/"))] = true
 		}
 	}

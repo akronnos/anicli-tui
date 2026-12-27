@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"anicli-tui/internal/once"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
@@ -191,7 +192,9 @@ var roomLasts = 10 * time.Minute
 func FitsRemotes(ctx context.Context, target string, replaces int64, tempRemote string, opts transfer.StreamOptions) func(transfer.Load) string {
 	ask := func() *UploadRoom {
 		return AskUploadRoom(ctx, target, replaces, tempRemote, func(ctx context.Context, remote string) (Space, error) {
-			return RemoteSpace(ctx, remote, opts.RcloneBin, opts.RcloneFlags)
+			return once.Do(ctx, "space "+remote, nil, func() (Space, error) {
+				return RemoteSpace(ctx, remote, opts.RcloneBin, opts.RcloneFlags)
+			})
 		})
 	}
 	room, at, staged := ask(), time.Now(), int64(0)

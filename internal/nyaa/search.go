@@ -21,6 +21,7 @@ import (
 	"golang.org/x/net/html"
 
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/once"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/tosho"
 )
@@ -497,6 +498,12 @@ type MetaOptions struct {
 // HTTP .torrent URLs and local .torrent files resolve immediately without
 // waiting on peers; bare magnets fall back to embedded DHT/tracker metadata.
 func FetchTorrentMeta(ctx context.Context, rawSource string, opts MetaOptions) (TorrentMeta, error) {
+	return once.Do(ctx, "torrent "+opts.BaseURL+" "+rawSource, nil, func() (TorrentMeta, error) {
+		return fetchTorrentMeta(ctx, rawSource, opts)
+	})
+}
+
+func fetchTorrentMeta(ctx context.Context, rawSource string, opts MetaOptions) (TorrentMeta, error) {
 	spec, err := ParseSource(rawSource, opts.BaseURL)
 	if err != nil {
 		return TorrentMeta{}, err

@@ -166,28 +166,50 @@ func (l *torrentLayout) segments(offset, length int64, bestPath []string) []stri
 	return segs
 }
 
-// fileSegments returns the safe path of f.
-func (l *torrentLayout) fileSegments(f *torrent.File) []string {
+// inTorrent is a file of a torrent, by what its path is made from: of an open
+// one, or of one of which only the .torrent was read.
+type inTorrent struct {
+	path           string // with the torrent's name first
+	offset, length int64
+	best           []string
+}
+
+func fileOf(f *torrent.File) inTorrent {
 	fi := f.FileInfo()
-	return l.segments(f.Offset(), f.Length(), fi.BestPath())
+	return inTorrent{f.Path(), f.Offset(), f.Length(), fi.BestPath()}
+}
+
+// filesOf lists the files of info as an open torrent would.
+func filesOf(info *metainfo.Info) []inTorrent {
+	var out []inTorrent
+	for fi := range info.UpvertedFilesIter() {
+		best := fi.BestPath()
+		out = append(out, inTorrent{strings.Join(append([]string{info.BestName()}, best...), "/"), fi.TorrentOffset, fi.Length, best})
+	}
+	return out
+}
+
+// fileSegments returns the safe path of f.
+func (l *torrentLayout) fileSegments(f inTorrent) []string {
+	return l.segments(f.offset, f.length, f.best)
 }
 
 // filePath returns the safe slash path of f, the torrent name first, as
 // FormatBundleRelPath expects it.
-func (l *torrentLayout) filePath(f *torrent.File) string {
+func (l *torrentLayout) filePath(f inTorrent) string {
 	return strings.Join(l.fileSegments(f), "/")
 }
 
 // renamedBase reports the plain safe name of f and the name it takes. They
 // differ only for a file whose name had to be made unique.
-func (l *torrentLayout) renamedBase(f *torrent.File) (plain, unique string) {
+func (l *torrentLayout) renamedBase(f inTorrent) (plain, unique string) {
 	segs := l.fileSegments(f)
 	if len(segs) == 0 {
 		return "", ""
 	}
 	unique = segs[len(segs)-1]
 	plain = unique
-	raw := strings.Split(strings.ReplaceAll(f.Path(), "\\", "/"), "/")
+	raw := strings.Split(strings.ReplaceAll(f.path, "\\", "/"), "/")
 	for i := len(raw) - 1; i >= 0; i-- {
 		if p := raw[i]; p != "" && p != "." && p != ".." {
 			plain = paths.SafeName(p)

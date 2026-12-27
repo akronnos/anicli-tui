@@ -609,7 +609,7 @@ func (m *Model) spin() string {
 func (m *Model) isAnimating() bool {
 	return m.hasAnimatedJob() || m.authLoading || m.dirLoading || m.gSearchLoading ||
 		m.catLoading || m.wsLoading || m.remoteLoading || m.peekLoading ||
-		m.inspectLoading || m.sizeLoading || m.streamSizeLoading || m.dlSizing || m.nyaaLoading || m.tosho.loading ||
+		m.inspectLoading || m.sizeLoading || m.streamSizeLoading || m.preview.busy() || m.dlSizing || m.nyaaLoading || m.tosho.loading ||
 		m.malLoading || m.syncLoading || m.mux.phase == muxChecking ||
 		(m.modal == ModalCompare && (m.compare.searching || m.compare.reading() > 0)) ||
 		(m.modal == ModalBackup && (m.backup.feed != nil || m.backup.finding)) ||

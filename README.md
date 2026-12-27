@@ -11,6 +11,7 @@ Port de alta velocidade do **AniGUI** para terminal (CLI + TUI responsiva em PT-
   - Pipeline otimizado: downloads HTTP/1.1 multi-conexão (ou arquivos locais / Nyaa / remoto reempacotados) em **buffer circular limitado em RAM** (`64 MiB` padrão) → `tar` sem compressão com **índice PAX embutido (`ANICLI-IDX-V1`)** → **OpenSSL AES-256-CBC/PBKDF2** (`.tar.enc`) → `rclone rcat --size <exato> --drive-chunk-size 64M`.
   - **Nomenclatura e organização no Drive**: por padrão gera o nome do contêiner a partir do **nome do anime/pasta sem espaços** (`_` no lugar de espaços, ex.: `No Game No Life` → `No_Game_No_Life.tar.enc`) dentro da estrutura do Anitsu (`0-9`, `Letra A`–`Letra Z`, ou `--flat`), preservando dentro do arquivo a pasta original do anime/temporadas. Compatível com `openssl enc -d -aes-256-cbc -pbkdf2` e `anicli decrypt`.
   - **Completar um backup sem reenviar tudo**: se o contêiner já existe no Drive, só o que falta é enviado, num arquivo ao lado (`No_Game_No_Life.part2.tar.enc`), e nada do que já estava lá é tocado. Listar, espiar, tocar e restaurar tratam as partes como um contêiner só. `--if-exists replace` substitui tudo, `--if-exists skip` pula, e `J` [junta as partes](#juntar-em-um-arquivo-só) em um arquivo só (veja [Contêineres em partes](#contêineres-em-partes)).
+  - **Ver o que um envio vai fazer antes de começar**: a janela de envio (`s`) diz se o contêiner já existe e em qual remoto, quantos arquivos vão e quanto isso dá, e o que se perde ao substituir (veja [Antes de enviar](#antes-de-enviar)).
   - **Conferido na chegada**: o MD5 de cada envio é comparado com o do que o Google Drive recebeu. O que chega com defeito é apagado e enviado de novo sozinho. [Como funciona](#envios-conferidos).
 - **Assistir em players externos (`anicli play` / tecla `P`)**:
   - Servidor HTTP local com token aleatório nas URLs, **busca (HTTP Range)** e **playlist M3U** que entrega vídeos de **todas as fontes** — Anitsu Cloud, World Cloud, arquivos locais, remotos `rclone`, entradas de contêineres `.tar.enc` (descriptografia AES sob demanda com busca instantânea) e torrents do Nyaa (download sob demanda priorizando o trecho que o player pede) — para **mpv, VLC, IINA, Celluloid, MX Player, mpv-android, Just Player** etc.
@@ -549,6 +550,27 @@ Letra F/Frieren.part2.tar.enc    ← o que foi adicionado depois
 | `add` (padrão) | adicionar | Envia os arquivos que faltam e os que têm outro tamanho; na leitura vale a cópia mais nova. Se nada falta, nada é enviado |
 | `replace` | substituir | Envia tudo por cima e apaga as partes antigas. O que só existia no contêiner se perde: a TUI pergunta antes, a CLI não |
 | `skip` (`--skip-existing`) | pular | Não envia nada se o contêiner existe |
+
+### Antes de enviar
+
+A janela de envio (`s`) procura sozinha o que já está no remoto e mostra embaixo o que o envio vai fazer:
+
+```
+Já existe em gdrive:
+Letra F/Frieren.tar.enc
+Vão 4 de 28 arquivos, 5.2 GiB. 1 deles já está lá com
+outro tamanho
+```
+
+- "Contêiner novo" onde você esperava um que já existe costuma ser um nome digitado errado: dá para corrigir antes de enviar.
+- O texto acompanha as escolhas: nome do contêiner, destino, senha, OST, re-encode, um contêiner por item e `Se existir`. Com "substituir", ele diz quantos arquivos só existem lá e se perdem; com "pular", quantos faltam.
+- Também diz se o contêiner não abre com a senha, e se o que falta não cabe no remoto.
+- Não é preciso esperar: `Enter` começa o envio a qualquer momento, e ele confere tudo de novo por conta própria.
+- As capas não entram na conta. Com re-encode, o tamanho é o máximo ("até"), já que só se sabe depois.
+- Em telas pequenas o texto encurta para as opções caberem; na última opção da janela ele aparece inteiro.
+- Nada é baixado para isso, só as listas de arquivos. Um link magnet que o aniCLI nunca abriu precisa de alguém no torrent para dizer o que ele tem.
+
+### Como funciona
 
 - Vale para `stream`, `upload`, `mal stream`, `nyaa stream`, `tosho stream`, `mux stream` e para a TUI. Contêineres enviados por versões antigas (nome com espaços, fora da pasta da letra) são reconhecidos onde estão.
 - `remote ls`, `peek`, `restore`, `play`, `inspect` e a aba Remoto mostram e leem as partes como um contêiner só. Renomear leva as partes junto. Cada parte também é um `.tar.enc` completo: com `openssl`, extraia uma por uma, na ordem.

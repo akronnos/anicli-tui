@@ -459,7 +459,7 @@ func (s *Session) LocalDiskPath(t *torrent.Torrent, f *torrent.File) string {
 	if dir == "" {
 		dir = filepath.Join(s.StageDir, t.InfoHash().HexString())
 	}
-	segs := s.layouts.get(t.Info()).fileSegments(f)
+	segs := s.layouts.get(t.Info()).fileSegments(fileOf(f))
 	if len(segs) == 0 {
 		return filepath.Join(dir, "torrent.data")
 	}
@@ -830,12 +830,6 @@ func openTorrentsForGroups(
 	}
 
 	out := make([]loadedTorrentSelection, 0, len(opened))
-	rootOverride := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(opts.ContainerName), ".enc"), ".tar")
-	if strings.ContainsAny(rootOverride, "/\\") {
-		rootOverride = ""
-	}
-	singleGroup := len(opened) == 1
-
 	for _, item := range opened {
 		grp, meta, t := item.group, item.meta, item.t
 
@@ -845,32 +839,36 @@ func openTorrentsForGroups(
 			f.SetPriority(torrent.PiecePriorityNone)
 		}
 
-		selEntries := SelectMetaFiles(meta, grp.SelectPaths)
-		selFiles := make([]*torrent.File, 0, len(selEntries))
-		for _, fe := range selEntries {
+		sel := selectionOf(grp, meta, len(opened) == 1, opts)
+		sel.torrent, sel.layout = t, sess.layouts.get(t.Info())
+		for _, fe := range sel.selectedEntries {
 			if fe.Index >= 0 && fe.Index < len(allFiles) {
-				selFiles = append(selFiles, allFiles[fe.Index])
+				sel.selectedFiles = append(sel.selectedFiles, allFiles[fe.Index])
 			}
 		}
-
-		ovr := ""
-		if singleGroup && rootOverride != "" {
-			ovr = rootOverride
-		}
-		animeRoot, matchedCat := ResolveAnimeRoot(meta.Title, ovr, opts.Catalog)
-
-		out = append(out, loadedTorrentSelection{
-			group:           grp,
-			meta:            meta,
-			torrent:         t,
-			selectedFiles:   selFiles,
-			selectedEntries: selEntries,
-			animeRoot:       animeRoot,
-			matchedCat:      matchedCat,
-			layout:          sess.layouts.get(t.Info()),
-		})
+		out = append(out, sel)
 	}
 	return out, nil
+}
+
+// selectionOf is what grp chooses of the torrent of meta, and the folder of
+// the anime that it goes to. alone tells that no other torrent comes with it.
+func selectionOf(grp GroupedTarget, meta TorrentMeta, alone bool, opts BuildOptions) loadedTorrentSelection {
+	root := ""
+	if alone {
+		root = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(opts.ContainerName), ".enc"), ".tar")
+		if strings.ContainsAny(root, "/\\") {
+			root = ""
+		}
+	}
+	animeRoot, matchedCat := ResolveAnimeRoot(meta.Title, root, opts.Catalog)
+	return loadedTorrentSelection{
+		group:           grp,
+		meta:            meta,
+		selectedEntries: SelectMetaFiles(meta, grp.SelectPaths),
+		animeRoot:       animeRoot,
+		matchedCat:      matchedCat,
+	}
 }
 
 // PrepareDownload downloads selected Nyaa torrent files to a staging directory
@@ -981,7 +979,7 @@ func skipExistingFiles(selections []loadedTorrentSelection, skip func(paths.Plan
 			if idx < len(sel.selectedEntries) {
 				entry = sel.selectedEntries[idx]
 			}
-			rel, preserve := resolveNyaaSelectedRelPath(sel, f, entry)
+			rel, preserve := resolveNyaaSelectedRelPath(sel, fileOf(f), entry)
 			item := paths.PlannedItem{RelPath: rel, PreserveRelPath: preserve, Size: f.Length()}
 			if skip(item) {
 				skipped = append(skipped, skippedFile{item: item, sel: sel})
@@ -1110,7 +1108,7 @@ func assembleStagedPlan(
 			if idx < len(sel.selectedEntries) {
 				entry = sel.selectedEntries[idx]
 			}
-			rel, preserve := resolveNyaaSelectedRelPath(sel, f, entry)
+			rel, preserve := resolveNyaaSelectedRelPath(sel, fileOf(f), entry)
 			if !preserve {
 				hasDefaultRoot = true
 			}
@@ -1207,7 +1205,7 @@ func buildDirectOpenStreamPlan(
 			if selIdx < len(sel.selectedEntries) {
 				fileEntry = sel.selectedEntries[selIdx]
 			}
-			rel, preserve := resolveNyaaSelectedRelPath(sel, f, fileEntry)
+			rel, preserve := resolveNyaaSelectedRelPath(sel, fileOf(f), fileEntry)
 			if !preserve {
 				hasDefaultRoot = true
 			}
@@ -1377,8 +1375,8 @@ func (s *swarmFileReader) Close() error {
 	return err
 }
 
-func resolveNyaaSelectedRelPath(sel loadedTorrentSelection, f *torrent.File, fe FileEntry) (string, bool) {
-	rawPath := strings.Trim(strings.ReplaceAll(f.Path(), "\\", "/"), "/")
+func resolveNyaaSelectedRelPath(sel loadedTorrentSelection, f inTorrent, fe FileEntry) (string, bool) {
+	rawPath := strings.Trim(strings.ReplaceAll(f.path, "\\", "/"), "/")
 	bestSel := ""
 	bestDest := ""
 	if len(sel.group.DestOverrides) > 0 {
@@ -1423,7 +1421,7 @@ func resolveNyaaSelectedRelPath(sel loadedTorrentSelection, f *torrent.File, fe 
 // uniqueOverrideRel gives a file placed through a destination override the
 // unique name the torrent's layout gave it, when its plain name collides with
 // another file's. A file the override renames keeps the override's name.
-func uniqueOverrideRel(sel loadedTorrentSelection, f *torrent.File, rel string) string {
+func uniqueOverrideRel(sel loadedTorrentSelection, f inTorrent, rel string) string {
 	plain, unique := sel.layout.renamedBase(f)
 	if plain == unique || path.Base(rel) != plain {
 		return rel
@@ -1533,7 +1531,7 @@ func downloadSelectedSwarmFiles(
 			if idx < len(sel.selectedEntries) {
 				entry = sel.selectedEntries[idx]
 			}
-			rel, _ := resolveNyaaSelectedRelPath(sel, f, entry)
+			rel, _ := resolveNyaaSelectedRelPath(sel, fileOf(f), entry)
 			have := min(f.BytesCompleted(), f.Length())
 			allFiles = append(allFiles, f)
 			allNames = append(allNames, rel)

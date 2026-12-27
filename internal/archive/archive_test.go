@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1463,9 +1464,11 @@ func TestRemoteRestoreDownloadMixedAndStreamMixedWithCoversAndOST(t *testing.T) 
 		"OSTs/Letra N/No Game No Life OST/01.flac": ngnlTrack,
 	}
 
+	var asked atomic.Int32 // for the cover
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/cover.jpg":
+			asked.Add(1)
 			w.Header().Set("Content-Type", "image/jpeg")
 			_, _ = w.Write(ngnlCover)
 		case "/api/files":
@@ -1580,7 +1583,7 @@ func TestRemoteRestoreDownloadMixedAndStreamMixedWithCoversAndOST(t *testing.T) 
 
 	// 3. Zero-disk StreamMixed on remote:... target embeds cover.jpg + OST/01.flac directly inside output .tar.enc.
 	outRemoteDir := filepath.Join(tmp, "out-remote")
-	stRes, err := archive.StreamMixed(context.Background(), client, rawTargets, archive.MixedStreamOptions{
+	send := archive.MixedStreamOptions{
 		StreamOptions: transfer.StreamOptions{
 			RemoteDir:   ":local:" + outRemoteDir,
 			Flat:        true,
@@ -1594,9 +1597,19 @@ func TestRemoteRestoreDownloadMixedAndStreamMixedWithCoversAndOST(t *testing.T) 
 		IncludeCovers:  true,
 		IncludeOST:     true,
 		Catalog:        cat,
-	})
+	}
+	// What is told of it before has the song, and leaves the cover alone.
+	before := asked.Load()
+	if p, err := archive.PreviewUpload(context.Background(), client, rawTargets, send); err != nil || p.There != nil || p.All.Files != 2 ||
+		p.All.Bytes != int64(len(epData)+len(ngnlTrack)) || p.Name != "No_Game_No_Life.tar.enc" || asked.Load() != before {
+		t.Errorf("told %+v, %v, with the cover asked for %d times", p, err, asked.Load()-before)
+	}
+	stRes, err := archive.StreamMixed(context.Background(), client, rawTargets, send)
 	if err != nil {
 		t.Fatalf("StreamMixed remote extras failed: %v", err)
+	}
+	if p, err := archive.PreviewUpload(context.Background(), client, rawTargets, send); err != nil || p.There == nil || p.Lacks.Files != 0 || p.Present != 2 || p.Lost != 0 {
+		t.Errorf("once it is there, told %+v, %v", p, err)
 	}
 	verifyOut := filepath.Join(tmp, "verify-stream")
 	if _, err := archive.Restore(context.Background(), stRes.RemoteTarget, archive.RestoreOptions{

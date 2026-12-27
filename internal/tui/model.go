@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -36,6 +37,7 @@ import (
 	"anicli-tui/internal/mux"
 	"anicli-tui/internal/notify"
 	"anicli-tui/internal/nyaa"
+	"anicli-tui/internal/once"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/queue"
@@ -530,8 +532,10 @@ type Model struct {
 	move               moveState
 	second             secondState
 	room               roomState
-	deleting           int                                                             // deletions going on, in the window or not
-	remoteSpaceFn      func(ctx context.Context, remote string) (archive.Space, error) // nil: archive.RemoteSpace (tests swap it)
+	preview            previewState
+	previewWith        func(context.Context, []queue.Job, queue.Env) (*queue.Preview, error) // for tests; nil: queue.PreviewUploads
+	deleting           int                                                                   // deletions going on, in the window or not
+	remoteSpaceFn      func(ctx context.Context, remote string) (archive.Space, error)       // nil: archive.RemoteSpace (tests swap it)
 	remoteEntries      []archive.RemoteEntry
 	remoteUploads      int64 // uploadsDone when they were listed
 	remoteVis          []archive.RemoteEntry
@@ -1156,6 +1160,9 @@ func (m *Model) openInspectPlainRemoteModal(returnModal ModalKind, remotePath st
 func (m *Model) cmdComputeSize(seq int, window ModalKind, targets []string) tea.Cmd {
 	client := m.client
 	ctx := m.ctx
+	if window == ModalStream { // which asks for the same folders again, to see what is there already
+		ctx = once.With(ctx, m.preview.asked())
+	}
 	tCopy := append([]string(nil), targets...)
 	idxCopy := make(map[string]*archive.ArchiveIndex, len(m.peekCache))
 	for k, v := range m.peekCache {
@@ -1314,6 +1321,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if c := m.syncRoom(); c != nil {
 		cmd = tea.Batch(cmd, c)
 	}
+	// And what the upload it is about would do.
+	if c := m.syncPreview(); c != nil {
+		cmd = tea.Batch(cmd, c)
+	}
 	if m.library.srv != nil {
 		m.shareLibrarySources()
 	}
@@ -1365,6 +1376,16 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case msgRoom:
 		m.onRoom(msg)
+		return m, nil
+
+	case msgPreviewRest:
+		if msg.seq != m.preview.seq {
+			return m, nil // more was typed
+		}
+		return m, m.lookAhead()
+
+	case msgPreview:
+		m.onPreview(msg)
 		return m, nil
 
 	case msgPlayReady:
@@ -3990,14 +4011,7 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.setToast("Informe o caminho remoto rclone (ex.: gdrive:Animes)", true)
 				return m, nil
 			}
-			passOverride := m.streamPassIn.Value()
-			pass := passOverride
-			if pass == "" {
-				pass = os.Getenv(config.EnvPasswordVar)
-			}
-			if pass == "" {
-				pass = m.settings.DefaultPassword
-			}
+			pass := m.streamPassword()
 			if pass == "" {
 				m.setToast("Informe uma senha (ou defina ANICLI_PASSWORD / senha padrão)", true)
 				m.streamFocus = 2
@@ -4005,10 +4019,7 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			container := strings.TrimSpace(m.streamContainerIn.Value())
-			reenc := transfer.ReencodeOptionsFromSettings(m.settings)
-			reenc.Enabled = m.streamReencode
-			reenc.DisableSkipSameCodec = !m.streamSkipSame
-			reenc.SkipCodecs = append([]string(nil), m.streamSkipCodecs...)
+			reenc := m.streamReencoding()
 			start := func() tea.Cmd {
 				m.modal = ModalNone
 				m.streamRemoteChosen = chosen
@@ -4023,11 +4034,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			if m.streamIfExists == archive.IfExistsReplace {
 				m.openConfirm(confirmState{
-					title: "Substituir o contêiner?",
-					lines: []string{
-						"Se já houver um no remoto, este envio toma o lugar dele. O que só existe lá se perde.",
-						"“Adicionar” envia só o que falta e não apaga nada.",
-					},
+					title:    "Substituir o contêiner?",
+					lines:    m.replaceWarning(),
 					yesLabel: "Substituir",
 					danger:   true,
 					onYes:    start,
@@ -4098,7 +4106,22 @@ func (m *Model) streamExtraFocusIndices() (layoutIdx, perEntryIdx, stageFirstIdx
 	return layoutIdx, perEntryIdx, stageFirstIdx, maxFocus
 }
 
+// streamPassword is the one that the upload window would encrypt with.
+func (m *Model) streamPassword() string {
+	return cmp.Or(m.streamPassIn.Value(), os.Getenv(config.EnvPasswordVar), m.settings.DefaultPassword)
+}
+
+// streamReencoding is how the upload window would re-encode.
+func (m *Model) streamReencoding() transfer.ReencodeOptions {
+	re := transfer.ReencodeOptionsFromSettings(m.settings)
+	re.Enabled = m.streamReencode
+	re.DisableSkipSameCodec = !m.streamSkipSame
+	re.SkipCodecs = append([]string(nil), m.streamSkipCodecs...)
+	return re
+}
+
 func (m *Model) openStreamModal(targets []string, fromList bool) tea.Cmd {
+	m.preview.stop()
 	m.streamTargets = append([]string(nil), targets...)
 	m.streamFromList = fromList
 	m.streamFromSelection = false
@@ -4577,6 +4600,14 @@ func (m *Model) startStreamJob(targets []string, remoteDir, containerName, passw
 }
 
 func (m *Model) startStreamJobWithOpts(targets []string, remoteDir, containerName, password string, includeCovers, includeOST, perEntry bool, reencode transfer.ReencodeOptions) {
+	srcPass := m.effectiveRemotePassword("")
+	for _, j := range m.streamJobs(targets, remoteDir, containerName, includeCovers, includeOST, perEntry, reencode) {
+		m.enqueueSaved(j, password, srcPass, nil)
+	}
+}
+
+// streamJobs is the uploads that this starts, one for each container.
+func (m *Model) streamJobs(targets []string, remoteDir, containerName string, includeCovers, includeOST, perEntry bool, reencode transfer.ReencodeOptions) []queue.Job {
 	var batches [][]string
 	if perEntry && len(targets) > 1 {
 		for _, t := range targets {
@@ -4586,16 +4617,16 @@ func (m *Model) startStreamJobWithOpts(targets []string, remoteDir, containerNam
 		batches = [][]string{targets}
 	}
 
-	srcPass := m.effectiveRemotePassword("")
 	// Captured now: the job runs later.
 	stageFirst, ifExists, remoteChosen := m.streamStageFirst, m.streamIfExists, m.streamRemoteChosen
+	var jobs []queue.Job
 	for _, batch := range batches {
 		b := append([]string(nil), batch...)
 		cName := containerName
 		if perEntry && len(batches) > 1 {
 			cName = ""
 		}
-		m.enqueueSaved(queue.Job{
+		jobs = append(jobs, queue.Job{
 			Kind:         queue.Stream,
 			Label:        "↑ Stream " + nonEmptyStr(cName, m.targetName(b[0])),
 			Targets:      b,
@@ -4607,8 +4638,9 @@ func (m *Model) startStreamJobWithOpts(targets []string, remoteDir, containerNam
 			Covers:       includeCovers,
 			OST:          includeOST,
 			Reencode:     reencode,
-		}, password, srcPass, nil)
+		})
 	}
+	return jobs
 }
 
 func (m *Model) startCoversJob(targets []string) {

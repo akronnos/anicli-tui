@@ -48,21 +48,53 @@ func Run(ctx context.Context, j Job, env Env, tracker *transfer.Tracker) error {
 	return err
 }
 
+// catalog is the one of env, which is loaded first if j needs it.
+func (j Job) catalog(ctx context.Context, env Env, tracker *transfer.Tracker) []catalog.Entry {
+	if len(env.Catalog) > 0 || !j.Covers && !j.OST && j.Kind != Covers {
+		return env.Catalog
+	}
+	tracker.SetStage(transfer.StageCovers, "Carregando catálogo...")
+	anitsuCat, _ := catalog.LoadOrFetch(ctx, false, nil)
+	wsCat, _ := catalog.LoadOrFetchWorldsub(ctx, false, nil)
+	return catalog.MergeEntries(anitsuCat, wsCat)
+}
+
+// upload is how j, a Stream, is sent.
+func (j Job) upload(ctx context.Context, env Env, tracker *transfer.Tracker) archive.MixedStreamOptions {
+	s := env.Settings
+	return archive.MixedStreamOptions{
+		StreamOptions: transfer.StreamOptions{
+			RemoteDir:      j.RemoteDir,
+			RemoteChosen:   j.RemoteChosen,
+			ContainerName:  j.Container,
+			Password:       env.Password,
+			Threads:        s.Threads,
+			ChunkSizeMB:    s.ChunkSizeMB,
+			RAMBufferMB:    s.RAMBufferMB,
+			DriveChunkSize: s.DriveChunkSize,
+			RcloneBin:      s.RcloneBin,
+			RcloneFlags:    s.RcloneFlags,
+			Reencode:       j.Reencode,
+			Tracker:        tracker,
+		},
+		IfExists:       j.IfExists,
+		IncludeCovers:  j.Covers,
+		IncludeOST:     j.OST,
+		Catalog:        j.catalog(ctx, env, tracker),
+		SourcePassword: cmp.Or(env.SourcePassword, env.Password),
+		IndexCache:     env.Index,
+		NyaaBaseURL:    s.NyaaBaseURL,
+		NyaaStageFirst: j.StageFirst,
+	}
+}
+
 func run(ctx context.Context, j Job, env Env, tracker *transfer.Tracker) error {
 	s := env.Settings
 	client := env.Client
 	if j.OST {
 		client = OSTClient(ctx, client, s.BaseURL)
 	}
-	catalogFor := func() []catalog.Entry {
-		if len(env.Catalog) == 0 && (j.Covers || j.OST || j.Kind == Covers) {
-			tracker.SetStage(transfer.StageCovers, "Carregando catálogo...")
-			anitsuCat, _ := catalog.LoadOrFetch(ctx, false, nil)
-			wsCat, _ := catalog.LoadOrFetchWorldsub(ctx, false, nil)
-			env.Catalog = catalog.MergeEntries(anitsuCat, wsCat)
-		}
-		return env.Catalog
-	}
+	catalogFor := func() []catalog.Entry { return j.catalog(ctx, env, tracker) }
 	switch j.Kind {
 	case Download:
 		return archive.DownloadMixed(ctx, client, j.Targets, archive.MixedDownloadOptions{
@@ -84,30 +116,7 @@ func run(ctx context.Context, j Job, env Env, tracker *transfer.Tracker) error {
 		})
 
 	case Stream:
-		_, err := archive.StreamMixed(ctx, client, j.Targets, archive.MixedStreamOptions{
-			StreamOptions: transfer.StreamOptions{
-				RemoteDir:      j.RemoteDir,
-				RemoteChosen:   j.RemoteChosen,
-				ContainerName:  j.Container,
-				Password:       env.Password,
-				Threads:        s.Threads,
-				ChunkSizeMB:    s.ChunkSizeMB,
-				RAMBufferMB:    s.RAMBufferMB,
-				DriveChunkSize: s.DriveChunkSize,
-				RcloneBin:      s.RcloneBin,
-				RcloneFlags:    s.RcloneFlags,
-				Reencode:       j.Reencode,
-				Tracker:        tracker,
-			},
-			IfExists:       j.IfExists,
-			IncludeCovers:  j.Covers,
-			IncludeOST:     j.OST,
-			Catalog:        catalogFor(),
-			SourcePassword: cmp.Or(env.SourcePassword, env.Password),
-			IndexCache:     env.Index,
-			NyaaBaseURL:    s.NyaaBaseURL,
-			NyaaStageFirst: j.StageFirst,
-		})
+		_, err := archive.StreamMixed(ctx, client, j.Targets, j.upload(ctx, env, tracker))
 		return err
 
 	case Restore:

@@ -1275,7 +1275,7 @@ func (m *Model) viewModal(w, h int) string {
 			focusLine = len(lines)
 			lines = append(lines, styleDim.Render("    "+existsHint))
 		}
-		layoutIdx, perEntryIdx, stageFirstIdx, _ := m.streamExtraFocusIndices()
+		layoutIdx, perEntryIdx, stageFirstIdx, lastFocus := m.streamExtraFocusIndices()
 		tgStr := paths.PartitionAllTargets(m.streamTargets)
 		layoutTag := "Personalizar pastas/nomes (Enter/Ctrl+L)"
 		if tgStr.HasCustomLayout() {
@@ -1303,7 +1303,30 @@ func (m *Model) viewModal(w, h int) string {
 				focusLine = len(lines) - 1
 			}
 		}
-		return m.renderScrollableModal(w, h, boxW, "Stream .tar.enc", lines, "[Enter] Iniciar · [Ctrl+L] Layout · [Esc]", focusLine)
+		const title, hint = "Stream .tar.enc", "[Enter] Iniciar · [Ctrl+L] Layout · [Esc]"
+		// What it would do stays on screen, whatever is in focus: the choices
+		// change it. If there is no room for all of it, that is told with the
+		// last of them.
+		text := m.previewText(innerW)
+		does, all := text.within(modalRoom(h)-previewLeaves), text.all()
+		row := inView{first: focusLine, last: focusLine}
+		if len(does) < len(all) && m.streamFocus == lastFocus {
+			lines, does = append(lines, all...), nil
+			row.last = len(lines) - 1
+		}
+		if len(does) > 0 {
+			switch m.streamFocus {
+			case 0, 2: // the field is under its name
+				row.last++
+			case 1:
+				row.last += 1 + min(1, len(remoteHint))
+			case 7: // what the answer does is under it
+				row.first--
+			}
+			out, _ := m.renderPinnedList(w, h, boxW, title, lines, does, hint, row)
+			return out
+		}
+		return m.renderListModal(w, h, boxW, title, lines, hint, row)
 	}
 	return ""
 }
