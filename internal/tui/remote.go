@@ -1544,7 +1544,9 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 		lines = append(lines, wrapped(styleAmber, "⚠ "+w, innerW, 3)...)
 	}
 	if m.peekCurDir != "" {
-		lines = append(lines, styleDim.Render("◂ "+truncLeft("/"+m.peekCurDir, max(8, innerW-2))))
+		for _, dl := range folderLines(m.peekCurDir, innerW) {
+			lines = append(lines, styleDim.Render(dl))
+		}
 	}
 
 	if m.peekFilterMode {
@@ -1604,11 +1606,6 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 				rowW := max(10, innerW-2)
 				for _, wl := range wrapName(fullText, rowW) {
 					lines = append(lines, styleAccent.Render("┃ ")+styleRowFocused.Width(rowW).Render(wl))
-				}
-				if row.Path != "" && row.Path != row.Label && len(row.Path) > len(row.Label)+2 {
-					for _, pl := range capLines(wrapName(row.Path, rowW-2), 2, rowW-2) {
-						lines = append(lines, styleAccent.Render("┃ ")+styleRowFocusedMuted.Width(rowW).Render("  "+pl))
-					}
 				}
 				lastLine = len(lines) - 1
 			} else if row.IsDir {

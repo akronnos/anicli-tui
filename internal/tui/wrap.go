@@ -90,7 +90,7 @@ func wrapLines(lines []string, w int, keep inView) ([]string, inView) {
 // is no space ("[Group]_Show_-_01.mkv"). Only a word longer than a line is cut.
 // The lines after the first align with the name, past its marks.
 func wrapName(s string, w int) []string {
-	const marks = " ○●◐▶▸▾•↳✓📦📁"
+	const marks = " ○●◐▶▸▾◂•↳✓📦📁"
 	s = strings.TrimRight(s, " ")
 	name := strings.TrimLeft(s, marks)
 	first := strings.TrimSuffix(s, name)
@@ -112,6 +112,17 @@ func wrapName(s string, w int) []string {
 	}
 	out[0] = first + strings.TrimPrefix(out[0], pad)
 	return out
+}
+
+// folderLines tells in at most two lines which folder a list is of. If there is
+// no room for all of its path, the folders it is in give way to its own name.
+func folderLines(dir string, w int) []string {
+	lines := wrapName("◂ /"+dir, w)
+	for len(lines) > 2 && strings.Contains(dir, "/") {
+		_, dir, _ = strings.Cut(dir, "/")
+		lines = wrapName("◂ …/"+dir, w)
+	}
+	return capLines(lines, 2, w)
 }
 
 // nameBreak is how much of a name goes on a line of room columns.

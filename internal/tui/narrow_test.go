@@ -658,6 +658,26 @@ func TestWrapNameKeepsWordsWhole(t *testing.T) {
 	}
 }
 
+// The folder of a list has its own name whole, in two lines if it takes them.
+func TestFolderLines(t *testing.T) {
+	const album = "2005.11.25 - Tomoyo After Original SoundTrack (KSLA-0020) VN"
+	for _, c := range []struct {
+		dir  string
+		w    int
+		want string
+	}{
+		{"Clannad/OST", 36, "◂ /Clannad/OST"},
+		{"Clannad/OST/" + album, 80, "◂ /Clannad/OST/" + album},
+		{"Clannad/OST/" + album, 36, "◂ …/OST/2005.11.25 - Tomoyo After|  Original SoundTrack (KSLA-0020) VN"},
+		{"Clannad/OST/Album/CD1", 16, "◂ /Clannad/OST/|  Album/CD1"},
+		{"A/" + album, 20, "◂ …/2005.11.25 -|  Tomoyo After…"},
+	} {
+		if got := strings.Join(folderLines(c.dir, c.w), "|"); got != c.want {
+			t.Errorf("%q in %d columns: %q, want %q", c.dir, c.w, got, c.want)
+		}
+	}
+}
+
 // The windows with files show all of the name in focus without cutting its
 // words, wherever in the list it is and with the keyboard of the phone open.
 func TestWindowsShowTheNameInFocusWhole(t *testing.T) {
@@ -700,6 +720,16 @@ func TestWindowsShowTheNameInFocusWhole(t *testing.T) {
 		m.rebuildPeekRows()
 		at := slices.IndexFunc(m.peekRows, func(r peekRow) bool { return strings.HasSuffix(r.Path, names[0]) })
 		check("contents", func(i int) { m.peekCur = at + i })
+		if n := strings.Count(strings.Join(strings.Fields(ansi.Strip(m.View())), ""), "LetraA/Ano/OST"); n != 1 {
+			t.Errorf("%d rows: the folder is there %d times:\n%s", h, n, ansi.Strip(m.View()))
+		}
+		m.peekFilter = "instrumental3" // the row in focus tells where it is
+		m.rebuildPeekRows()
+		m.peekCur = 0
+		if row := strings.Join(strings.Fields(strings.NewReplacer("│", "", "┃", "").Replace(ansi.Strip(m.View()))), ""); len(m.peekRows) != 1 || !strings.Contains(row, "○"+strings.Join(strings.Fields(dir+"/"+names[3]), "")) {
+			t.Errorf("%d rows: no path in what was found:\n%s", h, ansi.Strip(m.View()))
+		}
+		m.peekFilter = ""
 
 		for _, n := range names {
 			m.selected[dir+"/"+n] = true
