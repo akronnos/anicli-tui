@@ -592,6 +592,7 @@ func TestSecondCopyGoesOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.upload(map[string]string{"ep1.mkv": string(makePattern(5<<20, 2))}, archive.IfExistsAdd)
+	dated(t, s.onDisk(0, showRel), -1) // they have the same size, and may come in the same second
 	looks = 0
 	if _, err := s.copy(func(o *archive.SecondOptions) { aside(o); o.Replace = true }); !errors.Is(err, archive.ErrAside) {
 		t.Fatal(err)
@@ -601,6 +602,7 @@ func TestSecondCopyGoesOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.upload(map[string]string{"ep1.mkv": string(makePattern(5<<20, 3))}, archive.IfExistsAdd)
+	dated(t, s.onDisk(0, showRel), -2)
 	dated(t, old, 15) // it is nobody's any more
 	if _, err := s.copy(func(o *archive.SecondOptions) { o.Replace = true }); err != nil {
 		t.Fatal(err)
