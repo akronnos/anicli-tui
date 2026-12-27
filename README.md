@@ -1,708 +1,82 @@
 # aniCLI — anime sources client, server and management tool, with a CLI and a TUI
 
-A fast port of **AniGUI** to the terminal, written in Go: a command line and a responsive TUI that also fits narrow **9:20** terminals, such as Termux. In English, with [Portuguese](#language) as an option.
+Browse, download, watch and back up anime from Anitsu Cloud, World Cloud, Nyaa and AnimeTosho, in the terminal. Written in Go, and made to fit a phone in Termux as well as a wide screen. In English, with [Portuguese](#language) as an option.
+
+This is the short version: the **[guide](docs/guide.md)** explains every feature, command and key.
 
 ## Features
 
-- **Responsive interactive TUI (9:20 + desktop)**: 9 tabs (`1 Browse`, `2 Search`, `3 Catalog`, `4 MAL`, `5 Lists`, `6 Remote`, `7 Local`, `8 Transfers`, `9 Settings`; labels get shorter with the width), on screens from 36 columns on (also with the on-screen keyboard, at `36×14`), `hjkl`/arrow navigation, a window with the full text (`I`) for names that are too long for a narrow screen, and mouse/touch.
-  - **It remembers where you were**: going back (`Bksp`/`←`/`h`) in Browse, Remote or Local puts the cursor on the folder you just left; `o`/`O` opens the exact folder of an item from Search, Catalog, MAL, Lists, Browse and the Selection Manager (`e`).
-- **Anitsu login + public World Cloud support (`cloud.worldsub.workers.dev`)**: Discord OAuth2 PKCE with a manual fallback for Anitsu, plus full integration with the **World Fansub / World Cloud** catalog (no login needed; `W` on the first screen, a virtual `World Cloud (worldsub)` folder in `Browse`, unified `[WORLD]` results in `Search`/`Catalog`/MAL, Range downloads, inspection and `.tar.enc` streams straight to Drive from `cloud.worldsub.workers.dev/0:/...` or `worldsub:/0:/...` URLs).
-- **Encrypted stream upload to Google Drive with `rclone` (no disk used)**:
-  - Optimized pipeline: multi-connection HTTP/1.1 downloads (or local / Nyaa / repacked remote files) into a **bounded ring buffer in RAM** (`64 MiB` by default) → `tar` without compression, with an **embedded PAX index (`ANICLI-IDX-V1`)** → **OpenSSL AES-256-CBC/PBKDF2** (`.tar.enc`) → `rclone rcat --size <exact> --drive-chunk-size 64M`.
-  - **Names and folders on Drive**: by default the container takes the **name of the anime/folder without spaces** (`_` instead, e.g. `No Game No Life` → `No_Game_No_Life.tar.enc`), inside Anitsu's structure (`0-9`, `Letra A`–`Letra Z`, or `--flat`), and keeps the original folder of the anime/seasons inside the file. Compatible with `openssl enc -d -aes-256-cbc -pbkdf2` and `anicli decrypt`.
-  - **Complete a backup without sending it all again**: if the container already exists on Drive, only what is missing is sent, in a file next to it (`No_Game_No_Life.part2.tar.enc`), and nothing that was there is touched. Listing, peeking, playing and restoring treat the parts as one container. `--if-exists replace` replaces everything, `--if-exists skip` skips it, and `J` [joins the parts](#joining-into-a-single-file) into a single file (see [Containers in parts](#containers-in-parts)).
-  - **See what an upload will do before it starts**: the upload window (`s`) says whether the container exists and on which remote, how many files go and how much that is, and what is lost by replacing it (see [Before sending](#before-sending)).
-  - **Checked on arrival**: the MD5 of each upload is compared with that of what Google Drive received. What arrives damaged is deleted and sent again by itself. [How it works](#checked-uploads).
-- **Watch in external players (`anicli play` / `P` key)**:
-  - A local HTTP server with a random token in its URLs, **seeking (HTTP Range)** and an **M3U playlist** serves videos from **every source** — Anitsu Cloud, World Cloud, local files, `rclone` remotes, entries of `.tar.enc` containers (AES decrypted on demand, with instant seeking) and Nyaa torrents (downloaded on demand, first the stretch that the player asks for) — to **mpv, VLC, IINA, Celluloid, MX Player, mpv-android, Just Player** and others.
-  - Finds the player by itself (on Termux it opens Android's video app through an intent, with the playlist of the next episodes), takes a command of your own (`player_cmd`, with `{url}`, `{mime}`, `{title}`) and opens to the local network with `--lan` / `player_bind lan`, to watch on the TV or phone. Nothing is written to disk but the temporary cache of torrents, deleted when it stops; what was just served stays in RAM, so that switching subtitles/audio doesn't stall.
-- **Library on the phone and TV (`anicli library` / `B` key)**:
-  - A read-only network folder (**SMB** and **WebDAV**), with a password and a fixed address: apps such as mpvRex, Kodi, Infuse or nPlayer browse Anitsu, World Cloud, the **backup** (each `.tar.enc` looks like a common folder), the lists (torrents included) and the downloads, and play straight from the source, one episode after another (see [Library on the phone and TV](#library-on-the-phone-and-tv)).
-- **Local upload (`anicli upload` / `[7] Local`) and mixed sources with a chosen place (`=> destination`)**:
-  - Sends local folders/files straight to `.tar.enc` (`anicli upload` or `U`/`7`), or combines items from **Anitsu**, **this device**, a **remote** (`remote:<file.tar.enc>|<subpath>`), **Nyaa** (`nyaa:<source>|<subpath>`) and **AnimeTosho** (`tosho:<id>|<subpath>`) in the same batch/list.
-- **Any layout of folders inside the container**:
-  - Give each item a subfolder/name of its own (`<target> => <subpath>`), create folders (`n` in the layout editor / `mkdir:<folder>` / `--mkdir`), rename folders or files (`r` / `--rename old=new`), take levels out (`u` / `--unwrap`), put everything under one root folder (`W` / `--wrap`), and manage folders directly in `[7] Local` and `[6] Remote` (`n` new folder, `R` rename).
-  - Interactive tree view (**Selection (`e`) → `L` / `Tab`**, or **`Ctrl+L`** in the Download and `.tar.enc` Stream windows) with a preview of the final names and of the folder of the batch.
-- **Nyaa / BitTorrent integration (`anicli nyaa` / `N` or `t` in Search)**:
-  - Search, `peek`, local download and streaming straight to `.tar.enc` from an ID/URL/magnet/`.torrent`, choosing files (`-i`/`--select`), `--stage-first` in `temp_dir`, `--seed-ratio` and a conservative network profile (TCP first, passive DHT on demand, so as not to overload NAT/conntrack when ending or cancelling).
-  - Downloads go on from where they stopped: what was downloaded stays in `<destination>/.anicli-torrents/<infohash>` when the download is cancelled or fails (deleted once it completes, or after 7 days without use). Files that the destination already has with the same size are skipped (`--force` downloads them again), and the metadata got from peers by magnet is kept in a cache. A direct stream deletes each file from the disk as soon as it is sent, so it takes about two files instead of the whole batch.
-  - If the peers go away midway (the network dropped, the pause was long), aniCLI calls again those it knew, without waiting for the next question to the tracker, which may take half an hour. That goes for downloading, sending and watching. A connection that dies without a word is noticed in some 20 s, or right away if it was the computer that slept, and while nobody answers aniCLI tries some peers every 10 s. Meanwhile, what was asked of the peer that is gone comes from the others. qBittorrent itself takes about 2 min to give up on a dead connection, and until then takes no other from the same address.
-- **AnimeTosho integration (`anicli tosho` / `A` or `Ctrl+S` in Search)**:
-  - Searches [animetosho.net](https://animetosho.net) — a mirror of Nyaa, TokyoTosho, AniDex, nekoBT and AniTracker — through its official JSON feed (`feed.animetosho.net`), without scraping HTML; `aid:<n>` lists the releases of an AniDB anime, ★ marks SeaDex's picks and `K` sorts (recent, seeders, size, old).
-  - Releases become `tosho:<id>` targets (`/view/<id>` and `/download/<id>/torrent` links, and the old `animetosho.org/view/<slug>.n<id>`, work too) and use the same BitTorrent engine as Nyaa: peek, partial selection, download, `.tar.enc` stream, player, size, covers and lists. The `.torrent` comes from AnimeTosho's storage (or from the original site when it keeps no copy), with the magnet in reserve.
-  - The direct download links (fileditch, gofile etc.) aren't used: they ask for anti-bot pages or tokens.
-  - The feed takes ~5–30 s to answer new searches (Cloudflare keeps each answer for 30 s); searches repeated in the same session come from memory for 10 min (`r` asks again).
-- **Continue watching (`anicli continue` / `W` key)**: aniCLI notes how far you got with `P`, with `anicli play` and through the library on the phone or TV. One key opens the next episode, and a **Continue watching** folder in the library begins at the right one. What you saw elsewhere can be marked by hand (`b`), and watched episodes get a ✓ in the lists. Finished episodes can go to MyAnimeList, always asking first. [How it works](#continue-watching).
-- **Awaited releases (`anicli releases` / `L` key)**: a list of what you are waiting to come out on BD, such as the last season of an anime or a film. aniCLI looks for it on Nyaa and AnimeTosho by itself and tells you when it is out. Until then, it says what there is (only volume 1, only without subtitles…). From there you can download, send, watch or compare it. It also suggests what to wait for: what your backup only has from WEB or DVD, and what ended recently and isn't in it. [How it works](#awaited-releases).
-- **Statistics (`anicli stats` / `H` key)**: your MAL list in numbers (scores, hours, what is left to watch), the genres and studios you like most, what you watched each day, what the backup has and how much was downloaded and sent, adding up all your devices. [What counts](#statistics).
-- **A queue that survives closing (`anicli queue`)**: downloads, streams, restores and covers/OST are kept until they end. If you close aniCLI before that, the next one asks whether to resume them, and they go on from where they stopped. What fails because of the network or the remote is tried again by itself. [How it works](#a-queue-that-survives-closing).
-- **Sound when done**: the terminal tells when a transfer ends or fails for good, in the TUI and in the commands. On Android it can come as a notification, also with Termux off the screen. On Windows there is neither sound nor notice. [How it works](#sound-when-done).
-- **Only starts if it fits**: downloads, restores and merges check the room on the destination disk first, under WSL also that of the Windows drive. If only a part fits, you can bring that part. Uploads check the room on the remote and, when they re-encode or merge, that of the temporary files too. [How it works](#when-it-doesnt-fit-on-the-disk).
-- **Backup on several remotes (`anicli remotes` / `o` key in `6 Remote`)**: adds up the space of other `rclone` accounts or services. They all show together, and each upload goes to where the anime already is. [How it works](#backup-on-several-remotes).
-- **Remote: peek (`peek`), inspect (`i`) and restore (`restore`)**:
-  - AES-256-CBC random access to `.tar.enc` on the remote (HTTP Range on a local `rclone`, with `rclone cat` as a fallback): instant reading ($O(1)$) through the embedded PAX index or a sparse search of `tar` headers, a local cache of indexes on disk (no passwords in it), remote entries added to the selection (`+`/`s` in Peek) and extraction by folder/file/glob (`--only`).
-  - **Continuous reading**: what is read in sequence (the whole container, an episode, what the player plays) comes in a single request, which fills the link on Google Drive: 57 MB/s, against 17–19 MB/s in 8 MiB blocks, four at a time (measured in 12/2026). If the connection drops, it goes on from where it stopped.
-  - Restoring again, even the whole container, skips the files that the destination already has with the same size; `--force` downloads them all. A file only gets its final name once it is complete (until then it is a `.part`).
-  - **Inspecting remote video (`i` in `6 Remote`/Peek/Selection and `anicli inspect`)**: reads the video/audio/subtitle metadata and gives a quality score without downloading the whole container, for `remote:<file.tar.enc>|<entry>` as for files that aren't encrypted on the remote (`gdrive:...`).
-- **Optional FFmpeg re-encode and remote staging (`--reencode`, `--temp-remote`)**:
-  - Optional transcoding (H.265/CRF, set with `--vcodec`, `--crf`, `--preset`, `--acodec`, `ffmpeg_skip_same_codec`, `ffmpeg_skip_codecs`, `--force-reencode`) in downloads, streams, uploads, restores and torrents, reading remote/.tar.enc/torrent entries over local HTTP Range (`--http-input`), with `--temp-remote` for staging large batches.
-  - The `ultrafast`…`placebo` presets work for any encoder: they become SVT-AV1's numbers (`medium` = 8), NVENC's `p1`–`p7`, QSV's names and AMF's `speed`/`balanced`/`quality`; a preset of the encoder itself (e.g. `p5`, `6`) goes as it is. `--crf` becomes the constant quality control of hardware encoders (`-cq` in NVENC, `-global_quality` in QSV, QP in VA-API and AMF). With libx265, the threads limit the size of x265's pool (`pools`), and MP4 text subtitles (`mov_text`) become SubRip in the `.mkv`.
-  - A re-encode only stays if it is worth it: a video that is already compressed at a low bitrate may come out larger (and always loses quality). If the re-encode isn't at least 5% smaller than the original, the `.mkv` gets the original video copied as it is (audio and subtitles follow the settings). `--force-reencode` keeps the re-encode anyway.
-  - Audio (`--acodec`) is decided track by track. Copied as they are: a track that is already in the target codec (with `ffmpeg_skip_same_codec`), a lossy track when the target is lossless (e.g. AAC → FLAC), or a lossy track whose bitrate wouldn't get at least 5% smaller (e.g. E-AC3 5.1 at 224k → Opus, which uses 320k for 5.1; the `-b:a` of the extra arguments counts). If the video is skipped and all the tracks would be copied, the file stays as it came. With the video copied, if the conversion makes the file larger (tracks whose bitrate Matroska doesn't tell), the original audio stays. In `libopus`, 5.1 tracks from AC3/E-AC3/DTS (and other layouts that it refuses) become the closest layout that it takes, instead of failing. `--force-reencode` converts all the tracks.
-- **Merge video, audio and subtitles from different files (`anicli mux` / `M` key)**:
-  - Takes the video of one source, the dub of another and the subtitles of a third, and writes one `.mkv` per episode, **without re-encoding** (the tracks are copied with FFmpeg). Each source can be of any kind: Anitsu, World Cloud, Nyaa, AnimeTosho, `.tar.enc` entries, local folders (loose `.ass`/`.srt` too) and `rclone` remotes.
-  - `mux download` saves to any folder (`-o`); `mux stream` sends straight to Drive as `.tar.enc`. Episodes are matched by season and number, and what has no match is listed instead of guessed.
-  - **Automatic sync**: the delay of each episode is measured by comparing the audio of the sources with that of the video (even a dub against the original), and episodes with a different cut are left out, with the minute where the sync changes.
-  - **Presets** keep which tracks to take from each source; `dual` comes ready (Japanese audio of the video, Portuguese of the other source and the subtitles of both), and in the TUI all that is left is to choose the two items.
-- **Compare sources (`anicli compare` / `F` key)**: shows what each version of an anime offers (video, audio, subtitles, episodes, size and score), reading one episode of each, torrents included. It also finds other versions on Nyaa and AnimeTosho and suggests what to merge with `mux`. [How it works](#comparing-sources).
-- **Backup status (`anicli backup` / `D` key)**: compares what the `.tar.enc` hold with your MyAnimeList list and shows what you completed and didn't store, the seasons and episodes that are missing, and what is stored twice, alike or in another version. What is in the backup gets a `☁` in Browse, in the Catalog, in the search and in the MAL tab. [How it works](#backup-status).
-- **Second copy of the backup (`anicli backup copy` / `C` key in `6 Remote`)**: copies the containers to an external disk or another service, beginning with the anime you rated highest, and checks each one on its way. You can stop and go on another day. `anicli backup check` reads what is stored and tells what is damaged. [How it works](#second-copy-of-the-backup).
-- **Catalog by genre and studio (`f` in `3 Catalog` / `anicli catalog`)**: picks anime by genre, studio, type, year and score, and tells what each one is about (`I`, in any tab). [How it works](#choosing-from-the-catalog).
-- **MyAnimeList integration (`anicli mal` / `[4] MAL` tab)**:
-  - OAuth2 PKCE + matching in several layers between your MAL list, alternative titles, Jikan's franchise relations (sequels, films, OVAs, specials) and the index of folders of the cloud (`cloud_folders.json`); with filters by status (`a`/`p`/`C`/`h`/`x`/`t`), order (`S`), an Anitsu/Local filter (`o`/`O`), export (`E`) and editing (`m` / `anicli mal update`).
-- **Inspection and size (`anicli inspect` / `anicli size`)**:
-  - Reads MKV/MP4 over HTTP Range (`ffprobe` + a native MKV/EBML parser in Go) and shows codecs, tracks, bit depth/HDR and a `0–100` score (`S`–`F`), and adds up sizes (Anitsu/Local/Remote/Nyaa) with a `.tar.enc` estimate (`z`).
-- **Covers (`cover.jpg`) and OST (`--ost`)**: keeps the folder structure (LCA or `=> destination`), gets the cover of the anime, that of [each season](#cover-of-each-season) and that of [each album of the OST](#cover-of-each-album) that came without a picture, and optionally includes OST tracks/folders in `<Anime>/OST/*` — or `<Anime>/<Season>/OST/*` for multi-season anime, by season number or date/year (`--ost` / `include_ost`).
-- **Covers on the screen (TUI)**: shows the cover of the anime in focus in the **Details** panel, in a card beside the title on narrow screens (9:20; 7 to 12 lines, by the height — gone with less than 22 lines) and enlarged with `V` (`↑↓` or the mouse wheel go through them like a gallery; tapping the cover opens it too). Each cell is sampled at 8×8 and drawn with the block that represents it best — quadrants (`▘▚▌`) or eighths (`▂▅▎▊`) — in the two closest colours, in true color or 256 colours: outlines are precise to 1/8 of a cell, which matters a lot in fonts with tall cells. Works in any terminal with colours, Termux, tmux and SSH included. If the terminal's font draws those blocks with gaps, use `9 Settings` › *How covers are drawn* › Compatible (`cover_half_blocks`, only half blocks `▀`).
-  - **Covers as pictures**: in terminals that draw images, the cover shows as a real picture, at the resolution of the screen, from the large poster (MAL 424×600 and AniList 460×647, twice the usual; other origins as they are). As it opens, aniCLI asks the terminal what it supports (takes milliseconds) and picks Kitty (kitty, Ghostty), iTerm2 (iTerm2, WezTerm, Termux with image support) or Sixel (foot, Konsole, Windows Terminal, xterm `-ti vt340`); without support, covers stay in blocks. While the picture is made (~30–130 ms), the cover shows in blocks. It is only drawn again on the lines that the screen rewrites (e.g. as the list beside it scrolls), together with them, in a synchronized update on terminals that have it. In `9 Settings` › *Covers as pictures* (`cover_graphics`): Automatic, Off (always blocks), or force `sixel`/`iterm2`/`kitty`.
-  - **Termux**: image support (Sixel and iTerm2) got into Termux's code after 0.118.3 ([termux-app#2973](https://github.com/termux/termux-app/pull/2973)) and hasn't come out in a version on F-Droid/GitHub Releases yet; until then Termux shows covers in blocks. With a build that has it, it is found by itself. Inside tmux/screen covers stay in blocks: they don't pass images on to the terminal.
-  - **Where the cover comes from**: the catalog's picture (Browse, Search, Catalog), MAL's `main_picture`, a `cover`/`folder`/`poster`/`capa` `.jpg`/`.png` in the local folder (up to two levels above the episode) or, for `.tar.enc`/folders of the Remote tab, Nyaa torrents and local folders without a cover, the name matched with the catalog (the panel shows which anime was recognised).
-  - **Cover of each season**: the catalog only has the anime's cover (that of the first season). For the folders of the others (in Browse, Local and Remote) and the `S2`, `3rd Season`… releases of Nyaa and AnimeTosho, aniCLI asks AniList's public API, without a login, which are the sequels of that anime: only its MAL number is sent, one request does for all the seasons, and the answer is kept for 14 days. What AniList doesn't know (extras, some special editions) shows the anime's cover.
-    - <a id="cover-of-each-season"></a>When downloading, sending, restoring with covers or merging tracks (`mux`), each season folder gets its own (`cover.jpg` or `cover.png`, as AniList has it), besides the anime's, which stays in its folder. A folder that has a cover (`cover.jpg`, `.png` or `.webp`, yours or the releaser's) keeps it — only `v`, which gets just the covers, and `--force` replace it; a season that AniList doesn't know goes without, instead of getting another's.
-    - In a container that is already on the remote, the covers that are missing (those of albums too) go along with the next upload of episodes: alone, they would make one more [part](#containers-in-parts) (`--if-exists replace` sends everything again, with them).
-  - <a id="cover-of-each-album"></a>**Cover of each album of the OST**: many of the cloud's albums come without any picture (those of Re:Zero, for example), and players have nothing to show. When downloading, sending or restoring with covers, each folder of songs without a picture gets a `cover.jpg`, from the first of these that has one:
-    1. a picture of the front that is close by, in the same album (`folder.jpg` next to `CD1` or `MP3`, `Scans/Front.jpg`). Two-page spreads won't do;
-    2. the cover of that album in Apple's store (iTunes), without an account: only the names of the anime, the album and the artist are sent, and nothing about folders of yours that aniCLI doesn't recognise as those of an anime. aniCLI only uses it when name, artist, date and number of songs leave no doubt. About half of the albums are there (fewer of the old ones), and the answer is kept for 180 days (14 when the store doesn't have it);
-    3. that of its season, or of the anime.
-    - A folder that already has a picture, or songs with one inside, stays as it is.
-    - In a player that plays over the network, the cover goes [inside the song](#cover-inside-songs), also when the folder has none.
-    - **What you already downloaded**: `v` on the anime's folder (or just on that of the OST) in `7 Local`, or `anicli covers "local:<folder>"`, puts the covers next to the songs. So does downloading or restoring again.
-    - The store takes some 20 questions a minute. So as not to delay a transfer, the search stops after 45 s per anime (3 min in all); with `v`, after 3 min per anime. The albums that are left get the cover of the season or anime, and that is noted inside the file: `v` (or `anicli covers`) looks for their own again, from where the search stopped, and replaces it if it finds one.
-    - On the screen, OST folders and their songs (Browse, Search, Local and Remote) show the cover of the anime or season, and [that of the album itself](#album-cover-on-the-screen) when it has one (in Search, only that of the anime).
-  - <a id="album-cover-on-the-screen"></a>**The album's own cover on the screen**: in Browse and Remote, an album that came with a picture shows it: the one in its folder, or close by (`Scans/Front.jpg`, the album's folder next to `CD1`, or that of the first disc). Without any, the anime's stays; Apple's store isn't asked for this.
-    - **Inside a container**: when peeking (`p`) into a folder with albums, the cover of the one under the cursor shows above the list, with the album's name and how many songs it has. `V` enlarges it, and `↑↓` go through the items. In folders with episodes only, and with less than 30 lines (the phone's keyboard open), the list keeps all the room.
-    - In Browse, the anime's cover shows while aniCLI looks into the album's folder, and only once the cursor rests on it for 0.3 s, as the cloud refuses who asks too much. Those that were shown stay in the cache for 30 days.
-  - **Termux's font**: Termux draws the blocks with its own font (`~/.termux/font.ttf`), and fonts with a large line gap (e.g. MesloLGL) draw them shorter than the line: each cell gets a strip above and another below that only show the background colour — striped, blurry covers. aniCLI measures the font (its metrics and the outline of `█`) and the real height of the cell, and picks blocks and colours knowing about those strips. Termux's default font doesn't have the problem; fonts whose blocks take the whole line still give the best result.
-  - They load in the background only once the cursor stops (~90 ms), reuse the disk cache of `cover.jpg` and keep 32 covers in memory. Turn them off in `9 Settings` › *Show covers* (`show_covers`).
-- **Encrypted sync of the app (`anicli sync` / `Y` in `5 Lists`)**:
-  - Syncs settings, saved lists, sessions (Anitsu/MAL), [what you watched](#continue-watching), the [releases you wait for](#awaited-releases) and the [statistics](#statistics), encrypted with AES-256-CBC, through `rclone` (`merge`, `push`, `pull`, `status`, `--conflict`, `sync_remote`). After the first one by hand, [it happens by itself](#automatic-sync).
-- **Optimized downloads, lists, passwords and benchmarks (`anicli bench`)**:
-  - Multi-connection HTTP Range with `WriteAt` straight to `.part`, an idle watchdog (`25s`), a sliding speed window (`30s`), time and average; support for `ANICLI_PASSWORD`, `--password-stdin`, `--ask-password`, `anicli config set-password` (`0600`), a `benchmarks/` suite and `--live` calibration.
+- **Find**: search all the sources at once, or pick from the [catalog](docs/guide.md#choosing-from-the-catalog) by genre, studio, year and score. [Compare](docs/guide.md#comparing-sources) the video, audio and subtitles of several releases before you download.
+- **Watch**: play from any source in [mpv, VLC or another player](docs/guide.md#playing-in-external-players), without downloading first. The [library](docs/guide.md#library-on-the-phone-and-tv) serves it all to your phone or TV over SMB and WebDAV.
+- **Keep track**: [continue watching](docs/guide.md#continue-watching) where you stopped on any device, update MyAnimeList, [wait for a BD](docs/guide.md#awaited-releases) to come out, and see your [statistics](docs/guide.md#statistics).
+- **Back up**: send encrypted `.tar.enc` containers straight to Google Drive, or any other `rclone` remote, without using the disk. An upload only adds [what is missing](docs/guide.md#containers-in-parts), and is [checked on arrival](docs/guide.md#checked-uploads).
+- **Look after the backup**: see [what it lacks](docs/guide.md#backup-status) of your MAL list, spread it over [several remotes](docs/guide.md#backup-on-several-remotes), and keep a [second copy](docs/guide.md#second-copy-of-the-backup) on a disk.
+- **Merge**: put the video, dub and subtitles of different releases into [one file](docs/guide.md#merging-tracks-of-different-files-mux), in sync and without re-encoding.
+- **Carry on**: transfers [survive closing](docs/guide.md#a-queue-that-survives-closing) and are tried again by themselves. Lists, settings and progress [sync](docs/guide.md#automatic-sync) between devices, encrypted.
 
-## Language
+## Install
 
-aniCLI speaks English. For Portuguese, change *Language* in `9 Settings` (it applies at once), or:
-
-```bash
-anicli config set language pt      # or en
-ANICLI_LANG=pt anicli              # only this time; it wins over the setting
-```
-
-- Each device has its own setting: the sync doesn't carry it.
-- Commands, their options and the names of settings are the same in both languages. So is what is on your remotes: Anitsu's folders (`Letra A`…) and your containers keep their names.
-- Confirmations take `y` or `n`; in Portuguese, `s` ("sim") too.
-- The library's own folders are named in the language in use, and open by the other language's names too, so what an app has saved keeps working.
-- Messages that were saved, such as why a transfer failed, stay in the language they were written in.
-
-## Requirements and building
-
-- **Go** `1.27+` (to build from source)
-- **`rclone`** in the `PATH` (needed for `stream`, `upload`, `remote`, `sync`, restoring from a remote and the upload part of `bench --live`). Preferably 1.76 or newer, which [checks uploads](#checked-uploads) without delay
-- **`ffmpeg` / `ffprobe`** (optional: `inspect` has a native MKV parser in Go to fall back on; `ffmpeg` enables `--reencode` and is required for `mux`) and **`openssl`** (optional, to extract `.tar.enc` by hand without `anicli`)
+It needs [Go](https://go.dev/dl/) 1.27 or newer to build:
 
 ```bash
 go build -o anicli ./cmd/anicli
+GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli   # for Android (Termux)
 ```
 
-Cross-compiling for Android/Termux (ARM64):
+These programs are used if they are in the `PATH`:
 
-```bash
-GOOS=linux GOARCH=arm64 go build -o anicli-arm64 ./cmd/anicli
-```
+- **`rclone`**: for the backup and the sync. Preferably 1.76 or newer.
+- **`ffmpeg`**: for merging and re-encoding.
+- **`mpv`, `vlc`…**: to watch. On Termux, Android's video apps will do.
 
 ## Quick start
 
 ```bash
-# Open the interactive interface (TUI)
-./anicli
+./anicli                                                # the TUI
+./anicli login                                          # sign in to Anitsu; World Cloud needs no login
 
-# Sign in to Anitsu (Discord OAuth + manual fallback)
-./anicli login
-./anicli status
-
-# Set the default remote path and the default password (0600 file)
-./anicli config set default_remote gdrive:Animes
-./anicli config set-password
-./anicli config show
-./anicli config reset                  # default threads/buffers/chunk again
-
-# Browse and search (local catalog with alternative titles + Anitsu + World Cloud without a login)
-./anicli ls "Animes/Letra R/Re-Zero"
-./anicli ls worldsub:
 ./anicli search "re:zero"
-./anicli catalog --genre comedy --genre romance --score 8 --sort score
-./anicli catalog --studio ghibli --synopsis                     # a part of the name is enough; --genres and --studios list them all
-./anicli catalog info frieren                                   # synopsis, genres, studio, year and score
-./anicli catalog --worldsub --refresh
-
-# Download or stream straight from World Cloud, without an Anitsu login
-./anicli download "https://cloud.worldsub.workers.dev/0:/Seitokai%20ni%20mo%20Ana%20wa%20Aru!%20%5BTV%5D/"
-./anicli stream "worldsub:/0:/Seitokai ni mo Ana wa Aru! [TV]"
-
-# Inspect video (Anitsu, local, remote .tar.enc or rclone) without downloading the whole file
-./anicli inspect "Animes/Letra R/Re-Zero"
-./anicli inspect "Animes/Letra R/Re-Zero/ep01.mkv" --json
-./anicli inspect "remote:gdrive:Animes/Letra N/NGNL.tar.enc|Extras/NCOP.mkv"
-./anicli inspect nyaa:1234567                                   # torrent: only the pieces of one episode's header
-
-# Compare versions of an anime and choose what to merge
-./anicli compare "Animes/Letra F/Frieren" nyaa:1234567 tosho:686871
-./anicli compare "Animes/Letra F/Frieren" --search              # also compares the best of Nyaa/AnimeTosho
-./anicli compare --query "Sousou no Frieren" --top 0            # only lists the releases that were found
-
-# Backup status: what is missing of the MAL list, incomplete, repeated or in two versions
-./anicli backup
-./anicli backup --missing --status watching
-./anicli backup --status all --json
-
-# Second copy of the backup, on an external disk or another service; what is there already is skipped
-./anicli config set second_copy /mnt/d/Anime                    # or "D:\Anime", or other:Anime
-./anicli backup copy                                            # everything: the anime you rated highest first
-./anicli backup copy Frieren.tar.enc "Letra S"                  # only these
-./anicli backup check Frieren.tar.enc                           # reads to the end and tells whether it is whole
-./anicli backup check --second --again                          # reads the second copy again
-
-# Watch in an external player (mpv/VLC/IINA; on Termux, Android's video app) with seeking and a playlist
-./anicli play "Animes/Letra F/Frieren"                          # a folder becomes a playlist (natural order)
-./anicli play --start 5 "Animes/Letra F/Frieren"                # begins at the 5th episode
-./anicli play ~/Downloads/Anitsu/Frieren                        # local files
-./anicli play "remote:gdrive:Animes/Letra F/Frieren.tar.enc|Frieren/Season 1"  # straight from the .tar.enc
-./anicli play gdrive:Videos/Movies                              # rclone remote without encryption
-./anicli play nyaa:1234567                                      # torrent downloaded on demand
-./anicli play "tosho:686871|Season 1/ep01.mkv"                  # AnimeTosho release
-./anicli play --lan --url-only -l queue                         # only URLs/playlist, for a TV/phone on the network
-./anicli play --ip tailscale0 "Animes/Letra F/Frieren"          # URLs with Tailscale's IP (IP or interface; implies --lan)
-./anicli config set player_share_ip tailscale0                  # fixes the IP of the URLs on the network (auto = default route)
-./anicli config set player_cmd "mpv --fs"                       # auto | none | android | a command with {url}
-./anicli config set player_first false                          # transfers don't slow down any more while the player waits for data
-./anicli config set song_covers false                           # songs go to the player as they are, without the album's cover inside
-./anicli config set sound false                                 # no sound when a transfer ends
-./anicli config set auto_sync false                             # sync only when you ask
-./anicli config set release_checks false                        # look for releases only when you ask
-
-# Wait for the BD of a season or a film, and know when it is out
-./anicli releases add mushoku tensei 3                          # looks the name up on AniList; also mal:59193 or the MAL link
-./anicli releases                                               # the list: what is out, and what there is for now of the others
-./anicli releases show 1                                        # all the releases of the 1st of the list, and how to download each
-./anicli releases check                                         # looks now; only writes if there is news (good for cron)
-./anicli releases suggest                                       # what to wait for, by what the backup lacks; `suggest add 1 3-5` waits
-
-# Statistics: the MAL list, your tastes, what you watched, the backup and the transfers
-./anicli stats                                                  # the summary
-./anicli stats tastes                                           # or list, watched, backup, transfers, all; --json for other programs
-
-# Library (SMB and WebDAV) for the phone/TV: the cloud, the backup (.tar.enc opened), lists and downloads
-./anicli library                                                # shows the address, port, user and password for the app
-./anicli library --ip tailscale0                                # Tailscale's address (IP or interface)
-./anicli config set library_enabled true                        # turns on together with the TUI
-
-# Add up the size of videos/folders/lists on the cloud (without downloading files)
-./anicli size "Animes/Letra R/Re-Zero"
-./anicli size --list queue
-
-# MyAnimeList integration (OAuth2 PKCE — create a free Client ID at myanimelist.net/apiconfig)
-./anicli mal login
-./anicli mal status
-./anicli mal list --status plan_to_watch --available-only
-./anicli mal list --refresh            # updates the Jikan catalog and the index of the cloud's folders
-./anicli mal export my-ptw --status plan_to_watch
-./anicli mal stream --status plan_to_watch --per-entry   # run it again later: only what is missing is sent
-./anicli mal update "Re:Zero" --status watching --episodes 12 --score 9
-
-# Local download (keeps the base folder + cover.jpg; --ost includes the OST; --reencode converts with FFmpeg)
+./anicli play "Animes/Letra F/Frieren"
 ./anicli download "Animes/Letra R/Re-Zero"
-./anicli download --ost --reencode "Animes/Letra R/Re-Zero"
-./anicli download --what-fits "Animes/Letra R/Re-Zero"   # if not all of it fits, brings the files that do
+./anicli mux download --video nyaa:1234567 --audio "Animes/Letra F/Frieren" --audio-lang por
 
-# Encrypted stream to Google Drive without using the disk (.tar.enc with Name_of_the_Anime by default)
-ANICLI_PASSWORD="your-password" ./anicli stream "Animes/Letra R/Re-Zero"
-./anicli stream --container MyBackup "Animes/Letra R/Re-Zero"
-./anicli stream "Animes/Letra R/Re-Zero" --if-exists replace   # default: add, sends only what the container lacks
-
-# Upload local folders/files to .tar.enc, and mixed sources with a layout of your own (=>, --mkdir, --rename, --wrap)
-./anicli upload ./LocalAnime
-./anicli stream "Animes/Letra N/[Anitsu] No Game No Life" "remote:gdrive:Animes/Letra N/NGNL_Extras.tar.enc|Extras => [Anitsu] No Game No Life/Extras"
-./anicli stream "Animes/Letra N/No Game No Life" --rename "No Game No Life=NGNL" --mkdir "NGNL/Notes" --wrap "NGNL_Collection"
-
-# Merge video, dub and subtitles from different sources, without re-encoding (needs FFmpeg)
-./anicli mux download --video nyaa:1234567 --audio "Animes/Letra F/Frieren" --audio-lang por --subs tosho:686871 --subs-lang por -o ~/Videos
-./anicli mux stream   --video nyaa:1234567 --audio "Animes/Letra F/Frieren" --audio-lang por -r gdrive:Animes
-./anicli mux download --video ~/Videos/Frieren --subs ~/Subtitles/Frieren --subs-delay -500 --keep-subs   # loose subtitles, 0.5 s earlier
-./anicli mux download --video nyaa:1234567 --audio ~/Dub/PT --audio ~/Dub/EN --subs nyaa:7654321 --subs-track 1,3   # two dubs, and two subtitles of one source
-./anicli mux download --preset dual --video nyaa:1234567 --subs nyaa:7654321       # jpn audio of the video + por of the other source, subtitles of both
-./anicli mux download --video nyaa:1234567 --audio "remote:gdrive:Letra F/Frieren.tar.enc" --dry-run     # only checks the matches and the tracks
-
-# Nyaa: search, peek, download or stream straight to .tar.enc
-./anicli nyaa search "frieren"
-./anicli nyaa peek 1234567
-./anicli nyaa download -i "Extras/" 1234567
-./anicli nyaa stream --stage-first 1234567
-
-# AnimeTosho: search (aid:<n> = AniDB anime), peek, download or stream
-./anicli tosho search "frieren" --sort seeders
-./anicli tosho search "aid:17617" --sort size-d --json
-./anicli tosho peek 686871                                     # or the link https://animetosho.net/view/686871
-./anicli tosho download -i "Extras/" 686871
-./anicli tosho stream tosho:686871 tosho:683481
-./anicli download "tosho:686871|Season 1"                       # tosho: targets work in download/stream/play/size/lists
-
-# Sync lists, settings and sessions (encrypted, through rclone); the first one turns the automatic one on
-./anicli sync status
-./anicli sync merge --conflict merge
-
-# Give the backup more room with another rclone remote (another account, another service)
-./anicli remotes                                  # lists them with the free space of each
-./anicli remotes add gdrive2:Animes
-./anicli remotes default gdrive2:Animes           # new anime go to this one from now on
-./anicli remotes rm gdrive2:Animes                # leaves the backup; its files stay there
-
-# Move an anime (with all its parts) or a folder to another remote of the backup
-./anicli remote move Frieren.tar.enc --to gdrive2
-./anicli remote move "Letra S" --to gdrive2:Animes --no-trash   # deletes the originals for good, once the copy is checked
-
-# Join a container that is in parts into a single file (needs the password)
-./anicli remote join Frieren.tar.enc
-./anicli remote join Frieren.tar.enc --to gdrive2 --no-trash    # leaves the new file on another remote and deletes the old ones for good
-
-# List, peek, get covers/OST and restore .tar.enc files of the remote
-./anicli remote ls
-./anicli remote peek Re-Zero.tar.enc
-./anicli remote restore Re-Zero.tar.enc --only "Re-Zero/Season 2" --ost --out ./restored
+./anicli config set default_remote gdrive:Animes        # where the backup is (set up with `rclone config`)
+./anicli config set-password                            # the containers' password: keep it, nothing else opens them
+./anicli stream "Animes/Letra R/Re-Zero"                # encrypted, straight to the remote
+./anicli backup                                         # what the backup lacks
 ./anicli remote restore Re-Zero.tar.enc --out ./restored
-./anicli remote extras Re-Zero.tar.enc "gdrive:Animes/Letra N/No Game No Life"
-./anicli remote ost Re-Zero.tar.enc
+```
 
-# Create and use download lists
-./anicli list create queue "Animes/Letra R/Re-Zero" "Animes/0-9/86 Eighty-Six"
-./anicli download --list queue
-./anicli stream --list queue             # 1 combined container
-./anicli stream --list queue --per-entry # 1 container per item of the list
+What to download, watch or send can come from any source, also mixed: a path on Anitsu, `worldsub:`, `nyaa:<id>`, `tosho:<id>`, `local:<path>` or `remote:<container>|<path>`. `./anicli --help` lists the commands, and the guide has [many more examples](docs/guide.md#quick-start).
 
-# Get covers only (Anitsu, World Cloud, Nyaa, local or remote .tar.enc / rclone)
-./anicli covers --list queue
-./anicli covers "remote:gdrive:Animes/Letra N/No_Game_No_Life.tar.enc" "gdrive:Animes/Letra T/Tenki no Ko"
-./anicli covers "local:$HOME/Downloads/Re-Zero"   # also gives covers to the OST albums that are there
+A container opens without aniCLI too:
 
-# Inspect/extract a local or remote container (.tar.enc) with decrypt
-./anicli decrypt Re-Zero.tar.enc --list
-./anicli decrypt Re-Zero.tar.enc --only "Re-Zero/Season 2" --out ./restored
-./anicli decrypt Re-Zero.tar.enc --out ./restored
-# Or straight from Google Drive through a pipe:
-rclone cat gdrive:Animes/Re-Zero.tar.enc | ANICLI_PASSWORD="your-password" ./anicli decrypt - --out ./restored
-# Or with OpenSSL + standard tar on any machine:
+```bash
 openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 ```
 
-## TUI: main shortcuts
+## Keys
 
 | Key | Action |
 |---|---|
-| `1`–`9` / `Tab` | Switch tabs (`Browse`, `Search`, `Catalog`, `MAL`, `Lists`, `Remote`, `Local`, `Transfers`, `Settings`) |
-| `↑↓` / `j k` / `PgUp PgDn` | Move the cursor / scroll lists and windows |
-| `Enter` / `→` / `Bksp` / `←` | Enter the folder (or open in Browse / Peek in Nyaa) / go back, with the cursor on the folder you left |
-| `Space` / `a` / `c` / `e` | Mark the item (Anitsu/Remote/Local) / mark all / clear the selection / Selection Manager |
-| `o` / `O` | Open the exact place of the folder/file in Browse (or filter/find in the `MAL` tab) |
-| `/` or `Ctrl+F` / `f` | Global search (catalog + cloud) / filter the current list or folder (`f`). In `Catalog`, `/` filters by name, and `f` by genre, studio, year, score… (see [below](#choosing-from-the-catalog)) |
-| `N` / `t` *(Search)* | Search torrents on Nyaa (`p`/`Enter` peeks at the files; `+`/`s` in Peek adds/sends) |
-| `A` / `Ctrl+S` *(Search)* | Search AnimeTosho (`Ctrl+S` goes through Anitsu → Nyaa → AnimeTosho; `t` goes back to Anitsu and opens the last torrent site again); in the list: `K` sorts, `a` lists all the releases of the anime (AniDB), `]`/`[` change the page, `r` asks again without the cache |
-| `U` / `7` | Open the `Local` tab to browse and pick local files/folders |
-| `i` / `I` / `z` | Inspect video + score (Anitsu, Remote, Peek and Selection) / all of the item in focus, with the anime's synopsis (`I`) / size (`z`) |
-| `V` | See the cover of the anime or album in focus enlarged, also when peeking into a container (`↑↓`/mouse wheel: previous/next; `Esc` or `V` closes) |
-| `L` / `Tab` *(Selection)* · `Ctrl+L` *(D/S)* | Layout editor, as a tree (`n` new folder, `r` rename, `m` move, `u` one level up, `W` wrap, `R` restore) |
-| `n` / `R` *(Local/Remote)* | Create a folder / rename a file or folder on the local disk or the rclone remote |
-| `u` *(Local/Remote)* | Update the listing. It also updates by itself when a transfer ends; `Local`, moreover, whenever you come back to the tab |
-| `x` *(Local/Remote)* | Delete the marked ones, or the one in focus: shows what is lost first, and asks (see [below](#deleting)) |
-| `m` *(Remote)* | Move the marked ones, or the one in focus, to another remote of the backup (see [below](#moving-to-another-remote)) |
-| `J` *(Remote)* | Join each container that is in parts into a single file: the marked ones, or the one in focus (see [below](#joining-into-a-single-file)) |
-| `C` *(Remote)* | Copy the marked ones, or the one in focus, to the second copy of the backup, or only check whether they are whole (see [below](#second-copy-of-the-backup)) |
-| `m` | Edit the MAL entry, or move/rename the destination (`=>`) in the Selection (`Tab`/`↑↓` suggests) |
-| `a`/`p`/`C`/`h`/`x`/`t` *(MAL)* | Filter the MAL list (Watching, Planned, Completed, On hold, Dropped, All) · `S` sorts · `E` exports |
-| `d` / `s` / `S` / `v` / `w` | Download (opens the cover/OST/FFmpeg options) / `.tar.enc` stream (`S` options) / get just the covers, those of the [OST's albums](#cover-of-each-album) too / save a list |
-| `Y` / `y` *(Lists/Login)* | Encrypted sync of the app (lists, settings, sessions, what you watched and the awaited releases, through rclone) |
-| `W` *(Login)* / `Enter` | Enter World Cloud (public, no login) / sign in with Discord OAuth |
-| `o` *(Remote)* | Remotes of the backup: see the free space, add, remove, choose the default one and open the [trash](#trash) (`e`), to restore or empty it |
-| `p` / `i` / `r` / `v` / `O` / `g` *(Remote)* | Peek into a `.tar.enc` / inspect / restore (with covers & OST) / get the cover / get cover+OST / change the folder |
-| `P` | **Watch** in the external player: on an episode, plays from it on (with the next ones of the folder); also folders, the selection, lists, Catalog, MAL, Nyaa, Remote and Peek (`.tar.enc`/torrent). In the ▶ window: `Enter` plays from here, `o` just this one, `y`/`Y` copies the URL/playlist, `I` all the URLs, `x` stops, `Esc` leaves it in the background |
-| `p` / `x` / `u` / `c` / `Enter` *(Transfers)* | Pause-resume / cancel (or stop playing ▶) / move up the queue / clear the finished ones / open the ▶ window again |
-| `r` *(Transfers)* | Try again a transfer that failed, or resume one that was left from last time (see [below](#a-queue-that-survives-closing)) |
-| `B` | **Library** on the phone/TV (SMB or WebDAV): `Enter` turns it on/off, `y` copies the URL, `i` changes the IP, `n` the password, `a` turns it on together with aniCLI (see [below](#library-on-the-phone-and-tv)) |
-| `b` | Mark the episode in focus as watched, or those marked with `Space`; again, unmarks. Works in `Browse`, `Search`, `Remote` and `Local`, inside a container or torrent and in the ▶ window (see [below](#continue-watching)) |
-| `W` | **Continue watching**: what you are watching, here or on the phone. `Enter` plays the next episode (or goes on with the one you stopped), `b` marks the next one as watched, `u` goes back one, `m` updates MAL with what you finished, `n` leaves MAL as it is, `x` takes the anime off the list (see [below](#continue-watching)) |
-| `L` | **Awaited releases**: what you are waiting to come out on BD. `a` adds (the seasons and films of the anime in focus, or any other by name), `Enter` shows what is out, `e` changes what will do, `t` marks it as yours, `x` takes it off the list, `r` looks now, `s` shows the suggestions (see [below](#awaited-releases)) |
-| `H` | **Statistics**: `←→` changes the page (summary, list, tastes, watched, backup, transfers), `↑↓` scrolls (see [below](#statistics)) |
-| `M` | **Join tracks** (`mux`): video from one item, audio and subtitles from others. `M` opens the window with the item in focus (or the marked ones, in Peek too) in hand and `Enter` gives it a role; the sources stay there while you look for the next one in another tab, and the preset (`←→` on the first line) picks the tracks (see [below](#merging-tracks-of-different-files-mux)) |
-| `F` | **Compare sources**: video, audio, subtitles, size and score of the marked items, or of the one in focus with what Nyaa and AnimeTosho have; `Enter` takes the choice to `mux` (see [below](#comparing-sources)) |
-| `D` | **Backup**: what is missing of your MAL list, what is incomplete, what is repeated and what has no second copy. `←→` changes the section, `Tab` the MAL status, `Space` marks, `s` sends just what is missing, `d` downloads, `F` compares, `f` searches Nyaa, `x` deletes a repeated one, `r` reads again (see [below](#backup-status)) |
-| `Ctrl+P` / `:` | Command palette: fuzzy search for any action of the current tab, any global one or a change of tab |
-| `?` / `Esc` / `q` | Full help (made from the shortcuts, the current tab first) / clear the filter or close the window / quit (asks first if a transfer is going on) |
-
-What can't be undone — quitting with a transfer going on, signing out, deleting a list and cancelling a running transfer — opens a confirmation (`Y` confirms, `N`/`Esc` goes back; the safe button has the focus). On screens from 72 columns on, a **Details** panel on the right shows the item in focus (cover, size, path, progress, scores) and the tab's actions. Mouse/touch: tap a tab, a line, a MAL pill, a hint in the footer, the selection counter or the cover (opens enlarged); a double tap opens/activates.
-
-## Choosing from the catalog
-
-Anitsu's catalog comes with what MyAnimeList says of each anime: genres, studio, type, year, score and synopsis.
-
-- **Choosing**: `f` in `3 Catalog` opens the filter window. Go into *Genre* or *Studio* and type to find what you want; the genres include themes (School, Isekai, Time Travel) and audiences (Shounen, Josei). Marking several genres asks for all of them; several studios, types or years, for any. The number beside each option tells how many anime are left with it. You can combine it with `/` (name) and with the letters, and change the order to score, year or popularity. `Esc` in the list clears the filter.
-- **What it is about**: `I`, in any tab, shows the synopsis of the anime in focus, even if the item is an episode, a container of the backup or a torrent. On wide screens, its beginning shows in the **Details** panel.
-- **In the terminal**: `anicli catalog --genre … --studio … --type … --year … --score … --sort …`, with `--synopsis` to read the synopses, and `anicli catalog info <anime>` for just one.
-- **What is missing**: about 3% of the anime came without a genre, and a genre filter doesn't show them. World Cloud tells none of this: aniCLI uses the data of the same anime in Anitsu's catalog, and those that aren't there (about a quarter) go without.
-
-## Playing in external players
-
-- **How it works**: `P` (TUI) or `anicli play` resolves the targets, starts a server at `127.0.0.1` (a random port or `player_port`) with a random token in all the URLs and opens the player. Folders and selections become an M3U playlist in natural order; without videos, it plays the audio (OST). The player can go forward, back and jump as it likes: each seek becomes an HTTP Range request answered straight from the source.
-- **Switching subtitles/audio without stalling**: players based on mpv (mpv, mpv-android, mpvEx, mpvRex, IINA) throw away their buffer at each change of track and read again from a second before the current point, up to 150 MiB behind what they had read. The session keeps the last ~192 MiB served from each remote source (Anitsu, World Cloud, `rclone`, `.tar.enc`) in RAM, so that comes from memory at once, and what is left goes on from the source. Requests to Anitsu/World Cloud use HTTP/2: the connection survives the player hanging up and calling again, and each seek starts in ~0.3 s instead of 1–2 s. None of this goes to the disk; the memory is freed when it stops.
-- **With transfers going on**: while the player waits for data (as it starts, as it jumps or when the network can't do both), downloads, uploads, torrents and whatever else is in the `8 Transfers` tab go slowly, and each says `Slowly: the player waits for data`. When the player has enough, they use the whole network again. If they aren't why it waits (a slow server, a torrent with few seeds), aniCLI notices and lets them go on. This is for what plays in the same aniCLI: the `P` key and the network library. To turn it off: `9 Settings` › *Player first* (`player_first`).
-- <a id="cover-inside-songs"></a>**Cover inside songs**: over the network, the player gets one song at a time and doesn't see the `cover.jpg` in its folder. So aniCLI puts the album's cover inside the songs (MP3 and FLAC) that have no picture, as it sends them: with `P`, with `anicli play` and through the [library](#library-on-the-phone-and-tv). The files, on the device and on the clouds, stay as they are.
-  - The cover is the picture in the song's folder, or close by (`Scans/Front.jpg`, the album's folder next to `CD1`). Without any, it is the album's in Apple's store or, failing that, that of the season or anime, by the same rules as [Cover of each album](#cover-of-each-album).
-  - Only the first song of an album waits for the cover, for up to 3 s. If the album's takes longer, it plays with the anime's, and the next ones already come with the right one.
-  - So that the first one hardly ever waits, the search begins before it plays:
-    - Through the library, as soon as the app opens the album's folder. In a torrent, only after something of it was played, as opening a folder doesn't make it download.
-    - With `P` and `anicli play`, as soon as the server is ready, for the album that the player will begin with (in the ▶ window, the one under the cursor). While an album plays, it is the turn of the next one in the queue.
-    - Only for the last album: if you go on to another without playing anything, the search for the previous one stops.
-  - To the player, each MP3 or FLAC is 240 KB larger, with or without a cover: that is its place.
-  - To turn it off: `9 Settings` › *Cover inside songs* (`song_covers`).
-- **Sources**: Anitsu/World Cloud (Range, with the cookie/session inside the process), local (`sendfile`), `rclone` (a single process, which serves all the folders), `.tar.enc` (decrypts just the blocks that are asked for; needs the password, from `ANICLI_PASSWORD`, `default_password` or `--ask-password`) and Nyaa (first the pieces that the player reads, the rest of the episode in the background while it plays, and the cache is deleted when it stops).
-- **Jumping in a torrent**: what the peers were still to send from the old point is cancelled, and what comes after the new point arrives first. The rest of the episode downloads again about two seconds later. A torrent is made of pieces of up to 16 MiB, and the player doesn't wait for the beginning of the piece where it landed, neither when jumping nor when opening an episode that begins in the middle of one (common in season packs).
-- **Players**: an empty/`auto` `player_cmd` looks for `mpv`, `vlc`, `celluloid`, `haruna`, `smplayer`… (macOS: `mpv`, `iina`, `vlc`; Windows: `mpv`, `vlc`). On Termux it uses a `VIEW` intent that gives the **playlist** to the app you choose (VLC, mpv-android, mpvEx etc.), announced as a video, so that Android offers the same players as for an episode (and not music apps). If the app can't open playlists (it gets the playlist and asks for no episode in 10 s), aniCLI opens just the episode, and goes on like that in this session; `Enter` in the ▶ window opens another. `none` only shows/copies the URLs; a command of your own gets `{url}` (the playlist when there are several items), `{mime}` and `{title}`.
-- **TV/phone on the network**: `--lan` or `player_bind lan` (`Enter` in `9 Settings` switches it) opens the server to the local network and shows the URLs with the device's IP, plus a simple page (`/<token>/`) for TV browsers. Otherwise, only the device itself has access.
-- **Which IP goes in the link**: that of the default route, unless you say otherwise. When the TV/phone comes through another network (Tailscale, Wi-Fi with a VPN on, a WSL or Docker bridge), `i` in the ▶ window goes through this device's IPs and `y`/`Y` copy the URL/playlist with the chosen one; `I` lists them all. The choice is kept (`player_share_ip`, also in `9 Settings` › *IP of the link*) and goes for the next sessions; if the IP changes (DHCP), it follows the same interface. In the CLI: `--ip <IP|interface>`. It isn't synced between devices.
-- **Termux**: for long sessions with the video app on the screen, run `termux-wake-lock` first, so that Android doesn't suspend Termux.
-
-## Library on the phone and TV
-
-`P` sends a video to the player; the library does the opposite: the app on the phone or TV chooses. Turn it on with `B` in the TUI (or `anicli library`) and add a connection in the app just once: the address, port and password don't change.
-
-In mpvRex: **Network** › **Add connection**, protocol **SMB**, and copy the fields of the window:
-
-| Field | Value |
-| --- | --- |
-| Host address/IP | the IP that is shown (`i` changes it, e.g. to Tailscale's) |
-| Port | `8730` (instead of the `445` that the app suggests) |
-| Path | `anicli` |
-| Username | `anicli` |
-| Password | the one in the window |
-
-Leave **Anonymous access** unmarked.
-
-- **SMB or WebDAV**: both work on the same port, with the same path, user and password. In mpvRex, use **SMB**: only there does the app queue the other episodes of the folder, with next, previous and the following one starting by itself (over WebDAV it plays one file and goes back to the list). WebDAV is for apps without SMB, or that don't let you change its port.
-- **What shows**: `Anitsu` (with a login), `World Cloud`, `Backup` (the `default_remote` and the other [remotes of the backup](#backup-on-several-remotes), together), `Lists` and `Downloads`. A `.tar.enc` shows as a folder, with all its [parts](#containers-in-parts) together, and only the stretches that are asked for are downloaded and decrypted.
-- **Songs**: those of the OST arrive with the [album's cover inside](#cover-inside-songs), even those that have no picture.
-- **Torrents of the lists**: they are folders like the others, in `Continue watching` too. Opening the list only reads what is in each. The torrent starts downloading when the app opens a file, and the episode only comes whole once it starts playing: the thumbnails that some apps make cost a few MB.
-  - It takes longer to start than from the cloud, as someone with the file has to be found first. If the app gives up, open it again.
-  - What was downloaded stays in the temporary folder (`temp_dir`), by the rules of [when it doesn't fit on the disk](#when-it-doesnt-fit-on-the-disk), and is deleted 5 min after nobody reads it any more. Up to 3 torrents stay open: the next one, or a lack of room, closes the one that has been idle the longest.
-  - A torrent that takes long to tell what it has stays off the list; open the folder again to see whether it arrived. If it is gone, the library's window says so.
-- **Two passwords**: the one the app asks for (`library_password`) is made the first time, only with letters and numbers that are easy to type. That of the containers is still the usual one (`default_password`, `ANICLI_PASSWORD` or `--ask-password`), stays in aniCLI and never goes to the app.
-- **Security**: read-only (nothing can be deleted or sent through it), always with a password. The connection isn't encrypted, so use it on networks of yours: Wi-Fi at home or Tailscale.
-- **Names**: `#`, `?`, `%`, `+` and `\` show as `＃`, `？`, `％`, `＋` and `＼`, as some apps can't open addresses with them. The files aren't renamed.
-- **Up-to-date folders**: the cloud is read again every 10 min, the backup every 1 min, and lists and downloads at once. If a folder doesn't open, the library's window shows why; if it takes too long and the app gives up, open it again: the reading goes on in the background. Opening `World Cloud` for the first time takes about 10 s.
-- **Keeping it on**: that of the TUI turns off as it closes. To keep it on, leave `anicli library` running (`tmux`, a service…). Only one per port; `library_port` changes the port. None of this is synced between devices.
-
-## Continue watching
-
-aniCLI notes what you watch: with `P` in the TUI, with `anicli play` and through the [library](#library-on-the-phone-and-tv) on the phone or TV.
-
-- **Where it shows**: `W` in any tab opens the window, the most recent first. In the library, the **Continue watching** folder has one folder per anime. It begins at the next episode, or at the one you stopped, with its subtitles, and goes on with the others of the folder. In the terminal, `anicli continue` shows the list, and `anicli continue play 2` plays the second item from where it stopped.
-- **How it knows how far you got**: by what the player reads of the file. The length comes from the video itself (MKV and MP4) or, failing that, from the pace of the reading. An episode counts as watched once you are past 85% of it and saw at least half. It also counts when the player goes on to the next one of the folder after 60%. Jumping to the end doesn't count, nor do the first 45 s (that is what apps read to make thumbnails). The position that is shown is an estimate: players read a little ahead. Over SMB, the app closes the file when you stop, so aniCLI knows where that was. Over WebDAV and with the links of `P`, once the player has read the file to the end it tells nothing more: aniCLI takes it that it played to the end, unless the next episode of the folder opens before that.
-- **Marking by hand**: saw an episode elsewhere? In the lists, `b` marks the one in focus as watched, or those marked with `Space`, and `b` again unmarks. It works for the files of a container or torrent too (`Enter` on it), and in the ▶ window. Watched ones have a ✓ in place of the icon, including those you watched to the end. The ✓ is the file's: it shows on the same file in Browse, in the backup and on the disk, but not on another release of the episode. In the `W` window, `b` marks the next episode without opening the folder, and `u` goes back one, for when you fell asleep and aniCLI counted it as watched. What you mark can go to MAL too. Unmarking doesn't lower the count there.
-- **MyAnimeList**: with the TUI open, a notice tells when an episode ends, and `W` › `m` updates the entry. What you watched with the TUI closed (on the phone, with `anicli library`) waits in the window, and `m` confirms it all at once. In the terminal: `anicli continue mal` asks anime by anime (`--yes` updates without asking). It only raises the count, never lowers it, and doesn't touch completed entries. With several seasons in a folder, the episode goes to the right season by its number (`S2`, `2nd Season`) or by continuous numbering. When there is no telling which entry an episode is of, it is left out.
-- **On more than one device**: the sync ([automatic](#automatic-sync), or with `Y` in `5 Lists` and `anicli sync`) takes what you watched from one to the other, and you go on in one with what you began in the other. Nothing is overwritten, not even with `--force`: what each device has is added to that of the others, and for each episode what happened last is what counts (watching a bit more, marking, unmarking). What one already told MAL the others don't ask again. *Push* only sends, *Pull* only brings. What was watched from a folder on another device's disk goes on here from the same folder in your downloads or, without it, from Anitsu; when it is in neither, the window says "not here". To leave it out: unmark *What you watched* in the sync window, or `--no-watched`. Update aniCLI on all of them: a version older than this one neither reads nor sends what you watched.
-- **Where it is kept**: in `watch.json`, in aniCLI's data folder.
-
-## Awaited releases
-
-The BD of a season, or of a film, may take months to come out. `L` in any tab opens the list of what you are waiting for, and aniCLI looks for you.
-
-- **Putting it on the list**: `L` and `a` show the seasons and films of the anime in focus, beginning with the newest that has aired, and `Enter` picks one. For another anime, type its name. You can also wait for what hasn't aired yet. In the terminal: `anicli releases add classroom of the elite 4`, or `mal:59708`.
-- **Suggestions**: `s` in the window compares the backup with your MAL list and suggests what it only has from WEB, TV or DVD, and what ended in the last 2 years and isn't in it. The highest scores come first, and what you dropped is left out. `Space` marks, `a` marks all, `Enter` waits for the BD of the marked ones (or of the one in focus) and `x` doesn't suggest it any more, on any device (if you change your mind, put it on the list by name). In the terminal: `anicli releases suggest`, with `add 1 3-5` or `rm 2`. What an episode was made from is what its name or that of its folder says: if it doesn't say, it isn't suggested. The backup is as it was read last, in `D`.
-- **What counts as released**: a BD with all the episodes, with subtitles in English or Portuguese. The rest shows under *Won't do*, with the reason: only volume 1, disc (BDMV), no subtitles, in another language. Cinema recordings never show, nor do weekly episodes.
-- **Seasons in parts** (*Dr. Stone: Science Future*, *Part 2* and *Part 3*): each part is an item, as on MyAnimeList. Who waits for the third isn't told of a BD that only has the first ones; one that has the whole season counts for all.
-- **Changing what will do** (`e`, or `anicli releases set`): *WEB* also takes a complete version that isn't from BD. The second option takes discs, and also what has no subtitles or is in another language. And *Only if it has* asks for words in the title: `dual 1080p -remux` wants two audios in 1080p and no remux.
-- **When it looks**: as aniCLI opens and every 6 hours while it is open; for what hasn't aired yet, once a day. `r` looks right away. When something is out, a notice and a sound tell you, and the top of the screen shows **Out** until you open the window. To look only with `r`: *Look for releases* in `9 Settings`, or `anicli config set release_checks false`. Each device has its own setting.
-- **With aniCLI closed**: `anicli releases check` looks once, and only writes if there is news. It is made for `cron`, or for Termux's scheduler (`termux-job-scheduler`), where the notice comes as a [notification](#sound-when-done).
-- **What is out**: `Enter` lists the releases, the best first (those SeaDex recommends, then those with the most seeders). From there, `Enter` shows the files, `d` downloads, `s` sends, `P` plays, `F` compares and `w` saves to a list. Downloading, sending or merging (`mux`) the whole release marks the anime as yours, and it isn't looked for any more. `t` does that by hand, and undoes it.
-- **How it recognises them**: by the title, and on AnimeTosho also by the anime's AniDB number. aniCLI finds that number in two public tables (`arm.haglund.dev` and `api.ani.zip`), and the seasons on AniList. Only the name or number of the anime is sent, without a login.
-- **On more than one device**: the [sync](#automatic-sync) takes the list from one to the other, and what you already saw in one isn't news in the other. To leave it out: unmark *Awaited releases* in the sync window, or `--no-releases`. Update aniCLI on all of them: a version older than this one neither reads nor sends the list.
-- **Where it is kept**: in `releases.json`, in aniCLI's data folder.
-
-## Statistics
-
-`H` in any tab, or `anicli stats`, shows in numbers what you watch, keep and transfer. There are six pages:
-
-- **Summary**: a bit of each one.
-- **List**: your MyAnimeList list. How many anime in each status, your scores beside everybody's average, types, eras, what took the most time and how many hours are left of what you watch or plan to watch.
-- **Tastes**: the genres and studios you watch most, those of your highest scores, and what you liked more, or less, than others did.
-- **Watched**: what you watched with aniCLI. A calendar with the hours of each day, the days in a row, the anime that took the most hours.
-- **Backup**: how much of what you completed is in it, the largest anime, the quality, the codec, who released them and when they arrived.
-- **Transfers**: what was downloaded and sent, how fast, what was moved and checked, and how much space the re-encodes saved.
-
-What counts, and how:
-
-- **Since when**: transfers count from this version of aniCLI on; earlier ones don't show. What you watched before shows by what [*Continue watching*](#continue-watching) knows, on the last day you watched each episode.
-- **Downloaded and sent**: downloaded is what came to stay. What only passes through the device on its way to the backup counts just as sent. What was already on the disk doesn't count, nor does what you watch straight from the internet. What was lost and went again counts again.
-- **The fastest** is the highest average speed of a whole transfer, of at least 100 MiB.
-- **Watched**: an episode counts when it is watched to the end, and the hours are those that played. What you only marked as watched (`b`) counts as an episode, but without hours or a day.
-- **Backup**: as it was read last; `D` or `anicli backup` read it again. Quality, codec and group are what the names of the files and folders say.
-- **On more than one device**: the [sync](#automatic-sync) adds up everyone's numbers. As they change all the time, they don't cause a sync: they go along with the next one. To leave them out: unmark *Statistics* in the sync window, or `--no-stats`. Update aniCLI on all of them: a version older than this one counts nothing.
-- **Where they are kept**: in `stats.json`, in aniCLI's data folder. They are just numbers, by day and by device: what was downloaded or watched isn't there.
-
-## A queue that survives closing
-
-Each download, stream, restore, move to another remote and upload of covers/OST is kept until it ends. The merges of `mux` are the exception: those stop as you close.
-
-- **As it opens again**: if a transfer was left halfway, aniCLI asks whether to resume them. **Resume** puts them all in the queue, in the same order. **Later** leaves them in the `8 Transfers` tab, where `r` resumes one and `x` discards it. Nothing starts using the network without you asking.
-- **From where it stopped**: what was done is skipped. Files that were downloaded whole stay, those halfway go on from where they stopped, and a stream only sends what the container doesn't have yet (see [containers in parts](#containers-in-parts)).
-- **Trying again**: what fails because of the network or the remote (a dropped connection, a timeout, a passing error of Drive or `rclone`) is tried again by itself, after 1, 5 and 15 min. A wrong password, a file that doesn't exist and a full disk or Drive aren't (see [what to do](#when-it-doesnt-fit-on-the-disk)). The `8 Transfers` tab shows when the next try is, and `r` tries right away. What failed stays in the list, and in the queue after closing, until you try again (`r`), discard it (`x`) or clear it (`c`).
-- **Passwords**: they are never kept. On resuming, the usual one is used (`ANICLI_PASSWORD` or `default_password`). If the transfer was sent with a password typed just then, aniCLI asks for it again.
-- **Without the TUI**: `anicli queue` lists what was left, and `anicli queue run` runs everything in a common terminal (tmux, Termux, a server), with the same retries. `anicli queue rm 2` takes one out, and `rm all` all of them. Each transfer only runs in one aniCLI at a time: those of an open TUI stay with it.
-- **Where it is kept**: in `queue.json`, in aniCLI's data folder. It isn't synced between devices.
-
-## Automatic sync
-
-After the first sync done by hand on a device (`Y` in `5 Lists`, or `anicli sync`), the next ones happen by themselves, and your lists, settings, [what you watched](#continue-watching) and the [releases you wait for](#awaited-releases) are the same on all of them.
-
-- **When**: as aniCLI opens, a minute or two after the last change, when you come back after some 10 min without touching it, and as it closes, if something changed. Closing waits for the sync, which takes a few seconds: `Enter` (*Close now*) doesn't wait, and what is left goes next time. `anicli play`, `continue`, `library`, `releases` and `stats` sync too.
-- **What goes**: the same as in the last sync done by hand, so what you unmarked there still stays out. The sessions (Anitsu/MAL) only go with `Y`: they are renewed with a code that works once, and devices that exchanged them by themselves would all end up signed out.
-- **How it merges**: as in *Merge*. What changes on one device changes on the others, which includes deleting a list. If two changed the same list, it gets the items of both; if they changed the same setting, that of whoever changed it last is what counts.
-- **Password**: the default one (`ANICLI_PASSWORD` or `anicli config set-password`). Without it the automatic sync doesn't happen, as there is nobody to ask.
-- **Starting over on a device**: after `anicli config reset --all`, or after deleting its settings, the automatic sync only comes back with one done by hand. That way the default values don't go to the other devices, and that sync brings their settings back.
-- **To turn it off**: *Automatic sync* in `9 Settings`, or `anicli config set auto_sync false`. Each device has its own setting. The same line tells when the last one was, or what it lacks to happen.
-
-## Sound when done
-
-A transfer that ends, or that fails and won't be tried again by itself, plays the terminal's sound. Those you cancel don't. It goes for the `8 Transfers` tab and for the commands that transfer (`download`, `stream`, `upload`, `queue run`…).
-
-- **On Android (Termux)**: Termux only sounds or vibrates while it is on the screen. For the notice to come with it in the background, install the [Termux:API](https://f-droid.org/packages/com.termux.api/) app and its command (`pkg install termux-api`): aniCLI then sends a notification with a sound, which says what ended. Without them it is the terminal's sound, which in Termux comes as a vibration; to hear a beep, put `bell-character = beep` in `~/.termux/termux.properties`.
-- **On Windows**: neither sound nor notification, under WSL too. If you use WSL's aniCLI over SSH, from the phone for example, the sound only comes there, even with the same `tmux` session open on the PC.
-- **To turn it off**: **Sound when done** in `9 Settings`, or `anicli config set sound false`. Each device has its own setting.
-
-## When it doesn't fit on the disk
-
-Before a download, a restore or a merge saved to a folder, aniCLI adds up what is still to be written and sees whether it fits on the destination disk. What is there already doesn't count, nor does the part of a file that was already downloaded.
-
-- **In the TUI**, the window says whether it fits before you confirm:
-  - **Download** (`d`): it adds up the size of the folders right then. If maybe not all of it fits, `Enter` brings what does, in whole files and in order.
-  - **Restore** (`r` in the `6 Remote` tab): if only a part fits, it says how many files come, and `Enter` brings those.
-  - **Merge** (`M`), at the "Check the matches" step: if it doesn't fit, it doesn't start. `Space` takes episodes out.
-- **When the window doesn't know yet** (a container that wasn't opened, a sum that didn't end), the transfer checks as soon as it reads the list of files. If it doesn't fit, it stops without writing anything and stays in the `8 Transfers` tab: `r` brings what fits, and `x` discards it. After making room, `r` again brings the rest.
-- **On the command line**, without room for everything nothing comes. `--what-fits` brings what fits, in `download`, `remote restore`, `decrypt`, `nyaa download`, `tosho download`, `mal download` and `queue run`.
-- **During the transfer**, the disk is looked at again from time to time. If another program filled it, it stops before the disk is full. What is complete already stays.
-- **While watching a torrent**, the episodes stay in the temporary folder (`temp_dir`) while the ▶ window is open or in the background. If the next one doesn't fit, aniCLI deletes those you left behind, beginning with the oldest; going back to one downloads it again. Who sent the episode usually hangs up once you have all of it, and aniCLI calls the same peers again. If another program fills the disk in the middle of an episode, only the stretch that plays comes. With less than 256 MiB free nothing more is downloaded: what arrived plays, and the rest comes when there is room again.
-- **A file larger than the disk plays too** (an 80 GB film, for example): only the stretch around the point where you are stays on the disk, and what was played is deleted, the oldest first. Going back a little costs nothing; going back a lot, or watching again, downloads again. 512 MiB free are enough. With less it doesn't open, and the ▶ window, the `8 Transfers` tab and the footer say why. The more room there is, the more is ready ahead. If two devices watch at the same time, the room is shared between them. In a Windows folder (`/mnt/c`), which can't free parts of a file, it has to fit whole.
-- **Under WSL**, Linux's disk is a file inside Windows, and Linux says that it has room even with `C:` full. aniCLI looks at both, and leaves a reserve on Windows (2 GiB, or less if there is little already), also when you save straight to a folder of that `C:`: with no room at all, Windows freezes and Linux's disk stops. That file grows, but doesn't shrink by itself: what you delete on Linux is used by it again, and only goes back to Windows if you compact the disk.
-- **With a re-encode**, nobody knows beforehand how much each video will take: the first ones that are ready tell what to expect of the others. If maybe not all of it fits, the transfer warns (⚠ in the `8 Transfers` tab, `Warning:` on the command line) and goes on. A video that can't possibly fit doesn't start, and what is ready stays. Videos that the codec rules leave as they are count whole, but only when their turn comes. Under WSL, the re-encode and the merge stop when only the Windows reserve is left.
-- **In an upload with a re-encode or a merge**, all the episodes are made ready in the temporary folder before the upload starts, as the container declares its size right at the beginning. aniCLI checks that folder and the remote before the first episode, between one and the next and during the re-encode:
-  - When it is clear that it won't fit, it stops right then, without sending anything, instead of finding that out hours later. In a re-encode, "clear" is not fitting even at half of the expected size; before that it only warns.
-  - If the room is missing here, `temp_remote` (`--temp-remote`) keeps each finished episode on the remote, and `temp_dir` (`--temp-dir`) uses another disk.
-  - The upload window (`s`) shows the most that the temporary files can take. That of the merge, at "Check the matches", looks at the remote too, as `mux stream --dry-run` does.
-
-## Comparing sources
-
-`F` in the TUI, or `anicli compare` with two or more sources, shows side by side what each version has. The header of **one episode** of each is read (one from the middle: the first and the last are often twice as long); of a torrent, only the pieces it needs are downloaded, and nothing stays on the disk.
-
-- **What shows**: the `inspect` score (★ on the highest), how many episodes and how many minutes long (`10 of 12 ep, 24 min` when some are missing and the season's total is known), codec, resolution and bits of the video, average size per video, and the languages of audio and subtitles (`por ×2` is two tracks).
-- **What to compare (TUI)**: the marked items, from any tab, torrents included. With a single item, `F` also looks for the anime on Nyaa and AnimeTosho, and `Enter` puts a release that was found into the comparison. `f` changes the search. First come those marked by SeaDex, then the complete ones, then the loose episodes (just one per release), those with more seeders first.
-- **Different editions**: if the length of the episodes doesn't match that of the first source (a Director's Cut joins two episodes in one, for example), the source shows `≠ Another edition`, goes without the ★ and stays out of the suggestion. The ★ and the suggested `mux` are only between sources of the same edition.
-- **From the result to `mux`**: aniCLI already marks the best video and, when it lacks them, the Portuguese audio and subtitles of another source. `v`, `a` and `l` change that, and `Enter` opens the `mux` window filled in. `d` and `s` download or stream just the source in focus, `i` shows the full inspection, `x` takes one out and `r` reads again the one that failed.
-- **In the background**: `Esc` closes the window without stopping the reading, and `F` on the same item shows it again. What was read isn't read again in the same session. A torrent with nobody to send it gives up after 3 minutes.
-- **In the CLI**: in terminals of 120 columns or more a table comes out, with a source per line; in narrower ones, a block per source. At the end comes the suggested `anicli mux` command. `--search` looks for the name of the first source, `--query` for the given text, `--top` says how many of those found to compare, and `--json` is for scripts.
-- **Inspecting a torrent**: `i` in Nyaa, in AnimeTosho or on a file in Peek, and `anicli inspect nyaa:…`/`tosho:…`/magnet.
-
-## Backup status
-
-`D` in the TUI (in any tab), or `anicli backup`, answers three questions: what you completed and isn't on Drive, what is there only in part and what is there twice. Looking changes nothing on the remote; only `x` deletes, and asks first.
-
-- **How it knows**: it reads the index of each `.tar.enc` on all the remotes of the backup, without downloading the videos, and recognises the anime and the season by the folders and files inside. The container's name doesn't matter (`TNK.tar.enc` will do). Your list comes from MyAnimeList.
-- **Sections** (`←→`): **Missing** (by your score, highest first), **Incomplete** (`✗` a missing season, `…` missing episodes, `?` a folder that couldn't be recognised), **In the backup**, **Repeated**, **2nd copy** (what is [still to be copied](#second-copy-of-the-backup) elsewhere) and **Not read** (another password, an incomplete file). With little height, as with the phone's keyboard open, only the current section stays at the top, with the MAL status beside it, and `?` shows the keys.
-- **Repeated** has two groups: the identical copies, with the space they take for nothing, and the seasons stored in different versions, with the episodes, size and release of each. `F` compares the versions (video, audio, subtitles and score). `✗ Without it, you lose…` warns when a container has something that isn't in another. `Space` marks what you think of deleting, and the warnings then count on that. `x` deletes.
-- **Of which list** (`Tab`): Completed, Watching, Planned or All. In the CLI, `--status`.
-- **Getting what is missing**: `s` sends and `d` downloads just the seasons that are missing, when the anime has a folder for each on Anitsu; with several marked (`Space`), all at once. If a part of the anime already is in a container of its own, the upload window comes with that container and that remote. What isn't on Anitsu is looked for on Nyaa with `f`.
-- **The marks**: `☁` is what is in the backup, and `☁½` what is in it in part: some episode is missing, or some season that you already watched or began. Inside the anime's folder, each season has its own. In World Cloud, whose folders don't have the MAL number, it goes by the title. The marks show as aniCLI opens, with what was read last time, and change after each upload.
-- **How long it takes**: the first time, some seconds per container; after that, only the new and the changed ones are read. `Esc` closes the window and the reading goes on. Containers of the first versions, without an index, are gone through file by file and may take several minutes the first time; if you leave midway, the reading goes on from where it stopped. While a container isn't read, what is in it shows as if it were missing, and the window says so; the rest already shows recognised.
-- **Limits**: editions without an entry of their own on AniList (a Director's Cut, for example) show as `?` instead of counting as the season. Only the anime's number goes to AniList.
-- **In the CLI**: `--missing` shows only what is missing and what is incomplete, `--refresh` reads all the containers again and `--json` is for scripts.
-
-## Merging tracks of different files (`mux`)
-
-- **In the TUI (`M` key)**: go to the item with the picture, `M` and `Enter`; `Esc`, go to the one with the audio (in any tab), `M` and `Enter`; the same for the subtitles. The `mux VA` badge at the top shows what was chosen. `v`/`a`/`l` put the item straight into video/audio/subtitles. Repeat to add sources to the same role. On each source, `Enter` again gives the item back, `x` takes the last one out, `+` types a target and, with several marked, `←→` picks just one. Fill in the languages, delay and output (`save to a folder` or `send .tar.enc`) and press `Enter`: the check runs in the background (`Esc` hides it, `x` cancels) and shows the matches, with the tracks of each episode, warnings and what was left out. `Space` takes an episode out, `a` all of them, and `t` opens the list of tracks of all the sources, where `Space` puts in or takes out each one in all the episodes and `d` marks the default (★); `Enter` puts the merge into the Transfers queue. With the window empty, `r` brings back the last sources (what was already merged is skipped).
-- **Presets**: they keep what to take from the sources (languages, what to keep of the video, default track, one or two sources), never the sources. `dual` comes ready: `jpn` audio of the video (default) + `por` of the other source, and all the subtitles of both (default `por`), with a single source for audio and subtitles.
-  - **In the TUI**: on the window's first line, `←→` changes the preset, and the last one used comes back by itself the next times. With `dual`, the whole way is `M` `Enter` on the video, `Esc`, `M` `Enter` on the other item and `Enter` to check and to merge. `Space` opens its options to adjust them (the `*` in the name shows that it changed), `s` saves it with the name you type and `x` deletes a saved one.
-  - **In the CLI**: `--preset dual`; the other options win over it (`--preset dual --audio-default por`). `anicli mux presets` lists them, `presets save <name>` creates or changes one (e.g. `anicli mux presets save dual --audio-default por` makes Portuguese the default) and `presets rm <name>` deletes it, or gives the original `dual` back. They go along in the sync (`anicli sync`).
-  - **What is missing doesn't stop it**: if the other source doesn't have the language you asked for, or only has subtitles, the episode comes out with what there is and a warning. If it has nothing of what was asked for, it isn't merged.
-- **Sources**: `--video` gives the picture, the chapters and the names of the files; `--audio` and `--subs` say where the other tracks come from (without one of them, those of the video itself stay). They all take any `anicli` target; `--subs` also takes loose `.ass`, `.ssa`, `.srt`, `.vtt` and `.sup`, several per episode (the language comes from the name, e.g. `ep01.pt-BR.srt`). The fonts of the subtitles go along, and old subtitles in Windows-1252 become UTF-8.
-- **Several sources**: repeat `--audio` and `--subs` and each source adds its tracks to the same episode (e.g. a Portuguese dub from one folder and an English one from another, subtitles from two groups). A source without a certain episode only causes a warning, as long as another has it. Loose files of the same folder count as a single source, unless they are of the same episode. Nameless tracks in the same language get the group's name, so that they can be told apart in the player.
-- **Matches**: whole folders and torrents are matched by season and episode (`S01E05`, `1x05`, ` - 05v2`, `Episódio 05`, `NCOP1`, `OVA 2`…). A single video and a single source match even with different names. It all shows on the screen before the merge; what was left without a match, or with two possible files within one source, is listed with the reason.
-- **Languages**: `--audio-lang por,jpn` / `--subs-lang por` pick the tracks, the first as the default. `--keep-audio` / `--keep-subs` keep those of the video too, after the new ones; with languages, just those (`--keep-audio=jpn`). `--audio-default jpn` / `--subs-default por` say which language comes first and plays by default; a track with signs only (forced) never goes ahead of the full one.
-- **Tracks one by one**: `--dry-run` numbers the tracks of all the sources, and `--audio-track` / `--subs-track` (repeatable, instead of `--audio-lang` / `--subs-lang`) pick them by number (`--subs-track 1,3`) or by words of the language and name (`--subs-track "por signs"`; it goes for those of the video itself when no source has the track), the first as the default. It goes for all the episodes; those without the track get a warning.
-- **Sync, measured by the audio**: at the check, each episode compares the audio of the other sources with that of the video at three points (at 10%, 50% and 90%) and applies the delay that it finds, per episode. It uses the Japanese of both sides when there is one; otherwise, another language in common, or a dub against the original, which match by the music and effects. The check lists the delay of each episode ("Sync (measured by the audio)", or `≈` in the TUI). If the points don't agree, the cuts are different (an extra scene, a commercial cut out): the warning says between which minutes the sync changes, and the episode is left out, as a single delay doesn't fix it. In the TUI it shows unmarked (`Space` marks it); in the command, `--different-cuts` includes it. In both cases, it goes in with the delay of the beginning. If nothing matches (audios too different, or a video without audio), the episode goes in without a delay, with a warning. Loose subtitles (`.ass`/`.srt`) have no audio to compare. Measuring reads some 40 s of each source per point, about 2.5 s per episode for local files.
-- **Fixed delay**: `--audio-delay` / `--subs-delay` (in the TUI, the `Delay (ms)` field, which is `auto` when empty) shift by milliseconds (negative is earlier), with one value for all the sources or one per source, in order (`--audio-delay 0,250`), instead of the measured one. `0` turns the measuring off without shifting.
-- **Destination**: `mux download` uses the same layout as `download` (`=> destination` works too) and never replaces a source: if the file already is one of them, it saves next to it as `name [mux].mkv`. Episodes that were already merged are skipped (`--force`, or "Do merged ones again" in the TUI, does them again).
-- **Sending**: `mux stream` has to know the exact size before it starts, so it merges all the episodes first: have temporary room for the batch, or use `--temp-remote gdrive:.anicli-tmp` to keep just one at a time on the disk. The room here and on the remote are [checked before and at each episode](#when-it-doesnt-fit-on-the-disk). If an episode fails, nothing is sent. In the TUI, those that can't be merged show at the check and stay out of the upload. If the container already exists on the remote, the episodes it has aren't merged again, and only the missing ones are added (`--if-exists`, or `If it exists` in the window, changes that).
-- **Names of the files**: they come from the video, without what is no longer true after the merge. The group's tag gives way to yours (`Tag in the name` in the TUI, which remembers it, `--tag Me` or `anicli config set mux_tag Me`; without a tag, the group's just goes), `v2` goes away, `[Dual-Audio]`/`[Multi-Audio]` follows the audio languages that the file really has, and the checksum, when the name has one, is worked out again. E.g. `[OZR] Kage - S01E01 (v2) (BD 1080p) [Dual-Audio] [DF94E169].mkv` with just the Japanese audio becomes `[Me] Kage - S01E01 (BD 1080p) [1A2B3C4D].mkv` (at the check, `[CRC32]` marks its place). The release's folders follow the same rules: `Kage S01 (v2) (BD 1080p) [Dual-Audio] [OZR]` becomes `Kage S01 (BD 1080p) [Me]`, and keeps `[Dual-Audio]` if some episode has both audios. The anime's folder, those of the seasons and what you choose with `=> destination` stay as they are.
-- **Order inside the file**: each source is read by an FFmpeg of its own and `anicli` interleaves the tracks by time, so that each subtitle is next to the scene where it shows. (FFmpeg alone delays one of the sources when the other has a subtitle with long silences, such as one of signs; the player lists the subtitle, but doesn't show it.)
-- **Download**: audio and subtitles are interleaved with the picture inside the original file, so each source is read whole, even when only its audio is wanted. If a source drops midway, the episode is tried once more and, if it fails again, discarded, instead of coming out with its audio cut.
-
-## Containers in parts
-
-A file on Drive can't grow: sending a new episode used to replace the whole container with one that had just it. Now, when the container already exists, the upload compares what is in it with what you asked for and sends just the difference, in a file next to it:
-
-```
-Letra F/Frieren.tar.enc          ← the first upload, untouched
-Letra F/Frieren.part2.tar.enc    ← what was added later
-```
-
-| `--if-exists` | In the TUI (`If it exists`) | What it does |
-|---|---|---|
-| `add` (default) | add | Sends the files that are missing and those with another size; when reading, the newest copy is what counts. If nothing is missing, nothing is sent |
-| `replace` | replace | Sends everything over it and deletes the old parts. What was only in the container is lost: the TUI asks first, the CLI doesn't |
-| `skip` (`--skip-existing`) | skip | Sends nothing if the container exists |
-
-### Before sending
-
-The upload window (`s`) looks up by itself what is already on the remote and shows below what the upload will do:
-
-```
-Exists already on gdrive:
-Letra F/Frieren.tar.enc
-4 of 28 files go, 5.2 GiB. 1 is there with another
-size
-```
-
-- "New container" where you expected one that exists is usually a mistyped name: you can fix it before sending.
-- The text follows your choices: the container's name, destination, password, OST, re-encode, one container per item and `If it exists`. With "replace", it says how many files are only there and will be lost; with "skip", how many are missing.
-- It also says if the container doesn't open with the password, and if what is missing doesn't fit on the remote.
-- There is no need to wait: `Enter` starts the upload at any moment, and it checks everything again on its own.
-- Covers aren't counted. With a re-encode, the size is the most it can be ("up to"), as it is only known afterwards.
-- On small screens the text gets shorter so that the options fit; on the window's last option it shows whole.
-- Nothing is downloaded for this, just the lists of files. A magnet link that aniCLI never opened needs someone in the torrent to tell what it has.
-
-### How it works
-
-- It goes for `stream`, `upload`, `mal stream`, `nyaa stream`, `tosho stream`, `mux stream` and for the TUI. Containers sent by old versions (names with spaces, outside the letter's folder) are recognised where they are.
-- `remote ls`, `peek`, `restore`, `play`, `inspect` and the Remote tab show and read the parts as one container. Renaming takes the parts along. Each part is a complete `.tar.enc` too: with `openssl`, extract them one by one, in order.
-- The comparison is by path and size. With a re-encode on, just by path, as the size changes.
-- All the parts use the same password. If the container doesn't open with the given password, or is incomplete, nothing is sent.
-- If Drive doesn't answer, the upload stops with an error, instead of supposing that the container doesn't exist.
-- A damaged part is told and left out; the rest is still readable, and what it had counts as missing again.
-- If the first file is gone and only the parts are left, the next upload puts the first of them in its place. Without that, the old episodes of the parts would hide those you sent later.
-
-### Joining into a single file
-
-`J` in the Remote tab, or `anicli remote join`, makes a single file of the parts of a container, with all that they have. What was replaced by a newer copy doesn't go along, so it may get smaller. There is no need to join to watch or restore: it is for tidying the folder and freeing the space of old copies.
-
-- **The data it uses**: the whole container is downloaded and sent again by the device that runs aniCLI, without using its disk. The exception is when the newest part already has everything: then the others are deleted, and nothing is sent.
-- **The space**: the new file has to fit beside the old ones, which are only deleted at the end. With more than one remote in the backup, `←→` (`--to` in the CLI) picks where it goes; that way you can join what is on a full account, and the parts may be on different remotes.
-- **Nothing is lost on the way**: the new file is sent under another name and checked (size, MD5 when the service tells it, and the list of files), and only then takes the place of the old ones. If the network drops or you cancel before that, the container stays as it was. If it stops during the exchange, the container is still whole, and joining again finishes it without sending it once more.
-- **The old ones** go to Google Drive's trash, which still takes space until it is [emptied](#trash). `t` (`--no-trash` in the CLI) deletes them for good, always after checking the new file.
-- **It needs the password**, as everything is decrypted and encrypted again in memory. A part that doesn't open with it, or is incomplete, stays as it is, and the transfer says so.
-- **While it joins**, you can watch: what is playing goes on in the new file, after a pause of a few seconds at the exchange. An upload to the same anime waits its turn.
-
-## Checked uploads
-
-A container damaged on its way would open normally, and the damage would only show on the day you needed it. So everything that is sent is checked as soon as it arrives: containers and parts, the episodes that wait in `--temp-remote` and the sync's package.
-
-- **How**: the MD5 of what left here is compared with that of what Google Drive received, without downloading anything back. When they are equal, the `8 Transfers` tab and the CLI say "MD5 checked".
-- **If it arrived damaged**: the bad copy goes to the trash and it is sent again right away, once, without re-encoding or merging everything again. In a torrent that is sent directly, what already went isn't on the disk any more: the transfer stops, and the queue starts it over in 1 minute. If it happens twice in a row, the transfer stops with an error and nothing is left in its place, so as not to count as a backup. If the bad copy can't be deleted, the error says which file you have to delete.
-- **`rclone`'s version**: 1.76 and newer already compare while sending, and the check takes no time at all. Older ones don't: aniCLI then does it at the end, in a few seconds. If the service doesn't answer at that moment, the upload counts, with a warning.
-- **Other services**: those that don't tell the MD5 get whatever check `rclone` has for them (another kind of sum, or just the size), and the message doesn't show. With `--ignore-checksum` in `rclone`'s flags, nothing is checked.
-
-## Deleting
-
-`x` deletes in the Remote tab (containers, with their parts, or whole folders), in the Local tab and in the Repeated section of `D`. It goes for the marked ones or, without any, for the one in focus.
-
-- **Before asking**, the window shows what goes away and what is lost. `✗` is what is nowhere else in the backup, `✓` is what is still there (and where), and `!` is what you may miss, such as openings and songs. With several marked, they are considered all together: two copies don't vouch for each other. The copies it relies on are checked on the remote at that moment, as another device may have deleted one.
-- **On Google Drive**, it goes to the trash: for 30 days you can [restore it](#trash), but until then it still takes space. `t` changes to deleting for good, which frees the space right away. Other services may have no trash, and the window says so. `crypt` and `alias` remotes on top of Drive use its trash too.
-- **On the device** there is no trash. The window compares the videos with the backup, so that you know whether they are stored.
-- **What it doesn't delete**: the backup's folder, the downloads folder, your home folder, aniCLI's own folders, mounted disks and any folder with one of these inside. Nor does it delete what a transfer or the player is using, or what changed after the window opened.
-- **What it warns of**: that the library opened it a short while ago (someone may be watching on the phone), that the transfer queue still needs it and, on the device, that it is outside the downloads folder.
-
-### Trash
-
-What goes to Google Drive's trash still takes space for 30 days. To restore something, or to free the space sooner, open `o` in the Remote tab and press `e` on the remote.
-
-- **What is in it**: the window reads the containers that are in the trash and compares them with the backup: `✗` are those with episodes that aren't in the backup, `✓` those equal to what is in it, or another version. What isn't aniCLI's shows apart. An old container, without an index, may take minutes to be read, only the first time.
-- **Restoring** (`R`): the container in focus (`↑↓`), or those you marked with `Space`, go back to where they were. First, the window tells if another part of the same container is left behind, if there already is another file in its place, or if the whole folder was deleted: then it comes back with all it had.
-- **Deleting just some** (`X`): only what you chose goes away for good, and the rest of the trash stays. `A` marks all the `✓`, which the backup already has.
-- **Emptying** (`Y`; `S` in Portuguese) is for the whole account: what you deleted on the website or with another program goes too. In a shared drive, only what was deleted from the backup's folder. There is no way back, so it asks twice. If something new arrives there with the window open, nothing is deleted, and it asks you to look again.
-- **The space** is freed little by little by Google, from minutes to some days.
-
-## Backup on several remotes
-
-When the space of a remote runs out, put another one into the backup, with `anicli remotes add gdrive2:Animes`, with `o` in the Remote tab or in `9 Settings` › *Other backup remotes*. It has to exist in `rclone` (`rclone config`), and the folder is created at the first upload. With a single remote, nothing changes.
-
-- **Read together**: the Remote tab, the library, `remote ls`, `peek`, `restore` and `play` show the folders of all as if they were one. In the Remote tab, what isn't just on the default one has the remote's name (`g2`, `gdrive+g2`). `remote ls gdrive2:Animes`, or with `--remote`, lists just that one.
-- **Where an upload goes**: a new anime goes to the default remote (★). What is missing of an anime that is already in the backup goes to where it got its last part. `--remote`, or `←→` on the destination of the upload window, picks another for that upload only.
-- **Split anime**: the [parts](#containers-in-parts) of a container may be on different remotes and open as one. If two remotes already had the same container, the two also count as one. `--if-exists replace` leaves just the new one and deletes the old parts on all the remotes.
-- **Space**: an upload that doesn't fit stops before it starts and says what solves it: emptying the trash, if that is enough, or the other remotes where it fits. With a re-encode, that only shows after the [first episodes](#when-it-doesnt-fit-on-the-disk). A service that doesn't tell its space gets the upload without this check. A remote over its limit, such as an account that lost its paid plan, takes no upload at all: the list of remotes says so, and how much of it is in the [trash](#trash) (`e`).
-- **A remote that is down**: the others still show and open, with a warning. Sending doesn't work: without seeing them all, there is no telling what the backup already has. If it isn't coming back, take it out with `anicli remotes rm`.
-- **Renaming** keeps each file on the remote where it is. To take an anime from one to another, [move it](#moving-to-another-remote).
-- **Sync**: the list of remotes is synced; the access to them (`rclone config`) isn't, and has to be set up on each device. Changing the default one doesn't change where the sync is.
-
-### Moving to another remote
-
-`m` in the Remote tab, or `anicli remote move`, takes containers (with all their parts) or folders to the same place on another remote of the backup. It is for making room on a full account, and for putting the parts of a split anime on the same remote (to make a single file of them, [join them](#joining-into-a-single-file)).
-
-- **Before it starts**, the window shows how much goes, how much free space each remote has and whether it fits. `←→` picks the remote.
-- **Nothing goes missing on the way**: each file is copied, the copy is checked, and only then is the original deleted. If there already was a copy there, from a move that stopped, its MD5 is compared first too: if it is another, nothing is deleted. If the network drops or you cancel, the anime is still whole and opens as before, even if its parts ended up on different remotes. On trying again, the files that already went don't go again; the one that was midway starts over.
-- **The originals** go to Google Drive's trash, which still takes space until it is [emptied](#trash). `t` (`--no-trash` in the CLI) deletes them for good, always after checking the copy.
-- **The data it uses**: between two accounts, the data passes through the device that runs aniCLI. 20 GiB are 20 downloaded and 20 sent. If both are on Google Drive and the destination account can see the backup's folder (share it at drive.google.com, as a viewer), Google copies directly. During the move, the transfer says which of the two ways it is going. Between folders of the same account, it is instant.
-- **While it moves**, you can watch: what is playing is read from the new place from then on. An upload to the same anime waits its turn, and deleting or renaming is for later.
-- **It doesn't need the password**: the files go as they are, encrypted.
-- **Google's limit**: each account takes some 750 GiB of uploads a day. When it gets there, the transfer stops and says so. The next day, `r` in the `8 Transfers` tab goes on.
-
-## Second copy of the backup
-
-If the backup's account is lost, everything goes with it. `C` in the Remote tab, or `anicli backup copy`, copies the containers to a second place: an external disk, or another `rclone` service. The folders and files are the same as in the backup, so you can peek, play and restore from there too.
-
-- **Where it is**: in *Second copy of the backup*, in `9 Settings`, or with `anicli config set second_copy`. It can be a folder (`/mnt/d/Anime`; under WSL, also `D:\Anime`) or a folder of a remote (`other:Anime`). It isn't a part of the backup: it only gets what you copy there, and each device has its own.
-- **What is still to be copied**: the **2nd copy** section of the `D` window shows what isn't there yet, beginning with the anime you rated highest on MyAnimeList. `Space` marks, `c` copies the marked ones, `C` copies them all and `o` opens the second copy in the Remote tab. In the CLI, `anicli backup copy` without saying which also copies them all, in that order.
-- **Stopping and going on**: what is already there is skipped. On a disk, a container that was left halfway goes on from where it stopped, even days later; on a remote, just that one starts over. Copying everything may take days, so the other transfers go first, and the copy goes on after them.
-- **Each one is checked on its way**: the container is opened and read to its end. If a file is missing or cut, the transfer says which, while you can still do something about it. The MD5 of what arrived is compared with what the service says it has. What goes to a disk is read back from it, as old disks and cables fail without a word.
-- **Nothing is lost there**: what you delete from the backup stays in the second copy. If a container changed in the backup, the new one only takes the place of the old one once it is copied and checked, and only if the old one has nothing more. If it has, or if there is no telling, it stays, and the transfer says why; `t` in the window (`--replace` in the CLI) replaces it anyway. A damaged container is copied when there is no other there, as it may be all that is left of it, but never takes the place of another.
-- **From one Google Drive to another**: when the destination account can see the backup's folder, Google copies directly, without using your connection. But then nobody looks inside the container. `p` in the window (`--check` in the CLI) has everything pass through the device, to check it. If `v` later finds one of these copies damaged, the next one reads the original, as it may be the one that is like that.
-- **The space**: the window shows how much goes and whether it fits. What doesn't fit is left out, the transfer says what that was, and the others go on.
-- **Disks**:
-  - A disk that is off isn't taken for an empty one. If the second copy was there and the folder has nothing, the copy stops and asks whether the disk is on. If you did empty it, `C` and `Enter` (`--anew` in the CLI) copy everything again.
-  - FAT32 disks don't take files of more than 4 GiB, which nearly all the containers are. On exFAT or NTFS, they fit.
-  - Under WSL, a disk connected after Linux started doesn't show by itself. The error has the command that mounts it.
-- **If you need it one day**: to use the second copy as the backup, clear `second_copy` and put the folder into [Other backup remotes](#backup-on-several-remotes). From then on it is a remote like the others, and `m` [takes what is in it](#moving-to-another-remote) to a new account.
-
-### Checking what is stored
-
-`v` in the `C` window, or `anicli backup check`, reads containers to their end without keeping anything, and tells which are damaged and what they lack. From Google Drive, this downloads the whole container.
-
-- **What was already checked** and didn't change is skipped, which includes everything that passed through the device in a copy. So checking the whole backup (`anicli backup check`) can be done little by little. `--again` reads those too, beginning with what was read the longest ago. In the window, `v` reads again when all that you marked was already checked, and it says how long ago.
-- **The second copy**: `v` in the **2nd copy** section, or `anicli backup check --second --again`, reads all that is there and compares it with the backup, or with what it was when it was copied, if the original isn't there any more. Idle disks go bad little by little, so it is worth repeating now and then. What is damaged goes back to the list of what is still to be copied.
-- **What is damaged** shows with `✗` in the **2nd copy** section and at the end of `anicli backup`, until it is replaced.
-
-## Benchmarks
-
-```bash
-# Quick offline benchmark through the CLI
-./anicli bench --size-mb 32
-
-# Live benchmark (Anitsu + Google Drive, deletes its temporary file by itself)
-./anicli bench --live --file "Animes/Letra R/Re-Zero/ep01.mkv" --remote gdrive:Animes --apply
-
-# Benchmark of the rclone upload only, with a sample of your choice
-./anicli bench --live --skip-offline --upload-mb 64 --remote gdrive:Animes
-
-# Detailed Go microbenchmarks
-go test -run='^$' -bench=. -benchmem ./benchmarks/...
-
-# Covers in the TUI: decoding + reducing a poster and drawing it in half blocks/blocks,
-# and encoding it as a picture (BenchmarkGraphic*: Sixel, iTerm2 and Kitty, panel and V viewer)
-go test -run='^$' -bench=. -benchmem ./internal/termimg/
-```
+| `1`–`9` | Browse, Search, Catalog, MAL, Lists, Remote, Local, Transfers, Settings |
+| `Enter` / `Bksp` | Open / go back |
+| `Space` / `e` | Mark an item / see what is marked |
+| `/` / `f` | Search / filter |
+| `P` / `W` | Watch / continue watching |
+| `d` / `s` | Download / send to the backup |
+| `M` / `F` | Merge / compare releases |
+| `D` | Backup status |
+| `B` | Library for the phone and TV |
+| `I` | All about the item, with the synopsis |
+| `Ctrl+P` | Find any action by name |
+| `?` | All the keys of the current tab |
+
+The mouse and touch work too. The guide has the [whole list](docs/guide.md#tui-main-shortcuts).
+
+## Language
+
+For Portuguese, change *Language* in `9 Settings`, or run `anicli config set language pt`. [More about it](docs/guide.md#language).
 
 ## Tests
 
@@ -710,4 +84,4 @@ go test -run='^$' -bench=. -benchmem ./internal/termimg/
 go vet ./... && go test -race -timeout 30m ./...
 ```
 
-Those of `internal/archive` use the real `rclone` and take about 10 minutes, which is when Go gives up without the `-timeout`. They expect aniCLI in English: run them without `ANICLI_LANG`.
+They expect `ANICLI_LANG` to be unset, and those of `internal/archive` take about 10 minutes.

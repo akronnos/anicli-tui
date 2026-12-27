@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-aniCLI is a Go CLI and TUI for anime sources (Anitsu Cloud, World Cloud, Nyaa, AnimeTosho). It downloads, plays, merges and serves what they have, and keeps an encrypted backup on rclone remotes, mostly Google Drive. It must work on narrow phone terminals (Termux, 9:20). `README.md` describes every feature, command and key: read its section before changing a feature, and keep it up to date. `anigui-rust/` is a reference copy, ignored by git: don't touch it.
+aniCLI is a Go CLI and TUI for anime sources (Anitsu Cloud, World Cloud, Nyaa, AnimeTosho). It downloads, plays, merges and serves what they have, and keeps an encrypted backup on rclone remotes, mostly Google Drive. It must work on narrow phone terminals (Termux, 9:20). `docs/guide.md` describes every feature, command and key: read its section before changing a feature, and keep it up to date. `README.md` is only a short introduction: keep it that way. `anigui-rust/` is a reference copy, ignored by git: don't touch it.
 
 ## Commands
 
