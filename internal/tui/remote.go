@@ -47,7 +47,8 @@ type peekRow struct {
 	Path      string // folder prefix (for IsDir) or full archive entry path
 	Label     string // display name
 	Size      int64
-	FileCount int // populated for folder headers
+	FileCount int   // populated for folder headers
+	Alike     alike // what its name has in common with those beside it
 }
 
 func newRemoteInputs() (pathIn, peekPassIn, peekFilterIn, restDestIn, restPassIn textinput.Model) {
@@ -304,6 +305,7 @@ func (m *Model) startRemotePeek(password string) tea.Cmd {
 
 func (m *Model) rebuildPeekRows() {
 	defer m.findPeekAlbums()
+	defer m.markAlike()
 	m.peekRows = nil
 	if m.peekIndex == nil {
 		return
@@ -1589,10 +1591,10 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 			}
 			var text string
 			if row.IsDir {
-				text = fmt.Sprintf("▸ %s (%d·%s)", row.Label, row.FileCount, sizeStr)
+				text = "▸ " + shortFolder(row.Label, fmt.Sprintf(" (%d·%s)", row.FileCount, sizeStr), row.Alike, max(8, innerW-6))
 			} else {
 				nameMax := max(8, innerW-len(sizeStr)-7-ansi.StringWidth(seen))
-				text = fmt.Sprintf("%s · %s", truncW(name, nameMax), sizeStr)
+				text = fmt.Sprintf("%s · %s", shortName(name, row.Alike, nameMax), sizeStr)
 			}
 
 			if focused {
