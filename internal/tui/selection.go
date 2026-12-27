@@ -648,8 +648,8 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 		lines = append(lines, styleMuted.Render("Nenhum item selecionado."))
 		lines = append(lines, styleDim.Render("Use Espaço nas abas ou aperte '+' aqui."))
 	} else {
-		display := func(p string) (badge, name, detail string) {
-			badge, name, detail = paths.FormatTargetDisplay(p)
+		display := func(p string) (badge, name, where string) {
+			badge, name, _ = paths.FormatTargetDisplay(p)
 			if cached := m.nyaaTitleCache[p]; cached != "" && isTorrentBadge(badge) {
 				name = cached
 			}
@@ -657,23 +657,17 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 			if badge == "[Anitsu]" {
 				name = strings.TrimPrefix(name, "[Anitsu] ")
 			}
-			return badge, name, detail
+			return badge, name, folderOfTarget(p)
 		}
-		names := make([]string, len(items))
+		names, folders := make([]string, len(items)), make([]string, len(items))
 		for i, p := range items {
-			_, names[i], _ = display(p)
+			_, names[i], folders[i] = display(p)
 		}
-		likes := alikePaths(names)
+		likes, foldersLike := alikePaths(names), alikePaths(folders)
 		for i, p := range items {
 			focused := !m.selAddMode && i == m.selCur
 			pt := paths.ParseTarget(p)
-			badge, name, detail := display(p)
-			originDetail := detail
-			if pt.DestOverride != "" {
-				if idx := strings.Index(originDetail, " -> "); idx >= 0 {
-					originDetail = originDetail[:idx]
-				}
-			}
+			badge, name, where := display(p)
 			sizeTag := ""
 			if cs, ok := m.folderSizes[strings.Trim(p, "/")]; ok && cs.Bytes > 0 {
 				sizeTag = " · " + transfer.FormatBytes(cs.Bytes)
@@ -685,8 +679,8 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 				for _, wl := range wrapName(numPrefix+name+sizeTag, rowW) {
 					lines = append(lines, styleAccent.Render("┃ ")+styleRowFocused.Width(rowW).Render(wl))
 				}
-				if originDetail != "" && originDetail != name {
-					for _, dl := range capLines(wrapName(originDetail, max(8, rowW-2)), 2, max(8, rowW-2)) {
+				if where != "" {
+					for _, dl := range pathLines("", where, max(8, rowW-2)) {
 						lines = append(lines, styleAccent.Render("┃ ")+styleRowFocusedMuted.Width(rowW).Render("  "+dl))
 					}
 				}
@@ -698,8 +692,8 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 				lastLine = len(lines) - 1
 			} else {
 				lines = append(lines, "  "+styleRowNormal.Render(truncW(numPrefix+shortName(name, likes[i], innerW-2-ansi.StringWidth(numPrefix))+sizeTag, innerW-2)))
-				if originDetail != "" && originDetail != name {
-					lines = append(lines, "  "+styleDim.Render("  "+truncLeft(originDetail, max(8, innerW-4))))
+				if where != "" {
+					lines = append(lines, "  "+styleDim.Render("  "+shortName(where, foldersLike[i], max(8, innerW-4))))
 				}
 				if pt.DestOverride != "" {
 					lines = append(lines, "  "+styleGreen.Render("  ↳ "+truncLeft(pt.DestOverride, max(8, innerW-6))))
@@ -720,6 +714,31 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 		footer = "[Enter] Adicionar · [Esc] Cancelar"
 	}
 	return m.renderListModal(w, h, boxW, title, lines, footer, inView{first: focusLine, last: max(focusLine, lastLine)})
+}
+
+// folderOfTarget is where a selected item comes from, as its name is told with
+// it: the folder it is in, with the container or torrent if it is in one. A
+// whole torrent has its link, and a new folder its path.
+func folderOfTarget(raw string) string {
+	pt := paths.ParseTarget(raw)
+	_, _, at := paths.FormatTargetDisplay(raw)
+	if pt.DestOverride != "" { // it has a line of its own
+		at = strings.TrimSuffix(at, " -> "+pt.DestOverride)
+	}
+	if pt.Kind == paths.TargetDir || pt.Kind == paths.TargetNyaa && pt.InnerPath == "" {
+		return at
+	}
+	at = strings.TrimRight(at, "/")
+	slash, inside := strings.LastIndex(at, "/"), strings.LastIndex(at, " › ")
+	switch {
+	case inside > slash:
+		return at[:inside]
+	case slash > 0:
+		return at[:slash]
+	case slash == 0:
+		return "/"
+	}
+	return at[:strings.Index(at, ":")+1] // the top of a remote, or of the cloud
 }
 
 // isTorrentBadge reports whether a selection badge marks a torrent target.

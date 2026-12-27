@@ -116,11 +116,14 @@ func wrapName(s string, w int) []string {
 
 // folderLines tells in at most two lines which folder a list is of. If there is
 // no room for all of its path, the folders it is in give way to its own name.
-func folderLines(dir string, w int) []string {
-	lines := wrapName("◂ /"+dir, w)
-	for len(lines) > 2 && strings.Contains(dir, "/") {
-		_, dir, _ = strings.Cut(dir, "/")
-		lines = wrapName("◂ …/"+dir, w)
+func folderLines(dir string, w int) []string { return pathLines("◂ ", "/"+dir, w) }
+
+// pathLines is folderLines for any path, after a mark.
+func pathLines(mark, p string, w int) []string {
+	lines := wrapName(mark+p, w)
+	for len(lines) > 2 && strings.Contains(p, "/") {
+		_, p, _ = strings.Cut(p, "/")
+		lines = wrapName(mark+"…/"+p, w)
 	}
 	return capLines(lines, 2, w)
 }

@@ -25,7 +25,7 @@ const leastAlike = 4
 
 // alikeStarts compares the names of a folder.
 func alikeStarts(names []string) map[string]alike {
-	names = slices.Sorted(slices.Values(names))
+	names = slices.Compact(slices.Sorted(slices.Values(names)))
 	out := make(map[string]alike, len(names))
 	for i := 1; i < len(names); i++ {
 		a, b := names[i-1], names[i]

@@ -11,6 +11,7 @@ import (
 	"anicli-tui/internal/anitsu/anitsutest"
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
 )
 
@@ -31,7 +32,7 @@ func TestAlikeStarts(t *testing.T) {
 		{[]string{"魔法使いの夜第01話.mkv", "魔法使いの夜第02話.mkv"}, "01話.mkv|02話.mkv"},
 		{[]string{"1-01 A.mp3", "1-02 B.mp3"}, "1-01 A.mp3|1-02 B.mp3"}, // too little to leave out
 		{[]string{"Alone in its folder.mkv"}, "Alone in its folder.mkv"},
-		{[]string{"Same.mkv", "Same.mkv"}, "Same.mkv|Same.mkv"},
+		{[]string{"Show - 01.mkv", "Show - 01.mkv"}, "Show - 01.mkv|Show - 01.mkv"}, // from two folders
 		// Two seasons in a folder each have their own.
 		{[]string{"Show A - 01", "Show A - 02", "Show A - 03", "Other - 01", "Other - 02", "Other - 03"}, "01|02|03|01|02|03"},
 	} {
@@ -168,6 +169,59 @@ func TestAlikePaths(t *testing.T) {
 	}
 	if got := alikePaths([]string{"Show - 01.mkv", "Show - 02.mkv", "", "", "", "", ""}); got[1].start != 7 {
 		t.Errorf("what isn't a file counts as one: %v", got)
+	}
+}
+
+func TestFolderOfTarget(t *testing.T) {
+	for raw, want := range map[string]string{
+		"Animes/Letra A/Ano/01.mkv":            "Animes/Letra A/Ano",
+		"Animes/Letra A/Ano/":                  "Animes/Letra A",
+		paths.FormatDirTarget("Ano/Extras"):    "Nova pasta -> Ano/Extras",
+		"Animes":                               "",
+		"Animes/Ano/01.mkv => X/Y":             "Animes/Ano",
+		paths.FormatLocalTarget("/home/x/Ano"): "/home/x",
+		paths.FormatLocalTarget("/Ano"):        "/",
+		paths.FormatRemotePartialTarget("gdrive:A/Ano.tar.enc", "Ano/S1/01.mkv"): "Ano.tar.enc › Ano/S1",
+		paths.FormatRemotePartialTarget("gdrive:A/Ano.tar.enc", "Ano"):           "Ano.tar.enc",
+		paths.FormatRemotePartialTarget("gdrive:A/Ano.tar.enc", ""):              "gdrive:A",
+		paths.FormatRemotePartialTarget("gdrive:Ano.tar.enc", ""):                "gdrive:",
+		"nyaa:https://nyaa.si/view/12":                                           "https://nyaa.si/view/12",
+		paths.FormatNyaaTarget("https://nyaa.si/view/12", "S1/01.mkv"):           "12 › S1",
+	} {
+		if got := folderOfTarget(raw); got != want {
+			t.Errorf("%q is in %q, want %q", raw, got, want)
+		}
+	}
+}
+
+// Under each name of the selection is the folder it is in, not its end again.
+func TestSelectionTellsFolders(t *testing.T) {
+	m := muxTestModel(t, 42, 37)
+	const cont = "gdrive:Animes/Clannad.tar.enc"
+	for _, p := range []string{
+		"Clannad/[2008] After Story/[Grupo] Clannad After Story [BD 1080p HEVC FLAC]/[Grupo] Clannad After Story - 01 [BD 1080p HEVC FLAC] [8D0E04A1].mkv",
+		"Clannad/[2008] After Story/[Grupo] Clannad After Story [BD 1080p HEVC FLAC]/[Grupo] Clannad After Story - 02 [BD 1080p HEVC FLAC] [8D0E04A2].mkv",
+		"Clannad/OST/Album de nome longo que não cabe/CD 02/01 - Uma.mp3",
+	} {
+		m.selected[paths.FormatRemotePartialTarget(cont, p)] = true
+	}
+	m.openSelectionModal()
+	view := func(cur int) string {
+		m.selCur = cur
+		v := ansi.Strip(m.View())
+		assertFits(t, v, 42, 37, "selection")
+		return v
+	}
+	last := view(2)
+	if n := strings.Count(last, "[Grupo] Clannad After Story [BD…"); n != 2 || strings.Contains(last, "8D0E04A") {
+		t.Errorf("the folder of the episodes is there %d times, or the end of their names:\n%s", n, last)
+	}
+	first := view(0)
+	if !strings.Contains(first, "que não cabe/CD 02 ") || strings.Count(first, "8D0E04A1") != 1 {
+		t.Errorf("no folder under a song, or a name twice:\n%s", first)
+	}
+	if flat := strings.Join(strings.Fields(strings.NewReplacer("│", "", "┃", "", "▌", "").Replace(first)), " "); !strings.Contains(flat, "…/[Grupo] Clannad After Story [BD 1080p HEVC FLAC] 2.") {
+		t.Errorf("the folder of the row in focus isn't whole:\n%s", first)
 	}
 }
 
