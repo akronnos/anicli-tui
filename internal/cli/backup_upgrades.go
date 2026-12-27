@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/backup"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mal"
@@ -36,6 +39,8 @@ and that could change the verdict, the start of one episode is read, once. "anic
 compare" with yours and one of the releases tells the tracks of each. SeaDex looks at the
 picture and at the English subtitles, not at Portuguese ones: "anicli mux" joins the
 picture of one with the audio and subtitles of the other.
+
+What came out since you last saw them is marked as new, and comes first.
 
 SeaDex and AniList are only sent the numbers of the anime. What they answer is kept for 3
 days; --refresh asks again.`),
@@ -86,13 +91,20 @@ days; --refresh asks again.`),
 					i18n.Fprintf(cmd.ErrOrStderr(), "Warning: %v\n", err)
 				}
 			}
+			store := releases.Open()
+			if err := store.MarkNew(found); err != nil {
+				return err
+			}
 			if asJSON {
 				enc := json.NewEncoder(cmd.OutOrStdout())
 				enc.SetIndent("", "  ")
-				return enc.Encode(upgradesJSON(found))
+				if err := enc.Encode(upgradesJSON(found)); err != nil {
+					return err
+				}
+			} else {
+				printUpgrades(cmd.OutOrStdout(), found)
 			}
-			printUpgrades(cmd.OutOrStdout(), found)
-			return nil
+			return store.SawBetter(found)
 		},
 	}
 	cmd.Flags().BoolVar(&refresh, "refresh", false, i18n.T("Ask SeaDex again, even if it was asked a short time ago"))
@@ -100,6 +112,50 @@ days; --refresh asks again.`),
 	cmd.Flags().BoolVar(&askPass, "ask-password", false, i18n.T("Ask for the password"))
 	cmd.Flags().BoolVar(&stdinPass, "password-stdin", false, i18n.T("Read the password from the first line of stdin"))
 	return cmd
+}
+
+// checkBetter tells what SeaDex got since the last time that is clearly better
+// than what the backup has, as it was read last.
+func checkBetter(ctx context.Context, out io.Writer) error {
+	settings, err := config.Load()
+	if err != nil {
+		return err
+	}
+	archive.SetBackupRemotes(settings.Remotes())
+	cs := backup.Known()
+	if len(cs) == 0 {
+		return nil
+	}
+	status := newStatusLine(os.Stderr)
+	defer status.Clear()
+	if status.tty {
+		status.Set(i18n.T("Asking SeaDex for the best releases…"))
+	}
+	list, err := statsList(ctx)
+	if err != nil && !errors.Is(err, mal.ErrNoSession) { // it tells what was dropped
+		return i18n.Errorf("your MyAnimeList list didn't come: %w", err)
+	}
+	archive.EnableRemoteListDaemon(true) // stopped by Execute, with the serve pool
+	_, news, err := releases.Open().CheckBetter(ctx, backup.Identify(ctx, cs, matchingEntries(ctx, false), false).Report(list, nil), releases.LookOptions{
+		Password: cmp.Or(os.Getenv(config.EnvPasswordVar), settings.DefaultPassword), RcloneBin: settings.RcloneBin, RcloneFlags: settings.RcloneFlags, FFmpegBin: settings.FFmpegBin,
+	})
+	status.Clear()
+	for _, up := range news {
+		i18n.Fprintf(out, "Better release: %s\n", up.Group.Name())
+		fmt.Fprintf(out, "  %s\n", up.Gain())
+		for _, r := range up.To {
+			if r.New {
+				fmt.Fprintf(out, "  %s\n  anicli download %q\n", r.Label(), r.Target)
+			}
+		}
+	}
+	if len(news) > 0 {
+		sound(i18n.F("Better release: %s", news[0].Group.Name()), news[0].To[0].Label())
+	}
+	if err != nil {
+		return i18n.Errorf("couldn't look for better releases: %w", err)
+	}
+	return nil
 }
 
 func printUpgrades(w io.Writer, u *releases.Upgrades) {
@@ -114,6 +170,9 @@ func printUpgrades(w io.Writer, u *releases.Upgrades) {
 			line := r.Label()
 			if why := r.Flaws(); len(why) > 0 {
 				line += " (" + strings.Join(why, ", ") + ")"
+			}
+			if r.New {
+				line += i18n.T(" · new")
 			}
 			fmt.Fprintf(w, "  %s\n    %s\n", line, r.Target)
 		}
@@ -133,6 +192,7 @@ type upgradeReleaseJSON struct {
 	Tags   []string `json:"tags,omitempty"`
 	Target string   `json:"target"`
 	Size   int64    `json:"size"`
+	New    bool     `json:"new,omitempty"` // since they were last shown
 }
 
 type upgradeJSON struct {
@@ -149,7 +209,7 @@ func upgradesJSON(u *releases.Upgrades) any {
 	for _, up := range u.List {
 		j := upgradeJSON{Title: up.Group.Name(), MALID: up.Group.MALID, Score: up.Score, Target: up.Own.Target(), Mine: up.Mine}
 		for _, r := range up.To {
-			j.Releases = append(j.Releases, upgradeReleaseJSON{r.Made, r.Group, r.Best, r.Tags, r.Target, r.Total})
+			j.Releases = append(j.Releases, upgradeReleaseJSON{r.Made, r.Group, r.Best, r.Tags, r.Target, r.Total, r.New})
 		}
 		list = append(list, j)
 	}

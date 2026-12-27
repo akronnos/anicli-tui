@@ -58,6 +58,12 @@ type inside struct {
 	file      backup.File
 }
 
+// doubt is a file to read for the verdict about a season.
+type doubt struct {
+	mal int64
+	inside
+}
+
 const (
 	headSize   = 128 << 10 // where Matroska tells its tracks
 	lookAtOnce = 3         // containers: each may be an rclone
@@ -78,6 +84,8 @@ type LookOptions struct {
 	FFmpegBin   string
 	// On is told how many files were read, of how many.
 	On func(done, total int)
+
+	only map[int64]bool // seasons, by MAL number; nil is all
 }
 
 // Unsure is how many seasons could be better than what their names tell, or
@@ -113,8 +121,8 @@ func LookInside(ctx context.Context, r *backup.Report, u *Upgrades, opts LookOpt
 	for ctx.Err() == nil {
 		// Of a season in several versions, the next best may be unsure too.
 		todo := make(map[string][]backup.File)
-		for _, in := range u.unsure {
-			if !tried[in] {
+		for _, d := range u.unsure {
+			if in := d.inside; !tried[in] && (opts.only == nil || opts.only[d.mal]) {
 				tried[in] = true
 				total++
 				todo[in.container] = append(todo[in.container], in.file)

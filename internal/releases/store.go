@@ -111,6 +111,9 @@ func New(file string) *Store {
 
 type stored struct {
 	Waits []Wait `json:"waits"`
+	// Better has, by the MAL number of each season of the backup that was held
+	// against SeaDex, the releases there that aren't news to the user.
+	Better map[int64][]string `json:"better,omitempty"`
 }
 
 func decode(data []byte) (in stored, err error) {
@@ -128,6 +131,10 @@ func (l *stored) encode() ([]byte, error) {
 		l.Waits[i].tidy()
 	}
 	slices.SortFunc(l.Waits, func(a, b Wait) int { return strings.Compare(a.ID, b.ID) })
+	for id, keys := range l.Better {
+		slices.Sort(keys)
+		l.Better[id] = slices.Compact(keys)
+	}
 	return json.MarshalIndent(l, "", " ")
 }
 
@@ -175,7 +182,7 @@ func (s *Store) update(change func(l *stored) error) error {
 		return err
 	}
 	after, err := l.encode()
-	if err != nil || bytes.Equal(before, after) || before == nil && len(l.Waits) == 0 {
+	if err != nil || bytes.Equal(before, after) || before == nil && len(l.Waits)+len(l.Better) == 0 {
 		return err
 	}
 	return config.WriteFileSecure(s.path, after)
@@ -380,12 +387,12 @@ func keyOf(hash string) string { return strings.ToLower(hash[:min(20, len(hash))
 
 // The app sync carries what the user decided from one device to the others:
 // what is waited for, what isn't any more, and which releases they were
-// shown. What the sites said stays, as each device asks by itself.
+// shown, also of those better than what the backup has. What the sites said stays, as each device asks by itself.
 
 // Export gives what this device knows, nil when there is nothing.
 func (s *Store) Export() ([]byte, error) {
 	l, _, err := s.read()
-	if err != nil || len(l.Waits) == 0 {
+	if err != nil || len(l.Waits)+len(l.Better) == 0 {
 		return nil, err
 	}
 	l.toShare()
@@ -432,6 +439,9 @@ func (l *stored) takeIn(in stored) {
 		} else if w.ID != "" {
 			l.Waits = append(l.Waits, w)
 		}
+	}
+	for id, keys := range in.Better {
+		l.know(id, keys...)
 	}
 }
 

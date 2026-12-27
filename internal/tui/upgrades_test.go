@@ -2,17 +2,22 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"anicli-tui/internal/backup"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/compare"
+	"anicli-tui/internal/config"
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/releases"
@@ -47,7 +52,29 @@ func upgradesModel(t *testing.T, w, h int, has ...seadex.Entry) (*Model, *seadex
 		return poorBackup(), "", nil
 	}
 	knowsKON(m)
+	m.releases.store = releases.New(filepath.Join(t.TempDir(), "releases.json"))
 	return m, seadextest.Serve(t, has...)
+}
+
+// seaDexLater has SeaDex be asked again about everything.
+func seaDexLater(t *testing.T) {
+	t.Helper()
+	file := filepath.Join(config.CacheDir(), "seadex.json")
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := map[string]map[string]any{}
+	if err := json.Unmarshal(raw, &known); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range known {
+		k["at"] = time.Now().Add(-100 * time.Hour)
+	}
+	raw, _ = json.Marshal(known)
+	if err := os.WriteFile(file, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // knowsKON puts K-ON! into the catalog and on the user's list.
@@ -321,6 +348,114 @@ func TestBackupUpgradesLooksInside(t *testing.T) {
 	}
 }
 
+// What SeaDex gets is told once, and stays marked until it is seen.
+func TestBetterReleasesAreTold(t *testing.T) {
+	kon, third := seaDexHas(5680, "koala", 13), seaDexHas(54857, "smol", 16)
+	m, srv := upgradesModel(t, 60, 40, kon)
+	var sounds []string
+	m.sound = func(title, text string) { sounds = append(sounds, title+"|"+text) }
+	now := time.Now()
+	tick := func() { // some hours later
+		t.Helper()
+		now = now.Add(releases.BetterEvery + time.Minute)
+		cmd := m.betterTick(now)
+		if cmd == nil {
+			t.Fatal("it doesn't look")
+		}
+		m.statusMsg = ""
+		follow(m, cmd)
+	}
+	if m.betterTick(now) != nil {
+		t.Fatal("looks before it knows of a backup")
+	}
+	follow(m, keys(m, "D"))
+	keys(m, "esc")
+	if m.betterTick(now) != nil {
+		t.Fatal("looks before the user's list came")
+	}
+	m.Update(msgMALInitDone{err: mal.ErrNoSession})
+
+	// What is there at first isn't news.
+	tick()
+	if n := len(srv.Asked()); n != 1 || m.statusMsg != "" || m.backup.ups.news != 0 || len(sounds) != 0 || len(m.backup.ups.found.List) != 1 {
+		t.Fatalf("asked %d times, says %q, %d new, sounds %q", n, m.statusMsg, m.backup.ups.news, sounds)
+	}
+	if m.betterTick(time.Now().Add(time.Hour)) != nil {
+		t.Error("looks again too soon")
+	}
+	m.settings.ReleaseChecks = false
+	if m.betterTick(now.Add(100*time.Hour)) != nil {
+		t.Error("looks though that is off")
+	}
+	m.settings.ReleaseChecks = true
+
+	// Then come two, of one season each.
+	kon.Releases = append(kon.Releases, seaDexHas(5680, "newer", 13).Releases...)
+	seadextest.Serve(t, kon, third)
+	seaDexLater(t)
+	tick()
+	wantOnScreen(t, m, "2 seasons in the backup have a better release now · D shows it", " 2 better ")
+	if len(sounds) != 1 || sounds[0] != "2 seasons in the backup have a better release now|K-ON!, Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season" {
+		t.Errorf("sounds %q", sounds)
+	}
+	// Told once, and the mark stays, also when aniCLI is opened again.
+	m.backup.ups = upgradesState{}
+	tick()
+	if m.statusMsg != "" || len(sounds) != 1 || m.backup.ups.news != 2 {
+		t.Errorf("says %q, sounds %q, %d new", m.statusMsg, sounds, m.backup.ups.news)
+	}
+	_ = m.View()
+	m.backup.section, m.backup.picked = backupCopies, true
+	_, cmd := m.Update(tea.MouseMsg{X: m.frame.upsBadge[0], Y: 0, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	follow(m, cmd)
+	wantOnScreen(t, m, "› Upgrades 2", "› K-ON! · new", "★ newer · 1080p HEVC · 13.0 GiB · new", "★ koala · 1080p HEVC · 13.0 GiB", "3rd Season · new")
+	if s := screen(m); strings.Contains(s, " better ") && m.backup.ups.news != 0 || strings.Contains(s, "koala · 1080p HEVC · 13.0 GiB · new") {
+		t.Errorf("%d new:\n%s", m.backup.ups.news, s)
+	}
+	// They stay marked while the window is open, whatever is worked out again.
+	follow(m, keys(m, "r"))
+	follow(m, m.backupTick())
+	wantOnScreen(t, m, "› K-ON! · new", "3rd Season · new")
+	keys(m, "esc")
+	follow(m, keys(m, "D"))
+	wantOnScreen(t, m, "› Upgrades 2", "› K-ON!")
+	if s := screen(m); strings.Contains(s, "new") && strings.Contains(s, "· new") {
+		t.Errorf("they were seen:\n%s", s)
+	}
+	m.backup.ups = upgradesState{}
+	keys(m, "esc")
+	if tick(); m.backup.ups.news != 0 {
+		t.Error("they are new once more")
+	}
+
+	// With the section on screen, it doesn't say where they are.
+	follow(m, keys(m, "D"))
+	toUpgrades(m)
+	third.Releases = append(third.Releases, seaDexHas(54857, "newest", 16).Releases...)
+	srv = seadextest.Serve(t, kon, third)
+	seaDexLater(t)
+	tick()
+	if m.statusMsg != "Better release: Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season" || m.backup.ups.news != 0 || sounds[len(sounds)-1] != m.statusMsg+"|★ newest · 1080p HEVC · 16.0 GiB" {
+		t.Errorf("says %q, sounds %q, %d new", m.statusMsg, sounds, m.backup.ups.news)
+	}
+	wantOnScreen(t, m, "3rd Season · new", "★ newest · 1080p HEVC · 16.0 GiB · new")
+
+	// Without an answer it says nothing, but to who opens the section, and
+	// looks again sooner.
+	keys(m, "esc")
+	srv.Fail(true)
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	m.backup.ups = upgradesState{}
+	tick()
+	if m.statusMsg != "" || m.backup.ups.found != nil || m.backup.ups.busy || m.betterTick(time.Now().Add(releases.BetterAgain+time.Minute)) == nil {
+		t.Errorf("says %q", m.statusMsg)
+	}
+	m.backup.ups.busy = false
+	follow(m, keys(m, "D"))
+	toUpgrades(m)
+	wantOnScreen(t, m, "Couldn't look for better releases: SeaDex: HTTP 502")
+}
+
 // upgradesOnScreen shows long ones, for the narrow screens.
 func upgradesOnScreen(t *testing.T, m *Model) {
 	openTestBackup(t, m, backupUpgrades)
@@ -336,6 +471,7 @@ func upgradesOnScreen(t *testing.T, m *Model) {
 	if m.backup.ups.found == nil || len(m.backup.ups.found.List) != 2 {
 		t.Fatalf("%d of %d, %s", len(m.backup.ups.found.List), len(m.backup.inv.Containers), m.backup.ups.found.Summary())
 	}
+	m.backup.ups.fresh = map[string]bool{"nyaa:https://nyaa.si/view/koala": true, "nyaa:https://nyaa.si/view/LostYears-And-Friends-Of-Theirs": true}
 	m.backup.ups.err = "Couldn't look for better releases: SeaDex: HTTP 502"
 	m.backup.ups.lookErr = "12 " + i18n.T("files couldn't be read, and go by their names") + ": another password, or the file is incomplete"
 }

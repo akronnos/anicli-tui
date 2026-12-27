@@ -12,11 +12,15 @@ import (
 	"testing"
 	"time"
 
+	"anicli-tui/internal/archive"
 	"anicli-tui/internal/backup"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/releases"
 	"anicli-tui/internal/releases/releasestest"
+	"anicli-tui/internal/seadex"
+	"anicli-tui/internal/seadex/seadextest"
+	"anicli-tui/internal/seasons/seasonstest"
 )
 
 func TestReleasesSuggest(t *testing.T) {
@@ -88,6 +92,87 @@ func TestReleasesSuggest(t *testing.T) {
 	if out != "[]\n" {
 		t.Errorf("%q", out)
 	}
+}
+
+// What SeaDex gets for the backup is told with what is waited for, once.
+func TestReleasesCheckTellsOfBetterOnes(t *testing.T) {
+	r := newRelCLI(t)
+	const third = "Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season"
+	entry := catalog.Entry{ID: 9, MALID: 31240, Name: "Re-Zero kara Hajimeru Isekai Seikatsu", Path: "Animes/Letra R", Title: "Re:ZERO", AltTitles: []string{"Re:Zero kara Hajimeru Isekai Seikatsu"}}
+	if err := catalog.SaveCache([]catalog.Entry{entry}); err != nil {
+		t.Fatal(err)
+	}
+	status, listErr := mal.StatusCompleted, error(nil)
+	old := statsList
+	statsList = func(context.Context) ([]mal.MatchedAnime, error) {
+		return []mal.MatchedAnime{{AnitsuEntry: &entry, MatchKind: mal.MatchTitle, Item: mal.UserAnimeItem{
+			Node:       mal.AnimeNode{ID: 54857, Title: third, NumEpisodes: 16, MediaType: "tv", StartSeason: mal.StartSeason{Year: 2024}, Airing: mal.AiringFinished},
+			ListStatus: mal.ListStatus{Status: status, Score: 9}}}}, listErr
+	}
+	t.Cleanup(func() { statsList = old; archive.EnableRemoteListDaemon(false) })
+	has := func(groups ...string) *seadextest.Server {
+		e := seadex.Entry{AniList: seasonstest.AniList(54857)}
+		for i, g := range groups {
+			rel := seadex.Release{Group: g, Best: i == 0, Tracker: "Nyaa", URL: fmt.Sprint("https://nyaa.si/view/", i+1), Hash: strings.Repeat("ab", 20)}
+			for _, f := range numbered("Re.Zero.S03E%02d.1080p.BluRay.x265.mkv", 16) {
+				rel.Files = append(rel.Files, seadex.File{Name: f, Size: 1 << 30})
+			}
+			e.Releases = append(e.Releases, rel)
+		}
+		return seadextest.Serve(t, e)
+	}
+	later := func() { // SeaDex is asked again
+		file := filepath.Join(os.Getenv("ANICLI_CACHE_DIR"), "seadex.json")
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		year := fmt.Sprintf(`"at":"%d-`, time.Now().UTC().Year())
+		if !strings.Contains(string(raw), year) {
+			year = fmt.Sprintf(`"at":"%d-`, time.Now().Year())
+		}
+		if err := os.WriteFile(file, []byte(strings.ReplaceAll(string(raw), year, `"at":"2020-`)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	srv := has("koala")
+	if r.says("", "check"); len(srv.Asked()) != 0 {
+		t.Error("asked for a backup that isn't there")
+	}
+	files := []backup.File{}
+	for i := 1; i <= 16; i++ {
+		files = append(files, backup.File{Path: fmt.Sprintf("Re-Zero kara Hajimeru Isekai Seikatsu/[2024] Re Zero kara Hajimeru Isekai Seikatsu 3rd Season/[X] Re Zero S3 - %02d [BD 720p x265].mkv", i), Size: 400 << 20})
+	}
+	raw, _ := json.Marshal(map[string]any{"gdrive:RZ3.tar.enc": map[string]any{"sign": "x", "name": "RZ3.tar.enc", "size": 6 << 30, "files": files}})
+	if err := os.WriteFile(filepath.Join(os.Getenv("ANICLI_CACHE_DIR"), "backup.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r.says("", "check"); len(srv.Asked()) != 1 {
+		t.Error("the first look")
+	}
+
+	has("koala", "newer")
+	later()
+	// Without the list, what was dropped isn't known. Nothing is missed.
+	listErr = errors.New("MAL is down")
+	r.run("your MyAnimeList list didn't come: MAL is down", "", "check")
+	listErr, status = nil, mal.StatusDropped
+	r.says("", "check")
+	status = mal.StatusCompleted
+	r.says("[]\n", "check", "--json") // which is about what is waited for
+	if len(r.rang) != 0 {
+		t.Errorf("rang %q", r.rang)
+	}
+	r.says("Better release: "+third+"\n  720p → 1080p · 400.0 MiB → 1.0 GiB per ep.\n  newer · 1080p HEVC · 16.0 GiB\n  anicli download \"nyaa:https://nyaa.si/view/2\"\n", "check")
+	r.says("", "check")
+	if len(r.rang) != 1 || r.rang[0] != "Better release: "+third {
+		t.Errorf("rang %q", r.rang)
+	}
+	srv = has("koala", "newer")
+	later()
+	srv.Fail(true)
+	r.run("couldn't look for better releases: SeaDex: HTTP 502", "", "check")
 }
 
 // Of several, each is told about.

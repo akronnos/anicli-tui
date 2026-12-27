@@ -37,6 +37,7 @@ type frameInfo struct {
 	selBadge   [2]int // header "● N" chip x-range (x1 == 0: none)
 	muxBadge   [2]int // header "mux" chip x-range (x1 == 0: none)
 	relBadge   [2]int // header "out" chip x-range (x1 == 0: none)
+	upsBadge   [2]int // header "better" chip x-range (x1 == 0: none)
 	miniY      int
 	footerY    int
 	footerHits []hitZone
@@ -262,6 +263,16 @@ func (m *Model) viewHeader(w int) string {
 		chip := styleBadgeSel.Render(label)
 		left += bar.Render(" ") + chip
 		m.frame.relBadge = [2]int{x0, x0 + ansi.StringWidth(chip)}
+	}
+	if n := m.backup.ups.news; n > 0 { // better releases than what is in the backup came out
+		x0 := ansi.StringWidth(left) + 1
+		label := i18n.T(" better ##release")
+		if n > 1 {
+			label = i18n.F(" %d better ##releases", n)
+		}
+		chip := styleBadgeSel.Render(label)
+		left += bar.Render(" ") + chip
+		m.frame.upsBadge = [2]int{x0, x0 + ansi.StringWidth(chip)}
 	}
 
 	user := strings.TrimSpace(m.userName)

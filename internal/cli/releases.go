@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -188,8 +189,10 @@ func newReleasesCmd() *cobra.Command {
 		Use:   i18n.T("check [n|name]"),
 		Short: i18n.T("Look now for what is out, and tell what is new"),
 		Long: i18n.T(`Looks now, on Nyaa and AnimeTosho, for what you are waiting for, and tells what came out
-since the last time, with a sound (in Termux, a notification). With no news it writes
-nothing to its output: good for cron, or for Termux's scheduler.`),
+since the last time, with a sound (in Termux, a notification). Without a name, it also
+tells what SeaDex got that is clearly better than what is in the backup, as it was read
+last ("anicli backup upgrades" lists all of it). With no news it writes nothing to its
+output: good for cron, or for Termux's scheduler.`),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var ids []string
 			if len(args) > 0 {
@@ -199,7 +202,11 @@ nothing to its output: good for cron, or for Termux's scheduler.`),
 				}
 				ids = []string{w.ID}
 			}
-			return checkReleases(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), ids, asJSON)
+			err := checkReleases(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), ids, asJSON)
+			if ids == nil && !asJSON {
+				err = errors.Join(err, checkBetter(cmd.Context(), cmd.OutOrStdout()))
+			}
+			return err
 		},
 	}
 	cmd.AddCommand(add, show, check, set, got, rm, newSuggestCmd(&asJSON))

@@ -203,6 +203,29 @@ func TestBackupCommand(t *testing.T) {
 	if !strings.Contains(warn, "Warning: 1 file couldn't be read, and goes by its name: ") {
 		t.Errorf("warned %q", warn)
 	}
+	// What came since is marked, until it was shown.
+	newer := koala
+	newer.Group, newer.URL = "newer", "https://nyaa.si/view/8"
+	seadextest.Serve(t, seadex.Entry{AniList: seasonstest.AniList(54857), Releases: []seadex.Release{koala, newer}})
+	const label = "★ newer · 1080p HEVC · 16.0 GiB (something in it is broken)"
+	if out, _, err = run("backup", "upgrades", "--refresh"); err != nil || strings.Count(out, " · new") != 1 || !strings.Contains(out, "per ep.\n  "+mine+"\n  "+label+" · new\n    nyaa:https://nyaa.si/view/8\n  ★ koala") {
+		t.Errorf("%v, says\n%s", err, out)
+	}
+	if out, _, err = run("backup", "upgrades"); err != nil || strings.Contains(out, " · new") || !strings.Contains(out, label) {
+		t.Errorf("%v, says\n%s", err, out)
+	}
+	newer.URL = "https://nyaa.si/view/9"
+	seadextest.Serve(t, seadex.Entry{AniList: seasonstest.AniList(54857), Releases: []seadex.Release{koala, newer}})
+	if out, _, err = run("backup", "upgrades", "--refresh", "--json"); err != nil || strings.Count(out, `"new": true`) != 1 {
+		t.Errorf("%v, says\n%s", err, out)
+	}
+	if out, _, err = run("backup", "upgrades", "--json"); err != nil || strings.Contains(out, `"new"`) {
+		t.Errorf("%v, says\n%s", err, out)
+	}
+	dex = seadextest.Serve(t, seadex.Entry{AniList: seasonstest.AniList(54857), Releases: []seadex.Release{koala}})
+	if _, _, err = run("backup", "upgrades", "--refresh"); err != nil {
+		t.Error(err)
+	}
 	dex.Fail(true)
 	if out, warn, err = run("backup", "upgrades", "--refresh"); err != nil || out != wantOut || !strings.Contains(warn, "this is what was known before: SeaDex: HTTP 502") {
 		t.Errorf("SeaDex is away: %v, %q\n%s", err, warn, out)

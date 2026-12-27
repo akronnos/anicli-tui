@@ -473,6 +473,7 @@ type Model struct {
 	// MyAnimeList (MAL) state & modals
 	malConnected          bool
 	malLoading            bool
+	malTried              bool // the list came, or there is none to be had
 	malClient             *mal.Client
 	malUser               string
 	malRaw                []mal.UserAnimeItem
@@ -1363,7 +1364,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.tallyTick(msg.t)
 		m.secondTick()
 		m.relistLocal()
-		return m, tea.Batch(m.backupTick(), m.relistRemote(), m.autoSyncTick(msg.t), m.releasesTick(msg.t), m.suggestTick(), m.statsTick(msg.t), m.scheduleTick())
+		return m, tea.Batch(m.backupTick(), m.relistRemote(), m.autoSyncTick(msg.t), m.releasesTick(msg.t), m.betterTick(msg.t), m.suggestTick(), m.statsTick(msg.t), m.scheduleTick())
 
 	case msgToast:
 		m.setToast(msg.text, msg.isErr)
@@ -1590,7 +1591,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.catalogChanged()
 
 	case msgMALInitDone:
-		m.malLoading = false
+		m.malLoading, m.malTried = false, true
 		if msg.err != nil {
 			if msg.client != nil {
 				m.malConnected = true
@@ -1814,6 +1815,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.handleUpgrades(msg)
 	case msgLookedInside:
 		return m, m.handleLookedInside(msg)
+	case msgBetter:
+		return m, m.handleBetter(msg)
 	case msgDeleteFound:
 		m.handleDeleteFound(msg)
 		return m, nil

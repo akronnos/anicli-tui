@@ -598,6 +598,11 @@ func (b *backupState) chosen() (out []backup.Anime) {
 
 func (m *Model) openBackup() tea.Cmd {
 	m.modal, m.modalScroll, m.backup.help = ModalBackup, 0, false
+	if u := &m.backup.ups; u.news > 0 {
+		m.backup.section, m.backup.picked, m.backup.cur[backupUpgrades] = backupUpgrades, true, 0
+	} else {
+		u.fresh = nil // they were shown
+	}
 	var cmds []tea.Cmd
 	if !m.catLoaded && !m.catLoading && !m.isPublicOnlyMode() {
 		m.catLoading = true

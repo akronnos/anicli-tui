@@ -34,7 +34,8 @@ type Upgrades struct {
 	Unknown int // aren't on SeaDex
 	Closed  int // have something better only on trackers that ask for an account
 
-	unsure []inside // what to read for the verdicts that the names can't give (inside.go)
+	unsure []doubt    // what to read for the verdicts that the names can't give (inside.go)
+	all    []offering // of every season that was looked at (better.go)
 }
 
 // Upgrade is a season or a film that the backup has in a version clearly
@@ -66,6 +67,7 @@ type Better struct {
 	Target string
 	Total  int64
 	Files  []seadex.File
+	New    bool // it wasn't there when the user could last see what is (better.go)
 
 	smaller smaller
 }
@@ -199,6 +201,9 @@ func against(groups []*backup.Group, scores map[int64]int, known map[int64]numbe
 			continue
 		}
 		out.Seasons++
+		if k.AniList > 0 { // else it couldn't be looked for
+			out.all = append(out.all, offering{mal: g.MALID, keys: openKeys(k.SeaDex)})
+		}
 		if len(k.SeaDex.Releases) == 0 {
 			out.Unknown++
 			continue
@@ -222,7 +227,8 @@ func against(groups []*backup.Group, scores map[int64]int, known map[int64]numbe
 			}
 		}
 		if unsure {
-			out.unsure = append(out.unsure, inside{own.Container, middle(own.Files())})
+			out.unsure = append(out.unsure, doubt{g.MALID, inside{own.Container, middle(own.Files())}})
+			out.all[len(out.all)-1].unsure = true
 		}
 		switch {
 		case len(up.To) > 0:
