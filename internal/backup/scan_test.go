@@ -97,8 +97,8 @@ func TestScan(t *testing.T) {
 	if g := cs["Gamma.tar.enc"]; g.Read || !strings.Contains(g.Err, "another password") {
 		t.Errorf("Gamma: %+v", g)
 	}
-	if n := children(t); n != 0 {
-		t.Errorf("%d rclone left running", n)
+	if out, _ := exec.Command("pgrep", "-a", "-P", strconv.Itoa(os.Getpid()), "rclone").Output(); strings.Count(string(out), "\n") != 1 || !strings.Contains(string(out), " rcd ") {
+		t.Errorf("not just the shared rclone was left running:\n%s", out)
 	}
 
 	// Only what is new or couldn't be read is read again.

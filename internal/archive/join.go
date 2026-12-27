@@ -218,7 +218,7 @@ func (j *joiner) join(ctx context.Context, target string) error {
 			},
 		},
 		OnPeek: func() { t.SetStage(transfer.StageScanning, i18n.F("Reading the index of %s…", j.name)) },
-		listed: func() ([]RemoteEntry, error) { return d.Entry.Parts, nil },
+		listed: func() (RemoteEntry, error) { return d.Entry, nil },
 	})
 	t.SetActivity("")
 	if err != nil {

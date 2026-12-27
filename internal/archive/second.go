@@ -859,7 +859,7 @@ func (s *seconder) more(ctx context.Context, c RemoteEntry, stale []placed) (str
 	defer s.Tracker.ClearActivity(looking)
 	peek := func(files []RemoteEntry) (*ArchiveIndex, error) {
 		return peekWithParts(ctx, files[0].RemotePath, PeekOptions{Password: s.Password, RcloneBin: s.RcloneBin, RcloneFlags: s.RcloneFlags, KnownSize: files[0].Size, Once: true},
-			func() ([]RemoteEntry, error) { return files[1:], nil })
+			func() (RemoteEntry, error) { return RemoteEntry{Parts: files[1:]}, nil })
 	}
 	broken := func(err error) bool {
 		return slices.ContainsFunc([]error{crypto.ErrInvalidPadding, crypto.ErrInvalidHeader, tar.ErrHeader, io.ErrUnexpectedEOF}, func(e error) bool { return errors.Is(err, e) })

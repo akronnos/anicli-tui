@@ -168,7 +168,7 @@ func Compare(ctx context.Context, plan paths.Plan, container RemoteEntry, opts t
 			RcloneBin:   opts.RcloneBin,
 			RcloneFlags: opts.RcloneFlags,
 			KnownSize:   container.Size,
-		}, func() ([]RemoteEntry, error) { return container.Parts, nil })
+		}, func() (RemoteEntry, error) { return container, nil })
 	})
 	switch {
 	case ctx.Err() != nil:

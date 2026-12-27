@@ -1304,15 +1304,15 @@ exit 1
 		t.Fatal(err)
 	}
 
-	// OpenRemoteSource (openModePeek) must pass 64K VFS chunk flags.
+	// Without an rclone rcd, a peek comes from a server of the folder that
+	// reads little ahead.
 	peekSrc, err := archive.OpenRemoteSource(context.Background(), "gdrive:Bucket/movie.mkv", fakeRclone, nil, int64(len(payload)))
 	if err != nil {
 		t.Fatalf("OpenRemoteSource failed: %v", err)
 	}
 	_ = peekSrc.Close()
 
-	// Without an rclone rcd, a stream comes from a server of the folder, with
-	// chunks that grow: each is a request.
+	// A stream comes from one with chunks that grow: each is a request.
 	streamSrc, err := archive.OpenRemoteStreamSource(context.Background(), "gdrive:Bucket/movie.mkv", fakeRclone, nil, int64(len(payload)))
 	if err != nil {
 		t.Fatalf("OpenRemoteStreamSource failed: %v", err)
@@ -1342,14 +1342,14 @@ exit 1
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(logged)), "\n")
-	if len(lines) != 3 || !strings.HasPrefix(lines[1], "rcd ") {
-		t.Fatalf("expected a server for peek, then for the stream an rcd and a server, got %q", string(logged))
+	if len(lines) != 4 || !strings.HasPrefix(lines[0], "rcd ") || !strings.HasPrefix(lines[2], "rcd ") {
+		t.Fatalf("expected an rcd and a server for the peek, and the same for the stream, got %q", string(logged))
 	}
-	if !strings.Contains(lines[0], "--vfs-read-chunk-size 64K") || !strings.Contains(lines[0], "--vfs-read-chunk-size-limit 64K") {
-		t.Fatalf("expected peek mode to pass 64K VFS chunk flags, got %q", lines[0])
+	if !strings.Contains(lines[1], "--vfs-read-chunk-size 64K") || !strings.Contains(lines[1], "--vfs-read-chunk-size-limit 64K") {
+		t.Fatalf("expected peek mode to pass 64K VFS chunk flags, got %q", lines[1])
 	}
-	if !strings.Contains(lines[2], "--buffer-size 0") || !strings.Contains(lines[2], "--vfs-read-chunk-size 8M") || !strings.Contains(lines[2], "--vfs-read-chunk-size-limit off") {
-		t.Fatalf("expected stream mode to pass doubling VFS chunk flags, got %q", lines[2])
+	if !strings.Contains(lines[3], "--buffer-size 0") || !strings.Contains(lines[3], "--vfs-read-chunk-size 8M") || !strings.Contains(lines[3], "--vfs-read-chunk-size-limit off") {
+		t.Fatalf("expected stream mode to pass doubling VFS chunk flags, got %q", lines[3])
 	}
 }
 

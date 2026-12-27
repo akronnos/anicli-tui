@@ -122,8 +122,8 @@ func TestOpenRemoteSourceLearnsUnknownSizeWithoutStat(t *testing.T) {
 	if src.Size() != int64(len(data)) || !src.FastServe() {
 		t.Fatalf("size=%d fastServe=%v, want %d via rclone serve", src.Size(), src.FastServe(), len(data))
 	}
-	if calls := readLines(callLog); fmt.Sprint(calls) != "[serve]" {
-		t.Fatalf("rclone invocations %v, want only serve", calls)
+	if calls := readLines(callLog); fmt.Sprint(calls) != "[rcd serve]" {
+		t.Fatalf("rclone invocations %v, want only those that may serve it", calls)
 	}
 	tail := make([]byte, 32)
 	if _, err := src.ReadAt(tail, src.Size()-32); err != nil || !bytes.Equal(tail, data[len(data)-32:]) {

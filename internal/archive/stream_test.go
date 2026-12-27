@@ -37,6 +37,7 @@ type provider struct {
 	mu     sync.Mutex
 	ranges []string                                           // of the container that were asked for
 	answer func(w http.ResponseWriter, start, end int64) bool // what to answer instead, if it says so
+	refuse string                                             // what is in the name of files that can't be read
 }
 
 // newProvider has a container with files, in their order, and an index of its
@@ -73,6 +74,10 @@ func newProvider(t *testing.T, indexed bool, files ...string) *provider {
 		p.ranges = append(p.ranges, spec)
 		answer := p.answer
 		p.mu.Unlock()
+		if p.refuse != "" && strings.Contains(r.URL.Path, p.refuse) {
+			http.Error(w, "no", http.StatusForbidden)
+			return
+		}
 		if a, b, ok := strings.Cut(spec, "-"); ok && a != "" && answer != nil {
 			start, _ := strconv.ParseInt(a, 10, 64)
 			end, _ := strconv.ParseInt(b, 10, 64)

@@ -295,7 +295,8 @@ func TestReadsNoticeAReplacement(t *testing.T) {
 func TestRestoreOfWhatIsDeleted(t *testing.T) {
 	archive.OnRenewPause(t, func() {})
 	s := newAccounts(t, 1)
-	writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", string(makePattern(3<<20, 1)))
+	// Longer than what rclone lets through at once in spite of the limit.
+	writeContainer(t, s.onDisk(0, showRel), "ep1.mkv", string(makePattern(8<<20, 1)))
 	writeContainer(t, s.onDisk(0, "Letra S/Show.part2.tar.enc"), "ep2.mkv", "two")
 	show, tr, done := s.at(0, showRel), transfer.NewTracker("", nil), make(chan error, 1)
 	go func() {

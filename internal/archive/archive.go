@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -49,6 +50,7 @@ type ArchiveIndex struct {
 	Warnings []string `json:"warnings,omitempty"`
 
 	partFiles []RemoteEntry // the parts as listed when Entries was read
+	date      string        // of Target when it was read, as its server says it; "" if it doesn't
 }
 
 type PeekOptions struct {
@@ -58,7 +60,7 @@ type PeekOptions struct {
 	KnownSize   int64
 	OnEntry     func(count int, entry crypto.TarEntryMeta)
 	// Once is for going through many containers: no rclone is left running
-	// for the folder of each.
+	// for the folder of each, only the one that all of them share.
 	Once bool
 	// Alone reads just this file, without looking for the container's parts.
 	Alone bool
@@ -66,8 +68,18 @@ type PeekOptions struct {
 
 // peekFile reads the index of one container file.
 func peekFile(ctx context.Context, target string, opts PeekOptions) (*ArchiveIndex, error) {
+	idx, src, err := openFileOf(ctx, target, opts)
+	if err != nil {
+		return nil, err
+	}
+	_ = src.Close()
+	return idx, nil
+}
+
+// openFileOf reads the index of one container file, which stays open.
+func openFileOf(ctx context.Context, target string, opts PeekOptions) (*ArchiveIndex, *RemoteSource, error) {
 	if opts.Password == "" {
-		return nil, crypto.ErrEmptyPassword
+		return nil, nil, crypto.ErrEmptyPassword
 	}
 	started := time.Now()
 	mode := openModePeek
@@ -76,11 +88,14 @@ func peekFile(ctx context.Context, target string, opts PeekOptions) (*ArchiveInd
 	}
 	src, err := openRemoteSourceForMode(ctx, target, opts.RcloneBin, opts.RcloneFlags, opts.KnownSize, mode, 0)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	defer src.Close()
-
-	return peekFromSource(ctx, src, opts.Password, started, opts.OnEntry, nil)
+	idx, err := peekFromSource(ctx, src, opts.Password, started, opts.OnEntry, nil)
+	if err != nil {
+		_ = src.Close()
+		return nil, nil, err
+	}
+	return idx, src, nil
 }
 
 // errNoIndex is of a container without an index of its own or in the cache.
@@ -189,6 +204,9 @@ func peekFromSource(
 		Duration:      time.Since(started),
 		FastServe:     src.FastServe(),
 		EmbeddedIndex: embeddedIndex,
+	}
+	if date := src.live().date.Load(); date != nil {
+		idx.date = *date
 	}
 	if !fromCache {
 		savePeekDiskCache(idx)
@@ -413,16 +431,24 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 
 	listed := partsLater(ctx, target, opts.RcloneBin, opts.RcloneFlags)
 	throughIndex := len(opts.SelectPaths) > 0 || opts.Reencode.Enabled
+	var whole func() (*RemoteSource, error)
 	if !throughIndex {
+		// Most containers are a single file: it is opened meanwhile.
+		take, giveUp := openLater(ctx, target, opts)
+		defer giveUp()
+		whole = take
 		// Only the index of a container in parts tells the newest copy of a file.
-		parts, lerr := listed()
+		now, lerr := listed()
 		if ctx.Err() != nil {
 			return fail(ctx.Err())
 		}
 		if lerr != nil {
 			tracker.Warn(i18n.F("couldn't see whether %s has more parts: %v", path.Base(target), lerr))
 		}
-		throughIndex = len(parts) > 0 || lerr != nil && opts.Index.usable() && len(opts.Index.Parts) > 0
+		throughIndex = len(now.Parts) > 0 || lerr != nil && opts.Index.usable() && len(opts.Index.Parts) > 0
+		if throughIndex {
+			giveUp()
+		}
 	}
 
 	innerOpts := opts
@@ -470,7 +496,7 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 		name = c.Index.Name
 		res, err = restorePartial(ctx, c, absDest, innerOpts, tracker, started, try)
 	} else {
-		src, idx, serr := openWhole(ctx, target, absDest, innerOpts, tracker, started)
+		src, idx, serr := openWhole(ctx, target, absDest, innerOpts, tracker, started, whole, listed)
 		if serr != nil {
 			return fail(serr)
 		}
@@ -487,6 +513,7 @@ func Restore(ctx context.Context, target string, opts RestoreOptions) (RestoreRe
 	for n := 0; isReplaced(err) && ctx.Err() == nil && n < renewals; n++ {
 		// Its parts were joined, or it was sent again. It goes on from what is
 		// there now, and what was restored is skipped.
+		tracker.SetNotice("") // rclone's, of what isn't there any more
 		tracker.SetActivity(i18n.T("The container changed: opening it again…"))
 		now, nerr := c.renewed(ctx)
 		if nerr != nil {
@@ -548,19 +575,63 @@ func indexMatchesSource(ctx context.Context, src *RemoteSource, idx *ArchiveInde
 	return crypto.VerifyMagic(hdr[:]) && bytes.Equal(hdr[len(crypto.OpenSSLHeaderMagic):], idx.KeyMat.Salt)
 }
 
-// openWhole opens the container at target, a single file, for restoring all of
-// it. idx is nil if it would take a request for each file, and nothing at the
+// isStill reports whether e, from a listing, is the file that idx was read from,
+// unchanged. Otherwise it may still be: not every remote knows the dates of its
+// files.
+func (idx *ArchiveIndex) isStill(e RemoteEntry) bool {
+	return idx.date != "" && e.RemotePath == idx.Target && e.Size == idx.CipherSize &&
+		e.ModTime.Year() > 2000 && e.ModTime.UTC().Format(http.TimeFormat) == idx.date
+}
+
+// is has s, just opened, go by what is known of its file, instead of reading its
+// first bytes. If it is another after all, the first read says so (isAbout).
+func (s *RemoteSource) is(idx *ArchiveIndex) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	if s.localFile == nil && len(s.headCache) == 0 && s.size == idx.CipherSize {
+		s.headCache = append([]byte(crypto.OpenSSLHeaderMagic), idx.KeyMat.Salt...)
+		s.date.Store(&idx.date)
+	}
+}
+
+// openLater opens target in the background, for reading all of it. take waits for
+// it, and giveUp closes it unless it was taken; it is to be called in any case.
+func openLater(ctx context.Context, target string, opts RestoreOptions) (take func() (*RemoteSource, error), giveUp func()) {
+	type opened struct {
+		src *RemoteSource
+		err error
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan opened, 1)
+	go func() {
+		defer close(done)
+		src, err := openRemoteSourceForMode(ctx, target, opts.RcloneBin, opts.RcloneFlags, opts.KnownSize, openModeStream, 0)
+		done <- opened{src, err}
+	}()
+	take = func() (*RemoteSource, error) {
+		o := <-done
+		return o.src, o.err
+	}
+	return take, func() {
+		cancel()
+		if o := <-done; o.src != nil { // nil once it was taken
+			_ = o.src.Close()
+		}
+	}
+}
+
+// openWhole goes on with the container at target, a single file that opened
+// returns, for restoring all of it. idx is nil if it would take a request for each file, and nothing at the
 // destination may spare any of them, nor is there too little room for all: the
 // files are then found on the way.
-func openWhole(ctx context.Context, target, absDest string, opts RestoreOptions, tracker *transfer.Tracker, started time.Time) (src *RemoteSource, idx *ArchiveIndex, err error) {
-	open := func(size int64) (err error) {
-		src, err = openRemoteSourceForMode(ctx, target, opts.RcloneBin, opts.RcloneFlags, size, openModeStream, 0)
-		return err
-	}
-	if err := open(opts.KnownSize); err != nil {
+func openWhole(ctx context.Context, target, absDest string, opts RestoreOptions, tracker *transfer.Tracker, started time.Time, opened func() (*RemoteSource, error), listed func() (RemoteEntry, error)) (src *RemoteSource, idx *ArchiveIndex, err error) {
+	if src, err = opened(); err != nil {
 		return nil, nil, err
 	}
 	if idx = opts.Index; idx.usable() {
+		if now, lerr := listed(); lerr == nil && idx.isStill(now) {
+			src.is(idx)
+		}
 		if len(idx.Parts) == 0 && indexMatchesSource(ctx, src, idx) {
 			here := *idx
 			here.Target = src.Target() // it may have moved
@@ -572,7 +643,7 @@ func openWhole(ctx context.Context, target, absDest string, opts RestoreOptions,
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
 		}
-		if err := open(0); err != nil {
+		if src, err = openRemoteSourceForMode(ctx, target, opts.RcloneBin, opts.RcloneFlags, 0, openModeStream, 0); err != nil {
 			return nil, nil, err
 		}
 	}
