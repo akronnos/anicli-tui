@@ -855,6 +855,9 @@ func modalPadV(h int) int {
 	return 1
 }
 
+// modalRoom is how many lines a window has inside, at most.
+func modalRoom(h int) int { return max(2, h-2-modalPadV(h)*2) }
+
 // renderModalBox draws pre-windowed modal content (no scrolling).
 func (m *Model) renderModalBox(w, h, boxW int, title, badge string, lines []string, hint string) string {
 	padV := modalPadV(h)
@@ -912,7 +915,7 @@ func (m *Model) renderScrollableModal(w, h, boxW int, title string, bodyLines []
 
 // renderListModal is renderScrollableModal for rows of several lines.
 func (m *Model) renderListModal(w, h, boxW int, title string, bodyLines []string, footerHint string, keep inView) string {
-	avail := max(2, h-2-modalPadV(h)*2)
+	avail := modalRoom(h)
 	head, _ := wrapLines(keep.head, boxW-4, inView{first: -1})
 	availBody := max(2, avail-len(head))
 	bodyLines, keep = wrapLines(bodyLines, boxW-4, keep)

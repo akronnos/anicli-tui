@@ -176,7 +176,7 @@ func TestFolderOfTarget(t *testing.T) {
 	for raw, want := range map[string]string{
 		"Animes/Letra A/Ano/01.mkv":            "Animes/Letra A/Ano",
 		"Animes/Letra A/Ano/":                  "Animes/Letra A",
-		paths.FormatDirTarget("Ano/Extras"):    "Nova pasta -> Ano/Extras",
+		paths.FormatDirTarget("Ano/Extras"):    "link Nova pasta -> Ano/Extras",
 		"Animes":                               "",
 		"Animes/Ano/01.mkv => X/Y":             "Animes/Ano",
 		paths.FormatLocalTarget("/home/x/Ano"): "/home/x",
@@ -185,43 +185,86 @@ func TestFolderOfTarget(t *testing.T) {
 		paths.FormatRemotePartialTarget("gdrive:A/Ano.tar.enc", "Ano"):           "Ano.tar.enc",
 		paths.FormatRemotePartialTarget("gdrive:A/Ano.tar.enc", ""):              "gdrive:A",
 		paths.FormatRemotePartialTarget("gdrive:Ano.tar.enc", ""):                "gdrive:",
-		"nyaa:https://nyaa.si/view/12":                                           "https://nyaa.si/view/12",
+		"nyaa:https://nyaa.si/view/12":                                           "link https://nyaa.si/view/12",
 		paths.FormatNyaaTarget("https://nyaa.si/view/12", "S1/01.mkv"):           "12 › S1",
 	} {
-		if got := folderOfTarget(raw); got != want {
-			t.Errorf("%q is in %q, want %q", raw, got, want)
+		folder, link := folderOfTarget(raw)
+		if link != "" {
+			folder = "link " + link
+		}
+		if folder != want {
+			t.Errorf("%q is in %q, want %q", raw, folder, want)
 		}
 	}
 }
 
-// Under each name of the selection is the folder it is in, not its end again.
+// In the selection the files of a folder are under its name, which is said once
+// and stays on screen with the row in focus.
 func TestSelectionTellsFolders(t *testing.T) {
-	m := muxTestModel(t, 42, 37)
-	const cont = "gdrive:Animes/Clannad.tar.enc"
-	for _, p := range []string{
-		"Clannad/[2008] After Story/[Grupo] Clannad After Story [BD 1080p HEVC FLAC]/[Grupo] Clannad After Story - 01 [BD 1080p HEVC FLAC] [8D0E04A1].mkv",
-		"Clannad/[2008] After Story/[Grupo] Clannad After Story [BD 1080p HEVC FLAC]/[Grupo] Clannad After Story - 02 [BD 1080p HEVC FLAC] [8D0E04A2].mkv",
-		"Clannad/OST/Album de nome longo que não cabe/CD 02/01 - Uma.mp3",
-	} {
-		m.selected[paths.FormatRemotePartialTarget(cont, p)] = true
+	const (
+		cont   = "gdrive:Animes/Clannad.tar.enc"
+		season = "[Grupo] Clannad After Story [BD 1080p HEVC FLAC]"
+	)
+	var items []string
+	for i := range 12 {
+		items = append(items, paths.FormatRemotePartialTarget(cont, fmt.Sprintf("Clannad/[2008] After Story/%s/[Grupo] Clannad After Story - %02d [BD 1080p HEVC FLAC].mkv", season, i+1)))
 	}
-	m.openSelectionModal()
-	view := func(cur int) string {
+	song := paths.FormatRemotePartialTarget(cont, "Clannad/OST/Album de nome longo que não cabe/CD 02/01 - Uma.mp3")
+	open := func(h int, items ...string) *Model {
+		m := muxTestModel(t, 42, h)
+		for _, it := range items {
+			m.selected[it] = true
+		}
+		m.openSelectionModal()
+		return m
+	}
+	body := func(m *Model, cur int) string {
 		m.selCur = cur
 		v := ansi.Strip(m.View())
-		assertFits(t, v, 42, 37, "selection")
-		return v
+		assertFits(t, v, 42, m.height, "selection")
+		var out []string
+		for _, l := range strings.Split(v, "\n") {
+			if strings.HasPrefix(strings.TrimLeft(l, " ▌─"), "│") {
+				out = append(out, strings.TrimRight(strings.Trim(l, " │▌─"), " "))
+			}
+		}
+		return strings.Join(out, "\n")
 	}
-	last := view(2)
-	if n := strings.Count(last, "[Grupo] Clannad After Story [BD…"); n != 2 || strings.Contains(last, "8D0E04A") {
-		t.Errorf("the folder of the episodes is there %d times, or the end of their names:\n%s", n, last)
+
+	m := open(37, append(items, song)...)
+	got := body(m, 12)
+	if want := "\n▾ [Grupo] Clannad After Story [BD 1…\n1. [Rem] …01 [BD 1080p HEVC FLAC]…\n2. "; !strings.Contains(got, want) || strings.Count(got, "▾") != 2 {
+		t.Errorf("no heading over the first episode, or not two of them:\n%s", got)
 	}
-	first := view(0)
-	if !strings.Contains(first, "que não cabe/CD 02 ") || strings.Count(first, "8D0E04A1") != 1 {
-		t.Errorf("no folder under a song, or a name twice:\n%s", first)
+	if want := "12. [Rem] …12 [BD 1080p HEVC FLAC…\n▾ …/OST/Album de nome longo que não\ncabe/CD 02\n┃ 13. [Rem] 01 - Uma.mp3\n"; !strings.Contains(got, want) {
+		t.Errorf("no song under its folder, which is whole:\n%s", got)
 	}
-	if flat := strings.Join(strings.Fields(strings.NewReplacer("│", "", "┃", "", "▌", "").Replace(first)), " "); !strings.Contains(flat, "…/[Grupo] Clannad After Story [BD 1080p HEVC FLAC] 2.") {
-		t.Errorf("the folder of the row in focus isn't whole:\n%s", first)
+
+	// With the keyboard of the phone open.
+	m = open(21, append(items, song)...)
+	for _, i := range []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0} {
+		got := body(m, i)
+		flat := strings.Join(strings.Fields(strings.NewReplacer("┃", "", "▾", "").Replace(got)), " ")
+		folder, name := "/"+season, fmt.Sprintf("%d. [Rem] [Grupo] Clannad After Story - %02d [BD 1080p HEVC FLAC].mkv", i+1, i+1)
+		if i == 12 {
+			folder, name = "…/OST/Album de nome longo que não cabe/CD 02", "13. [Rem] 01 - Uma.mp3"
+		}
+		if strings.Count(flat, folder) != 1 || !strings.Contains(flat, name) {
+			t.Fatalf("row %d isn't there with its folder, once:\n%s", i, got)
+		}
+	}
+
+	// What is in no folder doesn't seem to be in the one above.
+	magnet, dir := "nyaa:https://nyaa.si/view/12", paths.FormatDirTarget("Clannad/Extras")
+	got = body(open(37, "Animes/Letra C/Clannad/01.mkv", magnet, dir), 0)
+	for _, want := range []string{"▾ Animes/Letra C/Clannad\n", "▾ Torrents inteiros\n", "▾ Novas pastas\n", "\nhttps://nyaa.si/view/12", "\nNova pasta -> Clannad/Extras"} {
+		if strings.Count(got, want) != 1 {
+			t.Errorf("%q isn't there once:\n%s", want, got)
+		}
+	}
+	got = body(open(37, magnet, "nyaa:https://nyaa.si/view/13"), 0)
+	if strings.Contains(got, "▾") || !strings.Contains(got, "┃   https://nyaa.si/view/12\n") {
+		t.Errorf("torrents alone have a heading, or no link:\n%s", got)
 	}
 }
 

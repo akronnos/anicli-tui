@@ -648,7 +648,7 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 		lines = append(lines, styleMuted.Render("Nenhum item selecionado."))
 		lines = append(lines, styleDim.Render("Use Espaço nas abas ou aperte '+' aqui."))
 	} else {
-		display := func(p string) (badge, name, where string) {
+		display := func(p string) (badge, name string) {
 			badge, name, _ = paths.FormatTargetDisplay(p)
 			if cached := m.nyaaTitleCache[p]; cached != "" && isTorrentBadge(badge) {
 				name = cached
@@ -657,17 +657,37 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 			if badge == "[Anitsu]" {
 				name = strings.TrimPrefix(name, "[Anitsu] ")
 			}
-			return badge, name, folderOfTarget(p)
+			return badge, name
 		}
-		names, folders := make([]string, len(items)), make([]string, len(items))
+		names, folders, groups := make([]string, len(items)), make([]string, len(items)), make([]string, len(items))
 		for i, p := range items {
-			_, names[i], folders[i] = display(p)
+			_, names[i] = display(p)
+			folders[i], _ = folderOfTarget(p)
+			if groups[i] = folders[i]; groups[i] == "" && i > 0 && groups[i-1] != "" {
+				groups[i] = groupWithoutFolder(p) // or it would seem to be in the folder above
+			}
 		}
 		likes, foldersLike := alikePaths(names), alikePaths(folders)
+		heading := 0 // the line of the last one
 		for i, p := range items {
+			if groups[i] != "" && (i == 0 || groups[i] != groups[i-1]) {
+				last := i
+				for last+1 < len(items) && groups[last+1] == groups[i] {
+					last++
+				}
+				heading = len(lines)
+				if !m.selAddMode && i <= m.selCur && m.selCur <= last { // whole, for the row in focus
+					for _, gl := range pathLines("▾ ", groups[i], innerW) {
+						lines = append(lines, styleCyan.Render(gl))
+					}
+				} else {
+					lines = append(lines, styleMuted.Render("▾ "+shortName(groups[i], foldersLike[i], max(8, innerW-2))))
+				}
+			}
 			focused := !m.selAddMode && i == m.selCur
 			pt := paths.ParseTarget(p)
-			badge, name, where := display(p)
+			badge, name := display(p)
+			_, link := folderOfTarget(p)
 			sizeTag := ""
 			if cs, ok := m.folderSizes[strings.Trim(p, "/")]; ok && cs.Bytes > 0 {
 				sizeTag = " · " + transfer.FormatBytes(cs.Bytes)
@@ -679,21 +699,34 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 				for _, wl := range wrapName(numPrefix+name+sizeTag, rowW) {
 					lines = append(lines, styleAccent.Render("┃ ")+styleRowFocused.Width(rowW).Render(wl))
 				}
-				if where != "" {
-					for _, dl := range pathLines("", where, max(8, rowW-2)) {
-						lines = append(lines, styleAccent.Render("┃ ")+styleRowFocusedMuted.Width(rowW).Render("  "+dl))
+				var dest []string
+				if pt.DestOverride != "" {
+					dest = capLines(wrapName("↳ "+pt.DestOverride, max(8, rowW-2)), 3, max(8, rowW-2))
+				}
+				var under []string
+				if link != "" {
+					under = capLines(wrapName(link, max(8, rowW-2)), 2, max(8, rowW-2))
+				}
+				if folders[i] != "" {
+					// The heading stays on screen with the row. In a long
+					// folder there is no room for both: the row says it then.
+					if len(lines)+len(dest)+1-heading <= modalRoom(h) {
+						focusLine = heading
+					} else {
+						under = pathLines("", folders[i], max(8, rowW-2))
 					}
 				}
-				if pt.DestOverride != "" {
-					for _, dl := range capLines(wrapName("↳ "+pt.DestOverride, max(8, rowW-2)), 3, max(8, rowW-2)) {
-						lines = append(lines, styleAccent.Render("┃ ")+styleGreen.Render("  "+dl))
-					}
+				for _, dl := range under {
+					lines = append(lines, styleAccent.Render("┃ ")+styleRowFocusedMuted.Width(rowW).Render("  "+dl))
+				}
+				for _, dl := range dest {
+					lines = append(lines, styleAccent.Render("┃ ")+styleGreen.Render("  "+dl))
 				}
 				lastLine = len(lines) - 1
 			} else {
 				lines = append(lines, "  "+styleRowNormal.Render(truncW(numPrefix+shortName(name, likes[i], innerW-2-ansi.StringWidth(numPrefix))+sizeTag, innerW-2)))
-				if where != "" {
-					lines = append(lines, "  "+styleDim.Render("  "+shortName(where, foldersLike[i], max(8, innerW-4))))
+				if link != "" {
+					lines = append(lines, "  "+styleDim.Render("  "+shortName(link, alike{}, max(8, innerW-4))))
 				}
 				if pt.DestOverride != "" {
 					lines = append(lines, "  "+styleGreen.Render("  ↳ "+truncLeft(pt.DestOverride, max(8, innerW-6))))
@@ -716,29 +749,40 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 	return m.renderListModal(w, h, boxW, title, lines, footer, inView{first: focusLine, last: max(focusLine, lastLine)})
 }
 
-// folderOfTarget is where a selected item comes from, as its name is told with
-// it: the folder it is in, with the container or torrent if it is in one. A
-// whole torrent has its link, and a new folder its path.
-func folderOfTarget(raw string) string {
+// folderOfTarget is the folder a selected item is in, with its container or
+// torrent if it is in one. A whole torrent has a link instead, and a new folder
+// its path.
+func folderOfTarget(raw string) (folder, link string) {
 	pt := paths.ParseTarget(raw)
 	_, _, at := paths.FormatTargetDisplay(raw)
 	if pt.DestOverride != "" { // it has a line of its own
 		at = strings.TrimSuffix(at, " -> "+pt.DestOverride)
 	}
 	if pt.Kind == paths.TargetDir || pt.Kind == paths.TargetNyaa && pt.InnerPath == "" {
-		return at
+		return "", at
 	}
 	at = strings.TrimRight(at, "/")
 	slash, inside := strings.LastIndex(at, "/"), strings.LastIndex(at, " › ")
 	switch {
 	case inside > slash:
-		return at[:inside]
+		return at[:inside], ""
 	case slash > 0:
-		return at[:slash]
+		return at[:slash], ""
 	case slash == 0:
-		return "/"
+		return "/", ""
 	}
-	return at[:strings.Index(at, ":")+1] // the top of a remote, or of the cloud
+	return at[:strings.Index(at, ":")+1], "" // the top of a remote, or of the cloud
+}
+
+// groupWithoutFolder is the heading of what is in no folder.
+func groupWithoutFolder(raw string) string {
+	switch paths.ParseTarget(raw).Kind {
+	case paths.TargetNyaa:
+		return "Torrents inteiros"
+	case paths.TargetDir:
+		return "Novas pastas"
+	}
+	return "Raiz da nuvem"
 }
 
 // isTorrentBadge reports whether a selection badge marks a torrent target.
