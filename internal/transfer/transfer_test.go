@@ -1505,6 +1505,7 @@ func TestStartHTTPReadSeekerServerSpecialFilenamesAndSeekableStream(t *testing.T
 				OpenStream: func(context.Context) (io.ReadCloser, error) {
 					return nopReadSeekCloser{bytes.NewReader(rawMP4)}, nil
 				},
+				Piece: &paths.Piece{End: int64(len(rawMP4))},
 			},
 		},
 	}
@@ -1526,6 +1527,9 @@ func TestStartHTTPReadSeekerServerSpecialFilenamesAndSeekableStream(t *testing.T
 	}
 	if plan.Items[0].LocalPath == "" || !strings.HasSuffix(plan.Items[0].RelPath, ".mkv") {
 		t.Fatalf("expected transcoded local MKV item, got %+v", plan.Items[0])
+	}
+	if plan.Items[0].Piece != nil {
+		t.Error("it is still taken for a piece of where it was")
 	}
 }
 

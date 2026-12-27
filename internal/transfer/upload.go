@@ -434,6 +434,7 @@ func ReencodeLocalPlanItems(ctx context.Context, plan *paths.Plan, opts StreamOp
 			}
 		}
 
+		plan.Items[j.planIdx].Piece = nil // it is read from elsewhere now
 		if scratch != nil {
 			sz, openFn, stErr := scratch.StageEncodedFile(ctx, reencPath, fmt.Sprintf("enc-%d.mkv", ji), outRel)
 			if stErr != nil {

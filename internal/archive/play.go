@@ -69,7 +69,7 @@ func (p *Playback) OpenEntryAt(ctx context.Context, e crypto.TarEntryMeta, off i
 	if off < 0 || off > e.Size {
 		return nil, i18n.Errorf("offset %d is outside the file %q (%d bytes)", off, e.Path, e.Size)
 	}
-	return p.c.openEntry(ctx, e, off, nil)
+	return p.c.openEntry(ctx, e, off, nil, nil)
 }
 
 // Close releases the underlying files or rclone serve sessions.

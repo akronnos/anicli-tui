@@ -314,13 +314,14 @@ func (j *joiner) send(ctx context.Context, c *container, still func() error) err
 		return err
 	}
 	entries := c.Index.Entries // by path, each once
-	files := c.sequence(entries, j.Tracker)
-	defer files.Close()
 	plan := paths.Plan{Items: make([]paths.PlannedItem, len(entries))}
 	for i, e := range entries {
 		plan.Items[i] = paths.PlannedItem{RelPath: e.Path, PreserveRelPath: true, Size: e.Size, IsDir: e.IsDir, ModTime: e.ModTime}
 		if !e.IsDir {
-			plan.Items[i].OpenStream = func(ctx context.Context) (io.ReadCloser, error) { return files.open(ctx, i) }
+			p := c.piece(e)
+			plan.Items[i].Piece = p
+			// Not openEntry: what takes the place of a file isn't what is joined.
+			plan.Items[i].OpenStream = func(ctx context.Context) (io.ReadCloser, error) { return c.read(ctx, e, 0, p.Until, j.Tracker) }
 		}
 	}
 	tarSize, err := transfer.ComputeExactTarSize(plan.Items, time.Now().UTC().Truncate(time.Second))
@@ -501,79 +502,4 @@ func (opts DeleteOptions) rename(ctx context.Context, from, to string) (err erro
 		return i18n.Errorf("there already is another %s", path.Base(to))
 	}
 	return err
-}
-
-// sequence reads entries of a container one after the other, those that follow
-// each other in a file with a single request.
-type sequence struct {
-	c       *container
-	tracker *transfer.Tracker
-	entries []crypto.TarEntryMeta
-	until   []int64          // where the stretch that each is in ends
-	now     map[int]*stretch // what is being read of each file
-}
-
-type stretch struct {
-	io.ReadCloser
-	at, end int64
-}
-
-func (s *stretch) Read(p []byte) (int, error) {
-	n, err := s.ReadCloser.Read(p)
-	s.at += int64(n)
-	return n, err
-}
-
-func (c *container) sequence(entries []crypto.TarEntryMeta, tracker *transfer.Tracker) *sequence {
-	q := &sequence{c: c, tracker: tracker, entries: entries, until: make([]int64, len(entries)), now: map[int]*stretch{}}
-	next := map[int]int{} // in each file, the entry that comes after this one
-	for i, e := range slices.Backward(entries) {
-		if e.IsDir || e.Size == 0 {
-			continue
-		}
-		q.until[i] = e.DataOffset + e.Size
-		if n, ok := next[e.Part]; ok {
-			if gap := entries[n].DataOffset - q.until[i]; gap >= 0 && gap <= coalesceGapMax {
-				q.until[i] = q.until[n]
-			}
-		}
-		next[e.Part] = i
-	}
-	return q
-}
-
-// open returns entry i, once the one before is done with.
-func (q *sequence) open(ctx context.Context, i int) (io.ReadCloser, error) {
-	e := q.entries[i]
-	if e.Size == 0 {
-		return io.NopCloser(strings.NewReader("")), nil
-	}
-	s := q.now[e.Part]
-	if s != nil && s.end == q.until[i] && s.at <= e.DataOffset {
-		if _, err := io.CopyN(io.Discard, s, e.DataOffset-s.at); err != nil {
-			return nil, err
-		}
-	} else {
-		if s != nil {
-			_ = s.Close()
-			delete(q.now, e.Part)
-		}
-		src, err := q.c.source(ctx, e.Part)
-		if err != nil {
-			return nil, err
-		}
-		rc, err := openArchiveEntryReader(ctx, src, q.c.Index.file(e.Part).KeyMat, e.DataOffset, q.until[i]-e.DataOffset, q.tracker)
-		if err != nil {
-			return nil, err
-		}
-		s = &stretch{ReadCloser: rc, at: e.DataOffset, end: q.until[i]}
-		q.now[e.Part] = s
-	}
-	return io.NopCloser(io.LimitReader(s, e.Size)), nil
-}
-
-func (q *sequence) Close() {
-	for _, s := range q.now {
-		_ = s.Close()
-	}
 }

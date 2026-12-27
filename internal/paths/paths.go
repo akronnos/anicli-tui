@@ -27,6 +27,7 @@ type PlannedItem struct {
 	OpenStream      func(ctx context.Context) (io.ReadCloser, error) // optional streaming reader (e.g. Nyaa torrent file reader)
 	Stage           *Stage                                           // where what OpenStream reads is kept until the upload ends, if it is
 	Once            bool                                             // OpenStream isn't sure to read it a second time
+	Piece           *Piece                                           // where OpenStream reads it, if that is in a file with other items
 	RelPath         string                                           // slash-separated safe path starting at the anime folder (used in tar & local dest)
 	PreserveRelPath bool                                             // true when RelPath came from an explicit "=> dest" override
 	Size            int64
@@ -34,6 +35,42 @@ type PlannedItem struct {
 	IsCover         bool
 	IsDir           bool
 	CoverData       []byte
+}
+
+// Piece is where an item is in a file that others are in as well, such as a
+// container on a remote. Copies of the item share it.
+type Piece struct {
+	File    any // the same for all items of one file, and comparable
+	At, End int64
+
+	// Until is set once the items are read in their order, each after the one
+	// before: OpenStream then asks for the file up to there at once, as what
+	// comes next is there. It is End for the last ones, and 0 before.
+	Until int64
+}
+
+// MaxGap is how much between two items of a file is read and thrown away rather
+// than have the second in a request of its own, which takes a second or more to
+// start from Drive.
+const MaxGap int64 = 4 << 20
+
+// ReadInOrder sets how far each item is read together with those that follow
+// it. There may be items of other files between them.
+func ReadInOrder(items []PlannedItem) {
+	next := make(map[any]*Piece) // in each file, the one that comes after this one
+	for _, it := range slices.Backward(items) {
+		p := it.Piece
+		if p == nil || it.OpenStream == nil || it.Size == 0 { // the last ones aren't opened
+			continue
+		}
+		p.Until = p.End
+		if n := next[p.File]; n != nil {
+			if gap := n.At - p.End; gap >= 0 && gap <= MaxGap {
+				p.Until = n.Until
+			}
+		}
+		next[p.File] = p
+	}
 }
 
 // Plan represents the resolved file structure and container naming for a batch.

@@ -926,6 +926,7 @@ func StreamPlanToWriter(
 		}
 	}
 	copyBuf := make([]byte, 256*1024)
+	paths.ReadInOrder(plan.Items)
 
 	// One reader prefetches every remote file in plan order, so connections
 	// stay busy across file boundaries and files smaller than a chunk are

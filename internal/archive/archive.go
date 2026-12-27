@@ -672,11 +672,6 @@ func restoreStreamed(
 	}, nil
 }
 
-// coalesceGapMax is how much between two files is read and thrown away rather
-// than have the second in a stream of its own, which takes a second or more to
-// start from Drive.
-const coalesceGapMax int64 = 4 << 20
-
 // newest sorts entries in the order they are read, and leaves only the last
 // of a file that is there more than once.
 func newest(entries []crypto.TarEntryMeta) []crypto.TarEntryMeta {
@@ -945,7 +940,7 @@ func restorePartial(
 				if off >= entry.Size {
 					return io.NopCloser(strings.NewReader("")), nil
 				}
-				return c.openEntry(reqCtx, entry, off, tracker)
+				return c.openEntry(reqCtx, entry, off, nil, tracker)
 			})
 			if herr != nil {
 				// Fall back to temp .src extraction if loopback listener cannot start.
@@ -1016,7 +1011,7 @@ func restorePartial(
 	}
 
 	// Group contiguous/nearby entries into coalesced runs to minimize Range requests.
-	runs := coalesceRuns(todo, coalesceGapMax)
+	runs := coalesceRuns(todo, paths.MaxGap)
 	copyBuf := make([]byte, 256*1024)
 	step := transfer.RoomStep(toCome() + leftOut)
 	unseen := step // bytes since the last look at the disk

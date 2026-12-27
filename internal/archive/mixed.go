@@ -235,9 +235,11 @@ func buildZeroDiskRemoteStreamItems(
 		}
 		for _, it := range got {
 			if entry := it.entry; !entry.IsDir {
+				p := c.piece(entry)
+				it.Piece = p
 				it.OpenStream = func(streamCtx context.Context) (io.ReadCloser, error) {
 					return transfer.NewSeekableStreamReader(streamCtx, entry.Size, 256*1024, func(reqCtx context.Context, off int64) (io.ReadCloser, error) {
-						return c.openEntry(reqCtx, entry, off, tracker)
+						return c.openEntry(reqCtx, entry, off, p, tracker)
 					}), nil
 				}
 			}
