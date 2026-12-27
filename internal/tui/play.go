@@ -47,6 +47,7 @@ type playState struct {
 	err         string
 	warnings    []string
 	sess        *player.Session
+	likes       []alike // what the names of its items have in common
 	launcher    player.Launcher
 	launcherErr string
 	proc        playProc
@@ -297,6 +298,11 @@ func (m *Model) onPlayReady(msg msgPlayReady) tea.Cmd {
 		p.shareAddrs = msg.shareAddrs
 	}
 	items := msg.sess.Items()
+	titles := make([]string, len(items))
+	for i, it := range items {
+		titles[i] = it.Title
+	}
+	p.likes = alikePaths(titles)
 	first := 0
 	if p.focus != "" {
 		if i := player.FocusIndex(items, p.focus); i >= 0 {
@@ -794,7 +800,7 @@ func (m *Model) viewPlayModal(w, h, boxW, innerW int) string {
 			continue
 		}
 		nameMax := max(8, innerW-len(sizeStr)-numW-9)
-		text := fmt.Sprintf("%s %s · %s", num, truncW(it.Title, nameMax), sizeStr)
+		text := fmt.Sprintf("%s %s · %s", num, shortName(it.Title, p.likes[i], nameMax), sizeStr)
 		lines = append(lines, "  "+mark+" "+styleRowNormal.Render(truncW(text, max(8, innerW-4))))
 	}
 

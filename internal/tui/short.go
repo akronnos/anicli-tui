@@ -39,14 +39,36 @@ func alikeStarts(names []string) map[string]alike {
 		}
 	}
 	some := max(2, (len(names)+2)/3)
+	starts := make([]int, len(names))
 	for i := 0; i+some <= len(names); i++ { // sorted: what they share, all between them do
-		n := sharedStart(names[i], names[i+some-1])
-		if n < leastAlike {
-			continue
+		if n := sharedStart(names[i], names[i+some-1]); n >= leastAlike {
+			for at := range starts[i : i+some] {
+				starts[i+at] = max(starts[i+at], n)
+			}
 		}
-		for _, name := range names[i : i+some] {
-			out[name] = alike{max(out[name].start, n), out[name].same}
+	}
+	for i, name := range names {
+		out[name] = alike{max(out[name].start, starts[i]), out[name].same}
+	}
+	return out
+}
+
+// alikePaths compares the files of a list with those that are in the same folder.
+// What is "" isn't one of them.
+func alikePaths(ps []string) []alike {
+	names := make(map[string][]string)
+	for _, p := range ps {
+		if p != "" {
+			names[path.Dir(p)] = append(names[path.Dir(p)], path.Base(p))
 		}
+	}
+	likes := make(map[string]map[string]alike, len(names))
+	for dir, all := range names {
+		likes[dir] = alikeStarts(all)
+	}
+	out := make([]alike, len(ps))
+	for i, p := range ps {
+		out[i] = likes[path.Dir(p)][path.Base(p)]
 	}
 	return out
 }

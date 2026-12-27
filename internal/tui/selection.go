@@ -8,6 +8,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
@@ -647,17 +648,26 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 		lines = append(lines, styleMuted.Render("Nenhum item selecionado."))
 		lines = append(lines, styleDim.Render("Use Espaço nas abas ou aperte '+' aqui."))
 	} else {
-		for i, p := range items {
-			focused := !m.selAddMode && i == m.selCur
-			pt := paths.ParseTarget(p)
-			badge, name, detail := paths.FormatTargetDisplay(p)
+		display := func(p string) (badge, name, detail string) {
+			badge, name, detail = paths.FormatTargetDisplay(p)
 			if cached := m.nyaaTitleCache[p]; cached != "" && isTorrentBadge(badge) {
 				name = cached
 			}
 			// Avoid ugly "[Anitsu] [Anitsu] ..." repetition when release folder starts with "[Anitsu] ".
-			if badge == "[Anitsu]" && strings.HasPrefix(name, "[Anitsu] ") {
+			if badge == "[Anitsu]" {
 				name = strings.TrimPrefix(name, "[Anitsu] ")
 			}
+			return badge, name, detail
+		}
+		names := make([]string, len(items))
+		for i, p := range items {
+			_, names[i], _ = display(p)
+		}
+		likes := alikePaths(names)
+		for i, p := range items {
+			focused := !m.selAddMode && i == m.selCur
+			pt := paths.ParseTarget(p)
+			badge, name, detail := display(p)
 			originDetail := detail
 			if pt.DestOverride != "" {
 				if idx := strings.Index(originDetail, " -> "); idx >= 0 {
@@ -687,7 +697,7 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 				}
 				lastLine = len(lines) - 1
 			} else {
-				lines = append(lines, "  "+styleRowNormal.Render(truncW(numPrefix+name+sizeTag, innerW-2)))
+				lines = append(lines, "  "+styleRowNormal.Render(truncW(numPrefix+shortName(name, likes[i], innerW-2-ansi.StringWidth(numPrefix))+sizeTag, innerW-2)))
 				if originDetail != "" && originDetail != name {
 					lines = append(lines, "  "+styleDim.Render("  "+truncLeft(originDetail, max(8, innerW-4))))
 				}

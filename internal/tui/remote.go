@@ -1545,7 +1545,7 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 	for _, w := range m.peekIndex.Warnings {
 		lines = append(lines, wrapped(styleAmber, "⚠ "+w, innerW, 3)...)
 	}
-	if m.peekCurDir != "" {
+	if m.peekCurDir != "" && strings.TrimSpace(m.peekFilter) == "" { // a filter looks everywhere
 		for _, dl := range folderLines(m.peekCurDir, innerW) {
 			lines = append(lines, styleDim.Render(dl))
 		}

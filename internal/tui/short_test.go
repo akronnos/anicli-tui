@@ -8,8 +8,10 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"anicli-tui/internal/anitsu/anitsutest"
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/player"
 )
 
 func TestAlikeStarts(t *testing.T) {
@@ -139,12 +141,86 @@ func TestContentsTellFilesApart(t *testing.T) {
 	if got := rows(11); !strings.HasPrefix(got[0], "…02 [BD") {
 		t.Errorf("first of the list: %q", got[0])
 	}
+	folder := func(want bool) {
+		t.Helper()
+		if view := ansi.Strip(m.View()); strings.Contains(view, "◂ /Show/2nd Season") != want {
+			t.Errorf("the folder is on screen: %v, want %v\n%s", !want, want, view)
+		}
+	}
+	folder(true)
 	m.peekFilter = "- 0" // 9 of each season, one of them in focus
 	m.rebuildPeekRows()
+	folder(false) // they are of any
 	if got := rows(17); !strings.Contains(strings.Join(got, "|"), "2nd Season - 07… · 1") {
 		t.Errorf("found: %q", got)
 	}
 	m.peekFilter = "- 07" // nothing beside it was found
 	m.rebuildPeekRows()
 	rows(1)
+}
+
+func TestAlikePaths(t *testing.T) {
+	got := alikePaths([]string{"S1/Show - 01.mkv", "", "S1/Show - 02.mkv", "", "S2/Show - 01.mkv", "", ""})
+	for i, want := range []int{7, 0, 7, 0, 0, 0, 0} { // S2 has nothing beside it
+		if got[i].start != want {
+			t.Errorf("file %d: %d in common, want %d", i, got[i].start, want)
+		}
+	}
+	if got := alikePaths([]string{"Show - 01.mkv", "Show - 02.mkv", "", "", "", "", ""}); got[1].start != 7 {
+		t.Errorf("what isn't a file counts as one: %v", got)
+	}
+}
+
+// The windows of P and of what is to be downloaded tell files apart too.
+func TestListsTellFilesApart(t *testing.T) {
+	const dir = "Animes/Letra A/Ano"
+	files := make(map[string][]byte)
+	for _, s := range []string{"1st", "2nd"} {
+		for i := range 5 {
+			files[fmt.Sprintf("%s/%s Season/[Grupo] Um anime de nome longo %s Season - %02d [BD 1080p x265 AAC].mkv", dir, s, s, i+1)] = []byte("x")
+		}
+	}
+	m := muxTestModel(t, 42, 37)
+	m.client = anitsutest.Serve(t, files).Client
+	m.playLauncher = func(string) (player.Launcher, error) { return player.Launcher{Name: "none"}, nil }
+	check := func(window string, want ...string) {
+		t.Helper()
+		view := ansi.Strip(m.View())
+		assertFits(t, view, 42, 37, window)
+		for _, w := range want {
+			if strings.Count(view, w) != 1 {
+				t.Errorf("%s: %q isn't there once:\n%s", window, w, view)
+			}
+		}
+	}
+
+	second := dir + "/2nd Season"
+	m.Update(readyFrom(t, m.startPlay(playRequest{targets: []string{second}})))
+	if m.play.sess == nil {
+		t.Fatalf("no session: %s", m.play.err)
+	}
+	m.modal = ModalPlay
+	check("a season", "2 …02 [BD", "5 …05 [BD")
+	m.play.sess.Close()
+	m.Update(readyFrom(t, m.startPlay(playRequest{targets: []string{dir}})))
+	if m.play.sess == nil {
+		t.Fatalf("no session: %s", m.play.err)
+	}
+	t.Cleanup(m.play.sess.Close)
+	m.modal = ModalPlay
+	check("two seasons", "1st Season - 02…", "2nd Season - 02…")
+
+	m.selected["Animes/Letra B/Outro [BD 1080p x265 AAC DUAL].mkv"] = true
+	for i := 7; i < 10; i++ { // these are only alike in what the number and the source leave
+		m.selected[fmt.Sprintf("Animes/Letra C/Nome de poucas colunas - %02d [BD 1080p x265].mkv", i)] = true
+	}
+	for p := range files {
+		if strings.HasPrefix(p, second) {
+			m.selected[p] = true
+		}
+	}
+	m.openSelectionModal()
+	check("selection", "[Anitsu] …02 [BD", "[Anitsu] …05 [BD", "[Anitsu] Outro [BD", "[Anitsu] …08 [BD")
+	m.openLayoutEditorFrom(ModalNone, m.selectedList())
+	check("layout", "[Anitsu] …02 [BD", "[Anitsu] …05 [BD", "[Anitsu] Outro [BD", "[Anitsu] …08 [BD")
 }

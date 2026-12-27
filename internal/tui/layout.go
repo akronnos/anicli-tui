@@ -7,6 +7,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"anicli-tui/internal/paths"
 )
@@ -476,6 +477,13 @@ func (m *Model) viewSelectionLayoutModal(w, h, boxW, innerW int) string {
 		lines = append(lines, styleMuted.Render("Nenhum item ou pasta no lote."))
 		lines = append(lines, styleDim.Render("Pressione 'n' para criar pasta ou Tab para Lista."))
 	} else {
+		names := make([]string, len(tree.Nodes))
+		for i, node := range tree.Nodes {
+			if !node.IsRoot && !node.IsFolder {
+				names[i] = node.Name
+			}
+		}
+		likes := alikePaths(names)
 		for i, node := range tree.Nodes {
 			focused := m.selLayoutOp == "" && i == m.selLayoutCur
 			indent := strings.Repeat("  ", node.Depth)
@@ -519,7 +527,8 @@ func (m *Model) viewSelectionLayoutModal(w, h, boxW, innerW int) string {
 				if node.IsCustom {
 					st = styleGreen
 				}
-				lines = append(lines, "  "+st.Render(truncW(fullRow, innerW-2)))
+				short := shortName(node.Name, likes[i], innerW-2-ansi.StringWidth(prefix))
+				lines = append(lines, "  "+st.Render(truncW(prefix+short+strings.TrimPrefix(text, node.Name), innerW-2)))
 			}
 		}
 	}

@@ -49,7 +49,7 @@
 - transfer queue that survives closing (resumed when asked, or with `anicli fila run`), with automatic retries of network errors
 
 ## Functionality
-- Narrow terminals support (9:20). In the window with the contents of a container, names that would look the same once shortened lose what the others beside them begin with too, not their end (`internal/tui/short.go`)
+- Narrow terminals support (9:20). In the windows with the contents of a container, of `P` and of the selection, names that would look the same once shortened lose what the others beside them begin with too, not their end (`internal/tui/short.go`)
 
 ## Additional files
 - Benchmarks to measure speed
