@@ -1,6 +1,6 @@
 // Package mux merges the video, audio and subtitles of different files, from
 // any source anicli reads, into one Matroska file per episode without
-// re-encoding.
+// re-encoding, but for the audio of a source cut differently from the video.
 package mux
 
 import (

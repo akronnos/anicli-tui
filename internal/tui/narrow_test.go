@@ -133,6 +133,18 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 					notes:  []string{"the sync of [TV] Kage no Jitsuryokusha ni Naritakute! - 02 (1080p).mkv changes between 09:27 and 10:37 (from −1.25 s to +1.25 s): they were cut differently, and it changes again later"},
 				}, {job: &mux.Job{}, name: "Kage/[Me] K 01.mkv", ep: "S01E01", off: true}}}
 			}},
+			{"mux review, in parts", func(m *Model) {
+				m.openMux(ModalNone, []string{anime}, false)
+				m.mux.phase = muxReview
+				m.mux.review = muxPlanView{target: "/home/x/Animes", rows: []muxRow{{
+					job: &mux.Job{}, name: "Bake/[Me] Bakemonogatari - 01 [CRC32].mkv", ep: "S01E01", off: true,
+					from:   []string{"video: [BD] Bakemonogatari - 01.mkv", "audio: [gg]_Bakemonogatari_-_01_[CC0CF5D2].mkv"},
+					tracks: "video HEVC 1080p · audio por AAC → Opus · audio jpn Opus (of the video)",
+					sync:   i18n.T("same as the video") + ", " + i18n.F("%s from %s on", "+90.04 s", "04:16") + ", " + i18n.F("%s from %s on", "+83.04 s", "15:00"),
+					notes: []string{i18n.F("%s was cut differently, and is put in step part by part: %s", "[gg]_Bakemonogatari_-_01_[CC0CF5D2].mkv", i18n.F("at %s it lacks %s", "02:46", "1 min 30 s")+"; "+i18n.F("at %s it has %s more, which are cut out", "15:00", "7.0 s")),
+						i18n.T("the video's own audio plays where the source has nothing")},
+				}}}
+			}},
 			{"compare", func(m *Model) {
 				long := compareSource("nyaa:12", "[Judas] Kage no Jitsuryokusha ni Naritakute! (Season 02) [1080p][HEVC x265 10bit][Dual-Audio]", 12, 25, 87, "jpn por eng spa", "por por eng spa fre ger")
 				short := compareSource(anime, "Ano", 10, 20, 70, "jpn por", "por")

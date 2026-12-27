@@ -11,7 +11,7 @@ This is the short version: the **[guide](docs/guide.md)** explains every feature
 - **Keep track**: [continue watching](docs/guide.md#continue-watching) where you stopped on any device, update MyAnimeList, [wait for a BD](docs/guide.md#awaited-releases) to come out, and see your [statistics](docs/guide.md#statistics).
 - **Back up**: send encrypted `.tar.enc` containers straight to Google Drive, or any other `rclone` remote, without using the disk. An upload only adds [what is missing](docs/guide.md#containers-in-parts), and is [checked on arrival](docs/guide.md#checked-uploads).
 - **Look after the backup**: see [what it lacks](docs/guide.md#backup-status) of your MAL list, spread it over [several remotes](docs/guide.md#backup-on-several-remotes), and keep a [second copy](docs/guide.md#second-copy-of-the-backup) on a disk.
-- **Merge**: put the video, dub and subtitles of different releases into [one file](docs/guide.md#merging-tracks-of-different-files-mux), in sync and without re-encoding.
+- **Merge**: put the video, dub and subtitles of different releases into [one file](docs/guide.md#merging-tracks-of-different-files-mux), in sync even if they were cut differently, and without re-encoding what fits as it is.
 - **Carry on**: transfers [survive closing](docs/guide.md#a-queue-that-survives-closing) and are tried again by themselves. Lists, settings and progress [sync](docs/guide.md#automatic-sync) between devices, encrypted.
 
 ## Install

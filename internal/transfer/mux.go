@@ -30,6 +30,13 @@ type MuxInput struct {
 	// containers whose clock starts anywhere (MPEG-TS): elsewhere a track that
 	// starts late is meant to.
 	StartSec float64
+
+	// Parts, of a source cut differently from the video, are what to play and
+	// when, in place of Delay: they follow each other from 0 to the end. Its
+	// audio is encoded again.
+	Parts         []MuxPart
+	VideoAudio    int     // the video's audio track that fills in where Video says so
+	VideoStartSec float64 // where in the output the video begins
 }
 
 // MuxTrackKind is the kind of a track taken from an input.
@@ -53,6 +60,8 @@ type MuxTrack struct {
 	Input      int    // index into MuxSpec.Inputs
 	Index      int    // position among that input's tracks of the same kind
 	Codec      string // as inspect names it
+	Channels   int    // of an audio track; 0 when unknown
+	SampleRate int    // of an audio track; 0 when unknown
 	Language   string // replaces the track's language when set
 	Title      string // replaces the track's name when set
 	SetDefault bool   // write the default flag as Default says instead of keeping the source's
@@ -77,9 +86,10 @@ func IsNoSpaceError(err error) bool {
 }
 
 // MuxFile merges the tracks spec lists into a Matroska file at dstPath,
-// copying every stream as it is. A source that stops being readable partway
-// fails the merge with ErrMergeSource and leaves no dstPath behind. onProgress, when set, gets
-// the share [0..1) done so far.
+// copying every stream as it is, but for the audio of a source in parts. A
+// source that stops being readable partway fails the merge with ErrMergeSource
+// and leaves no dstPath behind. onProgress, when set, gets the share [0..1)
+// done so far.
 func MuxFile(ctx context.Context, ffmpegBin string, spec MuxSpec, dstPath string, tracker *Tracker, label string, onProgress func(float64)) error {
 	if len(spec.Inputs) == 0 {
 		return i18n.Error("no source to merge")
@@ -271,13 +281,15 @@ func muxSourceArgs(spec MuxSpec, i int) []string {
 		// early against the video.
 		"-copyts",
 	}
-	if isHTTPInput(in.Src) {
-		args = append(args, "-reconnect", "1", "-reconnect_delay_max", strconv.Itoa(httpInputReconnectDelayMax))
-	}
+	args = append(args, httpInputArgs(in.Src)...)
 	if off := in.Delay.Seconds() - in.StartSec; off != 0 {
 		args = append(args, "-itsoffset", strconv.FormatFloat(off, 'f', 6, 64))
 	}
 	args = append(args, "-i", in.Src)
+	parts := len(in.Parts) > 0
+	if parts && slices.ContainsFunc(spec.Tracks, func(t MuxTrack) bool { return t.Input == i && t.Kind == MuxAudio }) {
+		args = append(args, partInputs(spec, in)...)
+	}
 
 	chapters := "-1"
 	if i == 0 {
@@ -287,8 +299,17 @@ func muxSourceArgs(spec MuxSpec, i int) []string {
 	var tracks []MuxTrack
 	for _, t := range spec.Tracks {
 		if t.Input == i {
+			from := fmt.Sprintf("0:%s:%d", t.Kind.spec(), t.Index)
+			if parts && t.Kind == MuxAudio {
+				from = fmt.Sprintf("[a%d]", len(tracks))
+			}
 			tracks = append(tracks, t)
-			args = append(args, "-map", fmt.Sprintf("0:%s:%d", t.Kind.spec(), t.Index))
+			args = append(args, "-map", from)
+		}
+	}
+	if parts {
+		if graph := partGraph(in, tracks); graph != "" {
+			args = append(args, "-filter_complex", graph)
 		}
 	}
 	if slices.Contains(spec.Attachments, i) {
@@ -327,7 +348,13 @@ func muxSourceArgs(spec MuxSpec, i int) []string {
 			// each source the default flag when none of them has it.
 			args = append(args, "-disposition"+out, "+0")
 		}
-		if in.Delay < 0 {
+		if parts {
+			if t.Kind == MuxAudio {
+				args = append(args, partEncoder(t, out)...)
+			} else {
+				args = append(args, "-bsf"+out, partTimes(in, t.Codec))
+			}
+		} else if in.Delay < 0 {
 			// Moved earlier, the track's first packets can fall before 0.
 			// Matroska has no room there, so ffmpeg would push everything
 			// else later instead, chapters excepted.
@@ -338,6 +365,13 @@ func muxSourceArgs(spec MuxSpec, i int) []string {
 		"-max_muxing_queue_size", "1024",
 		"-f", "matroska",
 	)
+}
+
+func httpInputArgs(src string) []string {
+	if !isHTTPInput(src) {
+		return nil
+	}
+	return []string{"-reconnect", "1", "-reconnect_delay_max", strconv.Itoa(httpInputReconnectDelayMax)}
 }
 
 // beforeZeroFilter returns the bitstream filter for a track moved earlier:

@@ -29,7 +29,9 @@ func bestMatch(ref, other []float32) match {
 		return match{lag: -1}
 	}
 	x, y := emphasize(other), emphasize(ref)
-	n := 1 << bits.Len(uint(len(x)+len(y)-1))
+	// The transform goes round, but where ref fits whole it never reaches the
+	// end: there is no need for silence after other.
+	n := 1 << bits.Len(uint(len(x)-1))
 	z := make([]complex128, n)
 	for i, v := range x {
 		z[i] = complex(v, 0)
@@ -41,10 +43,12 @@ func bestMatch(ref, other []float32) match {
 	// z holds X + iY: split them and keep X·conj(Y), the cross spectrum,
 	// weighted.
 	weigh := func(c complex128) complex128 {
-		if m := cmplx.Abs(c); m > 1e-12 {
-			return c / complex(math.Pow(m, phatWeight), 0)
+		m := real(c)*real(c) + imag(c)*imag(c)
+		if m <= 1e-24 {
+			return 0
 		}
-		return 0
+		w := math.Exp(-phatWeight / 2 * math.Log(m))
+		return complex(real(c)*w, imag(c)*w)
 	}
 	for k := 0; k <= n/2; k++ {
 		zk, zm := z[k], cmplx.Conj(z[(n-k)%n])
@@ -139,24 +143,45 @@ func fft(a []complex128, inverse bool) {
 	if inverse {
 		sign = 1
 	}
-	tw := make([]complex128, n/2)
-	for k := range tw {
+	// The turns of each size follow each other, those of size 2h from h on: read
+	// with a step out of one table, they would push each other out of the cache.
+	turns := make([]complex128, n)
+	for k := range n / 2 {
 		s, c := math.Sincos(sign * 2 * math.Pi * float64(k) / float64(n))
-		tw[k] = complex(c, s)
+		turns[n/2+k] = complex(c, s)
 	}
-	for size := 2; size <= n; size <<= 1 {
-		half, step := size/2, n/size
-		for start := 0; start < n; start += size {
-			for k := 0; k < half; k++ {
-				t := tw[k*step] * a[start+k+half]
-				a[start+k+half] = a[start+k] - t
-				a[start+k] += t
-			}
+	for i := n/2 - 1; i > 0; i-- {
+		turns[i] = turns[2*i]
+	}
+	butterflies(a, turns)
+	if inverse {
+		scale := 1 / float64(n)
+		for i, v := range a {
+			a[i] = complex(real(v)*scale, imag(v)*scale)
 		}
 	}
-	if inverse {
-		for i := range a {
-			a[i] /= complex(float64(n), 0)
+}
+
+// butterflies does the steps of fft after the shuffle. It finishes one half
+// before it begins the other, so that most of the work stays in the cache.
+func butterflies(a, turns []complex128) {
+	const small = 1 << 11
+	n, from := len(a), 2
+	if n > small {
+		butterflies(a[:n/2], turns)
+		butterflies(a[n/2:], turns)
+		from = n
+	}
+	for size := from; size <= n; size <<= 1 {
+		half := size / 2
+		tw := turns[half:size]
+		for start := 0; start < n; start += size {
+			lo, hi := a[start:start+half], a[start+half:start+size]
+			for k, w := range tw {
+				u, v := lo[k], hi[k]
+				t := complex(real(w)*real(v)-imag(w)*imag(v), real(w)*imag(v)+imag(w)*real(v))
+				lo[k], hi[k] = u+t, u-t
+			}
 		}
 	}
 }

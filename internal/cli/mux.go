@@ -39,8 +39,11 @@ The delay of each episode is measured by comparing the audio of the other source
 the video's (the Japanese one, if there is; a dub works too, by its music and effects).
 Loose subtitles (.ass/.srt) have no audio: they go in without a delay, or with the given one.
 --audio-delay/--subs-delay use a fixed delay instead of the measured one (0: none).
-Episodes cut differently, whose sync changes midway, are left out: a single delay can't
-fix them. --different-cuts merges them with the delay of the beginning.`),
+Episodes cut differently are put in step part by part: what the source has more is cut
+out, and where it lacks something the video's own audio plays. Only then is its audio
+encoded again (as Opus, or as FLAC if it was lossless). Where that can't be done, as with
+another speed, the episode is left out: --different-cuts merges it with the delay of the
+beginning.`),
 	}
 	cmd.AddCommand(newMuxDownloadCmd(), newMuxStreamCmd(), newMuxPresetsCmd())
 	return cmd
@@ -109,7 +112,7 @@ func (f *cliMuxFlags) register(cmd *cobra.Command) {
 	fl.StringArrayVar(&f.subsTracks, "subs-track", nil, i18n.T("Only these subtitles, the first one as default: number of --dry-run or text (e.g. 1,3 or \"por signs\"); repeatable"))
 	fl.IntSliceVar(&f.audioDelay, "audio-delay", nil, i18n.T("Fixed delay of the audio of --audio in ms, one for all the sources or one per source (negative is earlier); without it, it is measured by the audio"))
 	fl.IntSliceVar(&f.subsDelay, "subs-delay", nil, i18n.T("Fixed delay of the subtitles of --subs in ms, one for all the sources or one per source (negative is earlier); without it, it is measured by the audio"))
-	fl.BoolVar(&f.differentCuts, "different-cuts", false, i18n.T("Also merge the episodes whose sync changes midway (cut differently), with the delay of the beginning"))
+	fl.BoolVar(&f.differentCuts, "different-cuts", false, i18n.T("Also merge the episodes that can't be put in step all through, with the delay of the beginning"))
 	fl.BoolVar(&f.dryRun, "dry-run", false, i18n.T("Only show the matches and the tracks, without merging"))
 	fl.StringVar(&f.tempDir, "temp-dir", "", i18n.T("Temporary folder (default: the largest disk there is)"))
 	fl.BoolVar(&f.askPassword, "ask-password", false, i18n.T("Ask for the password of the containers"))
@@ -347,9 +350,9 @@ func (f *cliMuxFlags) analyze(ctx context.Context, plan *mux.Plan, status *statu
 	if len(cut) == 0 {
 		return nil
 	}
-	i18n.Printf("Left out, cut differently (%s): --different-cuts merges them with the delay of the beginning\n", formatRanges(cut))
+	i18n.Printf("Left out, impossible to put in step (%s): --different-cuts merges them with the delay of the beginning\n", formatRanges(cut))
 	if len(keep) == 0 {
-		return i18n.Error("no episode to merge: all are cut differently")
+		return i18n.Error("no episode to merge: none can be put in step")
 	}
 	if !f.dryRun {
 		plan.Jobs = keep

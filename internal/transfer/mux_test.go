@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -272,5 +273,135 @@ func TestRemoteOpener(t *testing.T) {
 	read(1_000_003)
 	if n := ranged.Load(); n < 10 {
 		t.Errorf("only %d ranged requests: long reads should go parallel", n)
+	}
+}
+
+// tones returns the pitch heard in each second of an audio track of file.
+func tones(t *testing.T, file, stream string) (out []int) {
+	t.Helper()
+	const rate = 8000
+	raw, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-i", file, "-map", "0:"+stream, "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", strconv.Itoa(rate), "-f", "s16le", "pipe:1").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for at := 0; at+rate*2 <= len(raw); at += rate * 2 {
+		crossings, last, loud := 0, int16(0), false
+		for i := at + rate/5*2; i < at+rate/5*8; i += 2 { // its middle
+			v := int16(uint16(raw[i]) | uint16(raw[i+1])<<8)
+			if last < 0 && v >= 0 {
+				crossings++
+			}
+			loud = loud || v > 500
+			last = v
+		}
+		if !loud {
+			crossings = 0
+		}
+		out = append(out, int(float64(crossings)/0.6/100+0.5))
+	}
+	return out
+}
+
+// A source cut differently is put together again: its parts where they belong,
+// the video's sound where it has nothing, and nothing of what is left out.
+func TestMuxFileInParts(t *testing.T) {
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.Join(dir, name) }
+	// The video's own sound is at 400 Hz, and from its 10th second on at 600.
+	video := func(name string, args ...string) {
+		ffmpegGen(t, append(append([]string{"-f", "lavfi", "-i", "testsrc2=s=64x36:r=5:d=20", "-f", "lavfi", "-i", "sine=f=400:r=48000:d=10", "-f", "lavfi", "-i", "sine=f=600:r=48000:d=10",
+			"-filter_complex", "[1:a][2:a]concat=n=2:v=0:a=1[a]", "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac"}, args...), at(name))...)
+	}
+	video("v.mkv")
+	video("late.mkv", "-output_ts_offset", "1")
+	// The source has 6 s at 800 Hz, 3 s at 1200 Hz that the video lacks, and 6 s
+	// at 1600 Hz. A line begins at each second.
+	var lines strings.Builder
+	for i := range 15 {
+		fmt.Fprintf(&lines, "%d\n00:00:%02d,200 --> 00:00:%02d,800\nline %d\n\n", i+1, i, i, i)
+	}
+	lines.WriteString("16\n00:00:08,300 --> 00:00:09,300\nline 8.3\n\n") // most of it is cut out
+	lines.WriteString("17\n00:00:08,900 --> 00:00:10,500\nline 8.9\n\n") // most of it is of the next part
+	if err := os.WriteFile(at("s.srt"), []byte(lines.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hole := ""
+	source := func(name, layout string, rate int, codec ...string) string {
+		var in []string
+		for _, s := range []string{"f=800:d=6", "f=1200:d=3", "f=1600:d=6"} {
+			in = append(in, "-f", "lavfi", "-i", "sine="+s+":r="+strconv.Itoa(rate))
+		}
+		in = append(in, "-i", at("s.srt"), "-filter_complex", "[0:a][1:a][2:a]concat=n=3:v=0:a=1,"+hole+"aformat=channel_layouts="+layout+"[a]", "-map", "[a]")
+		if !strings.HasSuffix(name, ".ts") {
+			in = append(in, "-map", "3", "-c:s", "srt")
+		}
+		ffmpegGen(t, append(append(in, codec...), at(name))...)
+		return at(name)
+	}
+	srv := httptest.NewServer(http.FileServer(http.Dir(dir)))
+	defer srv.Close()
+	source("s.ts", "stereo", 48000, "-c:a", "aac")
+	source("ac3.mkv", "5.1(side)", 48000, "-c:a", "ac3")
+	hole = "aselect='not(between(t,2,4))',"
+	source("hole.mkv", "stereo", 48000, "-c:a", "flac")
+	hole = ""
+	parts := []MuxPart{{Start: 0, End: 2, Video: true}, {Start: 2, End: 8, Later: 2}, {Start: 8, End: 12, Video: true}, {Start: 12, End: 18, Later: 3}, {Start: 18, End: 20, Video: true}}
+	const usual = "[4 4 8 8 8 8 8 8 4 4 6 6 16 16 16 16 16 16 6 6]"
+	for _, c := range []struct {
+		name, codec    string
+		in             MuxInput
+		channels, rate int
+		want           string
+		heard          string
+	}{
+		{"flac", "FLAC", MuxInput{Src: source("flac.mkv", "mono", 44100, "-c:a", "flac")}, 1, 44100, "flac,44100,1", usual},
+		{"5.1", "AC3", MuxInput{Src: srv.URL + "/ac3.mkv"}, 6, 48000, "opus,48000,6", usual},
+		{"ts", "AAC", MuxInput{Src: srv.URL + "/s.ts", StartSec: firstPacket(t, at("s.ts"), "a:0")}, 2, 48000, "opus,48000,2", usual},
+		{"hole", "FLAC", MuxInput{Src: at("hole.mkv")}, 2, 48000, "flac,48000,2", "[4 4 8 8 0 0 8 8 4 4 6 6 16 16 16 16 16 16 6 6]"},
+		{"late", "FLAC", MuxInput{Src: at("flac.mkv"), VideoStartSec: 1}, 1, 44100, "flac,44100,1", "[0 4 8 8 8 8 8 8 4 4 4 6 16 16 16 16 16 16 6 6]"},
+	} {
+		c.in.Name, c.in.Parts = c.name, parts
+		film, own := "/v.mkv", "[4 4 4 4 4 4 4 4 4 4 6 6 6 6 6 6 6 6 6 6]"
+		if c.in.VideoStartSec > 0 {
+			film, own = "/late.mkv", "[0 4 4 4 4 4 4 4 4 4 4 6 6 6 6 6 6 6 6 6 6]"
+		}
+		spec := MuxSpec{DurationSec: 20, Inputs: []MuxInput{{Src: srv.URL + film, Name: "video"}, c.in}, Tracks: []MuxTrack{
+			{Kind: MuxAudio, Input: 1, Codec: c.codec, Channels: c.channels, SampleRate: c.rate, Language: "por", Title: "Dub", SetDefault: true, Default: true},
+			{Kind: MuxAudio, Input: 0, Codec: "AAC", SetDefault: true},
+		}}
+		if c.name != "ts" {
+			spec.Tracks = append(spec.Tracks, MuxTrack{Kind: MuxSubtitle, Input: 1, Codec: "SRT"}, MuxTrack{Kind: MuxSubtitle, Input: 1, Codec: "PGS"})
+		}
+		out := at(c.name + ".out.mkv")
+		if err := MuxFile(t.Context(), "", spec, out, nil, "x", nil); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got := fmt.Sprint(tones(t, out, "a:0")); got != c.heard {
+			t.Errorf("%s: heard %s, want %s", c.name, got, c.heard)
+		}
+		if got := fmt.Sprint(tones(t, out, "a:1")); got != own {
+			t.Errorf("%s: of the video itself %s", c.name, got)
+		}
+		probe := func(args ...string) string {
+			b, err := exec.Command("ffprobe", append(append([]string{"-v", "error", "-of", "csv=p=0"}, args...), out)...).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return strings.Join(strings.Fields(string(b)), " ")
+		}
+		if got := probe("-select_streams", "a:0", "-show_entries", "stream=codec_name,sample_rate,channels:stream_tags=language,title:stream_disposition=default"); got != c.want+",1,por,Dub" {
+			t.Errorf("%s: the track is %s", c.name, got)
+		}
+		if c.name == "ts" {
+			continue
+		}
+		if got, want := probe("-select_streams", "s:0", "-show_entries", "packet=pts_time,duration_time"),
+			"2.200000,0.600000 3.200000,0.600000 4.200000,0.600000 5.200000,0.600000 6.200000,0.600000 7.200000,0.600000 12.000000,1.500000 12.200000,0.600000 13.200000,0.600000 14.200000,0.600000 15.200000,0.600000 16.200000,0.600000 17.200000,0.600000"; got != want {
+			t.Errorf("%s: lines at\n%s\nwant\n%s", c.name, got, want)
+		}
+		// Of pictures, all go on: one may be what takes another off the screen.
+		if got := strings.Fields(probe("-select_streams", "s:1", "-show_entries", "packet=pts_time")); len(got) != 17 || !slices.IsSorted(got[6:]) || got[6] != "12.000000" || got[10] != "12.000000" || got[11] != "12.200000" {
+			t.Errorf("%s: pictures at %s", c.name, got)
+		}
 	}
 }

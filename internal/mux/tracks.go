@@ -24,6 +24,7 @@ type track struct {
 	title   string
 	codec   string
 	channel int
+	rate    int
 	def     bool
 	forced  bool
 }
@@ -31,7 +32,7 @@ type track struct {
 func audioTracks(info inspect.VideoInfo) []track {
 	out := make([]track, 0, len(info.Audio))
 	for i, a := range info.Audio {
-		out = append(out, track{index: i, lang: normLang(a.Language), title: a.Title, codec: a.Codec, channel: a.Channels, def: a.Default, forced: a.Forced})
+		out = append(out, track{index: i, lang: normLang(a.Language), title: a.Title, codec: a.Codec, channel: a.Channels, rate: a.SampleRate, def: a.Default, forced: a.Forced})
 	}
 	return out
 }
@@ -257,7 +258,7 @@ func (j *Job) build(opts Options, choice Choice) error {
 	vinfo := j.info[j.pair.video]
 	b := specBuilder{job: j, inputs: make(map[inputKey]int)}
 	b.spec.DurationSec = vinfo.DurationSec
-	b.input(j.pair.video, 0)
+	b.input(j.pair.video, 0, false)
 	audioErr := b.add(transfer.MuxAudio, opts.Audio, choice.kinds[transfer.MuxAudio])
 	subsErr := b.add(transfer.MuxSubtitle, opts.Subs, choice.kinds[transfer.MuxSubtitle])
 	if err := cmp.Or(audioErr, subsErr); err != nil {
@@ -273,6 +274,7 @@ func (j *Job) build(opts Options, choice Choice) error {
 type inputKey struct {
 	f     *file
 	delay time.Duration
+	parts bool
 }
 
 type specBuilder struct {
@@ -281,18 +283,21 @@ type specBuilder struct {
 	inputs map[inputKey]int
 }
 
-// input returns the position of f, delayed by delay, among the inputs,
-// adding it when it is new: audio and subtitles from one file share it.
-func (b *specBuilder) input(f *file, delay time.Duration) int {
-	k := inputKey{f, delay}
+// input returns the position of f, delayed by delay or in the parts that
+// measuring it told, among the inputs, adding it when it is new: audio and
+// subtitles from one file share it.
+func (b *specBuilder) input(f *file, delay time.Duration, parts bool) int {
+	k := inputKey{f, delay, parts}
 	if i, ok := b.inputs[k]; ok {
 		return i
 	}
 	in := transfer.MuxInput{Src: f.src, Name: f.name(), Delay: delay}
-	switch strings.ToLower(path.Ext(f.name())) {
-	case ".ts", ".m2ts", ".mts", ".mpg", ".mpeg":
-		in.StartSec = b.job.info[f].StartSec
+	if parts {
+		m := b.job.synced[f]
+		in.Parts, in.VideoAudio, in.VideoStartSec = m.parts, m.videoAudio, m.videoStart
+		in.Delay = 0
 	}
+	in.StartSec = clockBase(f, b.job.info[f])
 	b.spec.Inputs = append(b.spec.Inputs, in)
 	b.inputs[k] = len(b.spec.Inputs) - 1
 	return b.inputs[k]
@@ -338,13 +343,13 @@ func (b *specBuilder) add(kind transfer.MuxTrackKind, src TrackSource, chosen *k
 	def := defaultTrack(out, chosen, first)
 	compared := make(map[*file]bool)
 	for i, t := range out {
-		delay, synced := j.syncDelay(t, src)
-		in := b.input(t.from, delay)
+		delay, parts, synced := j.syncDelay(t, src)
+		in := b.input(t.from, delay, parts)
 		t.synced = synced
 		j.note(t.note)
 		if t.id.Source > 0 && !compared[t.from] {
 			compared[t.from] = true
-			if !b.checkSync(t.from) {
+			if !b.checkSync(kind, t.from) {
 				b.compareDurations(kind, t.from)
 			}
 		}
@@ -360,6 +365,13 @@ func (b *specBuilder) add(kind transfer.MuxTrackKind, src TrackSource, chosen *k
 			// Tracks left as the video had them keep their flags.
 			SetDefault: external || first != "" || chosen != nil,
 			Default:    i == def,
+		}
+		if parts && kind == transfer.MuxAudio {
+			mt.Channels, mt.SampleRate = t.channel, t.rate
+			mt.Language, mt.Title = t.lang, t.title // a track that is made anew has none
+			if to := transfer.RecodedAs(t.codec); to != t.codec {
+				t.codec += " → " + to
+			}
 		}
 		if t.relabel {
 			mt.Language = t.lang

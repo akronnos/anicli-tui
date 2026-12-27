@@ -1,8 +1,8 @@
 package mux
 
 import (
+	"cmp"
 	"context"
-	"maps"
 	"math"
 	"path"
 	"slices"
@@ -25,6 +25,11 @@ type measured struct {
 	err   error
 	shift float64       // seconds the clocks of the two files differ by in the merge
 	delay time.Duration // what the merge plays the source's tracks later by
+
+	// Of a source cut differently, what the merge plays and when.
+	parts      []transfer.MuxPart
+	videoAudio int     // the video's track that it was compared with
+	videoStart float64 // where in the merge the video begins
 }
 
 // ok reports whether delay can be trusted.
@@ -100,9 +105,49 @@ func (j *Job) measure(ctx context.Context, opts Options) {
 			if d.Abs() >= syncSlack {
 				m.delay = d
 			}
+			if len(m.res.Sections) > 0 {
+				m.videoStart = vinfo.StartSec - clockBase(j.pair.video, vinfo)
+				m.videoAudio, _ = comparable(vinfo.Audio, j.info[f].Audio)
+				m.parts = m.inParts(vinfo.DurationSec, j.info[f].DurationSec)
+			}
 		}
 		j.synced[f] = m
 	}
+}
+
+// leastFill is how short, in seconds, something that a source lacks is left
+// silent.
+const leastFill = 0.1
+
+// inParts lays the sections of a source out in the merge. video and source are
+// how long the two last. What the source lacks is filled by the video.
+func (m measured) inParts(video, source float64) []transfer.MuxPart {
+	var out []transfer.MuxPart
+	end := 0.0 // of the part before
+	fill := func(to float64) {
+		if to-max(end, m.videoStart) >= leastFill {
+			out = append(out, transfer.MuxPart{Start: end, End: to, Video: true})
+			end = to
+		}
+	}
+	total := m.videoStart + video
+	for i, s := range m.res.Sections {
+		later := s.Delay + m.shift
+		sourceStart := m.videoStart - m.shift // where in its own clock it begins
+		from := max(m.videoStart+s.Start, sourceStart+later)
+		to := min(m.videoStart+s.End, sourceStart+source+later, total)
+		if to-from < leastFill {
+			continue
+		}
+		fill(from)
+		if i == len(m.res.Sections)-1 && total-to < 1 {
+			to = total // the last moment is silence
+		}
+		out = append(out, transfer.MuxPart{Start: end, End: to, Later: later})
+		end = to
+	}
+	fill(total)
+	return out
 }
 
 // comparable picks an audio track of each side to compare: Japanese if both
@@ -131,20 +176,20 @@ func comparable(ref, other []inspect.AudioStream) (int, int) {
 }
 
 // syncDelay returns the delay to play t's tracks with, from src's or from
-// measuring; synced tells which.
-func (j *Job) syncDelay(t foundTrack, src TrackSource) (d time.Duration, synced bool) {
+// measuring; synced tells which. With parts, each of them has its own.
+func (j *Job) syncDelay(t foundTrack, src TrackSource) (d time.Duration, parts, synced bool) {
 	if t.id.Source > 0 && len(src.Delays) == 0 {
 		if m, ok := j.synced[t.from]; ok && m.ok() {
-			return m.delay, true
+			return m.delay, len(m.parts) > 0, true
 		}
 	}
-	return src.delay(t.id.Source), false
+	return src.delay(t.id.Source), false, false
 }
 
 // checkSync notes what measuring f found, the first time a track of f is
 // taken. It reports whether the sync held all through, so a difference in
 // length says nothing more.
-func (b *specBuilder) checkSync(f *file) (held bool) {
+func (b *specBuilder) checkSync(kind transfer.MuxTrackKind, f *file) (held bool) {
 	j := b.job
 	m, ok := j.synced[f]
 	if !ok {
@@ -156,6 +201,12 @@ func (b *specBuilder) checkSync(f *file) (held bool) {
 		j.note(i18n.F("couldn't measure the sync of %s: %v. It goes in without a delay", name, m.err))
 	case !m.res.Measured():
 		j.note(i18n.F("couldn't measure the sync of %s: its audio didn't match the video's anywhere. It goes in without a delay", name))
+	case len(m.parts) > 0:
+		j.note(m.describeParts(name))
+		if kind == transfer.MuxAudio && slices.ContainsFunc(m.parts, func(p transfer.MuxPart) bool { return p.Video }) {
+			j.note(i18n.T("the video's own audio plays where the source has nothing"))
+		}
+		return true
 	case m.res.Change != nil:
 		c := m.res.Change
 		var why string
@@ -182,6 +233,20 @@ func (b *specBuilder) checkSync(f *file) (held bool) {
 	return false
 }
 
+// describeParts tells what the merge does about a source cut differently.
+func (m measured) describeParts(name string) string {
+	var what []string
+	for i, p := range m.parts {
+		at := avsync.Clock(p.Start)
+		if p.Video {
+			what = append(what, i18n.F("at %s it lacks %s", at, avsync.Length(p.End-p.Start)))
+		} else if i > 0 && !m.parts[i-1].Video && m.parts[i-1].Later > p.Later {
+			what = append(what, i18n.F("at %s it has %s more, which are cut out", at, avsync.Length(m.parts[i-1].Later-p.Later)))
+		}
+	}
+	return i18n.F("%s was cut differently, and is put in step part by part: %s", name, strings.Join(what, "; "))
+}
+
 // DifferentCut says why the sync of a source changes partway through, when
 // it does: no single delay puts it in step. The merge then uses the delay of
 // the part before the change.
@@ -191,41 +256,35 @@ func (j *Job) DifferentCut() string { return j.cut }
 // like "+1.25 s" or "audio +1.25 s · subtitle same as the video"; empty when
 // none was.
 func (j *Job) Sync() string {
-	var parts []string
-	seen := make(map[transfer.MuxTrackKind]map[time.Duration]bool)
+	seen := make(map[transfer.MuxTrackKind][]transfer.MuxInput)
 	var kinds []transfer.MuxTrackKind
+	var all []transfer.MuxInput
 	for i, t := range j.tracks {
 		if !t.synced || i >= len(j.spec.Tracks) {
 			continue
 		}
-		d := j.spec.Inputs[j.spec.Tracks[i].Input].Delay
+		in := j.spec.Inputs[j.spec.Tracks[i].Input]
 		if seen[t.kind] == nil {
-			seen[t.kind] = make(map[time.Duration]bool)
 			kinds = append(kinds, t.kind)
 		}
-		seen[t.kind][d] = true
+		seen[t.kind] = append(seen[t.kind], in)
+		all = append(all, in)
 	}
-	describe := func(ds map[time.Duration]bool) string {
+	describe := func(ins []transfer.MuxInput) []string {
 		var out []string
-		for _, d := range slices.Sorted(maps.Keys(ds)) {
-			if d == 0 {
-				out = append(out, i18n.T("same as the video"))
-			} else {
-				out = append(out, avsync.Seconds(d.Seconds()))
+		for _, in := range slices.SortedStableFunc(slices.Values(ins), func(a, b transfer.MuxInput) int { return cmp.Compare(a.Delay, b.Delay) }) {
+			if s := describeSync(in); !slices.Contains(out, s) {
+				out = append(out, s)
 			}
 		}
-		return strings.Join(out, ", ")
+		return out
 	}
-	all := make(map[time.Duration]bool)
-	for _, k := range kinds {
-		for d := range seen[k] {
-			all[d] = true
-		}
-	}
-	out := describe(all)
-	if len(all) > 1 {
+	texts := describe(all)
+	out := strings.Join(texts, ", ")
+	if len(texts) > 1 {
+		var parts []string
 		for _, k := range kinds {
-			parts = append(parts, kindName(k)+" "+describe(seen[k]))
+			parts = append(parts, kindName(k)+" "+strings.Join(describe(seen[k]), ", "))
 		}
 		out = strings.Join(parts, " · ")
 	}
@@ -233,4 +292,29 @@ func (j *Job) Sync() string {
 		out += i18n.T(" (up to the change)")
 	}
 	return out
+}
+
+// describeSync tells how much later than the video in plays, for each of its
+// parts when it has some.
+func describeSync(in transfer.MuxInput) string {
+	delay := func(sec float64) string {
+		if math.Abs(sec) < syncSlack.Seconds() {
+			return i18n.T("same as the video")
+		}
+		return avsync.Seconds(sec)
+	}
+	if len(in.Parts) == 0 {
+		return delay(in.Delay.Seconds())
+	}
+	var out []string
+	for i, p := range in.Parts {
+		switch {
+		case p.Video:
+		case i == 0:
+			out = append(out, delay(p.Later))
+		default:
+			out = append(out, i18n.F("%s from %s on", delay(p.Later), avsync.Clock(p.Start)))
+		}
+	}
+	return strings.Join(out, ", ")
 }

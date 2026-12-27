@@ -1,10 +1,12 @@
 // Package avsync measures how much later one release of an episode plays
 // than another, by comparing their audio at a few points, and whether that
-// stays the same all through: releases cut differently (TV and BD) do not.
+// stays the same all through. Of releases cut differently (TV and BD) it tells
+// from where to where each delay holds.
 package avsync
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -26,12 +28,18 @@ const Rate = 8000
 
 const (
 	span  = 10.0 // seconds of the reference compared at each point
-	reach = 10.0 // the largest offset looked for, either way, in seconds
+	reach = 10.0 // how far from the expected offset one is looked for first, either way, in seconds
+	// Where nothing matches there, it is looked for this much further, and
+	// further still by as much as the two differ in length: a release may lack
+	// an opening of 90 s, or begin with 15 s of sponsors.
+	wide    = 30.0
+	longest = 120.0
 	// Two points this close (seconds) agree: encodes of one cut differ by a
 	// millisecond or two, and lip sync is lost past about 45 ms.
 	agree = 0.04
-	// A change of sync is narrowed down to this many seconds.
-	narrow = 90.0
+	// With a delay or a difference in length above this, what the points miss
+	// is looked at too.
+	suspect = 3.0
 	// retryStep is how far a point that matched nothing moves for a second try.
 	retryStep = 30.0
 	// offGrid is the fraction of a second every point sits at. Packet times
@@ -90,6 +98,16 @@ type Result struct {
 	Delay  float64
 	Points []Point // the points that matched, in time order
 	Change *Change // where the sync changes, when it does
+	// Sections are the delays of a sync that changes, in time order. It is nil
+	// when it doesn't, or where the changes couldn't all be found.
+	Sections []Section
+}
+
+// Section is a stretch of the reference with one delay. Between two of them
+// there may be something that the other lacks.
+type Section struct {
+	Start, End float64 // seconds of the reference
+	Delay      float64
 }
 
 // Measured reports whether any point matched: with none, Delay means nothing.
@@ -123,8 +141,9 @@ func Measure(ctx context.Context, o Options) (Result, error) {
 		}
 	}
 	var found []Point
+	expected := 0.0
 	for i, t := range planned {
-		p, ok, err := m.at(ctx, t)
+		p, ok, err := m.at(ctx, t, expected)
 		if err != nil {
 			return Result{}, err
 		}
@@ -136,115 +155,121 @@ func Measure(ctx context.Context, o Options) (Result, error) {
 				step = -step
 			}
 			if t2 := clamp(t + step); !slices.Contains(planned, t2) {
-				if p, ok, err = m.at(ctx, t2); err != nil {
+				if p, ok, err = m.at(ctx, t2, expected); err != nil {
 					return Result{}, err
 				}
 			}
 		}
+		if !ok {
+			if p, ok, err = m.further(ctx, t, expected); err != nil {
+				return Result{}, err
+			}
+		}
 		if ok {
 			found = append(found, p)
+			expected = p.Delay
 		}
 	}
-	slices.SortFunc(found, func(a, b Point) int { return cmpFloat(a.At, b.At) })
+	slices.SortFunc(found, byTime)
 	res := Result{Points: found}
 	if len(found) == 0 {
 		return res, nil
 	}
-	split := -1
-	for i := 1; i < len(found); i++ {
-		if !near(found[i].Delay, found[i-1].Delay) {
-			split = i
-			break
-		}
-	}
-	if split < 0 {
-		delays := make([]float64, len(found))
-		for i, p := range found {
-			delays[i] = p.Delay
-		}
-		slices.Sort(delays)
-		res.Delay = delays[len(delays)/2]
-		return res, nil
-	}
-
-	a, b := found[split-1], found[split]
-	ch := &Change{From: a.Delay, To: b.Delay}
-	for b.At-a.At > narrow {
-		p, ok, err := m.at(ctx, clamp((a.At+b.At)/2))
-		if err != nil {
+	agrees := func(p Point) bool { return near(p.Delay, found[0].Delay) }
+	if len(found) < len(planned) || slices.ContainsFunc(found, func(p Point) bool { return !agrees(p) }) || math.Abs(m.longer()) > suspect || math.Abs(found[0].Delay) > suspect {
+		// A change may lie before the first point or after the last.
+		var err error
+		if found, err = m.ends(ctx, found); err != nil {
 			return Result{}, err
 		}
-		if !ok {
-			break
-		}
-		res.Points = append(res.Points, p)
-		if near(p.Delay, a.Delay) {
-			a = p
-		} else if near(p.Delay, b.Delay) {
-			b = p
-		} else {
-			ch.Gradual = true
-			break
+		res.Points = found
+	}
+	for _, p := range found {
+		if !agrees(p) {
+			return m.changes(ctx, found)
 		}
 	}
-	slices.SortFunc(res.Points, func(a, b Point) int { return cmpFloat(a.At, b.At) })
-	ch.After, ch.Before = a.At, b.At
-	for _, p := range found[split+1:] {
-		if !near(p.Delay, ch.To) {
-			ch.Again = true
-		}
-	}
-	res.Change, res.Delay = ch, ch.From
+	res.Delay = middle(found)
 	return res, nil
+}
+
+func byTime(a, b Point) int { return cmp.Compare(a.At, b.At) }
+
+// middle is the median delay of ps.
+func middle(ps []Point) float64 {
+	delays := make([]float64, len(ps))
+	for i, p := range ps {
+		delays[i] = p.Delay
+	}
+	slices.Sort(delays)
+	return delays[len(delays)/2]
 }
 
 func near(a, b float64) bool { return math.Abs(a-b) <= agree }
 
-func cmpFloat(a, b float64) int {
-	switch {
-	case a < b:
-		return -1
-	case a > b:
-		return 1
-	}
-	return 0
-}
-
 type measurer struct{ o Options }
 
-// at measures the delay at t seconds into the reference. ok is false when
-// the audio there matches nothing well enough: silence, or a scene one
-// release lacks.
-func (m measurer) at(ctx context.Context, t float64) (p Point, ok bool, err error) {
-	from := max(offGrid, t-reach)
-	to := min(m.o.Other.Duration, t+span+reach)
+// at measures the delay at t seconds into the reference, which is looked for
+// around expected. ok is false when the audio there matches nothing well
+// enough: silence, or a scene one release lacks.
+func (m measurer) at(ctx context.Context, t, expected float64) (Point, bool, error) {
+	return m.between(ctx, t, expected-reach, expected+reach)
+}
+
+// further is at for a delay that is nowhere near the expected one.
+func (m measurer) further(ctx context.Context, t, expected float64) (Point, bool, error) {
+	return m.between(ctx, t, expected+min(0, m.longer())-wide, expected+max(0, m.longer())+wide)
+}
+
+// longer is how much longer the reference is, up to a limit.
+func (m measurer) longer() float64 {
+	return max(-longest, min(longest, m.o.Ref.Duration-m.o.Other.Duration))
+}
+
+// between measures the delay at t seconds into the reference, from least to
+// most.
+func (m measurer) between(ctx context.Context, t, least, most float64) (best Point, ok bool, err error) {
+	from := offGrid
+	if t-most > offGrid {
+		from = math.Floor(t-most) + offGrid
+	}
+	to := min(m.o.Other.Duration, t+span-least)
 	if to-from < span+1 {
-		return p, false, nil
+		return best, false, nil
 	}
-	var (
-		wg           sync.WaitGroup
-		ref, other   []float32
-		rerr, oerr   error
-		refN, otherN = span, to - from
-	)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		ref, rerr = decode(ctx, m.o.FFmpeg, m.o.Ref, t, refN)
-	}()
-	other, oerr = decode(ctx, m.o.FFmpeg, m.o.Other, from, otherN)
+	ref, other, err := m.both(ctx, t, span, from, to-from)
+	if err != nil {
+		return best, false, err
+	}
+	if float64(len(ref)) < span*Rate*0.9 || loudness(ref) < quiet {
+		return best, false, nil
+	}
+	// Piece by piece, so that a long search takes no more memory. Each piece
+	// begins a little before the end of the one before it.
+	const piece, overlap = int((2*reach + 1) * Rate), 2 * rivalGap
+	for at := 0; at == 0 || at+len(ref)+overlap < len(other); at += piece - overlap {
+		part := other[at:min(len(other), at+len(ref)+piece)]
+		if len(part) <= len(ref) || loudness(part) < quiet {
+			continue
+		}
+		mt := bestMatch(ref, part)
+		// At the edge of the search the true offset may lie beyond it.
+		edge := mt.lag <= 1 || mt.lag >= len(part)-len(ref)-1
+		if mt.score >= minScore && mt.rival <= maxRival && !edge && mt.score > best.Score {
+			best = Point{At: t, Delay: t - (from + float64(at+mt.lag)/Rate), Score: mt.score}
+		}
+	}
+	return best, best.Score > 0, nil
+}
+
+// both decodes a stretch of each track.
+func (m measurer) both(ctx context.Context, refAt, refFor, otherAt, otherFor float64) (ref, other []float32, err error) {
+	var wg sync.WaitGroup
+	var rerr error
+	wg.Go(func() { ref, rerr = decode(ctx, m.o.FFmpeg, m.o.Ref, refAt, refFor) })
+	other, err = decode(ctx, m.o.FFmpeg, m.o.Other, otherAt, otherFor)
 	wg.Wait()
-	if err := errors.Join(rerr, oerr); err != nil {
-		return p, false, err
-	}
-	if float64(len(ref)) < refN*Rate*0.9 || len(other) <= len(ref) || loudness(ref) < quiet || loudness(other) < quiet {
-		return p, false, nil
-	}
-	mt := bestMatch(ref, other)
-	// At the edge of the search the true offset may lie beyond it.
-	edge := mt.lag <= 1 || mt.lag >= len(other)-len(ref)-1
-	p = Point{At: t, Delay: t - (from + float64(mt.lag)/Rate), Score: mt.score}
-	return p, mt.score >= minScore && mt.rival <= maxRival && !edge, nil
+	return ref, other, errors.Join(rerr, err)
 }
 
 // decode returns length seconds of one audio track of t from start on (from
@@ -306,4 +331,16 @@ func Seconds(d float64) string {
 		sign = "−"
 	}
 	return sign + i18n.Decimal(s) + " s"
+}
+
+// Length writes how long something lasts, as "1.5 s" or "2 min 5 s".
+func Length(sec float64) string {
+	if sec < 59.5 {
+		return i18n.Decimal(strconv.FormatFloat(sec, 'f', 1, 64)) + " s"
+	}
+	s := int(math.Round(sec))
+	if s%60 == 0 {
+		return fmt.Sprintf("%d min", s/60)
+	}
+	return fmt.Sprintf("%d min %d s", s/60, s%60)
 }

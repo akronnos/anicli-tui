@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -273,7 +274,7 @@ func muxFixture(t *testing.T) (videos, subs string) {
 
 func checked(t *testing.T, m *Model, cmd tea.Cmd) {
 	t.Helper()
-	msg, ok := next[msgMuxChecked](runCmd(cmd), 30*time.Second)
+	msg, ok := next[msgMuxChecked](runCmd(cmd), 2*time.Minute)
 	if !ok {
 		t.Fatal("no answer from the check")
 	}
@@ -842,20 +843,21 @@ func TestMuxWindowJointSource(t *testing.T) {
 	}
 }
 
-// Sources out of step with the video are put in step by their audio, and an
-// episode cut differently starts unmarked, with the reason.
+// Sources out of step with the video are put in step by their audio, also those
+// cut differently. An episode that can't be starts unmarked, with the reason.
 func TestMuxReviewMeasuresTheSync(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg isn't available")
 	}
 	dir := t.TempDir()
 	videos, dubs := filepath.Join(dir, "BD"), filepath.Join(dir, "TV")
-	const soundtrack = "anoisesrc=d=80:c=pink:r=48000:a=0.5:s=7,volume='0.2+0.8*abs(sin(t*1.7)*sin(t*0.31))':eval=frame"
+	long := 80
 	release := func(p, filter string) {
+		soundtrack := fmt.Sprintf("anoisesrc=d=%d:c=pink:r=8000:a=0.5:s=7,volume='0.2+0.8*abs(sin(t*1.7)*sin(t*0.31))':eval=frame", long)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x36:r=5:d=80", "-f", "lavfi", "-i", soundtrack,
+		if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", fmt.Sprintf("testsrc2=s=64x36:r=5:d=%d", long), "-f", "lavfi", "-i", soundtrack,
 			"-filter_complex", "[1:a]"+filter+"[a]", "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "flac",
 			"-metadata:s:a:0", "language=jpn", p).CombinedOutput(); err != nil {
 			t.Fatalf("ffmpeg: %v\n%s", err, out)
@@ -865,6 +867,15 @@ func TestMuxReviewMeasuresTheSync(t *testing.T) {
 	release(filepath.Join(videos, "Show - 02.mkv"), "anull")
 	release(filepath.Join(dubs, "Dub - 01.mkv"), "atrim=0.75,asetpts=PTS-STARTPTS")
 	release(filepath.Join(dubs, "Dub - 02.mkv"), "atrim=0:40,asetpts=PTS-STARTPTS[x];[1:a]atrim=42,asetpts=PTS-STARTPTS[y];[x][y]concat=n=2:v=0:a=1")
+
+	long = 420 // room for so many cuts that it isn't taken for the same episode
+	release(filepath.Join(videos, "Show - 03.mkv"), "anull")
+	var pieces, names strings.Builder
+	for i := range 14 {
+		fmt.Fprintf(&pieces, "atrim=%d:%g,asetpts=PTS-STARTPTS[p%d];[1:a]", i*30, float64(i)*30+29.5, i)
+		fmt.Fprintf(&names, "[p%d]", i)
+	}
+	release(filepath.Join(dubs, "Dub - 03.mkv"), strings.TrimSuffix(pieces.String(), "[1:a]")+names.String()+"concat=n=14:v=0:a=1")
 
 	m := muxTestModel(t, 42, 60)
 	m.openMux(ModalNone, []string{"local:" + videos}, false)
@@ -877,21 +888,28 @@ func TestMuxReviewMeasuresTheSync(t *testing.T) {
 	}
 	checked(t, m, m.checkMux())
 	v := &m.mux.review
-	if m.mux.phase != muxReview || len(v.rows) != 2 {
+	if m.mux.phase != muxReview || len(v.rows) != 3 {
 		t.Fatalf("no review: %s\n%s", m.mux.err, screen(m))
 	}
-	one, two := v.rows[0], v.rows[1]
-	if one.off || one.sync != "+0.75 s" || !two.off || !strings.Contains(strings.Join(two.notes, " "), "they were cut differently") {
+	one, two, three := v.rows[0], v.rows[1], v.rows[2]
+	if one.off || one.sync != "+0.75 s" || two.off || two.sync != "same as the video, +2.00 s from 00:42 on" || !strings.Contains(strings.Join(two.notes, " "), "at 00:40 it lacks 2.0 s") {
 		t.Fatalf("rows: %+v\n%+v", one, two)
 	}
-	if view := screen(m); !strings.Contains(view, "≈ sync by the audio: +0.75 s") || !strings.Contains(view, "1 of 2 episodes") {
+	if !three.off || !strings.Contains(strings.Join(three.notes, " "), "they were cut differently") {
+		t.Fatalf("row 3: %+v", three)
+	}
+	if view := screen(m); !strings.Contains(view, "≈ sync by the audio: +0.75 s") || !strings.Contains(view, "2 of 3 episodes") {
 		t.Errorf("review:\n%s", view)
 	}
-	keys(m, "down", " ")
-	if len(v.chosen()) != 2 {
-		t.Error("the episode cut differently can't be marked")
+	keys(m, "down")
+	if view := strings.Join(strings.Fields(strings.NewReplacer("│", " ", "┃", " ").Replace(screen(m))), " "); !strings.Contains(view, "+2.00 s from 00:42 on") || !strings.Contains(view, "the video's own audio plays where the source has nothing") {
+		t.Errorf("what is done isn't shown:\n%s", view)
 	}
-	if view := screen(m); !strings.Contains(view, "changes between 00:15 and 00:47") {
+	keys(m, "down", " ")
+	if len(v.chosen()) != 3 {
+		t.Error("the episode that can't be put in step can't be marked")
+	}
+	if view := screen(m); !strings.Contains(view, "changes between 00:") {
 		t.Errorf("the reason isn't shown:\n%s", view)
 	}
 }

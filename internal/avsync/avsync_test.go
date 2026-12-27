@@ -2,6 +2,7 @@ package avsync
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"os/exec"
@@ -103,6 +104,84 @@ func TestMeasure(t *testing.T) {
 	}
 }
 
+// A long search goes piece by piece: nothing may fall between two of them, and
+// the best fit of all counts.
+func TestBetween(t *testing.T) {
+	dir := t.TempDir()
+	ref := gen(t, dir, "ref.mka", "-f", "lavfi", "-i", soundtrack, "-c:a", "flac")
+	m := measurer{o: Options{FFmpeg: "ffmpeg", Ref: ref, Other: ref}}
+	for _, lag := range []float64{0.5, 20.93, 20.95, 20.97, 20.99, 21, 21.02, 23} { // a piece is 21 s
+		at := 10 + offGrid + lag
+		p, ok, err := m.between(t.Context(), at, -25, at-10-0.5)
+		if err != nil || !ok || math.Abs(p.Delay) > 0.001 {
+			t.Errorf("%g s after the search begins: %+v, %v, %v", lag, p, ok, err)
+		}
+	}
+
+	// The scene at 30 s plays at 5 s, and under a hiss again at 50 s.
+	m.o.Other = gen(t, dir, "twice.mka", "-f", "lavfi", "-i", soundtrack, "-f", "lavfi", "-i", "anoisesrc=d=80:c=white:r=48000:a=0.1:s=5", "-f", "lavfi", "-i", strings.Replace(soundtrack, "s=7", "s=8", 1),
+		"-filter_complex", "[0:a]asplit[a][b];[a]atrim=30:50,asetpts=PTS-STARTPTS[x];[b]atrim=30:50,asetpts=PTS-STARTPTS[c];[1:a]atrim=0:20[h];[c][h]amix=inputs=2:normalize=0[y];"+
+			"[2:a]asplit[d][e];[d]atrim=0:5[before];[e]atrim=30:55,asetpts=PTS-STARTPTS[middle];[before][x][middle][y]concat=n=4:v=0:a=1", "-c:a", "flac")
+	p, ok, err := m.between(t.Context(), 35+offGrid, -25, 35)
+	if err != nil || !ok || math.Abs(p.Delay-25) > 0.001 || p.Score < 0.95 {
+		t.Errorf("the clean one of two: %+v, %v, %v", p, ok, err)
+	}
+	m.o.Ref, m.o.Other = m.o.Other, ref // and both are found when they are asked for
+	for at, want := range map[float64]float64{10: -25, 55: 20} {
+		if p, ok, err := m.at(t.Context(), at+offGrid, want); err != nil || !ok || math.Abs(p.Delay-want) > 0.001 {
+			t.Errorf("at %g s: %+v, %v, %v", at, p, ok, err)
+		}
+	}
+}
+
+// How well two versions fit is judged where they really lie: an encoder may
+// have moved one by some milliseconds.
+func TestAlike(t *testing.T) {
+	other := noise(40*Rate, 1)
+	ref := other[5*Rate : 35*Rate]
+	for _, moved := range []int{0, 100, -100} {
+		fits := alike(ref, other, 5*Rate-moved)
+		sum := 0.0
+		for _, f := range fits {
+			sum += f
+		}
+		if mean := sum / float64(len(fits)); len(fits) != 30*ticksASec || mean < 0.9 {
+			t.Errorf("moved by %d samples: %d ticks, alike by %.2f", moved, len(fits), mean)
+		}
+	}
+	sum := 0.0
+	for _, f := range alike(ref, noise(40*Rate, 2), 5*Rate) {
+		sum += f
+	}
+	if mean := sum / (30 * ticksASec); math.Abs(mean) > 0.05 {
+		t.Errorf("unrelated: alike by %.2f", mean)
+	}
+}
+
+func TestUnexplained(t *testing.T) {
+	const s = ticksASec
+	fits, sound := make([]float64, 400*s), make([]float64, 400*s)
+	for i := range fits {
+		fits[i], sound[i] = 0.5, 0.1
+	}
+	foreign := func(from, to int) {
+		clear(fits[from*s : to*s])
+	}
+	foreign(20, 25) // too short to tell
+	if where, total := unexplained(fits, sound, 200*s, 0); where != 0 || total != 0 {
+		t.Errorf("nothing: %.1f, %.1f", where, total)
+	}
+	foreign(100, 300) // the change is put in the middle of it, with 30 s that only the reference has
+	where, total := unexplained(fits, sound, 160*s, 30*s)
+	if math.Abs(total-170) > 8 || math.Abs(where-240) > 4 {
+		t.Errorf("another episode: look at %.1f s, %.1f s in all", where, total)
+	}
+	clear(sound[100*s : 300*s]) // silence is no sign of anything
+	if _, total := unexplained(fits, sound, 160*s, 30*s); total != 0 {
+		t.Errorf("silence: %.1f s", total)
+	}
+}
+
 func TestSeconds(t *testing.T) {
 	for d, want := range map[float64]string{1.25: "+1.25 s", -0.5: "−0.50 s", 0: "+0.00 s"} {
 		if got := Seconds(d); got != want {
@@ -111,5 +190,116 @@ func TestSeconds(t *testing.T) {
 	}
 	if got := Clock(3725); got != "1:02:05" {
 		t.Errorf("Clock = %q", got)
+	}
+}
+
+// Releases made of pieces of one soundtrack are told apart into these pieces.
+func TestMeasureSections(t *testing.T) {
+	dir := t.TempDir()
+	const length = 420
+	sound := func(name, noise, loudness string) Track {
+		return gen(t, dir, name, "-f", "lavfi", "-i", "anoisesrc=d=420:r=8000:"+noise+",volume='"+loudness+"':eval=frame", "-c:a", "flac")
+	}
+	ref := sound("ref.mka", "c=pink:a=0.5:s=7", "0.2+0.8*abs(sin(t*1.7)*sin(t*0.31))")
+	another := sound("another.mka", "c=pink:a=0.5:s=8", "0.2+0.8*abs(sin(t*1.7)*sin(t*0.31))")
+	dub := sound("dub.mka", "c=white:a=0.35:s=3", "abs(sin(t*0.9))")
+	// made puts pieces of the soundtrack together, given by where they begin and
+	// end in it. Those from 1000 on are of another one.
+	made := func(name, over string, pieces ...[2]float64) Track {
+		var graph strings.Builder
+		for i, p := range pieces {
+			in := 0
+			if p[0] >= 1000 {
+				in, p[0], p[1] = 1, p[0]-1000, p[1]-1000
+			}
+			fmt.Fprintf(&graph, "[%d:a]atrim=%g:%g,asetpts=PTS-STARTPTS[p%d];", in, p[0], p[1], i)
+		}
+		for i := range pieces {
+			fmt.Fprintf(&graph, "[p%d]", i)
+		}
+		fmt.Fprintf(&graph, "concat=n=%d:v=0:a=1%s", len(pieces), over)
+		return gen(t, dir, name, "-i", ref.Src, "-i", another.Src, "-i", dub.Src, "-filter_complex", graph.String(), "-c:a", "flac")
+	}
+	for _, c := range []struct {
+		name   string
+		over   string
+		pieces [][2]float64
+		want   []Section
+		delay  float64
+	}{
+		{"an opening is missing", "", [][2]float64{{0, 100}, {190, length}}, []Section{{0, 100, 0}, {190, length, 90}}, 0},
+		{"before the first point", "", [][2]float64{{0, 20}, {110, length}}, []Section{{0, 20, 0}, {110, length, 90}}, 0},
+		{"after the last point", "", [][2]float64{{0, 392}, {1000, 1030}, {392, length}}, []Section{{0, 392, 0}, {392, length, -30}}, 0},
+		{"something more", "", [][2]float64{{0, 150.5}, {1000, 1012.25}, {150.5, length}}, []Section{{0, 150.5, 0}, {150.5, length, -12.25}}, 0},
+		{"three changes", "", [][2]float64{{2, 100}, {105.5, 230}, {1000, 1007}, {230, 330}, {331, length}}, []Section{{0, 100, 2}, {105.5, 230, 7.5}, {230, 330, 0.5}, {331, length, 1.5}}, 2},
+		{"and back", "", [][2]float64{{0, 90}, {1000, 1005}, {90, 340}, {345, length}}, []Section{{0, 90, 0}, {90, 340, -5}, {345, length, 0}}, 0},
+		{"away and back between two points", "", [][2]float64{{0, 60}, {1000, 1005}, {60, 190}, {195, 300}, {303, length}}, []Section{{0, 60, 0}, {60, 190, -5}, {195, 300, 0}, {303, length, 3}}, 0},
+		{"another scene of another length", "", [][2]float64{{0, 200}, {1000, 1010}, {230, length}}, []Section{{0, 205, 0}, {225, length, 20}}, 0},
+		{"another scene at the last point", "", [][2]float64{{0, 325}, {1000, 1078}, {405, length}}, []Section{{0, 364, 0}, {366, length, 2}}, 0},
+		{"under a dub", ",volume=-6dB[m];[m][2:a]amix=inputs=2:normalize=0:duration=first", [][2]float64{{0, 100}, {190, length}}, []Section{{0, 100, 0}, {190, length, 90}}, 0},
+		{"it begins with sponsors", "", [][2]float64{{1000, 1015}, {0, length}}, nil, -15},
+		{"it lacks the beginning", "", [][2]float64{{60, length}}, nil, 60},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r, err := Measure(t.Context(), Options{FFmpeg: "ffmpeg", Ref: ref, Other: made(strings.ReplaceAll(c.name, " ", "-")+".mka", c.over, c.pieces...)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ok := math.Abs(r.Delay-c.delay) < 0.005 && len(r.Sections) == len(c.want) && (r.Change != nil) == (c.want != nil)
+			for i := range min(len(c.want), len(r.Sections)) {
+				g, w, slack := r.Sections[i], c.want[i], 0.35
+				switch c.name { // anywhere in the scene will do
+				case "another scene of another length":
+					slack = 5.1
+				case "another scene at the last point":
+					slack = 39.1
+				}
+				ok = ok && math.Abs(g.Start-w.Start) < slack && math.Abs(g.End-w.End) < slack && math.Abs(g.Delay-w.Delay) < 0.005
+				if i > 0 { // what lies between is just what is missing
+					before := r.Sections[i-1]
+					ok = ok && math.Abs(g.Start-before.End-max(0, g.Delay-before.Delay)) < 0.001
+				}
+			}
+			if !ok {
+				t.Errorf("delay %.3f, change %+v\nsections %+v\nwant     %+v", r.Delay, r.Change, r.Sections, c.want)
+			}
+		})
+	}
+
+	// Another episode with the same opening and ending isn't a cut of this one.
+	if r, err := Measure(t.Context(), Options{FFmpeg: "ffmpeg", Ref: ref, Other: made("episode.mka", "", [2]float64{0, 100}, [2]float64{1000, 1203}, [2]float64{300, length})}); err != nil || r.Change == nil || r.Sections != nil {
+		t.Errorf("another episode: %+v %+v %v", r, r.Change, err)
+	}
+	// Nor is what keeps changing.
+	var many [][2]float64
+	for i := range 14 {
+		many = append(many, [2]float64{float64(i * 30), float64(i*30) + 29.5})
+	}
+	r, err := Measure(t.Context(), Options{FFmpeg: "ffmpeg", Ref: ref, Other: made("many.mka", "", many...)})
+	if err != nil || r.Change == nil || r.Sections != nil {
+		t.Errorf("14 pieces: %+v %+v %v", r, r.Change, err)
+	}
+}
+
+// A delay that grows little by little is another speed, and not a cut.
+func TestDrifts(t *testing.T) {
+	a, b := Point{At: 100, Delay: 0.1}, Point{At: 1300, Delay: 1.3}
+	s := &search{}
+	for i, step := range []struct {
+		p     Point
+		drift bool
+	}{{Point{At: 700, Delay: 0.1}, false}, {Point{At: 700, Delay: 1.3}, false}, {Point{At: 700, Delay: 1.0}, false}, {Point{At: 700, Delay: 0.72}, false}, {Point{At: 400, Delay: 0.41}, true}} {
+		if got := s.drifts(a, step.p, b); got != step.drift {
+			t.Errorf("step %d: %v", i, got)
+		}
+	}
+}
+
+func TestLength(t *testing.T) {
+	for sec, want := range map[float64]string{2: "2.0 s", 59.4: "59.4 s", 59.96: "1 min", 90: "1 min 30 s"} {
+		if got := Length(sec); got != want {
+			t.Errorf("Length(%v) = %q, want %q", sec, got, want)
+		}
 	}
 }
