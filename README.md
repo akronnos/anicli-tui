@@ -1,4 +1,4 @@
-# aniCLI — CLI + TUI client for Anitsu Cloud
+# aniCLI — anime sources client, server and management tool, with a CLI and a TUI
 
 A fast port of **AniGUI** to the terminal, written in Go: a command line and a responsive TUI that also fits narrow **9:20** terminals, such as Termux. In English, with [Portuguese](#language) as an option.
 
