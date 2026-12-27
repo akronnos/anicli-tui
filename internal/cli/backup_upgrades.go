@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -30,10 +31,11 @@ list kept by people who compare them, and shows those where the difference would
     other wasn't.
 
 What is only different, or larger without looking better, isn't shown. It goes by the
-names and sizes of the files, without opening any: "anicli compare" with yours and one of
-the releases opens both, and tells the tracks of each. SeaDex looks at the picture and at
-the English subtitles, not at Portuguese ones: "anicli mux" joins the picture of one with
-the audio and subtitles of the other.
+names and sizes of the files. Where the names don't say the picture's size or the codec,
+and that could change the verdict, the start of one episode is read, once. "anicli
+compare" with yours and one of the releases tells the tracks of each. SeaDex looks at the
+picture and at the English subtitles, not at Portuguese ones: "anicli mux" joins the
+picture of one with the audio and subtitles of the other.
 
 SeaDex and AniList are only sent the numbers of the anime. What they answer is kept for 3
 days; --refresh asks again.`),
@@ -67,6 +69,22 @@ days; --refresh asks again.`),
 			}
 			if err != nil {
 				i18n.Fprintf(cmd.ErrOrStderr(), "Warning: this is what was known before: %v\n", err)
+			}
+			if n := found.Unsure(); n > 0 {
+				archive.EnableRemoteListDaemon(true) // stopped by Execute, with the serve pool
+				progress := newLineProgress(os.Stderr, asJSON)
+				reading := func(done, total int) {
+					progress(i18n.F("Reading the files whose names don't say how they were made: %d of %d", done, total))
+				}
+				reading(0, n)
+				found, err = releases.LookInside(ctx, rep, found, releases.LookOptions{Password: pass, RcloneBin: settings.RcloneBin, RcloneFlags: settings.RcloneFlags, FFmpegBin: settings.FFmpegBin, On: reading})
+				progress("")
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if err != nil {
+					i18n.Fprintf(cmd.ErrOrStderr(), "Warning: %v\n", err)
+				}
 			}
 			if asJSON {
 				enc := json.NewEncoder(cmd.OutOrStdout())

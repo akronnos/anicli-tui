@@ -165,6 +165,12 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 			{"backup, copies", func(m *Model) { openTestBackup(t, m, backupCopies) }},
 			{"backup, upgrades", func(m *Model) { upgradesOnScreen(t, m) }},
 			{"backup, the last of the upgrades", func(m *Model) { upgradesOnScreen(t, m); _ = m.View(); keys(m, "end") }},
+			{"backup, upgrades being looked into", func(m *Model) {
+				upgradesOnScreen(t, m)
+				m.backup.ups.look = &lookingInside{}
+				m.backup.ups.look.done.Store(12)
+				m.backup.ups.look.total.Store(113)
+			}},
 			{"backup, upgrades not there yet", func(m *Model) { openTestBackup(t, m, backupUpgrades); m.cmdUpgrades() }},
 			{"backup, unread", func(m *Model) { openTestBackup(t, m, backupUnread) }},
 			{"backup, nothing set up", func(m *Model) { m.settings.DefaultRemote = ""; m.openBackup() }},

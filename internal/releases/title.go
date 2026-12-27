@@ -77,7 +77,7 @@ var (
 	reDVD   = regexp.MustCompile(`(?i)\b(?:dvd(?:-?rip|-?iso|-?remux|\d+)?|r[12]j?\s*dvd|laserdisc|ldrip|vhs(?:-?rip)?)\b`)
 	reTV    = regexp.MustCompile(`(?i)\b(?:hdtv(?:-?rip)?|tv-?rip|dtv|bs11|at-?x)\b`)
 
-	reHEVC  = regexp.MustCompile(`(?i)\b(?:hevc|[xh][. ]?265)\b`)
+	reHEVC  = regexp.MustCompile(`(?i)\b(?:hevc|hvec|[xh][. ]?265)\b`)
 	reAV1   = regexp.MustCompile(`(?i)\bav1\b`)
 	reAVC   = regexp.MustCompile(`(?i)\b(?:avc|[xh][. ]?264|hi10p?)\b`)
 	reVideo = regexp.MustCompile(`(?i)\b(?:(?:8|10|12)-?\s?bits?|main\s?10p?|hdr(?:10\+?)?|sdr|dv|yuv\d{3}p?\d*|ma10p|ma444-10p|xvid|divx|vp9|\d{2}(?:\.\d+)?\s?fps|\d+(?:\.\d+)?\s?mbps)\b`)

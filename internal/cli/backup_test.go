@@ -14,7 +14,9 @@ import (
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/backup"
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/config"
 	"anicli-tui/internal/mal"
+	"anicli-tui/internal/releases/releasestest"
 	"anicli-tui/internal/seadex"
 	"anicli-tui/internal/seadex/seadextest"
 	"anicli-tui/internal/seasons"
@@ -58,6 +60,7 @@ func uploadTo(t *testing.T, remote, password, container string, files []string) 
 }
 
 func TestBackupCommand(t *testing.T) {
+	t.Cleanup(func() { archive.EnableRemoteListDaemon(false) }) // as Execute does
 	if _, err := exec.LookPath("rclone"); err != nil {
 		t.Skip("rclone isn't available")
 	}
@@ -163,10 +166,10 @@ func TestBackupCommand(t *testing.T) {
 	if err != nil || out != wantOut {
 		t.Errorf("%v, says\n%s\nwant\n%s", err, out, wantOut)
 	}
-	if warn != "" { // the list only gives the order
+	if strings.Contains(warn, "MyAnimeList") { // the list only gives the order
 		t.Errorf("warned %q", warn)
 	}
-	out, _, err = run("backup", "upgrades", "--json")
+	out, warn, err = run("backup", "upgrades", "--json")
 	var ups struct {
 		Seasons, Best, Closed, Unknown int
 		Upgrades                       []struct {
@@ -196,6 +199,10 @@ func TestBackupCommand(t *testing.T) {
 	if n := len(dex.Asked()); n != 1 {
 		t.Errorf("asked SeaDex %d times", n)
 	}
+	// Its files aren't videos, so it goes by their names, and says so.
+	if !strings.Contains(warn, "Warning: 1 file couldn't be read, and goes by its name: ") {
+		t.Errorf("warned %q", warn)
+	}
 	dex.Fail(true)
 	if out, warn, err = run("backup", "upgrades", "--refresh"); err != nil || out != wantOut || !strings.Contains(warn, "this is what was known before: SeaDex: HTTP 502") {
 		t.Errorf("SeaDex is away: %v, %q\n%s", err, warn, out)
@@ -214,6 +221,46 @@ func numbered(format string, n int) (out []string) {
 		out = append(out, fmt.Sprintf(format, i))
 	}
 	return out
+}
+
+// The command reads what the names don't say.
+func TestBackupUpgradesLooksInside(t *testing.T) {
+	t.Cleanup(func() { archive.EnableRemoteListDaemon(false) }) // as Execute does
+	if _, err := exec.LookPath("rclone"); err != nil {
+		t.Skip("rclone isn't available")
+	}
+	for _, v := range []string{"ANICLI_CONFIG_DIR", "ANICLI_DATA_DIR", "ANICLI_CACHE_DIR"} {
+		t.Setenv(v, t.TempDir())
+	}
+	t.Setenv("ANICLI_PASSWORD", "right")
+	seasonstest.Serve(t, &seasons.APIURL)
+	const show = "Re-Zero kara Hajimeru Isekai Seikatsu/[2024] Re Zero kara Hajimeru Isekai Seikatsu 3rd Season/"
+	files := map[string][]byte{}
+	for _, f := range numbered(show+"Re Zero S3 - %02d [BD].mkv", 14) {
+		files[f] = releasestest.MKV("V_AV1", 720, 0)
+	}
+	c := releasestest.Container(t, "RZ", "right", files)
+	settings := config.DefaultSettings()
+	settings.DefaultRemote = strings.TrimSuffix(c.Target, "/"+c.Name)
+	if err := config.Save(settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalog.SaveCache(backupTestCatalog()); err != nil {
+		t.Fatal(err)
+	}
+	koala := seadex.Release{Group: "koala", Best: true, Tracker: "Nyaa", URL: "https://nyaa.si/view/7", Hash: strings.Repeat("ab", 20)}
+	for _, f := range numbered("Re.Zero.S03E%02d.1080p.BluRay.x265-koala.mkv", 16) {
+		koala.Files = append(koala.Files, seadex.File{Name: f, Size: 1 << 30})
+	}
+	seadextest.Serve(t, seadex.Entry{AniList: seasonstest.AniList(54857), Releases: []seadex.Release{koala}})
+	var out, warn strings.Builder
+	root := NewRootCmd(nil)
+	root.SetArgs([]string{"backup", "upgrades", "--json"})
+	root.SetOut(&out)
+	root.SetErr(&warn)
+	if err := root.Execute(); err != nil || warn.String() != "" || !strings.Contains(out.String(), `"height": 720`) || !strings.Contains(out.String(), `"codec": "AV1"`) {
+		t.Errorf("%v, %q\n%s", err, warn.String(), out.String())
+	}
 }
 
 func TestQuoted(t *testing.T) {

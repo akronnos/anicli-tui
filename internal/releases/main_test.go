@@ -2,6 +2,7 @@ package releases
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 
 	"anicli-tui/internal/albums"
@@ -20,6 +21,7 @@ func TestMain(m *testing.M) {
 	for _, v := range []string{"HOME", "ANICLI_CACHE_DIR", "ANICLI_DATA_DIR", "ANICLI_CONFIG_DIR"} {
 		_ = os.Setenv(v, dir)
 	}
+	_ = os.Setenv("RCLONE_CONFIG", filepath.Join(dir, "rclone.conf"))
 	const nowhere = "http://127.0.0.1:1"
 	seasons.APIURL, tosho.FeedURL, ArmURL, AniZipURL = nowhere, nowhere, nowhere, nowhere
 	albums.APIURL, seadex.URL = nowhere, nowhere

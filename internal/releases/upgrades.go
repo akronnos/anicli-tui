@@ -33,6 +33,8 @@ type Upgrades struct {
 	Best    int // are the best that SeaDex knows already
 	Unknown int // aren't on SeaDex
 	Closed  int // have something better only on trackers that ask for an account
+
+	unsure []inside // what to read for the verdicts that the names can't give (inside.go)
 }
 
 // Upgrade is a season or a film that the backup has in a version clearly
@@ -46,7 +48,8 @@ type Upgrade struct {
 	To    []Better // SeaDex's favourites first
 }
 
-// Made is how a version was made, as far as its names and sizes tell.
+// Made is how a version was made, as far as its names and sizes tell, or the
+// header of one of its files.
 type Made struct {
 	Source Source `json:"source,omitempty"`
 	Height int    `json:"height,omitempty"`
@@ -116,7 +119,7 @@ func FindUpgrades(ctx context.Context, r *backup.Report, anew bool) (*Upgrades, 
 	if err != nil && !slices.ContainsFunc(groups, func(g *backup.Group) bool { return !known[g.MALID].At.IsZero() }) {
 		return nil, err
 	}
-	return against(groups, scores, known), err
+	return against(groups, scores, known, loadHeaders()), err
 }
 
 // ofReport are the seasons and films of the backup to look at, and what the
@@ -188,7 +191,7 @@ func learn(ctx context.Context, groups []*backup.Group, known map[int64]numbered
 }
 
 // against works out which of groups could be better.
-func against(groups []*backup.Group, scores map[int64]int, known map[int64]numbered) *Upgrades {
+func against(groups []*backup.Group, scores map[int64]int, known map[int64]numbered, read headers) *Upgrades {
 	out := &Upgrades{}
 	for _, g := range groups {
 		k := known[g.MALID]
@@ -204,10 +207,12 @@ func against(groups []*backup.Group, scores map[int64]int, known map[int64]numbe
 			out.Best++
 			continue
 		}
-		own, mine := bestOf(g.Shares, k.Minutes)
+		own, mine := bestOf(g.Shares, k.Minutes, read)
 		up, closed := Upgrade{Group: g, Own: own, Mine: mine, Score: scores[g.MALID]}, false
+		unsure := false
 		for _, r := range k.SeaDex.Releases {
-			b, ok := read(r, len(own.Files()))
+			b, ok := offer(r, len(own.Files()))
+			unsure = unsure || ok && b.Target != "" && mine != mine.worst() && mine.worst().clearlyWorse(b.Made, k.Minutes)
 			switch {
 			case !ok || !mine.clearlyWorse(b.Made, k.Minutes):
 			case b.Target == "":
@@ -215,6 +220,9 @@ func against(groups []*backup.Group, scores map[int64]int, known map[int64]numbe
 			case !slices.ContainsFunc(up.To, func(o Better) bool { return o.Target == b.Target }):
 				up.To = append(up.To, b)
 			}
+		}
+		if unsure {
+			out.unsure = append(out.unsure, inside{own.Container, middle(own.Files())})
 		}
 		switch {
 		case len(up.To) > 0:
@@ -256,12 +264,12 @@ func isBest(s *backup.Share, e seadex.Entry) bool {
 }
 
 // bestOf is the version that is the best of those that the backup has.
-func bestOf(shares []*backup.Share, minutes int) (own *backup.Share, mine Made) {
+func bestOf(shares []*backup.Share, minutes int, read headers) (own *backup.Share, mine Made) {
 	for _, s := range shares {
 		if len(s.Files()) == 0 {
 			continue
 		}
-		m := howMade(s.Files())
+		m := read.made(s)
 		if own == nil || mine.clearlyWorse(m, minutes) || !m.clearlyWorse(mine, minutes) && m.richness(minutes, mine) > mine.richness(minutes, m) {
 			own, mine = s, m
 		}
@@ -269,11 +277,17 @@ func bestOf(shares []*backup.Share, minutes int) (own *backup.Share, mine Made) 
 	return own, mine
 }
 
-// howMade tells how files, which are the episodes of a version, were made.
-func howMade(files []backup.File) Made {
+// middle is the file in the middle, by size: neither an opening that was taken
+// for an episode nor one of double length.
+func middle(files []backup.File) backup.File {
 	files = slices.Clone(files)
 	slices.SortStableFunc(files, func(a, b backup.File) int { return cmp.Compare(a.Size, b.Size) })
-	f := files[len(files)/2]
+	return files[len(files)/2]
+}
+
+// howMade tells how files, which are the episodes of a version, were made.
+func howMade(files []backup.File) Made {
+	f := middle(files)
 	m := Made{Source: sourceOf(f.Path), Size: f.Size}
 	for p := strings.Trim(f.Path, "/"); p != "" && p != "."; p = path.Dir(p) { // the closest that says it
 		t := Release{Title: path.Base(p)}.Facts()
@@ -282,9 +296,9 @@ func howMade(files []backup.File) Made {
 	return m
 }
 
-// read tells how a release was made, unless it has less than half of the
+// offer tells how a release was made, unless it has less than half of the
 // episodes that the backup has: a special, a volume.
-func read(r seadex.Release, episodes int) (Better, bool) {
+func offer(r seadex.Release, episodes int) (Better, bool) {
 	b := Better{Group: r.Group, Best: r.Best, Tags: r.Tags, Target: r.Target(), Files: r.Files}
 	files := make([]backup.File, len(r.Files))
 	for i, f := range r.Files {
@@ -355,6 +369,9 @@ func (u Upgrade) Gain() string {
 	}
 	if u.Mine.Source != Untold && u.Mine.Source != o.Source && o.Source != Untold {
 		out = append(out, strings.ToUpper(string(u.Mine.Source)+" → "+string(o.Source)))
+	}
+	if u.Mine.Codec != "" && o.Codec != "" && u.Mine.Codec != o.Codec && float64(o.Size) < clearly*float64(u.Mine.Size) { // the sizes alone wouldn't tell
+		out = append(out, u.Mine.Codec+" → "+o.Codec)
 	}
 	size := transfer.FormatBytes(u.Mine.Size) + " → " + transfer.FormatBytes(o.Size)
 	if len(u.Own.Files()) > 1 {

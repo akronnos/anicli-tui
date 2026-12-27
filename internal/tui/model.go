@@ -1812,6 +1812,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case msgUpgrades:
 		return m, m.handleUpgrades(msg)
+	case msgLookedInside:
+		return m, m.handleLookedInside(msg)
 	case msgDeleteFound:
 		m.handleDeleteFound(msg)
 		return m, nil

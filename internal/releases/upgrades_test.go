@@ -230,7 +230,7 @@ func TestMixedRelease(t *testing.T) {
 		}
 		r.Files[20].Name = "Show S01E21.mkv"                                                           // doesn't say
 		r.Files = append(r.Files, seadex.File{Name: "[mix] Show - NCOP [DVD 576p x265].mkv", Size: 1}) // doesn't count
-		return read(r, 14)
+		return offer(r, 14)
 	}
 	if b, ok := mixed(14); !ok || b.Height != 1080 || !slices.Equal(b.Flaws(), []string{"14 of its 28 episodes are 576p"}) {
 		t.Errorf("half: %+v, %v, %q", b.Made, ok, b.Flaws())
@@ -280,6 +280,25 @@ func TestHowMade(t *testing.T) {
 	} {
 		if got := howMade([]backup.File{{Path: file, Size: 9}, {Path: file, Size: 5}, {Path: file, Size: 1}}); got != want {
 			t.Errorf("%s: %+v, want %+v", file, got, want)
+		}
+	}
+}
+
+// Where the sizes alone wouldn't tell what is better, the codec does.
+func TestGainOfACodec(t *testing.T) {
+	const mib = 1 << 20
+	own := &backup.Share{}
+	for _, c := range []struct {
+		m, o Made
+		want string
+	}{
+		{Made{BD, 1080, "AVC", 584 * mib}, Made{BD, 1080, "HEVC", 537 * mib}, "AVC → HEVC · 584.0 MiB → 537.0 MiB"},
+		{Made{BD, 1080, "AV1", 200 * mib}, Made{BD, 1080, "HEVC", 1024 * mib}, "200.0 MiB → 1.0 GiB"},
+		{Made{BD, 1080, "", 584 * mib}, Made{BD, 1080, "HEVC", 537 * mib}, "584.0 MiB → 537.0 MiB"},
+		{Made{Web, 720, "AVC", 584 * mib}, Made{BD, 1080, "AVC", 537 * mib}, "720p → 1080p · WEB → BD · 584.0 MiB → 537.0 MiB"},
+	} {
+		if got := (Upgrade{Own: own, Mine: c.m, To: []Better{{Made: c.o}}}).Gain(); got != c.want {
+			t.Errorf("%q, want %q", got, c.want)
 		}
 	}
 }

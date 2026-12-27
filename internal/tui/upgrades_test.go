@@ -8,10 +8,15 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"anicli-tui/internal/backup"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/compare"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mal"
+	"anicli-tui/internal/releases"
+	"anicli-tui/internal/releases/releasestest"
 	"anicli-tui/internal/seadex"
 	"anicli-tui/internal/seadex/seadextest"
 	"anicli-tui/internal/seasons"
@@ -218,6 +223,104 @@ func TestBackupUpgradesWhileTheyAreLookedFor(t *testing.T) {
 	}
 }
 
+func TestUpgradesKeepTheirFocus(t *testing.T) {
+	list := func(ids ...int64) *releases.Upgrades {
+		u := &releases.Upgrades{}
+		for _, id := range ids {
+			u.List = append(u.List, releases.Upgrade{Group: &backup.Group{MALID: id}})
+		}
+		return u
+	}
+	var b backupState
+	for _, step := range []struct {
+		at    int
+		found *releases.Upgrades
+		want  int
+	}{
+		{0, list(1, 2, 3), 0}, {2, list(9, 3, 1), 1}, {0, list(4, 9), 0}, // at the top still
+		{1, list(5, 6, 7, 8), 1}, {3, list(5), 0}, {0, nil, 0}, {0, list(), 0}, {0, list(1), 0},
+	} {
+		b.cur[backupUpgrades] = step.at
+		if b.setUpgrades(step.found); b.cur[backupUpgrades] != step.want || b.ups.found == nil {
+			t.Fatalf("%+v: row %d", step, b.cur[backupUpgrades])
+		}
+	}
+}
+
+// Files whose names don't tell are read, with what the names tell on screen
+// meanwhile.
+func TestBackupUpgradesLooksInside(t *testing.T) {
+	const pass = "right"
+	name := func(i int) string { return fmt.Sprintf("K-ON!/[G] K-ON! - %02d.mkv", i) }
+	store := func(how []byte) backup.Container {
+		files := map[string][]byte{}
+		for i := range 13 {
+			files[name(i+1)] = []byte("not this one")
+		}
+		files[name(7)] = how
+		c := releasestest.Container(t, "KON", pass, files)
+		for i := range c.Files {
+			c.Files[i].Size = 700<<20 + int64(i)
+		}
+		return c
+	}
+	open := func(kon backup.Container) (*Model, tea.Cmd) {
+		t.Helper()
+		m, _ := upgradesModel(t, 42, 60, seaDexHas(5680, "koala", 13), seaDexHas(54857, "smol", 16))
+		m.settings.DefaultPassword = pass
+		m.backupScan = func(context.Context, backup.Options) ([]backup.Container, string, error) {
+			return []backup.Container{poorBackup()[0], kon}, "", nil
+		}
+		follow(m, keys(m, "D"))
+		m.backup.section, m.backup.picked = backupUpgrades, true
+		_, look := m.Update(m.backupTick()())
+		return m, look
+	}
+
+	kon := store(releasestest.MKV("V_MPEG4/ISO/AVC", 480, 0))
+	m, look := open(kon)
+	wantOnScreen(t, m, "Upgrades 1", "› Re:Zero", "Reading the files whose names don't say how they were made: 0 of 1")
+	if look == nil || !m.isAnimating() || m.backupTick() != nil {
+		t.Fatal("reads them once, and shows it")
+	}
+	follow(m, look)
+	wantOnScreen(t, m, "Upgrades 2", "› K-ON! 480p → 1080p")
+	if strings.Contains(screen(m), "Reading the files") || m.isAnimating() {
+		t.Errorf("still reading:\n%s", screen(m))
+	}
+
+	// What can't be read goes by its name, and isn't tried again by itself.
+	bad := kon
+	bad.Target += ".gone.tar.enc"
+	m, look = open(bad)
+	follow(m, look)
+	wantOnScreen(t, m, "Upgrades 1", "! 1 file couldn't be read, and goes by its name:")
+	if m.backupTick() != nil || m.cmdLookInside() != nil {
+		t.Error("tries again by itself")
+	}
+
+	// The backup changes meanwhile: what was learned is about what is there now.
+	m, look = open(kon)
+	m.backupScan = func(context.Context, backup.Options) ([]backup.Container, string, error) {
+		return []backup.Container{kon}, "", nil
+	}
+	follow(m, m.startBackupScan())
+	follow(m, m.backupTick())
+	wantOnScreen(t, m, "Upgrades 0", "Reading the files whose names")
+	if m.backup.ups.looked == m.backup.ups.of || m.cmdLookInside() != nil {
+		t.Error("reads them twice at the same time")
+	}
+	follow(m, look)
+	wantOnScreen(t, m, "Upgrades 1", "K-ON! 480p → 1080p")
+
+	// Without the password there is nothing to be read.
+	m, _ = open(kon)
+	m.settings.DefaultPassword, m.backup.ups.look, m.backup.ups.looked = "", nil, nil
+	if m.cmdLookInside() != nil {
+		t.Error("reads without the password")
+	}
+}
+
 // upgradesOnScreen shows long ones, for the narrow screens.
 func upgradesOnScreen(t *testing.T, m *Model) {
 	openTestBackup(t, m, backupUpgrades)
@@ -234,4 +337,5 @@ func upgradesOnScreen(t *testing.T, m *Model) {
 		t.Fatalf("%d of %d, %s", len(m.backup.ups.found.List), len(m.backup.inv.Containers), m.backup.ups.found.Summary())
 	}
 	m.backup.ups.err = "Couldn't look for better releases: SeaDex: HTTP 502"
+	m.backup.ups.lookErr = "12 " + i18n.T("files couldn't be read, and go by their names") + ": another password, or the file is incomplete"
 }

@@ -548,12 +548,12 @@ Before a download, a restore or a merge saved to a folder, aniCLI adds up what i
 The **Upgrades** section of `D`, or `anicli backup upgrades`, shows the seasons and films of the backup that have a clearly better release on [SeaDex](https://seadex.moe), a list of the best releases of each anime kept by people who compare them. The ones you rated highest come first.
 
 - **What clearly better is**: the picture is larger (720p, and there is 1080p); yours is from DVD, TV or WEB, and there is a BD; or yours was compressed a lot (less than what `anicli inspect` takes for good) and the other has at least 1.5 times the quality. What is only different, or larger without looking better, isn't listed: most of what isn't SeaDex's choice is fine as it is, and the line at the top counts it.
-- **How it knows**: by the names and sizes of the files and the length of an episode, so nothing is downloaded. What the names don't say counts for yours. Of several versions of a season in the backup, the best one counts.
+- **How it knows**: by the names and sizes of the files and the length of an episode. Where the names don't say the picture's size or the codec, and that could change the verdict, the start of one episode is read from the container: about 0.2 MiB for each season, once, also if the container is moved later. Meanwhile the list already shows what the names tell. Of several versions of a season in the backup, the best one counts.
 - **Each release** says its picture, codec and total size. ★ is SeaDex's favourite. Below it comes what to know before taking it, such as something broken, or episodes with a smaller picture than the rest. Those that need an account on a tracker aren't listed.
 - **To be sure**: `Enter` (or `F`) [compares](#comparing-sources) yours with up to three of them, reading an episode of each. From there you download, send or merge. SeaDex looks at the picture and at the English subtitles, not at Portuguese ones: to keep yours, [merge](#merging-tracks-of-different-files-mux) the picture of the new one with your audio and subtitles.
 - **Other keys**: `c` opens the container and `f` searches Nyaa for the season.
 - **Requests**: SeaDex and AniList are only asked once the section is on screen, and only sent the numbers of the anime. The answers are kept for 3 days. `r` there, or `--refresh` in the CLI, asks SeaDex again.
-- **Limits**: what you dropped is left out, and so is what isn't on SeaDex or wasn't recognised. A season whose files say neither codec nor size may be missed.
+- **Limits**: what you dropped is left out, and so is what isn't on SeaDex or wasn't recognised. A file that can't be read goes by its name, and what the name doesn't say counts for yours.
 
 ## Merging tracks of different files (`mux`)
 

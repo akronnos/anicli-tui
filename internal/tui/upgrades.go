@@ -2,7 +2,9 @@ package tui
 
 import (
 	"context"
+	"slices"
 	"strings"
+	"sync/atomic"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -20,6 +22,18 @@ type upgradesState struct {
 	err   string
 	busy  bool
 	anew  bool // SeaDex is asked again, however short ago it was
+
+	look    *lookingInside // while files whose names don't tell are read
+	looked  *backup.Report // what they were last read of
+	lookErr string
+}
+
+type lookingInside struct{ done, total atomic.Int32 }
+
+type msgLookedInside struct {
+	found *releases.Upgrades
+	of    *backup.Report
+	err   error
 }
 
 type msgUpgrades struct {
@@ -58,10 +72,60 @@ func (m *Model) handleUpgrades(msg msgUpgrades) tea.Cmd {
 		u.err = i18n.F("Couldn't look for better releases: %s", strings.ReplaceAll(msg.err.Error(), "\n", " · "))
 		u.anew = u.anew || msg.anew // that it is asked again is still to be done
 	}
-	if msg.found != nil {
-		u.found = msg.found
+	b.setUpgrades(msg.found)
+	return tea.Batch(m.cmdUpgrades(), m.cmdLookInside())
+}
+
+// setUpgrades shows found, unless it is nil, with the same season in focus. Who
+// is still at the top stays there.
+func (b *backupState) setUpgrades(found *releases.Upgrades) {
+	if found == nil {
+		return
 	}
-	b.cur[backupUpgrades] = max(0, min(b.cur[backupUpgrades], b.rows(backupUpgrades)-1))
+	cur := &b.cur[backupUpgrades]
+	if u := b.ups.found; u != nil && *cur > 0 && *cur < len(u.List) {
+		id := u.List[*cur].Group.MALID
+		if i := slices.IndexFunc(found.List, func(o releases.Upgrade) bool { return o.Group.MALID == id }); i >= 0 {
+			*cur = i
+		}
+	}
+	b.ups.found = found
+	*cur = max(0, min(*cur, len(found.List)-1))
+}
+
+// cmdLookInside reads the headers of the files whose names leave a verdict
+// open, once for each reading of the backup.
+func (m *Model) cmdLookInside() tea.Cmd {
+	u := &m.backup.ups
+	opts := releases.LookOptions{Password: m.effectiveRemotePassword(""), RcloneBin: m.settings.RcloneBin, RcloneFlags: m.settings.RcloneFlags, FFmpegBin: m.settings.FFmpegBin}
+	if u.found == nil || u.found.Unsure() == 0 || u.look != nil || u.looked == u.of || opts.Password == "" {
+		return nil
+	}
+	look, found, of, ctx := &lookingInside{}, u.found, u.of, m.ctx
+	look.total.Store(int32(found.Unsure()))
+	opts.On = func(done, total int) {
+		look.done.Store(int32(done))
+		look.total.Store(int32(total))
+	}
+	u.look, u.looked, u.lookErr = look, of, ""
+	return func() tea.Msg {
+		found, err := releases.LookInside(ctx, of, found, opts)
+		return msgLookedInside{found, of, err}
+	}
+}
+
+func (m *Model) handleLookedInside(msg msgLookedInside) tea.Cmd {
+	b := &m.backup
+	u := &b.ups
+	u.look = nil
+	if msg.err != nil && context.Cause(m.ctx) == nil {
+		u.lookErr = msg.err.Error()
+	}
+	if msg.of == u.of {
+		b.setUpgrades(msg.found)
+	} else { // the backup was read again meanwhile, and what was learned is about it too
+		u.of = nil
+	}
 	return m.cmdUpgrades()
 }
 
@@ -111,7 +175,14 @@ func (m *Model) drawUpgrades(add func(...string), row func(focused bool, text st
 	case u.found == nil:
 		return
 	}
-	add(styleMuted.Render(u.found.Summary()), "")
+	add(styleMuted.Render(u.found.Summary()))
+	switch {
+	case u.look != nil:
+		add(styleCyan.Render(m.spin()) + styleMuted.Render(" "+i18n.F("Reading the files whose names don't say how they were made: %d of %d", u.look.done.Load(), u.look.total.Load())))
+	case u.lookErr != "":
+		add(styleAmber.Render("! " + u.lookErr))
+	}
+	add("")
 	for i, up := range u.found.List {
 		focused := i == b.cur[backupUpgrades]
 		row(focused, up.Group.Name())
