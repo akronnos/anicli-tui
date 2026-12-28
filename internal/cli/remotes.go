@@ -12,6 +12,7 @@ import (
 
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/gdrive"
 	"anicli-tui/internal/i18n"
 )
 
@@ -29,8 +30,10 @@ func newRemotesCmd() *cobra.Command {
 			"    alone; the parts of an anime can be on different remotes and open as one.\n" +
 			"  - `anicli remote move` takes an anime of the backup to another remote.\n" +
 			"\n" +
-			"The remotes have to exist in rclone (`rclone config`)."),
+			"`anicli remotes create` signs in to a Google Drive and makes its remote. Those of other\n" +
+			"services come from `rclone config`, and `anicli remotes add` takes them."),
 		Example: "  anicli remotes\n" +
+			"  anicli remotes create gdrive2 --client-secret ~/Downloads\n" +
 			"  anicli remotes add gdrive2:Animes\n" +
 			"  anicli remotes default gdrive2:Animes\n" +
 			"  anicli remotes rm gdrive2:Animes",
@@ -94,6 +97,7 @@ func newRemotesCmd() *cobra.Command {
 		return nil
 	}
 	cmd.AddCommand(
+		newRemotesCreateCmd(),
 		add,
 		change("rm", i18n.T("Take a remote off the backup (its files stay there)"), i18n.T("%s isn't part of the backup any more; its files stay there."), []string{"remove", "del"}, (*config.Settings).RemoveRemote),
 		change("default", i18n.T("Pick where new anime go"), i18n.T("New anime go to %s."), nil, (*config.Settings).SetDefaultRemote),
@@ -107,11 +111,22 @@ func printRemotes(ctx context.Context, out io.Writer, s config.Settings) {
 	defer cancel()
 	remotes := s.Remotes()
 	room := make([]string, len(remotes))
+	known := sync.OnceValue(func() []gdrive.Remote {
+		all, err := gdrive.Rclone{Bin: s.RcloneBin, Flags: s.RcloneFlags}.Remotes(ctx)
+		if err != nil { // then nothing is known to be missing
+			for _, r := range remotes {
+				all = append(all, gdrive.Remote{Name: gdrive.NameOf(r)})
+			}
+		}
+		return all
+	})
 	var wg sync.WaitGroup
 	for i, r := range remotes {
 		wg.Go(func() {
 			space, err := archive.RemoteSpace(ctx, r, s.RcloneBin, s.RcloneFlags)
 			switch {
+			case err != nil && ctx.Err() == nil && gdrive.Missing(r, known()):
+				room[i] = i18n.F("rclone doesn't know it on this device: `anicli remotes create %s` signs in, if it is a Google Drive", gdrive.NameOf(r))
 			case errors.Is(err, context.DeadlineExceeded), ctx.Err() != nil:
 				room[i] = i18n.T("didn't answer")
 			case err != nil:

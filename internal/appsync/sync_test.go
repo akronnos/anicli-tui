@@ -155,6 +155,7 @@ func TestTwoDeviceSyncWorkflowViaRcloneLocal(t *testing.T) {
 	sA.FFmpegSkipCodecs = []string{"av1", "av2"}
 	sA.MALClientID = "mal-client-id"
 	sA.MALClientSecret = "mal-client-secret"
+	sA.GoogleClientID, sA.GoogleClientSecret = "google-id", "google-secret"
 	if err := config.Save(sA); err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +224,7 @@ func TestTwoDeviceSyncWorkflowViaRcloneLocal(t *testing.T) {
 		loadedB.FFmpegBin != "ffmpeg-b" {
 		t.Fatalf("expected Device B machine-local paths preserved, got %+v", loadedB)
 	}
-	if !loadedB.IncludeOST || loadedB.FFmpegCRF != 20 || loadedB.MALClientSecret != "mal-client-secret" {
+	if !loadedB.IncludeOST || loadedB.FFmpegCRF != 20 || loadedB.MALClientSecret != "mal-client-secret" || loadedB.GoogleClientID != "google-id" || loadedB.GoogleClientSecret != "google-secret" {
 		t.Fatalf("expected Device B portable settings + secrets synced, got %+v", loadedB)
 	}
 	if len(loadedB.FFmpegSkipCodecs) != 2 || loadedB.FFmpegSkipCodecs[0] != "AV1" || loadedB.FFmpegSkipCodecs[1] != "AV2" {

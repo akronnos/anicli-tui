@@ -254,7 +254,41 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 				m.openRemotes()
 				m.remotes.room = map[string]remoteRoom{"gdrive:Animes": {said: "1,20 GiB free of 15,00 GiB"}, "gdrive-second-account:Animes": {said: "the free space is unknown"}}
 			}},
-			{"remotes adding", func(m *Model) { m.openRemotes() }},
+			{"remotes adding", func(m *Model) { m.openRemotes(); keys(m, "a") }},
+			{"no remotes", func(m *Model) { m.openRemotes() }},
+			{"remotes, one with doubts", func(m *Model) {
+				m.settings.DefaultRemote, m.settings.ExtraRemotes = "gdrive:Animes", []string{"gdrive-second-account:Animes"}
+				m.openRemotes()
+				m.openRemotesAt(1)
+				m.remotes.doubts = map[string]string{"gdrive-second-account:Animes": "gdrive-second-account seems to be on the same account as gdrive:Animes: their space doesn't add up. To use another account, take it off the backup and make one more"}
+			}},
+			{"remotes, one that rclone doesn't know", func(m *Model) {
+				m.settings.DefaultRemote, m.settings.ExtraRemotes = "gdrive:Animes", []string{"gdrive-second-account:Animes"}
+				m.openRemotes()
+				m.remotes.room = map[string]remoteRoom{"gdrive:Animes": {said: "1,20 GiB free of 15,00 GiB"}, "gdrive-second-account:Animes": {missing: true}}
+			}},
+			{"new drive, looking", func(m *Model) { m.openNewRemote("") }},
+			{"new drive", func(m *Model) { newDriveScreen(m) }},
+			{"new drive, a client", func(m *Model) { newDriveScreen(m); keys(m, "down", "down") }},
+			{"new drive, rclone's client", func(m *Model) { newDriveScreen(m); keys(m, "down", "down", "left") }},
+			{"new drive, a typed client", func(m *Model) { newDriveScreen(m); keys(m, "down", "down", "right", "right", "down") }},
+			{"new drive, the button", func(m *Model) { newDriveScreen(m); keys(m, "down", "down", "down") }},
+			{"new drive, with an error", func(m *Model) {
+				newDriveScreen(m)
+				m.newRemote.err = "that client is of the type Web, and Google wouldn't return to rclone: make one of the type Desktop app, or let it return to http://127.0.0.1:53682/ and download the file again"
+			}},
+			{"new drive, asking", func(m *Model) { newDriveScreen(m); m.newRemote.looked = false }},
+			{"new drive, the link", func(m *Model) { signInScreen(m) }},
+			{"new drive, an address pasted", func(m *Model) {
+				signInScreen(m)
+				keys(m, "enter")
+				m.newRemote.in[nrPaste].SetValue("http://127.0.0.1:53682/?state=1234567890&code=4%2F0AbCdEfGhIjKlMnOpQrStUvWxYz")
+				m.newRemote.err = "that isn't the address where the browser ended, which begins with http://127.0.0.1:53682/"
+			}},
+			{"new drive, being made", func(m *Model) {
+				newDriveScreen(m)
+				m.newRemote.of.Name, m.newRemote.making = "gdrive-second-account", true
+			}},
 			{"trash", func(m *Model) { trashScreen(m) }},
 			{"trash, all told", func(m *Model) { trashScreen(m); m.trash.found.stage = trashTold }},
 			{"trash, before the backup", func(m *Model) {

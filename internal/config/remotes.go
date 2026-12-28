@@ -128,12 +128,7 @@ func (s *Settings) setRemotes(all []string) {
 // SetSecondCopy sets where the second copy of the backup goes, as it was typed:
 // "" for nowhere.
 func (s *Settings) SetSecondCopy(to string) error {
-	to = fromWindows(strings.Trim(strings.TrimSpace(to), `"'`))
-	if rest, ok := strings.CutPrefix(to, "~/"); ok {
-		if home, err := os.UserHomeDir(); err == nil {
-			to = filepath.Join(home, rest)
-		}
-	}
+	to = TypedPath(to)
 	name, _, isRemote := strings.Cut(strings.TrimPrefix(to, ":"), ":")
 	if to != "" && (!isRemote || strings.Contains(name, "/")) && !strings.HasPrefix(to, "/") {
 		return i18n.Error("enter a folder of this device (e.g. /mnt/d/Anime) or of a remote (remote:folder)")
@@ -163,6 +158,18 @@ func (s Settings) SecondCopyNote() string {
 		}
 	}
 	return ""
+}
+
+// TypedPath is the path that somebody typed or pasted: maybe in quotes, from
+// their home folder or as Windows writes it.
+func TypedPath(p string) string {
+	p = fromWindows(strings.Trim(strings.TrimSpace(p), `"'`))
+	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, rest)
+		}
+	}
+	return p
 }
 
 // fromWindows returns the folder that Linux has under WSL for one as Windows

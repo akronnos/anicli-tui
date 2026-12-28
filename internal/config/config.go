@@ -75,6 +75,10 @@ type Settings struct {
 	MALClientID         string   `json:"mal_client_id,omitempty"`
 	MALClientSecret     string   `json:"mal_client_secret,omitempty"`
 	MALRedirectURI      string   `json:"mal_redirect_uri,omitempty"`
+
+	// What Google knows aniCLI as when it makes a remote (gdrive.Client).
+	GoogleClientID     string `json:"google_client_id,omitempty"`
+	GoogleClientSecret string `json:"google_client_secret,omitempty"`
 	// PlayerCmd selects the external video player for `anicli play` / the
 	// TUI P key: "" or "auto" (detect; Android "open with" on Termux),
 	// "none" (only print/copy URLs), "android" or a command line such as

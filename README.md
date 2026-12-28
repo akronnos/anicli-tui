@@ -40,7 +40,7 @@ These programs are used if they are in the `PATH`:
 ./anicli download "Animes/Letra R/Re-Zero"
 ./anicli mux download --video nyaa:1234567 --audio "Animes/Letra F/Frieren" --audio-lang por
 
-./anicli config set default_remote gdrive:Animes        # where the backup is (set up with `rclone config`)
+./anicli remotes create                                 # the backup's Google Drive; `remotes add gdrive:Animes` takes one that rclone has
 ./anicli config set-password                            # the containers' password: keep it, nothing else opens them
 ./anicli stream "Animes/Letra R/Re-Zero"                # encrypted, straight to the remote
 ./anicli backup                                         # what the backup lacks

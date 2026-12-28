@@ -1097,6 +1097,9 @@ func (m *Model) viewModal(w, h int) string {
 	case ModalLibrary:
 		return m.viewLibraryModal(w, h, boxW, innerW)
 
+	case ModalNewRemote:
+		return m.viewNewRemote(w, h, boxW, innerW)
+
 	case ModalRemotes:
 		return m.viewRemotesModal(w, h, boxW, innerW)
 

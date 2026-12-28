@@ -44,6 +44,9 @@ type PortableSettings struct {
 	MALClientSecret     string   `json:"mal_client_secret"`
 	MALRedirectURI      string   `json:"mal_redirect_uri"`
 
+	GoogleClientID     string `json:"google_client_id"`
+	GoogleClientSecret string `json:"google_client_secret"`
+
 	MuxPresets []config.MuxPreset `json:"mux_presets"`
 	MuxPreset  string             `json:"mux_preset"`
 	MuxTag     string             `json:"mux_tag"`
@@ -89,6 +92,8 @@ func ToPortableSettings(s config.Settings) PortableSettings {
 		MALClientID:         c.MALClientID,
 		MALClientSecret:     c.MALClientSecret,
 		MALRedirectURI:      c.MALRedirectURI,
+		GoogleClientID:      c.GoogleClientID,
+		GoogleClientSecret:  c.GoogleClientSecret,
 		MuxPresets:          append([]config.MuxPreset{}, c.MuxPresets...),
 		MuxPreset:           c.MuxPreset,
 		MuxTag:              c.MuxTag,
@@ -149,6 +154,9 @@ func ApplyPortableSettings(base config.Settings, p PortableSettings) config.Sett
 	out.MALClientID = p.MALClientID
 	out.MALClientSecret = p.MALClientSecret
 	out.MALRedirectURI = p.MALRedirectURI
+	if p.GoogleClientID != "" { // of a version that knows of it
+		out.GoogleClientID, out.GoogleClientSecret = p.GoogleClientID, p.GoogleClientSecret
+	}
 	if p.MuxTag != "" {
 		out.MuxTag = p.MuxTag
 	}

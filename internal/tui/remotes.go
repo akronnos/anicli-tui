@@ -13,6 +13,7 @@ import (
 
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/gdrive"
 	"anicli-tui/internal/i18n"
 )
 
@@ -25,12 +26,14 @@ type remotesState struct {
 	seq    int
 
 	emptied map[string]time.Time // remotes whose trash was emptied, and when
+	doubts  map[string]string    // what may be wrong with one that was just made
 }
 
 // remoteRoom is what a remote says of its space.
 type remoteRoom struct {
-	said  string
-	trash int64 // in the trash
+	said    string
+	trash   int64 // in the trash
+	missing bool  // rclone doesn't know it on this device
 }
 
 type msgRemoteRoom struct {
@@ -42,7 +45,7 @@ func (m *Model) openRemotes() tea.Cmd {
 	m.modal = ModalRemotes
 	m.modalScroll = 0
 	r := &m.remotes
-	r.cur, r.adding = 0, false
+	r.cur, r.adding, r.doubts = 0, false, nil
 	if r.in.Placeholder == "" {
 		r.in = textinput.New()
 		r.in.Prompt = ""
@@ -50,10 +53,15 @@ func (m *Model) openRemotes() tea.Cmd {
 	}
 	r.in.Placeholder = i18n.T("e.g. gdrive2:Animes")
 	if len(m.settings.Remotes()) == 0 {
-		m.addRemoteInput()
-		return nil
+		return nil // there is no space to look at, only one to add
 	}
 	return m.cmdRemoteRoom()
+}
+
+// openRemotesAt shows the window again, with the remote at i in focus.
+func (m *Model) openRemotesAt(i int) {
+	m.modal, m.modalScroll = ModalRemotes, 0
+	m.remotes.adding, m.remotes.cur = false, i
 }
 
 func (m *Model) addRemoteInput() {
@@ -66,16 +74,25 @@ func (m *Model) addRemoteInput() {
 func (m *Model) cmdRemoteRoom() tea.Cmd {
 	m.remotes.seq++
 	seq, remotes := m.remotes.seq, m.settings.Remotes()
-	ctx, ask := m.ctx, m.spaceFn()
+	ctx, ask, r := m.ctx, m.spaceFn(), m.rclone()
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		said := make([]remoteRoom, len(remotes))
+		said, failed := make([]remoteRoom, len(remotes)), make([]bool, len(remotes))
 		var wg sync.WaitGroup
 		for i, r := range remotes {
-			wg.Go(func() { said[i] = roomOf(ask(ctx, r)) })
+			wg.Go(func() {
+				room, err := ask(ctx, r)
+				said[i], failed[i] = roomOf(room, err), err != nil
+			})
 		}
 		wg.Wait()
+		if slices.Contains(failed, true) {
+			known, err := r.Remotes(ctx)
+			for i, r := range remotes {
+				said[i].missing = failed[i] && err == nil && gdrive.Missing(r, known)
+			}
+		}
 		room := make(map[string]remoteRoom)
 		for i, r := range remotes {
 			room[r] = said[i]
@@ -102,7 +119,7 @@ func roomOf(s archive.Space, err error) remoteRoom {
 	case err != nil:
 		return remoteRoom{said: i18n.T("the free space is unknown")}
 	}
-	return remoteRoom{s.String(), s.Trashed}
+	return remoteRoom{said: s.String(), trash: s.Trashed}
 }
 
 // changeRemotes saves a change to the remotes and has the browser start over.
@@ -136,9 +153,6 @@ func (m *Model) handleRemotesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch msg.String() {
 		case "esc":
 			r.adding = false
-			if len(all) == 0 {
-				m.modal = ModalNone
-			}
 		case "enter":
 			val := strings.TrimSpace(r.in.Value())
 			if m.changeRemotes((*config.Settings).AddRemote, val, i18n.F("%s is now part of the backup", val)) {
@@ -165,14 +179,18 @@ func (m *Model) handleRemotesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "up", "k":
 		r.cur = max(0, r.cur-1)
 	case "down", "j":
-		r.cur = min(len(all), r.cur+1)
+		r.cur = min(len(all)+1, r.cur+1)
+	case "n":
+		return m, m.openNewRemote(focused)
 	case "a", "+":
 		m.addRemoteInput()
 	case "u":
 		r.room = nil
 		return m, m.cmdRemoteRoom()
 	case "enter", " ":
-		if focused == "" {
+		if r.cur > len(all) {
+			return m, m.openNewRemote("")
+		} else if focused == "" {
 			m.addRemoteInput()
 		} else if r.cur > 0 && m.changeRemotes((*config.Settings).SetDefaultRemote, focused, i18n.F("New anime go to %s", focused)) {
 			r.cur = 0
@@ -224,7 +242,14 @@ func (m *Model) viewRemotesModal(w, h, boxW, innerW int) string {
 		}
 		row(i, star+remote)
 		room := r.room[remote]
-		lines = append(lines, styleDim.Render("    "+nonEmptyStr(room.said, i18n.T("looking at the space…"))))
+		if room.missing {
+			lines = append(lines, wrapped(styleAmber, "    ⚠ "+i18n.T("rclone doesn't know it on this device: n signs in to it, if it is a Google Drive"), innerW, 0)...)
+		} else {
+			lines = append(lines, styleDim.Render("    "+nonEmptyStr(room.said, i18n.T("looking at the space…"))))
+		}
+		if doubts := r.doubts[remote]; doubts != "" {
+			lines = append(lines, wrapped(styleAmber, "    ⚠ "+doubts, innerW, 0)...)
+		}
 		if at, ok := r.emptied[remote]; ok && room.trash > 0 {
 			lines = append(lines, styleDim.Render(i18n.F("    trash emptied at %s: Google frees the space little by little", at.Format("15:04"))))
 		}
@@ -244,6 +269,7 @@ func (m *Model) viewRemotesModal(w, h, boxW, innerW int) string {
 		hint = i18n.T("↵ Add · Esc Back")
 	} else {
 		row(len(all), i18n.T("＋ Add a remote"))
+		row(len(all)+1, i18n.T("＋ Sign in to a Google Drive (n)"))
 	}
 	if len(all) > 1 {
 		lines = append(lines, "", styleMuted.Render(i18n.T("★ gets the new anime. What an anime of the backup lacks goes to where it is. Another can be chosen when sending.")))

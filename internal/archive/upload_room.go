@@ -103,6 +103,29 @@ func sameRoom(a string, x Space, b string, y Space) bool {
 	return x.Total == y.Total && (account(a) == account(b) || x.Free == y.Free && x.Used == y.Used && x.Used > 0)
 }
 
+// Twin is the first of others that is on the same account as remote, or "" if
+// none is, or if nobody knows.
+func Twin(ctx context.Context, remote string, others []string, rcloneBin string, rcloneFlags []string) string {
+	ctx, cancel := context.WithTimeout(ctx, spaceWait)
+	defer cancel()
+	all := append([]string{remote}, others...)
+	spaces, known := make([]Space, len(all)), make([]bool, len(all))
+	var wg sync.WaitGroup
+	for i, r := range all {
+		wg.Go(func() {
+			s, err := RemoteSpace(ctx, r, rcloneBin, rcloneFlags)
+			spaces[i], known[i] = s, err == nil && s.Total > 0
+		})
+	}
+	wg.Wait()
+	for i, o := range others {
+		if known[0] && known[i+1] && sameRoom(remote, spaces[0], o, spaces[i+1]) {
+			return o
+		}
+	}
+	return ""
+}
+
 // Short tells why l doesn't fit, to go after "it doesn't fit", or "" if it does.
 // l.Staged is what was on temp_remote when it was asked.
 func (r *UploadRoom) Short(l transfer.Load) string {

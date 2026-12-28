@@ -62,7 +62,7 @@ How each feature works, with all the commands and keys. The [README](../README.m
 - **A queue that survives closing (`anicli queue`)**: downloads, streams, restores and covers/OST are kept until they end. If you close aniCLI before that, the next one asks whether to resume them, and they go on from where they stopped. What fails because of the network or the remote is tried again by itself. [How it works](#a-queue-that-survives-closing).
 - **Sound when done**: the terminal tells when a transfer ends or fails for good, in the TUI and in the commands. On Android it can come as a notification, also with Termux off the screen. On Windows there is neither sound nor notice. [How it works](#sound-when-done).
 - **Only starts if it fits**: downloads, restores and merges check the room on the destination disk first, under WSL also that of the Windows drive. If only a part fits, you can bring that part. Uploads check the room on the remote and, when they re-encode or merge, that of the temporary files too. [How it works](#when-it-doesnt-fit-on-the-disk).
-- **Backup on several remotes (`anicli remotes` / `o` key in `6 Remote`)**: adds up the space of other `rclone` accounts or services. They all show together, and each upload goes to where the anime already is. [How it works](#backup-on-several-remotes).
+- **Backup on several remotes (`anicli remotes` / `o` key in `6 Remote`)**: adds up the space of other `rclone` accounts or services. They all show together, and each upload goes to where the anime already is. aniCLI signs in to a [new Google Drive](#a-new-google-drive) by itself, without `rclone config`. [How it works](#backup-on-several-remotes).
 - **Remote: peek (`peek`), inspect (`i`) and restore (`restore`)**:
   - AES-256-CBC random access to `.tar.enc` on the remote (HTTP Range on a local `rclone`, with `rclone cat` as a fallback): instant reading ($O(1)$) through the embedded PAX index or a sparse search of `tar` headers, a local cache of indexes on disk (no passwords in it), remote entries added to the selection (`+`/`s` in Peek) and extraction by folder/file/glob (`--only`).
   - **Continuous reading**: what is read in sequence (the whole container, an episode, what the player plays) comes in a single request, which fills the link on Google Drive: 57 MB/s, against 17–19 MB/s in 8 MiB blocks, four at a time (measured in 12/2026). If the connection drops, it goes on from where it stopped.
@@ -275,6 +275,7 @@ ANICLI_PASSWORD="your-password" ./anicli stream "Animes/Letra R/Re-Zero"
 
 # Give the backup more room with another rclone remote (another account, another service)
 ./anicli remotes                                  # lists them with the free space of each
+./anicli remotes create gdrive2 --client-secret ~/Downloads   # signs in to a Google Drive
 ./anicli remotes add gdrive2:Animes
 ./anicli remotes default gdrive2:Animes           # new anime go to this one from now on
 ./anicli remotes rm gdrive2:Animes                # leaves the backup; its files stay there
@@ -682,7 +683,7 @@ What goes to Google Drive's trash still takes space for 30 days. To restore some
 
 ## Backup on several remotes
 
-When the space of a remote runs out, put another one into the backup, with `anicli remotes add gdrive2:Animes`, with `o` in the Remote tab or in `9 Settings` › *Other backup remotes*. It has to exist in `rclone` (`rclone config`), and the folder is created at the first upload. With a single remote, nothing changes.
+When the space of a remote runs out, put another one into the backup, with `anicli remotes add gdrive2:Animes`, with `o` in the Remote tab or in `9 Settings` › *Other backup remotes*. The folder is created at the first upload. With a single remote, nothing changes. If the remote doesn't exist yet, [aniCLI makes it](#a-new-google-drive) for a Google Drive; those of other services come from `rclone config`.
 
 - **Read together**: the Remote tab, the library, `remote ls`, `peek`, `restore` and `play` show the folders of all as if they were one. In the Remote tab, what isn't just on the default one has the remote's name (`g2`, `gdrive+g2`). `remote ls gdrive2:Animes`, or with `--remote`, lists just that one.
 - **Where an upload goes**: a new anime goes to the default remote (★). What is missing of an anime that is already in the backup goes to where it got its last part. `--remote`, or `←→` on the destination of the upload window, picks another for that upload only.
@@ -690,7 +691,23 @@ When the space of a remote runs out, put another one into the backup, with `anic
 - **Space**: an upload that doesn't fit stops before it starts and says what solves it: emptying the trash, if that is enough, or the other remotes where it fits. With a re-encode, that only shows after the [first episodes](#when-it-doesnt-fit-on-the-disk). A service that doesn't tell its space gets the upload without this check. A remote over its limit, such as an account that lost its paid plan, takes no upload at all: the list of remotes says so, and how much of it is in the [trash](#trash) (`e`).
 - **A remote that is down**: the others still show and open, with a warning. Sending doesn't work: without seeing them all, there is no telling what the backup already has. If it isn't coming back, take it out with `anicli remotes rm`.
 - **Renaming** keeps each file on the remote where it is. To take an anime from one to another, [move it](#moving-to-another-remote).
-- **Sync**: the list of remotes is synced; the access to them (`rclone config`) isn't, and has to be set up on each device. Changing the default one doesn't change where the sync is.
+- **Sync**: the list of remotes is synced; the access to them isn't, and has to be set up on each device. aniCLI marks the remotes that the `rclone` of the device doesn't know, and `n` (or `anicli remotes create`) [signs in](#a-new-google-drive) to them, with the same names. Your Google client goes along, so there is no need to look for it again. Changing the default one doesn't change where the sync is.
+
+### A new Google Drive
+
+`n` in the window of the remotes (`o` in the Remote tab), or `anicli remotes create`, signs in to a Google account, makes its remote in `rclone` and puts it into the backup, without `rclone config`. The first remote becomes the default one.
+
+- **Signing in**: the browser opens at Google. Choose the account that the files are to go to and allow the access. aniCLI sees the rest by itself.
+- **With the browser on another device** (over SSH, for instance): open the link there (`c` copies it). The page at the end doesn't open, which is expected: copy its address and paste it into aniCLI.
+- **Google client**: Google wants to know which program asks. `rclone` has a client of its own, but everybody shares it and Google slows it down. With yours, aniCLI needs its `client_secret.json` only once: say where the file is, in which folder, or paste what is in it. It is kept in the settings (`google_client`) for the next remotes and goes along in the [sync](#automatic-sync). `←→` also offers the clients of the remotes that you already have and a `client_secret.json` in the downloads folder.
+- **Nothing is left halfway**: `rclone` only gets the remote after Google gave the access, and a name that is taken is refused, so that no other remote loses its access.
+- **At the end**, aniCLI asks the new remote for its space. It says so if the Google Drive API is off, or if the account is the same as that of another remote, whose space wouldn't add up.
+
+To make your own client, which is free:
+
+1. At [console.cloud.google.com](https://console.cloud.google.com/), create a project and turn on the **Google Drive API** in it.
+2. In **Google Auth Platform**, fill in the name of the app and choose *External* as the audience. Then **publish the app**: while it is in testing, Google ends each access after 7 days. It needs no verification for your own use. When you sign in, Google warns that it didn't verify the app: go on through *Advanced*.
+3. In **Clients**, create one of the type **Desktop app** and download its JSON file. Google only shows the secret at that moment.
 
 ### Moving to another remote
 

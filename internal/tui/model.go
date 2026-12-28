@@ -29,6 +29,7 @@ import (
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/compare"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/gdrive"
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/library"
@@ -95,6 +96,7 @@ const (
 	ModalMux
 	ModalLibrary
 	ModalRemotes
+	ModalNewRemote
 	ModalWatch
 	ModalCompare
 	ModalBackup
@@ -517,7 +519,9 @@ type Model struct {
 	remoteErr          string
 	remoteWarn         string // what the listing lacks
 	remotes            remotesState
-	watch              *watch.Store // what was watched (watch.Open)
+	newRemote          newRemoteState
+	browser            func(link string) error // opens links; nil for the device's
+	watch              *watch.Store            // what was watched (watch.Open)
 	releases           releasesState
 	stats              statsState
 	queue              *queue.Store                                                         // the transfers kept for after closing (nil: none)
@@ -776,7 +780,7 @@ func NewModel(ctx context.Context) *Model {
 	slIn.CharLimit = 120
 
 	esIn := textinput.New()
-	esIn.CharLimit = 512
+	esIn.CharLimit = 4096 // client_secret.json can be pasted
 
 	malCID, malSec, malRedir, malCode, malScore, malEps := newMALInputs()
 	remPathIn, peekPassIn, peekFiltIn, restDestIn, restPassIn := newRemoteInputs()
@@ -1862,6 +1866,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.remotes.room = msg.room
 		}
 		return m, nil
+
+	case msgNewRemoteKnown, msgNewRemoteLogin, msgNewRemotePasted, msgNewRemoteToken, msgNewRemoteMade, msgNewRemoteDoubts:
+		return m, m.newRemoteMsg(msg)
 
 	case msgNyaaSearchDone:
 		m.handleNyaaSearchDone(msg)
@@ -3297,6 +3304,7 @@ var settingDocs = map[string]i18n.Text{
 	"default_remote":         "Default destination of the .tar.enc containers (e.g. gdrive:Animes). Follows Anitsu's structure (0-9, Letra A…Z).",
 	"second_copy":            "Where a second copy of the backup is: an external disk (e.g. /mnt/d/Anime, or D:\\Anime in WSL) or another service (remote:folder). C in the Remote tab copies the marked ones, and the Backup window (D) shows what has no second copy yet.",
 	"extra_remotes":          "More remotes for the backup, to add up the space of other accounts or services. They are all shown together in Remote and in the library. Enter opens the window (o in the Remote tab does too).",
+	"google_client":          "What Google knows aniCLI as when you sign in to a new Google Drive (n in the window of the remotes). Enter takes the client_secret.json that you downloaded from Google: its place, its folder or what it has. It is kept with permission 0600 and goes along in the sync, so that you type it once.",
 	"sync_remote":            "Where the encrypted sync keeps lists, settings and sessions. Empty = <default remote>/.anicli.",
 	"app_sync":               "Opens the encrypted sync (merge/push/pull) of lists, settings and sessions.",
 	"auto_sync":              "After the first sync with Y, lists, settings and what you watched sync by themselves: as it opens, shortly after something changes and as it closes. Sessions are left to Y. Only for this device.",
@@ -3437,6 +3445,7 @@ func (m *Model) configRows() []cfgRow {
 		{"temp_remote", i18n.T("Temp. rclone remote"), nonEmptyStr(m.settings.TempRemote, i18n.T("(off)")), "", ""},
 		{"default_remote", i18n.T("Default cloud remote"), nonEmptyStr(m.settings.DefaultRemote, i18n.T("(not set)")), "", ""},
 		{"extra_remotes", i18n.T("Other backup remotes"), nonEmptyStr(strings.Join(m.settings.ExtraRemotes, ", "), i18n.T("(none)")), "", ""},
+		{"google_client", i18n.T("Google client for new remotes"), nonEmptyStr(gdrive.Client{ID: m.settings.GoogleClientID}.Short(), i18n.T("(none)")), "", ""},
 		{"second_copy", i18n.T("Second copy of the backup"), nonEmptyStr(m.settings.SecondCopy, i18n.T("(none)##feminine")), "", ""},
 		{"default_password", i18n.T("Default password (.tar.enc)"), passMask, "", ""},
 		{"sync_remote", i18n.T("App sync remote"), syncRemoteStr, "", ""},
@@ -3652,6 +3661,9 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 			case "temp_remote":
 				m.editSettingIn.SetValue(m.settings.TempRemote)
 				m.editSettingIn.Placeholder = i18n.T("e.g. gdrive:.anicli-tmp (empty = off)")
+			case "google_client":
+				m.editSettingIn.SetValue("")
+				m.editSettingIn.Placeholder = i18n.T("client_secret.json: its place, or what it has (empty = none)")
 			case "second_copy":
 				m.editSettingIn.SetValue(m.settings.SecondCopy)
 				m.editSettingIn.Placeholder = i18n.T("e.g. /mnt/d/Anime or other:Anime (empty = none)")
@@ -3723,6 +3735,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleMuxKey(msg)
 	case ModalLibrary:
 		return m.handleLibraryKey(msg)
+	case ModalNewRemote:
+		return m.handleNewRemoteKey(msg)
 	case ModalRemotes:
 		return m.handleRemotesKey(msg)
 	case ModalWatch:
@@ -4187,6 +4201,15 @@ func (m *Model) applySettingEdit(key, val string) error {
 	case "default_remote":
 		m.settings.EditDefaultRemote(val)
 		m.remotesChanged()
+	case "google_client":
+		var c gdrive.Client
+		if val != "" {
+			var err error
+			if c, err = gdrive.ReadClient(val); err != nil {
+				return err
+			}
+		}
+		m.settings.GoogleClientID, m.settings.GoogleClientSecret = c.ID, c.Secret
 	case "second_copy":
 		if err := m.settings.SetSecondCopy(val); err != nil {
 			return err

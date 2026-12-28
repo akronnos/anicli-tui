@@ -630,6 +630,7 @@ func (m *Model) isAnimating() bool {
 		(m.modal == ModalMove && m.move.found == nil) || (m.modal == ModalSecond && m.second.found == nil) || m.modal == ModalLeaving ||
 		(m.modal == ModalReleases && (m.releases.busy || m.releases.add.busy || m.releases.add.adding || m.releases.suggest.busy || m.releases.suggest.adding > 0)) ||
 		(m.modal == ModalStats && m.stats.pages == nil) ||
+		(m.modal == ModalNewRemote && (!m.newRemote.looked || m.newRemote.login != nil || m.newRemote.making)) ||
 		(m.modal == ModalCover && len(m.cover.loading) > 0) // viewer spinner
 }
 

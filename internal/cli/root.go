@@ -27,6 +27,7 @@ import (
 	"anicli-tui/internal/compare"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/gdrive"
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/library"
@@ -2071,6 +2072,7 @@ func newConfigCmd() *cobra.Command {
 				fmt.Printf("mux_tag          = %s\n", nonEmpty(s.MuxTag, i18n.T("(no tag)")))
 				fmt.Printf("default_remote   = %s\n", nonEmpty(s.DefaultRemote, i18n.T("(not set)")))
 				fmt.Printf("extra_remotes    = %s\n", nonEmpty(strings.Join(s.ExtraRemotes, ", "), i18n.T("(none — see `anicli remotes`)")))
+				fmt.Printf("google_client    = %s\n", nonEmpty(gdrive.Client{ID: s.GoogleClientID}.Short(), i18n.T("(none — see `anicli remotes create --help`)")))
 				syncDisplay := s.SyncRemote
 				if syncDisplay == "" && s.DefaultRemote != "" {
 					syncDisplay = transfer.JoinRclonePath(s.DefaultRemote, ".anicli") + " (auto)"
@@ -2170,6 +2172,14 @@ func newConfigCmd() *cobra.Command {
 							return err
 						}
 					}
+				case "google_client":
+					var c gdrive.Client
+					if strings.TrimSpace(val) != "" {
+						if c, err = gdrive.ReadClient(val); err != nil {
+							return err
+						}
+					}
+					s.GoogleClientID, s.GoogleClientSecret = c.ID, c.Secret
 				case "sync_remote", "sync_dir":
 					s.SyncRemote = val
 				case "second_copy":
