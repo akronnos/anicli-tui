@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"cmp"
 	"context"
 	"io/fs"
 	"maps"
@@ -10,6 +11,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/catalog"
@@ -31,6 +34,7 @@ type PlanExtrasOptions struct {
 	IncludeCovers bool
 	IncludeOST    bool
 	OnStatus      func(string)
+	OnMissing     func(error) // why the plan may lack some of the OST: the cloud didn't list it
 }
 
 // BuildPlanWithExtras builds a LCA-preserving paths.Plan from files and
@@ -377,9 +381,17 @@ func DownloadExtrasOnly(
 		return 0, i18n.Error("no valid anime was given to download extras of")
 	}
 	opts.Client, opts.Dest = client, dlOpts.DestDir
+	var missing error
+	opts.OnMissing = func(err error) { missing = err }
 	opts.ItemPaths = append(append([]string(nil), opts.ItemPaths...), collectExtraTargetItemPaths(targets)...)
 	plan := AttachExtrasForRoots(ctx, paths.Plan{}, roots, hintsByRoot, opts)
+	if missing != nil {
+		missing = i18n.Errorf("couldn't look for all of the OST: %w", missing)
+	}
 	if len(plan.Items) == 0 {
+		if missing != nil {
+			return 0, missing
+		}
 		if opts.IncludeOST && !opts.IncludeCovers && (client == nil || client.IsPublicOnly()) {
 			return 0, i18n.Error("no OST found (run `anicli login` to look for OSTs on Anitsu)")
 		}
@@ -391,7 +403,7 @@ func DownloadExtrasOnly(
 	if err := DownloadLocal(ctx, client, plan, dlOpts); err != nil {
 		return 0, err
 	}
-	return len(plan.Items), nil
+	return len(plan.Items), missing
 }
 
 func appendVariantUnique(variants []string, s string) []string {
@@ -465,11 +477,38 @@ func attachMatchedOSTsForTargets(
 		return basePlan
 	}
 
-	ostIndex := opts.OSTCatalog
-	if len(ostIndex) == 0 {
-		if opts.OnStatus != nil {
-			opts.OnStatus(i18n.T("Indexing the OST folders of the cloud..."))
+	var (
+		mu    sync.Mutex // several folders are listed at once
+		doing string
+	)
+	say := func(text string, wait bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !wait {
+			doing = text
 		}
+		if opts.OnStatus != nil {
+			opts.OnStatus(cmp.Or(text, doing))
+		}
+	}
+	tell := func(text string) { say(text, false) }
+	ctx = anitsu.OnWait(ctx, func(left time.Duration) {
+		text := ""
+		if left > 0 {
+			text = anitsu.AboutWait(left)
+		}
+		say(text, true)
+	})
+	missing := func(err error) {
+		if opts.OnMissing != nil && ctx.Err() == nil {
+			opts.OnMissing(err)
+		}
+	}
+
+	ostIndex := opts.OSTCatalog
+	var indexErr error // why there may be more in it
+	if len(ostIndex) == 0 {
+		tell(i18n.T("Indexing the OST folders of the cloud..."))
 		listFn := func(c context.Context, rp string) ([]catalog.CloudDirItem, error) {
 			listing, err := opts.Client.List(c, rp)
 			if err != nil {
@@ -481,9 +520,7 @@ func attachMatchedOSTsForTargets(
 			}
 			return out, nil
 		}
-		if fetched, err := catalog.FetchCloudOSTFolders(ctx, false, listFn); err == nil {
-			ostIndex = fetched
-		}
+		ostIndex, indexErr = catalog.FetchCloudOSTFolders(ctx, false, listFn)
 	}
 
 	if len(targets) == 0 {
@@ -569,7 +606,14 @@ func attachMatchedOSTsForTargets(
 		}
 
 		for _, shelf := range catalog.ShelvesFor(ostIndex, candidates, t.variants, t.catalogEntry) {
-			candidates = append(candidates, catalog.MatchOSTEntries(foldersOn(ctx, opts.Client, shelf), t.variants)...)
+			on, err := foldersOn(ctx, opts.Client, shelf)
+			if err != nil {
+				missing(err)
+			}
+			candidates = append(candidates, catalog.MatchOSTEntries(on, t.variants)...)
+		}
+		if len(candidates) == 0 && indexErr != nil {
+			missing(indexErr)
 		}
 
 		placementRel := resolvedPlacements[ti]
@@ -618,9 +662,7 @@ func attachMatchedOSTsForTargets(
 		inferredOSTYears := inferOSTFolderYearRanks(slots, uniqueFolders)
 
 		sources := catalog.OffShelves(uniqueFolders, placementRel, t.catalogEntry, opts.Catalog)
-		if opts.OnStatus != nil {
-			opts.OnStatus(i18n.F("Fetching %d OST folder(s) for %s...", len(sources), t.searchQuery))
-		}
+		tell(i18n.F("Fetching %d OST folder(s) for %s...", len(sources), t.searchQuery))
 
 		for _, ostEntry := range sources {
 			ostFolder := strings.Trim(ostEntry.Folder(), "/")
@@ -635,7 +677,12 @@ func attachMatchedOSTsForTargets(
 				continue
 			}
 
-			ostFiles, err := songsOf(ctx, opts.Client, ostEntry)
+			ostFiles, err := songsOf(ctx, opts.Client, ostEntry, func(n int) {
+				tell(i18n.F("OST of %s: %d items found…", t.searchQuery, n))
+			})
+			if err != nil {
+				missing(err)
+			}
 			if err != nil || len(ostFiles) == 0 {
 				continue
 			}
@@ -758,26 +805,36 @@ func attachMatchedOSTsForTargets(
 	return basePlan
 }
 
+// WarnOfOST is for PlanExtrasOptions.OnMissing, where the rest is of use without
+// the songs that are missing.
+func WarnOfOST(t *Tracker) func(error) {
+	return func(err error) {
+		if t != nil {
+			t.Warn(i18n.F("Not all of the OST came: %s", err))
+		}
+	}
+}
+
 // foldersOn lists the folders of a shelf of the OSTs, one per anime.
-func foldersOn(ctx context.Context, client *anitsu.Client, shelf catalog.Entry) (folders []catalog.Entry) {
+func foldersOn(ctx context.Context, client *anitsu.Client, shelf catalog.Entry) (folders []catalog.Entry, err error) {
 	at := strings.Trim(shelf.Folder(), "/")
 	listing, err := client.List(ctx, at)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	for _, f := range listing.Files {
 		if f.IsDirectory {
 			folders = append(folders, catalog.Entry{Name: f.Name, Path: at, Title: f.Name})
 		}
 	}
-	return folders
+	return folders, nil
 }
 
 // songsOf lists what is in src, and only looks into the folders it takes.
-func songsOf(ctx context.Context, client *anitsu.Client, src catalog.OSTSource) ([]anitsu.RemoteFile, error) {
+func songsOf(ctx context.Context, client *anitsu.Client, src catalog.OSTSource, onSeen func(int)) ([]anitsu.RemoteFile, error) {
 	folder := strings.Trim(src.Folder(), "/")
 	if src.Takes == nil {
-		return client.ResolveTargets(ctx, []string{folder}, nil)
+		return client.ResolveTargets(ctx, []string{folder}, onSeen)
 	}
 	listing, err := client.List(ctx, folder)
 	if err != nil {
@@ -793,7 +850,7 @@ func songsOf(ctx context.Context, client *anitsu.Client, src catalog.OSTSource) 
 			loose = append(loose, anitsu.RemoteFile{RemotePath: at, Size: f.Size})
 		}
 	}
-	files, err := client.ResolveTargets(ctx, dirs, nil)
+	files, err := client.ResolveTargets(ctx, dirs, onSeen)
 	return append(files, loose...), err
 }
 

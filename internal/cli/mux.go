@@ -606,6 +606,14 @@ func printMuxOST(plan *mux.Plan, left []paths.PlannedItem) {
 	}
 }
 
+// warnOfOST is transfer.WarnOfOST for what isn't a transfer yet.
+func warnOfOST(status *statusLine) func(error) {
+	return func(err error) {
+		status.Clear()
+		i18n.Fprintf(os.Stderr, "Warning: not all of the OST came: %v\n", err)
+	}
+}
+
 // warnOfSpace prints the warning of a plan's check of the disk, if it has one.
 func warnOfSpace(warning string, err error) error {
 	if warning != "" {

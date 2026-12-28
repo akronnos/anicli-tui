@@ -93,6 +93,8 @@ type Client struct {
 	dlHTTP       *http.Client
 	playHTTP     *http.Client // media players (OpenPlaybackFrom); nil: dlHTTP
 
+	pace pace // of the listings and searches
+
 	mu      sync.RWMutex
 	session auth.Session
 	cookie  string
@@ -371,7 +373,10 @@ func (c *Client) doAPI(ctx context.Context, endpoint string, q url.Values, accep
 
 	var lastErr error
 	refreshedOnce := false
-	for attempt := 0; attempt < 4; attempt++ {
+	for attempt, refused := 0, 0; attempt < 4; attempt++ {
+		if err := c.pace.wait(ctx); err != nil {
+			return nil, err
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
 			return nil, err
@@ -400,7 +405,20 @@ func (c *Client) doAPI(ctx context.Context, endpoint string, q url.Values, accep
 			}
 			return nil, ErrUnauthorized
 		}
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode >= 500 {
+		if resp.StatusCode == http.StatusTooManyRequests {
+			wait := askedWait(resp.Header.Get("Retry-After"))
+			lastErr = readStatusError(resp)
+			if refused++; refused > maxRefusals || wait > maxPause {
+				return nil, lastErr
+			}
+			if wait == 0 {
+				wait = 250 * time.Millisecond << refused
+			}
+			c.pace.pause(wait)
+			attempt-- // nothing went wrong
+			continue
+		}
+		if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode >= 500 {
 			retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
 			lastErr = readStatusError(resp)
 			sleepBackoff(ctx, attempt, retryAfter)
@@ -679,6 +697,11 @@ func (c *Client) openFrom(ctx context.Context, hc *http.Client, remotePath strin
 // ScanFolder recursively walks a remote Anitsu directory using bounded parallel
 // workers (6 concurrent API calls) for fast discovery of large anime trees.
 func (c *Client) ScanFolder(ctx context.Context, root string, onSeen func(count int)) ([]RemoteFile, error) {
+	return c.scan(ctx, root, nil, onSeen)
+}
+
+// scan is ScanFolder. top is what is in root itself, if that was listed.
+func (c *Client) scan(ctx context.Context, root string, top *DirectoryListing, onSeen func(count int)) ([]RemoteFile, error) {
 	if target, ok := c.worldsubTarget(root); ok {
 		root = target
 	} else {
@@ -692,7 +715,10 @@ func (c *Client) ScanFolder(ctx context.Context, root string, onSeen func(count 
 	)
 
 	const workers = 6
-	type task struct{ dir string }
+	type task struct {
+		dir     string
+		listing *DirectoryListing // nil until it is asked for
+	}
 	queue := make(chan task, 256)
 	var active sync.WaitGroup
 
@@ -733,11 +759,14 @@ func (c *Client) ScanFolder(ctx context.Context, root string, onSeen func(count 
 					if !ok {
 						return
 					}
-					listing, err := c.List(ctx, t.dir)
-					if err != nil {
-						setErr(err)
-						active.Done()
-						continue
+					listing := t.listing
+					if listing == nil {
+						var err error
+						if listing, err = c.List(ctx, t.dir); err != nil {
+							setErr(err)
+							active.Done()
+							continue
+						}
 					}
 					var localFiles []RemoteFile
 					for _, f := range listing.Files {
@@ -767,7 +796,7 @@ func (c *Client) ScanFolder(ctx context.Context, root string, onSeen func(count 
 	}
 
 	active.Add(1)
-	queue <- task{dir: root}
+	queue <- task{dir: root, listing: top}
 
 	go func() {
 		active.Wait()
@@ -807,8 +836,7 @@ func (c *Client) ResolveTargets(ctx context.Context, targets []string, onSeen fu
 		// Try listing as directory first; if that fails or returns non-dir, fall back to Probe as a file.
 		listing, err := c.List(ctx, target)
 		if err == nil && listing != nil {
-			// Scan this folder recursively (using already-fetched root listing via ScanFolder or direct).
-			scanned, serr := c.ScanFolder(ctx, target, func(n int) {
+			scanned, serr := c.scan(ctx, target, listing, func(n int) {
 				if onSeen != nil {
 					onSeen(totalSeen + n)
 				}
@@ -908,27 +936,18 @@ func readStatusError(resp *http.Response) error {
 	return &StatusError{Status: resp.StatusCode, Detail: detail}
 }
 
-func parseRetryAfter(val string) time.Duration {
+// parseRetryAfter is askedWait for who asks again anyway, before it is over.
+func parseRetryAfter(val string) time.Duration { return min(askedWait(val), 30*time.Second) }
+
+// askedWait is how long a server wants to be left alone, or 0 if it doesn't
+// say.
+func askedWait(val string) time.Duration {
 	val = strings.TrimSpace(val)
-	if val == "" {
-		return 0
-	}
-	if secs, err := strconv.Atoi(val); err == nil && secs > 0 {
-		d := time.Duration(secs) * time.Second
-		if d > 30*time.Second {
-			return 30 * time.Second
-		}
-		return d
+	if secs, err := strconv.Atoi(val); err == nil {
+		return time.Duration(max(secs, 0)) * time.Second
 	}
 	if t, err := http.ParseTime(val); err == nil {
-		d := time.Until(t)
-		if d <= 0 {
-			return 0
-		}
-		if d > 30*time.Second {
-			return 30 * time.Second
-		}
-		return d
+		return max(time.Until(t), 0)
 	}
 	return 0
 }

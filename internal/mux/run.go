@@ -425,6 +425,9 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 	defer scratch.Cleanup()
 
 	p.FindOST(ctx, tracker.SetActivity)
+	if err := p.missingOST(); err != nil {
+		transfer.WarnOfOST(tracker)(err)
+	}
 	plan := p.layout()
 	target, replaces := archive.UploadTarget(plan, container, opts.IfExists, opts.StreamOptions)
 	batch := p.uploadBatch(uploaded, scratch != nil)

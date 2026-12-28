@@ -459,7 +459,7 @@ func newLsCmd() *cobra.Command {
 					Files: wsFiles,
 				}
 			} else {
-				listing, err = client.List(cmd.Context(), remotePath)
+				listing, err = client.List(tellingWaits(cmd.Context()), remotePath)
 				if err != nil {
 					return err
 				}
@@ -875,7 +875,7 @@ func newSizeCmd() *cobra.Command {
 			i18n.Fprintf(os.Stderr, "Computing the size of %d target(s)...\n", len(targets))
 			var sum inspect.SizeSummary
 			if len(tg.Locals) == 0 && len(tg.Remotes) == 0 && len(tg.Nyaas) == 0 {
-				sum, err = inspect.ComputeSize(ctx, client, tg.Anitsu, func(n int) {
+				sum, err = inspect.ComputeSize(tellingWaits(ctx), client, tg.Anitsu, func(n int) {
 					i18n.Fprintf(os.Stderr, "Items mapped: %d", n)
 				})
 				fmt.Fprintln(os.Stderr)
@@ -884,7 +884,7 @@ func newSizeCmd() *cobra.Command {
 				if pass == "" {
 					pass = settings.DefaultPassword
 				}
-				sum, err = archive.ComputeMixedSize(ctx, client, targets, nil, settings.RcloneBin, settings.RcloneFlags, pass)
+				sum, err = archive.ComputeMixedSize(tellingWaits(ctx), client, targets, nil, settings.RcloneBin, settings.RcloneFlags, pass)
 			}
 			if err != nil {
 				return err
@@ -1199,7 +1199,7 @@ func newDownloadCmd() *cobra.Command {
 			}
 
 			i18n.Fprintf(os.Stderr, "Mapping %d target(s) of the cloud...\n", len(targets))
-			files, err := client.ResolveTargets(ctx, targets, func(n int) {
+			files, err := client.ResolveTargets(tellingWaits(ctx), targets, func(n int) {
 				i18n.Fprintf(os.Stderr, "Items found: %d", n)
 			})
 			fmt.Fprintln(os.Stderr)
@@ -1214,15 +1214,16 @@ func newDownloadCmd() *cobra.Command {
 			if includeCovers || includeOST {
 				catEntries = loadCombinedCatalogForTargets(ctx, targets, false)
 			}
+			status := newStatusLine(os.Stderr)
 			plan := transfer.BuildPlanWithExtras(ctx, files, transfer.PlanExtrasOptions{
 				Client:        client,
 				Catalog:       catEntries,
 				IncludeCovers: includeCovers,
 				IncludeOST:    includeOST,
-				OnStatus: func(s string) {
-					fmt.Fprintln(os.Stderr, s)
-				},
+				OnStatus:      status.Set,
+				OnMissing:     warnOfOST(status),
 			})
+			status.Clear()
 
 			i18n.Fprintf(os.Stderr, "Root folder kept: %s (%d file(s))\n", nonEmpty(plan.CommonDirName, i18n.T("(root)")), len(plan.Items))
 
@@ -1440,7 +1441,7 @@ func newStreamCmd() *cobra.Command {
 						i18n.Fprintf(os.Stderr, "Mapping %d target(s) of the cloud...\n", len(batch))
 					}
 
-					files, rerr := client.ResolveTargets(ctx, batch, func(n int) {
+					files, rerr := client.ResolveTargets(tellingWaits(ctx), batch, func(n int) {
 						i18n.Fprintf(os.Stderr, "Items found: %d", n)
 					})
 					fmt.Fprintln(os.Stderr)
@@ -1452,15 +1453,16 @@ func newStreamCmd() *cobra.Command {
 						continue
 					}
 
+					status := newStatusLine(os.Stderr)
 					plan := transfer.BuildPlanWithExtras(ctx, files, transfer.PlanExtrasOptions{
 						Client:        client,
 						Catalog:       catEntries,
 						IncludeCovers: includeCovers,
 						IncludeOST:    includeOST,
-						OnStatus: func(s string) {
-							fmt.Fprintln(os.Stderr, s)
-						},
+						OnStatus:      status.Set,
+						OnMissing:     warnOfOST(status),
 					})
+					status.Clear()
 
 					finalContainer := paths.ContainerFilename(cName, plan.DefaultContainerName())
 					i18n.Fprintf(os.Stderr, "Container: %s | Folder inside: %s/ | %d file(s)\n",

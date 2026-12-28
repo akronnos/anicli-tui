@@ -1,6 +1,7 @@
 package mux
 
 import (
+	"cmp"
 	"context"
 	"path"
 	"slices"
@@ -17,6 +18,7 @@ import (
 type ost struct {
 	looked map[string]bool     // folders of episodes that it was looked for for
 	songs  []paths.PlannedItem // where they go, as a download would put them
+	err    error               // why there may be more: they are looked for again
 
 	dir  string          // where it was seen which of them are there
 	here map[string]bool // by their path
@@ -53,17 +55,30 @@ func (p *Plan) FindOST(ctx context.Context, onStatus func(string)) {
 	for _, j := range p.Jobs {
 		episodes = append(episodes, j.Rel)
 	}
+	var missing error
 	plan := transfer.AttachExtrasForRoots(ctx, paths.Plan{}, p.roots(), nil, transfer.PlanExtrasOptions{
 		ItemPaths:  episodes,
 		Client:     p.opts.Resolve.Client,
 		Catalog:    p.opts.Catalog,
 		IncludeOST: true,
 		OnStatus:   onStatus,
+		OnMissing:  func(err error) { missing = err },
 	})
 	if ctx.Err() != nil {
 		return
 	}
-	p.ost = ost{looked: looked, songs: plan.Items}
+	if missing != nil {
+		looked = nil
+	}
+	p.ost = ost{looked: looked, songs: plan.Items, err: missing}
+}
+
+// missingOST is why some of the OST may be missing, if it is to go along.
+func (p *Plan) missingOST() error {
+	if !p.opts.IncludeOST {
+		return nil
+	}
+	return p.ost.err
 }
 
 // songsOf are those that go with jobs. A season's go to its folder, and only
@@ -115,6 +130,10 @@ func (p *Plan) AboutOST(left []paths.PlannedItem) string {
 		return ""
 	case !p.canFindOST():
 		return i18n.T("The OST doesn't go along: it needs a login to Anitsu")
+	case p.ost.err != nil && len(all) == 0:
+		return i18n.F("The cloud didn't say whether it has the OST (%s). It is asked again when the merge starts", p.ost.err)
+	case p.ost.err != nil:
+		return i18n.F("OST: %s, but the cloud didn't list all of it (%s). It is asked again when the merge starts", i18n.N(len(all), "file", "files"), p.ost.err)
 	case len(all) == 0:
 		return i18n.T("No OST was found on Anitsu")
 	case len(left) == 0:
@@ -133,6 +152,7 @@ func bytesOf(items []paths.PlannedItem) (n int64) {
 // saveOST downloads the songs that go with jobs, which are in dir. Without
 // some of them the episodes are still of use: that is only told.
 func (p *Plan) saveOST(ctx context.Context, dir string, jobs []*Job, tracker *transfer.Tracker) (saved int, err error) {
+	defer func() { err = cmp.Or(err, p.missingOST()) }()
 	songs := p.songsOf(jobs)
 	for _, it := range p.songsOf(p.Jobs) {
 		if !slices.ContainsFunc(songs, func(s paths.PlannedItem) bool { return s.RelPath == it.RelPath }) {

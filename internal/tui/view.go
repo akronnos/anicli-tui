@@ -132,12 +132,15 @@ func (m *Model) viewBrowserList(w, h int) string {
 	if maxOff := max(0, len(m.visFiles)-visibleRows); m.browserOff > maxOff {
 		m.browserOff = maxOff
 	}
+	if wait := m.orCloudWait(""); m.dirLoading && wait != "" { // the folder before may still be there
+		title, detail = wait, ""
+	}
 	topLines[0] = m.paneHeader(w, title, detail, m.dirLoading, scrollBadge(m.browserOff, visibleRows, len(m.visFiles)))
 
 	var lb listBuf
 	if len(m.visFiles) == 0 {
 		if m.dirLoading {
-			lb.text("", " "+styleCyan.Render(m.spin())+styleMuted.Render(i18n.T(" Loading folder…")))
+			lb.text("", " "+styleCyan.Render(m.spin())+styleMuted.Render(" "+m.orCloudWait(i18n.T("Loading folder…"))))
 		} else {
 			lb.text("", " "+styleMuted.Render(i18n.T("Empty folder.")))
 		}

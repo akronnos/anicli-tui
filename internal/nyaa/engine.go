@@ -1498,6 +1498,7 @@ func attachExtrasForSelections(
 				opts.Tracker.SetActivity(msg)
 			}
 		},
+		OnMissing: transfer.WarnOfOST(opts.Tracker),
 	}
 	for root, matched := range animeRoots {
 		plan = transfer.AttachCatalogExtrasToPlan(ctx, plan, root, matched, extrasOpts)

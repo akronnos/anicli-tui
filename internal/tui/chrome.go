@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
+	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
@@ -628,6 +629,16 @@ type msgTick struct {
 
 func (m *Model) spin() string {
 	return spinnerFrames[m.spinFrame%len(spinnerFrames)]
+}
+
+// orCloudWait is doing, unless the cloud makes that wait.
+func (m *Model) orCloudWait(doing string) string {
+	if m.client != nil {
+		if left := m.client.Paused(); left > time.Second {
+			return anitsu.AboutWait(left)
+		}
+	}
+	return doing
 }
 
 // isAnimating reports whether anything on screen needs frequent refreshes

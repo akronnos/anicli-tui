@@ -230,7 +230,7 @@ func (m *Model) previewText(w int) (t previewText) {
 		t.does = wrapped(styleAmber, i18n.F("? Couldn't see what is there already: %s", p.err), w, 0)
 		return t
 	case p.seen == nil:
-		t.does = wrapped(styleMuted, i18n.F("%s Looking at what is there already", m.spin()), w, 0)
+		t.does = wrapped(styleMuted, m.spin()+" "+m.orCloudWait(i18n.T("Looking at what is there already")), w, 0)
 		return t
 	}
 	s := addUp(p.seen, m.streamIfExists)

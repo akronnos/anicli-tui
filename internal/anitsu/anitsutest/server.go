@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,9 +26,59 @@ type Server struct {
 	Client *anitsu.Client // with a session
 	Reads  atomic.Int32   // the downloads so far
 
-	mu     sync.Mutex
-	read   map[string]bool
-	listed []string
+	mu      sync.Mutex
+	read    map[string]bool
+	listed  []string
+	refuse  func(path string) (retryAfter string, refused bool)
+	refused int
+}
+
+// Refuse has the server say 429 to the listings of the paths that refuse tells,
+// and to searches, whose path is "?". A Retry-After of "" isn't sent.
+func (s *Server) Refuse(refuse func(path string) (retryAfter string, refused bool)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refuse = refuse
+}
+
+// Limit has the server list n folders per window, as the cloud does sixty a
+// minute. It is one of whole seconds.
+func (s *Server) Limit(n int, window time.Duration) {
+	var from time.Time
+	left := 0
+	s.Refuse(func(string) (string, bool) {
+		if time.Since(from) >= window {
+			from, left = time.Now(), n
+		}
+		left--
+		return strconv.Itoa(int(math.Ceil((window - time.Since(from)).Seconds()))), left < 0
+	})
+}
+
+// Refused is how many times it said 429.
+func (s *Server) Refused() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.refused
+}
+
+func (s *Server) refuses(w http.ResponseWriter, asked string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refuse == nil {
+		return false
+	}
+	retryAfter, refused := s.refuse(asked)
+	if !refused {
+		return false
+	}
+	s.refused++
+	if retryAfter != "" {
+		w.Header().Set("Retry-After", retryAfter)
+	}
+	w.WriteHeader(http.StatusTooManyRequests)
+	_, _ = w.Write([]byte(`{"detail":"Too many requests. Please slow down."}`))
+	return true
 }
 
 // Listed are the folders that were listed so far, each as often as it was.
@@ -66,6 +118,15 @@ func Serve(t testing.TB, files map[string][]byte) *Server {
 	s := &Server{read: make(map[string]bool)}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := strings.Trim(r.URL.Query().Get("path"), "/")
+		if r.URL.Path != "/api/download" {
+			asked := p
+			if r.URL.Path == "/api/search" {
+				asked = "?"
+			}
+			if s.refuses(w, asked) {
+				return
+			}
+		}
 		switch r.URL.Path {
 		case "/api/files":
 			s.mu.Lock()

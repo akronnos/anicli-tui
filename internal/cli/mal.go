@@ -310,7 +310,7 @@ func matchingEntries(ctx context.Context, forceRefresh bool) []catalog.Entry {
 	if client, _, err := requireClient(ctx); err == nil && client != nil {
 		listFn = anitsuCloudListFunc(client)
 	}
-	cloud, _ := catalog.FetchCloudFolders(ctx, forceRefresh, listFn)
+	cloud, _ := catalog.FetchCloudFolders(tellingWaits(ctx), forceRefresh, listFn)
 	return catalog.MergeEntries(entries, cloud)
 }
 
@@ -508,7 +508,7 @@ func newMALDownloadCmd() *cobra.Command {
 			includeCovers, includeOST := extras.resolve(cmd, settings)
 			reenc := reencFlags.resolve(cmd, settings)
 
-			files, err := client.ResolveTargets(ctx, targets, func(n int) {
+			files, err := client.ResolveTargets(tellingWaits(ctx), targets, func(n int) {
 				i18n.Fprintf(os.Stderr, "Items found: %d", n)
 			})
 			fmt.Fprintln(os.Stderr)
@@ -519,12 +519,16 @@ func newMALDownloadCmd() *cobra.Command {
 			if includeCovers || includeOST {
 				catEntries, _ = loadCatalog(ctx, false)
 			}
+			status := newStatusLine(os.Stderr)
 			plan := transfer.BuildPlanWithExtras(ctx, files, transfer.PlanExtrasOptions{
 				Client:        client,
 				Catalog:       catEntries,
 				IncludeCovers: includeCovers,
 				IncludeOST:    includeOST,
+				OnStatus:      status.Set,
+				OnMissing:     warnOfOST(status),
 			})
+			status.Clear()
 			renderer := NewProgressRenderer(os.Stderr)
 			tracker := transfer.NewTracker("MAL Download", renderer.Update)
 			err = transfer.DownloadLocal(ctx, client, plan, transfer.LocalDownloadOptions{
@@ -642,19 +646,23 @@ func newMALStreamCmd() *cobra.Command {
 
 			for idx, batch := range batches {
 				i18n.Fprintf(os.Stderr, "\n[%d/%d] Mapping: %s\n", idx+1, len(batches), batch[0])
-				files, err := client.ResolveTargets(ctx, batch, nil)
+				files, err := client.ResolveTargets(tellingWaits(ctx), batch, nil)
 				if err != nil {
 					return err
 				}
 				if len(files) == 0 {
 					continue
 				}
+				status := newStatusLine(os.Stderr)
 				plan := transfer.BuildPlanWithExtras(ctx, files, transfer.PlanExtrasOptions{
 					Client:        client,
 					Catalog:       catEntries,
 					IncludeCovers: includeCovers,
 					IncludeOST:    includeOST,
+					OnStatus:      status.Set,
+					OnMissing:     warnOfOST(status),
 				})
+				status.Clear()
 				cName := containerName
 				if perEntry && len(batches) > 1 {
 					cName = ""

@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
@@ -375,8 +377,28 @@ type statusLine struct {
 	out  *os.File
 	tty  bool
 	last string
+	at   time.Time // when it was printed
 	cols int
 }
+
+// tellingWaits says on the terminal when the cloud makes wait what is asked with
+// the context.
+func tellingWaits(ctx context.Context) context.Context {
+	var mu sync.Mutex // several may wait
+	status := newStatusLine(os.Stderr)
+	return anitsu.OnWait(ctx, func(left time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
+		if left == 0 {
+			status.Clear()
+			return
+		}
+		status.Set(anitsu.AboutWait(left))
+	})
+}
+
+// logEvery is how often a line with other numbers in it goes to a log.
+const logEvery = 10 * time.Second
 
 func newStatusLine(f *os.File) *statusLine {
 	s := &statusLine{out: f}
@@ -394,15 +416,27 @@ func (s *statusLine) Set(msg string) {
 	if msg == "" || msg == s.last {
 		return
 	}
-	s.last = msg
 	if !s.tty {
-		fmt.Fprintln(s.out, msg)
+		if withoutDigits(msg) != withoutDigits(s.last) || time.Since(s.at) >= logEvery {
+			s.last, s.at = msg, time.Now()
+			fmt.Fprintln(s.out, msg)
+		}
 		return
 	}
+	s.last = msg
 	if s.cols > 1 {
 		msg = ansi.Truncate(msg, s.cols-1, "…")
 	}
 	fmt.Fprintf(s.out, "\r\x1b[2K%s", msg)
+}
+
+func withoutDigits(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 func (s *statusLine) Clear() {

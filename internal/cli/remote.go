@@ -487,6 +487,7 @@ func newRemoteExtrasCmd() *cobra.Command {
 				Catalog:       catEntries,
 				IncludeCovers: includeCovers,
 				IncludeOST:    includeOST,
+				OnStatus:      tracker.SetActivity,
 			}, transfer.LocalDownloadOptions{
 				DestDir:     dest,
 				Threads:     settings.Threads,

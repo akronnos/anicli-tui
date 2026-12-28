@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/catalog"
@@ -519,6 +520,13 @@ func resolveAnitsuMixedPlan(
 	}
 	if tracker != nil {
 		tracker.SetStage(transfer.StageScanning, i18n.T("Mapping files on Anitsu..."))
+		ctx = anitsu.OnWait(ctx, func(left time.Duration) {
+			if left == 0 {
+				tracker.ClearActivity("")
+				return
+			}
+			tracker.SetActivity(anitsu.AboutWait(left))
+		})
 	}
 
 	var plainPaths []string
@@ -558,6 +566,7 @@ func resolveAnitsuMixedPlan(
 					tracker.SetStage(transfer.StageCovers, s)
 				}
 			},
+			OnMissing: transfer.WarnOfOST(tracker),
 		})
 	}
 
@@ -620,6 +629,12 @@ func resolveAnitsuMixedPlan(
 					Catalog:       catEntries,
 					IncludeCovers: includeCovers,
 					IncludeOST:    includeOST,
+					OnStatus: func(s string) {
+						if tracker != nil {
+							tracker.SetStage(transfer.StageCovers, s)
+						}
+					},
+					OnMissing: transfer.WarnOfOST(tracker),
 				})
 			}
 		}
@@ -1120,6 +1135,7 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 				OnStatus: func(s string) {
 					tracker.SetActivity(s)
 				},
+				OnMissing: transfer.WarnOfOST(tracker),
 			})
 			mergePlanItemsUnique(&combined, extrasPlan.Items)
 		}
@@ -1418,6 +1434,7 @@ func planMixed(ctx context.Context, client *anitsu.Client, rawTargets []string, 
 				OnStatus: func(s string) {
 					tracker.SetActivity(s)
 				},
+				OnMissing: transfer.WarnOfOST(tracker),
 			})
 		}
 	}

@@ -306,3 +306,51 @@ func TestOSTOfTheSeasonsThatAreMerged(t *testing.T) {
 		t.Errorf("without one: %q", p.AboutOST(nil))
 	}
 }
+
+// "No OST" is only said when the cloud was asked, and the merge asks again.
+func TestAnOSTThatTheCloudDidntListYet(t *testing.T) {
+	opts, cloud, _ := showWithOST(t)
+	refuse := func(dir string) {
+		cloud.Refuse(func(p string) (string, bool) { return "3600", p == dir })
+	}
+	refuse("OSTs/Animes")
+	p := prepared(t, t.Context(), opts)
+	p.FindOST(t.Context(), nil)
+	dest := t.TempDir()
+	if about := p.AboutOST(p.SongsToSave(dest)); about != "The cloud didn't say whether it has the OST (HTTP 429: Too many requests. Please slow down.). It is asked again when the merge starts" {
+		t.Errorf("before it, %q", about)
+	}
+	cloud.Refuse(nil)
+	if res, err := p.Download(t.Context(), DownloadOptions{DestDir: dest}); err != nil || res.OSTErr != nil || res.Songs != 2 {
+		t.Errorf("asked again: %+v, %v", res, err)
+	}
+
+	// If it still doesn't, the episodes are of use, and it is told.
+	refuse("OSTs/Animes/S/Show/Blue Sky")
+	p = prepared(t, t.Context(), opts)
+	tracker := transfer.NewTracker("t", nil)
+	res, err := p.Download(t.Context(), DownloadOptions{DestDir: t.TempDir(), Tracker: tracker})
+	if snap := tracker.Snapshot(); err != nil || res.OSTErr == nil || len(res.Files) != 2 || snap.Stage != transfer.StageDone || len(snap.Warnings) != 1 || !strings.HasPrefix(snap.Warnings[0], "Not all of the OST came: ") {
+		t.Errorf("%+v, %v, %q", res, err, snap.Warnings)
+	}
+	// Unless it wasn't asked for any more.
+	p = prepared(t, t.Context(), opts)
+	p.FindOST(t.Context(), nil)
+	p.SetOST(false)
+	if about := p.AboutOST(nil); about != "" {
+		t.Errorf("without it, %q", about)
+	}
+	if res, err := p.Download(t.Context(), DownloadOptions{DestDir: t.TempDir()}); err != nil || res.OSTErr != nil {
+		t.Errorf("without it, %+v, %v", res, err)
+	}
+
+	if _, err := exec.LookPath("rclone"); err != nil {
+		t.Skip("rclone isn't available")
+	}
+	tracker = transfer.NewTracker("t", nil)
+	p = prepared(t, t.Context(), opts)
+	to := StreamOptions{StreamOptions: transfer.StreamOptions{RemoteDir: t.TempDir(), Password: "pw", Tracker: tracker}}
+	if _, err := p.Stream(t.Context(), to); err != nil || !slices.ContainsFunc(tracker.Snapshot().Warnings, func(w string) bool { return strings.HasPrefix(w, "Not all of the OST came: ") }) {
+		t.Errorf("sent: %v, %q", err, tracker.Snapshot().Warnings)
+	}
+}

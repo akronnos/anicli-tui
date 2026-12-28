@@ -1482,6 +1482,7 @@ func downloadPlanExtrasLocal(
 				tracker.SetActivity(s)
 			}
 		},
+		OnMissing: transfer.WarnOfOST(tracker),
 	})
 	if len(extrasPlan.Items) == 0 {
 		return 0, 0

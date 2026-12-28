@@ -219,7 +219,7 @@ func (m *Model) roomLines(innerW int) []string {
 	}
 	text, st := m.room.seen.line()
 	if m.modal == ModalDownload && m.dlSizing || m.modal == ModalStream && m.streamSizeLoading {
-		text = i18n.F("%s Adding up the size. %s", m.spin(), text)
+		text = m.spin() + " " + m.orCloudWait(i18n.T("Adding up the size.")) + " " + text
 	}
 	return wrapped(st, text, innerW, 0)
 }

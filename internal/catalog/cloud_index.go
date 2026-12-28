@@ -1,12 +1,12 @@
 package catalog
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -31,12 +31,14 @@ type CloudDirItem struct {
 type CloudListFunc func(ctx context.Context, remotePath string) ([]CloudDirItem, error)
 
 type cloudFoldersCache struct {
-	Version   int     `json:"version,omitempty"`
-	FetchedAt int64   `json:"fetched_at"`
-	Entries   []Entry `json:"entries"`
+	Version   int      `json:"version,omitempty"`
+	FetchedAt int64    `json:"fetched_at"`
+	Entries   []Entry  `json:"entries"`
+	Missing   []string `json:"missing,omitempty"` // folders that the cloud didn't list
 }
 
-const cloudFoldersSchemaVersion = 2
+// Those before 3 don't tell what is missing in them.
+const cloudFoldersSchemaVersion = 3
 
 func LoadCloudFoldersCache(maxAge time.Duration) ([]Entry, bool) {
 	return loadFolderIndexCache(config.CloudFoldersCachePath(), maxAge)
@@ -55,29 +57,31 @@ func SaveCloudOSTFoldersCache(entries []Entry) error {
 }
 
 func loadFolderIndexCache(cachePath string, maxAge time.Duration) ([]Entry, bool) {
+	c, ok := readFolderIndex(cachePath, maxAge)
+	return c.Entries, ok
+}
+
+func readFolderIndex(cachePath string, maxAge time.Duration) (c cloudFoldersCache, ok bool) {
 	raw, err := os.ReadFile(cachePath)
 	if err != nil {
-		return nil, false
+		return c, false
 	}
-	var c cloudFoldersCache
 	if err := json.Unmarshal(raw, &c); err != nil || len(c.Entries) == 0 {
-		return nil, false
+		return cloudFoldersCache{}, false
 	}
-	if maxAge > 0 && c.Version < cloudFoldersSchemaVersion {
-		return nil, false
+	if maxAge > 0 && (c.Version < cloudFoldersSchemaVersion || time.Since(time.Unix(c.FetchedAt, 0)) > maxAge) {
+		return cloudFoldersCache{}, false
 	}
-	if maxAge > 0 && time.Since(time.Unix(c.FetchedAt, 0)) > maxAge {
-		return nil, false
-	}
-	return c.Entries, true
+	return c, true
 }
 
 func saveFolderIndexCache(cachePath string, entries []Entry) error {
-	data, err := json.Marshal(cloudFoldersCache{
-		Version:   cloudFoldersSchemaVersion,
-		FetchedAt: time.Now().Unix(),
-		Entries:   entries,
-	})
+	return writeFolderIndex(cachePath, cloudFoldersCache{FetchedAt: time.Now().Unix(), Entries: entries})
+}
+
+func writeFolderIndex(cachePath string, c cloudFoldersCache) error {
+	c.Version = cloudFoldersSchemaVersion
+	data, err := json.Marshal(c)
 	if err != nil {
 		return err
 	}
@@ -87,18 +91,30 @@ func saveFolderIndexCache(cachePath string, entries []Entry) error {
 // FetchCloudFolders scans top-level anime categories and alphabetical/seasonal
 // bucket folders directly on Anitsu Cloud so MAL matching can find newly added
 // anime, movies, and OVAs that are not yet indexed by the external Jikan worker.
+//
+// Folders that the cloud didn't list are asked for the next time. It is only an
+// error if there are none at all.
 func FetchCloudFolders(ctx context.Context, forceRefresh bool, listFn CloudListFunc) ([]Entry, error) {
-	return fetchCategoryFolders(ctx, forceRefresh, listFn, config.CloudFoldersCachePath(), func(rootName string) bool {
+	entries, err := fetchCategoryFolders(ctx, forceRefresh, listFn, config.CloudFoldersCachePath(), func(rootName string) bool {
 		return !isNonAnimeRootCategory(rootName)
 	})
+	if len(entries) > 0 {
+		err = nil
+	}
+	return entries, err
 }
 
 // FetchCloudOSTFolders scans top-level OST/music categories (e.g. "OSTs", "Músicas",
 // "Soundtracks") directly on Anitsu Cloud and caches them separately for optional
-// OST downloads alongside anime transfers.
+// OST downloads alongside anime transfers. What there is comes with an error
+// too, if the cloud didn't list all of them.
 func FetchCloudOSTFolders(ctx context.Context, forceRefresh bool, listFn CloudListFunc) ([]Entry, error) {
 	return fetchCategoryFolders(ctx, forceRefresh, listFn, config.CloudOSTFoldersCachePath(), isOSTRootCategory)
 }
+
+// cloudIndexTime is enough for the cloud to make the scan wait once for the
+// next minute.
+const cloudIndexTime = 2 * time.Minute
 
 func fetchCategoryFolders(
 	ctx context.Context,
@@ -107,126 +123,97 @@ func fetchCategoryFolders(
 	cachePath string,
 	acceptRoot func(name string) bool,
 ) ([]Entry, error) {
-	if !forceRefresh {
-		if cached, ok := loadFolderIndexCache(cachePath, CloudFoldersCacheTTL); ok {
-			return cached, nil
-		}
+	index, fresh := readFolderIndex(cachePath, CloudFoldersCacheTTL)
+	if forceRefresh || !fresh {
+		index, _ = readFolderIndex(cachePath, 0)
+		fresh = false
 	}
-	if listFn == nil {
-		if stale, ok := loadFolderIndexCache(cachePath, 0); ok {
-			return stale, nil
-		}
-		return nil, nil
+	if listFn == nil || fresh && len(index.Missing) == 0 {
+		return index.Entries, nil
 	}
 
-	scanCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	scanCtx, cancel := context.WithTimeout(ctx, cloudIndexTime)
 	defer cancel()
 
-	rootItems, err := listFn(scanCtx, "")
-	if err != nil {
-		if stale, ok := loadFolderIndexCache(cachePath, 0); ok {
-			return stale, nil
+	// The folders to list, each as deep as its path is long: categories like
+	// Animes/Filmes/OSTs, bucket dirs like Letra R or 0-9, and sub-buckets.
+	// Those of the items themselves are never listed.
+	var queue []string
+	if fresh { // only what is missing in it
+		queue, index.Missing = index.Missing, nil
+	} else {
+		rootItems, err := listFn(scanCtx, "")
+		if err != nil {
+			return index.Entries, err
 		}
-		return nil, err
+		for _, it := range rootItems {
+			if it.IsDirectory && strings.TrimSpace(it.Name) != "" && acceptRoot(it.Name) {
+				queue = append(queue, strings.Trim(it.Name, "/"))
+			}
+		}
 	}
-
-	type dirTask struct {
-		path  string
-		depth int
-	}
-
-	var queue []dirTask
-	for _, it := range rootItems {
-		if !it.IsDirectory || strings.TrimSpace(it.Name) == "" {
-			continue
-		}
-		if !acceptRoot(it.Name) {
-			continue
-		}
-		queue = append(queue, dirTask{path: strings.Trim(it.Name, "/"), depth: 1})
+	before := index
+	if !fresh {
+		index = cloudFoldersCache{FetchedAt: time.Now().Unix()}
 	}
 
 	var (
-		mu      sync.Mutex
-		entries []Entry
-		seen    = make(map[string]struct{}, 1024)
-		calls   atomic.Int32
+		mu       sync.Mutex
+		firstErr error
+		seen     = make(map[string]bool, 1024)
 	)
-	calls.Store(1) // root listing
-
-	addEntry := func(parentPath, name string) {
-		folder := paths.JoinRemote(parentPath, name)
-		key := normFolderKey(folder)
-		if key == "" {
-			return
+	add := func(e Entry) {
+		if key := normFolderKey(e.Folder()); key != "" && !seen[key] {
+			seen[key] = true
+			index.Entries = append(index.Entries, e)
 		}
-		mu.Lock()
-		if _, dup := seen[key]; !dup {
-			seen[key] = struct{}{}
-			entries = append(entries, Entry{
-				Name:  name,
-				Path:  parentPath,
-				Title: name,
-			})
-		}
-		mu.Unlock()
 	}
-
-	// Breadth-first scan by depth (depth 1: categories like Animes/Filmes/OSTs;
-	// depth 2: bucket dirs like Letra R, 0-9; depth 3: sub-buckets). Actual
-	// item folders are NEVER descended into.
-	for len(queue) > 0 && scanCtx.Err() == nil {
+	for _, e := range index.Entries {
+		seen[normFolderKey(e.Folder())] = true
+	}
+	for calls := 0; len(queue) > 0; {
 		level := queue
 		queue = nil
-
-		var nextMu sync.Mutex
-		var nextQueue []dirTask
-
 		sem := make(chan struct{}, cloudIndexWorkers)
 		var wg sync.WaitGroup
-
-		for _, task := range level {
-			if scanCtx.Err() != nil {
+		for _, dir := range level {
+			if calls++; calls > cloudIndexMaxCalls {
 				break
 			}
-			if int(calls.Add(1)) > cloudIndexMaxCalls {
-				break
-			}
-			wg.Add(1)
 			sem <- struct{}{}
-			go func(t dirTask) {
-				defer wg.Done()
+			wg.Go(func() {
 				defer func() { <-sem }()
-
-				items, lerr := listFn(scanCtx, t.path)
-				if lerr != nil {
+				items, err := listFn(scanCtx, dir)
+				mu.Lock()
+				defer mu.Unlock()
+				if err != nil {
+					firstErr = cmp.Or(firstErr, err)
+					index.Missing = append(index.Missing, dir)
+					for _, e := range before.Entries { // what was in it the last time
+						if e.Path == dir || strings.HasPrefix(e.Path, dir+"/") {
+							add(e)
+						}
+					}
 					return
 				}
 				for _, child := range items {
-					if !child.IsDirectory || strings.TrimSpace(child.Name) == "" {
-						continue
+					switch {
+					case !child.IsDirectory || strings.TrimSpace(child.Name) == "":
+					case strings.Count(dir, "/") < 2 && IsBucketFolderName(child.Name):
+						queue = append(queue, paths.JoinRemote(dir, child.Name))
+					default:
+						add(Entry{Name: child.Name, Path: dir, Title: child.Name})
 					}
-					if t.depth < 3 && IsBucketFolderName(child.Name) {
-						nextMu.Lock()
-						nextQueue = append(nextQueue, dirTask{
-							path:  paths.JoinRemote(t.path, child.Name),
-							depth: t.depth + 1,
-						})
-						nextMu.Unlock()
-						continue
-					}
-					addEntry(t.path, child.Name)
 				}
-			}(task)
+			})
 		}
 		wg.Wait()
-		queue = nextQueue
 	}
 
-	if len(entries) > 0 {
-		_ = saveFolderIndexCache(cachePath, entries)
+	if len(index.Entries) > 0 {
+		_ = writeFolderIndex(cachePath, index)
 	}
-	return entries, nil
+	return index.Entries, firstErr
 }
 
 // MergeEntries combines primary (Jikan catalog) entries with supplemental
