@@ -242,6 +242,8 @@ func (m measured) describeParts(name string) string {
 			what = append(what, i18n.F("at %s it lacks %s", at, avsync.Length(p.End-p.Start)))
 		} else if i > 0 && !m.parts[i-1].Video && m.parts[i-1].Later > p.Later {
 			what = append(what, i18n.F("at %s it has %s more, which are cut out", at, avsync.Length(m.parts[i-1].Later-p.Later)))
+		} else if i > 0 && !m.parts[i-1].Video { // too short to fill
+			what = append(what, i18n.F("at %s it lacks %s", at, avsync.Length(p.Later-m.parts[i-1].Later)))
 		}
 	}
 	return i18n.F("%s was cut differently, and is put in step part by part: %s", name, strings.Join(what, "; "))

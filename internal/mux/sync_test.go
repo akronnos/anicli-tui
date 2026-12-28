@@ -154,6 +154,8 @@ func TestInParts(t *testing.T) {
 			"at 00:00 it lacks 5.0 s; at 01:40 it lacks 3.0 s; at 23:08 it lacks 12.0 s"},
 		{"hardly anything at the ends", []avsync.Section{sec(0, 100, 0.05), sec(103, 1400, 3.05)}, 1400, 1396.5, 0, 0,
 			[]transfer.MuxPart{part(0, 100, 0.05), video(100, 103), part(103, 1400, 3.05)}, "at 01:40 it lacks 3.0 s"},
+		{"two frames less", []avsync.Section{sec(0, 163, 0), sec(163.0834, 1400, 0.0834)}, 1400, 1399.9166, 0, 0,
+			[]transfer.MuxPart{part(0, 163, 0), part(163, 1400, 0.0834)}, "at 02:43 it lacks 0.08 s"},
 		{"other clocks", []avsync.Section{sec(0, 100, 0), sec(102, 1400, 2)}, 1400, 1398, 0.5, 0.2,
 			[]transfer.MuxPart{part(0, 100.5, 0.2), video(100.5, 102.5), part(102.5, 1400.5, 2.2)}, "at 01:41 it lacks 2.0 s"},
 		{"a section that it hasn't", []avsync.Section{sec(0, 100, 0), sec(100, 200, -3), sec(200, 1400, 0)}, 1400, 150, 0, 0,

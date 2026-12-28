@@ -237,6 +237,12 @@ func TestMeasureSections(t *testing.T) {
 		{"another scene of another length", "", [][2]float64{{0, 200}, {1000, 1010}, {230, length}}, []Section{{0, 205, 0}, {225, length, 20}}, 0},
 		{"another scene at the last point", "", [][2]float64{{0, 325}, {1000, 1078}, {405, length}}, []Section{{0, 364, 0}, {366, length, 2}}, 0},
 		{"under a dub", ",volume=-6dB[m];[m][2:a]amix=inputs=2:normalize=0:duration=first", [][2]float64{{0, 100}, {190, length}}, []Section{{0, 100, 0}, {190, length, 90}}, 0},
+		{"a frame more", "", [][2]float64{{0, 160}, {1000, 1000.042}, {160, length}}, nil, -0.021},
+		{"a frame less", "", [][2]float64{{0, 160}, {160.042, length}}, nil, 0.021},
+		{"a frame more, and one less later", "", [][2]float64{{0, 100}, {1000, 1000.042}, {100, 250}, {250.042, length}}, nil, -0.021},
+		{"a frame at a time", "", [][2]float64{{0, 100}, {100.042, 200}, {200.042, 300}, {300.042, length}}, []Section{{0, 200, 0.021}, {200.084, length, 0.105}}, 0.021},
+		{"a frame more besides an opening", "", [][2]float64{{0, 100}, {190, 300}, {1000, 1000.042}, {300, length}}, []Section{{0, 100, 0}, {190, length, 89.979}}, 0},
+		{"two frames less", "", [][2]float64{{0, 160}, {160.0834, length}}, []Section{{0, 160, 0}, {160.0834, length, 0.0834}}, 0},
 		{"it begins with sponsors", "", [][2]float64{{1000, 1015}, {0, length}}, nil, -15},
 		{"it lacks the beginning", "", [][2]float64{{60, length}}, nil, 60},
 	} {
@@ -271,6 +277,10 @@ func TestMeasureSections(t *testing.T) {
 	if r, err := Measure(t.Context(), Options{FFmpeg: "ffmpeg", Ref: ref, Other: made("episode.mka", "", [2]float64{0, 100}, [2]float64{1000, 1203}, [2]float64{300, length})}); err != nil || r.Change == nil || r.Sections != nil {
 		t.Errorf("another episode: %+v %+v %v", r, r.Change, err)
 	}
+	// Not even when its ending is in step within a frame.
+	if r, err := Measure(t.Context(), Options{FFmpeg: "ffmpeg", Ref: ref, Other: made("episode-frame.mka", "", [2]float64{0, 100}, [2]float64{1000, 1200.042}, [2]float64{300, length})}); err != nil || r.Change == nil || r.Sections != nil {
+		t.Errorf("another episode, a frame longer: %+v %+v %v", r, r.Change, err)
+	}
 	// Nor is what keeps changing.
 	var many [][2]float64
 	for i := range 14 {
@@ -279,6 +289,70 @@ func TestMeasureSections(t *testing.T) {
 	r, err := Measure(t.Context(), Options{FFmpeg: "ffmpeg", Ref: ref, Other: made("many.mka", "", many...)})
 	if err != nil || r.Change == nil || r.Sections != nil {
 		t.Errorf("14 pieces: %+v %+v %v", r, r.Change, err)
+	}
+}
+
+// Changes that one delay does for aren't told apart.
+func TestTogether(t *testing.T) {
+	for _, c := range []struct{ name, in, want string }{
+		{"one", "0-420:0", "0-420:0"},
+		{"a frame more", "0-100:0 100-420:-0.042", "0-420:-0.021"},
+		{"a frame at a time", "0-100:0 100.042-200:0.042 200.042-300:0.084 300.042-420:0.126", "0-200:0.021 200.084-420:0.105"},
+		{"up and down", "0-100:0.042 100-200:0 200.084-300:0.084 300-420:0.042", "0-200:0.021 200.042-420:0.063"},
+		{"after an opening", "0-100:0 190-200:90 200-420:89.958", "0-100:0 189.979-420:89.979"},
+	} {
+		var in []Section
+		for _, f := range strings.Fields(c.in) {
+			var sec Section
+			if _, err := fmt.Sscanf(f, "%g-%g:%g", &sec.Start, &sec.End, &sec.Delay); err != nil {
+				t.Fatal(err)
+			}
+			in = append(in, sec)
+		}
+		var got []string
+		for _, sec := range together(in) {
+			r := func(f float64) float64 { return math.Round(f*1000) / 1000 }
+			got = append(got, fmt.Sprintf("%g-%g:%g", r(sec.Start), r(sec.End), r(sec.Delay)))
+		}
+		if s := strings.Join(got, " "); s != c.want {
+			t.Errorf("%s: %s, want %s", c.name, s, c.want)
+		}
+	}
+}
+
+// What drifts by less than anyone notices needs no other speed.
+func TestOneDelay(t *testing.T) {
+	points := func(delays ...float64) (out []Point) {
+		for i, d := range delays {
+			out = append(out, Point{At: float64(i), Delay: d})
+		}
+		return out
+	}
+	for _, c := range []struct {
+		s    search
+		want float64
+		ok   bool
+	}{
+		{search{points: points(1, 1.042)}, 1.021, true},
+		{search{points: points(1, 1.02, 1.04, 1.07), gradual: true}, 1.035, true},
+		{search{points: points(1.07, 1, 1.07), lost: true}, 1.035, true},
+		{search{points: points(1, 1.042), lost: true, foreign: true}, 0, false},
+		{search{points: points(1, 1.042, 0.95)}, 0, false},
+	} {
+		if d, ok := c.s.oneDelay(); ok != c.ok || ok && math.Abs(d-c.want) > 1e-9 {
+			t.Errorf("%+v: %v, %v", c.s, d, ok)
+		}
+	}
+}
+
+// A clock a little off adds up to a drift of which no step is a change.
+func TestSmallSteps(t *testing.T) {
+	dir := t.TempDir()
+	ref := gen(t, dir, "ref.mka", "-f", "lavfi", "-i", strings.Replace(soundtrack, "d=80", "d=420", 1), "-c:a", "flac")
+	slow := gen(t, dir, "slow.mka", "-i", ref.Src, "-af", "asetrate=47990,aresample=48000", "-c:a", "flac") // 0.09 s longer
+	r, err := Measure(t.Context(), Options{FFmpeg: "ffmpeg", Ref: ref, Other: slow})
+	if err != nil || r.Change == nil || !r.Change.Gradual || r.Sections != nil {
+		t.Errorf("%+v %+v %v", r, r.Change, err)
 	}
 }
 
@@ -297,7 +371,7 @@ func TestDrifts(t *testing.T) {
 }
 
 func TestLength(t *testing.T) {
-	for sec, want := range map[float64]string{2: "2.0 s", 59.4: "59.4 s", 59.96: "1 min", 90: "1 min 30 s"} {
+	for sec, want := range map[float64]string{0.0417: "0.04 s", 0.0834: "0.08 s", 0.1: "0.1 s", 2: "2.0 s", 59.4: "59.4 s", 59.96: "1 min", 90: "1 min 30 s"} {
 		if got := Length(sec); got != want {
 			t.Errorf("Length(%v) = %q, want %q", sec, got, want)
 		}

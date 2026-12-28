@@ -141,3 +141,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **103** Compare sources: the list of releases opens with none marked
 - **104** match the files of a merge by hand
 - **105** Compare sources: episodes and specials of different sources go into one merge
+- **106** a frame more or less isn't a different cut: the audio stays as it is

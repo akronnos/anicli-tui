@@ -16,6 +16,10 @@ const (
 	// With more of either, the two aren't one episode with some cuts.
 	mostChanges = 12
 	mostLooks   = 80
+	// Delays this close (seconds) are taken for one, as with the one in the
+	// middle none is out of step. Releases may differ by a single frame (42 ms)
+	// somewhere, and following that isn't worth encoding the audio again.
+	slight = 2 * agree
 )
 
 // changes tells how the sync goes on when found, the points measured so far,
@@ -26,12 +30,49 @@ func (m measurer) changes(ctx context.Context, found []Point) (Result, error) {
 	if err := s.run(ctx); err != nil {
 		return Result{}, err
 	}
-	res := Result{Delay: first, Points: s.points, Change: s.change()}
-	if !s.lost && !s.gradual && len(s.cuts) > 0 {
-		res.Sections = s.sections()
-		res.Delay = res.Sections[0].Delay
+	if d, ok := s.oneDelay(); ok {
+		return Result{Delay: d, Points: s.points}, nil
 	}
+	res := Result{Delay: first, Points: s.points}
+	if !s.lost && !s.gradual {
+		if sections := together(s.sections()); len(sections) > 1 {
+			res.Sections, res.Delay = sections, sections[0].Delay
+		} else { // it adds up from steps too small for a change
+			s.gradual = true
+		}
+	}
+	res.Change = s.change()
 	return res, nil
+}
+
+// oneDelay returns the delay that does for all the points, when there is one.
+func (s *search) oneDelay() (float64, bool) {
+	least, most := s.points[0].Delay, s.points[0].Delay
+	for _, p := range s.points {
+		least, most = min(least, p.Delay), max(most, p.Delay)
+	}
+	return (least + most) / 2, !s.foreign && most-least <= slight
+}
+
+// together joins the sections in a row for which one delay does.
+func together(sections []Section) []Section {
+	var out []Section
+	var least, most float64 // of the delays in the last one of out
+	for _, sec := range sections {
+		lo, hi := min(least, sec.Delay), max(most, sec.Delay)
+		if len(out) == 0 || hi-lo > slight {
+			out = append(out, sec)
+			least, most = sec.Delay, sec.Delay
+			continue
+		}
+		least, most = lo, hi
+		last := &out[len(out)-1]
+		last.End, last.Delay = sec.End, (least+most)/2
+	}
+	for i := range out[1:] { // between two of them lies just what the other lacks
+		out[i+1].Start = out[i].End + max(0, out[i+1].Delay-out[i].Delay)
+	}
+	return out
 }
 
 // search finds where a sync changes.
@@ -43,6 +84,7 @@ type search struct {
 	between int  // points whose delay lies between those of its neighbours as time does
 	gradual bool // the delay drifts
 	lost    bool // a change couldn't be found
+	foreign bool // what plays at a change is another episode
 }
 
 // cut is a change of sync: the delay of a holds up to end, and that of b from
@@ -106,7 +148,7 @@ func (s *search) run(ctx context.Context) error {
 			}
 		}
 		if c.foreign > narrow { // two episodes that share the opening and the ending
-			s.lost = true
+			s.lost, s.foreign = true, true
 			return nil
 		}
 		s.cuts = append(s.cuts, c)
@@ -183,10 +225,10 @@ func (s *search) drifts(a, p, b Point) bool {
 	return s.between > 1
 }
 
-// change describes the first change.
+// change describes the first change, or the last steps of a drift that has none.
 func (s *search) change() *Change {
 	i := 1
-	for near(s.points[i].Delay, s.points[i-1].Delay) {
+	for i < len(s.points)-1 && near(s.points[i].Delay, s.points[i-1].Delay) {
 		i++
 	}
 	a, b := s.points[i-1], s.points[i]

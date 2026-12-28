@@ -99,7 +99,8 @@ type Result struct {
 	Points []Point // the points that matched, in time order
 	Change *Change // where the sync changes, when it does
 	// Sections are the delays of a sync that changes, in time order. It is nil
-	// when it doesn't, or where the changes couldn't all be found.
+	// when it doesn't, or where the changes couldn't all be found. Changes so
+	// small that one delay does for both sides aren't told.
 	Sections []Section
 }
 
@@ -333,10 +334,14 @@ func Seconds(d float64) string {
 	return sign + i18n.Decimal(s) + " s"
 }
 
-// Length writes how long something lasts, as "1.5 s" or "2 min 5 s".
+// Length writes how long something lasts, as "0.08 s", "1.5 s" or "2 min 5 s".
 func Length(sec float64) string {
 	if sec < 59.5 {
-		return i18n.Decimal(strconv.FormatFloat(sec, 'f', 1, 64)) + " s"
+		digits := 1
+		if sec < 0.095 { // it would be 0.0 or a rough 0.1
+			digits = 2
+		}
+		return i18n.Decimal(strconv.FormatFloat(sec, 'f', digits, 64)) + " s"
 	}
 	s := int(math.Round(sec))
 	if s%60 == 0 {
