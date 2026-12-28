@@ -311,6 +311,7 @@ type Model struct {
 	selLocIdx           int               // cycles selected items when pressing 'o' in Browse
 	selected            map[string]bool   // remotePath -> true
 	lastClickRow        int
+	lastClickY          int
 	lastClickAt         time.Time
 
 	// Catalog & live Anitsu Cloud folder index

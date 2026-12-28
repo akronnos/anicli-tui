@@ -48,6 +48,12 @@ type frameInfo struct {
 	listW   int
 	listIdx []int // item index per drawn list line (-1 = decoration)
 
+	// What the lines of the open window are, from the row of the screen at
+	// winTop on: the index of an item, rowBack or -1. Windows without taps have none.
+	winRows []int
+	winTop  int
+	winX    [2]int
+
 	inputRow int // body-relative row of the Search input (-1 none)
 	pillsRow int // body-relative row of the MAL status pills (-1 none)
 	pills    []malStatusPillSlot
@@ -128,7 +134,11 @@ func (m *Model) View() string {
 	body := m.viewTabBody(w, bodyH)
 	m.cover.backdrop = false
 	if m.modal != ModalNone {
-		body = overlayCenter(body, m.viewModal(w, bodyH), w, bodyH)
+		window := m.viewModal(w, bodyH)
+		body = overlayCenter(body, window, w, bodyH)
+		winW, winH := lipgloss.Size(window)
+		m.frame.winTop = m.frame.bodyY + max(0, (bodyH-winH)/2) + 1 + modalPadV(bodyH)
+		m.frame.winX = [2]int{max(0, (w-winW)/2), (w + winW) / 2}
 	}
 
 	parts := []string{header, tabs, body}
@@ -916,6 +926,7 @@ type inView struct {
 	first, last int      // the lines of the row in focus, with what is said under it; first is negative when there is none
 	top         bool     // it is the first row: what the body has above comes with it
 	fill        bool     // the window takes all the height, so that it stays put whatever it shows
+	rows        []int    // what each line of the body is, to be tapped: as in frameInfo.winRows
 }
 
 // renderScrollableModal renders any modal inside a height-safe rounded box
@@ -945,6 +956,9 @@ func (m *Model) renderListModal(w, h, boxW int, title string, bodyLines []string
 	m.modalScroll = max(0, min(m.modalScroll, len(bodyLines)-availBody))
 
 	end := min(len(bodyLines), m.modalScroll+availBody)
+	if len(keep.rows) == len(bodyLines) {
+		m.frame.winRows = append(slices.Repeat([]int{-1}, len(head)), keep.rows[m.modalScroll:end]...)
+	}
 	visible := append(head, bodyLines[m.modalScroll:end]...)
 	for keep.fill && len(visible) < avail {
 		visible = append(visible, "")

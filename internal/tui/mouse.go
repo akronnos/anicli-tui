@@ -35,6 +35,9 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if m.modal != ModalNone {
+		if isPress {
+			return m.tapWindow(msg)
+		}
 		return m.handleModalWheel(msg)
 	}
 	m.backTo = ModalNone
@@ -108,7 +111,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		li := rel - f.listTop
 		if li >= 0 && li < len(f.listIdx) {
 			if idx := f.listIdx[li]; idx >= 0 {
-				return m.clickListItem(idx)
+				return m.clickListItem(idx, msg.Y)
 			}
 		}
 	}
@@ -206,17 +209,52 @@ func (m *Model) handleModalWheel(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// tapped notes a tap on item idx, at row y of the screen, and tells whether it is
+// the second one. As the row in focus shows more than the others, the first tap
+// may move them: the second is meant for the item that the first one was on,
+// which is returned.
+func (m *Model) tapped(idx, y int) (int, bool) {
+	now := time.Now()
+	if m.lastClickRow != -1 && (idx == m.lastClickRow || y == m.lastClickY) && now.Sub(m.lastClickAt) < doubleTapWindow {
+		idx, m.lastClickRow = m.lastClickRow, -1
+		return idx, true
+	}
+	m.lastClickRow, m.lastClickY, m.lastClickAt = idx, y, now
+	return idx, false
+}
+
+// rowBack is the line of a window that says which folder it shows: a tap goes
+// to the one above.
+const rowBack = -2
+
+// tapWindow is clickListItem for the rows of the open window, which so far only
+// that with the contents of a container or torrent has.
+func (m *Model) tapWindow(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	f := m.frame
+	li := msg.Y - f.winTop
+	if m.modal != ModalRemotePeek || msg.X < f.winX[0] || msg.X >= f.winX[1] || li < 0 || li >= len(f.winRows) || f.winRows[li] == -1 {
+		return m, nil
+	}
+	idx, double := m.tapped(f.winRows[li], msg.Y)
+	m.peekFilterMode = false
+	m.peekFilterIn.Blur()
+	if idx == rowBack {
+		if double { // the first one did it
+			return m, nil
+		}
+		return m.handleKey(tea.KeyMsg{Type: tea.KeyBackspace})
+	}
+	m.peekCur = idx
+	if double {
+		return m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+	}
+	return m, nil
+}
+
 // clickListItem focuses item idx of the current tab; a second tap on the same
 // item within doubleTapWindow activates it (same as Enter).
-func (m *Model) clickListItem(idx int) (tea.Model, tea.Cmd) {
-	now := time.Now()
-	double := idx == m.lastClickRow && now.Sub(m.lastClickAt) < doubleTapWindow
-	if double {
-		m.lastClickRow = -1
-	} else {
-		m.lastClickRow = idx
-		m.lastClickAt = now
-	}
+func (m *Model) clickListItem(idx, y int) (tea.Model, tea.Cmd) {
+	idx, double := m.tapped(idx, y)
 
 	switch m.tab {
 	case TabBrowser:

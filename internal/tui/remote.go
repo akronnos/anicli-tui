@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -1470,6 +1471,10 @@ func (m *Model) viewRemoteList(w, h int) string {
 func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 	var lines []string
 	focusLine, lastLine := -1, -1 // of the row in focus
+	var rows []int                // what each line is, for taps
+	are := func(row int) {
+		rows = append(rows, slices.Repeat([]int{row}, len(lines)-len(rows))...)
+	}
 
 	if m.peekNeedPass {
 		lines = append(lines, styleCyan.Render(i18n.F("File: %s", m.peekName)))
@@ -1543,9 +1548,11 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 		lines = append(lines, wrapped(styleAmber, "⚠ "+w, innerW, 3)...)
 	}
 	if m.peekCurDir != "" && strings.TrimSpace(m.peekFilter) == "" { // a filter looks everywhere
+		are(-1)
 		for _, dl := range folderLines(m.peekCurDir, innerW) {
 			lines = append(lines, styleDim.Render(dl))
 		}
+		are(rowBack)
 	}
 
 	if m.peekFilterMode {
@@ -1563,6 +1570,7 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 		}
 		lines = append(lines, "", styleMuted.Render(emptyMsg))
 	} else {
+		are(-1)
 		for i, row := range m.peekRows {
 			focused := !m.peekFilterMode && i == m.peekCur
 			mark := "○"
@@ -1612,8 +1620,10 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 			} else {
 				lines = append(lines, "  "+markSt+" "+styleGreen.Render(seen)+styleRowNormal.Render(truncW(text, max(8, innerW-4-ansi.StringWidth(seen)))))
 			}
+			are(i)
 		}
 	}
+	are(-1)
 
 	hint := i18n.T("Ent:Open P:▶ b:Seen i:Insp +/s:Sel r:Rst R:All Esc")
 	titlePrefix := i18n.T("Peek: ")
@@ -1633,7 +1643,7 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 		hint = strings.TrimSuffix(hint, "Esc") + "M:Mux Esc"
 	}
 	return m.renderListModal(w, h, boxW, titlePrefix+truncW(m.peekName, max(10, innerW-10)), lines, hint,
-		inView{head: m.peekCard(h, innerW), first: focusLine, last: max(focusLine, lastLine)})
+		inView{head: m.peekCard(h, innerW), first: focusLine, last: max(focusLine, lastLine), rows: rows})
 }
 
 func (m *Model) viewRemoteRestoreModal(w, h, boxW, innerW int) string {

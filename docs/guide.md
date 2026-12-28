@@ -360,7 +360,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `Ctrl+P` / `:` | Command palette: fuzzy search for any action of the current tab, any global one or a change of tab |
 | `?` / `Esc` / `q` | Full help (made from the shortcuts, the current tab first) / clear the filter or close the window / quit (asks first if a transfer is going on) |
 
-What can't be undone — quitting with a transfer going on, signing out, deleting a list and cancelling a running transfer — opens a confirmation (`Y` confirms, `N`/`Esc` goes back; the safe button has the focus). On screens from 72 columns on, a **Details** panel on the right shows the item in focus (cover, size, path, progress, scores) and the tab's actions. Mouse/touch: tap a tab, a line, a MAL pill, a hint in the footer, the selection counter or the cover (opens enlarged); a double tap opens/activates.
+What can't be undone — quitting with a transfer going on, signing out, deleting a list and cancelling a running transfer — opens a confirmation (`Y` confirms, `N`/`Esc` goes back; the safe button has the focus). On screens from 72 columns on, a **Details** panel on the right shows the item in focus (cover, size, path, progress, scores) and the tab's actions. Mouse/touch: tap a tab, a line, a MAL pill, a hint in the footer, the selection counter or the cover (opens enlarged); a double tap opens/activates. In the window with the contents of a `.tar.enc` or a torrent (`p`) too: a tap focuses a line, two open the folder or the file, and one on the folder's path at the top goes back.
 
 ## Choosing from the catalog
 
