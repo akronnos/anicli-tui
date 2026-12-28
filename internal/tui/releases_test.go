@@ -503,8 +503,8 @@ func TestReleasesFit(t *testing.T) {
 			}
 			r.press("?")
 			fits("keys")
-			if short := size[1] < 24; short != r.releases.help {
-				t.Errorf("%v: help is %v", size, r.releases.help)
+			if short := size[1] < 24; short != r.more.open {
+				t.Errorf("%v: help is %v", size, r.more.open)
 			}
 			r.press("esc")
 			if r.releases.view == relOne {

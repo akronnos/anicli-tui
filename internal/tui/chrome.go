@@ -112,6 +112,9 @@ func (m *Model) View() string {
 	h := max(12, m.height)
 
 	m.frame = newFrameInfo()
+	if m.more.open && m.more.in != m.tapPlace() {
+		m.more.open = false // its window was closed, or shows something else
+	}
 	if !m.loggedIn {
 		login := m.viewLogin(w, h)
 		if m.modal == ModalAppSync {
@@ -646,6 +649,9 @@ func (m *Model) isAnimating() bool {
 		(m.modal == ModalCover && len(m.cover.loading) > 0) // viewer spinner
 }
 
+// clock says when some time went by. Tests change it: they don't wait.
+var clock = tea.Tick
+
 func (m *Model) scheduleTick() tea.Cmd {
 	m.tickGen++
 	gen := m.tickGen
@@ -654,7 +660,7 @@ func (m *Model) scheduleTick() tea.Cmd {
 		d = 150 * time.Millisecond
 	}
 	m.tickFast = d < time.Second
-	return tea.Tick(d, func(t time.Time) tea.Msg { return msgTick{t: t, gen: gen} })
+	return clock(d, func(t time.Time) tea.Msg { return msgTick{t: t, gen: gen} })
 }
 
 // hasAnimatedJob is hasActiveJob minus playback sessions that are just
@@ -897,13 +903,13 @@ func (m *Model) renderModalBox(w, h, boxW int, title, badge string, lines []stri
 	if len(body) > h-2 {
 		body = body[:max(0, h-2)]
 	}
-	hint = fitHint(hint, boxW-6)
 	win := tapWindow{w: boxW, lines: make([]tapLine, len(body)+2)}
 	win.lines[0].row = noRow
 	for i, l := range body {
 		body[i], win.lines[i+1] = readMarks(l, 2) // after the border and a space
 	}
-	win.lines[len(body)+1] = tapLine{row: noRow, zones: hintZones(hint, 3)}
+	win.lines[len(body)+1].row = noRow
+	hint = m.drawEdge(&win, hint, boxW-6)
 	m.frame.win = win
 	return strings.Join(drawBox(boxW, title, badge, hint, body, colorAccent, 1), "\n")
 }

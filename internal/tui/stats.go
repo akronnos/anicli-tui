@@ -124,7 +124,7 @@ var statsInk = stats.Ink{
 
 func (m *Model) viewStatsModal(w, h, boxW, innerW int) string {
 	s := &m.stats
-	title, hint := i18n.T("Statistics"), i18n.T("←→ Page · ↑↓ Scroll · Esc")
+	title, hint := i18n.T("Statistics"), i18n.T("←→ Page · D Backup · ↑↓ Scroll · Esc")
 	if s.pages == nil {
 		return m.renderListModal(w, h, boxW, title, []string{styleCyan.Render(m.spin()) + styleMuted.Render(i18n.T(" Counting…"))}, hint, inView{first: -1})
 	}

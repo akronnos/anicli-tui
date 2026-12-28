@@ -580,7 +580,7 @@ func TestBackupKeysOnAShortScreen(t *testing.T) {
 		t.Errorf("the keys take the room of the rows:\n%s", screen(m))
 	}
 	keys(m, "?")
-	wantOnScreen(t, m, "s sends what is missing", "Space marks", "Enter opens the folder", "←→ changes the section", "Tab changes the MAL status", "? Back to the list")
+	wantOnScreen(t, m, "s sends what is missing", "Space marks", "Enter opens the folder", "←→ changes the section", "Tab changes the MAL status", "? Back · Esc")
 	keys(m, "esc")
 	if m.modal != ModalBackup || strings.Contains(screen(m), "changes the section") {
 		t.Fatalf("Esc goes back to the list:\n%s", screen(m))
@@ -592,7 +592,7 @@ func TestBackupKeysOnAShortScreen(t *testing.T) {
 	wantOnScreen(t, m, "s sends what is missing", "› Incomplete 1", "✗ Re:Zero")
 	keys(m, "?")
 	m.height = 21
-	if wantOnScreen(t, m, "✗ Re:Zero"); m.backup.help {
+	if wantOnScreen(t, m, "✗ Re:Zero"); m.more.open {
 		t.Error("? did something with the keys on screen")
 	}
 	keys(m, "esc")

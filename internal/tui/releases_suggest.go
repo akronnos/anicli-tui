@@ -85,7 +85,7 @@ func (m *Model) onSuggestions(msg msgSuggestions) {
 // name alone: AniList is asked, as the window of the backup does.
 func (m *Model) openSuggestions() tea.Cmd {
 	r := &m.releases
-	r.view, r.help, m.modalScroll = relSuggest, false, 0
+	r.view, m.modalScroll = relSuggest, 0
 	r.suggest.cur, r.suggest.marked, r.suggest.err = 0, nil, ""
 	if m.backup.marks == nil {
 		return nil
@@ -233,15 +233,12 @@ func (m *Model) viewRelSuggest(w, h, boxW int) string {
 	if s.busy && s.of == nil || s.adding > 0 {
 		title = m.spin() + " " + title
 	}
-	if r.help {
-		return m.renderListModal(w, h, boxW, title, append(keyLines(r.keys()), "", styleMuted.Render(i18n.T(suggestWhat))), i18n.T("? Back · Esc"), inView{first: -1})
-	}
 	var lines []string
 	if s.err != "" {
 		lines = append(lines, styleRed.Render(glyphErr+" "+s.err), "")
 	}
 	say := func(text string) string {
-		return m.renderListModal(w, h, boxW, title, append(lines, styleRowNormal.Render(text)), i18n.T("Esc Back"), inView{first: -1})
+		return m.renderListModal(w, h, boxW, title, append(lines, styleRowNormal.Render(text)), i18n.T("D Backup · Esc Back"), inView{first: -1})
 	}
 	switch {
 	case len(s.found) > 0:
@@ -304,9 +301,5 @@ func (m *Model) viewRelSuggest(w, h, boxW int) string {
 			act = i18n.T("↵ Wait for the marked one")
 		}
 	}
-	acts := []string{act}
-	if !r.short { // else there is room for how to see the keys, or for this
-		acts = append(acts, i18n.T("␣ Mark"))
-	}
-	return m.renderListModal(w, h, boxW, title, lines, r.hint(acts...), keep)
+	return m.renderListModal(w, h, boxW, title, lines, hintOf(act, i18n.T("␣ Mark")), keep)
 }

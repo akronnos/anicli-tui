@@ -220,23 +220,40 @@ func (b *listBuf) note(st lipgloss.Style, text string, w int) {
 
 // fitHint shortens the keys shown under a window until they fit: short key
 // names first, then without keys that don't say what they do, then without
-// the last ones. The way out, at the end, stays.
-func fitHint(hint string, w int) string {
-	if ansi.StringWidth(hint) <= w {
+// the last ones. The way out, at the end, stays, and so does more, which goes
+// before it and says how to see the others, if there are any.
+func fitHint(hint, more string, w int) string {
+	parts, sep := hintParts(hint)
+	last := len(parts) - 1
+	if sep == "" || last == 0 {
+		sep = " · "
+	}
+	stay := 1 // how many of the last ones do
+	if more != "" {
+		if sep == " " {
+			more = strings.Replace(more, " ", ":", 1)
+		}
+		if slices.ContainsFunc(keysIn(parts[last]), func(k keyText) bool { return k.key == "esc" }) {
+			stay = 2
+		} else {
+			last++
+		}
+		parts = slices.Insert(parts, last, more)
+		last = len(parts) - 1
+	}
+	if hint = strings.Join(parts, sep); ansi.StringWidth(hint) <= w {
 		return hint
 	}
-	hint = strings.NewReplacer("["+i18n.T("Space")+"]", "␣", "[Enter]", "↵", "Enter", "↵", "Ctrl+", "^", "[", "", "]", "").Replace(hint)
-	sep := " · "
-	if !strings.Contains(hint, sep) {
-		sep = " "
+	short := strings.NewReplacer("["+i18n.T("Space")+"]", "␣", "[Enter]", "↵", "Enter", "↵", "Ctrl+", "^", "[", "", "]", "")
+	for i, p := range parts {
+		parts[i] = short.Replace(p)
 	}
-	parts := strings.Split(hint, sep)
-	last := len(parts) - 1
-	if ansi.StringWidth(hint) > w && strings.HasPrefix(parts[last], "Esc ") {
+	wide := func() bool { return ansi.StringWidth(strings.Join(parts, sep)) > w }
+	if wide() && strings.HasPrefix(parts[last], "Esc ") {
 		parts[last] = "Esc"
 	}
-	for len(parts) > 2 && ansi.StringWidth(strings.Join(parts, sep)) > w {
-		drop := len(parts) - 2
+	for len(parts) > stay+1 && wide() {
+		drop := len(parts) - 1 - stay
 		if sep != " " {
 			for i := drop; i > 0; i-- {
 				if !strings.Contains(parts[i], " ") {
@@ -246,6 +263,9 @@ func fitHint(hint string, w int) string {
 			}
 		}
 		parts = slices.Delete(parts, drop, drop+1)
+	}
+	if more != "" && len(parts) > stay && wide() {
+		parts = parts[1:]
 	}
 	return strings.Join(parts, sep)
 }

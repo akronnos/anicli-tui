@@ -107,7 +107,10 @@ func narrowScreens(t *testing.T) []narrowScreen {
 			m.syncReport = &appsync.Report{RemoteTarget: "g:.anicli/sync.tar.enc", Items: []appsync.PlanItem{{Key: "settings", Action: appsync.ActionMerge, Detail: "this device's is newer than the remote's"}}}
 		}},
 		{"restore", func(m *Model) { m.openRemoteRestoreModal("g:A/Ano.tar.enc", "Ano.tar.enc", 1<<30, nil, nil, false) }},
-		{"peek", func(m *Model) { m.modal, m.peekName, m.peekIndex = ModalRemotePeek, "Ano.tar.enc", peek }},
+		{"peek", func(m *Model) {
+			m.modal, m.peekName, m.peekTarget, m.peekIndex = ModalRemotePeek, "Ano.tar.enc", peek.Target, peek
+			m.rebuildPeekRows()
+		}},
 		{"peek error", func(m *Model) {
 			m.modal, m.peekName, m.peekErr = ModalRemotePeek, "Ano.tar.enc", "wrong password or damaged container: couldn't read the index"
 		}},
@@ -677,8 +680,32 @@ func TestFitHintDropsWholeKeys(t *testing.T) {
 		{"[u] Try again · [Esc] Close", 20, "u Try again · Esc"},
 		{"n:Dir r:Ren m:Mov u:Up L:Lst Esc", 31, "n:Dir r:Ren m:Mov u:Up Esc"},
 	} {
-		if got := fitHint(c.in, c.w); got != c.want {
+		if got := fitHint(c.in, "", c.w); got != c.want {
 			t.Errorf("fitHint(%q, %d) = %q, want %q", c.in, c.w, got, c.want)
+		}
+	}
+}
+
+// How to see the keys that don't fit stays with the way out, whatever else goes.
+func TestFitHintKeepsTheWayToTheOthers(t *testing.T) {
+	const tracks, short = "↵ Mux · v/a/l Use · d Download · x Remove · Esc", "L:Lay n:Dir m:Dst Esc:Ok"
+	for _, c := range []struct {
+		in   string
+		w    int
+		want string
+	}{
+		{tracks, 80, "↵ Mux · v/a/l Use · d Download · x Remove · ? More · Esc"},
+		{tracks, 40, "↵ Mux · v/a/l Use · ? More · Esc"},
+		{tracks, 22, "↵ Mux · ? More · Esc"},
+		{tracks, 14, "? More · Esc"},
+		{"↵ Compare · Esc Back to the list", 28, "↵ Compare · ? More · Esc"},
+		{short, 34, "L:Lay n:Dir m:Dst ?:More Esc:Ok"},
+		{short, 24, "L:Lay ?:More Esc:Ok"},
+		{"↵ Use · + Type", 30, "↵ Use · + Type · ? More"}, // no way out to keep
+		{"Esc", 30, "? More · Esc"},
+	} {
+		if got := fitHint(c.in, "? More", c.w); got != c.want {
+			t.Errorf("fitHint(%q, %d) = %q, not %q", c.in, c.w, got, c.want)
 		}
 	}
 }

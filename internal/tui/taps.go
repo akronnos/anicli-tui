@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"anicli-tui/internal/i18n"
+	"anicli-tui/internal/paths"
 )
 
 // What a tap does in a window is written into its lines, where they are made:
@@ -123,6 +124,8 @@ func readMarks(line string, x int) (string, tapLine) {
 type tapWindow struct {
 	x0, y0, w int
 	lines     []tapLine
+	keys      [][2]string // all that it has, and what each does
+	more      bool        // they aren't all on the screen
 }
 
 func (t *tapWindow) hasRows() bool {
@@ -166,6 +169,8 @@ func keyNamed(name string) string {
 		return "esc"
 	case "Tab":
 		return "tab"
+	case "Bksp":
+		return "backspace"
 	case "Spc", "␣":
 		return " "
 	case "↑":
@@ -334,10 +339,12 @@ type tapPlace struct {
 	releases relView
 	layout   bool
 	listing  bool
+	choosing bool
+	more     bool
 }
 
 func (m *Model) tapPlace() tapPlace {
-	return tapPlace{m.loggedIn, m.modal, m.mux.phase, m.mux.picking, m.releases.view, m.selLayoutMode, m.catPick.listing}
+	return tapPlace{m.loggedIn, m.modal, m.mux.phase, m.mux.picking, m.releases.view, m.selLayoutMode, m.catPick.listing, m.compare.pick != nil, m.more.open}
 }
 
 // lastTap is the last tap, for strayTap.
@@ -418,6 +425,9 @@ func (m *Model) press(key string, edge bool) (tea.Model, tea.Cmd) {
 		i, _ := strconv.Atoi(n)
 		return m, m.tapSection(name, i)
 	}
+	if m.more.open && key != "?" && key != "esc" { // chosen from the list of keys
+		m.more.open, edge = false, true
+	}
 	if ask := m.tapAsks(key); ask != nil {
 		ask.danger = true
 		ask.onYes = func() tea.Cmd {
@@ -455,6 +465,14 @@ func (m *Model) tapAsks(key string) *confirmState {
 		return &confirmState{title: i18n.T("End the playback?"), lines: []string{i18n.T("Whoever is watching loses the video.")}, yesLabel: i18n.T("End")}
 	case m.modal == ModalMux && m.mux.phase == muxForm && m.mux.focus == mfPreset && key == "x" && m.mux.preset != "":
 		return &confirmState{title: i18n.T("Delete the preset?"), lines: []string{m.mux.preset}, yesLabel: i18n.T("Delete")}
+	case m.modal == ModalSelection && !m.selLayoutMode && key == "c" && len(m.selected) > 1:
+		return &confirmState{title: i18n.T("Empty the selection?"), lines: []string{nItens(len(m.selected))}, yesLabel: i18n.T("Empty##selection")}
+	case m.modal == ModalSelection && m.selLayoutMode && key == "R" && m.selLayoutCur == 0: // it undoes every folder, from the root
+		if targets := m.activeLayoutTargets(); len(targets) > 0 {
+			if _, n := paths.LayoutResetFolder(targets, ""); n > 0 {
+				return &confirmState{title: i18n.T("Put it all back as it was?"), lines: []string{nItens(n)}, yesLabel: i18n.T("Put back")}
+			}
+		}
 	}
 	return nil
 }

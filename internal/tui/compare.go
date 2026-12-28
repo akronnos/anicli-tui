@@ -599,6 +599,34 @@ func (m *Model) handleCompareKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// compareKeys says what can be done with the source, or the release, in focus.
+func (m *Model) compareKeys() [][2]string {
+	c := &m.compare
+	row, found := c.focus()
+	if c.pick != nil || c.typing || row == nil && found == nil {
+		return nil
+	}
+	use := [][2]string{{"d", i18n.T("downloads")}, {"s", i18n.T("sends")}, {"P", i18n.T("watches")}}
+	search := [2]string{"f", i18n.T("searches for others")}
+	if found != nil {
+		return slices.Concat([][2]string{{"Enter", i18n.T("compares it too")}}, use, [][2]string{search})
+	}
+	var out [][2]string
+	switch {
+	case row.asks:
+		out = [][2]string{{"Enter", i18n.T("chooses among its releases")}}
+	case row.src.Err != "":
+		out = [][2]string{{"r", i18n.T("reads again")}, {"Enter", i18n.T("merges what was chosen")}}
+	case row.src.OK():
+		out = [][2]string{{"Enter", i18n.T("merges what was chosen")}, {"v", i18n.T("the video comes from this one")}, {"a", i18n.T("the audio comes from this one")},
+			{"l", i18n.T("the subtitles come from this one")}, {"i", i18n.T("inspects the video")}}
+	}
+	if len(c.rels[row.target]) > 1 && !row.asks {
+		out = append(out, [2]string{"e", i18n.T("chooses among its releases")})
+	}
+	return slices.Concat(out, use, [][2]string{{"x", i18n.T("takes it off")}, search})
+}
+
 func (m *Model) toggleCompareRole(role muxRole, row *compareRow) {
 	c := &m.compare
 	if !row.src.OK() {
@@ -751,7 +779,7 @@ func (m *Model) viewCompareModal(w, h, boxW, innerW int) string {
 	case found != nil:
 		hint = i18n.T("↵ Compare · d Download · s Stream · f Search · Esc")
 	case row != nil:
-		hint = i18n.T("↵ Mux · v/a/l Tracks · d Download · s Stream · i Look · x Remove · f Search · Esc")
+		hint = i18n.T("↵ Mux · v/a/l Use · d Download · s Stream · i Look · x Remove · f Search · Esc")
 		switch {
 		case row.asks:
 			hint = i18n.T("↵ Choose · x Remove · f Search · Esc")

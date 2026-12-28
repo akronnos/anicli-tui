@@ -1318,6 +1318,64 @@ func (m *Model) handleMuxPresetKey(key string) bool {
 	return true
 }
 
+// muxKeys says what can be done on the row in focus of the form, or with the pairs.
+func (m *Model) muxKeys() [][2]string {
+	s := &m.mux
+	if s.phase == muxReview && !s.picking {
+		var out [][2]string
+		if slices.ContainsFunc(s.review.rows, func(r muxRow) bool { return r.usable() }) {
+			does := i18n.T("merges")
+			if s.req.stream {
+				does = i18n.T("sends")
+			}
+			out = [][2]string{{"Enter", does}, {i18n.T("Space"), i18n.T("takes this one, or leaves it")}, {"a", i18n.T("takes all, or none")}}
+		}
+		if slices.ContainsFunc(s.review.rows, func(r muxRow) bool { return r.job != nil }) {
+			out = append(out, [2]string{"t", i18n.T("chooses the tracks")})
+		}
+		return out
+	}
+	if s.phase != muxForm || s.typing || s.naming || s.in[s.focus] != nil {
+		return nil
+	}
+	of, isSource := s.focus.role()
+	var out [][2]string
+	add := func(key, what string) { out = append(out, [2]string{key, what}) }
+	switch {
+	case isSource && len(s.hand) > 0:
+		add("Enter", i18n.T("uses what is in hand"))
+		add("+", i18n.T("adds a path typed by hand"))
+	case isSource:
+		add("Enter", i18n.T("adds a path typed by hand"))
+	case s.focus == mfPreset:
+		add("←→", i18n.T("changes the preset"))
+		add(i18n.T("Space"), i18n.T("shows what it takes, to change it"))
+		add("s", i18n.T("saves a preset"))
+		add("x", i18n.T("deletes the preset"))
+		add("Enter", i18n.T("checks the matches"))
+	case s.focus == mfCheck:
+		add("Enter", i18n.T("checks the matches"))
+	default:
+		add(i18n.T("Space"), i18n.T("changes it"))
+		add("Enter", i18n.T("checks the matches"))
+	}
+	if len(s.hand) > 0 {
+		add("v", i18n.T("takes the video from what is in hand"))
+		add("a", i18n.T("takes the audio from what is in hand"))
+		add("l", i18n.T("takes the subtitles from what is in hand"))
+	}
+	if isSource && len(s.hand) > 1 {
+		add("←→", i18n.T("picks one of those in hand"))
+	}
+	if isSource && len(s.src[of]) > 0 {
+		add("x", i18n.T("takes the last source off"))
+	}
+	if isSource && s.empty() && len(s.last[muxVideo]) > 0 {
+		add("r", i18n.T("repeats the last sources"))
+	}
+	return out
+}
+
 // saveMuxPreset saves what the form takes from the sources as a preset.
 func (m *Model) saveMuxPreset(name string) {
 	s := &m.mux
@@ -1663,7 +1721,7 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 
 	// What Enter would use.
 	hand := s.handTargets()
-	_, isSource := s.focus.role()
+	of, isSource := s.focus.role()
 	tips := func(text string) string { // of keys that only sources have
 		if isSource {
 			text = tapHint(text)
@@ -1883,17 +1941,19 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 	case s.typing:
 		hint = i18n.T("↵ Add · Esc Cancel")
 	case isSource && len(hand) > 0 && wide:
-		hint = i18n.T("Enter Add up · v/a/l Video/audio/subs · + Type · x Remove")
+		hint = i18n.T("Enter Add up · v/a/l Video/audio/subs · + Type · Esc")
 	case isSource && len(hand) > 0:
-		hint = i18n.T("↵ Use · v/a/l · + · x · Esc")
-	case isSource:
+		hint = i18n.T("↵ Use · v/a/l · + · Esc")
+	case isSource && len(s.src[of]) > 0:
 		hint = i18n.T("↵ Type · x Remove · Esc")
+	case isSource:
+		hint = i18n.T("↵ Type · Esc")
 	case s.naming:
 		hint = i18n.T("↵ Save · Esc Cancel")
 	case s.focus == mfPreset && wide:
 		hint = i18n.T("←→ Change · Space Adjust · s Save · x Delete · Esc")
 	case s.focus == mfPreset:
-		hint = i18n.T("←→ · ␣ Adjust · s Save")
+		hint = i18n.T("←→ · ␣ Adjust · s Save · Esc")
 	case s.focus == mfCheck && len(hand) > 0:
 		hint = i18n.T("↵ Check · v/a/l Use · Esc")
 	case s.focus == mfOutput, s.focus == mfAudioKeep, s.focus == mfSubsKeep, s.focus == mfJoint, s.focus == mfForce, s.focus == mfIfExists, s.focus == mfCovers, s.focus == mfOST:

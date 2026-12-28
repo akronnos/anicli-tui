@@ -258,7 +258,7 @@ func TestSuggestionsOnNarrowScreens(t *testing.T) {
 				if dim[1] == 21 && name == "keys" {
 					r.shows("doesn't suggest it any more", "What your backup only has from WEB")
 				} else if dim[1] == 21 && name == "suggestions" {
-					r.shows("↵ Wait · ? More · Esc")
+					r.shows("↵ Wait · ", "? More · Esc")
 				}
 				assertFits(t, r.View(), dim[0], dim[1], at)
 				if cut := cutTexts(t, screen(r.Model)); len(cut) > 0 {

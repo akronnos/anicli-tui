@@ -526,10 +526,10 @@ func TestStrayTaps(t *testing.T) {
 		}
 	}
 	tapText(t, m, "? More", 2)
-	if !b.help {
+	if !m.more.open {
 		t.Error("two taps on ? undo each other")
 	}
-	if tapText(t, m, "? Back", 1); b.help {
+	if tapText(t, m, "? Back", 1); m.more.open {
 		t.Error("the keys are still there")
 	}
 }

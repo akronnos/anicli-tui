@@ -146,7 +146,7 @@ func (m *Model) handleModalWheel(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	default:
 		return m, nil
 	}
-	if m.modal == ModalCover || m.modal == ModalTrash || m.frame.win.hasRows() {
+	if m.more.open || m.modal == ModalCover || m.modal == ModalTrash || m.frame.win.hasRows() {
 		return m.handleKey(keyMsgFromString(key))
 	}
 	m.modalScroll = max(0, m.modalScroll+step)

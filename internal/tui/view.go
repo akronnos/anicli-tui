@@ -1022,7 +1022,16 @@ func (m *Model) helpLines(innerW int) []string {
 	return lines
 }
 
+// viewModal draws the open window, or the list of its keys.
 func (m *Model) viewModal(w, h int) string {
+	window := m.viewWindow(w, h)
+	if m.more.open = m.more.open && m.frame.win.more; m.more.open { // there may be room for them now
+		return m.viewMoreKeys(w, h)
+	}
+	return window
+}
+
+func (m *Model) viewWindow(w, h int) string {
 	maxBox := 66
 	if w >= 88 {
 		maxBox = 80
@@ -1083,7 +1092,7 @@ func (m *Model) viewModal(w, h int) string {
 		return m.viewMALEditModal(w, h, boxW, innerW)
 
 	case ModalHelp:
-		return m.renderScrollableModal(w, h, boxW, i18n.T("Help — shortcuts"), m.helpLines(innerW), i18n.T("↑↓ Scroll · Ctrl+P Commands · Esc"), -1)
+		return m.renderScrollableModal(w, h, boxW, i18n.T("Help — shortcuts"), m.helpLines(innerW), i18n.T("Ctrl+P Commands · ↑↓ Scroll · Esc"), -1)
 
 	case ModalPalette:
 		return m.viewPaletteModal(w, h, boxW, innerW)

@@ -217,6 +217,27 @@ func (m *Model) handleRemotesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// remotesKeys says what can be done with the remote in focus, and to get another.
+func (m *Model) remotesKeys() [][2]string {
+	r := &m.remotes
+	if r.adding {
+		return nil
+	}
+	var out [][2]string
+	switch n := len(m.settings.Remotes()); {
+	case r.cur > n:
+		out = [][2]string{{"Enter", i18n.T("signs in to a Google Drive")}}
+	case r.cur == n:
+		out = [][2]string{{"Enter", i18n.T("adds a remote")}}
+	default:
+		if r.cur > 0 {
+			out = append(out, [2]string{"Enter", i18n.T("new anime go to it")})
+		}
+		out = append(out, [][2]string{{"e", i18n.T("opens its trash")}, {"x", i18n.T("takes it off the backup")}}...)
+	}
+	return append(out, [][2]string{{"a", i18n.T("adds a remote")}, {"n", i18n.T("signs in to a Google Drive")}, {"u", i18n.T("asks for the free space again")}}...)
+}
+
 func (m *Model) viewRemotesModal(w, h, boxW, innerW int) string {
 	r := &m.remotes
 	all := m.settings.Remotes()
@@ -263,6 +284,13 @@ func (m *Model) viewRemotesModal(w, h, boxW, innerW int) string {
 		}
 	}
 	hint := i18n.T("↵ Default · a New · x Take off · Esc")
+	switch {
+	case r.adding:
+	case r.cur >= len(all):
+		hint = i18n.T("↵ Open · Esc")
+	case r.cur == 0: // it is the default already
+		hint = i18n.T("a New · x Take off · Esc")
+	}
 	if r.adding {
 		r.in.Width = max(12, innerW-3)
 		lines = append(lines, "", styleAccent.Render(i18n.T("› New remote (remote:folder):")))

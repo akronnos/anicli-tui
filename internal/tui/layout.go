@@ -553,6 +553,57 @@ func (m *Model) viewSelectionLayoutModal(w, h, boxW, innerW int) string {
 	return m.renderListModal(w, h, boxW, title, lines, footer, inView{first: focusLine, last: max(focusLine, lastLine)})
 }
 
+// layoutKeys says what can be done with the folder, or the target, in focus.
+func (m *Model) layoutKeys() [][2]string {
+	out := [][2]string{{"n", i18n.T("makes a folder")}}
+	add := func(key, what string) { out = append(out, [2]string{key, what}) }
+	targets := m.activeLayoutTargets()
+	nodes := paths.BuildLayoutTree(targets).Nodes
+	if len(targets) > 0 && len(nodes) > 0 {
+		node := nodes[min(m.selLayoutCur, len(nodes)-1)]
+		_, inFolder := paths.LayoutUnwrapFolder(targets, node.FolderPath)
+		switch _, changed := paths.LayoutResetFolder(targets, node.FolderPath); {
+		case node.IsRoot:
+			if changed > 0 {
+				add("R", i18n.T("puts it all back as it was"))
+			}
+		case node.IsFolder:
+			add("r", i18n.T("renames"))
+			add("m", i18n.T("moves"))
+			if inFolder > 0 {
+				add("u", i18n.T("takes what it has out of it"))
+			}
+			if changed > 0 {
+				add("R", i18n.T("puts it back as it was"))
+			}
+			if node.IsEmptyDir {
+				add("x", i18n.T("takes it off"))
+			}
+		default:
+			add("r", i18n.T("changes where this one goes"))
+			add("m", i18n.T("moves"))
+			if inFolder > 0 {
+				add("u", i18n.T("undoes the folder that it is in"))
+			}
+			add("R", i18n.T("puts it back as it was"))
+			add("x", i18n.T("takes it off"))
+		}
+		add("W", i18n.T("puts all of it in one folder"))
+	}
+	if m.selLayoutReturnModal != ModalNone { // it goes back to the window that asked for it
+		return out
+	}
+	add("L", i18n.T("goes back to the list"))
+	if len(targets) > 0 {
+		add("d", i18n.T("downloads"))
+		add("s", i18n.T("sends"))
+		add("w", i18n.T("saves in a list"))
+		add("v", i18n.T("gets only the covers"))
+		add("z", i18n.T("adds up the size"))
+	}
+	return out
+}
+
 func replaceTargetSliceEntry(items []string, oldRaw, newRaw string) []string {
 	out := make([]string, 0, len(items))
 	for _, it := range items {

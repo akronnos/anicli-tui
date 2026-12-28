@@ -99,7 +99,7 @@ func TestCompareFromTheBrowseTabToMux(t *testing.T) {
 	if m.modal != ModalCompare || !slices.Equal(*searches, []string{"Frieren"}) {
 		t.Fatalf("modal %d, searched %q", m.modal, *searches)
 	}
-	for _, want := range []string{"1. [Nyaa] Frieren", "70/100 (A) · 24 of 28 ep", "HEVC 1080p 10-bit · 1.0 GiB/ep", "Audio: jpn Opus 2.0 · por Opus", "Subs: por", "[K] Frieren BD", "139 seeders", "↵ Mux · v/a/l Tracks"} {
+	for _, want := range []string{"1. [Nyaa] Frieren", "70/100 (A) · 24 of 28 ep", "HEVC 1080p 10-bit · 1.0 GiB/ep", "Audio: jpn Opus 2.0 · por Opus", "Subs: por", "[K] Frieren BD", "139 seeders", "↵ Mux · v/a/l Use"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("no %q in\n%s", want, view)
 		}

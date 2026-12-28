@@ -670,6 +670,8 @@ type Model struct {
 	librarySources atomic.Pointer[library.Sources] // see shareLibrarySources
 	libraryBind    string                          // "" = the local network (tests stay on this device)
 
+	more moreKeys // the list of keys of the open window
+
 	backTo ModalKind // the window that Esc shows again, from one that was opened there
 
 	// Merging the tracks of different sources (M)
@@ -3733,6 +3735,13 @@ func (m *Model) goBack() {
 
 func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+	switch {
+	case m.more.open:
+		return m.handleMoreKey(msg)
+	case key == "?" && m.frame.win.more && !m.peekFilterMode:
+		m.openMoreKeys()
+		return m, nil
+	}
 	switch m.modal {
 	case ModalConfirm:
 		return m.handleConfirmKey(msg)
@@ -3873,6 +3882,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch key {
 		case "?", "enter", "q":
 			m.modal = ModalNone
+		case "ctrl+p", ":":
+			m.openPalette()
 		case "up", "k":
 			if m.modalScroll > 0 {
 				m.modalScroll--

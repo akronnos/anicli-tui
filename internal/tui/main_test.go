@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
 
 	"anicli-tui/internal/albums"
 	"anicli-tui/internal/i18n"
@@ -47,6 +50,7 @@ func TestMain(m *testing.M) {
 		}
 		return os.RemoveAll(p)
 	}
+	clock = func(_ time.Duration, f func(time.Time) tea.Msg) tea.Cmd { return tea.Tick(time.Millisecond, f) }
 	seasons.APIURL = "http://127.0.0.1:1" // tests that look seasons up serve them
 	albums.APIURL = "http://127.0.0.1:1"
 	// The same goes for the sites that have releases.

@@ -167,6 +167,19 @@ func (m *Model) handleLibraryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// libraryKeys says what can be done with the library while it is on.
+func (m *Model) libraryKeys() [][2]string {
+	l := &m.library
+	if l.srv == nil {
+		return nil
+	}
+	out := [][2]string{{"Enter", i18n.T("turns it off")}, {"y", i18n.T("copies its URL")}, {"n", i18n.T("changes the password")}, {"a", i18n.T("turns it on with aniCLI, or not")}}
+	if len(l.addrs) > 1 {
+		out = append(out, [2]string{"i", i18n.T("changes the IP of the link")})
+	}
+	return out
+}
+
 func (m *Model) toggleLibraryEnabled() {
 	m.settings.LibraryEnabled = !m.settings.LibraryEnabled
 	msg := i18n.T("The library is only turned on with Enter (B)")

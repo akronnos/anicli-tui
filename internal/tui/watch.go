@@ -198,6 +198,23 @@ func (m *Model) handleWatchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// watchKeys says what can be done with the anime in focus.
+func (m *Model) watchKeys() [][2]string {
+	w := &m.watchUI
+	if w.cur >= len(w.rows) {
+		return nil
+	}
+	out := [][2]string{{"Enter", i18n.T("watches the next one")}, {"b", i18n.T("marks the next one as watched")}, {"u", i18n.T("goes back one episode")}}
+	row := w.rows[w.cur]
+	if len(row.props) > 0 {
+		out = append(out, [2]string{"m", i18n.T("updates MAL")})
+	}
+	if row.pending > 0 {
+		out = append(out, [2]string{"n", i18n.T("leaves MAL as it is")})
+	}
+	return append(out, [2]string{"x", i18n.T("takes off the list")})
+}
+
 // continueWatching plays on: the episode after the last one, or the last one
 // again.
 func (m *Model) continueWatching(c watch.Continue) tea.Cmd {
@@ -314,6 +331,9 @@ func (m *Model) viewWatchModal(w, h, boxW, _ int) string {
 	if pendingAny && !m.malConnected {
 		lines = append(lines, rowsEnd, styleMuted.Render(i18n.T("Connect MyAnimeList in tab 4 to update what you watched.")))
 	}
-	hint := i18n.T("↵ Watch · b Seen · x Remove · u Back one · m MAL · Esc")
+	hint := i18n.T("↵ Watch · b Seen · x Remove · u Back one · Esc")
+	if len(ws.rows) == 0 {
+		hint = "Esc"
+	}
 	return m.renderListModal(w, h, boxW, i18n.T("Continue watching"), lines, hint, keep)
 }

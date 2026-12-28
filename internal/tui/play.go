@@ -602,6 +602,20 @@ func (m *Model) handlePlayModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// playKeys says what can be done with what is playing.
+func (m *Model) playKeys() [][2]string {
+	p := &m.play
+	if p.sess == nil || p.loading || p.err != "" {
+		return nil
+	}
+	out := [][2]string{{"Enter", i18n.T("plays from this one on")}, {"o", i18n.T("plays just this one")}, {"b", i18n.T("marks as watched")},
+		{"y", i18n.T("copies its URL")}, {"Y", i18n.T("copies the URL of the playlist")}}
+	if p.sess.ShareIPSelectable() {
+		out = append(out, [2]string{"i", i18n.T("changes the IP of the link")})
+	}
+	return append(out, [][2]string{{"I", i18n.T("shows all the addresses")}, {"t", i18n.T("shows the transfers")}, {"x", i18n.T("ends the playback")}}...)
+}
+
 func (m *Model) lanAddrsFunc() func() []player.ShareAddr {
 	if m.playLANAddrs != nil {
 		return m.playLANAddrs

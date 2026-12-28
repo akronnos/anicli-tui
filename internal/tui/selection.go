@@ -480,6 +480,19 @@ func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// selectionKeys says what can be done with the selection.
+func (m *Model) selectionKeys() [][2]string {
+	add := [2]string{"+", i18n.T("adds a path typed by hand")}
+	folder := [2]string{"n", i18n.T("makes a folder")}
+	if len(m.selected) == 0 {
+		return [][2]string{add, folder}
+	}
+	return [][2]string{{"d", i18n.T("downloads")}, {"s", i18n.T("sends")}, {"P", i18n.T("watches")}, {"L", i18n.T("arranges the folders")}, folder,
+		{"m", i18n.T("changes where this one goes")}, {"x", i18n.T("takes this one off")}, add, {"w", i18n.T("saves in a list")}, {"v", i18n.T("gets only the covers")},
+		{"F", i18n.T("compares")}, {"M", i18n.T("takes them to a merge")}, {"z", i18n.T("adds up the size")}, {"i", i18n.T("inspects the video")},
+		{"I", i18n.T("shows the whole name")}, {"Enter", i18n.T("opens it")}, {"o", i18n.T("shows where it is")}, {"c", i18n.T("empties the selection")}}
+}
+
 // pickDest takes suggestion i as the destination.
 func (m *Model) pickDest(i int) {
 	m.selDestIdx = i
@@ -737,11 +750,13 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 		title = i18n.F("Selection (%d · %s)", len(items), m.selOriginList)
 	}
 	footer := i18n.T("L:Layout n:Folder m:Dest + x d/s/w/z Esc")
-	if innerW < 46 {
-		footer = "L:Lay n:Dir m:Dst + d/s/w Esc"
-	}
-	if m.selAddMode {
+	switch {
+	case m.selAddMode:
 		footer = i18n.T("[Enter] Add · [Esc] Cancel")
+	case len(items) == 0:
+		footer = hintOf(i18n.T("+ Add"), i18n.T("n Folder"))
+	case innerW < 46:
+		footer = hintOf(i18n.T("d Download"), i18n.T("s Send"))
 	}
 	return m.renderListModal(w, h, boxW, title, lines, footer, inView{first: focusLine, last: max(focusLine, lastLine)})
 }

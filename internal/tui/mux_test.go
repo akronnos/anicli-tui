@@ -523,8 +523,12 @@ func TestMuxWindowSeveralSourcesAndTracks(t *testing.T) {
 	}
 	keys(m, "backspace", "backspace")
 	checked(t, m, m.checkMux())
-	if view := screen(m); m.mux.phase != muxReview || !strings.Contains(view, "2 of 2 episodes") || !strings.Contains(view, "t Tracks") {
+	if view := screen(m); m.mux.phase != muxReview || !strings.Contains(view, "2 of 2 episodes") || !strings.Contains(view, "↵ Merge · ? More") {
 		t.Fatalf("no pairs: %s\n%s", m.mux.err, view)
+	}
+
+	if got := keysOf(m.windowKeys()); !slices.Equal(got, []string{"enter", " ", "a", "t"}) {
+		t.Fatalf("keys of the matches: %q", got)
 	}
 
 	on := func() (out []string) {

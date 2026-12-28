@@ -38,8 +38,7 @@ type releasesState struct {
 	store *releases.Store
 	view  relView
 	back  relView         // where relEdit goes back to
-	help  bool            // the keys take the place of the list, on short windows
-	short bool            // there is no room for them otherwise
+	short bool            // there is no room for the keys above the list
 	waits []releases.Wait // as they were read last
 	cur   int             // in waits
 	err   string          // why they can't be read
@@ -104,7 +103,7 @@ type msgReleaseAdded struct {
 
 func (m *Model) openReleases() tea.Cmd {
 	r := &m.releases
-	r.view, r.help, r.cur, r.at = relList, false, 0, 0
+	r.view, r.cur, r.at = relList, 0, 0
 	r.waits, r.marked, r.fresh = nil, nil, make(map[string]bool)
 	m.modal, m.modalScroll = ModalReleases, 0
 	m.refreshReleases()
@@ -384,21 +383,6 @@ func (m *Model) handleReleasesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case relEdit:
 		return m, m.handleRelEditKey(msg)
 	}
-	switch help := r.help && r.short; {
-	case key == "?":
-		r.help, m.modalScroll = r.short && !r.help, 0
-		return m, nil
-	case help && (key == "up" || key == "k"):
-		m.modalScroll--
-		return m, nil
-	case help && (key == "down" || key == "j"):
-		m.modalScroll++
-		return m, nil
-	case help:
-		if r.help, m.modalScroll = false, 0; key == "esc" || key == "q" {
-			return m, nil
-		}
-	}
 	if r.view == relSuggest {
 		if cmd, done := m.handleRelSuggestKey(key); done {
 			return m, cmd
@@ -628,7 +612,7 @@ func (m *Model) openRelAdd() tea.Cmd {
 	a.in.Focus()
 	a.of, a.asked, a.found, a.cur, a.err, a.busy, a.adding = "", "", nil, 0, "", false, false
 	a.seq++
-	r.view, r.help, m.modalScroll = relAdd, false, 0
+	r.view, m.modalScroll = relAdd, 0
 	malID, name := m.relFocus()
 	switch {
 	case malID != 0:
@@ -795,7 +779,6 @@ const relTitle i18n.Text = "Awaited releases"
 func (m *Model) viewReleasesModal(w, h, boxW, innerW int) string {
 	r := &m.releases
 	r.short = h < 24
-	r.help = r.help && r.short
 	switch r.view {
 	case relAdd:
 		return m.viewRelAdd(w, h, boxW, innerW)
@@ -808,30 +791,13 @@ func (m *Model) viewReleasesModal(w, h, boxW, innerW int) string {
 	if r.busy {
 		title = m.spin() + " " + title
 	}
-	if r.help {
-		return m.renderListModal(w, h, boxW, title, keyLines(r.keys()), i18n.T("? Back to the list · Esc"), inView{first: -1})
-	}
 	if r.view == relOne && r.focus() != nil {
 		return m.viewRelOne(w, h, boxW, innerW, title)
 	}
 	return m.viewRelList(w, h, boxW, title)
 }
 
-// keyLines lists keys and what they do, for windows that have no room to
-// show both that and their list.
-func keyLines(keys [][2]string) []string {
-	var out []string
-	for _, k := range keys {
-		key := ""
-		if in := keysIn(k[0]); in != nil {
-			key = in[len(in)-1].key
-		}
-		out = append(out, tapKey(key, styleKey.Render(padRightW(k[0], 7))+styleMuted.Render(k[1])))
-	}
-	return out
-}
-
-// keyLine is keyLines on a line, which goes above the list.
+// keyLine is keyLines on one line, which goes above a list.
 func keyLine(keys [][2]string) string {
 	out := make([]string, len(keys))
 	for i, k := range keys {
@@ -854,21 +820,15 @@ func (r *releasesState) keys() [][2]string {
 			{"w", i18n.T("saves in a list")}, {"r", i18n.T("looks now")}, {"e", i18n.T("what will do")}, got}
 	}
 	if r.view == relSuggest {
+		if len(r.suggest.found) == 0 {
+			return [][2]string{{"D", "backup"}}
+		}
 		return [][2]string{{"Enter", i18n.T("waits")}, {i18n.T("Space"), i18n.T("marks")}, {"a", i18n.T("all##preset subtitles")}, {"x", i18n.T("doesn't suggest it any more")}, {"D", "backup"}}
 	}
 	if len(r.waits) == 0 {
-		return [][2]string{{"a", i18n.T("waits for a release")}}
+		return [][2]string{{"a", i18n.T("waits for a release")}, {"s", i18n.T("suggestions")}}
 	}
 	return [][2]string{{"a", i18n.T("adds")}, {"s", i18n.T("suggestions")}, {"Enter", i18n.T("what is out")}, {"e", i18n.T("what will do")}, {"t", i18n.T("I have it")}, {"x", i18n.T("takes off the list")}, {"r", i18n.T("looks now")}}
-}
-
-// hint is for the edge of the window: acts, and how to see the other keys
-// when they aren't on the screen.
-func (r *releasesState) hint(acts ...string) string {
-	if r.short {
-		acts = append(acts, i18n.T("? More"))
-	}
-	return strings.Join(append(acts, "Esc"), " · ")
 }
 
 func (m *Model) viewRelList(w, h, boxW int, title string) string {
@@ -883,7 +843,7 @@ func (m *Model) viewRelList(w, h, boxW int, title string) string {
 			styleRowNormal.Render(i18n.T("The BD of a season or film may take months to come out. Put here what you are waiting for: aniCLI looks on Nyaa and AnimeTosho and tells you when it is out.")),
 			"",
 			styleMuted.Render(i18n.T("a shows the seasons and films of the anime in focus, and searches any other by name. s suggests, by what your backup lacks.")))
-		return m.renderListModal(w, h, boxW, title, lines, i18n.T("a Add · Esc"), inView{first: -1, head: r.suggestLine()})
+		return m.renderListModal(w, h, boxW, title, lines, hintOf(i18n.T("a Add"), i18n.T("s Suggestions")), inView{first: -1, head: r.suggestLine()})
 	}
 	if !r.short {
 		lines = append(lines, keyLine(r.keys()), "")
@@ -913,7 +873,7 @@ func (m *Model) viewRelList(w, h, boxW int, title string) string {
 			lines = append(lines, "")
 		}
 	}
-	return m.renderListModal(w, h, boxW, title, lines, r.hint(i18n.T("↵ See"), i18n.T("a Add")), keep)
+	return m.renderListModal(w, h, boxW, title, lines, hintOf(i18n.T("↵ See"), i18n.T("a Add")), keep)
 }
 
 // relStatus says how far w is, under its name.
@@ -1010,7 +970,7 @@ func (m *Model) viewRelOne(w, h, boxW, innerW int, title string) string {
 	if len(rows) == 0 {
 		acts = []string{i18n.T("r Look")}
 	}
-	return m.renderListModal(w, h, boxW, title, lines, r.hint(acts...), keep)
+	return m.renderListModal(w, h, boxW, title, lines, hintOf(acts...), keep)
 }
 
 func (m *Model) viewRelEdit(w, h, boxW, innerW int) string {

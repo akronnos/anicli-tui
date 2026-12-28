@@ -6,7 +6,7 @@ What aniCLI could still get. In Claude Code, `/next 90` starts on one of these a
 - What gets built moves to [Done](#done), and what was looked at and dropped to [Set aside](#set-aside), with the reason.
 - It goes to GitHub with the code: no names of remotes, accounts or people.
 
-Suggested next: **90**, then **77**.
+Suggested next: **77**, then **99**.
 
 ## Backup and uploads
 
@@ -71,8 +71,9 @@ Suggested next: **90**, then **77**.
 
 ## Interface
 
-- **90 · Every key by touch.** On 42 columns the edge of many windows has no room for all the keys (**Compare sources** loses `d`, `s`, `i` and `x`), so touch can't reach them. A `? More` in every window, with keys to tap.
 - **93 · Genre filter in the MAL tab.** The one the catalog has.
+- **101 · The commands with one tap.** Touch reaches the keys of a tab through `? Help` and then `Ctrl+P Commands`; the footer could have the commands themselves.
+- **102 · Edges that only name what works.** With the root of the layout in focus, or a container filtered down to nothing, the edge of the window still names keys that do nothing there. Tiny.
 - **76 · Source in the heading of the selection.** Show `[Rem]` and the like once per folder instead of in each row. Tiny.
 - **6 · From AniGUI.** Favorites, shuffle, skip the opening, a CBZ reader and the Discord status. Each is an idea of its own.
 
@@ -134,4 +135,5 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **86** choose remotes from a list
 - **87** take the OST along in a merge
 - **89** taps in every window
+- **90** every key of a window by touch, with `? More`
 - **91** Compare sources: long episodes, names with hyphens, and choosing among the releases of a folder

@@ -51,7 +51,6 @@ type backupState struct {
 	marked  map[string]bool // anime, by backupKey, and containers by their target
 	finding bool            // folders are being looked for
 	short   bool            // there is little room, as with a phone's keyboard on
-	help    bool            // the keys are on screen, in place of the rows
 
 	gone []string          // deleted since the reading going on began
 	only map[string]string // what each container there twice has that would be lost, if the marked ones went too
@@ -173,7 +172,7 @@ func (m *Model) backupEntries() func() []catalog.Entry {
 func (m *Model) catalogChanged() tea.Cmd {
 	m.backup.catalogs++
 	out := msgSortBackup{m.backup.catalogs}
-	return tea.Tick(catalogSettles, func(time.Time) tea.Msg { return out })
+	return clock(catalogSettles, func(time.Time) tea.Msg { return out })
 }
 
 func (m *Model) handleSortBackup(msg msgSortBackup) tea.Cmd {
@@ -597,7 +596,7 @@ func (b *backupState) chosen() (out []backup.Anime) {
 }
 
 func (m *Model) openBackup() tea.Cmd {
-	m.modal, m.modalScroll, m.backup.help = ModalBackup, 0, false
+	m.modal, m.modalScroll = ModalBackup, 0
 	if u := &m.backup.ups; u.news > 0 {
 		m.backup.section, m.backup.picked, m.backup.cur[backupUpgrades] = backupUpgrades, true, 0
 	} else {
@@ -618,21 +617,6 @@ func (m *Model) handleBackupKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	b := &m.backup
 	a := b.focused()
 	key := msg.String()
-	switch help := b.help && b.short; {
-	case key == "?" && b.short:
-		b.help, m.modalScroll = !b.help, 0
-		return m, nil
-	case help && (key == "up" || key == "k"):
-		m.modalScroll--
-		return m, nil
-	case help && (key == "down" || key == "j"):
-		m.modalScroll++
-		return m, nil
-	case help:
-		if b.help, m.modalScroll = false, 0; key == "esc" || key == "q" {
-			return m, nil
-		}
-	}
 	if up := b.upgrade(); up != nil {
 		switch key {
 		case "enter", "F", "c", "f":
@@ -890,7 +874,6 @@ func (m *Model) handleBackupFolders(msg msgBackupFolders) tea.Cmd {
 func (m *Model) viewBackupModal(w, h, boxW, innerW int) string {
 	b := &m.backup
 	b.short = h < 24
-	b.help = b.help && b.short
 	var lines []string
 	add := func(l ...string) { lines = append(lines, l...) }
 
@@ -924,7 +907,7 @@ func (m *Model) viewBackupModal(w, h, boxW, innerW int) string {
 		if b.feed == nil && b.err == "" {
 			add(styleMuted.Render(i18n.T("No .tar.enc container in the backup yet.")))
 		}
-		return m.renderListModal(w, h, boxW, backupTitle, append(reading, lines...), m.backupHint(boxW-6), inView{first: -1})
+		return m.renderListModal(w, h, boxW, backupTitle, append(reading, lines...), m.backupHint(), inView{first: -1})
 	}
 
 	// Going from one section to another, the user has to see which one is on
@@ -932,9 +915,6 @@ func (m *Model) viewBackupModal(w, h, boxW, innerW int) string {
 	keep := inView{first: -1}
 	var head []string
 	switch {
-	case b.short && b.help:
-		head, lines = append(head, m.backupNow(innerW)), nil
-		add(keyLines(b.keys(true))...)
 	case b.short:
 		head = append(append(head, m.backupNow(innerW)), reading...)
 		keep = m.backupRows(&lines, innerW)
@@ -952,7 +932,7 @@ func (m *Model) viewBackupModal(w, h, boxW, innerW int) string {
 		keep = m.backupRows(&lines, innerW)
 	}
 	keep.head, keep.fill = head, true
-	return m.renderListModal(w, h, boxW, backupTitle, lines, m.backupHint(boxW-6), keep)
+	return m.renderListModal(w, h, boxW, backupTitle, lines, m.backupHint(), keep)
 }
 
 // backupNow is the section on screen, on a line, for when there isn't room
@@ -1224,6 +1204,9 @@ func (b *backupState) keys(all bool) (out [][2]string) {
 			add("F", i18n.T("compares the versions"))
 		}
 		add("Enter", i18n.T("opens the container"))
+		if all && a != nil {
+			add("f", i18n.T("searches Nyaa"))
+		}
 	}
 	add("←→", i18n.T("changes the section"))
 	if !all || b.section < backupCopies { // nothing to see in the others
@@ -1233,13 +1216,11 @@ func (b *backupState) keys(all bool) (out [][2]string) {
 	return out
 }
 
-// backupHint is for the edge of the window, w wide.
-func (m *Model) backupHint(w int) string {
+// backupHint is for the edge of the window.
+func (m *Model) backupHint() string {
 	b := &m.backup
 	acts := []string{i18n.T("↵ Open"), i18n.T("Space Mark")}
 	switch a := b.focused(); {
-	case b.short && b.help:
-		return i18n.T("? Back to the list · Esc")
 	case b.rep == nil || b.rows(b.section) == 0:
 		acts = []string{i18n.T("r Read again")}
 		if b.rep != nil && b.section == backupSecond && m.settings.SecondCopy == "" {
@@ -1256,12 +1237,5 @@ func (m *Model) backupHint(w int) string {
 	case b.short && a.Folder != "":
 		acts = []string{i18n.T("s Send"), i18n.T("d Download")}
 	}
-	if b.short && b.rep != nil {
-		more := i18n.T("? More")
-		if ansi.StringWidth(strings.Join(append(slices.Clone(acts), more, "Esc"), " · ")) > w {
-			acts = acts[:1]
-		}
-		acts = append(acts, more)
-	}
-	return strings.Join(append(acts, "Esc"), " · ")
+	return hintOf(acts...)
 }

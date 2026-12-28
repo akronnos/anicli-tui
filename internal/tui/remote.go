@@ -1218,6 +1218,71 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// peekKeys says what can be done with what a container or a torrent has.
+func (m *Model) peekKeys() [][2]string {
+	if m.peekNeedPass || m.peekLoading || m.peekErr != "" || m.peekIndex == nil {
+		return nil
+	}
+	var out [][2]string
+	add := func(key, what string) { out = append(out, [2]string{key, what}) }
+	row, some := m.focusedPeekRow()
+	switch {
+	case !some:
+	case row.IsDir:
+		add("Enter", i18n.T("opens the folder"))
+	case m.peekIsTorrent:
+		add("Enter", i18n.T("downloads"))
+	default:
+		add("Enter", i18n.T("restores"))
+	}
+	add("P", i18n.T("watches")) // all of it, with none in focus
+	if some {
+		add(i18n.T("Space"), i18n.T("marks"))
+	}
+	if m.peekIsTorrent {
+		if some {
+			add("d", i18n.T("downloads what is marked, or in focus"))
+			add("s", i18n.T("sends what is marked, or in focus"))
+		}
+		add("R", i18n.T("downloads all of it"))
+	} else {
+		if some {
+			add("r", i18n.T("restores what is marked, or in focus"))
+		}
+		add("R", i18n.T("restores all of it"))
+	}
+	if some {
+		if m.peekIsTorrent {
+			add("+", i18n.T("adds it to the selection"))
+		} else {
+			add("+/s", i18n.T("adds it to the selection"))
+		}
+		add("b", i18n.T("marks as watched"))
+		add("i", i18n.T("inspects the video"))
+	}
+	add("/", i18n.T("filters by name"))
+	if m.inPeek() {
+		add("V", i18n.T("shows the cover"))
+	}
+	add("I", i18n.T("shows the whole name"))
+	add("M", i18n.T("takes it to a merge"))
+	if some {
+		add("a", i18n.T("marks them all"))
+	}
+	if len(m.peekSelected) > 0 {
+		add("c", i18n.T("takes the marks off"))
+	}
+	if m.peekCurDir != "" && (some || m.peekFilter == "") {
+		add("Bksp", i18n.T("goes up a folder"))
+	}
+	if !m.peekIsTorrent {
+		add("p", i18n.T("asks for another password"))
+	}
+	add("u", i18n.T("reads again"))
+	add("t", i18n.T("shows the transfers"))
+	return out
+}
+
 func (m *Model) nyaaPeekTargets(sel []string) []string {
 	if len(sel) == 0 {
 		t := paths.FormatNyaaTarget(m.nyaaPeekSource, "")
