@@ -177,6 +177,10 @@ type ServeOptions struct {
 	CacheHeadBytes int64
 	// Watch hears what the player reads of each item (watch progress).
 	Watch Watcher
+	// NoPlayer says that aniCLI's own ffmpeg reads the items: transfers don't
+	// stand back for that. It stands back itself if Serve's context is that of
+	// a transfer.
+	NoPlayer bool
 	// CoverSongs puts the cover of their album inside the songs that have none
 	// (see Streams.CoverSongs).
 	CoverSongs bool
@@ -275,6 +279,7 @@ func Serve(ctx context.Context, lib *Library, opts ServeOptions) (*Session, erro
 	if s.streams.cache != nil {
 		s.streams.cache.head = opts.CacheHeadBytes
 	}
+	s.streams.noPlayer = opts.NoPlayer
 	s.streams.SetWatch(opts.Watch)
 	if opts.CoverSongs {
 		s.streams.CoverSongs(sctx)
@@ -284,7 +289,7 @@ func Serve(ctx context.Context, lib *Library, opts ServeOptions) (*Session, erro
 		Handler:           s,
 		ReadHeaderTimeout: 15 * time.Second,
 		IdleTimeout:       2 * time.Minute,
-		BaseContext:       func(net.Listener) context.Context { return sctx },
+		BaseContext:       func(net.Listener) context.Context { return traffic.Like(sctx, ctx) },
 		ConnContext:       traffic.ConnContext,
 	}
 	go func() { _ = s.srv.Serve(ln) }()

@@ -24,6 +24,7 @@ import (
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
+	"anicli-tui/internal/traffic"
 	"anicli-tui/internal/transfer"
 )
 
@@ -118,6 +119,7 @@ type Plan struct {
 	choice   Choice
 	ost      ost
 	reads    atomic.Int32 // Anitsu/World Cloud files an episode reads side by side
+	merging  atomic.Bool  // begun, as a transfer: its sources stand back for players
 }
 
 // Job is the merge of one episode.
@@ -388,6 +390,7 @@ func (o Options) headerCache() int64 {
 // open resolves targets, one or several of the same source, into their files
 // and starts serving them to ffmpeg.
 func (p *Plan) open(ctx context.Context, targets []string, res player.ResolveOptions) ([]*file, error) {
+	ctx = traffic.TransferWhile(ctx, p.merging.Load)
 	lib, err := player.Resolve(ctx, targets, res)
 	if err != nil {
 		return nil, err
@@ -401,7 +404,7 @@ func (p *Plan) open(ctx context.Context, targets []string, res player.ResolveOpt
 		}
 	}
 	p.Warnings = append(p.Warnings, lib.Warnings...)
-	sess, err := player.Serve(ctx, lib, player.ServeOptions{CacheBytes: p.opts.headerCache(), CacheHeadBytes: headerBytes})
+	sess, err := player.Serve(ctx, lib, player.ServeOptions{CacheBytes: p.opts.headerCache(), CacheHeadBytes: headerBytes, NoPlayer: true})
 	if err != nil {
 		return nil, err
 	}

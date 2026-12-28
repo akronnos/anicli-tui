@@ -713,20 +713,21 @@ func startSessionAndOpenGroups(
 		sess.Abort()
 		return nil, nil, err
 	}
-	if traffic.IsTransfer(ctx) {
-		sess.standBack()
+	if traffic.MayTransfer(ctx) {
+		sess.standBack(ctx)
 	}
 	go sess.callAgain(callEvery)
 	return sess, selections, nil
 }
 
-// standBack has the session go slowly whenever players need the network, until
-// it is closed. Its peers stay, and go on at once then.
-func (s *Session) standBack() {
+// standBack has the session, that of the transfer of ctx, go slowly whenever
+// players need the network, until it is closed. Its peers stay, and go on at
+// once then.
+func (s *Session) standBack(ctx context.Context) {
 	const block = 16 << 10
 	down, up := rate.NewLimiter(rate.Inf, block/4), rate.NewLimiter(rate.Inf, block)
 	look := func() {
-		if traffic.StandingBack() {
+		if traffic.IsTransfer(ctx) && traffic.StandingBack() {
 			down.SetLimit(rate.Limit(traffic.Little()))
 			up.SetLimit(block)
 		} else if down.Limit() != rate.Inf {

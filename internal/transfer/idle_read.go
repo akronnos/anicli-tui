@@ -48,7 +48,8 @@ func SetReadIdleTimeout(d time.Duration) func() {
 // ReadOnceWithIdleTimeout executes a single Read on body guarded by an idle
 // watchdog. If no bytes arrive within timeout, cancelReq is invoked and body is
 // closed to unblock Read immediately, returning ErrReadIdleTimeout. Before that,
-// a transfer waits for its turn if players need the network.
+// a transfer waits for its turn if players need the network. While they do, a
+// torrent takes long for a piece, which is no sign of a stall.
 func ReadOnceWithIdleTimeout(
 	ctx context.Context,
 	body io.ReadCloser,
@@ -65,7 +66,20 @@ func ReadOnceWithIdleTimeout(
 	}
 	p = p[:may]
 	var timedOut atomic.Bool
+	read := make(chan struct{})
 	timer := time.AfterFunc(timeout, func() {
+		for ctx.Err() == nil && traffic.IsTransfer(ctx) && traffic.Stood(timeout) {
+			select {
+			case <-read:
+			case <-ctx.Done():
+			case <-time.After(timeout):
+			}
+			select {
+			case <-read:
+				return
+			default:
+			}
+		}
 		timedOut.Store(true)
 		if cancelReq != nil {
 			cancelReq()
@@ -74,6 +88,7 @@ func ReadOnceWithIdleTimeout(
 	})
 	n, err := body.Read(p)
 	timer.Stop()
+	close(read)
 	came(n)
 	if n > 0 && err == nil {
 		return n, nil

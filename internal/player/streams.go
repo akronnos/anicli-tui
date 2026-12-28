@@ -29,6 +29,8 @@ type Streams struct {
 	served  atomic.Int64
 	watch   atomic.Pointer[Watcher]
 	covers  *covers // nil: songs are served as they are
+
+	noPlayer bool // what reads is no player (see ServeOptions.NoPlayer)
 }
 
 // ReadHook hears what one player's reader of an item reads: where it reads,
@@ -165,6 +167,9 @@ func (s *Streams) open(ctx context.Context, key int, name string, it Item, who a
 	rs, err := s.openSource(ctx, key, it)
 	if err != nil {
 		return nil, err
+	}
+	if s.noPlayer {
+		return rs, nil
 	}
 	r := &heardReader{ReadSeekCloser: rs, stream: traffic.Play(who, traffic.Conn(ctx))}
 	if w := s.watch.Load(); w != nil {

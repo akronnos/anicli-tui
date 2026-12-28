@@ -166,7 +166,7 @@ func Read(ctx context.Context, target string, opts Options) Source {
 
 	src := filepath.FromSlash(it.Path)
 	if it.Source != player.SourceLocal {
-		sess, err := player.Serve(ctx, lib, player.ServeOptions{})
+		sess, err := player.Serve(ctx, lib, player.ServeOptions{NoPlayer: true})
 		if err != nil {
 			lib.Close()
 			return fail(err)

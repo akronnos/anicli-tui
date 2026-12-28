@@ -18,6 +18,7 @@ import (
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
+	"anicli-tui/internal/traffic"
 	"anicli-tui/internal/transfer"
 )
 
@@ -538,6 +539,7 @@ func (p *Plan) start(tracker *transfer.Tracker, songs []paths.PlannedItem) []*Jo
 // merge runs the merge of j into dst, once more if a source broke off: what
 // already dropped a connection for good is often back a moment later.
 func (p *Plan) merge(ctx context.Context, j *Job, dst string, tracker *transfer.Tracker) error {
+	p.merging.Store(traffic.IsTransfer(ctx))
 	size := j.Size()
 	var counted int64
 	count := tracker.AddBytes

@@ -119,7 +119,17 @@ func makeVideo(t *testing.T, p string, freq string, langs ...string) string {
 // serveAnitsu serves the files of dir as the Anitsu folder remote.
 func serveAnitsu(t *testing.T, remote, dir string) *anitsu.Client {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(anitsuFiles(remote, dir))
+	t.Cleanup(srv.Close)
+	client, err := anitsu.NewClientWithCookie(srv.URL, "sb-auth-auth-token.0=test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+func anitsuFiles(remote, dir string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := strings.Trim(r.URL.Query().Get("path"), "/")
 		switch {
 		case r.URL.Path == "/api/files" && p == remote:
@@ -141,13 +151,7 @@ func serveAnitsu(t *testing.T, remote, dir string) *anitsu.Client {
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
-	}))
-	t.Cleanup(srv.Close)
-	client, err := anitsu.NewClientWithCookie(srv.URL, "sb-auth-auth-token.0=test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return client
+	})
 }
 
 // seedTorrent seeds the folder dir on loopback and returns its .torrent.

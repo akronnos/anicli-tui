@@ -3,6 +3,7 @@ package transfer_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -87,6 +88,54 @@ func TestReadsAreShortWhileTheyStandBack(t *testing.T) {
 		if short := most <= 256<<10; short != back {
 			t.Errorf("standing back: %v, but it read %d bytes at a time", back, most)
 		}
+	}
+}
+
+// A piece of a torrent takes long while transfers stand back. That is no
+// stalled connection.
+func TestSlowReadsWhileTheyStandBackAreNoStall(t *testing.T) {
+	const timeout = 200 * time.Millisecond
+	for _, c := range []struct {
+		name                   string
+		back, isTransfer, dies bool
+		after                  time.Duration
+	}{
+		{"a transfer that stands back", true, true, false, 5 * timeout},
+		{"one that needn't", false, true, true, 5 * timeout},
+		{"no transfer", true, false, true, 5 * timeout},
+		{"one that goes on, and gets nothing", true, true, true, 0},
+	} {
+		ctx := t.Context()
+		if c.isTransfer {
+			ctx = traffic.Transfer(ctx)
+		}
+		goOn := traffic.Force(c.back)
+		pr, pw := io.Pipe()
+		if c.after > 0 {
+			time.AfterFunc(c.after, func() { _, _ = pw.Write([]byte("data")) })
+		} else {
+			time.AfterFunc(2*timeout, goOn)
+		}
+		start := time.Now()
+		n, err := transfer.ReadOnceWithIdleTimeout(ctx, pr, nil, make([]byte, 100), timeout)
+		if died := errors.Is(err, transfer.ErrReadIdleTimeout); died != c.dies || !died && n != 4 {
+			t.Errorf("%s: %d bytes, %v", c.name, n, err)
+		}
+		if took := time.Since(start); took > 10*timeout {
+			t.Errorf("%s: it took %v", c.name, took)
+		}
+		_ = pr.Close()
+		goOn()
+	}
+
+	// Who gives up needn't wait for the players.
+	defer traffic.Force(true)()
+	ctx, stop := context.WithCancel(traffic.Transfer(t.Context()))
+	pr, _ := io.Pipe()
+	time.AfterFunc(2*timeout, stop)
+	start := time.Now()
+	if _, err := transfer.ReadOnceWithIdleTimeout(ctx, pr, nil, make([]byte, 100), timeout); err == nil || time.Since(start) > 5*timeout {
+		t.Errorf("cancelled: %v after %v", err, time.Since(start))
 	}
 }
 

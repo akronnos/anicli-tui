@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -422,6 +423,52 @@ func TestPlaybackKeepsWhatIsOpenedAgain(t *testing.T) {
 	_ = b.Close()
 	if n := disk.taken("ep01"); n < p.Files[0].Size {
 		t.Errorf("it was deleted: %d bytes are left", n)
+	}
+}
+
+// The torrents of a merge are opened to be looked at. They stand back for
+// players only while it runs.
+func TestTorrentsStandBackWhileTheyAreMerged(t *testing.T) {
+	files := map[string][]byte{"ep01.mkv": episodes(1, 24*mib)["ep01.mkv"]}
+	defer traffic.Force(true)()
+	for _, runs := range []bool{false, true} {
+		var merging atomic.Bool
+		merging.Store(runs)
+		sw := newLoopbackSwarm(t, loopbackRelName, files)
+		ctx := traffic.TransferWhile(t.Context(), merging.Load)
+		pb, err := nyaa.OpenPlayback(ctx, []nyaa.GroupedTarget{{Source: sw.torrentFile}}, nyaa.PlaybackOptions{TempDir: t.TempDir(), DisableNet: true, ExtraPeers: sw.peers})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pb.Close()
+		r, err := pb.Files[0].Open(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		ended := make(chan error, 1)
+		go func() {
+			_, err := io.Copy(io.Discard, r)
+			ended <- err
+		}()
+		stands, wait := false, 3*time.Second
+		if !runs {
+			wait = 15 * time.Second // under the race detector; standing back takes longer still
+		}
+		select {
+		case err = <-ended:
+		case <-time.After(wait):
+			stands = true
+			merging.Store(false)
+			select {
+			case err = <-ended:
+			case <-time.After(15 * time.Second):
+				t.Fatal("it still stands back once the merge ended")
+			}
+		}
+		if err != nil || stands != runs {
+			t.Errorf("merging: %v, but it stood back: %v (%v)", runs, stands, err)
+		}
 	}
 }
 

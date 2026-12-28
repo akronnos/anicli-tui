@@ -142,3 +142,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **104** match the files of a merge by hand
 - **105** Compare sources: episodes and specials of different sources go into one merge
 - **106** a frame more or less isn't a different cut: the audio stays as it is
+- **107** a merge isn't taken for a player: transfers no longer go slowly for it, and it goes slowly for players

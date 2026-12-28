@@ -209,11 +209,31 @@ type transferKey struct{}
 // Transfer marks the context of a transfer: what it reads from the network
 // stands back for players.
 func Transfer(ctx context.Context) context.Context {
-	return context.WithValue(ctx, transferKey{}, true)
+	return TransferWhile(ctx, func() bool { return true })
 }
 
-// IsTransfer reports whether ctx is that of one.
-func IsTransfer(ctx context.Context) bool { return ctx.Value(transferKey{}) != nil }
+// TransferWhile marks the context of what is a transfer whenever is says so,
+// like the sources of a merge, which are looked at before.
+func TransferWhile(ctx context.Context, is func() bool) context.Context {
+	return context.WithValue(ctx, transferKey{}, is)
+}
+
+// Like marks ctx as other is, now or later.
+func Like(ctx, other context.Context) context.Context {
+	if is, ok := other.Value(transferKey{}).(func() bool); ok {
+		return TransferWhile(ctx, is)
+	}
+	return ctx
+}
+
+// IsTransfer reports whether ctx is that of one now.
+func IsTransfer(ctx context.Context) bool {
+	is, ok := ctx.Value(transferKey{}).(func() bool)
+	return ok && is()
+}
+
+// MayTransfer reports whether ctx is that of one, now or later.
+func MayTransfer(ctx context.Context) bool { return ctx.Value(transferKey{}) != nil }
 
 // Wait returns when who has ctx may read from the network, and how much of n
 // bytes; and what to call with how many came. Only transfers have to wait. It

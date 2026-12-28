@@ -12,16 +12,19 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/anacrolix/torrent/bencode"
 	"github.com/anacrolix/torrent/metainfo"
+	"golang.org/x/time/rate"
 
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/tosho"
+	"anicli-tui/internal/traffic"
 )
 
 func init() { nyaa.NoSwarms = true } // nobody on the network is asked for what tests make up
@@ -395,15 +398,35 @@ func TestReadTorrentFetchesLittle(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	st.SetRateLimiters(rate.NewLimiter(rate.Inf, 0), rate.NewLimiter(4<<20, 256<<10)) // so that who reads waits
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	temp := t.TempDir()
+	stood, read := 0, make(chan struct{})
+	var looks sync.WaitGroup
+	looks.Go(func() { // no transfer has to stand back for that
+		for tick := time.NewTicker(5 * time.Millisecond); ; {
+			select {
+			case <-read:
+				tick.Stop()
+				return
+			case <-tick.C:
+				if traffic.StandingBack() {
+					stood++
+				}
+			}
+		}
+	})
 	s := Read(ctx, "nyaa:"+file, Options{Resolve: player.ResolveOptions{TempDir: temp, TorrentPeers: seeder.PeerInfo(), DisableTorrentNet: true}})
 	if !s.OK() || s.Label != "[Dub] Show (1080p)" || s.Episodes != 3 || s.VideoLine() != "H.264 360p" {
 		t.Fatalf("%+v", s)
 	}
 	if a, l := s.Portuguese(); !a || l {
 		t.Fatalf("portuguese: %v %v", a, l)
+	}
+	close(read)
+	if looks.Wait(); stood > 0 {
+		t.Errorf("transfers stood back for a comparison (%d times)", stood)
 	}
 	stats := st.Stats()
 	if sent := stats.BytesWrittenData.Int64(); sent == 0 || sent > 8<<20 {

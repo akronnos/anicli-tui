@@ -50,6 +50,55 @@ func TestRequestsOfOnePlayer(t *testing.T) {
 	}
 }
 
+// What aniCLI's own ffmpeg reads is no player's, and is a transfer when that
+// of who serves it is.
+func TestFFmpegIsNoPlayer(t *testing.T) {
+	for _, c := range []struct{ noPlayer, isTransfer bool }{{false, false}, {true, false}, {true, true}} {
+		begun, goOn := make(chan bool, 1), make(chan struct{})
+		lib := &Library{Items: []Item{{Name: "ep.mkv", Size: 4, OpenAt: func(ctx context.Context, _ int64) (io.ReadCloser, error) {
+			begun <- traffic.IsTransfer(ctx)
+			<-goOn
+			return io.NopCloser(strings.NewReader("data")), nil
+		}}}}
+		ctx := t.Context()
+		if c.isTransfer {
+			ctx = traffic.Transfer(ctx)
+		}
+		sess, err := Serve(ctx, lib, ServeOptions{NoPlayer: c.noPlayer})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make(chan string, 1)
+		go func() {
+			resp, err := http.Get(sess.ItemURL(0))
+			if err != nil {
+				got <- err.Error()
+				return
+			}
+			defer resp.Body.Close()
+			data, _ := io.ReadAll(resp.Body)
+			got <- string(data)
+		}()
+		if is := <-begun; is != c.isTransfer {
+			t.Errorf("%+v: read as a transfer: %v", c, is)
+		}
+		stood := false
+		for start := time.Now(); !stood && time.Since(start) < time.Second; time.Sleep(20 * time.Millisecond) {
+			stood = traffic.StandingBack()
+		}
+		if stood == c.noPlayer {
+			t.Errorf("%+v: transfers stood back: %v", c, stood)
+		}
+		close(goOn)
+		if data := <-got; data != "data" {
+			t.Errorf("%+v: read %q", c, data)
+		}
+		sess.Close()
+		for start := time.Now(); traffic.StandingBack() && time.Since(start) < 15*time.Second; time.Sleep(20 * time.Millisecond) {
+		}
+	}
+}
+
 const linkSpeed = 8 << 20 // bytes a second
 
 // link is a network that all requests to a cloud share.
