@@ -162,7 +162,7 @@ func (m *Model) handleLeavingKey(key string) tea.Cmd {
 func (m *Model) viewLeavingModal(w, h, boxW, innerW int) string {
 	body := []string{styleRowNormal.Render(i18n.T("What changed here (lists, settings, watched episodes) goes to your other devices. It takes a few seconds.")),
 		"", styleMuted.Render(i18n.T("If you close now, it goes the next time you open aniCLI."))}
-	end := buttonRow([]button{{i18n.T("Close now"), true, false}}, innerW)
+	end := buttonRow([]button{{i18n.T("Close now"), true, false, "enter"}}, innerW)
 	return m.renderPinnedModal(w, h, min(boxW, 60), i18n.F("%s Syncing before it closes", m.spin()), body, end, "Enter")
 }
 

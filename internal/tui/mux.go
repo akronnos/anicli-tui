@@ -79,6 +79,23 @@ const (
 	mfCheck
 )
 
+// tap is the key that a second tap on the row types: to choose for it, or for the
+// button. The others are typed in.
+func (f muxField) tap() string {
+	if _, source := f.role(); source {
+		return "enter"
+	}
+	switch f {
+	case mfCheck:
+		return "enter"
+	case mfPreset, mfRemote:
+		return "right"
+	case mfOutput, mfIfExists, mfJoint, mfAudioKeep, mfSubsKeep, mfForce, mfCovers, mfOST:
+		return " "
+	}
+	return ""
+}
+
 type muxPhase int
 
 const (
@@ -1646,23 +1663,33 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 
 	// What Enter would use.
 	hand := s.handTargets()
+	_, isSource := s.focus.role()
+	tips := func(text string) string { // of keys that only sources have
+		if isSource {
+			text = tapHint(text)
+		}
+		return styleDim.Render(text)
+	}
 	switch {
 	case len(hand) == 1:
-		head := i18n.T("In hand:")
+		head := styleCyan.Render(i18n.T("In hand:"))
 		if len(s.hand) > 1 {
-			head = i18n.F("In hand ‹%d/%d›:", s.handAt, len(s.hand))
+			text := i18n.F("In hand ‹%d/%d›:", s.handAt, len(s.hand))
+			if head = styleCyan.Render(text); isSource {
+				head = tapSides(styleCyan, text, 0)
+			}
 		}
-		lines = append(lines, styleCyan.Render(head))
+		lines = append(lines, head)
 		lines = append(lines, wrapped(styleRowNormal, m.muxLabel(hand[0]), innerW, 3)...)
 	case len(hand) > 1:
 		lines = append(lines, styleCyan.Render(i18n.F("In hand: %d marked", len(hand))),
-			styleDim.Render(i18n.T("←→ picks just one")))
+			tips(i18n.T("←→ picks just one")))
 	case s.ret == ModalCompare:
 		lines = append(lines, wrapped(styleDim, i18n.T("Sources chosen in the comparison. Esc goes back to it."), innerW, 0)...)
 	default:
 		lines = append(lines, wrapped(styleDim, i18n.T("Open with M on an item of another tab to use it as a source, or type one with +."), innerW, 0)...)
 		if s.empty() && len(s.last[muxVideo]) > 0 {
-			lines = append(lines, styleDim.Render(i18n.T("r repeats the last sources")))
+			lines = append(lines, tips(i18n.T("r repeats the last sources")))
 		}
 	}
 	lines = append(lines, "")
@@ -1674,7 +1701,7 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 			st, mark = styleAccent, "› "
 			keep.first, keep.last = len(lines), len(lines)
 		}
-		lines = append(lines, st.Render(mark+text))
+		lines = append(lines, tapRow(int(f), f.tap())+st.Render(mark+text))
 	}
 	check := func(on bool, text string) string {
 		if on {
@@ -1805,7 +1832,7 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 		case mfSubsKeep:
 			add(f, "  "+check(s.keep[muxSubs], i18n.T("Keep the video's##subtitles")))
 		case mfOutput:
-			lines = append(lines, "")
+			lines = append(lines, rowsEnd)
 			out := i18n.T("save to a folder")
 			if s.stream {
 				out = i18n.T("send .tar.enc")
@@ -1842,7 +1869,7 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 				lines = append(lines, wrapStyled(styleDim.Render("    "+i18n.T("It comes from Anitsu, and needs a login there")), innerW)...)
 			}
 		case mfCheck:
-			lines = append(lines, "")
+			lines = append(lines, rowsEnd)
 			add(f, i18n.T("▶ Check the matches"))
 		}
 		if f == s.focus {
@@ -1852,7 +1879,7 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 
 	wide := innerW >= 56
 	hint := i18n.T("↵ Check · ↑↓ · Esc")
-	switch _, isSource := s.focus.role(); {
+	switch {
 	case s.typing:
 		hint = i18n.T("↵ Add · Esc Cancel")
 	case isSource && len(hand) > 0 && wide:
@@ -1952,7 +1979,7 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 		if r.job == nil && !leftOut {
 			leftOut = true
 			if i > 0 {
-				lines = append(lines, "")
+				lines = append(lines, rowsEnd)
 			}
 			lines = append(lines, styleAmber.Render(truncW(i18n.F("Without a match, left out (%d):", len(v.rows)-i), innerW)))
 		}
@@ -1981,7 +2008,7 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 			if !r.usable() || r.off {
 				st = styleMuted
 			}
-			lines = append(lines, "  "+markSt.Render(mark)+" "+st.Render(truncW(name, max(8, innerW-4-ansi.StringWidth(tail))))+styleAmber.Render(tail))
+			lines = append(lines, tapRow(i, " ")+"  "+markSt.Render(mark)+" "+st.Render(truncW(name, max(8, innerW-4-ansi.StringWidth(tail))))+styleAmber.Render(tail))
 			continue
 		}
 
@@ -1991,7 +2018,7 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 				if maxLines > 0 && li >= maxLines {
 					break
 				}
-				lines = append(lines, styleAccent.Render("┃ ")+st.Background(colorHighlight).Width(rowW).Render(indent+l))
+				lines = append(lines, tapRow(i, " ")+styleAccent.Render("┃ ")+st.Background(colorHighlight).Width(rowW).Render(indent+l))
 			}
 		}
 		block(styleRowFocused, "", mark+" "+r.name, 4)
@@ -2058,10 +2085,10 @@ func (m *Model) viewMuxPick(w, h, boxW, innerW int) string {
 			if r.kind == transfer.MuxSubtitle {
 				name = i18n.T("Subtitles")
 			}
-			lines = append(lines, "", styleCyan.Render(name))
+			lines = append(lines, rowsEnd, styleCyan.Render(name))
 		}
 		if i == 0 || rows[i-1].kind != r.kind || rows[i-1].Source != r.Source {
-			lines = append(lines, styleMuted.Render(truncW("  "+m.muxTrackSource(r), innerW)))
+			lines = append(lines, rowsEnd+styleMuted.Render(truncW("  "+m.muxTrackSource(r), innerW)))
 		}
 		mark, markSt := glyphUnchecked, styleDim
 		if r.On {
@@ -2080,7 +2107,7 @@ func (m *Model) viewMuxPick(w, h, boxW, innerW int) string {
 			if !r.On {
 				st = styleMuted
 			}
-			lines = append(lines, "    "+markSt.Render(mark)+" "+st.Render(truncW(name, max(8, innerW-6-ansi.StringWidth(tail))))+styleAmber.Render(tail))
+			lines = append(lines, tapRow(i, " ")+"    "+markSt.Render(mark)+" "+st.Render(truncW(name, max(8, innerW-6-ansi.StringWidth(tail))))+styleAmber.Render(tail))
 			continue
 		}
 		keep.first = len(lines)
@@ -2089,7 +2116,7 @@ func (m *Model) viewMuxPick(w, h, boxW, innerW int) string {
 			if li == 4 {
 				break
 			}
-			lines = append(lines, styleAccent.Render("  ┃ ")+styleRowFocused.Width(rowW).Render(l))
+			lines = append(lines, tapRow(i, " ")+styleAccent.Render("  ┃ ")+styleRowFocused.Width(rowW).Render(l))
 		}
 		keep.last = len(lines) - 1
 	}

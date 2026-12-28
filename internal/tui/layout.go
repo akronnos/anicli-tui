@@ -484,7 +484,10 @@ func (m *Model) viewSelectionLayoutModal(w, h, boxW, innerW int) string {
 		}
 		likes := alikePaths(names)
 		for i, node := range tree.Nodes {
-			focused := m.selLayoutOp == "" && i == m.selLayoutCur
+			focused, row := m.selLayoutOp == "" && i == m.selLayoutCur, tapRow(i, "enter")
+			if m.selLayoutOp != "" {
+				row = "" // a name is being typed
+			}
 			indent := strings.Repeat("  ", node.Depth)
 			var prefix, text string
 			if node.IsRoot {
@@ -510,7 +513,7 @@ func (m *Model) viewSelectionLayoutModal(w, h, boxW, innerW int) string {
 				focusLine = len(lines)
 				rowW := max(10, innerW-2)
 				for _, wl := range wrapName(fullRow, rowW) {
-					lines = append(lines, styleAccent.Render("┃ ")+styleRowFocused.Width(rowW).Render(wl))
+					lines = append(lines, row+styleAccent.Render("┃ ")+styleRowFocused.Width(rowW).Render(wl))
 				}
 				lastLine = len(lines) - 1
 			} else if node.IsFolder {
@@ -520,14 +523,14 @@ func (m *Model) viewSelectionLayoutModal(w, h, boxW, innerW int) string {
 				} else if node.IsEmptyDir || node.IsCustom {
 					st = styleGreen
 				}
-				lines = append(lines, "  "+st.Render(truncW(fullRow, innerW-2)))
+				lines = append(lines, row+"  "+st.Render(truncW(fullRow, innerW-2)))
 			} else {
 				st := styleMuted
 				if node.IsCustom {
 					st = styleGreen
 				}
 				short := shortName(node.Name, likes[i], innerW-2-ansi.StringWidth(prefix))
-				lines = append(lines, "  "+st.Render(truncW(prefix+short+strings.TrimPrefix(text, node.Name), innerW-2)))
+				lines = append(lines, row+"  "+st.Render(truncW(prefix+short+strings.TrimPrefix(text, node.Name), innerW-2)))
 			}
 		}
 	}

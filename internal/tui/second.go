@@ -432,7 +432,7 @@ func (m *Model) viewSecondModal(w, h, boxW, innerW int) string {
 	say := func(text string) { end = append(end, fateStyle(text).Render(text)) }
 	copies := f.canCopy()
 	hint, buttons := "Esc", []button{}
-	check := button{map[bool]string{false: i18n.T("v · Only check"), true: i18n.T("v · Check again")}[f.whole == f.containers], false, false}
+	check := button{map[bool]string{false: i18n.T("v · Only check"), true: i18n.T("v · Check again")}[f.whole == f.containers], false, false, "v"}
 	switch {
 	case f.containers == 0 && s.targets != nil:
 		add(styleMuted.Render, i18n.T("There are no containers there."))
@@ -443,7 +443,7 @@ func (m *Model) viewSecondModal(w, h, boxW, innerW int) string {
 	case root == "":
 		blank()
 		add(styleRowNormal.Render, i18n.T("There is no place for a second copy yet. It can be an external disk, or another service. If something happens to the backup's account, this is what is left."))
-		buttons = append(buttons, button{i18n.T("Enter · Choose where"), true, false}, check)
+		buttons = append(buttons, button{i18n.T("Enter · Choose where"), true, false, "enter"}, check)
 	default:
 		say(styleAccent.Render(i18n.F("To %s", root)))
 		switch {
@@ -496,14 +496,14 @@ func (m *Model) viewSecondModal(w, h, boxW, innerW int) string {
 				toggles += map[bool]string{false: i18n.T(" · p Through here"), true: i18n.T(" · p Directly")}[s.through]
 			}
 			hint = toggles + " · Esc"
-			buttons = append(buttons, button{does, true, false})
+			buttons = append(buttons, button{does, true, false, "enter"})
 		}
 		if s.targets != nil {
 			buttons = append(buttons, check)
 		}
 		end = append(end, "")
 	}
-	buttons = append(buttons, button{i18n.T("Esc · Back"), len(buttons) == 0, false})
+	buttons = append(buttons, button{i18n.T("Esc · Back"), len(buttons) == 0, false, "esc"})
 	return m.renderPinnedModal(w, h, boxW, title, body, append(end, buttonRow(buttons, innerW)...), hint)
 }
 

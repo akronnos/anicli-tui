@@ -206,6 +206,7 @@ func TestStatsOnNarrowScreens(t *testing.T) {
 				if m.stats.cur != i {
 					t.Fatalf("%s: page %d", at, m.stats.cur)
 				}
+				assertTaps(t, m, at)
 				for range 40 {
 					assertFits(t, m.View(), dim[0], dim[1], at)
 					if cut := cutTexts(t, screen(m)); dim[0] < 50 && len(cut) > 0 { // wider, the page behind shows

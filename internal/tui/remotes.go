@@ -226,11 +226,15 @@ func (m *Model) viewRemotesModal(w, h, boxW, innerW int) string {
 	}
 	keep := inView{first: -1, top: r.cur == 0 && !r.adding}
 	row := func(i int, text string) {
+		tap := tapRow(i, "enter")
+		if r.adding { // the rows are those to choose from
+			tap = ""
+		}
 		if !r.adding && r.cur == i {
 			keep.first, keep.last = len(lines), len(lines)
-			lines = append(lines, styleAccent.Render("› "+text))
+			lines = append(lines, tap+styleAccent.Render("› "+text))
 		} else {
-			lines = append(lines, styleRowNormal.Render("  "+text))
+			lines = append(lines, tap+styleRowNormal.Render("  "+text))
 		}
 	}
 	for i, remote := range all {
@@ -253,7 +257,7 @@ func (m *Model) viewRemotesModal(w, h, boxW, innerW int) string {
 		}
 		if !r.adding && r.cur == i {
 			if room.trash > 0 {
-				lines = append(lines, "    "+styleKey.Render("e")+styleMuted.Render(i18n.T(" Opening the trash")))
+				lines = append(lines, "    "+tapKey("e", styleKey.Render("e")+styleMuted.Render(i18n.T(" Opening the trash"))))
 			}
 			keep.last = len(lines) - 1
 		}
@@ -263,7 +267,7 @@ func (m *Model) viewRemotesModal(w, h, boxW, innerW int) string {
 		r.in.Width = max(12, innerW-3)
 		lines = append(lines, "", styleAccent.Render(i18n.T("› New remote (remote:folder):")))
 		lines, keep = m.pickLines(append(lines, inputView(r.in)), innerW)
-		lines = append(lines, "")
+		lines = append(lines, rowsEnd)
 		lines = append(lines, wrapped(styleDim, i18n.T("The folder is created with the first upload."), innerW, 0)...)
 		hint = i18n.T("↵ Add · Esc Back")
 	} else {
@@ -271,7 +275,7 @@ func (m *Model) viewRemotesModal(w, h, boxW, innerW int) string {
 		row(len(all)+1, i18n.T("＋ Sign in to a Google Drive (n)"))
 	}
 	if len(all) > 1 {
-		lines = append(lines, "", styleMuted.Render(i18n.T("★ gets the new anime. What an anime of the backup lacks goes to where it is. Another can be chosen when sending.")))
+		lines = append(lines, rowsEnd, styleMuted.Render(i18n.T("★ gets the new anime. What an anime of the backup lacks goes to where it is. Another can be chosen when sending.")))
 	}
 	return m.renderListModal(w, h, boxW, i18n.T("Remotes of the backup"), lines, hint, keep)
 }

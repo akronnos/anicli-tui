@@ -360,7 +360,14 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `Ctrl+P` / `:` | Command palette: fuzzy search for any action of the current tab, any global one or a change of tab |
 | `?` / `Esc` / `q` | Full help (made from the shortcuts, the current tab first) / clear the filter or close the window / quit (asks first if a transfer is going on) |
 
-What can't be undone — quitting with a transfer going on, signing out, deleting a list and cancelling a running transfer — opens a confirmation (`Y` confirms, `N`/`Esc` goes back; the safe button has the focus). On screens from 72 columns on, a **Details** panel on the right shows the item in focus (cover, size, path, progress, scores) and the tab's actions. Mouse/touch: tap a tab, a line, a MAL pill, a hint in the footer, the selection counter or the cover (opens enlarged); a double tap opens/activates. In the window with the contents of a `.tar.enc` or a torrent (`p`) too: a tap focuses a line, two open the folder or the file, and one on the folder's path at the top goes back.
+What can't be undone — quitting with a transfer going on, signing out, deleting a list and cancelling a running transfer — opens a confirmation (`Y` confirms, `N`/`Esc` goes back; the safe button has the focus). On screens from 72 columns on, a **Details** panel on the right shows the item in focus (cover, size, path, progress, scores) and the tab's actions.
+
+**Mouse and touch.** Tap a tab, a line, a MAL pill, a hint in the footer, the selection counter or the cover (opens enlarged); a double tap on a line opens or activates it. Sliding the finger, or the wheel, goes through the lines, or scrolls where there is only text. The same in the windows:
+
+- **Lists** (the contents of a `.tar.enc` or a torrent, the selection and its layout, the backup window, comparing, the tracker of releases, `P`, *Continue watching*, the filters, the remotes and their trash, the commands of `Ctrl+P`): a tap focuses a line, two do what `Enter` does there, or `Space` in lists where things are marked. In the contents of a container, one on the folder's path at the top goes back.
+- **Forms** (download, upload, restore, sync, merge, a new Google Drive…): a tap goes to a field, two change it, as `Space` and the arrows do. They never start anything: only the key at the edge, or a button, does.
+- **Keys and buttons**: the keys at the edge of a window, and those written inside, work with one tap, and so do buttons, the names of sections and of the MAL statuses. In `‹ name ›` the `‹` goes back and the rest goes on.
+- **Safe from a finger that slips**: a tap that comes right after another that opened, closed or changed a window does nothing, and a double tap on a button counts once. What the keyboard does without asking and can't be undone asks first when it was tapped: taking an anime off the MAL list, ending the playback and deleting a preset.
 
 ## Choosing from the catalog
 

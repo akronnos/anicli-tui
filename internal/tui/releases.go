@@ -822,7 +822,11 @@ func (m *Model) viewReleasesModal(w, h, boxW, innerW int) string {
 func keyLines(keys [][2]string) []string {
 	var out []string
 	for _, k := range keys {
-		out = append(out, styleKey.Render(padRightW(k[0], 7))+styleMuted.Render(k[1]))
+		key := ""
+		if in := keysIn(k[0]); in != nil {
+			key = in[len(in)-1].key
+		}
+		out = append(out, tapKey(key, styleKey.Render(padRightW(k[0], 7))+styleMuted.Render(k[1])))
 	}
 	return out
 }
@@ -831,7 +835,7 @@ func keyLines(keys [][2]string) []string {
 func keyLine(keys [][2]string) string {
 	out := make([]string, len(keys))
 	for i, k := range keys {
-		out[i] = k[0] + " " + k[1]
+		out[i] = tapHint(k[0] + " " + k[1])
 	}
 	return styleDim.Render(strings.Join(out, " · "))
 }
@@ -889,16 +893,16 @@ func (m *Model) viewRelList(w, h, boxW int, title string) string {
 	}
 	keep := inView{first: -1, top: r.cur == 0, head: r.suggestLine()}
 	for i, wait := range r.waits {
-		focused := i == r.cur
+		focused, row := i == r.cur, tapRow(i, "enter")
 		if focused {
 			keep.first = len(lines)
-			lines = append(lines, styleAccent.Render("› "+wait.Name()))
+			lines = append(lines, row+styleAccent.Render("› "+wait.Name()))
 		} else {
 			st := styleRowNormal
 			if wait.State == releases.Got {
 				st = styleMuted
 			}
-			lines = append(lines, st.Render("  "+wait.Name()))
+			lines = append(lines, row+st.Render("  "+wait.Name()))
 		}
 		lines = append(lines, m.relStatus(wait, now)...)
 		if focused {
@@ -980,7 +984,7 @@ func (m *Model) viewRelOne(w, h, boxW, innerW int, title string) string {
 			lines = append(lines, styleSection.Render(i18n.F("What will do (%d)", out)))
 		case i == out:
 			if i > 0 {
-				lines = append(lines, "")
+				lines = append(lines, rowsEnd)
 			}
 			lines = append(lines, styleSection.Render(i18n.F("Won't do (%d)", len(rows)-out)))
 		}
@@ -996,10 +1000,10 @@ func (m *Model) viewRelOne(w, h, boxW, innerW int, title string) string {
 		}
 		if i == r.at { // whole: nothing else shows the title
 			keep.first = len(lines)
-			lines = append(lines, styleAccent.Render("› "+name), about)
+			lines = append(lines, tapRow(i, "enter")+styleAccent.Render("› "+name), about)
 			keep.last = len(lines) - 1
 		} else {
-			lines = append(lines, styleRowNormal.Render(truncW("  "+name, innerW)), about)
+			lines = append(lines, tapRow(i, "enter")+styleRowNormal.Render(truncW("  "+name, innerW)), about)
 		}
 	}
 	acts := []string{i18n.T("d Download"), i18n.T("s Send")}
@@ -1027,9 +1031,9 @@ func (m *Model) viewRelEdit(w, h, boxW, innerW int) string {
 	for i, f := range fields {
 		if i == r.field {
 			keep.first, keep.last = len(lines), len(lines)
-			lines = append(lines, styleAccent.Render("› "+f))
+			lines = append(lines, tapRow(i, " ")+styleAccent.Render("› "+f))
 		} else {
-			lines = append(lines, styleRowNormal.Render("  "+f))
+			lines = append(lines, tapRow(i, " ")+styleRowNormal.Render("  "+f))
 		}
 	}
 	r.words.Width = max(8, innerW-4)
@@ -1038,7 +1042,7 @@ func (m *Model) viewRelEdit(w, h, boxW, innerW int) string {
 		label = styleAccent.Render(i18n.T("› Only if it has:"))
 		keep.first, keep.last = len(lines)+1, len(lines)+3
 	}
-	lines = append(lines, "", label, "  "+inputView(r.words),
+	lines = append(lines, rowsEnd, tapRow(2, "")+label, "  "+inputView(r.words),
 		styleDim.Render(i18n.T("  E.g. dual 1080p -remux. The minus sign is for what it can't have. Any word of the title will do, and also hevc, 4k, pt-br, seadex.")))
 	hint := i18n.T("␣ Change · ↑↓ · Esc Done")
 	if r.field == 2 {
@@ -1082,7 +1086,7 @@ func (m *Model) viewRelAdd(w, h, boxW, innerW int) string {
 			keep.first, keep.last = len(lines), len(lines)+1
 			mark, st = "› ", styleAccent
 		}
-		lines = append(lines, st.Render(mark+an.Title), styleMuted.Render("  "+about))
+		lines = append(lines, tapRow(i, "enter")+st.Render(mark+an.Title), styleMuted.Render("  "+about))
 	}
 	hint := i18n.T("↵ Wait · ↑↓ · Esc Back")
 	switch typed := strings.TrimSpace(a.in.Value()); {

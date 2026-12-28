@@ -602,6 +602,7 @@ func TestReleasesOnNarrowScreens(t *testing.T) {
 				if len(cut) > 0 {
 					t.Errorf("%s:\n%s", at, strings.Join(cut, "\n"))
 				}
+				assertTaps(t, r.Model, at)
 			}
 		}
 	})

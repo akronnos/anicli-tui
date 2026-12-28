@@ -875,7 +875,7 @@ func (m *Model) viewDeleteModal(w, h, boxW, innerW int) string {
 			styleCyan.Render(m.spin()) + styleMuted.Render(i18n.F(" Deleting… %d of %d", d.done.Load(), d.total)),
 		}, i18n.T("Esc Leave it deleting"))
 	case d.over || can == 0:
-		return m.renderPinnedModal(w, h, boxW, title, body, buttonRow([]button{{i18n.T("Enter · Back"), true, false}}, innerW), i18n.T("Esc Back"))
+		return m.renderPinnedModal(w, h, boxW, title, body, buttonRow([]button{{i18n.T("Enter · Back"), true, false, "esc"}}, innerW), i18n.T("Esc Back"))
 	}
 	var end []string
 	yes, hint := i18n.T("Y · Delete"), i18n.T("←→ Choose · Esc")
@@ -895,6 +895,6 @@ func (m *Model) viewDeleteModal(w, h, boxW, innerW int) string {
 	default:
 		end = append(end, styleAmber.Render(i18n.T("This remote may have no trash: assume that it can't be undone.")))
 	}
-	end = append(append(end, ""), buttonRow([]button{{yes, d.yes, true}, {i18n.T("N · Back"), !d.yes, false}}, innerW)...)
+	end = append(append(end, ""), buttonRow([]button{{yes, d.yes, true, "y"}, {i18n.T("N · Back"), !d.yes, false, "n"}}, innerW)...)
 	return m.renderPinnedModal(w, h, boxW, title, body, end, hint)
 }

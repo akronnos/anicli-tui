@@ -232,7 +232,7 @@ func (m *Model) viewLibraryModal(w, h, boxW, innerW int) string {
 		say(styleAmber, i18n.T("⚠ Without a default remote, the backup doesn't show: 9 Settings › Default cloud remote"))
 	}
 	if len(l.addrs) > 1 {
-		lines = append(lines, styleMuted.Render(shareIPLine(l.addrs, l.srv.Host(), innerW)))
+		lines = append(lines, tapKey("i", styleMuted.Render(shareIPLine(l.addrs, l.srv.Host(), innerW))))
 	}
 	lines = append(lines, m.libraryEnabledLine())
 	return m.renderScrollableModal(w, h, boxW, i18n.T("Library"), lines, i18n.T("[Enter] Stop · y URL · n Password · Esc"), -1)
@@ -243,7 +243,7 @@ func (m *Model) libraryEnabledLine() string {
 	if m.settings.LibraryEnabled {
 		mark = glyphChecked
 	}
-	return styleMuted.Render(i18n.F("%s Turn on with aniCLI (a)", mark))
+	return tapKey("a", styleMuted.Render(i18n.F("%s Turn on with aniCLI (a)", mark)))
 }
 
 // --- Settings rows ---

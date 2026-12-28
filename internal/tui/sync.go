@@ -337,10 +337,11 @@ func (m *Model) takeSettings(s config.Settings) {
 
 func (m *Model) viewAppSyncModal(w, h, boxW, innerW int) string {
 	lbl := func(idx int, text string) string {
+		row := tapRow(idx, syncKey(idx))
 		if m.syncFocus == idx {
-			return styleAccent.Render("› " + text)
+			return row + styleAccent.Render("› "+text)
 		}
-		return styleMuted.Render("  " + text)
+		return row + styleMuted.Render("  "+text)
 	}
 	chk := func(b bool) string {
 		if b {
@@ -385,7 +386,7 @@ func (m *Model) viewAppSyncModal(w, h, boxW, innerW int) string {
 		focusLine = 1 + 2*m.syncFocus
 	}
 
-	lines = append(lines, styleMuted.Render(i18n.F("  Automatic: %s", m.autoSyncLabel())))
+	lines = append(lines, rowsEnd+styleMuted.Render(i18n.F("  Automatic: %s", m.autoSyncLabel())))
 
 	if m.syncLoading {
 		lines = append(lines, "", styleCyan.Render(i18n.T("Syncing .tar.enc with rclone...")))

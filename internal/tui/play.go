@@ -757,7 +757,7 @@ func (m *Model) viewPlayModal(w, h, boxW, innerW int) string {
 	wrapInto(styleCyan.Render, fmt.Sprintf("%s · %s · %s", p.launcher.Label(), nItens(len(items)), playScope(sess)), 0)
 	wrapInto(styleMuted.Render, playStats(st, snap.SpeedBPS, innerW < 40), 0)
 	if sess.ShareIPSelectable() {
-		lines = append(lines, styleMuted.Render(shareIPLine(p.shareAddrs, sess.ShareIP(), innerW)))
+		lines = append(lines, tapKey("i", styleMuted.Render(shareIPLine(p.shareAddrs, sess.ShareIP(), innerW))))
 	}
 	if st.Source != "" {
 		wrapInto(styleDim.Render, st.Source, 0)
@@ -785,11 +785,12 @@ func (m *Model) viewPlayModal(w, h, boxW, innerW int) string {
 		}
 		sizeStr := transfer.FormatBytes(it.Size)
 		num := fmt.Sprintf("%0*d", numW, i+1)
+		row := tapRow(i, "enter")
 		if i == p.cur {
 			keep.first = len(lines)
 			full := fmt.Sprintf("%s %s %s · %s", markRaw, num, it.Title, sizeStr)
 			for _, wl := range wrapName(full, rowW) {
-				lines = append(lines, styleAccent.Render("┃ ")+styleRowFocused.Width(rowW).Render(wl))
+				lines = append(lines, row+styleAccent.Render("┃ ")+styleRowFocused.Width(rowW).Render(wl))
 			}
 			for ui, ul := range strings.Split(wrapHard(sess.ShareItemURL(i), rowW-2), "\n") {
 				if ui >= 3 {
@@ -802,7 +803,7 @@ func (m *Model) viewPlayModal(w, h, boxW, innerW int) string {
 		}
 		nameMax := max(8, innerW-len(sizeStr)-numW-9)
 		text := fmt.Sprintf("%s %s · %s", num, shortName(it.Title, p.likes[i], nameMax), sizeStr)
-		lines = append(lines, "  "+mark+" "+styleRowNormal.Render(truncW(text, max(8, innerW-4))))
+		lines = append(lines, row+"  "+mark+" "+styleRowNormal.Render(truncW(text, max(8, innerW-4))))
 	}
 
 	hint := i18n.T("Ent:▶ o:Just it y/Y:URL x:Stop b:✓ Esc")

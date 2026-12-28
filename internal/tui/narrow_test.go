@@ -18,6 +18,7 @@ import (
 	"anicli-tui/internal/appsync"
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/backup"
+	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/compare"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/i18n"
@@ -68,402 +69,424 @@ func cutTexts(t *testing.T, view string) []string {
 	return out
 }
 
+type narrowScreen struct {
+	name string
+	open func(m *Model)
+}
+
+// narrowScreens are windows, and tabs, with what they have to say.
+func narrowScreens(t *testing.T) []narrowScreen {
+	const anime = "Animes/Letra A/Ano"
+	peek := &archive.ArchiveIndex{Target: "g:A/Ano.tar.enc", Entries: []crypto.TarEntryMeta{{Path: "Ano/01.mkv", Size: 1 << 30}}}
+	screens := []narrowScreen{
+		{"stream", func(m *Model) { m.openStreamModal([]string{anime}, false) }},
+		{"stream list", func(m *Model) { m.openStreamModal([]string{anime, "nyaa:12", "Animes/Letra B/Bo"}, true) }},
+		{"stream replace", func(m *Model) {
+			m.openStreamModal([]string{anime}, false)
+			m.streamFocus, m.streamIfExists = 7, archive.IfExistsReplace
+		}},
+		{"download", func(m *Model) { m.openDownloadModal([]string{anime, "remote:g:A/Ano.tar.enc"}) }},
+		{"codecs", func(m *Model) { m.openSkipCodecsModal(ModalStream) }},
+		{"import", func(m *Model) { m.openImportListModal() }},
+		{"export", func(m *Model) { m.openExportListModal("todo", "/l/todo.json") }},
+		{"save list", func(m *Model) { m.openSaveListModal([]string{anime}) }},
+		{"help", func(m *Model) { m.modal = ModalHelp }},
+		{"palette", func(m *Model) { m.openPalette() }},
+		{"mal login", func(m *Model) { m.openMALLoginModal() }},
+		{"mal code", func(m *Model) {
+			m.openMALLoginModal()
+			m.malLoginStep, m.malLoginURL, m.malLoginNote = 1, "https://myanimelist.net/v1/oauth2/authorize?x=1", "Waiting for the authorisation in the browser"
+		}},
+		{"mal edit", func(m *Model) { m.malConnected = true; m.openMALEditFor(1, "Ano", 12, nil) }},
+		{"catalog filter", func(m *Model) { filterScreen(m) }},
+		{"catalog filter, genres", func(m *Model) { filterScreen(m); keys(m, "enter") }},
+		{"selection", func(m *Model) { m.selected[anime] = true; m.openSelectionModal() }},
+		{"layout", func(m *Model) { m.openLayoutEditorFrom(ModalNone, []string{anime}) }},
+		{"sync", func(m *Model) {
+			m.openAppSyncModal(false)
+			m.syncReport = &appsync.Report{RemoteTarget: "g:.anicli/sync.tar.enc", Items: []appsync.PlanItem{{Key: "settings", Action: appsync.ActionMerge, Detail: "this device's is newer than the remote's"}}}
+		}},
+		{"restore", func(m *Model) { m.openRemoteRestoreModal("g:A/Ano.tar.enc", "Ano.tar.enc", 1<<30, nil, nil, false) }},
+		{"peek", func(m *Model) { m.modal, m.peekName, m.peekIndex = ModalRemotePeek, "Ano.tar.enc", peek }},
+		{"peek error", func(m *Model) {
+			m.modal, m.peekName, m.peekErr = ModalRemotePeek, "Ano.tar.enc", "wrong password or damaged container: couldn't read the index"
+		}},
+		{"peek password", func(m *Model) {
+			m.modal, m.peekName, m.peekNeedPass, m.peekErr = ModalRemotePeek, "Ano.tar.enc", true, "Wrong password: try again with the container's password"
+		}},
+		{"peek loading", func(m *Model) { m.modal, m.peekName, m.peekLoading = ModalRemotePeek, "Ano.tar.enc", true }},
+		{"torrent loading", func(m *Model) {
+			m.modal, m.peekName, m.peekLoading, m.nyaaPeekSource = ModalRemotePeek, "Ano", true, "nyaa:12"
+		}},
+		{"mux", func(m *Model) { m.openMux(ModalNone, []string{anime}, false) }},
+		{"mux delay", func(m *Model) {
+			m.openMux(ModalNone, []string{anime}, false)
+			m.mux.src[muxAudio] = []string{"local:/home/x/Dub", "local:/home/x/Dub2"}
+			m.mux.setFocus(mfAudioDelay)
+		}},
+		{"mux review, different cut", func(m *Model) {
+			m.openMux(ModalNone, []string{anime}, false)
+			m.mux.phase = muxReview
+			m.mux.review = muxPlanView{target: "/home/x/Animes", rows: []muxRow{{
+				job: &mux.Job{}, name: "Kage/[Me] Kage no Jitsuryokusha ni Naritakute! - 02 [CRC32].mkv", ep: "S01E02", off: true,
+				from:   []string{"video: [BD] Kage - 02.mkv", "audio: [TV] Kage - 02.mkv"},
+				tracks: "video HEVC 1080p · audio jpn Opus (of the video) · audio por AAC",
+				sync:   "audio −1.25 s · subtitle same as the video (up to the change)",
+				notes:  []string{"the sync of [TV] Kage no Jitsuryokusha ni Naritakute! - 02 (1080p).mkv changes between 09:27 and 10:37 (from −1.25 s to +1.25 s): they were cut differently, and it changes again later"},
+			}, {job: &mux.Job{}, name: "Kage/[Me] K 01.mkv", ep: "S01E01", off: true}}}
+		}},
+		{"mux review, in parts", func(m *Model) {
+			m.openMux(ModalNone, []string{anime}, false)
+			m.mux.phase = muxReview
+			m.mux.review = muxPlanView{target: "/home/x/Animes", rows: []muxRow{{
+				job: &mux.Job{}, name: "Bake/[Me] Bakemonogatari - 01 [CRC32].mkv", ep: "S01E01", off: true,
+				from:   []string{"video: [BD] Bakemonogatari - 01.mkv", "audio: [gg]_Bakemonogatari_-_01_[CC0CF5D2].mkv"},
+				tracks: "video HEVC 1080p · audio por AAC → Opus · audio jpn Opus (of the video)",
+				sync:   i18n.T("same as the video") + ", " + i18n.F("%s from %s on", "+90.04 s", "04:16") + ", " + i18n.F("%s from %s on", "+83.04 s", "15:00"),
+				notes: []string{i18n.F("%s was cut differently, and is put in step part by part: %s", "[gg]_Bakemonogatari_-_01_[CC0CF5D2].mkv", i18n.F("at %s it lacks %s", "02:46", "1 min 30 s")+"; "+i18n.F("at %s it has %s more, which are cut out", "15:00", "7.0 s")),
+					i18n.T("the video's own audio plays where the source has nothing")},
+			}}}
+		}},
+		{"compare", func(m *Model) {
+			long := compareSource("nyaa:12", "[Judas] Kage no Jitsuryokusha ni Naritakute! (Season 02) [1080p][HEVC x265 10bit][Dual-Audio]", 12, 25, 87, "jpn por eng spa", "por por eng spa fre ger")
+			short := compareSource(anime, "Ano", 10, 20, 70, "jpn por", "por")
+			c := &m.compare
+			c.rows = []compareRow{{target: "nyaa:12", src: long}, {target: anime, src: short}, {target: "tosho:3", reading: true},
+				{target: "nyaa:4", src: compare.Source{Target: "nyaa:4", Label: "Bo", Err: "it took too long (a torrent without peers?)"}}}
+			c.rows[0].src.Info.DurationSec, c.rows[1].src.Info.DurationSec = 50*60, 24*60
+			c.want, c.query = 12, "Kage"
+			c.in.SetValue("Kage no Jitsuryokusha ni Naritakute! 2nd Season")
+			c.found = []compare.Found{{Target: "nyaa:5", Title: "[A] Kage S2", Site: "Nyaa", Size: 23 << 30, Seeders: 139, SeaDex: true}, {Target: "nyaa:6", Title: "[S] Kage S2 - 05", Site: "AnimeTosho", Size: 1 << 30, Seeders: 545, Loose: 12}}
+			c.warnings = []string{"AnimeTosho: the site didn't answer: it took too long (try again in a moment)"}
+			c.suggest()
+			m.modal = ModalCompare
+		}},
+		{"compare, nothing to merge", func(m *Model) {
+			m.compare.rows = []compareRow{{target: "nyaa:12", src: compareSource("nyaa:12", "Ano", 12, 25, 87, "por", "por")}, {target: anime, src: compareSource(anime, "Ano", 12, 20, 70, "por", "por")}}
+			m.compare.cur = 2
+			m.compare.searchErr = "the site didn't answer: it took too long (try again in a moment)"
+			m.modal = ModalCompare
+		}},
+		{"backup, missing", func(m *Model) { openTestBackup(t, m, backupMissing) }},
+		{"backup, partial", func(m *Model) {
+			openTestBackup(t, m, backupPartial)
+			m.backup.feed, m.backup.done, m.backup.total = &backupFeed{}, 12, 37
+		}},
+		{"backup, whole", func(m *Model) {
+			openTestBackup(t, m, backupWhole)
+			m.backup.warning = "dropbox:Animes didn't answer (rclone: exit status 1). What is on it doesn't show here."
+		}},
+		{"backup, copies", func(m *Model) { openTestBackup(t, m, backupCopies) }},
+		{"backup, upgrades", func(m *Model) { upgradesOnScreen(t, m) }},
+		{"backup, the last of the upgrades", func(m *Model) { upgradesOnScreen(t, m); _ = m.View(); keys(m, "end") }},
+		{"backup, upgrades being looked into", func(m *Model) {
+			upgradesOnScreen(t, m)
+			m.backup.ups.look = &lookingInside{}
+			m.backup.ups.look.done.Store(12)
+			m.backup.ups.look.total.Store(113)
+		}},
+		{"backup, upgrades not there yet", func(m *Model) { openTestBackup(t, m, backupUpgrades); m.cmdUpgrades() }},
+		{"backup, unread", func(m *Model) { openTestBackup(t, m, backupUnread) }},
+		{"backup, nothing set up", func(m *Model) { m.settings.DefaultRemote = ""; m.openBackup() }},
+		{"backup, no MAL", func(m *Model) {
+			openTestBackup(t, m, backupMissing)
+			m.malConnected = false
+			m.malMatched = nil
+			m.refreshBackup()
+		}},
+		{"compare, typing", func(m *Model) { m.openCompare(nil) }},
+		{"delete, looking", func(m *Model) { m.modal, m.del.stop = ModalDelete, func() {} }},
+		{"delete", func(m *Model) { deleteScreen(m, true, false) }},
+		{"delete for good", func(m *Model) { deleteScreen(m, true, false); m.del.forever = true }},
+		{"delete, some without a trash", func(m *Model) { deleteScreen(m, true, true) }},
+		{"delete, no trash", func(m *Model) { deleteScreen(m, false, false) }},
+		{"delete, local", func(m *Model) { deleteScreen(m, false, false); m.del.found.local = true }},
+		{"deleting", func(m *Model) { deleteScreen(m, true, false); m.del.total, m.del.done = 3, new(atomic.Int32) }},
+		{"delete, failed", func(m *Model) {
+			deleteScreen(m, true, false)
+			m.del.over = true
+			m.del.found.items[0].gone, m.del.found.items[1].err = true, errors.New("rclone deletefile failed: exit status 1 (googleapi: Error 403: The user does not have sufficient permissions for this file., insufficientFilePermissions)")
+		}},
+		{"move, looking", func(m *Model) { m.modal, m.move.stop = ModalMove, func() {} }},
+		{"move", func(m *Model) { moveScreen(m, bigSpace, someSpace, noSpace) }},
+		{"move, not all of it", func(m *Model) { moveScreen(m, bigSpace, someSpace); m.move.cur = 1 }},
+		{"move, no room", func(m *Model) { moveScreen(m, bigSpace, someSpace, noSpace); m.move.cur = 2 }},
+		{"move, room unknown", func(m *Model) { moveScreen(m, oddSpace); m.move.found.to[0].late = true }},
+		{"move for good", func(m *Model) { moveScreen(m, bigSpace); m.move.forever = true }},
+		{"move, nowhere to", func(m *Model) { moveScreen(m) }},
+		{"join", func(m *Model) { moveScreen(m, bigSpace, someSpace, noSpace); m.move.join = true }},
+		{"join, no room", func(m *Model) { moveScreen(m, bigSpace, someSpace, noSpace); m.move.join, m.move.cur = true, 2 }},
+		{"join, one remote", func(m *Model) { moveScreen(m, bigSpace); m.move.join = true }},
+		{"join, nothing to do", func(m *Model) { moveScreen(m); m.move.join = true }},
+		{"join, a password to type", func(m *Model) {
+			moveScreen(m, bigSpace)
+			m.move.join, m.settings.DefaultPassword = true, ""
+			m.move.found.items = []archive.Found{{Entry: archive.RemoteEntry{Name: "SG.tar.enc", RemotePath: "gdrive:Animes/Letra S/SG.tar.enc", IsArchive: true}}}
+			m.startMove(m.move.found.to[0])
+		}},
+		{"joined", func(m *Model) {
+			m.tab = TabTransfers
+			j, _ := m.addJobAt(-1, "join", "Join SG → g2", &queue.Job{}, "", "")
+			j.Done = true
+			j.Tracker.SetStage(transfer.StageDone, "Elfen_Lied.tar.enc is now a single file, of 14.2 GiB, on gdrive-second-account:Animes; the old ones are in the trash of gdrive:Animes")
+		}},
+		{"moving", func(m *Model) {
+			m.tab = TabTransfers
+			j, _ := m.addJobAt(-1, "move", "SG → g2", &queue.Job{}, "", "")
+			j.Tracker.InitFiles([]string{"Elfen_Lied.tar.enc"}, []int64{4 << 30})
+			j.Tracker.SetStage(transfer.StageMoving, "Moving Elfen_Lied.tar.enc to gdrive:Animes")
+			j.Tracker.SetActivity("Passing through here: gdrive doesn't see the backup folder of gdrive-second-account")
+			j.Tracker.SetFileBytes("Elfen_Lied.tar.enc", 1<<30, 4<<30)
+		}},
+		{"moved", func(m *Model) {
+			m.tab = TabTransfers
+			j, _ := m.addJobAt(-1, "move", "Move SG → g2", &queue.Job{}, "", "")
+			j.Done = true
+			j.Tracker.SetStage(transfer.StageDone, "3 file(s) moved to gdrive-second-account:Animes; the originals are in the trash of gdrive:Animes")
+		}},
+		{"remotes, one over its limit", func(m *Model) {
+			m.settings.DefaultRemote, m.settings.ExtraRemotes = "gdrive:Animes", []string{"dropbox:Animes"}
+			m.openRemotes()
+			m.remotes.room = map[string]remoteRoom{"gdrive:Animes": roomOf(archive.Space{Free: 14 << 30, Total: 15 << 30, Used: 1 << 30, Trashed: 2 << 20}, nil), "dropbox:Animes": roomOf(archive.Space{Total: 15 << 30, Used: 1772 << 30, Trashed: 620 << 30}, nil)}
+		}},
+		{"inspect torrent", func(m *Model) { m.modal, m.inspectLoading, m.inspectTarget = ModalInspect, true, "nyaa:12" }},
+		{"play", func(m *Model) { m.modal = ModalPlay }},
+		{"remotes", func(m *Model) {
+			m.settings.DefaultRemote, m.settings.ExtraRemotes = "gdrive:Animes", []string{"gdrive-second-account:Animes"}
+			m.openRemotes()
+			m.remotes.room = map[string]remoteRoom{"gdrive:Animes": {said: "1,20 GiB free of 15,00 GiB"}, "gdrive-second-account:Animes": {said: "the free space is unknown"}}
+		}},
+		{"remotes adding", func(m *Model) { m.openRemotes(); keys(m, "a") }},
+		{"no remotes", func(m *Model) { m.openRemotes() }},
+		{"remotes adding, some to choose", func(m *Model) { m.openRemotes(); keys(m, "a"); someRemotes(m, "") }},
+		{"a remote among the settings", func(m *Model) { m.editSetting("default_remote"); someRemotes(m, "") }},
+		{"one chosen among the settings", func(m *Model) { m.editSetting("temp_remote"); someRemotes(m, ""); keys(m, "down", "down") }},
+		{"no other remote", func(m *Model) { m.editSetting("second_copy"); m.rcloneHas = rcloneRemotes{looked: true} }},
+		{"no rclone", func(m *Model) {
+			m.editSetting("sync_remote")
+			someRemotes(m, "`rclone` wasn't found in PATH: install rclone first")
+		}},
+		{"remotes, one with doubts", func(m *Model) {
+			m.settings.DefaultRemote, m.settings.ExtraRemotes = "gdrive:Animes", []string{"gdrive-second-account:Animes"}
+			m.openRemotes()
+			m.openRemotesAt(1)
+			m.remotes.doubts = map[string]string{"gdrive-second-account:Animes": "gdrive-second-account seems to be on the same account as gdrive:Animes: their space doesn't add up. To use another account, take it off the backup and make one more"}
+		}},
+		{"remotes, one that rclone doesn't know", func(m *Model) {
+			m.settings.DefaultRemote, m.settings.ExtraRemotes = "gdrive:Animes", []string{"gdrive-second-account:Animes"}
+			m.openRemotes()
+			m.remotes.room = map[string]remoteRoom{"gdrive:Animes": {said: "1,20 GiB free of 15,00 GiB"}, "gdrive-second-account:Animes": {missing: true}}
+		}},
+		{"new drive, looking", func(m *Model) { m.openNewRemote("") }},
+		{"new drive", func(m *Model) { newDriveScreen(m) }},
+		{"new drive, a client", func(m *Model) { newDriveScreen(m); keys(m, "down", "down") }},
+		{"new drive, rclone's client", func(m *Model) { newDriveScreen(m); keys(m, "down", "down", "left") }},
+		{"new drive, a typed client", func(m *Model) { newDriveScreen(m); keys(m, "down", "down", "right", "right", "down") }},
+		{"new drive, the button", func(m *Model) { newDriveScreen(m); keys(m, "down", "down", "down") }},
+		{"new drive, with an error", func(m *Model) {
+			newDriveScreen(m)
+			m.newRemote.err = "that client is of the type Web, and Google wouldn't return to rclone: make one of the type Desktop app, or let it return to http://127.0.0.1:53682/ and download the file again"
+		}},
+		{"new drive, asking", func(m *Model) { newDriveScreen(m); m.newRemote.looked = false }},
+		{"new drive, the link", func(m *Model) { signInScreen(m) }},
+		{"new drive, an address pasted", func(m *Model) {
+			signInScreen(m)
+			keys(m, "enter")
+			m.newRemote.in[nrPaste].SetValue("http://127.0.0.1:53682/?state=1234567890&code=4%2F0AbCdEfGhIjKlMnOpQrStUvWxYz")
+			m.newRemote.err = "that isn't the address where the browser ended, which begins with http://127.0.0.1:53682/"
+		}},
+		{"new drive, being made", func(m *Model) {
+			newDriveScreen(m)
+			m.newRemote.of.Name, m.newRemote.making = "gdrive-second-account", true
+		}},
+		{"trash", func(m *Model) { trashScreen(m) }},
+		{"trash, all told", func(m *Model) { trashScreen(m); m.trash.found.stage = trashTold }},
+		{"trash, before the backup", func(m *Model) {
+			trashScreen(m)
+			m.trash.found.stage = trashWaits
+			m.backup.done, m.backup.total = 3, 34
+			m.backup.inv = &backup.Inventory{Containers: []backup.Container{{Name: "The_Eminence_in_Shadow_2nd.tar.enc", Found: 120}}}
+		}},
+		{"trash, not compared", func(m *Model) {
+			trashScreen(m)
+			f := m.trash.found
+			f.stage, f.unread, f.trash.Crypt, f.trash.Whole = trashTold, "I don't know whether the backup has what is in these containers. Couldn't read the backup: it took too long", true, false
+			f.fates.Store(nil)
+		}},
+		{"trash, asked again", func(m *Model) { trashScreen(m); m.askEmptyTrash() }},
+		{"trash being emptied", func(m *Model) { trashScreen(m); m.trash.going = "Emptying…" }},
+		{"trash, one in focus", func(m *Model) { trashScreen(m); m.trash.cur, m.trash.follow = "c", true }},
+		{"trash, marked", func(m *Model) {
+			trashScreen(m)
+			_ = m.View()
+			m.markKept()
+			m.trash.cur, m.trash.follow, m.trash.button = "d", true, "x"
+		}},
+		{"trash, looking how to restore", func(m *Model) { trashScreen(m); m.trash.cur = "a"; m.askUntrash() }},
+		{"trash, asked to restore", func(m *Model) { untrashScreen(m) }},
+		{"trash, asked to restore, the end", func(m *Model) { untrashScreen(m); _ = m.View(); keys(m, "end") }},
+		{"trash, asked to delete some", func(m *Model) {
+			trashScreen(m)
+			m.trash.marked = map[string]bool{"a": true, "b": true, "e": true, "g": true}
+			m.askTrashDelete()
+		}},
+		{"trash, asked to delete some, the end", func(m *Model) {
+			trashScreen(m)
+			m.trash.marked = map[string]bool{"a": true, "b": true, "e": true, "g": true}
+			m.askTrashDelete()
+			_ = m.View()
+			keys(m, "end")
+		}},
+		{"trash, not all restored", func(m *Model) {
+			trashScreen(m)
+			m.trash.note = "Couldn't restore. " + m.trash.found.containers[0].Name + ": Google answered: The user does not have sufficient permissions for this file"
+		}},
+		{"trash that changed", func(m *Model) {
+			trashScreen(m)
+			m.trash.failed = "Couldn't empty it: " + archive.ErrChanged.Error()
+		}},
+		{"trash, not there", func(m *Model) { trashScreen(m); m.trash.found = &trashFound{err: archive.ErrNoTrash} }},
+		{"trash, empty", func(m *Model) { trashScreen(m); m.trash.found = new(trashFound) }},
+		{"trash, being listed", func(m *Model) { trashScreen(m); m.trash.found = nil }},
+		{"remotes, one just emptied", func(m *Model) {
+			m.settings.DefaultRemote = "gdrive:Animes"
+			m.openRemotes()
+			m.remotes.room = map[string]remoteRoom{"gdrive:Animes": roomOf(archive.Space{Total: 15 << 30, Used: 1772 << 30, Trashed: 620 << 30}, nil)}
+			m.remotes.emptied = map[string]time.Time{"gdrive:Animes": time.Now()}
+		}},
+		{"watching", func(m *Model) {
+			m.watch = newWatch(t, nil)
+			m.watch.Put(watch.Episode{Anime: "Kage no Jitsuryokusha ni Naritakute! 2nd Season", Rel: "S2/ep05.mkv", Season: 2, Number: "5", Watched: true})
+			m.watch.Put(watch.Episode{Anime: "Ano", Rel: "OVA/ova1.mkv", Number: "1", Kind: "ova", Duration: 1500, Position: 700, At: time.Now().Add(-26 * time.Hour)})
+			m.malConnected = false
+			m.openWatch()
+		}},
+		{"watching, one looked up", func(m *Model) {
+			m.watch = newWatch(t, nil)
+			m.watch.Put(watch.Episode{Anime: "Kage no Jitsuryokusha ni Naritakute! 2nd Season", Rel: "ep05.mkv", Number: "5", Target: "Animes/Letra K/Kage/ep05.mkv", Dir: "Animes/Letra K/Kage", Watched: true})
+			m.openWatch()
+			m.watchUI.rows[0].props = []watch.Proposal{{Node: mal.AnimeNode{Title: "Kage no Jitsuryokusha ni Naritakute! 2nd Season", NumEpisodes: 12}, InList: true, From: 4, To: 5}}
+			m.watchedNext(m.watchUI.rows[0].c)
+			m.watchedNext(m.watchUI.rows[0].c)
+		}},
+		{"watching, no password", func(m *Model) {
+			m.watch = newWatch(t, nil)
+			m.watch.Put(watch.Episode{Anime: "Ano", Rel: "ep05.mkv", Number: "5", Target: "remote:g:A/Ano.tar.enc|Ano/ep05.mkv", Dir: "remote:g:A/Ano.tar.enc|Ano", Watched: true})
+			m.openWatch()
+			m.watchedNext(m.watchUI.rows[0].c)
+		}},
+		{"watching, on another device", func(m *Model) {
+			m.watch = newWatch(t, nil)
+			m.watch.Put(watch.Episode{Anime: "Kage no Jitsuryokusha ni Naritakute! 2nd Season", Rel: "ep05.mkv", Number: "5", Target: "/home/other/Kage/ep05.mkv", Dir: "/home/other/Kage", Watched: true})
+			m.openWatch()
+			keys(m, "enter")
+		}},
+		{"sync", func(m *Model) { m.openAppSyncModal(false) }},
+		{"sync of nothing", func(m *Model) {
+			m.settings.SyncRemote, m.settings.DefaultPassword = "gdrive:AnitsuSync", "password"
+			m.openAppSyncModal(false)
+			m.syncLists, m.syncSettings, m.syncSessions, m.syncWatched, m.syncReleases, m.syncStats = false, false, false, false, false, false
+			keys(m, "enter")
+		}},
+		{"watching, nothing to take back", func(m *Model) {
+			m.watch = newWatch(t, nil)
+			m.watch.Put(watch.Episode{Anime: "Kage no Jitsuryokusha ni Naritakute! 2nd Season", Rel: "ep05.mkv", Number: "5", Duration: 1440, Position: 700})
+			m.openWatch()
+			m.unwatchLast(m.watchUI.rows[0].c)
+		}},
+		{"container, one watched", func(m *Model) {
+			m.watch = newWatch(t, nil)
+			m.modal, m.peekName, m.peekTarget, m.peekIndex = ModalRemotePeek, "Ano.tar.enc", peek.Target, peek
+			m.rebuildPeekRows()
+			keys(m, "enter", "b")
+		}},
+		{"b on a folder", func(m *Model) { m.toggleWatched([]listedFile{{}}, 0, nil) }},
+		{"queue password", func(m *Model) {
+			m.openQueuePass([]*TransferJob{{Label: "↑ Stream Kage no Jitsuryokusha ni Naritakute! 2nd Season"}})
+		}},
+		{"transfer tried again", func(m *Model) {
+			m.tab = TabTransfers
+			j, _ := m.addJobAt(-1, "stream", "↑ Stream Kage S2", &queue.Job{Attempts: 2, Retry: true}, "", "")
+			j.Tracker.SetError(errors.New("rclone rcat failed: exit status 1 (googleapi: Error 503: Backend Error, backendError)"))
+			j.retryAt = time.Now().Add(4 * time.Minute)
+			l, _ := m.addJobAt(-1, "download", "↓ Sousou no Frieren", &queue.Job{}, "", "")
+			l.left = true
+			l.Tracker.SetStage(transfer.StageIdle, "Left from last time · failed: wrong password or corrupted file")
+		}},
+		{"watching, nothing yet", func(m *Model) {
+			m.watch = newWatch(t, nil)
+			m.openWatch()
+		}},
+		{"remote warning", func(m *Model) {
+			m.tab, m.settings.DefaultRemote, m.remoteDir = TabRemote, "gdrive:Animes", "gdrive:Animes"
+			m.remoteWarn = "gdrive2:Animes didn't answer: it took too long"
+		}},
+		{"library off", func(m *Model) { m.openLibrary() }},
+		{"library error", func(m *Model) {
+			m.openLibrary()
+			m.library.err = "port 8730 is taken: the library is on in another anicli window, or another program uses that port (library_port changes it)"
+		}},
+		{"library on", func(m *Model) {
+			testLibrary(t, m)
+			m.openLibrary()
+			m.startLibrary()
+		}},
+		{"inspect loading", func(m *Model) { m.modal, m.inspectLoading, m.inspectTarget = ModalInspect, true, "Ano/01.mkv" }},
+		{"size loading", func(m *Model) { m.modal, m.sizeLoading = ModalSize, true }},
+		{"cover", func(m *Model) { m.modal = ModalCover }},
+		{"toast", func(m *Model) {
+			m.setToast("Couldn't save the list: no permission to write to /home/x/lists/todo.json", true)
+		}},
+		{"nyaa error", func(m *Model) {
+			m.tab, m.searchSource, m.nyaaErr = TabSearch, searchNyaa, "the site didn't answer: it took too long (try again in a moment)"
+		}},
+		{"nyaa empty", func(m *Model) { m.tab, m.searchSource = TabSearch, searchNyaa }},
+		{"tosho error", func(m *Model) {
+			m.tab, m.searchSource, m.tosho.err = TabSearch, searchTosho, "AnimeTosho didn't answer: it took too long (try again)"
+		}},
+		{"tosho empty", func(m *Model) { m.tab, m.searchSource = TabSearch, searchTosho }},
+		{"login", func(m *Model) { m.loggedIn, m.loginCur = false, 2 }},
+		{"login link", func(m *Model) {
+			m.loggedIn, m.loginURL, m.loginNote = false, "https://discord.com/oauth2/authorize?client_id=1", "Open the link on any device and paste the answer here"
+		}},
+		{"local error", func(m *Model) {
+			m.tab, m.localErr = TabLocal, "open /home/x/animes: permission denied for lack of access"
+		}},
+	}
+	for tab := TabBrowser; tab <= TabSettings; tab++ {
+		screens = append(screens, narrowScreen{fmt.Sprintf("empty tab %d", tab), func(m *Model) { m.tab = tab }})
+	}
+	return screens
+}
+
+// filterScreen opens the filters of a small catalog.
+func filterScreen(m *Model) {
+	year := int64(2009)
+	m.Update(msgCatalogLoaded{entries: []catalog.Entry{
+		{ID: 3, Name: "K-On", Path: "Animes/Letra K", Title: "K-On!", Year: &year, Type: "TV", Genres: []string{"Comedy", "School"}, Studios: []string{"Kyoto Animation"}},
+		{ID: 4, Name: "Air", Path: "Animes/Letra A", Title: "Air", Year: &year, Type: "TV", Genres: []string{"Drama", "Romance"}, Studios: []string{"Kyoto Animation"}},
+	}})
+	m.tab = TabCatalog
+	keys(m, "f")
+}
+
+// draw opens the screen on a terminal of w by h.
+func (s narrowScreen) draw(t *testing.T, w, h int) *Model {
+	m := muxTestModel(t, w, h)
+	m.settings.DownloadDir, m.settings.TempDir = "/home/x/Animes", "/home/x/tmp"
+	s.open(m)
+	return m
+}
+
 // On a phone, messages, hints and labels go on to the next line instead of
 // losing their end. Only names in lists are shortened: the panel under the
 // list has them whole.
 func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 	inEveryLanguage(t, func(t *testing.T) {
-		const anime = "Animes/Letra A/Ano"
-		peek := &archive.ArchiveIndex{Target: "g:A/Ano.tar.enc", Entries: []crypto.TarEntryMeta{{Path: "Ano/01.mkv", Size: 1 << 30}}}
-		screens := []struct {
-			name string
-			open func(m *Model)
-		}{
-			{"stream", func(m *Model) { m.openStreamModal([]string{anime}, false) }},
-			{"stream list", func(m *Model) { m.openStreamModal([]string{anime, "nyaa:12", "Animes/Letra B/Bo"}, true) }},
-			{"stream replace", func(m *Model) {
-				m.openStreamModal([]string{anime}, false)
-				m.streamFocus, m.streamIfExists = 7, archive.IfExistsReplace
-			}},
-			{"download", func(m *Model) { m.openDownloadModal([]string{anime, "remote:g:A/Ano.tar.enc"}) }},
-			{"codecs", func(m *Model) { m.openSkipCodecsModal(ModalStream) }},
-			{"import", func(m *Model) { m.openImportListModal() }},
-			{"export", func(m *Model) { m.openExportListModal("todo", "/l/todo.json") }},
-			{"save list", func(m *Model) { m.openSaveListModal([]string{anime}) }},
-			{"help", func(m *Model) { m.modal = ModalHelp }},
-			{"palette", func(m *Model) { m.openPalette() }},
-			{"mal login", func(m *Model) { m.openMALLoginModal() }},
-			{"mal code", func(m *Model) {
-				m.openMALLoginModal()
-				m.malLoginStep, m.malLoginURL, m.malLoginNote = 1, "https://myanimelist.net/v1/oauth2/authorize?x=1", "Waiting for the authorisation in the browser"
-			}},
-			{"mal edit", func(m *Model) { m.openMALEditFor(1, "Ano", 12, nil) }},
-			{"selection", func(m *Model) { m.selected[anime] = true; m.openSelectionModal() }},
-			{"layout", func(m *Model) { m.openLayoutEditorFrom(ModalNone, []string{anime}) }},
-			{"sync", func(m *Model) {
-				m.openAppSyncModal(false)
-				m.syncReport = &appsync.Report{RemoteTarget: "g:.anicli/sync.tar.enc", Items: []appsync.PlanItem{{Key: "settings", Action: appsync.ActionMerge, Detail: "this device's is newer than the remote's"}}}
-			}},
-			{"restore", func(m *Model) { m.openRemoteRestoreModal("g:A/Ano.tar.enc", "Ano.tar.enc", 1<<30, nil, nil, false) }},
-			{"peek", func(m *Model) { m.modal, m.peekName, m.peekIndex = ModalRemotePeek, "Ano.tar.enc", peek }},
-			{"peek error", func(m *Model) {
-				m.modal, m.peekName, m.peekErr = ModalRemotePeek, "Ano.tar.enc", "wrong password or damaged container: couldn't read the index"
-			}},
-			{"peek password", func(m *Model) {
-				m.modal, m.peekName, m.peekNeedPass, m.peekErr = ModalRemotePeek, "Ano.tar.enc", true, "Wrong password: try again with the container's password"
-			}},
-			{"peek loading", func(m *Model) { m.modal, m.peekName, m.peekLoading = ModalRemotePeek, "Ano.tar.enc", true }},
-			{"torrent loading", func(m *Model) {
-				m.modal, m.peekName, m.peekLoading, m.nyaaPeekSource = ModalRemotePeek, "Ano", true, "nyaa:12"
-			}},
-			{"mux", func(m *Model) { m.openMux(ModalNone, []string{anime}, false) }},
-			{"mux delay", func(m *Model) {
-				m.openMux(ModalNone, []string{anime}, false)
-				m.mux.src[muxAudio] = []string{"local:/home/x/Dub", "local:/home/x/Dub2"}
-				m.mux.setFocus(mfAudioDelay)
-			}},
-			{"mux review, different cut", func(m *Model) {
-				m.openMux(ModalNone, []string{anime}, false)
-				m.mux.phase = muxReview
-				m.mux.review = muxPlanView{target: "/home/x/Animes", rows: []muxRow{{
-					job: &mux.Job{}, name: "Kage/[Me] Kage no Jitsuryokusha ni Naritakute! - 02 [CRC32].mkv", ep: "S01E02", off: true,
-					from:   []string{"video: [BD] Kage - 02.mkv", "audio: [TV] Kage - 02.mkv"},
-					tracks: "video HEVC 1080p · audio jpn Opus (of the video) · audio por AAC",
-					sync:   "audio −1.25 s · subtitle same as the video (up to the change)",
-					notes:  []string{"the sync of [TV] Kage no Jitsuryokusha ni Naritakute! - 02 (1080p).mkv changes between 09:27 and 10:37 (from −1.25 s to +1.25 s): they were cut differently, and it changes again later"},
-				}, {job: &mux.Job{}, name: "Kage/[Me] K 01.mkv", ep: "S01E01", off: true}}}
-			}},
-			{"mux review, in parts", func(m *Model) {
-				m.openMux(ModalNone, []string{anime}, false)
-				m.mux.phase = muxReview
-				m.mux.review = muxPlanView{target: "/home/x/Animes", rows: []muxRow{{
-					job: &mux.Job{}, name: "Bake/[Me] Bakemonogatari - 01 [CRC32].mkv", ep: "S01E01", off: true,
-					from:   []string{"video: [BD] Bakemonogatari - 01.mkv", "audio: [gg]_Bakemonogatari_-_01_[CC0CF5D2].mkv"},
-					tracks: "video HEVC 1080p · audio por AAC → Opus · audio jpn Opus (of the video)",
-					sync:   i18n.T("same as the video") + ", " + i18n.F("%s from %s on", "+90.04 s", "04:16") + ", " + i18n.F("%s from %s on", "+83.04 s", "15:00"),
-					notes: []string{i18n.F("%s was cut differently, and is put in step part by part: %s", "[gg]_Bakemonogatari_-_01_[CC0CF5D2].mkv", i18n.F("at %s it lacks %s", "02:46", "1 min 30 s")+"; "+i18n.F("at %s it has %s more, which are cut out", "15:00", "7.0 s")),
-						i18n.T("the video's own audio plays where the source has nothing")},
-				}}}
-			}},
-			{"compare", func(m *Model) {
-				long := compareSource("nyaa:12", "[Judas] Kage no Jitsuryokusha ni Naritakute! (Season 02) [1080p][HEVC x265 10bit][Dual-Audio]", 12, 25, 87, "jpn por eng spa", "por por eng spa fre ger")
-				short := compareSource(anime, "Ano", 10, 20, 70, "jpn por", "por")
-				c := &m.compare
-				c.rows = []compareRow{{target: "nyaa:12", src: long}, {target: anime, src: short}, {target: "tosho:3", reading: true},
-					{target: "nyaa:4", src: compare.Source{Target: "nyaa:4", Label: "Bo", Err: "it took too long (a torrent without peers?)"}}}
-				c.rows[0].src.Info.DurationSec, c.rows[1].src.Info.DurationSec = 50*60, 24*60
-				c.want, c.query = 12, "Kage"
-				c.in.SetValue("Kage no Jitsuryokusha ni Naritakute! 2nd Season")
-				c.found = []compare.Found{{Target: "nyaa:5", Title: "[A] Kage S2", Site: "Nyaa", Size: 23 << 30, Seeders: 139, SeaDex: true}, {Target: "nyaa:6", Title: "[S] Kage S2 - 05", Site: "AnimeTosho", Size: 1 << 30, Seeders: 545, Loose: 12}}
-				c.warnings = []string{"AnimeTosho: the site didn't answer: it took too long (try again in a moment)"}
-				c.suggest()
-				m.modal = ModalCompare
-			}},
-			{"compare, nothing to merge", func(m *Model) {
-				m.compare.rows = []compareRow{{target: "nyaa:12", src: compareSource("nyaa:12", "Ano", 12, 25, 87, "por", "por")}, {target: anime, src: compareSource(anime, "Ano", 12, 20, 70, "por", "por")}}
-				m.compare.cur = 2
-				m.compare.searchErr = "the site didn't answer: it took too long (try again in a moment)"
-				m.modal = ModalCompare
-			}},
-			{"backup, missing", func(m *Model) { openTestBackup(t, m, backupMissing) }},
-			{"backup, partial", func(m *Model) {
-				openTestBackup(t, m, backupPartial)
-				m.backup.feed, m.backup.done, m.backup.total = &backupFeed{}, 12, 37
-			}},
-			{"backup, whole", func(m *Model) {
-				openTestBackup(t, m, backupWhole)
-				m.backup.warning = "dropbox:Animes didn't answer (rclone: exit status 1). What is on it doesn't show here."
-			}},
-			{"backup, copies", func(m *Model) { openTestBackup(t, m, backupCopies) }},
-			{"backup, upgrades", func(m *Model) { upgradesOnScreen(t, m) }},
-			{"backup, the last of the upgrades", func(m *Model) { upgradesOnScreen(t, m); _ = m.View(); keys(m, "end") }},
-			{"backup, upgrades being looked into", func(m *Model) {
-				upgradesOnScreen(t, m)
-				m.backup.ups.look = &lookingInside{}
-				m.backup.ups.look.done.Store(12)
-				m.backup.ups.look.total.Store(113)
-			}},
-			{"backup, upgrades not there yet", func(m *Model) { openTestBackup(t, m, backupUpgrades); m.cmdUpgrades() }},
-			{"backup, unread", func(m *Model) { openTestBackup(t, m, backupUnread) }},
-			{"backup, nothing set up", func(m *Model) { m.settings.DefaultRemote = ""; m.openBackup() }},
-			{"backup, no MAL", func(m *Model) {
-				openTestBackup(t, m, backupMissing)
-				m.malConnected = false
-				m.malMatched = nil
-				m.refreshBackup()
-			}},
-			{"compare, typing", func(m *Model) { m.openCompare(nil) }},
-			{"delete, looking", func(m *Model) { m.modal, m.del.stop = ModalDelete, func() {} }},
-			{"delete", func(m *Model) { deleteScreen(m, true, false) }},
-			{"delete for good", func(m *Model) { deleteScreen(m, true, false); m.del.forever = true }},
-			{"delete, some without a trash", func(m *Model) { deleteScreen(m, true, true) }},
-			{"delete, no trash", func(m *Model) { deleteScreen(m, false, false) }},
-			{"delete, local", func(m *Model) { deleteScreen(m, false, false); m.del.found.local = true }},
-			{"deleting", func(m *Model) { deleteScreen(m, true, false); m.del.total, m.del.done = 3, new(atomic.Int32) }},
-			{"delete, failed", func(m *Model) {
-				deleteScreen(m, true, false)
-				m.del.over = true
-				m.del.found.items[0].gone, m.del.found.items[1].err = true, errors.New("rclone deletefile failed: exit status 1 (googleapi: Error 403: The user does not have sufficient permissions for this file., insufficientFilePermissions)")
-			}},
-			{"move, looking", func(m *Model) { m.modal, m.move.stop = ModalMove, func() {} }},
-			{"move", func(m *Model) { moveScreen(m, bigSpace, someSpace, noSpace) }},
-			{"move, not all of it", func(m *Model) { moveScreen(m, bigSpace, someSpace); m.move.cur = 1 }},
-			{"move, no room", func(m *Model) { moveScreen(m, bigSpace, someSpace, noSpace); m.move.cur = 2 }},
-			{"move, room unknown", func(m *Model) { moveScreen(m, oddSpace); m.move.found.to[0].late = true }},
-			{"move for good", func(m *Model) { moveScreen(m, bigSpace); m.move.forever = true }},
-			{"move, nowhere to", func(m *Model) { moveScreen(m) }},
-			{"join", func(m *Model) { moveScreen(m, bigSpace, someSpace, noSpace); m.move.join = true }},
-			{"join, no room", func(m *Model) { moveScreen(m, bigSpace, someSpace, noSpace); m.move.join, m.move.cur = true, 2 }},
-			{"join, one remote", func(m *Model) { moveScreen(m, bigSpace); m.move.join = true }},
-			{"join, nothing to do", func(m *Model) { moveScreen(m); m.move.join = true }},
-			{"join, a password to type", func(m *Model) {
-				moveScreen(m, bigSpace)
-				m.move.join, m.settings.DefaultPassword = true, ""
-				m.move.found.items = []archive.Found{{Entry: archive.RemoteEntry{Name: "SG.tar.enc", RemotePath: "gdrive:Animes/Letra S/SG.tar.enc", IsArchive: true}}}
-				m.startMove(m.move.found.to[0])
-			}},
-			{"joined", func(m *Model) {
-				m.tab = TabTransfers
-				j, _ := m.addJobAt(-1, "join", "Join SG → g2", &queue.Job{}, "", "")
-				j.Done = true
-				j.Tracker.SetStage(transfer.StageDone, "Elfen_Lied.tar.enc is now a single file, of 14.2 GiB, on gdrive-second-account:Animes; the old ones are in the trash of gdrive:Animes")
-			}},
-			{"moving", func(m *Model) {
-				m.tab = TabTransfers
-				j, _ := m.addJobAt(-1, "move", "SG → g2", &queue.Job{}, "", "")
-				j.Tracker.InitFiles([]string{"Elfen_Lied.tar.enc"}, []int64{4 << 30})
-				j.Tracker.SetStage(transfer.StageMoving, "Moving Elfen_Lied.tar.enc to gdrive:Animes")
-				j.Tracker.SetActivity("Passing through here: gdrive doesn't see the backup folder of gdrive-second-account")
-				j.Tracker.SetFileBytes("Elfen_Lied.tar.enc", 1<<30, 4<<30)
-			}},
-			{"moved", func(m *Model) {
-				m.tab = TabTransfers
-				j, _ := m.addJobAt(-1, "move", "Move SG → g2", &queue.Job{}, "", "")
-				j.Done = true
-				j.Tracker.SetStage(transfer.StageDone, "3 file(s) moved to gdrive-second-account:Animes; the originals are in the trash of gdrive:Animes")
-			}},
-			{"remotes, one over its limit", func(m *Model) {
-				m.settings.DefaultRemote, m.settings.ExtraRemotes = "gdrive:Animes", []string{"dropbox:Animes"}
-				m.openRemotes()
-				m.remotes.room = map[string]remoteRoom{"gdrive:Animes": roomOf(archive.Space{Free: 14 << 30, Total: 15 << 30, Used: 1 << 30, Trashed: 2 << 20}, nil), "dropbox:Animes": roomOf(archive.Space{Total: 15 << 30, Used: 1772 << 30, Trashed: 620 << 30}, nil)}
-			}},
-			{"inspect torrent", func(m *Model) { m.modal, m.inspectLoading, m.inspectTarget = ModalInspect, true, "nyaa:12" }},
-			{"play", func(m *Model) { m.modal = ModalPlay }},
-			{"remotes", func(m *Model) {
-				m.settings.DefaultRemote, m.settings.ExtraRemotes = "gdrive:Animes", []string{"gdrive-second-account:Animes"}
-				m.openRemotes()
-				m.remotes.room = map[string]remoteRoom{"gdrive:Animes": {said: "1,20 GiB free of 15,00 GiB"}, "gdrive-second-account:Animes": {said: "the free space is unknown"}}
-			}},
-			{"remotes adding", func(m *Model) { m.openRemotes(); keys(m, "a") }},
-			{"no remotes", func(m *Model) { m.openRemotes() }},
-			{"remotes adding, some to choose", func(m *Model) { m.openRemotes(); keys(m, "a"); someRemotes(m, "") }},
-			{"a remote among the settings", func(m *Model) { m.editSetting("default_remote"); someRemotes(m, "") }},
-			{"one chosen among the settings", func(m *Model) { m.editSetting("temp_remote"); someRemotes(m, ""); keys(m, "down", "down") }},
-			{"no other remote", func(m *Model) { m.editSetting("second_copy"); m.rcloneHas = rcloneRemotes{looked: true} }},
-			{"no rclone", func(m *Model) {
-				m.editSetting("sync_remote")
-				someRemotes(m, "`rclone` wasn't found in PATH: install rclone first")
-			}},
-			{"remotes, one with doubts", func(m *Model) {
-				m.settings.DefaultRemote, m.settings.ExtraRemotes = "gdrive:Animes", []string{"gdrive-second-account:Animes"}
-				m.openRemotes()
-				m.openRemotesAt(1)
-				m.remotes.doubts = map[string]string{"gdrive-second-account:Animes": "gdrive-second-account seems to be on the same account as gdrive:Animes: their space doesn't add up. To use another account, take it off the backup and make one more"}
-			}},
-			{"remotes, one that rclone doesn't know", func(m *Model) {
-				m.settings.DefaultRemote, m.settings.ExtraRemotes = "gdrive:Animes", []string{"gdrive-second-account:Animes"}
-				m.openRemotes()
-				m.remotes.room = map[string]remoteRoom{"gdrive:Animes": {said: "1,20 GiB free of 15,00 GiB"}, "gdrive-second-account:Animes": {missing: true}}
-			}},
-			{"new drive, looking", func(m *Model) { m.openNewRemote("") }},
-			{"new drive", func(m *Model) { newDriveScreen(m) }},
-			{"new drive, a client", func(m *Model) { newDriveScreen(m); keys(m, "down", "down") }},
-			{"new drive, rclone's client", func(m *Model) { newDriveScreen(m); keys(m, "down", "down", "left") }},
-			{"new drive, a typed client", func(m *Model) { newDriveScreen(m); keys(m, "down", "down", "right", "right", "down") }},
-			{"new drive, the button", func(m *Model) { newDriveScreen(m); keys(m, "down", "down", "down") }},
-			{"new drive, with an error", func(m *Model) {
-				newDriveScreen(m)
-				m.newRemote.err = "that client is of the type Web, and Google wouldn't return to rclone: make one of the type Desktop app, or let it return to http://127.0.0.1:53682/ and download the file again"
-			}},
-			{"new drive, asking", func(m *Model) { newDriveScreen(m); m.newRemote.looked = false }},
-			{"new drive, the link", func(m *Model) { signInScreen(m) }},
-			{"new drive, an address pasted", func(m *Model) {
-				signInScreen(m)
-				keys(m, "enter")
-				m.newRemote.in[nrPaste].SetValue("http://127.0.0.1:53682/?state=1234567890&code=4%2F0AbCdEfGhIjKlMnOpQrStUvWxYz")
-				m.newRemote.err = "that isn't the address where the browser ended, which begins with http://127.0.0.1:53682/"
-			}},
-			{"new drive, being made", func(m *Model) {
-				newDriveScreen(m)
-				m.newRemote.of.Name, m.newRemote.making = "gdrive-second-account", true
-			}},
-			{"trash", func(m *Model) { trashScreen(m) }},
-			{"trash, all told", func(m *Model) { trashScreen(m); m.trash.found.stage = trashTold }},
-			{"trash, before the backup", func(m *Model) {
-				trashScreen(m)
-				m.trash.found.stage = trashWaits
-				m.backup.done, m.backup.total = 3, 34
-				m.backup.inv = &backup.Inventory{Containers: []backup.Container{{Name: "The_Eminence_in_Shadow_2nd.tar.enc", Found: 120}}}
-			}},
-			{"trash, not compared", func(m *Model) {
-				trashScreen(m)
-				f := m.trash.found
-				f.stage, f.unread, f.trash.Crypt, f.trash.Whole = trashTold, "I don't know whether the backup has what is in these containers. Couldn't read the backup: it took too long", true, false
-				f.fates.Store(nil)
-			}},
-			{"trash, asked again", func(m *Model) { trashScreen(m); m.askEmptyTrash() }},
-			{"trash being emptied", func(m *Model) { trashScreen(m); m.trash.going = "Emptying…" }},
-			{"trash, one in focus", func(m *Model) { trashScreen(m); m.trash.cur, m.trash.follow = "c", true }},
-			{"trash, marked", func(m *Model) {
-				trashScreen(m)
-				_ = m.View()
-				m.markKept()
-				m.trash.cur, m.trash.follow, m.trash.button = "d", true, "x"
-			}},
-			{"trash, looking how to restore", func(m *Model) { trashScreen(m); m.trash.cur = "a"; m.askUntrash() }},
-			{"trash, asked to restore", func(m *Model) { untrashScreen(m) }},
-			{"trash, asked to restore, the end", func(m *Model) { untrashScreen(m); _ = m.View(); keys(m, "end") }},
-			{"trash, asked to delete some", func(m *Model) {
-				trashScreen(m)
-				m.trash.marked = map[string]bool{"a": true, "b": true, "e": true, "g": true}
-				m.askTrashDelete()
-			}},
-			{"trash, asked to delete some, the end", func(m *Model) {
-				trashScreen(m)
-				m.trash.marked = map[string]bool{"a": true, "b": true, "e": true, "g": true}
-				m.askTrashDelete()
-				_ = m.View()
-				keys(m, "end")
-			}},
-			{"trash, not all restored", func(m *Model) {
-				trashScreen(m)
-				m.trash.note = "Couldn't restore. " + m.trash.found.containers[0].Name + ": Google answered: The user does not have sufficient permissions for this file"
-			}},
-			{"trash that changed", func(m *Model) {
-				trashScreen(m)
-				m.trash.failed = "Couldn't empty it: " + archive.ErrChanged.Error()
-			}},
-			{"trash, not there", func(m *Model) { trashScreen(m); m.trash.found = &trashFound{err: archive.ErrNoTrash} }},
-			{"trash, empty", func(m *Model) { trashScreen(m); m.trash.found = new(trashFound) }},
-			{"trash, being listed", func(m *Model) { trashScreen(m); m.trash.found = nil }},
-			{"remotes, one just emptied", func(m *Model) {
-				m.settings.DefaultRemote = "gdrive:Animes"
-				m.openRemotes()
-				m.remotes.room = map[string]remoteRoom{"gdrive:Animes": roomOf(archive.Space{Total: 15 << 30, Used: 1772 << 30, Trashed: 620 << 30}, nil)}
-				m.remotes.emptied = map[string]time.Time{"gdrive:Animes": time.Now()}
-			}},
-			{"watching", func(m *Model) {
-				m.watch = newWatch(t, nil)
-				m.watch.Put(watch.Episode{Anime: "Kage no Jitsuryokusha ni Naritakute! 2nd Season", Rel: "S2/ep05.mkv", Season: 2, Number: "5", Watched: true})
-				m.watch.Put(watch.Episode{Anime: "Ano", Rel: "OVA/ova1.mkv", Number: "1", Kind: "ova", Duration: 1500, Position: 700, At: time.Now().Add(-26 * time.Hour)})
-				m.malConnected = false
-				m.openWatch()
-			}},
-			{"watching, one looked up", func(m *Model) {
-				m.watch = newWatch(t, nil)
-				m.watch.Put(watch.Episode{Anime: "Kage no Jitsuryokusha ni Naritakute! 2nd Season", Rel: "ep05.mkv", Number: "5", Target: "Animes/Letra K/Kage/ep05.mkv", Dir: "Animes/Letra K/Kage", Watched: true})
-				m.openWatch()
-				m.watchUI.rows[0].props = []watch.Proposal{{Node: mal.AnimeNode{Title: "Kage no Jitsuryokusha ni Naritakute! 2nd Season", NumEpisodes: 12}, InList: true, From: 4, To: 5}}
-				m.watchedNext(m.watchUI.rows[0].c)
-				m.watchedNext(m.watchUI.rows[0].c)
-			}},
-			{"watching, no password", func(m *Model) {
-				m.watch = newWatch(t, nil)
-				m.watch.Put(watch.Episode{Anime: "Ano", Rel: "ep05.mkv", Number: "5", Target: "remote:g:A/Ano.tar.enc|Ano/ep05.mkv", Dir: "remote:g:A/Ano.tar.enc|Ano", Watched: true})
-				m.openWatch()
-				m.watchedNext(m.watchUI.rows[0].c)
-			}},
-			{"watching, on another device", func(m *Model) {
-				m.watch = newWatch(t, nil)
-				m.watch.Put(watch.Episode{Anime: "Kage no Jitsuryokusha ni Naritakute! 2nd Season", Rel: "ep05.mkv", Number: "5", Target: "/home/other/Kage/ep05.mkv", Dir: "/home/other/Kage", Watched: true})
-				m.openWatch()
-				keys(m, "enter")
-			}},
-			{"sync", func(m *Model) { m.openAppSyncModal(false) }},
-			{"sync of nothing", func(m *Model) {
-				m.settings.SyncRemote, m.settings.DefaultPassword = "gdrive:AnitsuSync", "password"
-				m.openAppSyncModal(false)
-				m.syncLists, m.syncSettings, m.syncSessions, m.syncWatched, m.syncReleases, m.syncStats = false, false, false, false, false, false
-				keys(m, "enter")
-			}},
-			{"watching, nothing to take back", func(m *Model) {
-				m.watch = newWatch(t, nil)
-				m.watch.Put(watch.Episode{Anime: "Kage no Jitsuryokusha ni Naritakute! 2nd Season", Rel: "ep05.mkv", Number: "5", Duration: 1440, Position: 700})
-				m.openWatch()
-				m.unwatchLast(m.watchUI.rows[0].c)
-			}},
-			{"container, one watched", func(m *Model) {
-				m.watch = newWatch(t, nil)
-				m.modal, m.peekName, m.peekTarget, m.peekIndex = ModalRemotePeek, "Ano.tar.enc", peek.Target, peek
-				m.rebuildPeekRows()
-				keys(m, "enter", "b")
-			}},
-			{"b on a folder", func(m *Model) { m.toggleWatched([]listedFile{{}}, 0, nil) }},
-			{"queue password", func(m *Model) {
-				m.openQueuePass([]*TransferJob{{Label: "↑ Stream Kage no Jitsuryokusha ni Naritakute! 2nd Season"}})
-			}},
-			{"transfer tried again", func(m *Model) {
-				m.tab = TabTransfers
-				j, _ := m.addJobAt(-1, "stream", "↑ Stream Kage S2", &queue.Job{Attempts: 2, Retry: true}, "", "")
-				j.Tracker.SetError(errors.New("rclone rcat failed: exit status 1 (googleapi: Error 503: Backend Error, backendError)"))
-				j.retryAt = time.Now().Add(4 * time.Minute)
-				l, _ := m.addJobAt(-1, "download", "↓ Sousou no Frieren", &queue.Job{}, "", "")
-				l.left = true
-				l.Tracker.SetStage(transfer.StageIdle, "Left from last time · failed: wrong password or corrupted file")
-			}},
-			{"watching, nothing yet", func(m *Model) {
-				m.watch = newWatch(t, nil)
-				m.openWatch()
-			}},
-			{"remote warning", func(m *Model) {
-				m.tab, m.settings.DefaultRemote, m.remoteDir = TabRemote, "gdrive:Animes", "gdrive:Animes"
-				m.remoteWarn = "gdrive2:Animes didn't answer: it took too long"
-			}},
-			{"library off", func(m *Model) { m.openLibrary() }},
-			{"library error", func(m *Model) {
-				m.openLibrary()
-				m.library.err = "port 8730 is taken: the library is on in another anicli window, or another program uses that port (library_port changes it)"
-			}},
-			{"library on", func(m *Model) {
-				testLibrary(t, m)
-				m.openLibrary()
-				m.startLibrary()
-			}},
-			{"inspect loading", func(m *Model) { m.modal, m.inspectLoading, m.inspectTarget = ModalInspect, true, "Ano/01.mkv" }},
-			{"size loading", func(m *Model) { m.modal, m.sizeLoading = ModalSize, true }},
-			{"cover", func(m *Model) { m.modal = ModalCover }},
-			{"toast", func(m *Model) {
-				m.setToast("Couldn't save the list: no permission to write to /home/x/lists/todo.json", true)
-			}},
-			{"nyaa error", func(m *Model) {
-				m.tab, m.searchSource, m.nyaaErr = TabSearch, searchNyaa, "the site didn't answer: it took too long (try again in a moment)"
-			}},
-			{"nyaa empty", func(m *Model) { m.tab, m.searchSource = TabSearch, searchNyaa }},
-			{"tosho error", func(m *Model) {
-				m.tab, m.searchSource, m.tosho.err = TabSearch, searchTosho, "AnimeTosho didn't answer: it took too long (try again)"
-			}},
-			{"tosho empty", func(m *Model) { m.tab, m.searchSource = TabSearch, searchTosho }},
-			{"login", func(m *Model) { m.loggedIn, m.loginCur = false, 2 }},
-			{"login link", func(m *Model) {
-				m.loggedIn, m.loginURL, m.loginNote = false, "https://discord.com/oauth2/authorize?client_id=1", "Open the link on any device and paste the answer here"
-			}},
-			{"local error", func(m *Model) {
-				m.tab, m.localErr = TabLocal, "open /home/x/animes: permission denied for lack of access"
-			}},
-		}
-		for tab := TabBrowser; tab <= TabSettings; tab++ {
-			screens = append(screens, struct {
-				name string
-				open func(m *Model)
-			}{fmt.Sprintf("empty tab %d", tab), func(m *Model) { m.tab = tab }})
-		}
-		for _, dim := range [][2]int{{42, 60}, {36, 64}} {
-			for _, sc := range screens {
-				m := muxTestModel(t, dim[0], dim[1])
-				m.settings.DownloadDir, m.settings.TempDir = "/home/x/Animes", "/home/x/tmp"
-				sc.open(m)
-				view := m.View()
-				assertFits(t, view, dim[0], dim[1], sc.name)
+		for _, sc := range narrowScreens(t) {
+			for _, dim := range [][2]int{{42, 60}, {36, 64}} {
+				m := sc.draw(t, dim[0], dim[1])
+				assertFits(t, m.View(), dim[0], dim[1], sc.name)
 				if cut := cutTexts(t, screen(m)); len(cut) > 0 {
 					t.Errorf("%s at %d columns:\n%s", sc.name, dim[0], strings.Join(cut, "\n"))
 				}

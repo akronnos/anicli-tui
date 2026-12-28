@@ -1209,10 +1209,11 @@ func (m *Model) viewModal(w, h int) string {
 		m.streamPassIn.Width = max(12, innerW-3)
 
 		lbl := func(idx int, text string) string {
+			row := tapRow(idx, streamKey(idx))
 			if m.streamFocus == idx {
-				return styleAccent.Render("› " + text)
+				return row + styleAccent.Render("› "+text)
 			}
-			return styleMuted.Render("  " + text)
+			return row + styleMuted.Render("  "+text)
 		}
 		chk := func(b bool) string {
 			if b {
@@ -1320,6 +1321,7 @@ func (m *Model) viewModal(w, h int) string {
 		row := inView{first: focusLine, last: focusLine}
 		if len(does) < len(all) && m.streamFocus == lastFocus {
 			lines, does = append(lines, all...), nil
+			lines[len(lines)-len(all)] = rowsEnd + lines[len(lines)-len(all)]
 			row.last = len(lines) - 1
 		}
 		if len(does) > 0 {

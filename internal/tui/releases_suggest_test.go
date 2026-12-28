@@ -264,6 +264,7 @@ func TestSuggestionsOnNarrowScreens(t *testing.T) {
 				if cut := cutTexts(t, screen(r.Model)); len(cut) > 0 {
 					t.Errorf("%s:\n%s", at, strings.Join(cut, "\n"))
 				}
+				assertTaps(t, r.Model, at)
 			}
 		}
 	})

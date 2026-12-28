@@ -71,18 +71,20 @@ func wrapStyled(line string, w int) []string {
 }
 
 // wrapLines wraps the lines of a window and moves the pinned one along,
-// giving its first and last line, and what the lines are.
+// giving its first and last line. Each line says which row it is of, as any part
+// of them may be on screen.
 func wrapLines(lines []string, w int, keep inView) ([]string, inView) {
 	var out []string
-	at := keep
-	at.rows = nil
+	at, row := keep, ""
 	for i, ln := range lines {
+		if mark, rest := cutRow(ln); mark != "" {
+			row, ln = mark, rest
+		}
 		if i == keep.first {
 			at.first = len(out)
 		}
-		out = append(out, wrapStyled(ln, w)...)
-		for i < len(keep.rows) && len(at.rows) < len(out) {
-			at.rows = append(at.rows, keep.rows[i])
+		for _, l := range wrapStyled(ln, w) {
+			out = append(out, row+l)
 		}
 		if i == keep.last {
 			at.last = len(out) - 1

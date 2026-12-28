@@ -96,6 +96,7 @@ func TestCatalogFilterWindow(t *testing.T) {
 	keys(m, "f", "enter", "z", "z")
 	see("Nothing has that name.")
 	keys(m, "enter", "esc")
+	_ = m.View()
 	m.handleMouse(tea.MouseMsg{Button: tea.MouseButtonWheelDown})
 	if m.catPick.cur != 1 {
 		t.Error("the wheel doesn't move it")

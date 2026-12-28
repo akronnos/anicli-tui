@@ -310,6 +310,7 @@ func mouseBinds() []keyBind {
 	return []keyBind{
 		kb("", i18n.T("Tap a tab"), "", i18n.T("Change tab")),
 		kb("", i18n.T("Tap a row"), "", i18n.T("Focus · a double tap opens")),
+		kb("", i18n.T("In a window"), "", i18n.T("A double tap opens, or changes a field; one tap on a key or a button is enough")),
 		kb("", i18n.T("Tap the footer"), "", i18n.T("Run the shortcut you tapped")),
 		kb("", i18n.T("⇅ bar"), "", i18n.T("Open Transfers")),
 		kb("", i18n.T("● sel badge"), "", i18n.T("Open the selection manager")),
@@ -368,6 +369,8 @@ func keyMsgFromString(k string) tea.KeyMsg {
 		return tea.KeyMsg{Type: tea.KeyCtrlS}
 	case "ctrl+l":
 		return tea.KeyMsg{Type: tea.KeyCtrlL}
+	case "ctrl+d":
+		return tea.KeyMsg{Type: tea.KeyCtrlD}
 	}
 	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
 }

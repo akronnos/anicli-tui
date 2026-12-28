@@ -181,11 +181,11 @@ func nAnimes(n int) string {
 
 func (m *Model) viewCatFilterModal(w, h, boxW, innerW int) string {
 	p := &m.catPick
-	focus := func(on bool, text string) string {
-		if on {
-			return styleAccent.Render("› " + text)
+	focus := func(i int, text string) string {
+		if i == p.cur {
+			return tapRow(i, "enter") + styleAccent.Render("› "+text)
 		}
-		return styleRowNormal.Render("  " + text)
+		return tapRow(i, "enter") + styleRowNormal.Render("  "+text)
 	}
 	if !p.listing {
 		var lines []string
@@ -196,13 +196,13 @@ func (m *Model) viewCatFilterModal(w, h, boxW, innerW int) string {
 			if asked != "" {
 				value = styleGreen.Render(asked)
 			}
-			lines = append(lines, focus(i == p.cur, padRightW(k.String(), 8))+value)
+			lines = append(lines, focus(i, padRightW(k.String(), 8))+value)
 		}
 		end := i18n.F("See %s", nAnimes(len(m.catVis)))
 		if len(m.catVis) == 0 {
 			end = i18n.T("No anime is like that")
 		}
-		lines = append(lines, "", focus(p.cur == catKinds, end))
+		lines = append(lines, "", focus(catKinds, end))
 		at := p.cur
 		if at == catKinds {
 			at++
@@ -227,13 +227,14 @@ func (m *Model) viewCatFilterModal(w, h, boxW, innerW int) string {
 		if i == p.at {
 			keep.first, keep.last = len(lines), len(lines)
 		}
+		row := tapRow(i, "enter")
 		switch {
 		case i == p.at:
-			lines = append(lines, styleAccent.Render("› "+text))
+			lines = append(lines, row+styleAccent.Render("› "+text))
 		case c.Count == 0 && count != "" && !c.On:
-			lines = append(lines, styleDim.Render("  "+text))
+			lines = append(lines, row+styleDim.Render("  "+text))
 		default:
-			lines = append(lines, styleRowNormal.Render("  "+text))
+			lines = append(lines, row+styleRowNormal.Render("  "+text))
 		}
 	}
 	if len(lines) == 0 {

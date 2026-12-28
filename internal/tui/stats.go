@@ -131,7 +131,7 @@ func (m *Model) viewStatsModal(w, h, boxW, innerW int) string {
 	page := s.pages[s.cur]
 	var head, lines []string
 	if h < 24 { // no room for the names of all
-		head = []string{styleTabActive.Render("‹ " + page.Name + " ›")}
+		head = []string{tapSides(styleTabActive, "‹ "+page.Name+" ›", innerW)}
 	} else {
 		names := make([]string, len(s.pages))
 		for i, p := range s.pages {

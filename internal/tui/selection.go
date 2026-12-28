@@ -236,24 +236,12 @@ func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "tab", "down":
 			if len(m.selDestSugg) > 0 {
-				if m.selDestIdx < 0 {
-					m.selDestIdx = 0
-				} else {
-					m.selDestIdx = (m.selDestIdx + 1) % len(m.selDestSugg)
-				}
-				m.selDestIn.SetValue(m.selDestSugg[m.selDestIdx])
-				m.selDestIn.CursorEnd()
+				m.pickDest((m.selDestIdx + 1) % len(m.selDestSugg)) // the first one after none, which is -1
 			}
 			return m, nil
 		case "shift+tab", "up":
 			if len(m.selDestSugg) > 0 {
-				if m.selDestIdx < 0 {
-					m.selDestIdx = len(m.selDestSugg) - 1
-				} else {
-					m.selDestIdx = (m.selDestIdx - 1 + len(m.selDestSugg)) % len(m.selDestSugg)
-				}
-				m.selDestIn.SetValue(m.selDestSugg[m.selDestIdx])
-				m.selDestIn.CursorEnd()
+				m.pickDest((max(0, m.selDestIdx) - 1 + len(m.selDestSugg)) % len(m.selDestSugg))
 			}
 			return m, nil
 		case "enter":
@@ -492,6 +480,13 @@ func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// pickDest takes suggestion i as the destination.
+func (m *Model) pickDest(i int) {
+	m.selDestIdx = i
+	m.selDestIn.SetValue(m.selDestSugg[i])
+	m.selDestIn.CursorEnd()
+}
+
 func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 	items := m.selectedList()
 	if m.selCur >= len(items) {
@@ -555,14 +550,14 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 						if wi == 0 {
 							pfx = "▸ "
 						}
-						lines = append(lines, styleAccent.Render(pfx)+styleRowFocused.Width(rowW).Render(wl))
+						lines = append(lines, tapRow(si, "enter")+styleAccent.Render(pfx)+styleRowFocused.Width(rowW).Render(wl))
 					}
 					if len(wrappedSugg) > 1 {
 						focusLine = len(lines) - 1
 					}
 				} else {
 					avail := max(6, rowW-len(numPfx)-2)
-					lines = append(lines, "  "+styleMuted.Render(numPfx+truncLeft(sugg, avail)))
+					lines = append(lines, tapRow(si, "enter")+"  "+styleMuted.Render(numPfx+truncLeft(sugg, avail)))
 				}
 			}
 		}
@@ -677,13 +672,16 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 				heading = len(lines)
 				if !m.selAddMode && i <= m.selCur && m.selCur <= last { // whole, for the row in focus
 					for _, gl := range pathLines("▾ ", groups[i], innerW) {
-						lines = append(lines, styleCyan.Render(gl))
+						lines = append(lines, rowsEnd+styleCyan.Render(gl))
 					}
 				} else {
-					lines = append(lines, styleMuted.Render("▾ "+shortName(groups[i], foldersLike[i], max(8, innerW-2))))
+					lines = append(lines, rowsEnd+styleMuted.Render("▾ "+shortName(groups[i], foldersLike[i], max(8, innerW-2))))
 				}
 			}
-			focused := !m.selAddMode && i == m.selCur
+			focused, row := !m.selAddMode && i == m.selCur, tapRow(i, "enter")
+			if m.selAddMode {
+				row = ""
+			}
 			pt := paths.ParseTarget(p)
 			badge, name := display(p)
 			_, link := folderOfTarget(p)
@@ -696,7 +694,7 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 				focusLine = len(lines)
 				rowW := max(10, innerW-2)
 				for _, wl := range wrapName(numPrefix+name+sizeTag, rowW) {
-					lines = append(lines, styleAccent.Render("┃ ")+styleRowFocused.Width(rowW).Render(wl))
+					lines = append(lines, row+styleAccent.Render("┃ ")+styleRowFocused.Width(rowW).Render(wl))
 				}
 				var dest []string
 				if pt.DestOverride != "" {
@@ -723,7 +721,7 @@ func (m *Model) viewSelectionModal(w, h, boxW, innerW int) string {
 				}
 				lastLine = len(lines) - 1
 			} else {
-				lines = append(lines, "  "+styleRowNormal.Render(truncW(numPrefix+shortName(name, likes[i], innerW-2-ansi.StringWidth(numPrefix))+sizeTag, innerW-2)))
+				lines = append(lines, row+"  "+styleRowNormal.Render(truncW(numPrefix+shortName(name, likes[i], innerW-2-ansi.StringWidth(numPrefix))+sizeTag, innerW-2)))
 				if link != "" {
 					lines = append(lines, "  "+styleDim.Render("  "+shortName(link, alike{}, max(8, innerW-4))))
 				}

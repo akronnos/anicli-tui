@@ -608,15 +608,15 @@ func (m *Model) viewCompareModal(w, h, boxW, innerW int) string {
 		label = fmt.Sprintf("%d. %s", i+1, label)
 		if i == c.cur { // whole: nothing else shows it
 			at()
-			lines = append(lines, styleAccent.Render("› "+label))
+			lines = append(lines, tapRow(i, "enter")+styleAccent.Render("› "+label))
 		} else {
-			lines = append(lines, styleRowNormal.Render("  "+truncW(label, innerW-2)))
+			lines = append(lines, tapRow(i, "enter")+styleRowNormal.Render("  "+truncW(label, innerW-2)))
 		}
 		lines = append(lines, m.compareCard(r, i == best, compare.EditionNote(srcs, i))...)
 		if i == c.cur && !c.typing {
 			keep.last = len(lines) - 1
 		}
-		lines = append(lines, "")
+		lines = append(lines, rowsEnd)
 	}
 	if why := compare.Nothing(srcs); why != "" && c.reading() == 0 && !c.picked {
 		lines = append(lines, styleMuted.Render(why), "")
@@ -624,17 +624,17 @@ func (m *Model) viewCompareModal(w, h, boxW, innerW int) string {
 		lines = append(lines, styleMuted.Render(i18n.T("v, a and l say which source the video, the audio and the subtitles come from. Enter opens the mux with them.")), "")
 	}
 
-	head := i18n.T("Search Nyaa and AnimeTosho: ")
+	head, search := i18n.T("Search Nyaa and AnimeTosho: "), tapRow(len(c.rows), "enter")
 	switch {
 	case c.typing:
 		c.in.Width = max(12, innerW-3)
 		at()
-		lines = append(lines, styleAccent.Render("› "+strings.TrimSpace(head)), "  "+inputView(c.in))
+		lines = append(lines, styleAccent.Render("› "+strings.TrimSpace(head)), "  "+inputView(c.in)) // no row: it has the focus
 	case c.cur == len(c.rows):
 		at()
-		lines = append(lines, styleAccent.Render("› "+head+c.in.Value()))
+		lines = append(lines, search+styleAccent.Render("› "+head+c.in.Value()))
 	default:
-		lines = append(lines, styleCyan.Render("  "+head+c.in.Value()))
+		lines = append(lines, search+styleCyan.Render("  "+head+c.in.Value()))
 	}
 	others := c.others()
 	switch {
@@ -654,9 +654,9 @@ func (m *Model) viewCompareModal(w, h, boxW, innerW int) string {
 		if c.cur == len(c.rows)+1+i {
 			at()
 			keep.last++ // its summary
-			lines = append(lines, styleAccent.Render("› "+f.Title))
+			lines = append(lines, tapRow(len(c.rows)+1+i, "enter")+styleAccent.Render("› "+f.Title))
 		} else {
-			lines = append(lines, styleRowNormal.Render("  "+truncW(f.Title, innerW-2)))
+			lines = append(lines, tapRow(len(c.rows)+1+i, "enter")+styleRowNormal.Render("  "+truncW(f.Title, innerW-2)))
 		}
 		lines = append(lines, styleDim.Render("    "+f.Summary()))
 	}

@@ -48,11 +48,7 @@ type frameInfo struct {
 	listW   int
 	listIdx []int // item index per drawn list line (-1 = decoration)
 
-	// What the lines of the open window are, from the row of the screen at
-	// winTop on: the index of an item, rowBack or -1. Windows without taps have none.
-	winRows []int
-	winTop  int
-	winX    [2]int
+	win tapWindow // what the open window has to tap
 
 	inputRow int // body-relative row of the Search input (-1 none)
 	pillsRow int // body-relative row of the MAL status pills (-1 none)
@@ -115,15 +111,17 @@ func (m *Model) View() string {
 	w := max(30, m.width)
 	h := max(12, m.height)
 
+	m.frame = newFrameInfo()
 	if !m.loggedIn {
 		login := m.viewLogin(w, h)
 		if m.modal == ModalAppSync {
-			return overlayCenter(login, m.viewModal(w, h), w, h)
+			window := m.viewModal(w, h)
+			m.placeWindow(window, w, h)
+			return overlayCenter(login, window, w, h)
 		}
 		return login
 	}
 
-	m.frame = newFrameInfo()
 	statusRow, hasMini, bodyH := m.chromeLayout(w, h)
 	m.frame.bodyY = 2
 	m.frame.bodyH = bodyH
@@ -136,9 +134,7 @@ func (m *Model) View() string {
 	if m.modal != ModalNone {
 		window := m.viewModal(w, bodyH)
 		body = overlayCenter(body, window, w, bodyH)
-		winW, winH := lipgloss.Size(window)
-		m.frame.winTop = m.frame.bodyY + max(0, (bodyH-winH)/2) + 1 + modalPadV(bodyH)
-		m.frame.winX = [2]int{max(0, (w-winW)/2), (w + winW) / 2}
+		m.placeWindow(window, w, bodyH)
 	}
 
 	parts := []string{header, tabs, body}
@@ -151,6 +147,12 @@ func (m *Model) View() string {
 	parts = append(parts, m.viewFooter(w, h, statusRow)...)
 	m.frame.footerY = h - 1
 	return strings.Join(parts, "\n")
+}
+
+// placeWindow notes where on the screen a window is, in the middle of w by h.
+func (m *Model) placeWindow(window string, w, h int) {
+	winW, winH := lipgloss.Size(window)
+	m.frame.win.x0, m.frame.win.y0 = max(0, (w-winW)/2), m.frame.bodyY+max(0, (h-winH)/2)
 }
 
 func (m *Model) viewTabBody(w, h int) string {
@@ -895,7 +897,15 @@ func (m *Model) renderModalBox(w, h, boxW int, title, badge string, lines []stri
 	if len(body) > h-2 {
 		body = body[:max(0, h-2)]
 	}
-	return strings.Join(drawBox(boxW, title, badge, fitHint(hint, boxW-6), body, colorAccent, 1), "\n")
+	hint = fitHint(hint, boxW-6)
+	win := tapWindow{w: boxW, lines: make([]tapLine, len(body)+2)}
+	win.lines[0].row = noRow
+	for i, l := range body {
+		body[i], win.lines[i+1] = readMarks(l, 2) // after the border and a space
+	}
+	win.lines[len(body)+1] = tapLine{row: noRow, zones: hintZones(hint, 3)}
+	m.frame.win = win
+	return strings.Join(drawBox(boxW, title, badge, hint, body, colorAccent, 1), "\n")
 }
 
 // sectionNames lists the sections of a window, on as many lines as they take.
@@ -915,7 +925,7 @@ func sectionNames(names []string, cur, innerW int) (lines []string) {
 		if i == cur {
 			text, st = mark+text, styleAccent
 		}
-		line, width = line+st.Render(text), width+w
+		line, width = line+tapKey(fmt.Sprint("section ", i), st.Render(text)), width+w
 	}
 	return append(lines, line)
 }
@@ -926,7 +936,6 @@ type inView struct {
 	first, last int      // the lines of the row in focus, with what is said under it; first is negative when there is none
 	top         bool     // it is the first row: what the body has above comes with it
 	fill        bool     // the window takes all the height, so that it stays put whatever it shows
-	rows        []int    // what each line of the body is, to be tapped: as in frameInfo.winRows
 }
 
 // renderScrollableModal renders any modal inside a height-safe rounded box
@@ -955,11 +964,7 @@ func (m *Model) renderListModal(w, h, boxW int, title string, bodyLines []string
 	}
 	m.modalScroll = max(0, min(m.modalScroll, len(bodyLines)-availBody))
 
-	end := min(len(bodyLines), m.modalScroll+availBody)
-	if len(keep.rows) == len(bodyLines) {
-		m.frame.winRows = append(slices.Repeat([]int{-1}, len(head)), keep.rows[m.modalScroll:end]...)
-	}
-	visible := append(head, bodyLines[m.modalScroll:end]...)
+	visible := append(head, bodyLines[m.modalScroll:min(len(bodyLines), m.modalScroll+availBody)]...)
 	for keep.fill && len(visible) < avail {
 		visible = append(visible, "")
 	}
@@ -1035,12 +1040,12 @@ func (m *Model) viewLogin(w, h int) string {
 			key := map[string]string{"enter": "Enter", "w": "W", "y": "Y", "q": "Q"}[op.key]
 			txt := padRightW(op.label, max(8, innerW-8))
 			if focused {
-				lines = append(lines, styleAccent.Render(glyphFocusBar)+styleRowFocused.Render(" "+txt)+styleKey.Background(colorHighlight).Render(padRightW(key, 6)))
+				lines = append(lines, tapRow(i, "enter")+styleAccent.Render(glyphFocusBar)+styleRowFocused.Render(" "+txt)+styleKey.Background(colorHighlight).Render(padRightW(key, 6)))
 				if op.desc != "" && h >= 16 {
 					lines = append(lines, wrapStyled("  "+styleMuted.Render(op.desc), innerW)...)
 				}
 			} else {
-				lines = append(lines, "  "+styleRowNormal.Render(txt)+styleKey.Render(key))
+				lines = append(lines, tapRow(i, "enter")+"  "+styleRowNormal.Render(txt)+styleKey.Render(key))
 			}
 		}
 		if m.loginNote != "" {
@@ -1078,5 +1083,6 @@ func (m *Model) viewLogin(w, h int) string {
 		lines = lines[len(lines)-maxBody:]
 	}
 	card := m.renderModalBox(w, h, boxW, "Login", "", lines, hint)
+	m.placeWindow(card, w, h)
 	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, card)
 }

@@ -282,9 +282,9 @@ func (m *Model) viewWatchModal(w, h, boxW, _ int) string {
 		pendingAny = pendingAny || row.pending > 0
 		if i == ws.cur { // whole: nothing else shows the name
 			keep.first = len(lines)
-			lines = append(lines, styleAccent.Render("› "+row.c.Anime))
+			lines = append(lines, tapRow(i, "enter")+styleAccent.Render("› "+row.c.Anime))
 		} else {
-			lines = append(lines, styleRowNormal.Render("  "+row.c.Anime))
+			lines = append(lines, tapRow(i, "enter")+styleRowNormal.Render("  "+row.c.Anime))
 		}
 		status := row.c.Status()
 		if row.c.Anime == ws.looking {
@@ -299,7 +299,7 @@ func (m *Model) viewWatchModal(w, h, boxW, _ int) string {
 			lines = append(lines, styleAmber.Render(i18n.F("  MAL: %s", p.Describe())))
 		}
 		if len(row.props) > 0 && i == ws.cur {
-			lines = append(lines, styleDim.Render(i18n.T("  m updates MAL · n leaves it as it is")))
+			lines = append(lines, styleDim.Render(tapHint(i18n.T("  m updates MAL · n leaves it as it is"))))
 		}
 		if row.pending > 0 && len(row.props) == 0 && m.malConnected {
 			lines = append(lines, styleDim.Render(i18n.T("  MAL: I can't tell which entry these episodes are of (n leaves it as it is)")))
@@ -312,7 +312,7 @@ func (m *Model) viewWatchModal(w, h, boxW, _ int) string {
 		lines = append(lines, styleMuted.Render(i18n.T("Nothing yet. What you watch with P, or through the library (B) on the phone or the TV, shows here.")))
 	}
 	if pendingAny && !m.malConnected {
-		lines = append(lines, "", styleMuted.Render(i18n.T("Connect MyAnimeList in tab 4 to update what you watched.")))
+		lines = append(lines, rowsEnd, styleMuted.Render(i18n.T("Connect MyAnimeList in tab 4 to update what you watched.")))
 	}
 	hint := i18n.T("↵ Watch · b Seen · x Remove · u Back one · m MAL · Esc")
 	return m.renderListModal(w, h, boxW, i18n.T("Continue watching"), lines, hint, keep)

@@ -1071,10 +1071,11 @@ func (m *Model) viewMALLoginModal(w, h, boxW, innerW int) string {
 		m.malRedirectIn.Width = max(12, innerW-3)
 
 		lbl := func(idx int, text string) string {
+			row := tapRow(idx, "")
 			if m.malLoginFocus == idx {
-				return styleAccent.Render("› " + text)
+				return row + styleAccent.Render("› "+text)
 			}
-			return styleMuted.Render("  " + text)
+			return row + styleMuted.Render("  "+text)
 		}
 		lines := []string{
 			styleDim.Render(i18n.T("Create one for free at myanimelist.net/apiconfig (other)")),
@@ -1086,7 +1087,7 @@ func (m *Model) viewMALLoginModal(w, h, boxW, innerW int) string {
 			inputView(m.malRedirectIn),
 		}
 		if m.malLoginNote != "" {
-			lines = append(lines, styleAmber.Render(m.malLoginNote))
+			lines = append(lines, rowsEnd+styleAmber.Render(m.malLoginNote))
 		}
 		focusLine := 1 + m.malLoginFocus*2
 		return m.renderScrollableModal(w, h, boxW, i18n.T("Connect MyAnimeList"), lines, i18n.T("[Enter] Authorise · [Tab] Field · [Esc]"), focusLine)
@@ -1116,10 +1117,11 @@ func (m *Model) viewMALEditModal(w, h, boxW, innerW int) string {
 	m.malEditEpsIn.Width = max(8, innerW-4)
 
 	lbl := func(idx int, text string) string {
+		row := tapRow(idx, "right")
 		if m.malEditFocus == idx {
-			return styleAccent.Render("› " + text)
+			return row + styleAccent.Render("› "+text)
 		}
-		return styleMuted.Render("  " + text)
+		return row + styleMuted.Render("  "+text)
 	}
 	stCode := mal.EditableStatuses[m.malEditStatusIdx]
 	epLabel := i18n.T("Episodes watched (←/→):")

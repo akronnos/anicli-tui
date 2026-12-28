@@ -318,6 +318,7 @@ func TestPlayLooksForCoversAhead(t *testing.T) {
 		}
 	}
 	for i, b := range []tea.MouseButton{tea.MouseButtonWheelUp, tea.MouseButtonWheelUp, tea.MouseButtonWheelDown} {
+		_ = m.View()
 		if m.Update(tea.MouseMsg{Button: b, Action: tea.MouseActionPress}); m.play.cur != []int{2, 1, 2}[i] {
 			t.Errorf("the wheel leads to %d", m.play.cur)
 		}

@@ -195,11 +195,13 @@ func (m *Model) viewDownloadModal(w, h, boxW, innerW int) string {
 	m.dlDestIn.Width = max(12, innerW-3)
 	m.dlPassIn.Width = max(12, innerW-3)
 
+	layoutIdx, _ := m.dlLayoutFocusIdx()
 	lbl := func(idx int, text string) string {
+		row := tapRow(idx, m.downloadKey(idx))
 		if m.dlFocus == idx {
-			return styleAccent.Render("› " + text)
+			return row + styleAccent.Render("› "+text)
 		}
-		return styleMuted.Render("  " + text)
+		return row + styleMuted.Render("  "+text)
 	}
 	chk := func(b bool) string {
 		if b {
@@ -246,7 +248,6 @@ func (m *Model) viewDownloadModal(w, h, boxW, innerW int) string {
 	case 4:
 		focusLine = lblStart + 5
 	}
-	layoutIdx, _ := m.dlLayoutFocusIdx()
 	if m.dlHasRemote {
 		lines = append(lines, lbl(5, i18n.T("Password (remote .tar.enc):")), inputView(m.dlPassIn))
 		if m.dlFocus == 5 {
@@ -341,10 +342,11 @@ func (m *Model) viewImportListModal(w, h, boxW, innerW int) string {
 	m.importSrcIn.Width = max(12, innerW-3)
 	m.importNameIn.Width = max(12, innerW-3)
 	lbl := func(idx int, text string) string {
+		row := tapRow(idx, formKey(idx, 0, 1))
 		if m.importFocus == idx {
-			return styleAccent.Render("› " + text)
+			return row + styleAccent.Render("› "+text)
 		}
-		return styleMuted.Render("  " + text)
+		return row + styleMuted.Render("  "+text)
 	}
 	chk := "[ ]"
 	if m.importMerge {
@@ -591,12 +593,12 @@ func (m *Model) viewSkipCodecsModal(w, h, boxW, innerW int) string {
 		if !m.skipAddMode && m.skipModalCur == rowIdx {
 			focusLine = len(lines)
 			for _, l := range wrapStyled(text, max(10, innerW-2)) {
-				lines = append(lines, styleAccent.Render("┃ ")+styleRowFocused.Width(max(10, innerW-2)).Render(l))
+				lines = append(lines, tapRow(rowIdx, " ")+styleAccent.Render("┃ ")+styleRowFocused.Width(max(10, innerW-2)).Render(l))
 			}
 		} else if checked {
-			lines = append(lines, "  "+styleGreen.Render(text))
+			lines = append(lines, tapRow(rowIdx, " ")+"  "+styleGreen.Render(text))
 		} else {
-			lines = append(lines, "  "+styleRowNormal.Render(text))
+			lines = append(lines, tapRow(rowIdx, " ")+"  "+styleRowNormal.Render(text))
 		}
 	}
 
@@ -611,7 +613,7 @@ func (m *Model) viewSkipCodecsModal(w, h, boxW, innerW int) string {
 
 	if m.skipAddMode {
 		m.skipAddIn.Width = max(12, innerW-3)
-		lines = append(lines, styleAccent.Render(i18n.T("› Add a codec (e.g. av2, vvc):")), inputView(m.skipAddIn))
+		lines = append(lines, rowsEnd+styleAccent.Render(i18n.T("› Add a codec (e.g. av2, vvc):")), inputView(m.skipAddIn))
 		focusLine = len(lines) - 1
 	}
 

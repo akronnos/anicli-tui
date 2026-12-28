@@ -826,7 +826,7 @@ func (m *Model) viewTrashModal(w, h, boxW, innerW int) string {
 	title := i18n.T("Trash")
 	t := &m.trash
 	f := t.found
-	back := buttonRow([]button{{i18n.T("Enter · Back"), true, false}}, innerW)
+	back := buttonRow([]button{{i18n.T("Enter · Back"), true, false, "esc"}}, innerW)
 	switch {
 	case t.failed != "":
 		return m.renderPinnedModal(w, h, boxW, title, []string{styleRed.Render(glyphErr + " " + t.failed)}, back, i18n.T("Esc Back"))
@@ -884,7 +884,11 @@ func (m *Model) trashEnd(h, innerW int) []string {
 	buttons := m.trashButtons()
 	row := make([]button, len(buttons))
 	for i, b := range buttons {
-		row[i] = button{b.label, i == t.focused(buttons), b.danger}
+		key := b.key
+		if key == "s" { // which is only a yes in Portuguese
+			key = "y"
+		}
+		row[i] = button{b.label, i == t.focused(buttons), b.danger, key}
 	}
 	if all := buttonRow(row, innerW); len(all) == 1 || len(row) < 4 {
 		return append(end, all...)
@@ -1019,6 +1023,9 @@ func (m *Model) trashBody(innerW int) (body []string) {
 		} else {
 			add(styleRowNormal, "  "+name)
 		}
+		if e.ID != "" {
+			body[row.first] = tapRow(len(t.rows), " ") + body[row.first]
+		}
 		where := placeOf(f.trash, e)
 		if !e.ModTime.IsZero() {
 			where += i18n.F(" · from %s##date", e.ModTime.Local().Format(i18n.T("2006-01-02")))
@@ -1035,7 +1042,7 @@ func (m *Model) trashBody(innerW int) (body []string) {
 		if len(is) == 0 {
 			continue
 		}
-		body = append(body, "")
+		body = append(body, rowsEnd)
 		add(styleKey, i18n.T(trashTexts[k].title))
 		if trashKind(k) == trashOnly {
 			add(styleMuted, i18n.T("To keep one, choose it with ↑↓ and restore it with R."))
@@ -1049,7 +1056,7 @@ func (m *Model) trashBody(innerW int) (body []string) {
 		}
 	}
 	if slices.Contains(seen, false) {
-		body = append(body, "")
+		body = append(body, rowsEnd)
 		add(styleKey, i18n.T("Not seen yet"))
 		for i, was := range seen {
 			if !was {
@@ -1058,7 +1065,7 @@ func (m *Model) trashBody(innerW int) (body []string) {
 		}
 	}
 	if len(f.rest) > 0 {
-		body = append(body, "")
+		body = append(body, rowsEnd)
 		if f.trash.Crypt {
 			add(styleKey, i18n.T("With their names encrypted"))
 		} else {

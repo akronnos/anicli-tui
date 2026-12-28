@@ -217,7 +217,7 @@ func (r *releasesState) suggestLine() []string {
 	if n > 1 {
 		text = i18n.F(" %d suggestions of what to wait for", n)
 	}
-	line := []string{styleKey.Render("s") + styleCyan.Render(text)}
+	line := []string{tapKey("s", styleKey.Render("s")+styleCyan.Render(text))}
 	if !r.short {
 		line = append(line, "")
 	}
@@ -268,7 +268,7 @@ func (m *Model) viewRelSuggest(w, h, boxW int) string {
 		switch {
 		case i == there:
 			if i > 0 {
-				lines = append(lines, "")
+				lines = append(lines, rowsEnd)
 			}
 			lines = append(lines, styleSection.Render(i18n.F("Not in the backup (%d)", len(s.found)-there)))
 		case i == 0:
@@ -283,7 +283,7 @@ func (m *Model) viewRelSuggest(w, h, boxW int) string {
 			keep.first = len(lines)
 			mark, st = "› ", styleAccent
 		}
-		lines = append(lines, st.Render(mark+name), styleMuted.Render("  "+f.Why()))
+		lines = append(lines, tapRow(i, "enter")+st.Render(mark+name), styleMuted.Render("  "+f.Why()))
 		if i == s.cur {
 			keep.last = len(lines) - 1
 		}

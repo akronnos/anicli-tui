@@ -21,6 +21,7 @@ type newRemoteState struct {
 	seq    int  // of the window: what comes for one that was closed is dropped
 	looked bool // known and clients are there
 	err    string
+	told   string // the one that was read, once the focus went on from there
 
 	wanted  []string // remotes that the backup is on, the one in focus first
 	known   []gdrive.Remote
@@ -111,6 +112,9 @@ func (n *newRemoteState) own() bool   { return n.client > len(n.clients) }
 
 // move goes by to another row.
 func (n *newRemoteState) move(by int) {
+	if by != 0 {
+		n.told = n.err
+	}
 	n.in[n.focus].Blur()
 	for {
 		n.focus = min(max(0, n.focus+by), nrStart)
@@ -344,11 +348,15 @@ func (m *Model) viewNewRemote(w, h, boxW, innerW int) string {
 	var lines []string
 	keep := inView{first: -1, top: n.focus == nrName}
 	row := func(f int, text string) {
+		tap := tapRow(f, map[int]string{nrClient: "right", nrStart: "enter"}[f])
+		if !n.looked || n.making { // as with the keys, there is only the way back
+			tap = ""
+		}
 		if n.focus == f {
 			keep.first, keep.last = len(lines), len(lines)
-			lines = append(lines, styleAccent.Render("› "+text))
+			lines = append(lines, tap+styleAccent.Render("› "+text))
 		} else {
-			lines = append(lines, styleRowNormal.Render("  "+text))
+			lines = append(lines, tap+styleRowNormal.Render("  "+text))
 		}
 	}
 	input := func(f int, label string) {
@@ -400,7 +408,10 @@ func (m *Model) viewNewRemote(w, h, boxW, innerW int) string {
 	if n.err != "" {
 		at := len(lines)
 		lines = append(lines, wrapped(styleRed, glyphErr+" "+n.err, innerW, 0)...)
-		keep = inView{first: at, last: len(lines) - 1}
+		lines[at] = rowsEnd + lines[at]
+		if n.err != n.told {
+			keep = inView{first: at, last: len(lines) - 1}
+		}
 	}
 	hint := i18n.T("↵ Sign in · ↑↓ · Esc")
 	if n.focus == nrClient {
@@ -419,7 +430,11 @@ func (m *Model) viewSignIn(w, h, boxW, innerW int, title string) string {
 		link = append(link[:1], truncW(link[1]+link[2], innerW))
 	}
 	for _, l := range link {
-		lines = append(lines, styleCyan.Render(l))
+		l = styleCyan.Render(l)
+		if !in.Focused() {
+			l = tapKey("c", l)
+		}
+		lines = append(lines, l)
 	}
 	lines = append(lines, "", styleCyan.Render(m.spin()+" "+i18n.T("Waiting for the browser…")))
 	lines = append(lines, wrapped(styleDim, i18n.T("In the browser of another device, the page at the end doesn't open. Copy its address and paste it here:"), innerW, 0)...)

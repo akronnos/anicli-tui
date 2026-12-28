@@ -659,18 +659,13 @@ func (m *Model) handleBackupKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if key == "left" || key == "h" {
 			step = backupSections - 1
 		}
-		b.section, b.picked = (b.section+step)%backupSections, true
-		m.modalScroll = 0
-		return m, m.cmdUpgrades()
+		return m, m.showBackupSection((b.section + step) % backupSections)
 	case "tab", "shift+tab":
 		step := 1
 		if key == "shift+tab" {
 			step = len(backupStatuses) - 1
 		}
-		b.status = (b.status + step) % len(backupStatuses)
-		b.unmarkAnime()
-		m.modalScroll = 0
-		m.refreshBackup()
+		m.showBackupStatus((b.status + step) % len(backupStatuses))
 	case "r":
 		if b.feed != nil {
 			m.setToast(i18n.T("The backup is still being read"), false)
@@ -763,6 +758,19 @@ func (m *Model) handleBackupKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.cmdBackupFolders(key, b.chosen())
 	}
 	return m, nil
+}
+
+func (m *Model) showBackupSection(s backupSection) tea.Cmd {
+	m.backup.section, m.backup.picked = s, true
+	m.modalScroll = 0
+	return m.cmdUpgrades()
+}
+
+func (m *Model) showBackupStatus(i int) {
+	m.backup.status = i
+	m.backup.unmarkAnime()
+	m.modalScroll = 0
+	m.refreshBackup()
 }
 
 // openBackupContainer shows a container in the Remote tab.
@@ -925,12 +933,10 @@ func (m *Model) viewBackupModal(w, h, boxW, innerW int) string {
 	var head []string
 	switch {
 	case b.short && b.help:
-		head, lines = append(head, m.backupNow()), nil
-		for _, k := range b.keys(true) {
-			add(styleKey.Render(padRightW(k[0], 7)) + styleMuted.Render(k[1]))
-		}
+		head, lines = append(head, m.backupNow(innerW)), nil
+		add(keyLines(b.keys(true))...)
 	case b.short:
-		head = append(append(head, m.backupNow()), reading...)
+		head = append(append(head, m.backupNow(innerW)), reading...)
 		keep = m.backupRows(&lines, innerW)
 	default:
 		remotes := make([]string, 0, 2)
@@ -942,11 +948,7 @@ func (m *Model) viewBackupModal(w, h, boxW, innerW int) string {
 		if len(lines) > 0 {
 			add("")
 		}
-		var keys []string
-		for _, k := range b.keys(false) {
-			keys = append(keys, k[0]+" "+k[1])
-		}
-		add(styleDim.Render(strings.Join(keys, " · ")), "")
+		add(keyLine(b.keys(false)), "")
 		keep = m.backupRows(&lines, innerW)
 	}
 	keep.head, keep.fill = head, true
@@ -955,13 +957,17 @@ func (m *Model) viewBackupModal(w, h, boxW, innerW int) string {
 
 // backupNow is the section on screen, on a line, for when there isn't room
 // for the names of all.
-func (m *Model) backupNow() string {
+func (m *Model) backupNow(innerW int) string {
 	b := &m.backup
-	line := styleTabActive.Render("‹ " + b.label(b.section) + " ›")
+	status := ""
 	if b.section < backupCopies { // the others don't go by the user's list
-		line += " " + styleDim.Render(i18n.T(backupStatuses[b.status].label))
+		status = " " + tapKey("tab", styleDim.Render(i18n.T(backupStatuses[b.status].label)))
 	}
-	return line
+	w := 0 // of the longest name
+	for s := range backupSections {
+		w = max(w, ansi.StringWidth(b.label(s))+4)
+	}
+	return tapSides(styleTabActive, "‹ "+b.label(b.section)+" ›", min(w, innerW-ansi.StringWidth(status))) + status
 }
 
 // label is the name of a section, with how much there is in it.
@@ -983,11 +989,11 @@ func (b *backupState) label(s backupSection) string {
 func (m *Model) backupPills() string {
 	var out []string
 	for i, s := range backupStatuses {
+		st := styleDim
 		if i == m.backup.status {
-			out = append(out, styleTabActive.Render(s.label.String()))
-		} else {
-			out = append(out, styleDim.Render(s.label.String()))
+			st = styleTabActive
 		}
+		out = append(out, tapKey(fmt.Sprint("status ", i), st.Render(s.label.String())))
 	}
 	return strings.Join(out, " ")
 }
@@ -1004,21 +1010,30 @@ func (m *Model) backupTabs(innerW int) []string {
 func (m *Model) backupRows(lines *[]string, innerW int) (keep inView) {
 	b := &m.backup
 	keep = inView{first: -1, top: b.cur[b.section] == 0}
-	add := func(l ...string) { *lines = append(*lines, l...) }
+	n, ended := 0, false // rows so far, and whether what comes is of none of them
+	add := func(l ...string) {
+		if ended {
+			*lines, ended = append(*lines, rowsEnd+l[0]), false
+			l = l[1:]
+		}
+		*lines = append(*lines, l...)
+	}
 	done := func(focused bool) { // with a row
-		if focused {
+		if ended = true; focused {
 			keep.last = len(*lines) - 1
 		}
 	}
 	name := func(focused bool, text string) {
+		row := tapRow(n, "enter")
+		n, ended = n+1, false
 		if focused { // whole: nothing else shows it
 			keep.first = len(*lines)
-			add(styleAccent.Render("› " + text))
+			add(row + styleAccent.Render("› "+text))
 		} else {
 			if b.section != backupCopies && b.section != backupUnread && b.section != backupUpgrades { // of a container, and of a season, the end tells
 				text = truncW(text, innerW-2)
 			}
-			add(styleRowNormal.Render("  " + text))
+			add(row + styleRowNormal.Render("  "+text))
 		}
 	}
 	cur := b.cur[b.section]

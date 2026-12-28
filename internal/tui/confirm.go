@@ -85,13 +85,14 @@ func (m *Model) viewConfirmModal(w, h, boxW, innerW int) string {
 		lines[i] = styleRowNormal.Render(l)
 	}
 	// "S" for "sim" in Portuguese; see i18n.Yes.
-	end := buttonRow([]button{{i18n.T("Y · ") + c.yesLabel, c.focusYes, c.danger}, {"N · " + c.noLabel, !c.focusYes, false}}, innerW)
+	end := buttonRow([]button{{i18n.T("Y · ") + c.yesLabel, c.focusYes, c.danger, "y"}, {"N · " + c.noLabel, !c.focusYes, false, "n"}}, innerW)
 	return m.renderPinnedModal(w, h, min(boxW, 60), c.title, lines, end, i18n.T("←→ Choose · Enter · Esc"))
 }
 
 type button struct {
 	label           string
 	focused, danger bool
+	key             string // what a tap on it types
 }
 
 // buttonRow draws buttons side by side, or below each other if they don't
@@ -107,7 +108,7 @@ func buttonRow(bs []button, innerW int) []string {
 			}
 			st = st.Bold(true).Foreground(lipgloss.Color("#FFFFFF")).Background(bg)
 		}
-		out[i] = st.Render(b.label)
+		out[i] = tapKey(b.key, st.Render(b.label))
 	}
 	if row := strings.Join(out, "  "); lipgloss.Width(row) <= innerW {
 		return []string{row}

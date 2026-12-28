@@ -224,6 +224,9 @@ func (m *Model) viewPaletteModal(w, h, boxW, innerW int) string {
 				rows[i] = append(rows[i], "  "+styleRowNormal.Render(desc)+" "+styleDim.Render(sec)+styleKey.Render(key))
 			}
 		}
+		for li := range rows[i] {
+			rows[i][li] = tapRow(i, "enter") + rows[i][li]
+		}
 		heights[i] = len(rows[i])
 	}
 	off, end := scrollWindow(m.paletteOff, m.paletteCur, avail, heights)

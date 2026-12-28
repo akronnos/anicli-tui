@@ -313,6 +313,7 @@ type Model struct {
 	lastClickRow        int
 	lastClickY          int
 	lastClickAt         time.Time
+	lastTap             lastTap
 
 	// Catalog & live Anitsu Cloud folder index
 	catLoading   bool

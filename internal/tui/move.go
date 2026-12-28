@@ -429,7 +429,7 @@ func (m *Model) viewMoveModal(w, h, boxW, innerW int) string {
 		}
 	}
 	if to.remote == "" {
-		return m.renderPinnedModal(w, h, boxW, title, body, buttonRow([]button{{i18n.T("Enter · Back"), true, false}}, innerW), i18n.T("Esc Back"))
+		return m.renderPinnedModal(w, h, boxW, title, body, buttonRow([]button{{i18n.T("Enter · Back"), true, false, "esc"}}, innerW), i18n.T("Esc Back"))
 	}
 	if to.all.Room > 0 {
 		body = append(body, "")
@@ -460,12 +460,12 @@ func (m *Model) viewMoveModal(w, h, boxW, innerW int) string {
 		ends[i], _ = wrapLines(s.choice(i, innerW, short), innerW, inView{first: -1})
 		tall = max(tall, len(ends[i]))
 	}
-	end, buttons := ends[s.cur], buttonRow([]button{{i18n.T("Esc · Back"), false, false}}, innerW)
+	end, buttons := ends[s.cur], buttonRow([]button{{i18n.T("Esc · Back"), false, false, "esc"}}, innerW)
 	for len(end) < tall {
 		end = append(end, "")
 	}
 	if to.can() > 0 {
-		buttons = buttonRow([]button{{start, true, false}, {i18n.T("Esc · Back"), false, false}}, innerW)
+		buttons = buttonRow([]button{{start, true, false, "enter"}, {i18n.T("Esc · Back"), false, false, "esc"}}, innerW)
 	}
 	return m.renderPinnedModal(w, h, boxW, title, body, append(end, buttons...), hint)
 }
@@ -499,13 +499,13 @@ func (s *moveState) choice(cur, innerW int, short bool) []string {
 		for i := first; i < min(n, first+most); i++ {
 			t := s.found.to[i]
 			if i == cur {
-				end = append(end, styleAccent.Render("› "+t.remote), said)
+				end = append(end, tapRow(i, "")+styleAccent.Render("› "+t.remote), said)
 				continue
 			}
 			name, free := shortRemote(t.remote, archive.BackupRemotes()), " · "+t.free()
-			end = append(end, styleRowNormal.Render("  "+truncW(name, innerW-2-len([]rune(free))))+styleDim.Render(free))
+			end = append(end, tapRow(i, "")+styleRowNormal.Render("  "+truncW(name, innerW-2-len([]rune(free))))+styleDim.Render(free))
 		}
-		end = append(end, "")
+		end = append(end, rowsEnd)
 	}
 
 	if to.can() > 0 && len(to.all.From) > 0 {

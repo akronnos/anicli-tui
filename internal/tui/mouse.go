@@ -11,14 +11,23 @@ const doubleTapWindow = 450 * time.Millisecond
 // handleMouse maps clicks/taps and wheel events onto the zones recorded by the
 // last render (see frameInfo).
 func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
-	if !m.loggedIn {
-		return m, nil
-	}
 	isPress := msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress
 	if isPress {
 		// Re-render to refresh hit zones for the exact current state (the
 		// render is cheap and Bubble Tea redraws right after anyway).
 		_ = m.View()
+		if m.strayTap(msg.X, msg.Y) {
+			return m, nil
+		}
+	}
+	if !m.loggedIn {
+		switch {
+		case isPress:
+			return m.tapOpen(msg.X, msg.Y)
+		case m.modal != ModalNone:
+			return m.handleModalWheel(msg)
+		}
+		return m, nil
 	}
 	f := m.frame
 
@@ -35,8 +44,11 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if m.modal != ModalNone {
-		if isPress {
-			return m.tapWindow(msg)
+		switch {
+		case isPress && msg.Y == f.footerY:
+			return m.tapFooter(msg.X)
+		case isPress:
+			return m.tapOpen(msg.X, msg.Y)
 		}
 		return m.handleModalWheel(msg)
 	}
@@ -72,16 +84,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case msg.Y == f.footerY:
-		for _, z := range f.footerHits {
-			if msg.X >= z.x0 && msg.X < z.x1 {
-				if z.key == "ctrl+p" {
-					m.openPalette()
-					return m, nil
-				}
-				return m.handleKey(keyMsgFromString(z.key))
-			}
-		}
-		return m, nil
+		return m.tapFooter(msg.X)
 	}
 
 	if c := f.coverHit; c[2] > 0 && msg.X >= c[0] && msg.X < c[2] && msg.Y >= c[1] && msg.Y < c[3] {
@@ -118,94 +121,35 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// tapFooter types the key of the footer that is at column x.
+func (m *Model) tapFooter(x int) (tea.Model, tea.Cmd) {
+	for _, z := range m.frame.footerHits {
+		if x >= z.x0 && x < z.x1 {
+			if z.key == "ctrl+p" {
+				m.openPalette()
+				return m, nil
+			}
+			return m.handleKey(keyMsgFromString(z.key))
+		}
+	}
+	return m, nil
+}
+
+// handleModalWheel goes through the rows of a window as the arrows do, and
+// scrolls those that have none.
 func (m *Model) handleModalWheel(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
-	up := msg.Button == tea.MouseButtonWheelUp
-	down := msg.Button == tea.MouseButtonWheelDown
-	if !up && !down {
+	key, step := "up", -1
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+	case tea.MouseButtonWheelDown:
+		key, step = "down", 1
+	default:
 		return m, nil
 	}
-	switch m.modal {
-	case ModalSelection:
-		if up && m.selCur > 0 {
-			m.selCur--
-		} else if down && m.selCur+1 < len(m.selected) {
-			m.selCur++
-		}
-	case ModalRemotePeek:
-		if up && m.peekCur > 0 {
-			m.peekCur--
-		} else if down && m.peekCur+1 < len(m.peekRows) {
-			m.peekCur++
-		}
-	case ModalPalette:
-		if up && m.paletteCur > 0 {
-			m.paletteCur--
-		} else if down && m.paletteCur+1 < len(m.paletteVis) {
-			m.paletteCur++
-		}
-	case ModalPlay:
-		if up {
-			m.focusPlay(m.play.cur - 1)
-		} else if down {
-			m.focusPlay(m.play.cur + 1)
-		}
-	case ModalCompare:
-		if up {
-			m.compare.move(-1)
-		} else {
-			m.compare.move(1)
-		}
-	case ModalBackup:
-		if up {
-			m.backup.move(-1)
-		} else {
-			m.backup.move(1)
-		}
-	case ModalReleases:
-		if up {
-			m.releases.move(-1)
-		} else {
-			m.releases.move(1)
-		}
-	case ModalCatFilter:
-		if up {
-			m.catPick.move(-1)
-		} else {
-			m.catPick.move(1)
-		}
-	case ModalTrash:
-		if up {
-			m.moveTrash(-1)
-		} else {
-			m.moveTrash(1)
-		}
-	case ModalMux:
-		if m.mux.phase == muxReview {
-			if up {
-				m.handleMuxListKey("up")
-			} else {
-				m.handleMuxListKey("down")
-			}
-		} else if m.mux.phase == muxForm && !m.mux.typing && !m.mux.naming {
-			if up {
-				m.mux.moveFocus(-1)
-			} else {
-				m.mux.moveFocus(1)
-			}
-		}
-	case ModalCover:
-		if up {
-			m.stepFocus(-1)
-		} else {
-			m.stepFocus(1)
-		}
-	default:
-		if up && m.modalScroll > 0 {
-			m.modalScroll--
-		} else if down {
-			m.modalScroll++
-		}
+	if m.modal == ModalCover || m.modal == ModalTrash || m.frame.win.hasRows() {
+		return m.handleKey(keyMsgFromString(key))
 	}
+	m.modalScroll = max(0, m.modalScroll+step)
 	return m, nil
 }
 
@@ -221,34 +165,6 @@ func (m *Model) tapped(idx, y int) (int, bool) {
 	}
 	m.lastClickRow, m.lastClickY, m.lastClickAt = idx, y, now
 	return idx, false
-}
-
-// rowBack is the line of a window that says which folder it shows: a tap goes
-// to the one above.
-const rowBack = -2
-
-// tapWindow is clickListItem for the rows of the open window, which so far only
-// that with the contents of a container or torrent has.
-func (m *Model) tapWindow(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
-	f := m.frame
-	li := msg.Y - f.winTop
-	if m.modal != ModalRemotePeek || msg.X < f.winX[0] || msg.X >= f.winX[1] || li < 0 || li >= len(f.winRows) || f.winRows[li] == -1 {
-		return m, nil
-	}
-	idx, double := m.tapped(f.winRows[li], msg.Y)
-	m.peekFilterMode = false
-	m.peekFilterIn.Blur()
-	if idx == rowBack {
-		if double { // the first one did it
-			return m, nil
-		}
-		return m.handleKey(tea.KeyMsg{Type: tea.KeyBackspace})
-	}
-	m.peekCur = idx
-	if double {
-		return m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
-	}
-	return m, nil
 }
 
 // clickListItem focuses item idx of the current tab; a second tap on the same

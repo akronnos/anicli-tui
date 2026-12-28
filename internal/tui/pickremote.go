@@ -160,8 +160,15 @@ func (m *Model) pickRemote(in *textinput.Model, msg tea.KeyMsg) tea.Cmd {
 		}
 		return cmd
 	}
-	if to == p.cur {
-		return nil
+	m.pickAt(in, to)
+	return nil
+}
+
+// pickAt chooses one, counting from 1, or goes back to what was typed.
+func (m *Model) pickAt(in *textinput.Model, to int) {
+	p, all := &m.pick, m.remoteChoices(m.remoteField())
+	if to == p.cur || to > len(all) {
+		return
 	}
 	if p.cur == 0 {
 		p.typed = in.Value()
@@ -172,7 +179,6 @@ func (m *Model) pickRemote(in *textinput.Model, msg tea.KeyMsg) tea.Cmd {
 		in.SetValue(all[to-1].target)
 	}
 	in.CursorEnd()
-	return nil
 }
 
 // pickLines draws the choices below the lines that the window has, and tells
@@ -180,7 +186,8 @@ func (m *Model) pickRemote(in *textinput.Model, msg tea.KeyMsg) tea.Cmd {
 func (m *Model) pickLines(lines []string, innerW int) ([]string, inView) {
 	has, all := &m.rcloneHas, m.remoteChoices(m.remoteField())
 	at := inView{first: len(lines) - 1, last: len(lines) - 1} // the field
-	lines = append(lines, "")
+	lines[at.first] = tapRow(0, "") + lines[at.first]
+	lines = append(lines, rowsEnd)
 	if old := m.settings.DefaultRemote; old != "" && m.remoteField() == "default_remote" {
 		to := m.wholeRemote("default_remote", strings.TrimSpace(m.editSettingIn.Value()))
 		if to != "" && !slices.Contains(m.settings.Remotes(), to) {
@@ -209,6 +216,7 @@ func (m *Model) pickLines(lines []string, innerW int) ([]string, inView) {
 		} else {
 			lines = append(lines, wrapped(style, row, innerW, 0)...)
 		}
+		lines[first] = tapRow(i+1, "enter") + lines[first]
 		if m.pick.cur == i+1 {
 			at = inView{first: first, last: len(lines) - 1}
 		}
