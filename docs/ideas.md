@@ -22,6 +22,7 @@ Suggested next: **90**, then **77**.
 - **30 · Say how a move will go.** Tell before it starts whether Google can copy directly between the two accounts, instead of finding out by trying.
 - **45 · The trash in the CLI.** List, restore, delete and empty, as the window of `o` does.
 - **94 · Second copy by itself.** Send what is new in the backup to the second place after each upload.
+- **99 · Choose a release when sending or downloading.** `s` and `d` on a folder with several releases of each season take them all. The list that **Compare sources** has could ask which.
 - **95 · Mark damaged containers in the lists.** A container that a check found cut or damaged shows it only in the **2nd copy** section and in `anicli backup`, not in `6 Remote`.
 - **97 · A move keeps what was checked.** After a move, the container counts as never checked at its new place.
 - **83 · Languages in the backup window.** The start of an episode that Upgrades reads also tells its audio and subtitle languages, so `D` could list the seasons without Portuguese subtitles.
@@ -50,6 +51,7 @@ Suggested next: **90**, then **77**.
 - **25 · Check the sync of merged files.** Measure how far apart the tracks of a file are, or those of two releases, without merging.
 - **27 · Loose episodes as one source.** Take the twelve torrents of a weekly release as one source, to compare, download or merge.
 - **28 · Remember comparisons.** Keep what was read of each source, so that opening `F` again is instant.
+- **100 · Show the matches of a merge sooner.** The check measures the sync of every episode before it shows any, which takes minutes for a long season in the cloud.
 - **98 · A single long episode.** When the only source is one loose episode of double length, the other releases still look like another edition.
 
 ## Awaited releases
@@ -132,4 +134,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **86** choose remotes from a list
 - **87** take the OST along in a merge
 - **89** taps in every window
-- **91** Compare sources: long episodes and names with hyphens
+- **91** Compare sources: long episodes, names with hyphens, and choosing among the releases of a folder

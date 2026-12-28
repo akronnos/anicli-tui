@@ -257,6 +257,17 @@ func findGroup(name string) (at, end int, kind groupKind) {
 	return 0, 0, groupNone
 }
 
+// ReleaseGroup is who made a release, going by the name of its folder or of one
+// of its files without the extension; "" when it doesn't say.
+func ReleaseGroup(name string) string {
+	name = reCRC.ReplaceAllString(strings.ReplaceAll(name, "_", " "), crcMark)
+	at, end, kind := findGroup(strings.TrimSpace(name))
+	if kind == groupNone {
+		return ""
+	}
+	return strings.Trim(strings.TrimSpace(name)[at:end], "[]()- ")
+}
+
 // isGroup reports whether what is in brackets can be a group's name.
 func isGroup(text string) bool {
 	text = strings.TrimSpace(text)

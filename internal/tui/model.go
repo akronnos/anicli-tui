@@ -1797,11 +1797,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case msgCompareRead:
-		m.handleCompareRead(msg)
-		return m, nil
+		return m, m.handleCompareRead(msg)
 
 	case msgCompareWant:
-		if msg.seq == m.compare.seq {
+		if msg.seq == m.compare.seq && msg.wantSeq == m.compare.wantSeq {
 			m.compare.want = msg.episodes
 		}
 		return m, nil

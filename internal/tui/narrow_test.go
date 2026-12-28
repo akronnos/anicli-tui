@@ -167,6 +167,41 @@ func narrowScreens(t *testing.T) []narrowScreen {
 			m.compare.searchErr = "the site didn't answer: it took too long (try again in a moment)"
 			m.modal = ModalCompare
 		}},
+		{"compare, several releases", func(m *Model) {
+			c, rels := &m.compare, ubwReleases()
+			all := compare.Join(rels)
+			all[1].Name = "[Anitsu-EA] [BD]" // the names of those that aren't in focus may be shortened
+			c.rels[ubw], c.names[ubw] = rels, "[Anitsu] [2014] UBW"
+			whole, one := compareSource(ubw, all[0].Name, 26, 25, 87, "jpn por eng spa", "por"), compareSource(ubw, all[1].Name, 13, 20, 70, "jpn", "")
+			whole.Seasons, one.Seasons = all[0].Seasons, []string{"[2015.1] Fate-stay night Unlimited Blade Works 2nd Season"}
+			c.rows = []compareRow{{target: ubw, choice: &all[0], src: whole}, {target: ubw, choice: &all[1], src: one}, {target: anime, asks: true}}
+			c.rels[anime] = rels
+			m.modal = ModalCompare
+		}},
+		{"compare, one to choose from", func(m *Model) {
+			m.compare.rows, m.compare.rels[anime] = []compareRow{{target: anime, asks: true}}, ubwReleases()
+			m.modal = ModalCompare
+		}},
+		{"releases to compare", func(m *Model) {
+			rels := ubwReleases()
+			for i := range rels {
+				rels[i].Season = strings.ReplaceAll(rels[i].Season, "UBW", "Fate-stay night Unlimited Blade Works")
+				if i != 2 { // where the cursor begins
+					rels[i].Name = "[Anitsu-EA] [BD]"
+				}
+			}
+			m.compare.rows, m.compare.rels[anime] = []compareRow{{target: anime, asks: true}}, rels
+			m.pickReleases(m.compare.rows[0])
+			m.modal = ModalCompare
+		}},
+		{"releases of one season to compare", func(m *Model) {
+			rels := ubwReleases()[2:4]
+			rels[0].SeasonNo, rels[1].SeasonNo, rels[1].Name = 0, 0, rels[0].Name+" [Dual-Audio]"
+			m.compare.rows, m.compare.rels[anime] = []compareRow{{target: anime, asks: true}}, rels
+			m.pickReleases(m.compare.rows[0])
+			m.compare.pick.cur = 1
+			m.modal = ModalCompare
+		}},
 		{"backup, missing", func(m *Model) { openTestBackup(t, m, backupMissing) }},
 		{"backup, partial", func(m *Model) {
 			openTestBackup(t, m, backupPartial)

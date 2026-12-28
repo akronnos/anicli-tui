@@ -25,11 +25,13 @@ import (
 // anime offers, side by side, and which one a merge would take the video, the
 // audio and the subtitles from.
 type compareState struct {
-	rows []compareRow
-	cur  int // rows, then the search line, then what the search found
-	want int // episodes the anime has, 0 when unknown
+	rows  []compareRow
+	cur   int          // rows, then the search line, then what the search found
+	want  int          // episodes the anime has, 0 when unknown
+	pick  *releasePick // the releases of a row are being chosen
+	alone bool         // it was opened on one item
 
-	role   [muxRoles]string // target each thing comes from, "" for none
+	role   [muxRoles]string // row each thing comes from, by its id, "" for none
 	picked bool             // roles were changed by hand: suggestions stop
 
 	in        textinput.Model
@@ -42,16 +44,39 @@ type compareState struct {
 
 	seq       int // of the comparison: what older ones still read is dropped
 	searchSeq int
+	wantSeq   int
 	ctx       context.Context
 	cancel    context.CancelFunc
 	slots     chan struct{}
-	cache     map[string]compare.Source // read in this session, by target
+	cache     map[string]compare.Source    // read in this session, by id
+	rels      map[string][]compare.Release // what each target has, by target
+	names     map[string]string            // and what it is called
 }
 
 type compareRow struct {
 	target  string
+	choice  *compare.Choice // what of the target it is; nil for all
 	reading bool
+	asks    bool // the target has several releases, and none was chosen
 	src     compare.Source
+}
+
+// id tells a row from others: several may be of one target.
+func (r compareRow) id() string { return compare.ID(r.target, r.parts()) }
+
+func (r compareRow) parts() []string {
+	if r.choice == nil {
+		return nil
+	}
+	return r.choice.Targets
+}
+
+// from is what names its files.
+func (r compareRow) from() []string {
+	if p := r.parts(); len(p) > 0 {
+		return p
+	}
+	return []string{r.target}
 }
 
 type msgCompareRead struct {
@@ -60,7 +85,7 @@ type msgCompareRead struct {
 }
 
 // msgCompareWant says how many episodes the season has.
-type msgCompareWant struct{ seq, episodes int }
+type msgCompareWant struct{ seq, wantSeq, episodes int }
 
 type msgCompareFound struct {
 	seq      int
@@ -79,7 +104,8 @@ func newCompareState() compareState {
 	in := textinput.New()
 	in.Prompt = ""
 	in.CharLimit = 200
-	return compareState{in: in, slots: make(chan struct{}, compareSlots), cache: make(map[string]compare.Source)}
+	return compareState{in: in, slots: make(chan struct{}, compareSlots), cache: make(map[string]compare.Source),
+		rels: make(map[string][]compare.Release), names: make(map[string]string)}
 }
 
 // --- What is on the list ---
@@ -127,15 +153,16 @@ func (c *compareState) move(delta int) {
 	c.cur = min(max(0, c.cur+delta), len(c.rows)+len(c.others()))
 }
 
-func (c *compareState) focusTarget() string {
+// focusTargets are what names the files of what the cursor is on.
+func (c *compareState) focusTargets() []string {
 	row, found := c.focus()
 	switch {
 	case row != nil:
-		return row.target
+		return row.from()
 	case found != nil:
-		return found.Target
+		return []string{found.Target}
 	}
-	return ""
+	return nil
 }
 
 // suggest fills the roles with the best merge of what was read, until they
@@ -148,7 +175,7 @@ func (c *compareState) suggest() {
 	c.role = [muxRoles]string{}
 	for r, i := range map[muxRole]int{muxVideo: p.Video, muxAudio: p.Audio, muxSubs: p.Subs} {
 		if i >= 0 {
-			c.role[r] = c.rows[i].target
+			c.role[r] = c.rows[i].id()
 		}
 	}
 }
@@ -176,6 +203,9 @@ func (m *Model) openCompare(targets []string) tea.Cmd {
 	if same {
 		if len(targets) == 1 {
 			c.cur = slices.IndexFunc(c.rows, func(r compareRow) bool { return r.target == targets[0] })
+			if c.rows[c.cur].asks && c.pick == nil {
+				m.pickReleases(c.rows[c.cur])
+			}
 		}
 		return nil
 	}
@@ -184,7 +214,7 @@ func (m *Model) openCompare(targets []string) tea.Cmd {
 	c.ctx, c.cancel = context.WithCancel(m.ctx)
 	c.rows, c.cur, c.picked, c.role = nil, 0, false, [muxRoles]string{}
 	c.found, c.warnings, c.searchErr, c.query, c.searching = nil, nil, "", "", false
-	c.want = 0
+	c.want, c.pick, c.alone = 0, nil, len(targets) == 1
 	c.in.SetValue("")
 	cmds := []tea.Cmd{m.cmdEpisodesOf(targets)}
 	for _, t := range targets {
@@ -242,13 +272,13 @@ func (m *Model) cmdEpisodesOf(targets []string) tea.Cmd {
 		if !seasons.Asks(e, folder) {
 			return nil // extras
 		}
-		seq, ctx := c.seq, c.ctx
+		seq, wantSeq, ctx := c.seq, c.wantSeq, c.ctx
 		return func() tea.Msg {
 			known, err := seasons.Lookup(ctx, e, []string{folder})
 			if err != nil || known[folder].Episodes == 0 {
 				return nil // unknown: only what the sources have is shown
 			}
-			return msgCompareWant{seq: seq, episodes: known[folder].Episodes}
+			return msgCompareWant{seq: seq, wantSeq: wantSeq, episodes: known[folder].Episodes}
 		}
 	}
 	return nil
@@ -282,17 +312,36 @@ func (m *Model) addCompare(target string) tea.Cmd {
 	}
 	row := compareRow{target: target}
 	src, known := c.cache[target]
-	row.src, row.reading = src, !known
+	several := !known && compare.Several(c.rels[target])
+	row.src, row.reading = src, !known && !several
 	c.rows = append(c.rows, row)
 	c.suggest()
-	if known {
+	switch {
+	case known:
 		return nil
+	case several:
+		return m.severalIn(len(c.rows) - 1)
 	}
-	return m.cmdCompareRead(target)
+	return m.cmdCompareRead(row)
+}
+
+// severalIn is for a row whose target has more than one release. Those of a
+// single season are all compared; of several, some have to be chosen.
+func (m *Model) severalIn(i int) tea.Cmd {
+	c := &m.compare
+	row := &c.rows[i]
+	if rels := c.rels[row.target]; compareAll(rels) {
+		return m.compareOnly(row.target, rels)
+	}
+	row.asks = true
+	if c.alone && c.cur == i && !c.typing && m.modal == ModalCompare {
+		m.pickReleases(*row)
+	}
+	return nil
 }
 
 // compareReader is what reads one source, with what it needs to open any.
-func (m *Model) compareReader() func(ctx context.Context, target string) compare.Source {
+func (m *Model) compareReader() func(ctx context.Context, target string, choice *compare.Choice, split bool) compare.Source {
 	read := m.compareRead
 	if read == nil {
 		read = compare.Read
@@ -315,13 +364,19 @@ func (m *Model) compareReader() func(ctx context.Context, target string) compare
 			opts.Resolve.KnownSizes[e.RemotePath] = e.Size
 		}
 	}
-	return func(ctx context.Context, target string) compare.Source { return read(ctx, target, opts) }
+	return func(ctx context.Context, target string, choice *compare.Choice, split bool) compare.Source {
+		opts := opts
+		opts.Choice, opts.Split = choice, split
+		return read(ctx, target, opts)
+	}
 }
 
-func (m *Model) cmdCompareRead(target string) tea.Cmd {
+func (m *Model) cmdCompareRead(row compareRow) tea.Cmd {
 	c := &m.compare
 	seq, ctx, slots, read := c.seq, c.ctx, c.slots, m.compareReader()
-	wg := &m.playWG // leaving waits for the torrent's session to be closed
+	target, choice := row.target, row.choice
+	split := c.rels[target] == nil // else what to read of it was chosen
+	wg := &m.playWG                // leaving waits for the torrent's session to be closed
 	wg.Add(1)
 	return func() tea.Msg {
 		defer wg.Done()
@@ -331,7 +386,7 @@ func (m *Model) cmdCompareRead(target string) tea.Cmd {
 		case <-ctx.Done():
 			return nil
 		}
-		src := read(ctx, target)
+		src := read(ctx, target, choice, split)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -339,23 +394,34 @@ func (m *Model) cmdCompareRead(target string) tea.Cmd {
 	}
 }
 
-func (m *Model) handleCompareRead(msg msgCompareRead) {
+func (m *Model) handleCompareRead(msg msgCompareRead) tea.Cmd {
 	c := &m.compare
+	id := msg.src.ID()
 	if msg.src.OK() {
-		c.cache[msg.src.Target] = msg.src
+		c.cache[id] = msg.src
+	}
+	if len(msg.src.Releases) > 0 {
+		c.rels[msg.src.Target], c.names[msg.src.Target] = msg.src.Releases, msg.src.Badge+" "+msg.src.Label
 	}
 	if msg.seq != c.seq {
-		return
+		return nil
 	}
-	for i := range c.rows {
-		if c.rows[i].target == msg.src.Target {
-			c.rows[i].src, c.rows[i].reading = msg.src, false
+	var cmd tea.Cmd
+	if i := slices.IndexFunc(c.rows, func(r compareRow) bool { return r.id() == id }); i >= 0 {
+		c.rows[i].src, c.rows[i].reading = msg.src, false
+		if msg.src.Asks() {
+			cmd = m.severalIn(i)
 		}
 	}
 	c.suggest()
 	if c.reading() == 0 && m.modal != ModalCompare {
-		m.setToast(i18n.T("Comparison ready · F shows it"), false)
+		ready := i18n.T("Comparison ready · F shows it")
+		if slices.ContainsFunc(c.rows, func(r compareRow) bool { return r.asks }) {
+			ready = i18n.T("Several releases · F chooses which to compare")
+		}
+		m.setToast(ready, false)
 	}
+	return cmd
 }
 
 // cmdInspectTorrent reads one episode of a torrent for the inspect window.
@@ -364,7 +430,7 @@ func (m *Model) cmdInspectTorrent(seq int, target string) tea.Cmd {
 	wg.Add(1)
 	return func() tea.Msg {
 		defer wg.Done()
-		src := read(ctx, target)
+		src := read(ctx, target, nil, false)
 		if src.Err != "" {
 			return msgInspectDone{seq: seq, target: target, err: errors.New(src.Err)}
 		}
@@ -422,6 +488,9 @@ func (m *Model) handleCompareFound(msg msgCompareFound) {
 func (m *Model) handleCompareKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	c := &m.compare
 	key := msg.String()
+	if c.pick != nil {
+		return m.handleReleasePickKey(key)
+	}
 	if c.typing {
 		switch key {
 		case "esc":
@@ -480,13 +549,24 @@ func (m *Model) handleCompareKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		case row == nil:
 			m.typeCompareSearch()
+		case row.asks:
+			m.pickReleases(*row)
 		case key == "enter":
 			m.muxFromCompare()
+		}
+	case "e":
+		switch {
+		case row == nil:
+			m.setToast(i18n.T("Choose one of the compared sources"), true)
+		case len(c.rels[row.target]) < 2:
+			m.setToast(i18n.T("This source has a single release"), false)
+		default:
+			m.pickReleases(*row)
 		}
 	case "x", "delete":
 		if row != nil {
 			for r, t := range c.role {
-				if t == row.target {
+				if t == row.id() {
 					c.role[r] = ""
 				}
 			}
@@ -498,7 +578,7 @@ func (m *Model) handleCompareKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch {
 		case row != nil && row.src.Err != "" && !row.reading:
 			row.reading, row.src = true, compare.Source{}
-			return m, m.cmdCompareRead(row.target)
+			return m, m.cmdCompareRead(*row)
 		case row == nil && c.query != "" && !c.searching:
 			return m, m.cmdCompareSearch(c.query)
 		}
@@ -511,8 +591,8 @@ func (m *Model) handleCompareKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.modal, m.modalScroll = ModalInspect, 0
 		}
 	case "d", "s", "P":
-		if t := c.focusTarget(); t != "" {
-			cmd, _ := m.dispatchTargetAction(key, []string{t}, false, false)
+		if ts := c.focusTargets(); len(ts) > 0 {
+			cmd, _ := m.dispatchTargetAction(key, ts, false, false)
 			return m, cmd
 		}
 	}
@@ -526,11 +606,11 @@ func (m *Model) toggleCompareRole(role muxRole, row *compareRow) {
 		return
 	}
 	c.picked = true
-	if c.role[role] == row.target {
+	if c.role[role] == row.id() {
 		c.role[role] = ""
 		return
 	}
-	c.role[role] = row.target
+	c.role[role] = row.id()
 }
 
 // muxFromCompare opens the merge window with the sources picked here.
@@ -562,11 +642,11 @@ func (m *Model) muxFromCompare() {
 			m.setToast(i18n.T("Different editions: the episodes probably don't match"), true)
 		}
 	}
-	one := func(t string) []string {
-		if t == "" {
-			return nil
+	one := func(id string) []string {
+		if i := slices.IndexFunc(c.rows, func(r compareRow) bool { return r.id() == id }); i >= 0 {
+			return c.rows[i].from()
 		}
-		return []string{t}
+		return nil
 	}
 	if s.joint && audio != subs {
 		s.setJoint(false)
@@ -595,17 +675,16 @@ func (m *Model) muxFromCompare() {
 
 func (m *Model) viewCompareModal(w, h, boxW, innerW int) string {
 	c := &m.compare
+	if c.pick != nil {
+		return m.viewReleasePick(w, h, boxW, innerW)
+	}
 	var lines []string
 	keep := inView{first: -1, top: c.cur == 0 && !c.typing}
 	at := func() { keep.first, keep.last = len(lines), len(lines) }
 	srcs := c.sources()
 	best := compare.Best(srcs)
 	for i, r := range c.rows {
-		label := m.muxLabel(r.target)
-		if r.src.Label != "" {
-			label = r.src.Badge + " " + r.src.Label
-		}
-		label = fmt.Sprintf("%d. %s", i+1, label)
+		label := fmt.Sprintf("%d. %s", i+1, m.compareLabel(r, false))
 		if i == c.cur { // whole: nothing else shows it
 			at()
 			lines = append(lines, tapRow(i, "enter")+styleAccent.Render("› "+label))
@@ -613,6 +692,9 @@ func (m *Model) viewCompareModal(w, h, boxW, innerW int) string {
 			lines = append(lines, tapRow(i, "enter")+styleRowNormal.Render("  "+truncW(label, innerW-2)))
 		}
 		lines = append(lines, m.compareCard(r, i == best, compare.EditionNote(srcs, i))...)
+		if n := len(c.rels[r.target]); i == c.cur && n > 1 && !r.asks {
+			lines = append(lines, "    "+tapKey("e", styleDim.Render(i18n.F("e Releases (%d)", n))))
+		}
 		if i == c.cur && !c.typing {
 			keep.last = len(lines) - 1
 		}
@@ -670,7 +752,10 @@ func (m *Model) viewCompareModal(w, h, boxW, innerW int) string {
 		hint = i18n.T("↵ Compare · d Download · s Stream · f Search · Esc")
 	case row != nil:
 		hint = i18n.T("↵ Mux · v/a/l Tracks · d Download · s Stream · i Look · x Remove · f Search · Esc")
-		if row.src.Err != "" {
+		switch {
+		case row.asks:
+			hint = i18n.T("↵ Choose · x Remove · f Search · Esc")
+		case row.src.Err != "":
 			hint = i18n.T("r Reread · x Remove · f Search · Esc")
 		}
 	}
@@ -682,6 +767,8 @@ func (m *Model) compareCard(r compareRow, best bool, edition string) []string {
 	switch {
 	case r.reading:
 		return []string{styleCyan.Render("    "+m.spin()) + styleMuted.Render(i18n.T(" Reading an episode…"))}
+	case r.asks:
+		return []string{styleAmber.Render("    " + severalLine(m.compare.rels[r.target])), styleDim.Render("    " + i18n.T("Enter chooses which to compare"))}
 	case r.src.Err != "":
 		return []string{styleRed.Render("    " + glyphErr + " " + r.src.Err)}
 	}
@@ -699,9 +786,15 @@ func (m *Model) compareCard(r compareRow, best bool, edition string) []string {
 	if edition != "" {
 		out = slices.Insert(out, 1, styleAmber.Render("    ≠ "+edition))
 	}
+	switch n := len(s.Seasons); {
+	case n == 1:
+		out = slices.Insert(out, 0, styleMuted.Render("    "+s.Seasons[0]))
+	case n > 1:
+		out = slices.Insert(out, 0, styleMuted.Render("    "+i18n.F("%d seasons##of a release", n)))
+	}
 	var from []string
 	for role, name := range [muxRoles]string{i18n.T("video"), i18n.T("audio"), i18n.T("subtitles")} {
-		if m.compare.role[role] == r.target {
+		if m.compare.role[role] == r.id() {
 			from = append(from, name)
 		}
 	}

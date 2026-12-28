@@ -520,6 +520,10 @@ func (m *Model) focusRow(i int) {
 	case ModalPlay:
 		m.focusPlay(i)
 	case ModalCompare:
+		if m.compare.pick != nil {
+			m.compare.pick.cur = i
+			return
+		}
 		m.compare.typing, m.compare.cur = false, i
 		m.compare.in.Blur()
 	case ModalBackup:

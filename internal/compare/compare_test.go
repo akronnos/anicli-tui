@@ -231,7 +231,7 @@ func TestEditions(t *testing.T) {
 			t.Errorf("%v and %v min: same = %v", c.a, c.b, got)
 		}
 	}
-	if got := Nothing(all[1:3]); got != "Nothing to merge: each source is of a different edition." {
+	if got := Nothing(all[1:3]); got != "Nothing to merge: each source is of a different edition or season." {
 		t.Errorf("why %q", got)
 	}
 	if Nothing(all[1:2]) != "" || Nothing(all) == "" {

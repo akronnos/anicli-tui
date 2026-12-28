@@ -5,6 +5,7 @@
 package compare
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"path"
@@ -16,7 +17,6 @@ import (
 
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/inspect"
-	"anicli-tui/internal/mux"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
@@ -33,7 +33,35 @@ type Source struct {
 	Sample   string            `json:"sample"`   // the episode read
 	Info     inspect.VideoInfo `json:"info"`
 	Err      string            `json:"error,omitempty"`
+
+	// Of a target with several releases, which one this is.
+	Release string   `json:"release,omitempty"`
+	Seasons []string `json:"seasons,omitempty"` // those it has, when the target has others
+	Targets []string `json:"targets,omitempty"` // what has it
+
+	Releases []Release `json:"-"` // what the target has, when all of it was asked for
+	seasons  []int
 }
+
+// From is what names the files of the source.
+func (s Source) From() []string {
+	if len(s.Targets) > 0 {
+		return s.Targets
+	}
+	return []string{s.Target}
+}
+
+// ID tells a source from others: several may be of one target.
+func (s Source) ID() string { return ID(s.Target, s.Targets) }
+
+// ID is that of the source that has only parts of target, or all of it.
+func ID(target string, parts []string) string {
+	return strings.Join(append([]string{target}, parts...), "\n")
+}
+
+// Asks reports whether nothing was read, as the target has several releases
+// and one has to be chosen.
+func (s Source) Asks() bool { return s.Err == "" && !s.OK() && Several(s.Releases) }
 
 // PerEpisode is the average size of its videos.
 func (s Source) PerEpisode() int64 {
@@ -55,6 +83,8 @@ func (s Source) Count() int {
 type Options struct {
 	Resolve   player.ResolveOptions
 	FFmpegBin string
+	Choice    *Choice // what of the target to read; nil is all of it
+	Split     bool    // with several releases, only say which: see Source.Asks
 }
 
 // readTimeout is long enough for a torrent to find peers and fetch what a
@@ -67,6 +97,10 @@ const readTimeout = 3 * time.Minute
 func Read(ctx context.Context, target string, opts Options) Source {
 	s := Source{Target: target}
 	s.Badge, s.Label, _ = paths.FormatTargetDisplay(target)
+	from := []string{target}
+	if c := opts.Choice; c != nil {
+		s.Release, s.Seasons, s.seasons, s.Targets, from = c.Name, c.Seasons, c.seasons, c.Targets, c.Targets
+	}
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
 	fail := func(err error) Source {
@@ -87,28 +121,39 @@ func Read(ctx context.Context, target string, opts Options) Source {
 		}
 		return out
 	}
-	lib, err := player.Resolve(ctx, []string{target}, res)
+	lib, err := player.Resolve(ctx, from, res)
 	if err != nil {
 		return fail(err)
 	}
-	var regular []int
+	if opts.Choice == nil {
+		s.Releases = releasesOf(target, cmp.Or(lib.Items[0].Release, s.Label), lib.Items)
+		if opts.Split && Several(s.Releases) {
+			s.Badge, s.Label = lib.Items[0].Badge, cmp.Or(lib.Items[0].Release, s.Label)
+			lib.Close()
+			return s
+		}
+	}
+	clips := make([]clip, len(lib.Items))
 	for i, it := range lib.Items {
 		s.Videos++
 		s.Size += it.Size
-		if _, num, kind := mux.ParseEpisode(it.Path); num != "" && kind == "" {
-			regular = append(regular, i)
-		}
+		clips[i] = clipOf(filepath.ToSlash(it.Path), it.Size)
+		clips[i].extra = clipOf(it.Rel, 0).extra // whatever the folders above it are called
 	}
 	sample := 0
-	if s.Episodes = len(regular); s.Episodes > 0 {
-		sizes := make([]int64, len(regular))
-		for i, at := range regular {
-			sizes[i] = lib.Items[at].Size
+	if eps := regular(clips); len(eps) > 0 {
+		s.Episodes = len(eps)
+		sizes := make([]int64, len(eps))
+		for i, at := range eps {
+			sizes[i] = clips[at].size
 		}
-		sample = regular[typical(sizes)]
+		sample = eps[typical(sizes)]
 	}
 	it := lib.Items[sample]
-	if it.Release != "" {
+	switch {
+	case s.Release != "":
+		s.Label = s.Release
+	case it.Release != "":
 		s.Label = it.Release
 	}
 	s.Badge = it.Badge
@@ -167,31 +212,51 @@ func usual(sizes []int64) func(int64) bool {
 }
 
 // ReadAll reads every target, a few at a time, and calls done (when not nil)
-// as each one is read. The result is in target order.
-func ReadAll(ctx context.Context, targets []string, opts Options, done func(i int, s Source)) []Source {
-	out := make([]Source, len(targets))
+// as each one is read, with how many were and how many there are. The result is
+// in target order. One with several releases gives a source for each.
+func ReadAll(ctx context.Context, targets []string, opts Options, done func(read, all int, s Source)) []Source {
 	var (
-		wg  sync.WaitGroup
-		mu  sync.Mutex
-		sem = make(chan struct{}, parallel)
+		wg        sync.WaitGroup
+		mu        sync.Mutex
+		sem       = make(chan struct{}, parallel)
+		out       = make([][]Source, len(targets))
+		read, all = 0, len(targets)
 	)
-	for i, t := range targets {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	tell := func(s Source) {
+		if read++; done != nil {
+			done(read, all, s)
+		}
+	}
+	one := func(t string, o Options, then func(Source)) {
+		wg.Go(func() {
 			sem <- struct{}{}
-			defer func() { <-sem }()
-			s := Read(ctx, t, opts)
+			s := Read(ctx, t, o)
+			<-sem
 			mu.Lock()
-			out[i] = s
-			mu.Unlock()
-			if done != nil {
-				done(i, s)
+			defer mu.Unlock()
+			then(s)
+		})
+	}
+	opts.Split = true
+	for i, t := range targets {
+		one(t, opts, func(s Source) {
+			if !s.Asks() {
+				out[i] = []Source{s}
+				tell(s)
+				return
 			}
-		}()
+			choices := Join(s.Releases)
+			out[i] = make([]Source, len(choices))
+			all += len(choices) - 1
+			for j, c := range choices {
+				o := opts
+				o.Choice = &c
+				one(t, o, func(s Source) { out[i][j] = s; tell(s) })
+			}
+		})
 	}
 	wg.Wait()
-	return out
+	return slices.Concat(out...)
 }
 
 // parallel is how many sources are read at once: each torrent starts its own

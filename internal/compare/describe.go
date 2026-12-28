@@ -153,11 +153,21 @@ func sameCut(a, b Source) bool {
 // what the comparison was opened on. It is -1 when none was.
 func Reference(sources []Source) int { return slices.IndexFunc(sources, Source.OK) }
 
+// sameSeason reports whether two sources may have the same episodes. Only what
+// is of one target is known to be of different seasons.
+func sameSeason(a, b Source) bool {
+	return a.Target != b.Target || len(a.seasons) == 0 || len(b.seasons) == 0 ||
+		slices.ContainsFunc(a.seasons, func(s int) bool { return slices.Contains(b.seasons, s) })
+}
+
+func together(a, b Source) bool { return sameSeason(a, b) && sameCut(a, b) }
+
 // OtherEdition reports whether sources[i] is another edition than the
-// reference: its episodes don't line up with it, so nothing merges.
+// reference, or another season: its episodes don't line up with it, so nothing
+// merges.
 func OtherEdition(sources []Source, i int) bool {
 	ref := Reference(sources)
-	return ref >= 0 && sources[i].OK() && !sameCut(sources[ref], sources[i])
+	return ref >= 0 && sources[i].OK() && !together(sources[ref], sources[i])
 }
 
 // EditionNote says how sources[i] differs from the reference, "" when it is
@@ -167,6 +177,9 @@ func EditionNote(sources []Source, i int) string {
 		return ""
 	}
 	ref := Reference(sources)
+	if !sameSeason(sources[ref], sources[i]) {
+		return i18n.F("Another season than %d", ref+1)
+	}
 	return i18n.F("Another edition: episodes of %d min, those of %d have %d", sources[i].Minutes(), ref+1, sources[ref].Minutes())
 }
 
@@ -223,7 +236,7 @@ func Nothing(sources []Source) string {
 	case slices.ContainsFunc(groups, func(g []int) bool { return len(g) > 1 }):
 		return i18n.T("Nothing to merge: the one with the best video already has Portuguese audio and subtitles, or no other of the same edition has them.")
 	case len(groups) > 1:
-		return i18n.T("Nothing to merge: each source is of a different edition.")
+		return i18n.T("Nothing to merge: each source is of a different edition or season.")
 	}
 	return ""
 }
@@ -235,7 +248,7 @@ func editions(sources []Source) [][]int {
 		if !s.OK() {
 			continue
 		}
-		g := slices.IndexFunc(groups, func(g []int) bool { return sameCut(sources[g[0]], s) })
+		g := slices.IndexFunc(groups, func(g []int) bool { return together(sources[g[0]], s) })
 		if g < 0 {
 			groups = append(groups, []int{i})
 		} else {

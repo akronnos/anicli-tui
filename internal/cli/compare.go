@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"sync/atomic"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -40,6 +39,9 @@ World Cloud, Nyaa, AnimeTosho, .tar.enc, local folders and rclone remotes.
 --search looks for the anime on Nyaa and AnimeTosho by the name of the first source, and
 --query by the given text; the best releases found join the comparison (--top says how
 many; with 0 they are only listed).
+A folder, torrent or container with several releases counts as several sources, one for
+each release, with all of the seasons it has there. To compare only some of them, give
+their own folders.
 At the end it suggests a mux: the best video with the Portuguese audio and subtitles of
 another source, where it lacks them.`),
 		Example: `  anicli compare "Animes/Letra S/Sousou no Frieren" nyaa:1234567 tosho:654321
@@ -87,9 +89,8 @@ another source, where it lacks them.`),
 			}
 			status := newStatusLine(os.Stderr)
 			status.Set(i18n.F("Reading %d source(s)...", len(targets)))
-			var done atomic.Int32
-			sources := compare.ReadAll(ctx, targets, opts, func(_ int, s compare.Source) {
-				status.Set(i18n.F("Read %d of %d source(s): %s", done.Add(1), len(targets), s.Label))
+			sources := compare.ReadAll(ctx, targets, opts, func(read, all int, s compare.Source) {
+				status.Set(i18n.F("Read %d of %d source(s): %s", read, all, s.Label))
 			})
 			status.Clear()
 			if err := ctx.Err(); err != nil {
@@ -210,7 +211,10 @@ func printComparison(w io.Writer, sources []compare.Source, width int) {
 				transfer.FormatBytes(s.PerEpisode()), s.VideoLine(), s.AudioLine(), s.SubsLine(), s.Info.Score.Total, s.Info.Score.Grade, star(i))
 		}
 		_ = tw.Flush()
-		for i := range sources {
+		for i, s := range sources {
+			if len(s.Seasons) > 0 {
+				i18n.Fprintf(w, "%d: seasons: %s\n", i+1, strings.Join(s.Seasons, ", "))
+			}
 			if note := compare.EditionNote(sources, i); note != "" {
 				fmt.Fprintf(w, "%d: %s\n", i+1, note)
 			}
@@ -219,6 +223,9 @@ func printComparison(w io.Writer, sources []compare.Source, width int) {
 	}
 	for i, s := range sources {
 		fmt.Fprintf(w, "%d. %s %s\n", i+1, s.Badge, s.Label)
+		if len(s.Seasons) > 0 {
+			i18n.Fprintf(w, "   seasons:   %s\n", strings.Join(s.Seasons, ", "))
+		}
 		if !s.OK() {
 			i18n.Fprintf(w, `   not read: %s
 
@@ -247,15 +254,23 @@ func printSuggestion(w io.Writer, sources []compare.Source, p compare.Pick) {
 		return
 	}
 	var parts []string
-	args := []string{"anicli mux download", "--video " + shellQuote(sources[p.Video].Target)}
+	args := []string{"anicli mux download"}
+	from := func(flag string, i int) {
+		for _, t := range sources[i].From() {
+			args = append(args, flag+" "+shellQuote(t))
+		}
+	}
+	from("--video", p.Video)
 	parts = append(parts, i18n.F("video of %d", p.Video+1))
 	if p.Audio >= 0 {
 		parts = append(parts, i18n.F("Portuguese audio of %d", p.Audio+1))
-		args = append(args, "--audio "+shellQuote(sources[p.Audio].Target), "--audio-lang por", "--keep-audio")
+		from("--audio", p.Audio)
+		args = append(args, "--audio-lang por", "--keep-audio")
 	}
 	if p.Subs >= 0 {
 		parts = append(parts, i18n.F("Portuguese subtitles of %d", p.Subs+1))
-		args = append(args, "--subs "+shellQuote(sources[p.Subs].Target), "--subs-lang por")
+		from("--subs", p.Subs)
+		args = append(args, "--subs-lang por")
 	}
 	i18n.Fprintf(w, `Suggested mux: %s
   %s

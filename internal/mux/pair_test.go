@@ -184,6 +184,28 @@ func TestPairFiles(t *testing.T) {
 			},
 		},
 		{
+			name:   "a folder for each season, which count on, for a video that states none",
+			videos: []string{"[A] Fate - 00.mkv", "[A] Fate - 01.mkv", "[A] Fate - 13.mkv", "[A] Fate - 26.mkv", "[A] Fate - 27.mkv"},
+			audio: []string{"[2014.1] Fate/X - 00.mkv", "|", "[2014.2] Fate/X - 01.mkv", "[2014.2] Fate/X - 02.mkv", "|", "[2015] Fate 2nd Season/X - 13.mkv",
+				"[2015] Fate 2nd Season/X - 14.mkv", "|", "[2016] Fate 3rd Season/X - 26.mkv", "[2016] Fate 3rd Season/X - 28.mkv"},
+			want: []string{
+				"[A] Fate - 00.mkv a:[2014.1] Fate/X - 00.mkv",
+				"[A] Fate - 01.mkv a:[2014.2] Fate/X - 01.mkv",
+				"[A] Fate - 13.mkv a:[2015] Fate 2nd Season/X - 13.mkv",
+				"[A] Fate - 26.mkv a:[2016] Fate 3rd Season/X - 26.mkv",
+				"- [A] Fate - 27.mkv: no audio for E27",
+				"- [2014.2] Fate/X - 02.mkv: source of audio without a matching video",
+				"- [2015] Fate 2nd Season/X - 14.mkv: source of audio without a matching video",
+				"- [2016] Fate 3rd Season/X - 28.mkv: source of audio without a matching video",
+			},
+		},
+		{
+			name:   "tracks that state no season, for videos of seasons that count on",
+			videos: []string{"Fate S01E01.mkv", "Fate S01E02.mkv", "Fate S02E03.mkv"},
+			audio:  []string{"X - 01.mkv", "X - 02.mkv", "X - 03.mkv"},
+			want:   []string{"Fate S01E01.mkv a:X - 01.mkv", "Fate S01E02.mkv a:X - 02.mkv", "Fate S02E03.mkv a:X - 03.mkv"},
+		},
+		{
 			name:   "a film with a file from each of several sources",
 			videos: []string{"Your Name.mkv"},
 			audio:  []string{"dub pt.mka", "|", "dub en.mka"},

@@ -110,12 +110,12 @@ func TestCompareFromTheBrowseTabToMux(t *testing.T) {
 
 	// Adding a release reads it and suggests the merge.
 	keys(m, "down", "down")
-	if m.compare.focusTarget() != bd {
-		t.Fatalf("focus on %q", m.compare.focusTarget())
+	if !slices.Equal(m.compare.focusTargets(), []string{bd}) {
+		t.Fatalf("focus on %q", m.compare.focusTargets())
 	}
 	settle(m, keys(m, "enter"))
-	if m.compare.focusTarget() != dub { // stays on the releases
-		t.Fatalf("focus went to %q", m.compare.focusTarget())
+	if !slices.Equal(m.compare.focusTargets(), []string{dub}) { // stays on the releases
+		t.Fatalf("focus went to %q", m.compare.focusTargets())
 	}
 	view = flat(m)
 	if !strings.Contains(view, "✓ Mux: video from here") || !strings.Contains(view, "✓ Mux: audio, subtitles from here") || !strings.Contains(view, "80/100 (A) ★") {

@@ -181,19 +181,28 @@ func (r role) match(v *file, videos []*file) (got []sourced, notes []string, rea
 		return nil, nil, i18n.T("no episode number in the name")
 	}
 	seen := make(map[string]bool)
+	lacks := make([]string, len(r.sources))
+	var gave []source
 	for i, s := range r.sources {
 		files, note, reason := s.match(v, videos, r)
 		if reason != "" {
 			return nil, nil, reason
 		}
-		if note != "" {
-			notes = append(notes, note)
+		lacks[i] = note
+		if len(files) > 0 {
+			gave = append(gave, s)
 		}
 		for _, f := range files {
 			if !seen[f.id()] {
 				seen[f.id()] = true
 				got = append(got, sourced{f, i + 1})
 			}
+		}
+	}
+	for i, s := range r.sources {
+		// The folder of another season isn't short of an episode.
+		if lacks[i] != "" && !slices.ContainsFunc(gave, func(o source) bool { return !o.overlaps(s) }) {
+			notes = append(notes, lacks[i])
 		}
 	}
 	if len(got) == 0 {
@@ -207,6 +216,13 @@ func (r role) match(v *file, videos []*file) (got []sourced, notes []string, rea
 		return nil, nil, reason
 	}
 	return got, notes, ""
+}
+
+// overlaps reports whether some episode is in both sources.
+func (s source) overlaps(o source) bool {
+	return slices.ContainsFunc(s.files, func(a *file) bool {
+		return slices.ContainsFunc(o.files, func(b *file) bool { return a.key.ep == b.key.ep && a.key.kind == b.key.kind })
+	})
 }
 
 // match finds the files of s, a source of r, for the video v. None is only
@@ -265,17 +281,32 @@ func (s source) match(v *file, videos []*file, r role) (got []*file, note, reaso
 
 // sameSeason reports whether v and f, a file of r, can be of one season. When
 // one of them states none, they can as long as the other side only has one
-// season to choose from.
+// season to choose from, or seasons that go on counting from one another.
 func sameSeason(v *file, videos []*file, f *file, r role) bool {
 	switch a, b := v.key.season, f.key.season; {
 	case a == b:
 		return true
 	case a == 0:
-		return seasons(r.files()) <= 1
+		return seasons(r.files()) <= 1 || countOn(r.files())
 	case b == 0:
-		return seasons(videos) <= 1
+		return seasons(videos) <= 1 || countOn(videos)
 	}
 	return false
+}
+
+// countOn reports whether no episode number is in two seasons.
+func countOn(files []*file) bool {
+	in := make(map[string]int)
+	for _, f := range files {
+		if f.key.kind != "" || f.key.ep == "" {
+			continue
+		}
+		if s, ok := in[f.key.ep]; ok && s != f.key.season {
+			return false
+		}
+		in[f.key.ep] = f.key.season
+	}
+	return true
 }
 
 // newestVersions drops the files that a v2 or later of the same release

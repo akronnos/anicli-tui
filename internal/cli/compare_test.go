@@ -66,6 +66,28 @@ func TestPrintComparison(t *testing.T) {
 	}
 }
 
+// The releases of one folder are told apart, and a merge gets all of the folders
+// that each has.
+func TestPrintComparisonOfReleases(t *testing.T) {
+	a := comparedSource("Show", "[A] [BD]", 25, 80, "jpn", "")
+	a.Targets, a.Seasons = []string{"Show/S1/[A]", "Show/S2/[A]"}, []string{"Season 1", "Season 2"}
+	b := comparedSource("Show", "[B] [WEB]", 20, 70, "jpn por", "por")
+	b.Targets, b.Seasons = []string{"Show/S1/[B]"}, []string{"Season 1"}
+	sources := []compare.Source{a, b}
+	var wide, narrow, sug bytes.Buffer
+	printComparison(&wide, sources, 160)
+	printComparison(&narrow, sources, 80)
+	printSuggestion(&sug, sources, compare.Suggest(sources))
+	for out, want := range map[*bytes.Buffer]string{
+		&wide: "1: seasons: Season 1, Season 2\n2: seasons: Season 1\n", &narrow: "   seasons:   Season 1, Season 2\n",
+		&sug: "anicli mux download --video 'Show/S1/[A]' --video 'Show/S2/[A]' --audio 'Show/S1/[B]' --audio-lang por --keep-audio --subs 'Show/S1/[B]' --subs-lang por",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in\n%s", want, out.String())
+		}
+	}
+}
+
 func TestShellQuote(t *testing.T) {
 	for in, want := range map[string]string{
 		"nyaa:123":                         "nyaa:123",
