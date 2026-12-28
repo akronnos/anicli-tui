@@ -138,3 +138,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **90** every key of a window by touch, with `? More`
 - **91** Compare sources: long episodes, names with hyphens, and choosing among the releases of a folder
 - **101** a film and a series of one title, told apart by the files
+- **103** Compare sources: the list of releases opens with none marked

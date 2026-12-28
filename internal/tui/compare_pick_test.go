@@ -70,11 +70,14 @@ func TestCompareAsksWhichReleases(t *testing.T) {
 	if m.modal != ModalCompare || m.compare.pick == nil || len(*read) != 0 {
 		t.Fatalf("modal %d, list %+v, read %q", m.modal, m.compare.pick, *read)
 	}
-	// Both releases of the first long season are marked.
-	wantOnScreen(t, m, "Choose releases", "[Anitsu] [2014] UBW", "[2014.1] UBW Prologue ○ [#AnimeNSK]", "[2014.2] UBW › ● [#AnimeNSK]", "● [Anitsu-EA] [BD 1080p x265 FLAC] 12 ep · 3.0 GiB",
+	// Nothing is marked, and the first long season is in focus.
+	if slices.Contains(m.compare.pick.marked, true) {
+		t.Fatalf("marked from the start: %v", m.compare.pick.marked)
+	}
+	wantOnScreen(t, m, "Choose releases", "[Anitsu] [2014] UBW", "[2014.1] UBW Prologue ○ [#AnimeNSK]", "› [2014.2] UBW ○ [#AnimeNSK]", "○ [Anitsu-EA] [BD 1080p x265 FLAC] 12 ep · 3.0 GiB",
 		"[2015.1] UBW 2nd Season ○ [#AnimeNSK]", "Sunny Day ○ [Anitsu-EA] [BD 1080p x265 FLAC] 1 video · 256.0 MiB", "↵ Compare")
 
-	follow(m, keys(m, "enter"))
+	follow(m, keys(m, "enter")) // all of the season in focus
 	if want := []string{"[2014.2] UBW/NSK", "[2014.2] UBW/EA"}; !slices.Equal(*read, want) || m.compare.pick != nil {
 		t.Fatalf("read %q", *read)
 	}
@@ -232,7 +235,26 @@ func TestChooseReleasesByTouch(t *testing.T) {
 	}
 	tap(m, 10, y) // the second one marks the season
 	follow(m, keys(m, "enter"))
-	if len(*read) != 2 || !strings.Contains((*read)[0], "2nd Season") {
+	if want := []string{"[2015.1] UBW 2nd Season/NSK", "[2015.1] UBW 2nd Season/EA"}; !slices.Equal(*read, want) {
+		t.Fatalf("read %q", *read)
+	}
+}
+
+// Many releases of a single season are asked about too, with none marked.
+func TestCompareManyReleasesOfOneSeason(t *testing.T) {
+	var rels []compare.Release
+	for _, g := range []string{"A", "B", "C", "D", "E", "F", "G"} {
+		rels = append(rels, compare.Release{Name: "[" + g + "] [BD]", Targets: []string{ubw + "/UBW/" + g}, Episodes: 12, Videos: 12, Size: 3 << 30})
+	}
+	m, read := pickModel(t, rels)
+	follow(m, keys(m, "F"))
+	if m.compare.pick == nil || slices.Contains(m.compare.pick.marked, true) {
+		t.Fatalf("list %+v", m.compare.pick)
+	}
+	wantOnScreen(t, m, "Mark the releases to compare. › ○ [A] [BD]", "○ [B] [BD]")
+	keys(m, "down", " ", "down", "down", " ")
+	follow(m, keys(m, "enter"))
+	if want := []string{"UBW/B", "UBW/D"}; !slices.Equal(*read, want) {
 		t.Fatalf("read %q", *read)
 	}
 }

@@ -58,8 +58,9 @@ func (p *releasePick) of(row pickRow) []int {
 	return out
 }
 
-// begin marks the releases of the first season that has several, leaving out
-// what is short next to the others: a prologue, an OVA.
+// begin goes to the first season that has several releases, leaving out what is
+// short next to the others: a prologue, an OVA. What to compare is for the user
+// to mark; Enter on the season is all of its releases.
 func (p *releasePick) begin() {
 	most := 0
 	for _, r := range p.rels {
@@ -73,10 +74,7 @@ func (p *releasePick) begin() {
 			best = s
 		}
 	}
-	for _, i := range p.of(pickRow{best, -1}) {
-		p.marked[i] = true
-	}
-	p.cur = slices.IndexFunc(p.rows, func(r pickRow) bool { return r.season == best && r.rel >= 0 })
+	p.cur = slices.IndexFunc(p.rows, func(r pickRow) bool { return r.season == best })
 }
 
 // toggle marks what the rows stand for, or takes the marks off when all have one.

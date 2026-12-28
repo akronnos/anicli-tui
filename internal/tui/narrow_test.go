@@ -189,12 +189,13 @@ func narrowScreens(t *testing.T) []narrowScreen {
 			rels := ubwReleases()
 			for i := range rels {
 				rels[i].Season = strings.ReplaceAll(rels[i].Season, "UBW", "Fate-stay night Unlimited Blade Works")
-				if i != 2 { // where the cursor begins
+				if i != 2 { // the one in focus
 					rels[i].Name = "[Anitsu-EA] [BD]"
 				}
 			}
 			m.compare.rows, m.compare.rels[anime] = []compareRow{{target: anime, asks: true}}, rels
 			m.pickReleases(m.compare.rows[0])
+			m.compare.pick.move(1) // from the name of its season
 			m.modal = ModalCompare
 		}},
 		{"releases of one season to compare", func(m *Model) {
