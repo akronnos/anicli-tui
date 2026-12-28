@@ -1,0 +1,135 @@
+# Ideas
+
+What aniCLI could still get. In Claude Code, `/next 90` starts on one of these and `/next <description>` on a new one.
+
+- An idea keeps its number for good. A new one gets the highest number in this file plus one.
+- What gets built moves to [Done](#done), and what was looked at and dropped to [Set aside](#set-aside), with the reason.
+- It goes to GitHub with the code: no names of remotes, accounts or people.
+
+Suggested next: **90**, then **77**.
+
+## Backup and uploads
+
+- **77 · Suggest the container that is there.** An anime whose folder and container are called a little differently gets a second container today. The upload window (`s`) should offer the existing one when the catalog says that it is the same anime.
+- **88 · Move files around inside a container.** Give what a container has other folders or names without sending the videos again.
+- **78 · Name the new containers.** With several containers, the upload window only counts the new ones; it should say which they are.
+- **3 · `--dry-run` for `download` and `stream`.** Only `mux` and the sync have it. For uploads it is small, as `queue.PreviewUploads` already knows what would be sent.
+- **49 · Free space in the upload window.** Always show how much the remote has free, and not only whether the upload fits.
+- **19 · `--stage-first` skips what is there.** Files of a torrent that the container already has are downloaded first and only then compared.
+- **48 · Re-encode and merge in parts.** When the temporary disk can't hold all the episodes, make and send a few at a time.
+- **11 · Redo one episode.** Replace an episode of a container with one with other tracks, without replacing the whole container.
+- **13 · An index for old containers.** Those without one inside take minutes to be listed the first time.
+- **30 · Say how a move will go.** Tell before it starts whether Google can copy directly between the two accounts, instead of finding out by trying.
+- **45 · The trash in the CLI.** List, restore, delete and empty, as the window of `o` does.
+- **94 · Second copy by itself.** Send what is new in the backup to the second place after each upload.
+- **95 · Mark damaged containers in the lists.** A container that a check found cut or damaged shows it only in the **2nd copy** section and in `anicli backup`, not in `6 Remote`.
+- **97 · A move keeps what was checked.** After a move, the container counts as never checked at its new place.
+- **83 · Languages in the backup window.** The start of an episode that Upgrades reads also tells its audio and subtitle languages, so `D` could list the seasons without Portuguese subtitles.
+- **81 · "Mine is fine" in Upgrades.** A key to stop listing a season.
+
+## Restores and queue
+
+- **33 · Continue a file from the middle.** A restore that is repeated skips the files that are whole, but starts the unfinished one over.
+- **79 · Find a container by its bare name sooner.** `restore Show.tar.enc` starts an `rclone` for each place it looks in; through the shared one it would take about 2.3 s less.
+- **80 · Many small loose files at a time.** Files in a plain folder of a remote are asked for one by one; those of a container already come eight at a time. Not measured yet.
+- **17 · Add to the queue from the CLI.** `download` and `stream` run at once; an option would leave them in the saved queue.
+- **18 · Show how much was done.** When aniCLI offers to resume the queue, tell how far each transfer was.
+- **92 · Keep the phone awake.** Hold Termux's `termux-wake-lock` while something is transferred.
+
+## Playing and torrents
+
+- **20 · Resume in the middle of an episode.** `P` opens the episode at its beginning. mpv's `--start` would apply to every item of the playlist, so it needs another way.
+- **23 · Data-saving mode for torrents.** Download only a little ahead of what plays, for mobile data. `HeadersOnly`, made for comparing, is most of it.
+- **96 · Ask other peers sooner.** When a peer falls silent while the player waits, ask the others after about 5 s.
+- **39 · Delete watched episodes under WSL.** Do it as you go, even with room left, because the file that holds Linux's disk never shrinks.
+- **41 · `player_first` between two aniCLIs.** Transfers only slow down for what plays in the same aniCLI.
+- **66 · Playlists for mpvEx.** The library's folders as playlists, without `P`. An earlier attempt at supporting mpvEx was thrown away, so ask before building this.
+
+## Merging and comparing
+
+- **25 · Check the sync of merged files.** Measure how far apart the tracks of a file are, or those of two releases, without merging.
+- **27 · Loose episodes as one source.** Take the twelve torrents of a weekly release as one source, to compare, download or merge.
+- **28 · Remember comparisons.** Keep what was read of each source, so that opening `F` again is instant.
+- **98 · A single long episode.** When the only source is one loose episode of double length, the other releases still look like another edition.
+
+## Awaited releases
+
+- **56 · Offer the container that is there.** When a BD that was awaited is sent, suggest the anime's existing container.
+- **57 · Await from the backup window.** A key in `D` that puts an older missing anime on the list of awaited releases.
+- **58 · Refused suggestions.** A list of them, to bring one back. Today it has to be added by name.
+
+## Covers
+
+- **44 · Each season's cover with `v`.** Getting only the covers gives the anime's, and not one to each season.
+- **59 · Look again for album covers.** By itself, now and then, for albums that got the anime's cover because none of their own was found.
+- **60 · The front of a booklet scan.** Take the front half of a double page when an album has only scans.
+- **62 · `v` on a season's folder.** In `7 Local`, it finds no cover for a folder called `Season 1`.
+- **65 · The folder's own cover.** Use its `cover.jpg` when the device has no catalog yet.
+- **69 · Wide album pictures for players.** They get the store's square one instead. Tiny: 3 of 95 pictures looked at.
+
+## Interface
+
+- **90 · Every key by touch.** On 42 columns the edge of many windows has no room for all the keys (**Compare sources** loses `d`, `s`, `i` and `x`), so touch can't reach them. A `? More` in every window, with keys to tap.
+- **93 · Genre filter in the MAL tab.** The one the catalog has.
+- **76 · Source in the heading of the selection.** Show `[Rem]` and the like once per folder instead of in each row. Tiny.
+- **6 · From AniGUI.** Favorites, shuffle, skip the opening, a CBZ reader and the Discord status. Each is an idea of its own.
+
+## Set aside
+
+- **5 · Follow a Nyaa or AnimeTosho search.** Few anime of the catalog are airing, and it was declined.
+- **63 · Covers in `.m4a`, `.ogg`, `.opus` and `.wav` while they play.** No songs in these formats were found.
+- **68 · An album's own cover in the search.** The search never lists albums, only anime.
+
+## Done
+
+What each one does is in the [guide](guide.md), and how it was made in `git log`.
+
+- **1** a sound when a transfer ends or fails
+- **2** transfers slow down while something plays
+- **4** delete in the Remote and Local tabs
+- **7** filters and synopsis in the catalog
+- **8** seasons kept in two releases, in the backup window
+- **9** Upgrades: backups clearly worse than the best release
+- **10** move an anime between remotes
+- **12** join the parts of a container
+- **14** each season's own cover in its folder
+- **15** what an upload would do, before it starts
+- **16** re-encodes and merges stop when they won't fit
+- **21** mark an episode as watched by hand
+- **22** watch progress in the sync
+- **24** torrents of saved lists in the library
+- **26** merge a different cut part by part
+- **29** faster restores
+- **31** containers open sooner
+- **32** small files of a container, eight at a time
+- **34** check that a transfer fits before it starts
+- **35** restore or delete a single container of the trash
+- **36** check the disk while a torrent plays
+- **38** play torrents larger than the free disk
+- **40** faster jumps in torrents
+- **42** neighbouring files of a container in one request
+- **43** check the MD5 of every upload
+- **46** automatic sync
+- **47** names break between words
+- **50** read a whole container and tell whether it is damaged
+- **51** call the peers of a torrent again
+- **52** notice dead torrent connections
+- **53** second copy of the backup
+- **54** suggestions of what to await
+- **55** tell when a better release than the backup's comes out
+- **61** albums show their own cover
+- **64** look for an album's cover as its folder is opened in the library
+- **67** the same for `P` and its queue
+- **70** no repeated name under the row in focus
+- **71** shortened names that can be told apart
+- **72** the same in `P` and in the selection
+- **73** no folder line while filtering a container
+- **74** the folder under each name of the selection
+- **75** the folder once, above its files
+- **82** Upgrades reads an episode where names don't tell
+- **84** make a Google Drive remote from aniCLI
+- **85** take the client from `client_secret.json`
+- **86** choose remotes from a list
+- **87** take the OST along in a merge
+- **89** taps in every window
+- **91** Compare sources: long episodes and names with hyphens
