@@ -68,6 +68,8 @@ type role struct {
 	name     string // "audio", "subtitle"
 	sources  []source
 	optional bool // an episode can do without it when it has the other role
+
+	counts numbering // how its files and the videos are numbered (numbering.go)
 }
 
 func (r role) files() []*file {
@@ -94,6 +96,7 @@ func pairFiles(videos []*file, audio, subs role) (pairs []pair, unpaired []Unpai
 			markFirstSeason(r.files())
 		}
 	}
+	audio.counts, subs.counts = compareNumbers(videos, audio.files()), compareNumbers(videos, subs.files())
 	used := make(map[string]bool)
 
 	for _, v := range videos {
@@ -139,52 +142,25 @@ func pairFiles(videos []*file, audio, subs role) (pairs []pair, unpaired []Unpai
 	return pairs, unpaired
 }
 
-// markFirstSeason gives season 1 to the files that state none, when the
-// others next to them are all from season 2 on: releases rarely number the
-// first season.
-func markFirstSeason(files []*file) {
-	lowest, unstated := 0, false
-	for _, f := range files {
-		switch s := f.key.season; {
-		case s == 0:
-			unstated = true
-		case lowest == 0 || s < lowest:
-			lowest = s
-		}
-	}
-	if !unstated || lowest < 2 {
-		return
-	}
-	for _, f := range files {
-		if f.key.season == 0 {
-			f.key.season = 1
-		}
-	}
-}
-
-// seasons counts the distinct seasons files state.
-func seasons(files []*file) int {
-	set := make(map[int]bool)
-	for _, f := range files {
-		if f.key.season > 0 {
-			set[f.key.season] = true
-		}
-	}
-	return len(set)
-}
-
 // match finds the files of r for the video v, one of videos. reason says why
 // there is none.
 func (r role) match(v *file, videos []*file) (got []sourced, notes []string, reason string) {
 	numbered := v.key.ep != "" || v.key.kind != ""
-	if !numbered && len(videos) > 1 {
+	named := r.named(v, videos)
+	if !numbered && len(videos) > 1 && len(named) == 0 {
 		return nil, nil, i18n.T("no episode number in the name")
 	}
 	seen := make(map[string]bool)
 	lacks := make([]string, len(r.sources))
 	var gave []source
 	for i, s := range r.sources {
-		files, note, reason := s.match(v, videos, r)
+		var files []*file
+		var note, reason string
+		if named[i] != nil {
+			files = []*file{named[i]}
+		} else if numbered || len(videos) == 1 {
+			files, note, reason = s.match(v, videos, r)
+		}
 		if reason != "" {
 			return nil, nil, reason
 		}
@@ -201,7 +177,7 @@ func (r role) match(v *file, videos []*file) (got []sourced, notes []string, rea
 	}
 	for i, s := range r.sources {
 		// The folder of another season isn't short of an episode.
-		if lacks[i] != "" && !slices.ContainsFunc(gave, func(o source) bool { return !o.overlaps(s) }) {
+		if lacks[i] != "" && !slices.ContainsFunc(gave, func(o source) bool { return !r.overlap(o, s) }) {
 			notes = append(notes, lacks[i])
 		}
 	}
@@ -218,10 +194,10 @@ func (r role) match(v *file, videos []*file) (got []sourced, notes []string, rea
 	return got, notes, ""
 }
 
-// overlaps reports whether some episode is in both sources.
-func (s source) overlaps(o source) bool {
+// overlap reports whether some episode is in both sources.
+func (r role) overlap(s, o source) bool {
 	return slices.ContainsFunc(s.files, func(a *file) bool {
-		return slices.ContainsFunc(o.files, func(b *file) bool { return a.key.ep == b.key.ep && a.key.kind == b.key.kind })
+		return slices.ContainsFunc(o.files, func(b *file) bool { return r.counts.files.ep(a) == r.counts.files.ep(b) && a.key.kind == b.key.kind })
 	})
 }
 
@@ -242,10 +218,10 @@ func (s source) match(v *file, videos []*file, r role) (got []*file, note, reaso
 
 	covers := false
 	for _, f := range s.files {
-		if !sameSeason(v, videos, f, r) {
+		if !r.counts.sameSeason(v, f) {
 			continue
 		}
-		if f.key.ep == v.key.ep && f.key.kind == v.key.kind {
+		if r.counts.files.ep(f) == r.counts.videos.ep(v) && f.key.kind == v.key.kind {
 			got = append(got, f)
 		}
 		covers = covers || f.key.kind == ""
@@ -277,36 +253,6 @@ func (s source) match(v *file, videos []*file, r role) (got []*file, note, reaso
 		return nil, "", i18n.F("%d files of %s for the same episode in a single source (%s); give each folder or file as a source", len(got), r.name, strings.Join(names, ", "))
 	}
 	return got, "", ""
-}
-
-// sameSeason reports whether v and f, a file of r, can be of one season. When
-// one of them states none, they can as long as the other side only has one
-// season to choose from, or seasons that go on counting from one another.
-func sameSeason(v *file, videos []*file, f *file, r role) bool {
-	switch a, b := v.key.season, f.key.season; {
-	case a == b:
-		return true
-	case a == 0:
-		return seasons(r.files()) <= 1 || countOn(r.files())
-	case b == 0:
-		return seasons(videos) <= 1 || countOn(videos)
-	}
-	return false
-}
-
-// countOn reports whether no episode number is in two seasons.
-func countOn(files []*file) bool {
-	in := make(map[string]int)
-	for _, f := range files {
-		if f.key.kind != "" || f.key.ep == "" {
-			continue
-		}
-		if s, ok := in[f.key.ep]; ok && s != f.key.season {
-			return false
-		}
-		in[f.key.ep] = f.key.season
-	}
-	return true
 }
 
 // newestVersions drops the files that a v2 or later of the same release

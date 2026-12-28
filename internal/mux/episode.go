@@ -101,6 +101,9 @@ func parseEpisode(p string) epKey {
 		if k.season == 0 {
 			k.kind = "sp" // S00 is where specials go
 		}
+		if m := reCreditless.FindStringSubmatch(name); m != nil {
+			k.kind = "nc" + strings.ToLower(m[1]) // the one of that episode: "S01E12 NCED"
+		}
 		return k
 	}
 	if m := reNxM.FindStringSubmatch(name); m != nil {

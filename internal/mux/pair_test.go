@@ -224,6 +224,131 @@ func TestPairFiles(t *testing.T) {
 	}
 }
 
+// season names the episodes from..to of one season, ## being the number.
+func season(name string, from, to int) []string {
+	var out []string
+	for i := from; i <= to; i++ {
+		out = append(out, strings.Replace(name, "##", fmt.Sprintf("%02d", i), 1))
+	}
+	return out
+}
+
+// Releases of two seasons, numbered as real ones of Unlimited Blade Works are.
+func TestPairSeasonsHoweverTheyAreNumbered(t *testing.T) {
+	extras := []string{"NC/[B] UBW (Creditless ED_ep0).mkv", "NC/[B] UBW (Creditless OP).mkv", "NC/[B] UBW S2 (Creditless ED_ep15).mkv", "NC/[B] UBW S2 (Creditless OP).mkv"}
+	straight := append(season("[Arid] UBW - ## - Title.mkv", 0, 25), extras...)
+	asFirst := season("Season 1/UBW - S01E## - Title.mkv", 1, 25)
+	each := append(season("UBW - S01E##.mkv", 1, 12), season("UBW - S02E##.mkv", 1, 13)...)
+	folders := append(append(season("[2014.2] UBW/[EA] UBW - ##.mkv", 1, 12), "|"), season("[2015.1] UBW 2nd Season/[EA] UBW - ##.mkv", 13, 25)...)
+	again := append(append(season("[2014.2] UBW/[EA] UBW - ##.mkv", 1, 12), "|"), season("[2015.1] UBW 2nd Season/[EA] UBW - ##.mkv", 1, 13)...)
+	for _, c := range []struct {
+		what           string
+		videos, tracks []string
+		pairs          int
+	}{
+		{"straight, folders", straight, folders, 25},
+		{"as the first, folders", asFirst, folders, 25},
+		{"each from 1, folders", each, folders, 25},
+		{"straight, folders from 1", straight, again, 25},
+		{"as the first, folders from 1", asFirst, again, 25},
+		{"folders, straight", append(season("S1/UBW - ##.mkv", 1, 12), season("UBW 2nd Season/UBW - ##.mkv", 13, 25)...), straight, 25},
+		{"each from 1, as the first", each, asFirst, 25},
+		{"each from 1, straight", each, straight, 25},
+		{"folders, each from 1", append(season("UBW/UBW - ##.mkv", 1, 12), season("UBW 2nd Season/UBW - ##.mkv", 13, 25)...), each, 25},
+		{"only the second season, each its way", season("UBW - S02E##.mkv", 1, 13), season("UBW 2nd Season/UBW - ##.mkv", 13, 25), 13},
+		{"some of the second season", append(season("UBW - S01E##.mkv", 1, 12), season("UBW - S02E##.mkv", 3, 5)...), folders, 15},
+		{"straight, only the folder of the second season", straight, season("UBW 2nd Season/UBW - ##.mkv", 13, 25), 13},
+		{"some of the second season alone, folders", season("UBW - S02E##.mkv", 3, 5), folders, 3},
+		{"part of the second season, only its folder", append(season("UBW - S01E##.mkv", 1, 12), season("UBW - S02E##.mkv", 1, 5)...), season("UBW 2nd Season/UBW - ##.mkv", 13, 25), 5},
+		{"another count of episodes, folders from 1", season("UBW - ##.mkv", 1, 13), again, 12},
+		// Nothing tells how many came before, so nothing is guessed.
+		{"some of the second season, without the last of the first", season("UBW - S02E##.mkv", 3, 5), append(append(season("UBW/UBW - ##.mkv", 1, 11), "|"), season("UBW 2nd Season/UBW - ##.mkv", 13, 25)...), 0},
+		{"some of the second season alone", season("UBW - S02E##.mkv", 1, 4), season("UBW 2nd Season/UBW - ##.mkv", 13, 25), 0},
+		{"only the first season, of both from 1", season("UBW - ##.mkv", 1, 12), again, 12},
+	} {
+		pairs, _ := pairFiles(testFiles(c.videos...), testRole("audio", c.tracks), role{name: "subtitle"})
+		regular := 0
+		at := func(f *file) int { // counted from the first season
+			n := whole(f.key.ep)
+			if f.key.season == 2 && n < 14 && !(n == 13 && strings.Contains(f.item.Path, "2nd Season") && !slices.Contains(c.tracks, "[2015.1] UBW 2nd Season/[EA] UBW - 01.mkv")) {
+				n += 12
+			}
+			return n
+		}
+		for _, p := range pairs {
+			if p.video.key.kind != "" {
+				continue
+			}
+			regular++
+			if len(p.audio) != 1 || at(p.video) != at(p.audio[0].file) || len(p.notes) != 0 {
+				t.Errorf("%s: %s with %s, notes %q", c.what, p.video.item.Path, p.audio[0].item.Path, p.notes)
+			}
+		}
+		if regular != c.pairs {
+			t.Errorf("%s: %d episodes matched, want %d", c.what, regular, c.pairs)
+		}
+	}
+}
+
+// Specials without a number, or with one that means something else in the other
+// release, are told by their title.
+func TestPairSpecialsByTitle(t *testing.T) {
+	arid := []string{"[Arid] Fate - UBW - 01 - A Winter Day [8E7D2A91].mkv", "[Arid] Fate - UBW - 02 - The Curtain Rises.mkv", "NC/[B] Fate - UBW (Creditless OP).mkv", "SP/[Arid] Fate - UBW - Sunny Day [5E4FEBF2].mkv"}
+	s1 := []string{"S1/[EA] Fate - UBW - 01 [BD 1080p x265 FLAC].mkv", "S1/[EA] Fate - UBW - 02 [BD 1080p x265 FLAC].mkv", "|"}
+	sunny := "UBW 2nd Season - Sunny Day/[EA] Fate - UBW - OVA Sunny Day [BD 1080p x265 FLAC].mkv"
+	for _, c := range []struct {
+		what            string
+		video           string // instead of Arid's Sunny Day
+		special, reason string
+	}{
+		{"the same title", "", sunny, ""},
+		{"a number that the other has not", "Fate - UBW - S00E02 - Sunny Day.mkv", sunny, ""},
+		{"the kind at the end, in brackets", "[K] Fate - UBW - Sunny Day (OVA) (BD 1080p).mkv", sunny, ""},
+		{"another title", "", "OVA/[EA] Fate - UBW - OVA Rainy Day.mkv", "no episode number in the name"},
+		{"only the name of the anime", "[K] Fate - UBW.mkv", "OVA/[EA] Fate - UBW - OVA.mkv", "no episode number in the name"},
+		{"a creditless one of that name", "[K] Fate - UBW - NCED Sunny Day.mkv", sunny, "no audio for NCED"},
+		{"an episode of that title", "", "S2/[EA] Fate - UBW - S02E05 - Sunny Day.mkv", "no episode number in the name"},
+	} {
+		videos := slices.Clone(arid)
+		if c.video != "" {
+			videos[3] = c.video
+		}
+		got := strings.Join(pairing(videos, append(slices.Clone(s1), c.special), nil), "\n")
+		want := videos[3] + " a:" + c.special
+		if c.reason != "" {
+			want = "- " + videos[3] + ": " + c.reason
+		}
+		if !strings.Contains(got, want) {
+			t.Errorf("%s: no %q in\n%s", c.what, want, got)
+		}
+	}
+	if got := strings.Join(pairing(arid, []string{sunny}, nil), "\n"); !strings.Contains(got, arid[3]+" a:"+sunny) {
+		t.Errorf("a source with only the special:\n%s", got)
+	}
+	both := append(slices.Clone(arid), "[Arid] Fate - UBW - S02E05 - Sunny Day.mkv")
+	if got := strings.Join(pairing(both, append(slices.Clone(s1), sunny), nil), "\n"); !strings.Contains(got, "- "+both[4]+": no audio for S02E05") || !strings.Contains(got, arid[3]+" a:"+sunny) {
+		t.Errorf("an episode and a special of one title:\n%s", got)
+	}
+	// Each side writes the name of the anime in its way.
+	for _, names := range [][]string{
+		{"FateUBW - S01E01 - A Winter Day.mkv", "FateUBW - S01E02 - The Curtain Rises.mkv", "FateUBW - S00E02 - Sunny Day.mkv"},
+		{"Fate [UBW] - S01E01 - A Winter Day.mkv", "Fate [UBW] - S01E02 - The Curtain Rises.mkv", "Fate [UBW] - S00E02 - Sunny Day.mkv"},
+	} {
+		if got := strings.Join(pairing(names, append(slices.Clone(s1), sunny), nil), "\n"); !strings.Contains(got, names[2]+" a:"+sunny) {
+			t.Errorf("another name for the anime:\n%s", got)
+		}
+	}
+	// A film without a number in another source has nothing to do with it.
+	film := append(slices.Clone(s1), sunny, "|", "Films/Fate - UBW - The Film.mkv")
+	if got := strings.Join(pairing(arid, film, nil), "\n"); !strings.Contains(got, "a:"+sunny+"\n") || strings.Contains(got, "a:Films") {
+		t.Errorf("a special and a film:\n%s", got)
+	}
+	twice := append(slices.Clone(s1), sunny, "UBW 2nd Season - Sunny Day/[EA] Fate - UBW - Special Sunny Day.mkv")
+	if got := strings.Join(pairing(arid, twice, nil), "\n"); strings.Contains(got, "Sunny Day [5E4FEBF2].mkv a:") {
+		t.Errorf("one of two that are called the same was picked:\n%s", got)
+	}
+}
+
 func TestSources(t *testing.T) {
 	got := Sources([]string{
 		"nyaa:1", "local:/a/ep01.mkv", "nyaa:2|Dub/ep01.mkv", "local:/a/ep02.mkv", "nyaa:2|Dub/ep02.mkv", "nyaa:2|Eng/ep01.mkv",

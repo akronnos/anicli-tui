@@ -39,6 +39,7 @@ func TestParseEpisode(t *testing.T) {
 		{"Show - NCOP1 [BD].mkv", "NCOP1", 1},
 		{"Show S2 - NCED02a (BD).mkv", "S02 NCED2a", 1},
 		{"Show Creditless Opening 2.mkv", "NCOP2", 1},
+		{"Show - S01E12 NCED (BD).mkv", "S01 NCED12", 1},
 		{"Show/NCOP.mkv", "NCOP", 1},
 		{"Show OVA - 01 [BD].mkv", "OVA1", 1},
 		{"Show OVA2v2.mkv", "OVA2", 2},
