@@ -108,3 +108,17 @@ func TestListStreamIsWhatPrepareStreamSends(t *testing.T) {
 		t.Error("nothing of a torrent was taken for something")
 	}
 }
+
+// An episode chosen of a series is still of the series, whatever film has its title.
+func TestChosenEpisodeOfASeries(t *testing.T) {
+	one, many := int64(1), int64(12)
+	cat := []catalog.Entry{
+		{ID: 1, Name: "[2010] UBW Movie", Title: "UBW", Type: "Movie", Episodes: &one, Fame: 1},
+		{ID: 2, Name: "[2014] UBW", Title: "UBW", Type: "TV", Episodes: &many, Fame: 2},
+	}
+	meta := TorrentMeta{Title: "[Arid] UBW [BD 1080p]", Files: []FileEntry{{Path: "R/UBW - 01.mkv", DisplayPath: "UBW - 01.mkv"}, {Path: "R/UBW - 02.mkv", DisplayPath: "UBW - 02.mkv"}}}
+	sel := selectionOf(GroupedTarget{SelectPaths: []string{"UBW - 01.mkv"}}, meta, false, BuildOptions{Catalog: cat})
+	if len(sel.selectedEntries) != 1 || sel.animeRoot != "[2014] UBW" || sel.matchedCat == nil || sel.matchedCat.ID != 2 {
+		t.Errorf("%d files to %q, %+v", len(sel.selectedEntries), sel.animeRoot, sel.matchedCat)
+	}
+}

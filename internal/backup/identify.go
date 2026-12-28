@@ -234,6 +234,16 @@ func (g *Group) reads() (own bool, asks []string) {
 	return false, asks
 }
 
+// filesIn are the paths of what c has in dir, or of all of it.
+func filesIn(c Container, dir string) (files []string) {
+	for _, f := range c.Files {
+		if dir == "" || strings.HasPrefix(f.Path, dir+"/") {
+			files = append(files, f.Path)
+		}
+	}
+	return files
+}
+
 // sortOut groups a container's videos.
 func sortOut(c Container, by map[string]catalog.Entry, entries []catalog.Entry) []*Group {
 	type video struct {
@@ -265,7 +275,7 @@ func sortOut(c Container, by map[string]catalog.Entry, entries []catalog.Entry) 
 				t.entry = by[catalog.Normalize(dirs[at])]
 			default:
 				hints := []string{key, titleOf(segs[len(segs)-1]), c.Name}
-				t.entry, _ = catalog.MatchByHints(slices.DeleteFunc(hints, func(h string) bool { return h == "" }), entries)
+				t.entry, _ = catalog.MatchVideosByHints(slices.DeleteFunc(hints, func(h string) bool { return h == "" }), filesIn(c, key), entries)
 			}
 			if t.anime = t.entry.Folder(); t.anime == "" {
 				t.anime = nonEmpty(catalog.ExtractCleanAnimeName(key), key, catalog.ExtractCleanAnimeName(c.Name))

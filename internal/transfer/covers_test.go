@@ -301,3 +301,37 @@ func TestDownloadSeasonCovers(t *testing.T) {
 		"CLANNAD 2nd Season/cover.png":        "/4181.png",
 	})
 }
+
+// Where a film and a series have one title, the files tell whose cover it is.
+func TestCoverOfAFilmOrASeries(t *testing.T) {
+	entries, _ := artServer(t)
+	one, many := int64(1), int64(12)
+	film, series := entries[0], entries[1]
+	film.Name, film.Title, film.MALID, film.Type, film.Episodes, film.Fame = "[2010] UBW Movie", "UBW", 0, "Movie", &one, 1
+	series.Name, series.Title, series.MALID, series.Type, series.Episodes, series.Fame = "[2014] UBW", "UBW", 0, "TV", &many, 2
+	opts := transfer.PlanExtrasOptions{Catalog: []catalog.Entry{film, series}, IncludeCovers: true}
+	for _, c := range []struct {
+		files []string
+		want  string
+	}{
+		{[]string{"UBW/UBW - 01.mkv", "UBW/UBW - 02.mkv"}, "/clannad.jpg"},
+		{[]string{"UBW/UBW.mkv", "Other/Other - 01.mkv", "Other/Other - 02.mkv"}, "/rezero.jpg"}, // only its own folder counts
+	} {
+		var items []paths.PlannedItem
+		for _, f := range c.files {
+			items = append(items, paths.PlannedItem{RelPath: f, LocalPath: "x"})
+		}
+		there, beside := opts, opts
+		there.ItemPaths, beside.Others = c.files, items
+		for how, got := range map[string]paths.Plan{
+			"by root":           transfer.AttachExtrasForRoots(t.Context(), paths.Plan{Items: items}, []string{"UBW"}, nil, opts),
+			"by the plan":       transfer.AttachCatalogExtrasToPlan(t.Context(), paths.Plan{Items: items}, "UBW", nil, opts),
+			"there already":     transfer.AttachExtrasForRoots(t.Context(), paths.Plan{}, []string{"UBW"}, nil, there),
+			"in the other plan": transfer.AttachExtrasForRoots(t.Context(), paths.Plan{}, []string{"UBW"}, nil, beside),
+		} {
+			if covers := coversOf(got); covers["UBW/cover.jpg"] != c.want {
+				t.Errorf("%s, %q: %v, want %s", how, c.files, covers, c.want)
+			}
+		}
+	}
+}

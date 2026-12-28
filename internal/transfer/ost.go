@@ -57,6 +57,26 @@ func BuildPlanWithExtras(
 	return attachOSTCovers(ctx, plan, at, nil, opts)
 }
 
+// filesUnder are what goes to root, or is there already.
+func filesUnder(root string, plan paths.Plan, opts PlanExtrasOptions) (files []string) {
+	in := strings.ToLower(root) + "/"
+	add := func(rel string) {
+		if strings.HasPrefix(strings.ToLower(rel), in) {
+			files = append(files, rel)
+		}
+	}
+	for _, it := range plan.Items {
+		add(it.RelPath)
+	}
+	for _, it := range opts.Others {
+		add(it.RelPath)
+	}
+	for _, rel := range opts.ItemPaths {
+		add(rel)
+	}
+	return files
+}
+
 type animeOSTTarget struct {
 	placementFolder string
 	variants        []string
@@ -86,7 +106,7 @@ func AttachCatalogExtrasToPlan(
 		hints := make([]string, 0, 1+len(opts.SearchHints))
 		hints = append(hints, safeRoot)
 		hints = append(hints, opts.SearchHints...)
-		if m, ok := catalog.MatchByHints(hints, opts.Catalog); ok {
+		if m, ok := catalog.MatchVideosByHints(hints, filesUnder(safeRoot, plan, opts), opts.Catalog); ok {
 			copyE := m
 			matchedCatalog = &copyE
 		}
@@ -170,7 +190,7 @@ func AttachExtrasForRoots(
 
 		var matchedPtr *catalog.Entry
 		if len(cat) > 0 {
-			if m, ok := catalog.MatchByHints(hints, cat); ok {
+			if m, ok := catalog.MatchVideosByHints(hints, filesUnder(cleanRoot, plan, opts), cat); ok {
 				copyE := m
 				matchedPtr = &copyE
 			}

@@ -52,7 +52,6 @@ Suggested next: **77**, then **99**.
 - **27 · Loose episodes as one source.** Take the twelve torrents of a weekly release as one source, to compare, download or merge.
 - **28 · Remember comparisons.** Keep what was read of each source, so that opening `F` again is instant.
 - **100 · Show the matches of a merge sooner.** The check measures the sync of every episode before it shows any, which takes minutes for a long season in the cloud.
-- **101 · A film and a series of one title.** `Fate Stay Night - Unlimited Blade Works` is taken for the film of 2010, not for the series of 2014, so its episodes get the cover of the film. The catalog has the type and the number of episodes to tell them apart.
 - **98 · A single long episode.** When the only source is one loose episode of double length, the other releases still look like another edition.
 
 ## Awaited releases
@@ -138,3 +137,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **89** taps in every window
 - **90** every key of a window by touch, with `? More`
 - **91** Compare sources: long episodes, names with hyphens, and choosing among the releases of a folder
+- **101** a film and a series of one title, told apart by the files

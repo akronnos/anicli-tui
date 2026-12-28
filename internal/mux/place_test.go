@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
 )
@@ -44,6 +45,27 @@ func TestPlaceMatchesWhereDownloadsGo(t *testing.T) {
 		}
 		if f.rel != tc.want || f.keep != keep {
 			t.Errorf("%s (%s): %q (keeps %d), want %q (%d)", tc.target, tc.path, f.rel, f.keep, tc.want, keep)
+		}
+	}
+}
+
+// The folder of a torrent is that of the anime, which a film and a series may
+// both be called.
+func TestPlaceOfAFilmOrASeries(t *testing.T) {
+	one, many := int64(1), int64(12)
+	p := &Plan{opts: Options{Catalog: []catalog.Entry{
+		{ID: 1, Name: "[2010] UBW Movie", Title: "UBW", Type: "Movie", Episodes: &one, Fame: 1},
+		{ID: 2, Name: "[2014] UBW", Title: "UBW", Type: "TV", Episodes: &many, Fame: 2},
+	}}}
+	const series, film = "[Arid] UBW [Dual-Audio][BD 1080p]", "[G] UBW (BD 1080p)"
+	var files []*file
+	for _, it := range [][2]string{{series, series + "/[Arid] UBW - 01 - Title.mkv"}, {series, series + "/[Arid] UBW - 02 - Title.mkv"}, {film, "[G] UBW (BD 1080p).mkv"}} {
+		files = append(files, &file{item: player.Item{Name: path.Base(it[1]), Path: it[1], Release: it[0], Source: player.SourceTorrent}})
+	}
+	p.place(files, paths.ParseTarget("nyaa:1"))
+	for i, want := range []string{"[2014] UBW/", "[2014] UBW/", "[2010] UBW Movie/"} {
+		if !strings.HasPrefix(files[i].rel, want) {
+			t.Errorf("%s goes to %s, want %s", files[i].item.Path, files[i].rel, want)
 		}
 	}
 }

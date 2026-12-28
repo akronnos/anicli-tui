@@ -90,24 +90,25 @@ func ExtractCleanAnimeTitle(torrentName string) string {
 
 // MatchCatalogEntry finds a confident matching Anitsu catalog entry for a
 // parsed anime title so covers, OSTs, and bucket folders align automatically.
-func MatchCatalogEntry(cleanTitle string, entries []catalog.Entry) (catalog.Entry, bool) {
-	return catalog.MatchByTitle(cleanTitle, entries)
+// files are what there is of it, if known.
+func MatchCatalogEntry(cleanTitle string, files []string, entries []catalog.Entry) (catalog.Entry, bool) {
+	return catalog.MatchVideos(cleanTitle, files, entries)
 }
 
 // ResolveAnimeRoot returns the target anime folder name and optional matched
-// catalog entry for a torrent title.
-func ResolveAnimeRoot(torrentName, overrideRoot string, entries []catalog.Entry) (string, *catalog.Entry) {
+// catalog entry for a torrent title. files are those of the torrent, if known.
+func ResolveAnimeRoot(torrentName, overrideRoot string, files []string, entries []catalog.Entry) (string, *catalog.Entry) {
 	clean := ExtractCleanAnimeTitle(torrentName)
 	var matched *catalog.Entry
 	if clean != "" {
-		if e, ok := MatchCatalogEntry(clean, entries); ok {
+		if e, ok := MatchCatalogEntry(clean, files, entries); ok {
 			copyE := e
 			matched = &copyE
 		}
 	}
 	if strings.TrimSpace(overrideRoot) != "" {
 		if matched == nil {
-			if e, ok := MatchCatalogEntry(overrideRoot, entries); ok {
+			if e, ok := MatchCatalogEntry(overrideRoot, files, entries); ok {
 				copyE := e
 				matched = &copyE
 			}

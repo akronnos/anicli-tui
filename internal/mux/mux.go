@@ -470,6 +470,7 @@ var reEpisodeOnly = regexp.MustCompile(`(?i)^(?:s\d+ ?)?(?:eps?|e|episode|epis[o
 // of target would put the video, as .mkv.
 func (p *Plan) place(files []*file, target paths.ParsedTarget) {
 	var anitsu map[string]string
+	torrents := make(map[string]string) // the folder of the anime of each release
 	for _, f := range files {
 		it := f.item
 		dest := target.DestOverride
@@ -493,7 +494,17 @@ func (p *Plan) place(files []*file, target paths.ParsedTarget) {
 				rel = paths.RebaseRelPathWithOverride(it.Rel, target.InnerPath, dest)
 				break
 			}
-			root, _ := nyaa.ResolveAnimeRoot(it.Release, "", p.opts.Catalog)
+			root, ok := torrents[it.Release]
+			if !ok {
+				var names []string
+				for _, o := range files {
+					if o.item.Release == it.Release {
+						names = append(names, o.item.Path)
+					}
+				}
+				root, _ = nyaa.ResolveAnimeRoot(it.Release, "", names, p.opts.Catalog)
+				torrents[it.Release] = root
+			}
 			rel = nyaa.FormatBundleRelPath(root, it.Path)
 		case player.SourceArchive:
 			if dest != "" {

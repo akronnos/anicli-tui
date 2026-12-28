@@ -330,3 +330,26 @@ func TestTitleOf(t *testing.T) {
 		}
 	}
 }
+
+// A container called like a film and a series is of the one that its files are.
+func TestFilmOrSeriesOfOneTitle(t *testing.T) {
+	one, many := int64(1), int64(12)
+	cat := []catalog.Entry{
+		{ID: 1, MALID: 6922, Name: "[2010] UBW Movie", Title: "UBW", Type: "Movie", Episodes: &one, Fame: 1},
+		{ID: 2, MALID: 22297, Name: "[2014] UBW", Title: "UBW", Type: "TV", Episodes: &many, Fame: 2},
+	}
+	for file, want := range map[string]int64{"UBW - 01.mkv UBW - 02.mkv": 2, "UBW.mkv": 1} {
+		for _, dir := range []string{"UBW/", ""} {
+			var files []File
+			for _, f := range strings.SplitAfter(file, ".mkv") {
+				if f = strings.TrimSpace(f); f != "" {
+					files = append(files, File{Path: dir + f, Size: 1 << 30})
+				}
+			}
+			inv := Identify(t.Context(), []Container{box("UBW.tar.enc", files)}, cat, true)
+			if len(inv.Groups) != 1 || inv.Groups[0].Entry.ID != want {
+				t.Errorf("%q in %q: %+v, want %d", file, dir, inv.Groups, want)
+			}
+		}
+	}
+}

@@ -47,10 +47,22 @@ func TestExtractCleanAnimeTitleAndCatalogMatch(t *testing.T) {
 	root, matched := nyaa.ResolveAnimeRoot(
 		"[akronnos] Re Zero kara Hajimeru Isekai Seikatsu 3rd Season (BDRip 1080p HEVC FLAC DUAL)",
 		"",
+		nil,
 		cat,
 	)
 	if root != "Re-Zero kara Hajimeru Isekai Seikatsu" || matched == nil {
 		t.Fatalf("ResolveAnimeRoot got (%q, %+v), want catalog Re-Zero", root, matched)
+	}
+	one, many := int64(1), int64(12)
+	ubw := []catalog.Entry{{ID: 3, Name: "[2010] UBW Movie", Title: "UBW", Type: "Movie", Episodes: &one, Fame: 1}, {ID: 4, Name: "[2014] UBW", Title: "UBW", Type: "TV", Episodes: &many, Fame: 2}}
+	for _, override := range []string{"", "UBW"} {
+		title := "[Arid] UBW [BD 1080p]"
+		if override != "" {
+			title = "[Arid] Something else"
+		}
+		if _, m := nyaa.ResolveAnimeRoot(title, override, []string{"UBW - 01.mkv", "UBW - 02.mkv"}, ubw); m == nil || m.ID != 4 {
+			t.Errorf("%s as %q: %+v, want the series", title, override, m)
+		}
 	}
 	if bucket := paths.AnitsuBucketForName(root); bucket != "Letra R" {
 		t.Fatalf("bucket = %q, want Letra R", bucket)

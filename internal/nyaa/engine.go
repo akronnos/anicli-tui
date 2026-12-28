@@ -862,7 +862,11 @@ func selectionOf(grp GroupedTarget, meta TorrentMeta, alone bool, opts BuildOpti
 			root = ""
 		}
 	}
-	animeRoot, matchedCat := ResolveAnimeRoot(meta.Title, root, opts.Catalog)
+	files := make([]string, len(meta.Files)) // not only what was chosen: an episode of a series alone looks like a film
+	for i, f := range meta.Files {
+		files[i] = f.Path
+	}
+	animeRoot, matchedCat := ResolveAnimeRoot(meta.Title, root, files, opts.Catalog)
 	return loadedTorrentSelection{
 		group:           grp,
 		meta:            meta,
@@ -1495,12 +1499,6 @@ func attachExtrasForSelections(
 		},
 	}
 	for root, matched := range animeRoots {
-		if matched == nil && len(catEntries) > 0 {
-			if e, ok := MatchCatalogEntry(root, catEntries); ok {
-				copyE := e
-				matched = &copyE
-			}
-		}
 		plan = transfer.AttachCatalogExtrasToPlan(ctx, plan, root, matched, extrasOpts)
 	}
 	return plan

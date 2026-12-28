@@ -86,6 +86,12 @@ func ExtractCleanAnimeName(raw string) string {
 // MatchByTitle finds a high-confidence catalog entry for an anime title, folder
 // name, or `.tar.enc` container name (preferring entries with cover artwork on ties).
 func MatchByTitle(titleOrFilename string, entries []Entry) (Entry, bool) {
+	return MatchVideos(titleOrFilename, nil, entries)
+}
+
+// MatchVideos is MatchByTitle for what has files, which tell a film from a
+// series of the same title.
+func MatchVideos(titleOrFilename string, files []string, entries []Entry) (Entry, bool) {
 	if len(entries) == 0 {
 		return Entry{}, false
 	}
@@ -103,6 +109,7 @@ func MatchByTitle(titleOrFilename string, entries []Entry) (Entry, bool) {
 
 	var best Entry
 	bestScore := 0
+	l := lengthOf(files)
 	for qIdx, rawQ := range queries {
 		qn := Normalize(rawQ)
 		if len(qn) < 2 {
@@ -126,9 +133,11 @@ func MatchByTitle(titleOrFilename string, entries []Entry) (Entry, bool) {
 				if score > 0 && qIdx > 0 {
 					score-- // slight preference for direct match over cleaned match
 				}
-				if score > bestScore || (score == bestScore && score > 0 && best.Image == "" && e.Image != "") {
-					bestScore = score
-					best = e
+				if score == 0 || score < bestScore {
+					continue
+				}
+				if score > bestScore || likelier(e, best, l) {
+					best, bestScore = e, score
 				}
 			}
 		}
@@ -136,20 +145,25 @@ func MatchByTitle(titleOrFilename string, entries []Entry) (Entry, bool) {
 			break
 		}
 	}
-	if bestScore >= 700 {
-		return best, true
+	if bestScore < 700 {
+		return Entry{}, false
 	}
-	return Entry{}, false
+	return best.orNamesake(titleOrFilename, l, entries), true
 }
 
 // MatchByHints returns the first confident catalog match across hints (e.g.
 // extracted archive folder name first, archive `.tar.enc` filename fallback).
 func MatchByHints(hints []string, entries []Entry) (Entry, bool) {
+	return MatchVideosByHints(hints, nil, entries)
+}
+
+// MatchVideosByHints is MatchByHints for what has files, as in MatchVideos.
+func MatchVideosByHints(hints, files []string, entries []Entry) (Entry, bool) {
 	for _, h := range hints {
 		if strings.TrimSpace(h) == "" {
 			continue
 		}
-		if e, ok := MatchByTitle(h, entries); ok {
+		if e, ok := MatchVideos(h, files, entries); ok {
 			return e, true
 		}
 	}
