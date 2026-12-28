@@ -39,7 +39,7 @@ func TestRemotesCommands(t *testing.T) {
 	run("remotes add", "remotes")
 	run("Default: "+one, "remotes", "add", one)
 	run("is now part", "remotes", "add", two+"/not there yet")
-	run("didn't answer", "remotes", "add", "semconfig-xyz:Animes")
+	run("rclone doesn't know it", "remotes", "add", "semconfig-xyz:Animes")
 	saved(one, two+"/not there yet", "semconfig-xyz:Animes")
 	run("isn't part", "remotes", "rm", "semconfig-xyz:Animes")
 	run("The sync stays on "+one+"/.anicli", "remotes", "default", two+"/not there yet")

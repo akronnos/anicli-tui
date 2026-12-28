@@ -37,6 +37,16 @@ func NameOf(target string) string {
 	return name
 }
 
+// Whole is a remote as it was typed: one that rclone knows may come without its
+// folder.
+func Whole(typed, folder string, known []Remote) string {
+	typed = strings.TrimSpace(typed)
+	if slices.ContainsFunc(known, func(o Remote) bool { return o.Name == typed }) {
+		return typed + ":" + folder
+	}
+	return typed
+}
+
 // Missing reports whether target is on a remote that isn't among those that
 // rclone knows: the sync takes the list of the remotes to other devices, but not
 // the access to them.

@@ -1197,6 +1197,10 @@ func (m *Model) viewModal(w, h int) string {
 		lines := []string{
 			inputView(m.editSettingIn),
 		}
+		if m.remoteField() != "" {
+			lines, keep := m.pickLines(lines, innerW)
+			return m.renderListModal(w, h, boxW, i18n.F("Edit: %s", m.editSettingKey), lines, i18n.T("[Enter] Save · [Esc] Cancel"), keep)
+		}
 		return m.renderScrollableModal(w, h, boxW, i18n.F("Edit: %s", m.editSettingKey), lines, i18n.T("[Enter] Save · [Esc] Cancel"), 0)
 
 	case ModalStream:

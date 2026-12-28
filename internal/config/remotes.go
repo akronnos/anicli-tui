@@ -118,9 +118,9 @@ func (s *Settings) setRemotes(all []string) {
 	// The sync is kept in the default remote unless told otherwise. It stays
 	// where it is, or the other devices would no longer find it.
 	if old != "" && s.DefaultRemote != "" && old != s.DefaultRemote && (s.SyncRemote == "" || s.SyncRemote == old) {
-		s.SyncRemote = syncFolder(old)
+		s.SyncRemote = SyncFolder(old)
 	}
-	if s.DefaultRemote != "" && s.SyncRemote == syncFolder(s.DefaultRemote) {
+	if s.DefaultRemote != "" && s.SyncRemote == SyncFolder(s.DefaultRemote) {
 		s.SyncRemote = ""
 	}
 }
@@ -184,8 +184,8 @@ func fromWindows(p string) string {
 	return path.Clean("/mnt/" + strings.ToLower(p[:1]) + "/" + strings.ReplaceAll(p[2:], `\`, "/"))
 }
 
-// syncFolder is where the sync is with remote as the default one.
-func syncFolder(remote string) string {
+// SyncFolder is where the sync is with remote as the default one.
+func SyncFolder(remote string) string {
 	if strings.HasSuffix(remote, ":") {
 		return remote + ".anicli"
 	}

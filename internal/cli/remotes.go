@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -44,8 +46,7 @@ func newRemotesCmd() *cobra.Command {
 				return err
 			}
 			if s.DefaultRemote == "" {
-				fmt.Fprintln(cmd.OutOrStdout(), i18n.T("No remote is set: `anicli remotes add gdrive:Animes`"))
-				return nil
+				fmt.Fprintln(cmd.OutOrStdout(), i18n.T("No remote is set: `anicli remotes add gdrive:Animes`, or `anicli remotes create` to sign in to a Google Drive"))
 			}
 			printRemotes(cmd.Context(), cmd.OutOrStdout(), s)
 			return nil
@@ -86,12 +87,16 @@ func newRemotesCmd() *cobra.Command {
 		s, _ := config.Load()
 		ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 		defer cancel()
+		known, knownErr := gdrive.Rclone{Bin: s.RcloneBin, Flags: s.RcloneFlags}.Remotes(ctx)
+		args = []string{gdrive.Whole(args[0], gdrive.FolderFor(s), known)}
 		// A folder that isn't there yet is fine: the first upload makes it.
 		_, err := archive.ListRemote(ctx, archive.ListOptions{RemoteDir: args[0], Alone: true, RcloneBin: s.RcloneBin, RcloneFlags: s.RcloneFlags})
 		if err := save(cmd, args); err != nil {
 			return err
 		}
-		if err != nil && !archive.IsRemoteNotFound(err) {
+		if knownErr == nil && gdrive.Missing(args[0], known) {
+			i18n.Fprintf(cmd.ErrOrStderr(), "Warning: %s\n", missingRemote(args[0]))
+		} else if err != nil && !archive.IsRemoteNotFound(err) {
 			i18n.Fprintf(cmd.ErrOrStderr(), "Warning: it didn't answer just now: %v\n", err)
 		}
 		return nil
@@ -105,28 +110,25 @@ func newRemotesCmd() *cobra.Command {
 	return cmd
 }
 
+// missingRemote says what to do about one that rclone doesn't know here.
+func missingRemote(r string) string {
+	return i18n.F("rclone doesn't know it on this device: `anicli remotes create %s` signs in, if it is a Google Drive", gdrive.NameOf(r))
+}
+
 // printRemotes lists the remotes with their room, asked of all at once.
 func printRemotes(ctx context.Context, out io.Writer, s config.Settings) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	remotes := s.Remotes()
 	room := make([]string, len(remotes))
-	known := sync.OnceValue(func() []gdrive.Remote {
-		all, err := gdrive.Rclone{Bin: s.RcloneBin, Flags: s.RcloneFlags}.Remotes(ctx)
-		if err != nil { // then nothing is known to be missing
-			for _, r := range remotes {
-				all = append(all, gdrive.Remote{Name: gdrive.NameOf(r)})
-			}
-		}
-		return all
-	})
+	known, knownErr := gdrive.Rclone{Bin: s.RcloneBin, Flags: s.RcloneFlags}.Remotes(ctx)
 	var wg sync.WaitGroup
 	for i, r := range remotes {
 		wg.Go(func() {
 			space, err := archive.RemoteSpace(ctx, r, s.RcloneBin, s.RcloneFlags)
 			switch {
-			case err != nil && ctx.Err() == nil && gdrive.Missing(r, known()):
-				room[i] = i18n.F("rclone doesn't know it on this device: `anicli remotes create %s` signs in, if it is a Google Drive", gdrive.NameOf(r))
+			case err != nil && knownErr == nil && gdrive.Missing(r, known):
+				room[i] = missingRemote(r)
 			case errors.Is(err, context.DeadlineExceeded), ctx.Err() != nil:
 				room[i] = i18n.T("didn't answer")
 			case err != nil:
@@ -146,5 +148,14 @@ func printRemotes(ctx context.Context, out io.Writer, s config.Settings) {
 	}
 	if len(remotes) > 1 {
 		fmt.Fprintln(out, i18n.T("(* default: gets the new anime)"))
+	}
+	var others []string
+	for _, k := range known {
+		if !slices.ContainsFunc(remotes, func(r string) bool { return gdrive.NameOf(r) == k.Name }) {
+			others = append(others, fmt.Sprintf("%s (%s)", k.Name, k.Kind()))
+		}
+	}
+	if len(others) > 0 {
+		i18n.Fprintf(out, "\nrclone also has %s. `anicli remotes add <name>` puts one into the backup.\n", strings.Join(others, ", "))
 	}
 }

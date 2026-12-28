@@ -121,6 +121,11 @@ func (m *Model) openAppSyncModal(preferPull bool) {
 	m.modal = ModalAppSync
 }
 
+// syncPlaces are what ←→ go through, in the field of the remote.
+func (m *Model) syncPlaces() []string {
+	return append([]string{""}, m.targets("sync_remote")...)
+}
+
 func (m *Model) syncAppSyncFocus() {
 	m.syncRemoteIn.Blur()
 	m.syncPassIn.Blur()
@@ -152,6 +157,9 @@ func (m *Model) handleAppSyncModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.modalScroll += 4
 		return m, nil
 	case "left":
+		if m.syncFocus == 0 && cycleRemote(&m.syncRemoteIn, key, m.syncPlaces()) {
+			return m, nil
+		}
 		if m.syncFocus == 2 {
 			m.syncModeIdx = (m.syncModeIdx + 3) % 4
 			return m, nil
@@ -161,6 +169,9 @@ func (m *Model) handleAppSyncModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	case "right":
+		if m.syncFocus == 0 && cycleRemote(&m.syncRemoteIn, key, m.syncPlaces()) {
+			return m, nil
+		}
 		if m.syncFocus == 2 {
 			m.syncModeIdx = (m.syncModeIdx + 1) % 4
 			return m, nil
@@ -344,6 +355,11 @@ func (m *Model) viewAppSyncModal(w, h, boxW, innerW int) string {
 	lines := []string{
 		lbl(0, i18n.T("Sync remote (empty = Remote/.anicli):")),
 		inputView(m.syncRemoteIn),
+	}
+	if m.syncFocus == 0 && len(m.syncPlaces()) > 1 {
+		lines = append(lines, styleDim.Render("  "+i18n.T("←→ chooses among rclone's remotes")))
+	}
+	lines = append(lines,
 		lbl(1, i18n.T(".tar.enc password (empty = ENV/default):")),
 		inputView(m.syncPassIn),
 		lbl(2, i18n.F("Mode: %s", syncModeLabel(m.syncModeIdx))),
@@ -353,7 +369,7 @@ func (m *Model) viewAppSyncModal(w, h, boxW, innerW int) string {
 		lbl(6, i18n.F("%s What you watched (Space)", chk(m.syncWatched))),
 		lbl(7, i18n.F("%s Awaited releases (Space)", chk(m.syncReleases))),
 		lbl(8, i18n.F("%s Statistics (Space)", chk(m.syncStats))),
-	}
+	)
 
 	switch m.syncModeIdx {
 	case 0:

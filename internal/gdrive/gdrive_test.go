@@ -299,3 +299,15 @@ func TestWhatIsSuggested(t *testing.T) {
 		}
 	}
 }
+
+func TestTheNameIsEnough(t *testing.T) {
+	known := []Remote{{Name: "gdrive2", Type: "drive"}, {Name: "my box", Type: "crypt"}}
+	for typed, want := range map[string]string{" gdrive2 ": "gdrive2:Animes", "my box": "my box:Animes", "gdrive2:": "gdrive2:", "gdrive2:x": "gdrive2:x", "gdrive3": "gdrive3", "/mnt/d": "/mnt/d", "": ""} {
+		if got := Whole(typed, "Animes", known); got != want {
+			t.Errorf("%q: %q, want %q", typed, got, want)
+		}
+	}
+	if known[0].Kind() != "Google Drive" || known[1].Kind() != "crypt" {
+		t.Error("what they are called")
+	}
+}

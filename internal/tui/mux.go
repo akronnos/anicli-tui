@@ -1206,7 +1206,7 @@ func (m *Model) handleMuxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.checkMux()
 	}
 	if in := s.in[s.focus]; in != nil {
-		if s.focus == mfRemote && (key == "left" || key == "right") && m.cycleDestination(in, key) {
+		if s.focus == mfRemote && (key == "left" || key == "right") && cycleRemote(in, key, m.destinations()) {
 			return m, nil
 		}
 		prev := *in

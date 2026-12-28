@@ -154,15 +154,13 @@ func (m *Model) handleRemotesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "esc":
 			r.adding = false
 		case "enter":
-			val := strings.TrimSpace(r.in.Value())
+			val := m.wholeRemote(fieldAdd, strings.TrimSpace(r.in.Value()))
 			if m.changeRemotes((*config.Settings).AddRemote, val, i18n.F("%s is now part of the backup", val)) {
 				r.adding, r.cur = false, len(all)
 				return m, m.cmdRemoteRoom()
 			}
 		default:
-			var cmd tea.Cmd
-			r.in, cmd = r.in.Update(msg)
-			return m, cmd
+			return m, m.pickRemote(&r.in, msg)
 		}
 		return m, nil
 	}
@@ -264,8 +262,9 @@ func (m *Model) viewRemotesModal(w, h, boxW, innerW int) string {
 	if r.adding {
 		r.in.Width = max(12, innerW-3)
 		lines = append(lines, "", styleAccent.Render(i18n.T("› New remote (remote:folder):")))
-		keep.first, keep.last = len(lines), len(lines)+1
-		lines = append(lines, inputView(r.in), styleDim.Render(i18n.T("It has to exist in rclone (rclone config). The folder is created with the first upload.")))
+		lines, keep = m.pickLines(append(lines, inputView(r.in)), innerW)
+		lines = append(lines, "")
+		lines = append(lines, wrapped(styleDim, i18n.T("The folder is created with the first upload."), innerW, 0)...)
 		hint = i18n.T("↵ Add · Esc Back")
 	} else {
 		row(len(all), i18n.T("＋ Add a remote"))
@@ -303,25 +302,18 @@ func (m *Model) destination(in textinput.Model) (dir string, chosen bool) {
 	return dir, m.spread()
 }
 
-// cycleDestination has ←→ go through the remotes. It reports whether it did:
-// with one remote, or a path that was typed, they move the cursor.
-func (m *Model) cycleDestination(in *textinput.Model, key string) bool {
-	choices := append([]string{""}, m.settings.Remotes()...)
-	at := slices.Index(choices, strings.TrimSpace(in.Value()))
-	if !m.spread() || at < 0 {
-		return false
+// destinations are what ←→ go through: what is automatic, the remotes of the
+// backup and the others that rclone knows.
+func (m *Model) destinations() []string {
+	out := slices.Concat(m.settings.Remotes(), m.targets(fieldDestination))
+	if m.spread() || m.settings.DefaultRemote == "" {
+		out = slices.Insert(out, 0, "")
 	}
-	step := 1
-	if key == "left" {
-		step = -1
-	}
-	in.SetValue(choices[(at+step+len(choices))%len(choices)])
-	in.CursorEnd()
-	return true
+	return out
 }
 
 func (m *Model) destinationLabel() string {
-	if m.spread() {
+	if len(m.destinations()) > 1 {
 		return i18n.T("Destination (←→ chooses):")
 	}
 	return i18n.T("rclone destination (remote:folder):")
@@ -329,10 +321,14 @@ func (m *Model) destinationLabel() string {
 
 // destinationHint explains the choice made, when there is one.
 func (m *Model) destinationHint(in textinput.Model) string {
-	if !m.spread() {
+	dir, chosen := m.destination(in)
+	backup := m.settings.Remotes()
+	switch {
+	case dir != "" && len(backup) > 0 && !slices.ContainsFunc(backup, func(r string) bool { return dir == r || strings.HasPrefix(dir, strings.TrimRight(r, "/")+"/") }):
+		return i18n.T("Isn't part of the backup: Remote and the library won't show it")
+	case !m.spread():
 		return ""
-	}
-	if _, chosen := m.destination(in); chosen {
+	case chosen:
 		return i18n.T("Goes to this one, even if the anime is on another")
 	}
 	return i18n.T("An anime of the backup goes to where it is")

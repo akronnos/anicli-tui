@@ -256,6 +256,14 @@ func TestNothingIsCutOnNarrowScreens(t *testing.T) {
 			}},
 			{"remotes adding", func(m *Model) { m.openRemotes(); keys(m, "a") }},
 			{"no remotes", func(m *Model) { m.openRemotes() }},
+			{"remotes adding, some to choose", func(m *Model) { m.openRemotes(); keys(m, "a"); someRemotes(m, "") }},
+			{"a remote among the settings", func(m *Model) { m.editSetting("default_remote"); someRemotes(m, "") }},
+			{"one chosen among the settings", func(m *Model) { m.editSetting("temp_remote"); someRemotes(m, ""); keys(m, "down", "down") }},
+			{"no other remote", func(m *Model) { m.editSetting("second_copy"); m.rcloneHas = rcloneRemotes{looked: true} }},
+			{"no rclone", func(m *Model) {
+				m.editSetting("sync_remote")
+				someRemotes(m, "`rclone` wasn't found in PATH: install rclone first")
+			}},
 			{"remotes, one with doubts", func(m *Model) {
 				m.settings.DefaultRemote, m.settings.ExtraRemotes = "gdrive:Animes", []string{"gdrive-second-account:Animes"}
 				m.openRemotes()

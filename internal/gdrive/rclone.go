@@ -84,6 +84,17 @@ type Remote struct {
 	Type string // "drive", "dropbox"…
 }
 
+// Kind is what the service is called.
+func (r Remote) Kind() string {
+	if name, ok := map[string]string{
+		"drive": "Google Drive", "onedrive": "OneDrive", "dropbox": "Dropbox", "box": "Box", "mega": "MEGA",
+		"pcloud": "pCloud", "s3": "S3", "b2": "Backblaze B2", "webdav": "WebDAV", "sftp": "SFTP", "ftp": "FTP", "smb": "SMB",
+	}[r.Type]; ok {
+		return name
+	}
+	return r.Type
+}
+
 // Remotes are those that rclone knows, by name.
 func (r Rclone) Remotes(ctx context.Context) (out []Remote, err error) {
 	said, err := r.output(ctx, "listremotes", "--long")

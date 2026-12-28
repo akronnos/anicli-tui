@@ -520,6 +520,8 @@ type Model struct {
 	remoteWarn         string // what the listing lacks
 	remotes            remotesState
 	newRemote          newRemoteState
+	rcloneHas          rcloneRemotes
+	pick               remotePick
 	browser            func(link string) error // opens links; nil for the device's
 	watch              *watch.Store            // what was watched (watch.Open)
 	releases           releasesState
@@ -1867,6 +1869,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case msgRcloneRemotes:
+		m.rcloneRemotesMsg(msg)
+		return m, nil
+
 	case msgNewRemoteKnown, msgNewRemoteLogin, msgNewRemotePasted, msgNewRemoteToken, msgNewRemoteMade, msgNewRemoteDoubts:
 		return m, m.newRemoteMsg(msg)
 
@@ -1953,7 +1959,13 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleMouse(msg)
 
 	case tea.KeyMsg:
-		return m.handleKey(msg)
+		was := m.remoteField()
+		next, cmd := m.handleKey(msg)
+		if now := m.remoteField(); now != "" && now != was {
+			m.pick = remotePick{}
+			cmd = tea.Batch(cmd, m.cmdRcloneRemotes())
+		}
+		return next, cmd
 	}
 
 	return m, nil
@@ -3941,6 +3953,9 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case ModalEditSetting:
 		if key == "enter" {
 			val := strings.TrimSpace(m.editSettingIn.Value())
+			if field := m.remoteField(); field != "" {
+				val = m.wholeRemote(field, val)
+			}
 			if err := m.applySettingEdit(m.editSettingKey, val); err != nil {
 				m.setToast(i18n.F("Invalid value: %s", err), true)
 				return m, nil
@@ -3952,6 +3967,9 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.modal = ModalNone
 			return m, nil
+		}
+		if m.remoteField() != "" {
+			return m, m.pickRemote(&m.editSettingIn, msg)
 		}
 		var cmd tea.Cmd
 		m.editSettingIn, cmd = m.editSettingIn.Update(msg)
@@ -4003,7 +4021,7 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 			}
 		case "left", "right":
-			if m.streamFocus == 1 && m.cycleDestination(&m.streamRemoteIn, key) {
+			if m.streamFocus == 1 && cycleRemote(&m.streamRemoteIn, key, m.destinations()) {
 				return m, nil
 			}
 			if m.streamFocus == 7 {
