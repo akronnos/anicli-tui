@@ -149,6 +149,7 @@ func TestRetries(t *testing.T) {
 		{fmt.Errorf("can't move without seeing all the remotes of the backup: %w", &archive.PartialError{}), true},
 		{&archive.PartialError{}, true},
 		{errors.New("no file found"), false},
+		{fmt.Errorf("stream: 01.flac: %w", anitsu.ErrChanged), true}, // it is listed anew
 		{&archive.Trouble{Failed: []error{errors.New("A: permission denied"), errors.New("B: i/o timeout")}}, true},
 		{&archive.Trouble{Failed: []error{errors.New("A: permission denied")}, Damaged: []string{"X (timeout)"}}, false},
 		{&archive.Trouble{Stayed: []string{"X"}, NoRoom: []string{"Y"}}, false},

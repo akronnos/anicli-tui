@@ -31,6 +31,62 @@ type Server struct {
 	listed  []string
 	refuse  func(path string) (retryAfter string, refused bool)
 	refused int
+	files   map[string][]byte
+	dirs    map[string]map[string]anitsu.FileInfo
+	dates   map[string]int // of the folders: how many changes each saw
+}
+
+// Put has data at p from now on, or nothing there if it is nil. As on the cloud,
+// only the date of the folder that something appeared in, or went from, changes.
+func (s *Server) Put(p string, data []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.put(p, data)
+}
+
+func (s *Server) put(p string, data []byte) {
+	name, dir := path.Base(p), path.Dir(p)
+	if data == nil {
+		delete(s.files, p)
+		delete(s.dirs[in(dir)], name)
+		s.dates[in(dir)]++
+		return
+	}
+	s.files[p] = data
+	info := anitsu.FileInfo{Name: name, Size: int64(len(data))}
+	for {
+		dir = in(dir)
+		if s.dirs[dir] == nil {
+			s.dirs[dir] = map[string]anitsu.FileInfo{}
+		}
+		if _, ok := s.dirs[dir][info.Name]; !ok {
+			s.dates[dir]++
+		}
+		s.dirs[dir][info.Name] = info
+		if dir == "" {
+			return
+		}
+		info = anitsu.FileInfo{Name: path.Base(dir), IsDirectory: true}
+		dir = path.Dir(dir)
+	}
+}
+
+func in(dir string) string {
+	if dir == "." {
+		return ""
+	}
+	return dir
+}
+
+// list is what is in p.
+func (s *Server) list(p string) (files []anitsu.FileInfo, ok bool) {
+	for name, f := range s.dirs[p] {
+		if f.IsDirectory {
+			f.Modified = time.Date(2026, 6, 22, 0, 0, s.dates[strings.TrimPrefix(p+"/"+name, "/")], 0, time.UTC).Format("2006-01-02T15:04:05.000000")
+		}
+		files = append(files, f)
+	}
+	return files, s.dirs[p] != nil
 }
 
 // Refuse has the server say 429 to the listings of the paths that refuse tells,
@@ -98,24 +154,18 @@ func (s *Server) Read() []string {
 // Serve has the files, by path, until the test ends. Searches find nothing.
 func Serve(t testing.TB, files map[string][]byte) *Server {
 	t.Helper()
-	dirs := map[string]map[string]anitsu.FileInfo{"": {}}
-	for p, data := range files {
-		info := anitsu.FileInfo{Name: path.Base(p), Size: int64(len(data))}
-		for dir := path.Dir(p); ; dir = path.Dir(dir) {
-			if dir == "." {
-				dir = ""
-			}
-			if dirs[dir] == nil {
-				dirs[dir] = map[string]anitsu.FileInfo{}
-			}
-			dirs[dir][info.Name] = info
-			if dir == "" {
-				break
-			}
-			info = anitsu.FileInfo{Name: path.Base(dir), IsDirectory: true}
-		}
+	s := &Server{
+		read:  make(map[string]bool),
+		files: make(map[string][]byte, len(files)),
+		dirs:  map[string]map[string]anitsu.FileInfo{"": {}},
+		dates: make(map[string]int),
 	}
-	s := &Server{read: make(map[string]bool)}
+	for p, data := range files {
+		if data == nil {
+			data = []byte{}
+		}
+		s.put(p, data)
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := strings.Trim(r.URL.Query().Get("path"), "/")
 		if r.URL.Path != "/api/download" {
@@ -131,24 +181,27 @@ func Serve(t testing.TB, files map[string][]byte) *Server {
 		case "/api/files":
 			s.mu.Lock()
 			s.listed = append(s.listed, p)
+			list, ok := s.list(p)
 			s.mu.Unlock()
-			if dirs[p] == nil {
+			if !ok {
 				http.NotFound(w, r)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(anitsu.DirectoryListing{Path: p, Files: slices.Collect(maps.Values(dirs[p]))})
+			_ = json.NewEncoder(w).Encode(anitsu.DirectoryListing{Path: p, Files: list})
 		case "/api/search":
 			_ = json.NewEncoder(w).Encode(anitsu.SearchResponse{})
 		case "/api/download":
-			data, ok := files[p]
+			s.mu.Lock()
+			data, ok := s.files[p]
+			if ok {
+				s.read[p] = true
+			}
+			s.mu.Unlock()
 			if !ok {
 				http.NotFound(w, r)
 				return
 			}
 			s.Reads.Add(1)
-			s.mu.Lock()
-			s.read[p] = true
-			s.mu.Unlock()
 			http.ServeContent(w, r, path.Base(p), time.Time{}, bytes.NewReader(data))
 		default:
 			http.NotFound(w, r)

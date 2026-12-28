@@ -94,6 +94,7 @@ type Client struct {
 	playHTTP     *http.Client // media players (OpenPlaybackFrom); nil: dlHTTP
 
 	pace pace // of the listings and searches
+	kept keptSongs
 
 	mu      sync.RWMutex
 	session auth.Session
@@ -637,6 +638,10 @@ func (c *Client) openDownload(ctx context.Context, hc *http.Client, remotePath s
 			sleepBackoff(ctx, attempt, retryAfter)
 			continue
 		}
+		if err := c.kept.changed(remotePath, resp); err != nil {
+			_ = resp.Body.Close()
+			return nil, err
+		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			return nil, readStatusError(resp)
 		}
@@ -697,11 +702,23 @@ func (c *Client) openFrom(ctx context.Context, hc *http.Client, remotePath strin
 // ScanFolder recursively walks a remote Anitsu directory using bounded parallel
 // workers (6 concurrent API calls) for fast discovery of large anime trees.
 func (c *Client) ScanFolder(ctx context.Context, root string, onSeen func(count int)) ([]RemoteFile, error) {
-	return c.scan(ctx, root, nil, onSeen)
+	return c.scan(ctx, root, nil, c.listAs, onSeen)
 }
 
-// scan is ScanFolder. top is what is in root itself, if that was listed.
-func (c *Client) scan(ctx context.Context, root string, top *DirectoryListing, onSeen func(count int)) ([]RemoteFile, error) {
+// listAs is List for scan.
+func (c *Client) listAs(ctx context.Context, dir string, _ FileInfo) (*DirectoryListing, error) {
+	return c.List(ctx, dir)
+}
+
+// scan is ScanFolder. top is what is in root itself, if that was listed. list
+// lists the others, and is told what the folder that each is in says of it.
+func (c *Client) scan(
+	ctx context.Context,
+	root string,
+	top *DirectoryListing,
+	list func(ctx context.Context, dir string, as FileInfo) (*DirectoryListing, error),
+	onSeen func(count int),
+) ([]RemoteFile, error) {
 	if target, ok := c.worldsubTarget(root); ok {
 		root = target
 	} else {
@@ -717,6 +734,7 @@ func (c *Client) scan(ctx context.Context, root string, top *DirectoryListing, o
 	const workers = 6
 	type task struct {
 		dir     string
+		as      FileInfo
 		listing *DirectoryListing // nil until it is asked for
 	}
 	queue := make(chan task, 256)
@@ -734,12 +752,11 @@ func (c *Client) scan(ctx context.Context, root string, top *DirectoryListing, o
 		mu.Unlock()
 	}
 
-	var enqueue func(dir string)
-	enqueue = func(dir string) {
+	enqueue := func(dir string, as FileInfo) {
 		active.Add(1)
 		go func() {
 			select {
-			case queue <- task{dir: dir}:
+			case queue <- task{dir: dir, as: as}:
 			case <-ctx.Done():
 				active.Done()
 			}
@@ -762,7 +779,7 @@ func (c *Client) scan(ctx context.Context, root string, top *DirectoryListing, o
 					listing := t.listing
 					if listing == nil {
 						var err error
-						if listing, err = c.List(ctx, t.dir); err != nil {
+						if listing, err = list(ctx, t.dir, t.as); err != nil {
 							setErr(err)
 							active.Done()
 							continue
@@ -772,7 +789,7 @@ func (c *Client) scan(ctx context.Context, root string, top *DirectoryListing, o
 					for _, f := range listing.Files {
 						child := paths.JoinRemote(t.dir, f.Name)
 						if f.IsDirectory {
-							enqueue(child)
+							enqueue(child, f)
 						} else {
 							localFiles = append(localFiles, RemoteFile{
 								RemotePath: child,
@@ -836,7 +853,7 @@ func (c *Client) ResolveTargets(ctx context.Context, targets []string, onSeen fu
 		// Try listing as directory first; if that fails or returns non-dir, fall back to Probe as a file.
 		listing, err := c.List(ctx, target)
 		if err == nil && listing != nil {
-			scanned, serr := c.scan(ctx, target, listing, func(n int) {
+			scanned, serr := c.scan(ctx, target, listing, c.listAs, func(n int) {
 				if onSeen != nil {
 					onSeen(totalSeen + n)
 				}
@@ -866,15 +883,20 @@ func (c *Client) ResolveTargets(ctx context.Context, targets []string, onSeen fu
 		addFile(RemoteFile{RemotePath: target, Size: probe.Total})
 	}
 
-	// Ensure any file with missing/zero size is probed so tar/stream sizes are exact.
-	for i := range out {
-		if out[i].Size <= 0 {
-			if pr, err := c.Probe(ctx, out[i].RemotePath); err == nil {
-				out[i].Size = pr.Total
+	c.probeSizes(ctx, out)
+	return out, nil
+}
+
+// probeSizes asks for the sizes that files don't have, so that those in a tar
+// are exact.
+func (c *Client) probeSizes(ctx context.Context, files []RemoteFile) {
+	for i := range files {
+		if files[i].Size <= 0 {
+			if pr, err := c.Probe(ctx, files[i].RemotePath); err == nil {
+				files[i].Size = pr.Total
 			}
 		}
 	}
-	return out, nil
 }
 
 func ParseContentRangeTotal(val string) (int64, bool) {

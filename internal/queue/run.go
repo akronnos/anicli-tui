@@ -367,6 +367,6 @@ var (
 	passingOurs = []i18n.Text{
 		"didn't answer##judge", "took too long##judge", "connection was cut##judge", "incomplete sequential stream##judge",
 		"wrong size##judge", "arrived damaged##judge", "too many requests##judge",
-		"timed out##judge", "timed out##judge limit",
+		"timed out##judge", "timed out##judge limit", "changed on the cloud##judge",
 	}
 )

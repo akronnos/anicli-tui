@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 
 const (
 	CloudFoldersCacheTTL = 2 * time.Hour
+	cloudFolderKept      = 7 * 24 * time.Hour // of one whose stamp is the same
 	cloudIndexMaxCalls   = 500
 	cloudIndexWorkers    = 6
 )
@@ -25,6 +27,7 @@ const (
 type CloudDirItem struct {
 	Name        string
 	IsDirectory bool
+	Stamp       string // of a folder: another one once something in it is, or "" (anitsu.FileInfo.Stamp)
 }
 
 // CloudListFunc lists entries directly inside remotePath on Anitsu Cloud.
@@ -35,6 +38,21 @@ type cloudFoldersCache struct {
 	FetchedAt int64    `json:"fetched_at"`
 	Entries   []Entry  `json:"entries"`
 	Missing   []string `json:"missing,omitempty"` // folders that the cloud didn't list
+
+	// Listed are the folders with nothing but Entries in them.
+	Listed map[string]folderListed `json:"listed,omitempty"`
+}
+
+type folderListed struct {
+	Stamp string `json:"stamp"`
+	At    int64  `json:"at"`
+}
+
+// has reports whether it is known what is in dir, which has that stamp now.
+func (c cloudFoldersCache) has(dir, stamp string) bool {
+	l, ok := c.Listed[dir]
+	age := time.Since(time.Unix(l.At, 0))
+	return ok && stamp != "" && l.Stamp == stamp && age >= 0 && age < cloudFolderKept
 }
 
 // Those before 3 don't tell what is missing in them.
@@ -138,9 +156,13 @@ func fetchCategoryFolders(
 	// The folders to list, each as deep as its path is long: categories like
 	// Animes/Filmes/OSTs, bucket dirs like Letra R or 0-9, and sub-buckets.
 	// Those of the items themselves are never listed.
-	var queue []string
+	type folder struct{ dir, stamp string }
+	var queue []folder
 	if fresh { // only what is missing in it
-		queue, index.Missing = index.Missing, nil
+		for _, dir := range index.Missing {
+			queue = append(queue, folder{dir: dir})
+		}
+		index.Missing = nil
 	} else {
 		rootItems, err := listFn(scanCtx, "")
 		if err != nil {
@@ -148,7 +170,7 @@ func fetchCategoryFolders(
 		}
 		for _, it := range rootItems {
 			if it.IsDirectory && strings.TrimSpace(it.Name) != "" && acceptRoot(it.Name) {
-				queue = append(queue, strings.Trim(it.Name, "/"))
+				queue = append(queue, folder{strings.Trim(it.Name, "/"), it.Stamp})
 			}
 		}
 	}
@@ -156,6 +178,11 @@ func fetchCategoryFolders(
 	if !fresh {
 		index = cloudFoldersCache{FetchedAt: time.Now().Unix()}
 	}
+	listed := make(map[string]folderListed, len(before.Listed))
+	if fresh {
+		maps.Copy(listed, before.Listed)
+	}
+	index.Listed = listed
 
 	var (
 		mu       sync.Mutex
@@ -171,12 +198,27 @@ func fetchCategoryFolders(
 	for _, e := range index.Entries {
 		seen[normFolderKey(e.Folder())] = true
 	}
+	asBefore := func(dir string) { // what was in it the last time
+		for _, e := range before.Entries {
+			if e.Path == dir || strings.HasPrefix(e.Path, dir+"/") {
+				add(e)
+			}
+		}
+	}
 	for calls := 0; len(queue) > 0; {
 		level := queue
 		queue = nil
 		sem := make(chan struct{}, cloudIndexWorkers)
 		var wg sync.WaitGroup
-		for _, dir := range level {
+		for _, f := range level {
+			dir := f.dir
+			if !forceRefresh && before.has(dir, f.stamp) {
+				mu.Lock()
+				listed[dir] = before.Listed[dir]
+				asBefore(dir)
+				mu.Unlock()
+				continue
+			}
 			if calls++; calls > cloudIndexMaxCalls {
 				break
 			}
@@ -189,21 +231,22 @@ func fetchCategoryFolders(
 				if err != nil {
 					firstErr = cmp.Or(firstErr, err)
 					index.Missing = append(index.Missing, dir)
-					for _, e := range before.Entries { // what was in it the last time
-						if e.Path == dir || strings.HasPrefix(e.Path, dir+"/") {
-							add(e)
-						}
-					}
+					asBefore(dir)
 					return
 				}
+				only := true
 				for _, child := range items {
 					switch {
 					case !child.IsDirectory || strings.TrimSpace(child.Name) == "":
 					case strings.Count(dir, "/") < 2 && IsBucketFolderName(child.Name):
-						queue = append(queue, paths.JoinRemote(dir, child.Name))
+						only = false
+						queue = append(queue, folder{paths.JoinRemote(dir, child.Name), child.Stamp})
 					default:
 						add(Entry{Name: child.Name, Path: dir, Title: child.Name})
 					}
+				}
+				if only && f.stamp != "" {
+					listed[dir] = folderListed{Stamp: f.stamp, At: time.Now().Unix()}
 				}
 			})
 		}

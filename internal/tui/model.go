@@ -994,21 +994,7 @@ func (m *Model) cmdLoadCloudFolders(force bool) tea.Cmd {
 	client := m.client
 	ctx := m.ctx
 	return func() tea.Msg {
-		var listFn catalog.CloudListFunc
-		if client != nil {
-			listFn = func(c context.Context, rp string) ([]catalog.CloudDirItem, error) {
-				l, err := client.List(c, rp)
-				if err != nil {
-					return nil, err
-				}
-				items := make([]catalog.CloudDirItem, len(l.Files))
-				for i, f := range l.Files {
-					items[i] = catalog.CloudDirItem{Name: f.Name, IsDirectory: f.IsDirectory}
-				}
-				return items, nil
-			}
-		}
-		entries, err := catalog.FetchCloudFolders(ctx, force, listFn)
+		entries, err := catalog.FetchCloudFolders(ctx, force, transfer.CloudFolders(client))
 		return msgCloudFoldersLoaded{entries: entries, err: err}
 	}
 }

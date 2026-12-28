@@ -12,7 +12,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/auth"
 	"anicli-tui/internal/catalog"
@@ -267,23 +266,6 @@ func newMALStatusCmd() *cobra.Command {
 	}
 }
 
-func anitsuCloudListFunc(client *anitsu.Client) catalog.CloudListFunc {
-	if client == nil {
-		return nil
-	}
-	return func(ctx context.Context, remotePath string) ([]catalog.CloudDirItem, error) {
-		listing, err := client.List(ctx, remotePath)
-		if err != nil {
-			return nil, err
-		}
-		out := make([]catalog.CloudDirItem, len(listing.Files))
-		for i, f := range listing.Files {
-			out[i] = catalog.CloudDirItem{Name: f.Name, IsDirectory: f.IsDirectory}
-		}
-		return out, nil
-	}
-}
-
 func uniqueMatchedFolders(matched []mal.MatchedAnime) []string {
 	seen := make(map[string]struct{}, len(matched))
 	out := make([]string, 0, len(matched))
@@ -308,7 +290,7 @@ func matchingEntries(ctx context.Context, forceRefresh bool) []catalog.Entry {
 	entries, _ := loadCatalog(ctx, forceRefresh)
 	var listFn catalog.CloudListFunc
 	if client, _, err := requireClient(ctx); err == nil && client != nil {
-		listFn = anitsuCloudListFunc(client)
+		listFn = transfer.CloudFolders(client)
 	}
 	cloud, _ := catalog.FetchCloudFolders(tellingWaits(ctx), forceRefresh, listFn)
 	return catalog.MergeEntries(entries, cloud)

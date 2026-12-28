@@ -509,18 +509,7 @@ func attachMatchedOSTsForTargets(
 	var indexErr error // why there may be more in it
 	if len(ostIndex) == 0 {
 		tell(i18n.T("Indexing the OST folders of the cloud..."))
-		listFn := func(c context.Context, rp string) ([]catalog.CloudDirItem, error) {
-			listing, err := opts.Client.List(c, rp)
-			if err != nil {
-				return nil, err
-			}
-			out := make([]catalog.CloudDirItem, len(listing.Files))
-			for i, f := range listing.Files {
-				out[i] = catalog.CloudDirItem{Name: f.Name, IsDirectory: f.IsDirectory}
-			}
-			return out, nil
-		}
-		ostIndex, indexErr = catalog.FetchCloudOSTFolders(ctx, false, listFn)
+		ostIndex, indexErr = catalog.FetchCloudOSTFolders(ctx, false, CloudFolders(opts.Client))
 	}
 
 	if len(targets) == 0 {
@@ -682,6 +671,7 @@ func attachMatchedOSTsForTargets(
 			})
 			if err != nil {
 				missing(err)
+				continue
 			}
 			if err != nil || len(ostFiles) == 0 {
 				continue
@@ -830,28 +820,36 @@ func foldersOn(ctx context.Context, client *anitsu.Client, shelf catalog.Entry) 
 	return folders, nil
 }
 
+// CloudFolders lists the folders of client's cloud for the indexes of the
+// catalog. It is nil without a client.
+func CloudFolders(client *anitsu.Client) catalog.CloudListFunc {
+	if client == nil {
+		return nil
+	}
+	return func(ctx context.Context, dir string) ([]catalog.CloudDirItem, error) {
+		listing, err := client.List(ctx, dir)
+		if err != nil {
+			return nil, err
+		}
+		items := make([]catalog.CloudDirItem, len(listing.Files))
+		for i, f := range listing.Files {
+			items[i] = catalog.CloudDirItem{Name: f.Name, IsDirectory: f.IsDirectory, Stamp: f.Stamp()}
+		}
+		return items, nil
+	}
+}
+
 // songsOf lists what is in src, and only looks into the folders it takes.
 func songsOf(ctx context.Context, client *anitsu.Client, src catalog.OSTSource, onSeen func(int)) ([]anitsu.RemoteFile, error) {
-	folder := strings.Trim(src.Folder(), "/")
-	if src.Takes == nil {
-		return client.ResolveTargets(ctx, []string{folder}, onSeen)
-	}
-	listing, err := client.List(ctx, folder)
-	if err != nil {
-		return nil, err
-	}
-	var dirs []string
-	var loose []anitsu.RemoteFile
-	for _, f := range listing.Files {
-		switch at := paths.JoinRemote(folder, f.Name); {
-		case f.IsDirectory && src.Takes(f.Name):
-			dirs = append(dirs, at)
-		case !f.IsDirectory && src.Loose:
-			loose = append(loose, anitsu.RemoteFile{RemotePath: at, Size: f.Size})
+	return client.ResolveKept(ctx, src.Folder(), func(f anitsu.FileInfo) bool {
+		switch {
+		case src.Takes == nil:
+			return true
+		case f.IsDirectory:
+			return src.Takes(f.Name)
 		}
-	}
-	files, err := client.ResolveTargets(ctx, dirs, onSeen)
-	return append(files, loose...), err
+		return src.Loose
+	}, onSeen)
 }
 
 func collectAnimeOSTTargets(basePlan paths.Plan, files []anitsu.RemoteFile, catEntries []catalog.Entry) []animeOSTTarget {

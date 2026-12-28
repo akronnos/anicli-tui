@@ -3,6 +3,8 @@ package transfer
 import (
 	"context"
 	"fmt"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -10,10 +12,13 @@ import (
 
 	"anicli-tui/internal/anitsu/anitsutest"
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/config"
 	"anicli-tui/internal/paths"
 )
 
 const beats = "OSTs/Animes/A/Angel Beats!"
+
+var beatsCatalog = []catalog.Entry{{Path: "Animes/Letra A", Name: "Angel Beats", Title: "Angel Beats!"}}
 
 // beatsCloud has the OST of Angel Beats!, of that many albums with two songs.
 func beatsCloud(t *testing.T, albums int) *anitsutest.Server {
@@ -37,7 +42,7 @@ func (s *ostSearch) of(ctx context.Context, cloud *anitsutest.Server) int {
 	plan := AttachExtrasForRoots(ctx, paths.Plan{}, []string{"Angel Beats"}, nil, PlanExtrasOptions{
 		ItemPaths:  []string{"Angel Beats/Angel Beats! - 01.mkv"},
 		Client:     cloud.Client,
-		Catalog:    []catalog.Entry{{Path: "Animes/Letra A", Name: "Angel Beats", Title: "Angel Beats!"}},
+		Catalog:    beatsCatalog,
 		IncludeOST: true,
 		OnStatus:   func(text string) { s.said = append(s.said, text) }, // never two at a time
 		OnMissing:  func(err error) { s.missing = append(s.missing, err) },
@@ -69,6 +74,36 @@ func TestAnOSTOfManyAlbums(t *testing.T) {
 	}
 }
 
+// The next search for it hardly asks for anything.
+func TestAnOSTIsLookedForAgain(t *testing.T) {
+	cloud := beatsCloud(t, 12)
+	var s ostSearch
+	if n := s.of(t.Context(), cloud); n != 24 || len(s.missing) != 0 {
+		t.Fatalf("%d songs, %v", n, s.missing)
+	}
+	asked := len(cloud.Listed())
+	if n := s.of(t.Context(), cloud); n != 24 || len(s.missing) != 0 || len(cloud.Listed()) != asked {
+		t.Errorf("then %d songs, %v, and asked for %q", n, s.missing, cloud.Listed()[asked:])
+	}
+
+	// Later the list of all the OSTs is looked over, and only where it changed.
+	index := config.CloudOSTFoldersCachePath()
+	raw, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := regexp.MustCompile(`"fetched_at":\s*\d+`).ReplaceAll(raw, fmt.Appendf(nil, `"fetched_at":%d`, time.Now().Add(-3*time.Hour).Unix()))
+	if err := os.WriteFile(index, old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cloud.Put("OSTs/Filmes Japoneses/Akira/01.mp3", []byte("a"))
+	n := s.of(t.Context(), cloud)
+	again := cloud.Listed()[asked:]
+	if slices.Sort(again); n != 24 || !slices.Equal(again, []string{"", "OSTs", "OSTs/Animes", "OSTs/Filmes Japoneses"}) {
+		t.Errorf("later %d songs, and asked for %q", n, again)
+	}
+}
+
 // "None" is only said when the cloud was asked.
 func TestAnOSTThatTheCloudDoesntList(t *testing.T) {
 	for _, dir := range []string{"OSTs/Animes", "OSTs/Animes/A", beats, beats + "/Album 01"} {
@@ -79,7 +114,7 @@ func TestAnOSTThatTheCloudDoesntList(t *testing.T) {
 			t.Errorf("without %s: %d songs, %v", dir, n, s.missing)
 		}
 		// Alone, it is an error that has the queue try again.
-		opts := PlanExtrasOptions{IncludeOST: true, Catalog: []catalog.Entry{{Path: "Animes/Letra A", Name: "Angel Beats", Title: "Angel Beats!"}}}
+		opts := PlanExtrasOptions{IncludeOST: true, Catalog: beatsCatalog}
 		local := LocalDownloadOptions{DestDir: t.TempDir()}
 		if n, err := DownloadExtrasOnly(t.Context(), cloud.Client, []string{"Animes/Letra A/Angel Beats"}, opts, local); n != 0 || err == nil || !strings.Contains(err.Error(), "HTTP 429") {
 			t.Errorf("alone without %s: %d, %v", dir, n, err)
@@ -98,6 +133,7 @@ func TestAnOSTThatTheCloudDoesntList(t *testing.T) {
 	if n := s.of(t.Context(), cloud); n != 4 || len(s.missing) != 0 {
 		t.Errorf("%d songs, %v", n, s.missing)
 	}
+	cloud = beatsCloud(t, 2)
 	cloud.Refuse(func(p string) (string, bool) { return "60", p == beats })
 	ctx, stop := context.WithTimeout(t.Context(), time.Hour)
 	time.AfterFunc(300*time.Millisecond, stop)

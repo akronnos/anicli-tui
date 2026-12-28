@@ -415,6 +415,11 @@ func CloudOSTFoldersCachePath() string {
 	return filepath.Join(CacheDir(), "cloud_ost_folders.json")
 }
 
+// OSTListsCacheDir has a list of the files of each OST that was looked for.
+func OSTListsCacheDir() string {
+	return filepath.Join(CacheDir(), "osts")
+}
+
 func WorldsubCatalogCachePath() string {
 	return filepath.Join(CacheDir(), "worldsub_catalog.json")
 }

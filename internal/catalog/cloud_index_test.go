@@ -2,12 +2,14 @@ package catalog
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"anicli-tui/internal/config"
 )
@@ -18,6 +20,7 @@ type cloudTree struct {
 	folders []string
 	refused map[string]bool
 	asked   []string
+	stamps  map[string]string // of some folders
 }
 
 func (c *cloudTree) list(_ context.Context, dir string) (items []CloudDirItem, err error) {
@@ -36,7 +39,7 @@ func (c *cloudTree) list(_ context.Context, dir string) (items []CloudDirItem, e
 			}
 		}
 		name, _, _ := strings.Cut(in, "/")
-		if item := (CloudDirItem{Name: name, IsDirectory: true}); !slices.Contains(items, item) {
+		if item := (CloudDirItem{Name: name, IsDirectory: true, Stamp: c.stamps[strings.TrimPrefix(dir+"/"+name, "/")]}); !slices.Contains(items, item) {
 			items = append(items, item)
 		}
 	}
@@ -95,6 +98,81 @@ func TestTheIndexKnowsWhatIsMissingInIt(t *testing.T) {
 	}
 	cloud.refused = nil
 	fetch(false, now, false, "", "OSTs", "OSTs/Animes", "OSTs/Animes/A", "OSTs/Animes/B", "OSTs/Filmes Japoneses")
+}
+
+// Of a folder that didn't change since, what is in it is known.
+func TestTheIndexAsksForWhatChanged(t *testing.T) {
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	cloud := &cloudTree{
+		folders: []string{"OSTs/Animes/A/Angel Beats!", "OSTs/Animes/B/Bakemonogatari", "OSTs/Animes/C/Charlotte"},
+		stamps:  map[string]string{"OSTs": "1", "OSTs/Animes": "1", "OSTs/Animes/A": "1", "OSTs/Animes/B": "1"},
+	}
+	later := func(kept, listed time.Duration) {
+		t.Helper()
+		var c cloudFoldersCache
+		raw, err := os.ReadFile(config.CloudOSTFoldersCachePath())
+		if err == nil {
+			err = json.Unmarshal(raw, &c)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.FetchedAt -= int64(kept.Seconds())
+		for dir, l := range c.Listed {
+			l.At -= int64(listed.Seconds())
+			c.Listed[dir] = l
+		}
+		if raw, err = json.Marshal(c); err == nil {
+			err = os.WriteFile(config.CloudOSTFoldersCachePath(), raw, 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	fetch := func(force bool, want string, asked ...string) {
+		t.Helper()
+		cloud.asked = nil
+		got, err := FetchCloudOSTFolders(t.Context(), force, cloud.list)
+		if s := strings.Join(foldersOf(got), " | "); s != want || err != nil {
+			t.Errorf("got %s, %v\nwant %s", s, err, want)
+		}
+		if slices.Sort(cloud.asked); !slices.Equal(cloud.asked, asked) {
+			t.Errorf("asked for %q, want %q", cloud.asked, asked)
+		}
+	}
+	every := []string{"", "OSTs", "OSTs/Animes", "OSTs/Animes/A", "OSTs/Animes/B", "OSTs/Animes/C"}
+	const all = "OSTs/Animes/A/Angel Beats! | OSTs/Animes/B/Bakemonogatari | OSTs/Animes/C/Charlotte"
+	fetch(false, all, every...)
+
+	// Those with others in them are always asked for, as is one without a date.
+	later(3*time.Hour, 0)
+	fetch(false, all, "", "OSTs", "OSTs/Animes", "OSTs/Animes/C")
+	cloud.folders = append(cloud.folders, "OSTs/Animes/B/Blame!")
+	cloud.stamps["OSTs/Animes/B"] = "2"
+	later(3*time.Hour, 0)
+	const more = "OSTs/Animes/A/Angel Beats! | OSTs/Animes/B/Bakemonogatari | OSTs/Animes/B/Blame! | OSTs/Animes/C/Charlotte"
+	fetch(false, more, "", "OSTs", "OSTs/Animes", "OSTs/Animes/B", "OSTs/Animes/C")
+	later(3*time.Hour, 0)
+	fetch(false, more, "", "OSTs", "OSTs/Animes", "OSTs/Animes/C")
+
+	// Who wants it anew gets it so, and a week is the most.
+	fetch(true, more, every...)
+	later(3*time.Hour, 8*24*time.Hour)
+	fetch(false, more, every...)
+
+	// One that wasn't listed doesn't count as known.
+	cloud.folders = append(cloud.folders, "OSTs/Animes/A/Angel Heart")
+	cloud.stamps["OSTs/Animes/A"] = "2"
+	cloud.refused = map[string]bool{"OSTs/Animes/A": true}
+	later(3*time.Hour, 0)
+	if got, err := FetchCloudOSTFolders(t.Context(), false, cloud.list); err == nil || len(got) != 4 {
+		t.Errorf("without A %q, %v", foldersOf(got), err)
+	}
+	cloud.refused = nil
+	fetch(false, "OSTs/Animes/A/Angel Beats! | OSTs/Animes/A/Angel Heart | OSTs/Animes/B/Bakemonogatari | OSTs/Animes/B/Blame! | OSTs/Animes/C/Charlotte", "OSTs/Animes/A")
+	later(3*time.Hour, 0)
+	fetch(false, "OSTs/Animes/A/Angel Beats! | OSTs/Animes/A/Angel Heart | OSTs/Animes/B/Bakemonogatari | OSTs/Animes/B/Blame! | OSTs/Animes/C/Charlotte",
+		"", "OSTs", "OSTs/Animes", "OSTs/Animes/A", "OSTs/Animes/C")
 }
 
 // For the anime, what there is will do.

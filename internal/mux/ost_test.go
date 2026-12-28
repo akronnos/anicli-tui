@@ -291,11 +291,8 @@ func TestOSTOfTheSeasonsThatAreMerged(t *testing.T) {
 	}
 
 	// It isn't looked for again unless the episodes go elsewhere.
-	listed := len(cloud.Listed())
 	p.Jobs = []*Job{s2}
-	if p.FindOST(t.Context(), nil); len(cloud.Listed()) != listed {
-		t.Error("looked again for some of them")
-	}
+	p.FindOST(t.Context(), func(s string) { t.Errorf("looked again for some of them: %s", s) })
 	p.Jobs = []*Job{{Rel: "Show/Season 2 [BD]/01.mkv"}}
 	p.FindOST(t.Context(), nil)
 	if got := p.songsOf(p.Jobs); len(got) != 1 || got[0].RelPath != "Show/Season 2 [BD]/OST/two.mp3" {
@@ -325,7 +322,9 @@ func TestAnOSTThatTheCloudDidntListYet(t *testing.T) {
 		t.Errorf("asked again: %+v, %v", res, err)
 	}
 
-	// If it still doesn't, the episodes are of use, and it is told.
+	// If it still doesn't, the episodes are of use, and it is told. What it listed is
+	// kept, so this is another device.
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
 	refuse("OSTs/Animes/S/Show/Blue Sky")
 	p = prepared(t, t.Context(), opts)
 	tracker := transfer.NewTracker("t", nil)
