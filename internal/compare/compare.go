@@ -9,6 +9,7 @@ import (
 	"errors"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -61,9 +62,8 @@ type Options struct {
 const readTimeout = 3 * time.Minute
 
 // Read opens target and reads one of its episodes: a regular one, so an
-// opening or an OVA does not stand for the release, from the middle of it,
-// since first and last episodes are often double length (Re:Zero's first
-// lasts 50 minutes, like all of its director's cut). A failure is in Err.
+// opening or an OVA does not stand for the release, and one like the others
+// (see typical). A failure is in Err.
 func Read(ctx context.Context, target string, opts Options) Source {
 	s := Source{Target: target}
 	s.Badge, s.Label, _ = paths.FormatTargetDisplay(target)
@@ -101,7 +101,11 @@ func Read(ctx context.Context, target string, opts Options) Source {
 	}
 	sample := 0
 	if s.Episodes = len(regular); s.Episodes > 0 {
-		sample = regular[(s.Episodes-1)/2]
+		sizes := make([]int64, len(regular))
+		for i, at := range regular {
+			sizes[i] = lib.Items[at].Size
+		}
+		sample = regular[typical(sizes)]
 	}
 	it := lib.Items[sample]
 	if it.Release != "" {
@@ -135,6 +139,31 @@ func Read(ctx context.Context, target string, opts Options) Source {
 	}
 	s.Info = info
 	return s
+}
+
+// typical is the episode that stands for the others, by their sizes: the one
+// nearest to the middle of the release, among those that are about as big as most.
+// Some last twice as long, and not only the first and the last: with its two
+// seasons in one release, that of Unlimited Blade Works in the middle is one, and
+// the release would pass for another edition.
+func typical(sizes []int64) int {
+	same := usual(sizes)
+	middle := (len(sizes) - 1) / 2
+	for off := range len(sizes) {
+		for _, i := range []int{middle + off, middle - off} {
+			if i >= 0 && i < len(sizes) && same(sizes[i]) {
+				return i
+			}
+		}
+	}
+	return middle
+}
+
+// usual tells whether a size is about that of most of sizes. An episode twice as
+// long is about 1.4 times as big at least, as much of it is still.
+func usual(sizes []int64) func(int64) bool {
+	median := slices.Sorted(slices.Values(sizes))[(len(sizes)-1)/2]
+	return func(size int64) bool { return size >= median-median/4 && size <= median+median/4 }
 }
 
 // ReadAll reads every target, a few at a time, and calls done (when not nil)

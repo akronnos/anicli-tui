@@ -35,6 +35,12 @@ func TestQueryDropsTags(t *testing.T) {
 		"Mob_Psycho_100_[BD]": "Mob Psycho 100",
 		"Webtoon Batchelor":   "Webtoon Batchelor", // only whole words are tags
 		"[BD][1080p][FLAC]":   "",
+		// What can't be in the name of a folder is a hyphen there.
+		"[2014] Fate-stay night - Unlimited Blade Works": "Fate stay night - Unlimited Blade Works",
+		"Re-Zero kara Hajimeru Isekai Seikatsu":          "Re Zero kara Hajimeru Isekai Seikatsu",
+		"[MTBB] K-ON! (BD 1080p)":                        "K-ON!",
+		"[DB] D-Frag!+OVA [BD1080p]":                     "D-Frag!+OVA",
+		"Yu-Gi-Oh! Zexal-Two 01-12":                      "Yu-Gi-Oh! Zexal Two 01-12",
 	} {
 		if got := Query(in); got != want {
 			t.Errorf("Query(%q) = %q, want %q", in, got, want)
@@ -46,6 +52,7 @@ func TestNameOfTargets(t *testing.T) {
 	for _, c := range []struct{ target, title, want string }{
 		{"Animes/Letra S/Sousou no Frieren", "", "Sousou no Frieren"},
 		{"Animes/Letra S/Sousou no Frieren/Season 1/[X] Frieren - 01.mkv", "", "Sousou no Frieren"},
+		{"Animes/Letra F/Fate (Franquia)/[2014] Fate-stay night - Unlimited Blade Works", "", "Fate stay night - Unlimited Blade Works"},
 		{"local:/home/x/Kage no Jitsu/S2/", "", "Kage no Jitsu"},
 		{"local:/home/x/Kage no Jitsu/[BD]", "", "Kage no Jitsu"},
 		{"local:Kage - 01.mkv", "", "Kage"},
@@ -91,6 +98,16 @@ func TestMergeListsReleasesOnce(t *testing.T) {
 	}
 	if n := len(merge(nil, []tosho.Item{{Title: "a"}, {Title: "b"}}, 1)); n != 1 {
 		t.Fatalf("limit ignored: %d", n)
+	}
+	// The one that stands for the loose ones is about as long as most of them.
+	var weekly []nyaa.TorrentItem
+	for i, mib := range []int64{2700, 1400, 1300, 1450, 1390, 2600} {
+		it := ny(fmt.Sprint(i+1), fmt.Sprintf("[S] Show - %02d (1080p).mkv", i+1), fmt.Sprintf("w%d", i), 100-i)
+		it.SizeBytes = mib << 20
+		weekly = append(weekly, it)
+	}
+	if of := merge(weekly, nil, 9); len(of) != 1 || of[0].Title != "[S] Show - 02 (1080p).mkv" || of[0].Loose != 6 || of[0].Seeders != 99 {
+		t.Fatalf("%+v", of)
 	}
 	if s := got[4].Summary(); !strings.Contains(s, "600 seeders") || !strings.Contains(s, "2 loose episodes, this is one") {
 		t.Fatalf("summary %q", s)
@@ -279,7 +296,8 @@ func TestReadSamplesARegularEpisode(t *testing.T) {
 		got[i] = s
 	}
 	s := got[0]
-	if !s.OK() || s.Episodes != 3 || s.Videos != 4 || !strings.Contains(s.Sample, "Show - 02.mkv") || s.Info.DurationSec < 1.9 {
+	// The one in the middle is twice as long as the others.
+	if !s.OK() || s.Episodes != 3 || s.Videos != 4 || !strings.Contains(s.Sample, "Show - 03.mkv") || s.Info.DurationSec > 1.5 {
 		t.Fatalf("%+v", s)
 	}
 	if s.VideoLine() != "H.264 360p" || s.AudioLine() != "jpn FLAC 1.0 · por FLAC 1.0" || s.PerEpisode() <= 0 {
@@ -287,6 +305,34 @@ func TestReadSamplesARegularEpisode(t *testing.T) {
 	}
 	if got[1].OK() || got[1].Err == "" {
 		t.Fatalf("a missing folder was read: %+v", got[1])
+	}
+}
+
+// The episodes of real releases, in GiB. Both seasons of Unlimited Blade Works
+// have 00, 01 and 12 twice as long as the others.
+func TestTypicalEpisode(t *testing.T) {
+	arid := []float64{4.0, 3.6, 2.2, 2.6, 1.7, 1.5, 2.0, 1.8, 1.7, 1.3, 2.0, 1.5, 3.3, 2.4, 2.4, 2.3, 2.0, 2.7, 2.6, 2.0, 2.5, 2.4, 1.8, 2.4, 2.8, 1.8}
+	for _, c := range []struct {
+		sizes []float64
+		want  int
+	}{
+		{arid, 13},
+		{arid[:13], 6},
+		{arid[13:], 6},
+		{[]float64{1, 1, 1, 1, 1}, 2},
+		{[]float64{2.9, 1.4, 1.5, 1.3}, 1}, // the first of Re:Zero
+		{[]float64{3, 1}, 1},
+		{[]float64{1}, 0},
+		{[]float64{0, 0, 0}, 1}, // not known
+		{[]float64{1, 5, 9}, 1}, // no two alike
+	} {
+		sizes := make([]int64, len(c.sizes))
+		for i, s := range c.sizes {
+			sizes[i] = int64(s * (1 << 30))
+		}
+		if got := typical(sizes); got != c.want {
+			t.Errorf("%v: %d, want %d", c.sizes, got, c.want)
+		}
 	}
 }
 
@@ -305,6 +351,9 @@ func TestReadTorrentFetchesLittle(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := ep.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(ep.Name(), filepath.Join(release, "Show - 03.mkv")); err != nil { // most are like it
 		t.Fatal(err)
 	}
 	info := metainfo.Info{PieceLength: 256 << 10}
@@ -349,7 +398,7 @@ func TestReadTorrentFetchesLittle(t *testing.T) {
 	defer cancel()
 	temp := t.TempDir()
 	s := Read(ctx, "nyaa:"+file, Options{Resolve: player.ResolveOptions{TempDir: temp, TorrentPeers: seeder.PeerInfo(), DisableTorrentNet: true}})
-	if !s.OK() || s.Label != "[Dub] Show (1080p)" || s.Episodes != 2 || s.VideoLine() != "H.264 360p" {
+	if !s.OK() || s.Label != "[Dub] Show (1080p)" || s.Episodes != 3 || s.VideoLine() != "H.264 360p" {
 		t.Fatalf("%+v", s)
 	}
 	if a, l := s.Portuguese(); !a || l {
@@ -357,7 +406,7 @@ func TestReadTorrentFetchesLittle(t *testing.T) {
 	}
 	stats := st.Stats()
 	if sent := stats.BytesWrittenData.Int64(); sent == 0 || sent > 8<<20 {
-		t.Errorf("%d MiB of 32 left the seeder", sent>>20)
+		t.Errorf("%d MiB of 64 left the seeder", sent>>20)
 	}
 	if left, _ := os.ReadDir(temp); len(left) > 0 {
 		t.Errorf("left in the temporary folder: %v", left)

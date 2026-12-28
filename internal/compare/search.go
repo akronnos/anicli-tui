@@ -29,6 +29,10 @@ var (
 	// only that is a season of the anime above it.
 	reSeasonFolder = regexp.MustCompile(`(?i)^(?:s\d{1,2}|season\s*\d{1,2}|temporada\s*\d{1,2}|\d{1,2}(?:st|nd|rd|th)\s+season)$`)
 	reSpaces       = regexp.MustCompile(`\s+`)
+	// In the name of a folder a hyphen may stand for what can't be in one:
+	// "Fate-stay night" is "Fate/stay night". Nyaa only finds "Fate-stay" where it
+	// is written like that, and "Fate stay" however it is.
+	reHyphens = regexp.MustCompile(`[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)+`)
 )
 
 // Query cleans a release's or folder's name into a search: no group, no
@@ -47,6 +51,19 @@ func Query(name string) string {
 	for prev := ""; prev != s; { // tags next to each other share a space
 		prev, s = s, reTags.ReplaceAllString(s, " ")
 	}
+	s = reHyphens.ReplaceAllStringFunc(s, func(word string) string {
+		// All that has words with such beginnings would be found for the parts of
+		// "D-Frag" and "Yu-Gi-Oh". Those of "01-12" are episodes.
+		short, long := len(word), 0
+		for part := range strings.SplitSeq(word, "-") {
+			n := len([]rune(part))
+			short, long = min(short, n), max(long, n)
+		}
+		if short < 2 || long < 4 {
+			return word
+		}
+		return strings.ReplaceAll(word, "-", " ")
+	})
 	return strings.Trim(reSpaces.ReplaceAllString(s, " "), " -–")
 }
 
@@ -142,7 +159,8 @@ func hasRange(title string) bool {
 
 // merge joins what the two sites found. A release on both is listed once,
 // and so are the loose episodes of one release: the most seeded stands for
-// them. The best come first: marked on SeaDex, then complete releases, then
+// them, of those about as big as most, as the first and the last are often twice
+// as long. The best come first: marked on SeaDex, then complete releases, then
 // the most seeded.
 func merge(ny []nyaa.TorrentItem, to []tosho.Item, limit int) []Found {
 	var all []Found
@@ -166,11 +184,12 @@ func merge(ny []nyaa.TorrentItem, to []tosho.Item, limit int) []Found {
 		add(Found{Target: paths.FormatToshoTarget(it.Source(), ""), Title: it.Title, Site: "AnimeTosho", Size: it.SizeBytes, Seeders: it.Seeders, Date: it.Date, SeaDex: it.SeaDex}, it.InfoHash)
 	}
 
-	keys := make(map[string]int)
+	keys, episodes := make(map[string]int), make(map[string][]Found)
 	var out []Found
 	slices.SortStableFunc(all, func(a, b Found) int { return cmp.Compare(b.Seeders, a.Seeders) })
 	for _, f := range all {
 		if key, single := loose(f.Title); single {
+			episodes[key] = append(episodes[key], f)
 			if i, ok := keys[key]; ok {
 				out[i].Loose++
 				out[i].SeaDex = out[i].SeaDex || f.SeaDex
@@ -180,6 +199,19 @@ func merge(ny []nyaa.TorrentItem, to []tosho.Item, limit int) []Found {
 			f.Loose = 1
 		}
 		out = append(out, f)
+	}
+	for key, i := range keys {
+		eps := episodes[key]
+		if len(eps) < 3 { // which of two is the odd one, nothing tells
+			continue
+		}
+		sizes := make([]int64, len(eps))
+		for j, f := range eps {
+			sizes[j] = f.Size
+		}
+		f := eps[slices.IndexFunc(sizes, usual(sizes))]
+		f.SeaDex, f.Loose = out[i].SeaDex, out[i].Loose
+		out[i] = f
 	}
 	first := func(yes, other bool) int {
 		switch {
