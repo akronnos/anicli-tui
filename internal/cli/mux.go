@@ -18,6 +18,7 @@ import (
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mux"
+	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
 )
@@ -81,6 +82,7 @@ type cliMuxFlags struct {
 	askPassword           bool
 	passwordStdin         bool
 	covers, noCovers      bool
+	ost, noOST            bool
 	differentCuts         bool
 }
 
@@ -119,6 +121,8 @@ func (f *cliMuxFlags) register(cmd *cobra.Command) {
 	fl.BoolVar(&f.passwordStdin, "password-stdin", false, i18n.T("Read the password from the first line of stdin"))
 	fl.BoolVar(&f.covers, "covers", true, i18n.T("Include the cover (cover.jpg) of the anime and that of each season in their folders"))
 	fl.BoolVar(&f.noCovers, "no-covers", false, i18n.T("Don't include covers"))
+	fl.BoolVar(&f.ost, "ost", false, i18n.T("Also download/include the anime's OST when there is one"))
+	fl.BoolVar(&f.noOST, "no-ost", false, i18n.T("Don't include the OST with the anime"))
 	_ = cmd.MarkFlagRequired("video")
 }
 
@@ -269,6 +273,16 @@ func (f *cliMuxFlags) prepare(ctx context.Context, cmd *cobra.Command, settings 
 		covers = f.covers
 	}
 	covers = covers && !f.noCovers && !f.dryRun
+	ost := settings.IncludeOST
+	if cmd.Flags().Changed("ost") {
+		ost = f.ost
+	}
+	ost = ost && !f.noOST
+	if ost && (res.Client == nil || res.Client.IsPublicOnly()) { // it comes from Anitsu, wherever the episodes are from
+		if client, _, cerr := requireClient(ctx); cerr == nil {
+			res.Client = client
+		}
+	}
 	tag := settings.MuxTag
 	if cmd.Flags().Changed("tag") {
 		tag = f.tag
@@ -292,6 +306,7 @@ func (f *cliMuxFlags) prepare(ctx context.Context, cmd *cobra.Command, settings 
 		RAMBufferMB:   settings.RAMBufferMB,
 		Catalog:       cat,
 		IncludeCovers: covers,
+		IncludeOST:    ost,
 		Tag:           tag,
 		Sync:          true,
 		OnStatus:      status.Set,
@@ -529,6 +544,9 @@ func newMuxDownloadCmd() *cobra.Command {
 				return err
 			}
 			opts := mux.DownloadOptions{DestDir: outDir, Force: force}
+			plan.FindOST(ctx, status.Set)
+			status.Clear()
+			printMuxOST(plan, plan.SongsToSave(outDir))
 			if err := warnOfSpace(plan.CheckDownload(transfer.RoomAt(outDir), opts)); err != nil || flags.dryRun {
 				return err
 			}
@@ -549,6 +567,9 @@ func newMuxDownloadCmd() *cobra.Command {
 			if len(res.Files) > 0 {
 				i18n.Printf("Merged %d episode(s) (%s) in %s\n", len(res.Files), transfer.FormatBytes(res.Bytes), outDir)
 			}
+			if res.OSTErr != nil && ctx.Err() == nil {
+				i18n.Fprintf(os.Stderr, "Warning: not all of the OST came: %v\n", res.OSTErr)
+			}
 			if err != nil {
 				return err
 			}
@@ -563,6 +584,13 @@ func newMuxDownloadCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&outDir, "out", "o", "", i18n.T("Destination folder (default: the downloads folder)"))
 	cmd.Flags().BoolVar(&force, "force", false, i18n.T("Do files that are merged already again (the sources are never overwritten)"))
 	return cmd
+}
+
+// printMuxOST tells what goes along of the OST, if it was asked for.
+func printMuxOST(plan *mux.Plan, left []paths.PlannedItem) {
+	if about := plan.AboutOST(left); about != "" {
+		fmt.Println(about)
+	}
 }
 
 // warnOfSpace prints the warning of a plan's check of the disk, if it has one.
@@ -660,6 +688,9 @@ If any episode fails, nothing is sent.`),
 					return err
 				}
 			}
+			plan.FindOST(ctx, status.Set)
+			status.Clear()
+			printMuxOST(plan, plan.SongsToSend(nil))
 			send := mux.StreamOptions{StreamOptions: opts, IfExists: policy, TempRemote: tempRemote}
 			if flags.dryRun { // else Stream checks that first
 				var remotes *archive.UploadRoom

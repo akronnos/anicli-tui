@@ -31,6 +31,9 @@ type LocalDownloadOptions struct {
 	// WhatFits gets the files that fit when not all of them do. Without it,
 	// nothing is downloaded then.
 	WhatFits bool
+	// Beside has the files be some of those of a larger job. Tracker knows
+	// them already, and whoever runs the job tells how it goes and ends.
+	Beside bool
 }
 
 type partSegment struct {
@@ -113,7 +116,9 @@ func DownloadLocal(ctx context.Context, client *anitsu.Client, plan paths.Plan, 
 			n.Add(it.Size)
 		}
 	}
-	tracker.InitFiles(names, sizes)
+	if !opts.Beside {
+		tracker.InitFiles(names, sizes)
+	}
 	if !opts.WhatFits {
 		if err := CheckRoom(opts.DestDir, opts.Needs(plan)); err != nil {
 			var full *NoRoomError
@@ -125,7 +130,9 @@ func DownloadLocal(ctx context.Context, client *anitsu.Client, plan paths.Plan, 
 		}
 	}
 	gate := roomGate{dir: opts.DestDir}
-	tracker.SetStage(StageRunning, i18n.F("Downloading %d file(s) to %s", len(plan.Items), opts.DestDir))
+	if !opts.Beside {
+		tracker.SetStage(StageRunning, i18n.F("Downloading %d file(s) to %s", len(plan.Items), opts.DestDir))
+	}
 
 	jobs := make(chan job)
 	var (
@@ -198,6 +205,12 @@ sendLoop:
 	close(jobs)
 	wg.Wait()
 
+	if opts.Beside {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return firstErr
+	}
 	if firstErr != nil {
 		firstErr = noRoomFor(firstErr, tracker, opts.Reencode.Shrink)
 		if errors.Is(firstErr, context.Canceled) {

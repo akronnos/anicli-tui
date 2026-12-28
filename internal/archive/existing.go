@@ -236,6 +236,11 @@ func compare(plan paths.Plan, container RemoteEntry, idx *ArchiveIndex, reencode
 	return c
 }
 
+// Lacks are those of files that idx doesn't have, or has in another size.
+func (idx *ArchiveIndex) Lacks(files []paths.PlannedItem) []paths.PlannedItem {
+	return compare(paths.Plan{Items: files}, RemoteEntry{}, idx, false).Missing
+}
+
 // Upload streams plan to the remote as transfer.StreamToRemote does, minding
 // a container that is already there.
 func Upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts transfer.StreamOptions, ifExists IfExists) (transfer.StreamResult, error) {

@@ -82,6 +82,7 @@ type Options struct {
 
 	Catalog       []catalog.Entry // names anime folders and finds covers
 	IncludeCovers bool
+	IncludeOST    bool // of the anime, from Anitsu (ost.go)
 
 	// Sync measures, by comparing their audio with the video's, how much
 	// later each episode's other sources must play, for the roles given no
@@ -109,6 +110,7 @@ type Plan struct {
 	common   string // folder the videos share in Anitsu's tree, for its letter bucket
 	labels   [2][]string
 	choice   Choice
+	ost      ost
 	reads    atomic.Int32 // Anitsu/World Cloud files an episode reads side by side
 }
 

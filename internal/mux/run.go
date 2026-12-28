@@ -41,6 +41,8 @@ type Result struct {
 	Skipped []string // files that were already there
 	Failed  []Failure
 	Bytes   int64 // size of Files
+	Songs   int   // files of the OST that are there
+	OSTErr  error // why there aren't more
 }
 
 // Download merges every job into DestDir, one at a time. An episode that
@@ -49,7 +51,9 @@ type Result struct {
 func (p *Plan) Download(ctx context.Context, opts DownloadOptions) (Result, error) {
 	var res Result
 	tracker := trackerOr(opts.Tracker, "Mux")
-	jobs := p.start(tracker, len(p.Jobs))
+	p.FindOST(ctx, tracker.SetActivity)
+	jobs := p.start(tracker, p.songsOf(p.Jobs))
+	var there []*Job
 	for _, j := range p.Jobs {
 		if j.Err != nil {
 			res.Failed = append(res.Failed, Failure{Name: j.Rel, Err: j.Err, Known: true})
@@ -67,6 +71,7 @@ func (p *Plan) Download(ctx context.Context, opts DownloadOptions) (Result, erro
 		}
 		dst, earlier := j.destination(opts.DestDir)
 		if earlier != "" && !opts.Force {
+			there = append(there, j)
 			res.Skipped = append(res.Skipped, earlier)
 			p.finish(j, tracker, "skipped", "")
 			tracker.RenameFile(j.Rel, path.Join(path.Dir(j.Rel), filepath.Base(earlier)))
@@ -110,14 +115,23 @@ func (p *Plan) Download(ctx context.Context, opts DownloadOptions) (Result, erro
 		size, _ := fileSize(dst)
 		batch.Made(size)
 		res.Bytes += size
+		there = append(there, j)
 		res.Files = append(res.Files, dst)
 		p.finish(j, tracker, "ok", "")
 		tracker.RenameFile(j.Rel, path.Join(path.Dir(j.Rel), filepath.Base(dst)))
+	}
+	if res.Songs, res.OSTErr = p.saveOST(ctx, opts.DestDir, there, tracker); ctx.Err() != nil {
+		return res, stop(tracker, ctx.Err())
+	} else if res.OSTErr != nil {
+		tracker.Warn(i18n.F("Not all of the OST came: %s", res.OSTErr))
 	}
 	p.saveCovers(ctx, opts.DestDir)
 	done := i18n.F("%d episode(s) merged", len(res.Files))
 	if n := len(res.Skipped); n > 0 {
 		done += i18n.F(", %d already there", n)
+	}
+	if res.Songs > 0 {
+		done += i18n.F(", with %d file(s) of the OST", res.Songs)
 	}
 	tracker.SetStage(transfer.StageDone, done)
 	return res, nil
@@ -171,12 +185,13 @@ func (j *Job) isSource(dst string) bool {
 	return false
 }
 
-// saveCovers puts the cover of each anime next to its episodes.
+// saveCovers puts the cover of each anime next to its episodes, and those that
+// the albums of its OST lack next to the songs.
 func (p *Plan) saveCovers(ctx context.Context, dir string) {
 	if !p.opts.IncludeCovers || ctx.Err() != nil {
 		return
 	}
-	for _, it := range p.withCovers(ctx, p.layout()).Items {
+	for _, it := range p.withCovers(ctx, p.layout(), p.songsOf(p.Jobs), dir).Items {
 		dst := paths.LocalPath(dir, it.RelPath)
 		if !it.IsCover || transfer.HasCover(filepath.Dir(dst)) {
 			continue
@@ -185,20 +200,30 @@ func (p *Plan) saveCovers(ctx context.Context, dir string) {
 	}
 }
 
-func (p *Plan) withCovers(ctx context.Context, plan paths.Plan) paths.Plan {
+// withCovers adds the covers to plan, also those of songs, which are in dir or,
+// if that is "", in plan.
+func (p *Plan) withCovers(ctx context.Context, plan paths.Plan, songs []paths.PlannedItem, dir string) paths.Plan {
 	if !p.opts.IncludeCovers {
 		return plan
 	}
-	var roots []string
+	opts := transfer.PlanExtrasOptions{Client: p.opts.Resolve.Client, Catalog: p.opts.Catalog, IncludeCovers: true}
+	if dir != "" {
+		opts.Dest = dir
+		for _, it := range songs {
+			opts.ItemPaths = append(opts.ItemPaths, it.RelPath)
+		}
+	}
+	return transfer.AttachExtrasForRoots(ctx, plan, p.roots(), nil, opts)
+}
+
+// roots are the folders of the anime that are merged.
+func (p *Plan) roots() (roots []string) {
 	for _, j := range p.Jobs {
 		if root, _, ok := strings.Cut(j.Rel, "/"); ok {
 			roots = append(roots, root)
 		}
 	}
-	return transfer.AttachExtrasForRoots(ctx, plan, roots, nil, transfer.PlanExtrasOptions{
-		Catalog:       p.opts.Catalog,
-		IncludeCovers: true,
-	})
+	return roots
 }
 
 // layout is the upload plan of the jobs, without contents yet.
@@ -233,7 +258,9 @@ func (p *Plan) FindUploaded(ctx context.Context, opts transfer.StreamOptions) (*
 
 // CompareUploaded reads container, which FindUploaded returned.
 func (p *Plan) CompareUploaded(ctx context.Context, container archive.RemoteEntry, opts transfer.StreamOptions) (*archive.Comparison, error) {
-	return archive.Compare(ctx, p.layout(), container, opts)
+	plan := p.layout()
+	plan.Items = append(plan.Items, p.songsOf(p.Jobs)...)
+	return archive.Compare(ctx, plan, container, opts)
 }
 
 // UploadedAs returns the path of an earlier result of the job in a
@@ -297,13 +324,15 @@ func (p *Plan) uploadBatch(uploaded *archive.ArchiveIndex, onRemote bool) *trans
 	}
 	b := p.batch(jobs, "")
 	b.Moved = onRemote
+	b.AsIs = bytesOf(p.SongsToSend(uploaded))
 	return b
 }
 
 // UploadBytes is about how much Stream has to send, of what uploaded lacks.
 func (p *Plan) UploadBytes(uploaded *archive.ArchiveIndex) int64 {
-	_, made := p.uploadBatch(uploaded, false).Need()
-	return made
+	b := p.uploadBatch(uploaded, false)
+	_, made := b.Need()
+	return made + b.AsIs
 }
 
 // AskRoom asks the remotes that Stream uses for their room, as ask does.
@@ -314,15 +343,21 @@ func (p *Plan) AskRoom(ctx context.Context, container *archive.RemoteEntry, opts
 }
 
 // CheckDownload does the same for the episodes that Download has still to
-// merge. room is what fits in its DestDir.
+// merge, and the OST that comes after them. room is what fits in its DestDir.
 func (p *Plan) CheckDownload(room transfer.Room, opts DownloadOptions) (warning string, err error) {
-	return p.downloadBatch(opts).CheckIn(room)
+	if warning, err = p.downloadBatch(opts).CheckIn(room); warning != "" || err != nil {
+		return warning, err
+	}
+	if need := p.DownloadBytes(opts); !room.Fits(need) {
+		return i18n.F("the OST may not fit whole: with it, about %s go to %s, and %s", transfer.FormatBytes(need), opts.DestDir, room), nil
+	}
+	return "", nil
 }
 
 // DownloadBytes is about how much Download has still to write.
 func (p *Plan) DownloadBytes(opts DownloadOptions) int64 {
 	most, _ := p.downloadBatch(opts).Need()
-	return most
+	return most + bytesOf(p.SongsToSave(opts.DestDir))
 }
 
 func (p *Plan) downloadBatch(opts DownloadOptions) *transfer.Batch {
@@ -388,13 +423,14 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 	}
 	defer scratch.Cleanup()
 
+	p.FindOST(ctx, tracker.SetActivity)
 	plan := p.layout()
 	target, replaces := archive.UploadTarget(plan, container, opts.IfExists, opts.StreamOptions)
 	batch := p.uploadBatch(uploaded, scratch != nil)
 	batch.Fits = archive.FitsRemotes(ctx, target, replaces, opts.TempRemote, opts.StreamOptions)
 	items := plan.Items[:0]
 	present := 0
-	jobs := p.start(tracker, len(p.Jobs))
+	jobs := p.start(tracker, nil)
 	for i, j := range jobs {
 		if err := waitTurn(ctx, tracker); err != nil {
 			return fail(err)
@@ -442,7 +478,7 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 	}
 	tracker.Caution("")
 	plan.Items = items
-	if len(items) == 0 {
+	if len(items) == 0 && len(p.SongsToSend(uploaded)) == 0 {
 		tracker.SetStage(transfer.StageDone, i18n.F("Nothing to send: %s already has the %d episode(s)", container.Name, present))
 		return transfer.StreamResult{
 			RemoteTarget:  container.RemotePath,
@@ -456,9 +492,10 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 	if container != nil {
 		opts.Target = container.Place() // the episodes left may suggest another
 	}
-	plan = p.withCovers(ctx, plan)
+	plan.Items = append(plan.Items, p.songsOf(p.Jobs)...)
+	plan = p.withCovers(ctx, plan, nil, "")
 	paths.SortPlanned(plan.Items)
-	res, err := archive.Upload(ctx, nil, plan, opts.StreamOptions, opts.IfExists)
+	res, err := archive.Upload(ctx, p.opts.Resolve.Client, plan, opts.StreamOptions, opts.IfExists)
 	res.Duration = time.Since(started)
 	if present > 0 && err == nil {
 		res.FilesPresent += present
@@ -475,8 +512,9 @@ func fileSize(p string) (int64, error) {
 	return st.Size(), nil
 }
 
-// start shows the jobs that can run in tracker, and returns them.
-func (p *Plan) start(tracker *transfer.Tracker, total int) []*Job {
+// start shows the jobs that can run in tracker, and the songs that come after
+// them, and returns the jobs.
+func (p *Plan) start(tracker *transfer.Tracker, songs []paths.PlannedItem) []*Job {
 	var (
 		jobs  []*Job
 		names []string
@@ -489,8 +527,11 @@ func (p *Plan) start(tracker *transfer.Tracker, total int) []*Job {
 			sizes = append(sizes, j.Size())
 		}
 	}
+	for _, it := range songs {
+		names, sizes = append(names, it.RelPath), append(sizes, it.Size)
+	}
 	tracker.InitFiles(names, sizes)
-	tracker.SetStage(transfer.StageRunning, i18n.F("Merging %d of %d episode(s)...", len(jobs), total))
+	tracker.SetStage(transfer.StageRunning, i18n.F("Merging %d of %d episode(s)...", len(jobs), len(p.Jobs)))
 	return jobs
 }
 

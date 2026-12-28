@@ -75,6 +75,7 @@ const (
 	mfSourcePass
 	mfTag
 	mfCovers
+	mfOST
 	mfCheck
 )
 
@@ -113,6 +114,7 @@ type muxState struct {
 	force    bool
 	ifExists archive.IfExists
 	covers   bool
+	ost      bool
 	needPass bool // a source is inside a .tar.enc
 	err      string
 
@@ -220,7 +222,7 @@ func (s *muxState) fields() []muxField {
 	if s.needPass {
 		out = append(out, mfSourcePass)
 	}
-	return append(out, mfTag, mfCovers, mfCheck)
+	return append(out, mfTag, mfCovers, mfOST, mfCheck)
 }
 
 // muxRoleFields are the rows of the audio and of the subtitles.
@@ -450,7 +452,7 @@ func (m *Model) openMux(ret ModalKind, hand []string, marked bool) {
 		s.in[mfDest].SetValue(m.settings.DownloadDir)
 		s.in[mfTag].SetValue(m.settings.MuxTag)
 		m.resetDestination(s.in[mfRemote])
-		s.covers = m.settings.IncludeCovers
+		s.covers, s.ost = m.settings.IncludeCovers, m.settings.IncludeOST
 	}
 	s.in[mfUploadPass].Placeholder = i18n.T("Encryption password")
 	if m.muxUploadPassword() != "" {
@@ -612,6 +614,7 @@ func (m *Model) readMuxForm() (req muxRequest, ok bool) {
 			RAMBufferMB:   set.RAMBufferMB,
 			Catalog:       append([]catalog.Entry(nil), m.allCatalogEntries()...),
 			IncludeCovers: s.covers,
+			IncludeOST:    s.ost,
 			Tag:           strings.TrimSpace(s.in[mfTag].Value()),
 			Sync:          true,
 			Resolve: player.ResolveOptions{
@@ -758,7 +761,9 @@ func (m *Model) checkMux() tea.Cmd {
 			var err error
 			uerr := hold.use(func() {
 				hold.plan.SetTag(req.opts.Tag)
+				hold.plan.SetOST(req.opts.IncludeOST)
 				if err = hold.plan.Retrack(req.opts.Audio, req.opts.Subs); err == nil {
+					hold.plan.FindOST(hold.ctx, func(t string) { status.Store(&t) })
 					view = newMuxPlanView(hold.ctx, hold.plan, req)
 				}
 			})
@@ -802,6 +807,7 @@ func (m *Model) checkMux() tea.Cmd {
 				if again {
 					plan.SetChoice(picked)
 				}
+				plan.FindOST(ctx, opts.OnStatus)
 				view = newMuxPlanView(ctx, plan, req)
 			}
 		})
@@ -1037,6 +1043,22 @@ func (m *Model) muxSpace() (need int64, warning string, err error) {
 	return plan.UploadBytes(s.review.uploaded), warning, err
 }
 
+// muxOST says what goes along of the OST with the marked episodes.
+func (m *Model) muxOST() string {
+	s := &m.mux
+	if s.hold == nil || s.review.skipped {
+		return ""
+	}
+	plan := s.hold.plan
+	all := plan.Jobs
+	plan.Jobs = s.review.chosen()
+	defer func() { plan.Jobs = all }()
+	if s.req.stream {
+		return plan.AboutOST(plan.SongsToSend(s.review.uploaded))
+	}
+	return plan.AboutOST(plan.SongsToSave(s.req.dest))
+}
+
 // muxFits says that need bytes fit, once muxSpace found nothing against it.
 func (m *Model) muxFits(need int64) (string, lipgloss.Style) {
 	here := m.room.seen.room
@@ -1230,6 +1252,8 @@ func (m *Model) handleMuxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			s.ifExists = nextIfExists(s.ifExists, step)
 		case mfCovers:
 			s.covers = !s.covers
+		case mfOST:
+			s.ost = !s.ost
 		case mfCheck:
 			if key == " " {
 				return m, m.checkMux()
@@ -1812,6 +1836,11 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 			inline(f, i18n.T("Tag in the name: "))
 		case mfCovers:
 			add(f, check(s.covers, i18n.T("Include covers")))
+		case mfOST:
+			add(f, check(s.ost, i18n.T("Include the OST")))
+			if s.focus == f && m.isPublicOnlyMode() {
+				lines = append(lines, wrapStyled(styleDim.Render("    "+i18n.T("It comes from Anitsu, and needs a login there")), innerW)...)
+			}
 		case mfCheck:
 			lines = append(lines, "")
 			add(f, i18n.T("▶ Check the matches"))
@@ -1840,7 +1869,7 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 		hint = i18n.T("←→ · ␣ Adjust · s Save")
 	case s.focus == mfCheck && len(hand) > 0:
 		hint = i18n.T("↵ Check · v/a/l Use · Esc")
-	case s.focus == mfOutput, s.focus == mfAudioKeep, s.focus == mfSubsKeep, s.focus == mfJoint, s.focus == mfForce, s.focus == mfIfExists, s.focus == mfCovers:
+	case s.focus == mfOutput, s.focus == mfAudioKeep, s.focus == mfSubsKeep, s.focus == mfJoint, s.focus == mfForce, s.focus == mfIfExists, s.focus == mfCovers, s.focus == mfOST:
 		hint = i18n.T("␣ Change · ↵ Check · Esc")
 	}
 	return m.renderListModal(w, h, boxW, i18n.T(muxTitle), lines, hint, keep)
@@ -1891,6 +1920,9 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 	}
 	if usable > 0 {
 		lines = append(lines, wrapped(styleMuted, "→ "+v.target, innerW, 0)...)
+		if ost := m.muxOST(); ost != "" {
+			lines = append(lines, wrapped(styleMuted, "♪ "+ost, innerW, 0)...)
+		}
 	}
 	for _, warn := range v.warnings {
 		lines = append(lines, wrapped(styleAmber, "⚠ "+warn, innerW, 6)...)

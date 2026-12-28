@@ -1073,7 +1073,7 @@ func TestMergesGetTheirCovers(t *testing.T) {
 	}
 
 	// An upload gets those of what is in it.
-	plan := p.withCovers(t.Context(), paths.Plan{Items: []paths.PlannedItem{{RelPath: "CLANNAD/CLANNAD Movie/01.mkv"}}})
+	plan := p.withCovers(t.Context(), paths.Plan{Items: []paths.PlannedItem{{RelPath: "CLANNAD/CLANNAD Movie/01.mkv"}}}, nil, "")
 	var got []string
 	for _, it := range plan.Items {
 		got = append(got, it.RelPath)
