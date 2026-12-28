@@ -7,6 +7,7 @@ import (
 
 	"anicli-tui/internal/compare"
 	"anicli-tui/internal/inspect"
+	"anicli-tui/internal/player"
 )
 
 func comparedSource(target, label string, picture, total int, audio, subs string) compare.Source {
@@ -98,6 +99,29 @@ func TestShellQuote(t *testing.T) {
 	} {
 		if got := shellQuote(in); got != want {
 			t.Errorf("shellQuote(%q) = %s, want %s", in, got, want)
+		}
+	}
+}
+
+// The special in a folder of its own goes along with the episodes.
+func TestSuggestionOfSourcesThatCompleteEachOther(t *testing.T) {
+	of := func(target string, picture int, subs string, names ...string) compare.Source {
+		s := compare.Source{Target: target, Label: target}
+		s.Info.Video = []inspect.VideoStream{{Codec: "hevc", Height: 1080}}
+		s.Info.Subtitles = []inspect.SubtitleStream{{Language: subs}}
+		s.Info.Score.Breakdown.Resolution = picture
+		for _, n := range names {
+			s.Files = append(s.Files, player.Item{Name: n, Path: n, Rel: n})
+		}
+		return s
+	}
+	sources := []compare.Source{of("Animes/91 Days/91 Days", 10, "por", "91 Days - 11.mkv", "91 Days - 12.mkv"), of("Animes/91 Days/Especial", 10, "por", "91 Days - 13.mkv"),
+		of("nyaa:12", 20, "eng", "[U] 91 Days - 11.mkv", "[U] 91 Days - 12.mkv", "[U] 91 Days - 13.mkv")}
+	var out bytes.Buffer
+	printSuggestion(&out, sources, compare.Suggest(sources))
+	for _, want := range []string{"video of 3, Portuguese subtitles of 1 + 2", "--video nyaa:12 --subs 'Animes/91 Days/91 Days' --subs 'Animes/91 Days/Especial' --subs-lang por"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in:\n%s", want, out.String())
 		}
 	}
 }

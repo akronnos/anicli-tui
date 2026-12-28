@@ -168,12 +168,8 @@ func (m *Model) compareOnly(target string, rels []compare.Release) tea.Cmd {
 	case c.cur > at: // stays on what it was on
 		c.cur += len(c.rows) - before
 	}
-	for role, id := range c.role {
-		if !slices.ContainsFunc(c.rows, func(r compareRow) bool { return r.id() == id }) {
-			c.role[role] = ""
-		}
-	}
-	c.picked = c.picked && c.role != [muxRoles]string{}
+	c.forget()
+	c.picked = c.picked && c.marked()
 	c.suggest()
 
 	var cmds []tea.Cmd

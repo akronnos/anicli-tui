@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -145,7 +146,7 @@ func TestCompareTellsEditionsApart(t *testing.T) {
 	}
 	settle(m, keys(m, "enter"))
 	view = screen(m)
-	if m.compare.role != [muxRoles]string{"tosho:2", "", cut} || !strings.Contains(view, "89/100 (A) ★ · 13 ep, 49 min") {
+	if !reflect.DeepEqual(m.compare.role, [muxRoles][]string{{"tosho:2"}, nil, {cut}}) || !strings.Contains(view, "89/100 (A) ★ · 13 ep, 49 min") {
 		t.Fatalf("suggested %q:\n%s", m.compare.role, view)
 	}
 	if strings.Contains(view, "13 of 25") || !strings.Contains(view, "93/100 (A) · 25 ep, 25 min") {
@@ -153,7 +154,7 @@ func TestCompareTellsEditionsApart(t *testing.T) {
 	}
 
 	// By hand it can still be tried, with a warning.
-	m.compare.role = [muxRoles]string{"tosho:1", "", cut}
+	m.compare.role = [muxRoles][]string{{"tosho:1"}, nil, {cut}}
 	keys(m, "g", "enter")
 	if m.modal != ModalMux || !m.statusIsErr {
 		t.Fatalf("modal %d, no warning", m.modal)

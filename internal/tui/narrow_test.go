@@ -180,6 +180,8 @@ func narrowScreens(t *testing.T) []narrowScreen {
 			c.found = []compare.Found{{Target: "nyaa:5", Title: "[A] Kage S2", Site: "Nyaa", Size: 23 << 30, Seeders: 139, SeaDex: true}, {Target: "nyaa:6", Title: "[S] Kage S2 - 05", Site: "AnimeTosho", Size: 1 << 30, Seeders: 545, Loose: 12}}
 			c.warnings = []string{"AnimeTosho: the site didn't answer: it took too long (try again in a moment)"}
 			c.suggest()
+			c.role = [muxRoles][]string{{"nyaa:12"}, {anime}, {anime}}
+			c.covers = map[string]string{"nyaa:12\n\n" + anime: i18n.F("%d of %d ep", 10, 12)}
 			m.modal = ModalCompare
 		}},
 		{"compare, nothing to merge", func(m *Model) {

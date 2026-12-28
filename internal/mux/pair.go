@@ -83,6 +83,26 @@ func (r role) files() []*file {
 	return out
 }
 
+// Has tells which of the videos the files of a source have the episode of, by
+// their names, as Prepare matches them.
+func Has(videos, from []player.Item) []bool {
+	files := func(items []player.Item) []*file {
+		out := make([]*file, len(items))
+		for i, it := range items {
+			out[i] = &file{item: it}
+			out[i].describe()
+		}
+		return out
+	}
+	vs := files(videos)
+	pairs, _ := pairFiles(vs, role{sources: []source{{files: files(from)}}}, role{})
+	out := make([]bool, len(vs))
+	for i, v := range vs {
+		out[i] = slices.ContainsFunc(pairs, func(p pair) bool { return p.video == v })
+	}
+	return out
+}
+
 // pairFiles matches every video with its audio and subtitle files by season
 // and episode, one file from every source that has it. A role without files
 // is not asked for. Files that match nothing, or more than one thing, are

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -190,7 +191,7 @@ func TestAnotherSeason(t *testing.T) {
 		return s
 	}
 	all := []Source{of("a", 80, "jpn", 0, 1), of("a", 90, "por", 2), of("a", 70, "por", 1)}
-	if note := EditionNote(all, 1); note != "Another season than 1" {
+	if note := EditionNote(all, 1); note != "Other episodes than 1" {
 		t.Errorf("note %q", note)
 	}
 	if EditionNote(all, 2) != "" || Best(all) != 0 {
@@ -203,5 +204,101 @@ func TestAnotherSeason(t *testing.T) {
 	other := []Source{of("a", 80, "jpn", 0), of("b", 90, "por", 1)}
 	if EditionNote(other, 1) != "" || Best(other) != 1 {
 		t.Errorf("sources of two folders: %q", EditionNote(other, 1))
+	}
+}
+
+// The user's case: the episodes of "91 Days" in one folder, its special in
+// another, and a release that has them all.
+func TestSourcesThatCompleteEachOther(t *testing.T) {
+	const folder = "Animes/0-9/91 Days"
+	of := func(target string, picture, total int, audio, subs string, seasons []int, minutes float64, names ...string) Source {
+		s := src(1080, picture, total, audio, subs)
+		s.Target, s.seasons, s.Info.DurationSec, s.Files = target, seasons, minutes*60, listing(names...)
+		return s
+	}
+	days := of(folder, 22, 83, "jpn", "por", []int{0}, 24, "91 Days/91 Days/91 Days [Valar e Leonardo] [BD 1080p]/[VF] 91Days {01-12} [BD 10bits 1920x1080].mkv")
+	special := of(folder, 22, 83, "jpn", "por", []int{1}, 25, "91 Days/91 Days - Especial/[Anirrent] 91 Days - 13 Especial [BDRip][1920x1080][AV1][Opus][B34F14DF][PT-BR].mkv")
+	udf := of("nyaa:1319208", 25, 90, "eng jpn", "eng", nil, 24, "[UDF] 91 Days (BDRip 1080p)/[UDF] 91 Days - NCOP.mkv", "[UDF] 91 Days (BDRip 1080p)/[UDF] 91 Days - {01-13}v2 (BDRip 1080p x264 FLACx2) [dual-audio].mkv")
+
+	all := []Source{days, special, udf}
+	if got, want := Suggest(all), (Pick{Video: 2, Audio: -1, Subs: 0, MoreSubs: []int{1}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("suggests %+v, want %+v", got, want)
+	}
+	if got := Suggest(all).SubsFrom(); !slices.Equal(got, []int{0, 1}) || Suggest(all).AudioFrom() != nil {
+		t.Errorf("subtitles from %v", got)
+	}
+	if a, b := days.Covers(udf), special.Covers(udf); len(a) != 13 || a.Count() != 12 || a[12] || b.Count() != 1 || !b[12] {
+		t.Errorf("covers %v and %v", a, b)
+	}
+	if note := EditionNote(all, 1); note != "Other episodes than 1" {
+		t.Errorf("note %q", note)
+	}
+	// In whatever order they were opened.
+	if got, want := Suggest([]Source{udf, special, days}), (Pick{Video: 0, Audio: -1, Subs: 2, MoreSubs: []int{1}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("the other way round: %+v, want %+v", got, want)
+	}
+	// A better score doesn't make a special stand for the episodes.
+	better := special
+	better.Info.Score.Total = 95
+	if got := Suggest([]Source{udf, better, days}); got.Subs != 2 || !slices.Equal(got.MoreSubs, []int{1}) {
+		t.Errorf("a special scored higher: %+v", got)
+	}
+
+	// What has episodes that another gives already would only repeat them.
+	most := of("nyaa:2", 22, 80, "jpn", "por", nil, 24, "[X] 91 Days - {10-13}.mkv")
+	if got := Suggest([]Source{days, most, udf}); got.Subs != 0 || got.MoreSubs != nil {
+		t.Errorf("a source that repeats some: %+v", got)
+	}
+	// Nor does one without Portuguese, one that failed, or another edition.
+	foreign, failed, long := special, Source{Target: folder, Err: "x", Files: special.Files}, special
+	foreign.Info.Subtitles = nil
+	long.Target, long.seasons, long.Info.DurationSec = "nyaa:3", nil, 50*60
+	for what, s := range map[string]Source{"no Portuguese": foreign, "failed": failed, "another edition": long} {
+		if got := Suggest([]Source{days, s, udf}); got.Subs != 0 || got.MoreSubs != nil {
+			t.Errorf("%s: %+v", what, got)
+		}
+	}
+	// A special of the same folder may be short.
+	short := special
+	short.Info.DurationSec = 8 * 60
+	if got := Suggest([]Source{days, short, udf}); !slices.Equal(got.MoreSubs, []int{1}) {
+		t.Errorf("a short special: %+v", got)
+	}
+	cut := days
+	cut.Info.DurationSec = 50 * 60
+	if Fits(udf, cut, short) {
+		t.Error("it completes what doesn't go with the video")
+	}
+	if !Fits(udf, days, short) || Fits(udf, short, short) || Fits(udf, days, long) || !Fits(udf, days, days) {
+		t.Error("what goes with the video isn't told")
+	}
+
+	// Both audio and subtitles, for two seasons by different groups.
+	first := of("local:/a", 20, 70, "por", "por", []int{0}, 24, "Show/[A] Show - {01-12}.mkv")
+	second := of("local:/a", 20, 75, "por", "por", []int{1}, 24, "Show 2nd Season/[B] Show 2nd Season - {13-24}.mkv")
+	whole := of("nyaa:4", 25, 90, "jpn", "eng", nil, 24, "[C] Show/[C] Show - {01-24}.mkv")
+	if got, want := Suggest([]Source{first, second, whole}), (Pick{Video: 2, Audio: 0, Subs: 0, MoreAudio: []int{1}, MoreSubs: []int{1}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("two seasons: %+v, want %+v", got, want)
+	}
+
+	for what, c := range map[string]struct {
+		a, b Source
+		want bool
+	}{
+		"episodes and special": {days, special, true}, "the same": {days, days, false}, "all of them": {days, udf, false}, "nothing told": {src(1080, 1, 1, "jpn", ""), src(1080, 1, 1, "jpn", ""), false},
+		"seasons that number alike": {of("local:/a", 1, 1, "jpn", "", []int{0}, 24, "Show/[A] Show - {01-02}.mkv"), of("local:/a", 1, 1, "jpn", "", []int{1}, 24, "Sequel/[A] Show - {01-02}.mkv"), true},
+		"special of another site":   {days, of("nyaa:5", 1, 1, "jpn", "", nil, 24, "[Y] 91 Days - 13.mkv"), true},
+	} {
+		if Apart(c.a, c.b) != c.want || Apart(c.b, c.a) != c.want {
+			t.Errorf("%s: apart isn't %v", what, c.want)
+		}
+	}
+	// Films have no numbers: all the videos count.
+	film := of("local:/f", 1, 1, "jpn", "", nil, 90, "[A] Film [BD].mkv")
+	if got := film.Covers(of("nyaa:6", 1, 1, "jpn", "", nil, 90, "[B] Film (1080p).mkv")); len(got) != 1 || got.Count() != 1 {
+		t.Errorf("a film: %v", got)
+	}
+	if days.Covers(src(1080, 1, 1, "jpn", "")) != nil {
+		t.Error("a source without names has episodes")
 	}
 }

@@ -31,8 +31,9 @@ type compareState struct {
 	pick  *releasePick // the releases of a row are being chosen
 	alone bool         // it was opened on one item
 
-	role   [muxRoles]string // row each thing comes from, by its id, "" for none
-	picked bool             // roles were changed by hand: suggestions stop
+	role   [muxRoles][]string // rows each thing comes from, by their ids: only one for the video
+	picked bool               // roles were changed by hand: suggestions stop
+	covers map[string]string  // what a row has of the video's episodes, once asked: see share
 
 	in        textinput.Model
 	typing    bool
@@ -172,12 +173,55 @@ func (c *compareState) suggest() {
 		return
 	}
 	p := compare.Suggest(c.sources())
-	c.role = [muxRoles]string{}
-	for r, i := range map[muxRole]int{muxVideo: p.Video, muxAudio: p.Audio, muxSubs: p.Subs} {
-		if i >= 0 {
-			c.role[r] = c.rows[i].id()
+	c.role = [muxRoles][]string{}
+	if p.Video < 0 {
+		return
+	}
+	for r, from := range map[muxRole][]int{muxVideo: {p.Video}, muxAudio: p.AudioFrom(), muxSubs: p.SubsFrom()} {
+		for _, i := range from {
+			c.role[r] = append(c.role[r], c.rows[i].id())
 		}
 	}
+}
+
+// row is the source with an id, nil when it isn't on the list.
+func (c *compareState) row(id string) *compareRow {
+	if i := slices.IndexFunc(c.rows, func(r compareRow) bool { return r.id() == id }); i >= 0 {
+		return &c.rows[i]
+	}
+	return nil
+}
+
+// forget takes the marks off what isn't on the list any more.
+func (c *compareState) forget() {
+	for r := range c.role {
+		c.role[r] = slices.DeleteFunc(c.role[r], func(id string) bool { return c.row(id) == nil })
+	}
+}
+
+// marked reports whether something comes from a source.
+func (c *compareState) marked() bool {
+	return slices.ContainsFunc(c.role[:], func(ids []string) bool { return len(ids) > 0 })
+}
+
+// share is "12 of 13 ep" when a row that audio or subtitles come from doesn't
+// have all the episodes of the video, "" when it does or nothing tells.
+func (c *compareState) share(r compareRow) string {
+	if len(c.role[muxVideo]) == 0 || c.role[muxVideo][0] == r.id() {
+		return ""
+	}
+	key := c.role[muxVideo][0] + "\n\n" + r.id()
+	text, known := c.covers[key]
+	if v := c.row(c.role[muxVideo][0]); !known && v != nil {
+		if has := r.src.Covers(v.src); has != nil && has.Count() < len(has) {
+			text = i18n.F("%d of %d ep", has.Count(), len(has))
+		}
+		if c.covers == nil {
+			c.covers = make(map[string]string)
+		}
+		c.covers[key] = text
+	}
+	return text
 }
 
 // sources are what the rows have, read or not.
@@ -212,7 +256,7 @@ func (m *Model) openCompare(targets []string) tea.Cmd {
 
 	m.stopCompare()
 	c.ctx, c.cancel = context.WithCancel(m.ctx)
-	c.rows, c.cur, c.picked, c.role = nil, 0, false, [muxRoles]string{}
+	c.rows, c.cur, c.picked, c.role, c.covers = nil, 0, false, [muxRoles][]string{}, nil
 	c.found, c.warnings, c.searchErr, c.query, c.searching = nil, nil, "", "", false
 	c.want, c.pick, c.alone = 0, nil, len(targets) == 1
 	c.in.SetValue("")
@@ -409,6 +453,7 @@ func (m *Model) handleCompareRead(msg msgCompareRead) tea.Cmd {
 	var cmd tea.Cmd
 	if i := slices.IndexFunc(c.rows, func(r compareRow) bool { return r.id() == id }); i >= 0 {
 		c.rows[i].src, c.rows[i].reading = msg.src, false
+		c.covers = nil
 		if msg.src.Asks() {
 			cmd = m.severalIn(i)
 		}
@@ -565,12 +610,8 @@ func (m *Model) handleCompareKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "x", "delete":
 		if row != nil {
-			for r, t := range c.role {
-				if t == row.id() {
-					c.role[r] = ""
-				}
-			}
 			c.rows = slices.Delete(c.rows, c.cur, c.cur+1)
+			c.forget()
 			c.suggest()
 			c.move(0)
 		}
@@ -627,6 +668,8 @@ func (m *Model) compareKeys() [][2]string {
 	return slices.Concat(out, use, [][2]string{{"x", i18n.T("takes it off")}, search})
 }
 
+// toggleCompareRole marks a source for a role, or takes the mark off. It takes the
+// place of those that have some of its episodes, and completes those that don't.
 func (m *Model) toggleCompareRole(role muxRole, row *compareRow) {
 	c := &m.compare
 	if !row.src.OK() {
@@ -634,29 +677,35 @@ func (m *Model) toggleCompareRole(role muxRole, row *compareRow) {
 		return
 	}
 	c.picked = true
-	if c.role[role] == row.id() {
-		c.role[role] = ""
+	id := row.id()
+	if at := slices.Index(c.role[role], id); at >= 0 {
+		c.role[role] = slices.Delete(c.role[role], at, at+1)
 		return
 	}
-	c.role[role] = row.id()
+	stay := slices.DeleteFunc(c.role[role], func(o string) bool {
+		r := c.row(o)
+		return role == muxVideo || r == nil || !compare.Apart(r.src, row.src)
+	})
+	c.role[role] = append(stay, id)
 }
 
 // muxFromCompare opens the merge window with the sources picked here.
 func (m *Model) muxFromCompare() {
 	c, s := &m.compare, &m.mux
-	video, audio, subs := c.role[muxVideo], c.role[muxAudio], c.role[muxSubs]
-	// The video's own tracks stay anyway.
-	if audio == video {
-		audio = ""
-	}
-	if subs == video {
-		subs = ""
+	video := c.row(strings.Join(c.role[muxVideo], ""))
+	from := make(map[muxRole][]*compareRow)
+	for _, role := range []muxRole{muxAudio, muxSubs} {
+		for _, id := range c.role[role] {
+			if r := c.row(id); r != nil && r != video { // the video's own tracks stay anyway
+				from[role] = append(from[role], r)
+			}
+		}
 	}
 	switch {
-	case video == "":
+	case video == nil:
 		m.setToast(i18n.T("Mark where the video (v), the audio (a) and the subtitles (l) come from"), true)
 		return
-	case audio == "" && subs == "":
+	case len(from) == 0:
 		m.setToast(i18n.T("Mark the audio (a) or the subtitles (l) of another source"), true)
 		return
 	case s.phase == muxChecking:
@@ -665,34 +714,33 @@ func (m *Model) muxFromCompare() {
 	}
 	m.stopMux()
 	m.openMux(ModalCompare, nil, false)
-	for _, t := range []string{audio, subs} {
-		if v, ok := c.cache[video]; ok && t != "" && compare.OtherEdition([]compare.Source{v, c.cache[t]}, 1) {
-			m.setToast(i18n.T("Different editions: the episodes probably don't match"), true)
+	targets := func(rows []*compareRow) []string {
+		var out []string
+		for _, r := range rows {
+			out = append(out, r.from()...)
 		}
+		return out
 	}
-	one := func(id string) []string {
-		if i := slices.IndexFunc(c.rows, func(r compareRow) bool { return r.id() == id }); i >= 0 {
-			return c.rows[i].from()
-		}
-		return nil
-	}
-	if s.joint && audio != subs {
+	audio, subs := targets(from[muxAudio]), targets(from[muxSubs])
+	if s.joint && !slices.Equal(audio, subs) {
 		s.setJoint(false)
 	}
-	s.src = [muxRoles][]string{muxVideo: one(video), muxAudio: one(audio), muxSubs: one(subs)}
-	// Of a source picked for its Portuguese, only that is taken, next to what
-	// the video has. Languages already chosen in the form stand.
-	if s.preset == "" {
-		for r, t := range map[muxRole]string{muxAudio: audio, muxSubs: subs} {
-			if t == "" {
-				continue
+	s.src = [muxRoles][]string{muxVideo: video.from(), muxAudio: audio, muxSubs: subs}
+	for role, rows := range from {
+		for _, r := range rows {
+			if !slices.ContainsFunc(rows, func(o *compareRow) bool { return compare.Fits(video.src, o.src, r.src) }) {
+				m.setToast(i18n.T("Different editions: the episodes probably don't match"), true)
 			}
-			a, l := c.cache[t].Portuguese()
-			lang := s.in[muxRoleFields[r].lang]
-			if (r == muxAudio && a || r == muxSubs && l) && lang.Value() == "" {
-				lang.SetValue("por")
-				s.keep[r] = true
-			}
+		}
+		// Of a source picked for its Portuguese, only that is taken, next to what
+		// the video has. Languages already chosen in the form stand.
+		lang := s.in[muxRoleFields[role].lang]
+		if s.preset == "" && lang.Value() == "" && !slices.ContainsFunc(rows, func(r *compareRow) bool {
+			a, l := r.src.Portuguese()
+			return role == muxAudio && !a || role == muxSubs && !l
+		}) {
+			lang.SetValue("por")
+			s.keep[role] = true
 		}
 	}
 	s.sourcesChanged()
@@ -822,12 +870,16 @@ func (m *Model) compareCard(r compareRow, best bool, edition string) []string {
 	}
 	var from []string
 	for role, name := range [muxRoles]string{i18n.T("video"), i18n.T("audio"), i18n.T("subtitles")} {
-		if m.compare.role[role] == r.id() {
+		if slices.Contains(m.compare.role[role], r.id()) {
 			from = append(from, name)
 		}
 	}
 	if len(from) > 0 {
-		out = append(out, styleGreen.Render(i18n.F("    ✓ Mux: %s from here", strings.Join(from, ", "))))
+		line := i18n.F("    ✓ Mux: %s from here", strings.Join(from, ", "))
+		if share := m.compare.share(r); share != "" {
+			line += " (" + share + ")"
+		}
+		out = append(out, styleGreen.Render(line))
 	}
 	return out
 }

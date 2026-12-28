@@ -39,7 +39,8 @@ type Source struct {
 	Seasons []string `json:"seasons,omitempty"` // those it has, when the target has others
 	Targets []string `json:"targets,omitempty"` // what has it
 
-	Releases []Release `json:"-"` // what the target has, when all of it was asked for
+	Releases []Release     `json:"-"` // what the target has, when all of it was asked for
+	Files    []player.Item `json:"-"` // the names of its videos, which tell its episodes
 	seasons  []int
 }
 
@@ -139,6 +140,7 @@ func Read(ctx context.Context, target string, opts Options) Source {
 		s.Size += it.Size
 		clips[i] = clipOf(filepath.ToSlash(it.Path), it.Size)
 		clips[i].extra = clipOf(it.Rel, 0).extra // whatever the folders above it are called
+		s.Files = append(s.Files, player.Item{Name: it.Name, Title: it.Title, Path: it.Path, Rel: it.Rel, Origin: it.Origin, Source: it.Source})
 	}
 	sample := 0
 	if eps := regular(clips); len(eps) > 0 {

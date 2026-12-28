@@ -3,11 +3,13 @@ package compare
 import (
 	"fmt"
 	"math"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/inspect"
+	"anicli-tui/internal/mux"
 	"anicli-tui/internal/transfer"
 )
 
@@ -178,7 +180,7 @@ func EditionNote(sources []Source, i int) string {
 	}
 	ref := Reference(sources)
 	if !sameSeason(sources[ref], sources[i]) {
-		return i18n.F("Another season than %d", ref+1)
+		return i18n.F("Other episodes than %d", ref+1)
 	}
 	return i18n.F("Another edition: episodes of %d min, those of %d have %d", sources[i].Minutes(), ref+1, sources[ref].Minutes())
 }
@@ -208,9 +210,24 @@ type Pick struct {
 	Video int `json:"video"`
 	Audio int `json:"audio"`
 	Subs  int `json:"subs"`
+
+	// What has the episodes that these lack: a special, in a folder of its own.
+	MoreAudio []int `json:"more_audio,omitempty"`
+	MoreSubs  []int `json:"more_subs,omitempty"`
 }
 
-var noPick = Pick{-1, -1, -1}
+// AudioFrom and SubsFrom are all the sources that each comes from.
+func (p Pick) AudioFrom() []int { return allOf(p.Audio, p.MoreAudio) }
+func (p Pick) SubsFrom() []int  { return allOf(p.Subs, p.MoreSubs) }
+
+func allOf(first int, more []int) []int {
+	if first < 0 {
+		return nil
+	}
+	return append([]int{first}, more...)
+}
+
+func noPick() Pick { return Pick{Video: -1, Audio: -1, Subs: -1} }
 
 // Suggest picks the best picture, then Portuguese audio and subtitles from
 // another source when the picture's source lacks them, the best scored first.
@@ -223,7 +240,7 @@ func Suggest(sources []Source) Pick {
 			return suggest(sources, group)
 		}
 	}
-	return noPick
+	return noPick()
 }
 
 // Nothing says why Suggest found nothing to merge, "" when it did or when
@@ -231,7 +248,7 @@ func Suggest(sources []Source) Pick {
 func Nothing(sources []Source) string {
 	groups := editions(sources)
 	switch {
-	case Suggest(sources) != noPick:
+	case Suggest(sources).Video >= 0:
 		return ""
 	case slices.ContainsFunc(groups, func(g []int) bool { return len(g) > 1 }):
 		return i18n.T("Nothing to merge: the one with the best video already has Portuguese audio and subtitles, or no other of the same edition has them.")
@@ -259,7 +276,7 @@ func editions(sources []Source) [][]int {
 }
 
 func suggest(sources []Source, group []int) Pick {
-	p := noPick
+	p := noPick()
 	for _, i := range group {
 		s := sources[i]
 		if p.Video < 0 || s.videoScore() > sources[p.Video].videoScore() ||
@@ -268,21 +285,123 @@ func suggest(sources []Source, group []int) Pick {
 		}
 	}
 	audio, subs := sources[p.Video].Portuguese()
-	for _, i := range group {
-		if i == p.Video {
-			continue
-		}
-		s := sources[i]
-		a, l := s.Portuguese()
-		if !audio && a && (p.Audio < 0 || s.Info.Score.Total > sources[p.Audio].Info.Score.Total) {
-			p.Audio = i
-		}
-		if !subs && l && (p.Subs < 0 || s.Info.Score.Total > sources[p.Subs].Info.Score.Total) {
-			p.Subs = i
-		}
+	if !audio {
+		p.Audio, p.MoreAudio = from(sources, group, p.Video, func(s Source) bool { a, _ := s.Portuguese(); return a })
+	}
+	if !subs {
+		p.Subs, p.MoreSubs = from(sources, group, p.Video, func(s Source) bool { _, l := s.Portuguese(); return l })
 	}
 	if p.Audio < 0 && p.Subs < 0 {
-		return noPick // the best one has it all: nothing to merge
+		return noPick() // the best one has it all: nothing to merge
 	}
 	return p
+}
+
+// from is the source of group, of those that have what is wanted, to take it
+// from for the episodes of video: the best scored, leaving out those with few of
+// them. more are the others, of any group, with the episodes that it lacks.
+func from(sources []Source, group []int, video int, has func(Source) bool) (first int, more []int) {
+	first = -1
+	covers := make([]Cover, len(sources))
+	most := 0
+	for i, s := range sources {
+		if i != video && has(s) {
+			covers[i] = s.Covers(sources[video])
+			if slices.Contains(group, i) {
+				most = max(most, covers[i].Count())
+			}
+		}
+	}
+	for _, i := range group {
+		if i == video || !has(sources[i]) || covers[i] != nil && 2*covers[i].Count() < most {
+			continue
+		}
+		if first < 0 || sources[i].Info.Score.Total > sources[first].Info.Score.Total {
+			first = i
+		}
+	}
+	if first < 0 || covers[first] == nil {
+		return first, nil
+	}
+	got := slices.Clone(covers[first])
+	for {
+		best, adds := -1, 0
+		for i, c := range covers {
+			if n := c.Count(); n > adds && !c.meets(got) && Fits(sources[video], sources[first], sources[i]) {
+				best, adds = i, n
+			}
+		}
+		if best < 0 {
+			return first, more
+		}
+		more = append(more, best)
+		for e, has := range covers[best] {
+			got[e] = got[e] || has
+		}
+	}
+}
+
+// Cover tells which of the episodes of a video a source has.
+type Cover []bool
+
+// Count is how many it has.
+func (c Cover) Count() int {
+	n := 0
+	for _, has := range c {
+		if has {
+			n++
+		}
+	}
+	return n
+}
+
+// meets reports whether both have some episode: it would get the tracks of both.
+func (c Cover) meets(o Cover) bool {
+	for i := range c {
+		if c[i] && o[i] {
+			return true
+		}
+	}
+	return false
+}
+
+// Covers tells which of the regular episodes of video, or of its videos when it
+// has none, s has too, by the names of the files, as a merge matches them. It is
+// nil when the files of either aren't known.
+func (s Source) Covers(video Source) Cover {
+	if len(s.Files) == 0 || len(video.Files) == 0 {
+		return nil
+	}
+	has := mux.Has(video.Files, s.Files)
+	clips := make([]clip, len(video.Files))
+	for i, it := range video.Files {
+		clips[i] = clipOf(filepath.ToSlash(it.Path), 0)
+		clips[i].extra = clipOf(it.Rel, 0).extra
+	}
+	eps := regular(clips)
+	if len(eps) == 0 {
+		return has
+	}
+	out := make(Cover, len(eps))
+	for i, at := range eps {
+		out[i] = has[at]
+	}
+	return out
+}
+
+// Apart reports whether two sources are known to have no episode in common, so
+// that one can complete the other.
+func Apart(a, b Source) bool {
+	if !sameSeason(a, b) {
+		return true
+	}
+	c := a.Covers(b)
+	return c != nil && c.Count() == 0
+}
+
+// Fits reports whether s goes with the video, alone or completing what is taken
+// from other: the special in another folder of the same anime may last less than
+// the episodes, and it is no other edition for that.
+func Fits(video, other, s Source) bool {
+	return together(video, s) || together(video, other) && !sameSeason(other, s) && sameSeason(video, s)
 }

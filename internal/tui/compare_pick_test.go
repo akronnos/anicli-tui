@@ -138,7 +138,7 @@ func TestCompareSeveralReleasesLater(t *testing.T) {
 	keys(m, "esc")
 	wantOnScreen(t, m, "1. [Anitsu] [2014] UBW", "7 releases in 4 seasons", "↵ Choose")
 	keys(m, "v")
-	if m.compare.role != [muxRoles]string{} || !m.statusIsErr {
+	if m.compare.marked() || !m.statusIsErr {
 		t.Fatalf("a source that has to be chosen from was picked: %q", m.compare.role)
 	}
 	keys(m, "enter")

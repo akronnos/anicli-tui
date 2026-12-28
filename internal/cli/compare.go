@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -255,21 +256,24 @@ func printSuggestion(w io.Writer, sources []compare.Source, p compare.Pick) {
 	}
 	var parts []string
 	args := []string{"anicli mux download"}
-	from := func(flag string, i int) {
-		for _, t := range sources[i].From() {
-			args = append(args, flag+" "+shellQuote(t))
+	from := func(flag string, of ...int) string {
+		var numbers []string
+		for _, i := range of {
+			numbers = append(numbers, strconv.Itoa(i+1))
+			for _, t := range sources[i].From() {
+				args = append(args, flag+" "+shellQuote(t))
+			}
 		}
+		return strings.Join(numbers, " + ")
 	}
 	from("--video", p.Video)
 	parts = append(parts, i18n.F("video of %d", p.Video+1))
 	if p.Audio >= 0 {
-		parts = append(parts, i18n.F("Portuguese audio of %d", p.Audio+1))
-		from("--audio", p.Audio)
+		parts = append(parts, i18n.F("Portuguese audio of %s", from("--audio", p.AudioFrom()...)))
 		args = append(args, "--audio-lang por", "--keep-audio")
 	}
 	if p.Subs >= 0 {
-		parts = append(parts, i18n.F("Portuguese subtitles of %d", p.Subs+1))
-		from("--subs", p.Subs)
+		parts = append(parts, i18n.F("Portuguese subtitles of %s", from("--subs", p.SubsFrom()...)))
 		args = append(args, "--subs-lang por")
 	}
 	i18n.Fprintf(w, `Suggested mux: %s

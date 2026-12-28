@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -187,21 +188,21 @@ func TestSuggest(t *testing.T) {
 		in   []Source
 		want Pick
 	}{
-		{"both from others", []Source{dub, bd, web}, Pick{1, 0, 2}},
-		{"only the subtitles", []Source{bd, web}, Pick{0, -1, 1}},
-		{"the best has it all", []Source{bd, full, dub}, Pick{-1, -1, -1}},
-		{"nobody has it", []Source{bd, bd}, Pick{-1, -1, -1}},
-		{"failed ones don't count", []Source{failed, dub, failed}, Pick{-1, -1, -1}},
-		{"past a failed one", []Source{failed, bd, dub}, Pick{1, 2, -1}},
-		{"nothing", nil, Pick{-1, -1, -1}},
+		{"both from others", []Source{dub, bd, web}, Pick{Video: 1, Audio: 0, Subs: 2}},
+		{"only the subtitles", []Source{bd, web}, Pick{Video: 0, Audio: -1, Subs: 1}},
+		{"the best has it all", []Source{bd, full, dub}, Pick{Video: -1, Audio: -1, Subs: -1}},
+		{"nobody has it", []Source{bd, bd}, Pick{Video: -1, Audio: -1, Subs: -1}},
+		{"failed ones don't count", []Source{failed, dub, failed}, Pick{Video: -1, Audio: -1, Subs: -1}},
+		{"past a failed one", []Source{failed, bd, dub}, Pick{Video: 1, Audio: 2, Subs: -1}},
+		{"nothing", nil, Pick{Video: -1, Audio: -1, Subs: -1}},
 		// Re:Zero: the TV series has the best picture, but only the other
 		// director's cut goes with the subtitles at hand.
-		{"another edition", []Source{long(subbed), short(full), long(bd)}, Pick{2, -1, 0}},
-		{"all of different editions", []Source{long(web), short(bd)}, Pick{-1, -1, -1}},
-		{"nothing of the first's edition", []Source{long(web), short(bd), short(dub)}, Pick{1, 2, -1}},
-		{"unknown length", []Source{long(web), bd}, Pick{1, -1, 0}},
+		{"another edition", []Source{long(subbed), short(full), long(bd)}, Pick{Video: 2, Audio: -1, Subs: 0}},
+		{"all of different editions", []Source{long(web), short(bd)}, Pick{Video: -1, Audio: -1, Subs: -1}},
+		{"nothing of the first's edition", []Source{long(web), short(bd), short(dub)}, Pick{Video: 1, Audio: 2, Subs: -1}},
+		{"unknown length", []Source{long(web), bd}, Pick{Video: 1, Audio: -1, Subs: 0}},
 	} {
-		if got := Suggest(c.in); got != c.want {
+		if got := Suggest(c.in); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
 		}
 	}

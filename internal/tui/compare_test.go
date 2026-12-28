@@ -2,6 +2,9 @@ package tui
 
 import (
 	"context"
+	"fmt"
+	"path"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +17,7 @@ import (
 	"anicli-tui/internal/compare"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/nyaa"
+	"anicli-tui/internal/player"
 )
 
 // source is what a read target offers.
@@ -164,13 +168,13 @@ func TestCompareMarkedSources(t *testing.T) {
 	if len(m.compare.rows) != 3 || len(*searches) != 0 || !strings.Contains(view, "it took too long") {
 		t.Fatalf("%d sources, searched %q:\n%s", len(m.compare.rows), *searches, view)
 	}
-	if m.compare.role != [muxRoles]string{b, a, ""} {
+	if !reflect.DeepEqual(m.compare.role, [muxRoles][]string{{b}, {a}, nil}) {
 		t.Fatalf("suggested %q", m.compare.role)
 	}
 
 	// Picks by hand stand, and a source that failed can't be one.
 	keys(m, "l") // Ano's subtitles
-	if m.compare.role != [muxRoles]string{b, a, a} {
+	if !reflect.DeepEqual(m.compare.role, [muxRoles][]string{{b}, {a}, {a}}) {
 		t.Fatalf("after l: %q", m.compare.role)
 	}
 	for i, r := range m.compare.rows {
@@ -179,11 +183,11 @@ func TestCompareMarkedSources(t *testing.T) {
 		}
 	}
 	keys(m, "v")
-	if m.compare.role[muxVideo] != b || !m.statusIsErr {
+	if !slices.Equal(m.compare.role[muxVideo], []string{b}) || !m.statusIsErr {
 		t.Fatalf("an unread source was picked: %q", m.compare.role)
 	}
 	settle(m, keys(m, "r"))
-	if n := len(reads()); n != 4 || m.compare.role != [muxRoles]string{b, a, a} {
+	if n := len(reads()); n != 4 || !reflect.DeepEqual(m.compare.role, [muxRoles][]string{{b}, {a}, {a}}) {
 		t.Fatalf("read %d times, picks %q", n, m.compare.role)
 	}
 	keys(m, "x")
@@ -192,7 +196,7 @@ func TestCompareMarkedSources(t *testing.T) {
 	}
 
 	// The same source for everything is not a merge.
-	m.compare.role = [muxRoles]string{b, b, ""}
+	m.compare.role = [muxRoles][]string{{b}, {b}, nil}
 	keys(m, "g", "enter")
 	if m.modal != ModalCompare || !m.statusIsErr {
 		t.Fatalf("modal %d", m.modal)
@@ -237,5 +241,142 @@ func TestInspectTorrentFromSearch(t *testing.T) {
 	settle(m, cmd)
 	if view := screen(m); !slices.Equal(reads(), []string{target}) || !strings.Contains(view, "80/100") {
 		t.Fatalf("read %q:\n%s", reads(), view)
+	}
+}
+
+// The user's case, "91 Days": the special of the anime is in a folder of its own,
+// and the best release has it with the episodes.
+func TestCompareSourcesThatCompleteEachOther(t *testing.T) {
+	const folder, udf, other = "Animes/0-9/91 Days", "nyaa:https://nyaa.si/view/1319208", "tosho:5"
+	files := func(name string, from, to int) []player.Item {
+		var out []player.Item
+		for i := from; i <= to; i++ {
+			n := fmt.Sprintf(name, i)
+			out = append(out, player.Item{Name: path.Base(n), Path: n, Rel: n})
+		}
+		return out
+	}
+	rels := []compare.Release{
+		{Name: "[Valar e Leonardo] [BD 1080p]", Season: "91 Days", Targets: []string{folder + "/91 Days/BD"}, Episodes: 12, Videos: 12},
+		{Name: "[Valar] [HDTV 720p]", Season: "91 Days", Targets: []string{folder + "/91 Days/HDTV"}, Episodes: 12, Videos: 12},
+		{Name: "[Anirrent] [BDRip]", Season: "91 Days - Especial", SeasonNo: 1, Targets: []string{folder + "/91 Days - Especial/a.mkv"}, Episodes: 1, Videos: 1},
+	}
+	m, _, _ := compareModel(t, nil, nil)
+	m.compareRead = func(_ context.Context, target string, o compare.Options) compare.Source {
+		s := compareSource(target, "[UDF] 91 Days (BDRip 1080p)", 13, 25, 90, "eng jpn", "eng")
+		s.Files = files("[UDF] 91 Days/[UDF] 91 Days - %02dv2 (BDRip).mkv", 1, 13)
+		switch {
+		case target == other:
+			s = compareSource(target, "[X] 91 Days", 4, 20, 70, "jpn", "por")
+			s.Files = files("[X] 91 Days/[X] 91 Days - %02d.mkv", 10, 13)
+		case target == folder && o.Choice == nil:
+			return compare.Source{Target: target, Label: "91 Days", Badge: "[Anitsu]", Releases: rels}
+		case target == folder:
+			c := o.Choice
+			s = compareSource(target, c.Name, 12, 22, 83, "jpn", "por")
+			s.Release, s.Seasons, s.Targets = c.Name, c.Seasons, c.Targets
+			s.Files = files("91 Days/BD/[VF] 91Days %02d [BD].mkv", 1, 12)
+			if strings.Contains(c.Name, "Anirrent") {
+				s.Episodes, s.Videos, s.Files = 1, 1, files("91 Days - Especial/[Anirrent] 91 Days - %02d Especial [BDRip].mkv", 13, 13)
+			}
+		}
+		return s
+	}
+	for _, x := range []string{folder, udf} {
+		m.selected[x] = true
+	}
+	settle(m, keys(m, "F"))
+	m.compare.cur = slices.IndexFunc(m.compare.rows, func(r compareRow) bool { return r.asks })
+	settle(m, keys(m, "enter"))
+	keys(m, "g", " ", "end", " ") // both releases of the episodes, and one of the special
+	settle(m, keys(m, "enter"))
+	at := func(label string) {
+		t.Helper()
+		m.compare.cur = slices.IndexFunc(m.compare.rows, func(r compareRow) bool { return strings.Contains(r.src.Label, label) })
+		if m.compare.cur < 0 {
+			t.Fatalf("no %s on the list", label)
+		}
+	}
+	subs := func() []string {
+		var out []string
+		for _, id := range m.compare.role[muxSubs] {
+			out = append(out, m.compare.row(id).src.Label)
+		}
+		return out
+	}
+	both := []string{"[Valar e Leonardo] [BD 1080p]", "[Anirrent] [BDRip]"}
+	if len(m.compare.rows) != 4 || !slices.Equal(subs(), both) {
+		t.Fatalf("%d sources, subtitles from %q", len(m.compare.rows), subs())
+	}
+	at("Valar")
+	wantOnScreen(t, m, "✓ Mux: subtitles from here (12 of 13 ep)", "✓ Mux: subtitles from here (1 of 13 ep)", "✓ Mux: video from here")
+
+	// By hand, one mark at a time.
+	at("Anirrent")
+	keys(m, "l")
+	if !slices.Equal(subs(), both[:1]) {
+		t.Fatalf("taken off: %q", subs())
+	}
+	keys(m, "l")
+	if !slices.Equal(subs(), both) {
+		t.Fatalf("back: %q", subs())
+	}
+	// What has some of the episodes already given takes the place of that.
+	settle(m, m.addCompare(other))
+	at("[X]")
+	keys(m, "l")
+	if !slices.Equal(subs(), []string{"[X] 91 Days"}) {
+		t.Fatalf("a source with the same episodes: %q", subs())
+	}
+	wantOnScreen(t, m, "✓ Mux: subtitles from here (4 of 13 ep)")
+	at("Anirrent") // of the special alone, it has all
+	keys(m, "v")
+	if view := flat(m); !strings.Contains(view, "✓ Mux: subtitles from here") || strings.Contains(view, "of 1 ep") {
+		t.Fatalf("a source with all of the video's:\n%s", view)
+	}
+	at("UDF")
+	keys(m, "v")
+	at("Valar")
+	keys(m, "l")
+	at("Anirrent")
+	keys(m, "l")
+	if !slices.Equal(subs(), both) {
+		t.Fatalf("the two again: %q", subs())
+	}
+	keys(m, "v") // only one source for the video, whatever its episodes
+	at("Valar")
+	keys(m, "v")
+	if got := m.compare.role[muxVideo]; len(got) != 1 || !strings.Contains(got[0], "/91 Days/BD") {
+		t.Fatalf("the video comes from %q", got)
+	}
+	at("UDF")
+	keys(m, "v")
+	if got := m.compare.role[muxVideo]; !slices.Equal(got, []string{udf}) {
+		t.Fatalf("the video comes from %q", got)
+	}
+
+	// The merge gets both, which aren't those of the audio.
+	m.mux.setJoint(true)
+	keys(m, "enter")
+	s := &m.mux
+	if m.modal != ModalMux || !slices.Equal(s.src[muxVideo], []string{udf}) || !slices.Equal(s.src[muxSubs], []string{rels[0].Targets[0], rels[2].Targets[0]}) || len(s.src[muxAudio]) != 0 || s.joint {
+		t.Fatalf("modal %d, sources %q, joint %v", m.modal, s.src, s.joint)
+	}
+	if s.in[mfSubsLang].Value() != "por" || !s.keep[muxSubs] || strings.Contains(m.statusMsg, "Different editions") {
+		t.Fatalf("language %q, kept %v, %q", s.in[mfSubsLang].Value(), s.keep, m.statusMsg)
+	}
+	// Taken off the list, it gives nothing any more; nor when others are chosen.
+	keys(m, "esc")
+	marked := slices.Clone(m.compare.role[muxSubs])
+	at("Anirrent")
+	keys(m, "x")
+	if got := m.compare.role[muxSubs]; !slices.Equal(got, marked[:1]) {
+		t.Fatalf("a source that is gone: %q", got)
+	}
+	at("Valar")
+	keys(m, "e", "g", " ", "end", " ") // only the special
+	settle(m, keys(m, "enter"))
+	if got := m.compare.role[muxSubs]; len(got) != 0 || !slices.Equal(m.compare.role[muxVideo], []string{udf}) {
+		t.Fatalf("a release that was left out: %q", got)
 	}
 }
