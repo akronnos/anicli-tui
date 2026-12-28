@@ -589,6 +589,8 @@ func attachMatchedOSTsForTargets(
 			(len(slots) == 1 && (slots[0].Meta.HasSeason || slots[0].Meta.IsFinalSeason)) ||
 			targetMeta.HasSeason || targetMeta.IsFinalSeason
 
+		only := len(slots) == 1 && !siblingMultiSeason && isOnlySeason(ctx, opts.Client, t.catalogEntry, slots[0])
+
 		inferredOSTYears := inferOSTFolderYearRanks(slots, uniqueFolders)
 
 		if opts.OnStatus != nil {
@@ -618,13 +620,10 @@ func attachMatchedOSTsForTargets(
 			}
 
 			ostBaseSegs := paths.SplitRemote(ostFolder)
-			for _, of := range ostFiles {
-				rk := strings.ToLower(strings.Trim(of.RemotePath, "/"))
-				if _, dup := existingRemote[rk]; dup {
-					continue
-				}
+			// place tells where a file goes: the folder of the anime or of its
+			// season, and the way to it from there.
+			place := func(of anitsu.RemoteFile) (chosenDir string, subSegs []string, stripSub0, keepFile bool) {
 				fileSegs := paths.SplitRemote(of.RemotePath)
-				var subSegs []string
 				if len(fileSegs) > len(ostBaseSegs) {
 					subSegs = fileSegs[len(ostBaseSegs):]
 				} else if len(fileSegs) > 0 {
@@ -641,7 +640,7 @@ func attachMatchedOSTsForTargets(
 					}
 				}
 
-				chosenDir, stripSub0, keepFile := routeOSTFilePlacement(
+				chosenDir, stripSub0, keepFile = routeOSTFilePlacement(
 					placementRel,
 					slots,
 					targetMeta,
@@ -649,9 +648,32 @@ func attachMatchedOSTsForTargets(
 					effectiveMeta,
 					subSegs,
 				)
+				if only && keepFile {
+					chosenDir = placementRel
+				}
+				return chosenDir, subSegs, stripSub0, keepFile
+			}
+			// The folder of a season isn't repeated in it, but only if it is one:
+			// the songs of two would be put together.
+			strips := make(map[string]map[string]bool)
+			for _, of := range ostFiles {
+				if dir, sub, strip, _ := place(of); strip {
+					if strips[dir] == nil {
+						strips[dir] = make(map[string]bool)
+					}
+					strips[dir][strings.ToLower(sub[0])] = true
+				}
+			}
+			for _, of := range ostFiles {
+				rk := strings.ToLower(strings.Trim(of.RemotePath, "/"))
+				if _, dup := existingRemote[rk]; dup {
+					continue
+				}
+				chosenDir, subSegs, stripSub0, keepFile := place(of)
 				if !keepFile {
 					continue
 				}
+				stripSub0 = stripSub0 && len(strips[chosenDir]) == 1
 				rkScoped := strings.ToLower(chosenDir) + "|" + rk
 				if _, dup := existingRemote[rkScoped]; dup {
 					continue
@@ -1255,6 +1277,30 @@ func shouldSkipOSTFolderEarly(slots []ostSeasonSlot, targetMeta, ostMeta catalog
 	return false
 }
 
+// isOnlySeason reports whether the cloud has no other season of the anime than
+// the one in s: then its OST is that of the anime, even if the folder says S01.
+func isOnlySeason(ctx context.Context, client *anitsu.Client, anime *catalog.Entry, s ostSeasonSlot) bool {
+	if anime == nil {
+		return false
+	}
+	there, err := client.List(ctx, anime.Folder())
+	if err != nil {
+		return false
+	}
+	found := false
+	for _, f := range there.Files {
+		if !f.IsDirectory {
+			continue
+		}
+		if strings.EqualFold(paths.SafeName(f.Name), path.Base(s.RelDir)) {
+			found = true
+		} else if catalog.ScoreSeasonDateMatch(s.Meta, catalog.ParseSeasonDate(f.Name)) < 0 {
+			return false
+		}
+	}
+	return found
+}
+
 func routeOSTFilePlacement(
 	basePlacementRel string,
 	slots []ostSeasonSlot,
@@ -1294,7 +1340,9 @@ func routeOSTFilePlacement(
 		strip := false
 		if len(subSegs) > 1 {
 			m0 := catalog.ParseSeasonDate(subSegs[0])
-			if (m0.HasSeason || m0.HasDate() || m0.IsFinalSeason) && catalog.ScoreSeasonDateMatch(chosenSlot.Meta, m0) > 0 {
+			// An album has a date too, which makes it no folder of a season.
+			album := reDatedAlbum.MatchString(subSegs[0]) || reMusic.MatchString(subSegs[0]) && !m0.HasSeason && !m0.IsFinalSeason
+			if !album && (m0.HasSeason || m0.HasDate() || m0.IsFinalSeason) && catalog.ScoreSeasonDateMatch(chosenSlot.Meta, m0) > 0 {
 				strip = true
 			}
 		}

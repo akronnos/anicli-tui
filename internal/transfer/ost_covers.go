@@ -156,6 +156,8 @@ func songsCovered(dir string) bool {
 }
 
 var (
+	// reDatedAlbum is how the cloud names albums: "2021.06.02 - 86 OP1 (AICL-4066)".
+	reDatedAlbum = regexp.MustCompile(`^\d{4}\.\d{2}\.\d{2} - `)
 	// reMusic is said by folders of music.
 	reMusic = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:osts?|sound ?tracks?|m[uú]sicas?|music|cds?|singles?|albums?|songs?|bgm)(?:\d*[^\pL]|\d*$)|^\d{4}\.\d{2}\.\d{2} - `)
 	// reShelf is a folder of music that isn't an album's by its name.
