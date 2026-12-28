@@ -548,6 +548,10 @@ func attachMatchedOSTsForTargets(
 			}
 		}
 
+		for _, shelf := range catalog.ShelvesFor(ostIndex, candidates, t.variants, t.catalogEntry) {
+			candidates = append(candidates, catalog.MatchOSTEntries(foldersOn(ctx, opts.Client, shelf), t.variants)...)
+		}
+
 		placementRel := resolvedPlacements[ti]
 		targetFolderKey := strings.ToLower(placementRel)
 
@@ -593,14 +597,15 @@ func attachMatchedOSTsForTargets(
 
 		inferredOSTYears := inferOSTFolderYearRanks(slots, uniqueFolders)
 
+		sources := catalog.OffShelves(uniqueFolders, placementRel, t.catalogEntry, opts.Catalog)
 		if opts.OnStatus != nil {
-			opts.OnStatus(i18n.F("Fetching %d OST folder(s) for %s...", len(uniqueFolders), t.searchQuery))
+			opts.OnStatus(i18n.F("Fetching %d OST folder(s) for %s...", len(sources), t.searchQuery))
 		}
 
-		for _, ostEntry := range uniqueFolders {
+		for _, ostEntry := range sources {
 			ostFolder := strings.Trim(ostEntry.Folder(), "/")
 			addedOSTTargetFolders[strings.ToLower(ostFolder)+"|"+targetFolderKey] = struct{}{}
-			ostFolderMeta := parseOSTEntryMeta(ostEntry)
+			ostFolderMeta := parseOSTEntryMeta(ostEntry.Entry)
 			if ostFolderMeta.HasDate() && !ostFolderMeta.HasSeason {
 				if inf, ok := inferredOSTYears[ostFolderMeta.Year]; ok {
 					ostFolderMeta.InferredSeason = inf
@@ -610,7 +615,7 @@ func attachMatchedOSTsForTargets(
 				continue
 			}
 
-			ostFiles, err := opts.Client.ResolveTargets(ctx, []string{ostFolder}, nil)
+			ostFiles, err := songsOf(ctx, opts.Client, ostEntry)
 			if err != nil || len(ostFiles) == 0 {
 				continue
 			}
@@ -731,6 +736,45 @@ func attachMatchedOSTsForTargets(
 	basePlan.Items = append(basePlan.Items, extraOSTItems...)
 	paths.SortPlanned(basePlan.Items)
 	return basePlan
+}
+
+// foldersOn lists the folders of a shelf of the OSTs, one per anime.
+func foldersOn(ctx context.Context, client *anitsu.Client, shelf catalog.Entry) (folders []catalog.Entry) {
+	at := strings.Trim(shelf.Folder(), "/")
+	listing, err := client.List(ctx, at)
+	if err != nil {
+		return nil
+	}
+	for _, f := range listing.Files {
+		if f.IsDirectory {
+			folders = append(folders, catalog.Entry{Name: f.Name, Path: at, Title: f.Name})
+		}
+	}
+	return folders
+}
+
+// songsOf lists what is in src, and only looks into the folders it takes.
+func songsOf(ctx context.Context, client *anitsu.Client, src catalog.OSTSource) ([]anitsu.RemoteFile, error) {
+	folder := strings.Trim(src.Folder(), "/")
+	if src.Takes == nil {
+		return client.ResolveTargets(ctx, []string{folder}, nil)
+	}
+	listing, err := client.List(ctx, folder)
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	var loose []anitsu.RemoteFile
+	for _, f := range listing.Files {
+		switch at := paths.JoinRemote(folder, f.Name); {
+		case f.IsDirectory && src.Takes(f.Name):
+			dirs = append(dirs, at)
+		case !f.IsDirectory && src.Loose:
+			loose = append(loose, anitsu.RemoteFile{RemotePath: at, Size: f.Size})
+		}
+	}
+	files, err := client.ResolveTargets(ctx, dirs, nil)
+	return append(files, loose...), err
 }
 
 func collectAnimeOSTTargets(basePlan paths.Plan, files []anitsu.RemoteFile, catEntries []catalog.Entry) []animeOSTTarget {
