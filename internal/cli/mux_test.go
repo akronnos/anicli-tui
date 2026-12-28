@@ -2,6 +2,9 @@ package cli
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -110,6 +113,62 @@ func TestMuxPresetsCommands(t *testing.T) {
 	} {
 		if _, err := anicli(args...); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("anicli mux %q: %v, want %q", args, err, want)
+		}
+	}
+}
+
+// What the names don't match is matched with --match, and the command says so.
+func TestMuxMatchFlag(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg isn't available")
+	}
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+	dir := t.TempDir()
+	videos, subs := filepath.Join(dir, "BD", "Show"), filepath.Join(dir, "Subs", "Show")
+	for _, d := range []string{videos, subs} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"Show - 01.mkv", "Show - 02.mkv", "Show - 07.5.mkv"} {
+		if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x36:r=5:d=1", "-c:v", "libx264", "-preset", "ultrafast", filepath.Join(videos, name)).CombinedOutput(); err != nil {
+			t.Fatalf("ffmpeg: %v\n%s", err, out)
+		}
+	}
+	for _, name := range []string{"Show - 01.por.srt", "Show - 02.por.srt", "Recap.por.srt"} {
+		if err := os.WriteFile(filepath.Join(subs, name), []byte("1\n00:00:00,100 --> 00:00:00,900\nOi\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	anicli := func(args ...string) (string, error) {
+		var err error
+		out := printed(t, func() {
+			root := NewRootCmd(nil)
+			root.SetArgs(append([]string{"mux", "download", "--video", "local:" + videos, "--subs", "local:" + subs, "--dry-run", "--no-covers"}, args...))
+			root.SetOut(&strings.Builder{})
+			root.SetErr(&strings.Builder{})
+			err = root.Execute()
+		})
+		return out, err
+	}
+	out, err := anicli()
+	if err != nil || !strings.Contains(out, "Show - 07.5.mkv: no subtitle") || !strings.Contains(out, "--match 'video => file' matches them by hand") {
+		t.Errorf("without --match: %v\n%s", err, out)
+	}
+	out, err = anicli("--match", "Show - 07.5 => Recap", "--match", "E01 => E02")
+	if err != nil || strings.Contains(out, "07.5.mkv: no subtitle") {
+		t.Errorf("with --match: %v\n%s", err, out)
+	}
+	if out := strings.Join(strings.Fields(out), " "); !strings.Contains(out, "Recap.por.srt") || !strings.Contains(out, "Show - 02.mkv: no subtitle") {
+		t.Errorf("with --match:\n%s", out)
+	}
+	if out, _ := anicli("--match", "Show - 07.5 => Recap"); strings.Contains(out, "Without a match") || strings.Contains(out, "--match") {
+		t.Errorf("nothing is left to match:\n%s", out)
+	}
+	for _, bad := range []string{"E01", "E33 => Recap", "Show => Recap"} {
+		if _, err := anicli("--match", bad); err == nil || !strings.HasPrefix(err.Error(), "--match: ") {
+			t.Errorf("--match %q: %v", bad, err)
 		}
 	}
 }

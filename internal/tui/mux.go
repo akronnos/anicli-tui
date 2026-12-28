@@ -144,6 +144,10 @@ type muxState struct {
 	req    muxRequest
 	cur    int
 
+	match   *muxMatch   // the list of what to match by hand is open over the pairs
+	matched []mux.Match // by hand in the last plan, for the next one
+	again   bool        // the check is only of what was matched by hand
+
 	picking bool // the track list is open over the pairs
 	pickCur int
 	picked  mux.Choice // tracks picked in the last plan, for the next one of the same sources
@@ -517,6 +521,7 @@ func (m *Model) dropMuxPlan() {
 // the same sources again does not silently undo them.
 func (s *muxState) keepPicks() {
 	s.picked, s.pickKey = s.hold.plan.Choice(), s.req.pickKey()
+	s.matched = s.hold.plan.Matches()
 }
 
 // stopMux ends a check in progress and drops the plan.
@@ -528,7 +533,7 @@ func (m *Model) stopMux() {
 		s.cancel = nil
 	}
 	m.dropMuxPlan()
-	s.phase, s.picking = muxForm, false
+	s.phase, s.picking, s.match, s.again = muxForm, false, nil, false
 }
 
 func (m *Model) muxUploadPassword() string {
@@ -743,6 +748,9 @@ type msgMuxChecked struct {
 	view    muxPlanView
 	indexes map[string]*archive.ArchiveIndex
 	err     error
+
+	at      string // the row to go to
+	stopped bool   // the check of what was matched by hand
 }
 
 // checkMux finds, pairs and probes the sources in the background. A plan
@@ -768,6 +776,7 @@ func (m *Model) checkMux() tea.Cmd {
 	hold := s.hold
 	s.hold = nil
 	if hold != nil && s.key != req.key {
+		s.matched = hold.plan.Matches()
 		hold.cancel()
 		hold = nil
 	}
@@ -795,6 +804,7 @@ func (m *Model) checkMux() tea.Cmd {
 	ctx, cancel := context.WithCancel(m.ctx)
 	s.cancel = cancel
 	picked, again := s.picked, s.pickKey == req.pickKey()
+	req.opts.Matches = s.matched
 	prepare := m.muxPrepare
 	if prepare == nil {
 		prepare = mux.Prepare
@@ -863,12 +873,15 @@ func (m *Model) onMuxChecked(msg msgMuxChecked) {
 		}
 		return
 	}
-	s.phase, s.picking = muxReview, false
+	s.phase, s.picking, s.match, s.again = muxReview, false, nil, false
 	s.hold, s.key, s.review, s.req = msg.hold, msg.req.key, msg.view, msg.req
-	s.cur = 0
-	if hidden {
+	s.cur = max(0, slices.IndexFunc(s.review.rows, func(r muxRow) bool { return msg.at != "" && r.id == msg.at }))
+	if msg.stopped {
+		m.setToast(i18n.T("Check cancelled"), false)
+	} else if hidden {
 		m.setToast(i18n.F("Merge checked (%s) · M shows it", nEpisodes(len(s.review.chosen()))), false)
-	} else {
+	}
+	if !hidden {
 		m.modalScroll = 0
 	}
 }
@@ -884,6 +897,9 @@ func nEpisodes(n int) string {
 
 type muxRow struct {
 	job    *mux.Job // nil for a file left out for lack of a pair
+	id     string   // of its video, or of the file that was left out
+	video  bool     // what was left out is a video
+	file   string   // the name of either
 	name   string
 	ep     string // "S01E05", shown first: narrow screens cut the name
 	reason string // why it is left out or can't be merged
@@ -893,6 +909,8 @@ type muxRow struct {
 	notes  []string
 	exists bool // already saved by an earlier merge
 	off    bool // unmarked by the user, or left out for a different cut
+	unread bool // matched by hand after the check
+	byHand bool
 }
 
 func (r *muxRow) usable() bool { return r.job != nil && r.reason == "" }
@@ -924,8 +942,9 @@ func (v *muxPlanView) chosen() []*mux.Job {
 	return out
 }
 
-func newMuxPlanView(ctx context.Context, plan *mux.Plan, req muxRequest) muxPlanView {
-	v := muxPlanView{target: req.dest, warnings: slices.Clone(plan.Warnings)}
+// newMuxPlanView keeps the marks of the rows of an earlier view of the plan.
+func newMuxPlanView(ctx context.Context, plan *mux.Plan, req muxRequest, was ...muxRow) muxPlanView {
+	v := muxPlanView{target: req.dest, warnings: slices.Clone(plan.Warnings), rows: was}
 	if req.stream {
 		v.checkUploaded(ctx, plan, req)
 	}
@@ -979,7 +998,9 @@ func (v *muxPlanView) checkUploaded(ctx context.Context, plan *mux.Plan, req mux
 func (v *muxPlanView) setRows(plan *mux.Plan, req muxRequest) {
 	off := make(map[*mux.Job]bool)
 	for _, r := range v.rows {
-		off[r.job] = r.off
+		if !r.unread || r.off { // what checking finds out may leave it out
+			off[r.job] = r.off
+		}
 	}
 	// An episode whose sync changes partway starts unmarked: no delay fits
 	// all of it. The user's marks stay.
@@ -998,7 +1019,7 @@ func (v *muxPlanView) setRows(plan *mux.Plan, req muxRequest) {
 	}
 	for i, p := range plan.Pairs() {
 		j := plan.Jobs[i]
-		r := muxRow{job: j, name: p.Rel, ep: p.Episode, tracks: j.Tracks(), sync: j.Sync(), notes: j.Notes(), off: isOff(j), from: []string{i18n.F("video: %s", p.Video)}}
+		r := muxRow{job: j, id: j.ID(), file: p.Video, unread: !j.Checked(), byHand: plan.ByHand(j.ID()), name: p.Rel, ep: p.Episode, tracks: j.Tracks(), sync: j.Sync(), notes: j.Notes(), off: isOff(j), from: []string{i18n.F("video: %s", p.Video)}}
 		for _, a := range p.Audio {
 			r.from = append(r.from, i18n.F("audio: %s", a))
 		}
@@ -1019,7 +1040,7 @@ func (v *muxPlanView) setRows(plan *mux.Plan, req muxRequest) {
 		v.rows = append(v.rows, r)
 	}
 	for _, u := range plan.Unpaired {
-		v.rows = append(v.rows, muxRow{name: u.Name, ep: u.Episode, reason: u.Reason})
+		v.rows = append(v.rows, muxRow{id: u.ID, video: u.Video, file: u.Name, name: u.Name, ep: u.Episode, reason: u.Reason})
 	}
 }
 
@@ -1191,13 +1212,16 @@ func (m *Model) handleMuxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "esc", "q":
 			m.closeMux()
 		case "x", "delete":
+			if s.again { // it answers with the matches as they were
+				s.cancel()
+				return m, nil
+			}
 			m.stopMux()
 			m.setToast(i18n.T("Check cancelled"), false)
 		}
 		return m, nil
 	case muxReview:
-		m.handleMuxListKey(msg.String())
-		return m, nil
+		return m, m.handleMuxListKey(msg.String())
 	}
 	if s.typing || s.naming {
 		return m, m.handleMuxTyping(msg)
@@ -1321,17 +1345,26 @@ func (m *Model) handleMuxPresetKey(key string) bool {
 // muxKeys says what can be done on the row in focus of the form, or with the pairs.
 func (m *Model) muxKeys() [][2]string {
 	s := &m.mux
+	if s.phase == muxReview && s.match != nil {
+		return s.match.keys()
+	}
 	if s.phase == muxReview && !s.picking {
 		var out [][2]string
 		if slices.ContainsFunc(s.review.rows, func(r muxRow) bool { return r.usable() }) {
 			does := i18n.T("merges")
-			if s.req.stream {
+			switch {
+			case s.review.unread() > 0:
+				does = i18n.T("checks what was matched by hand")
+			case s.req.stream:
 				does = i18n.T("sends")
 			}
 			out = [][2]string{{"Enter", does}, {i18n.T("Space"), i18n.T("takes this one, or leaves it")}, {"a", i18n.T("takes all, or none")}}
 		}
 		if slices.ContainsFunc(s.review.rows, func(r muxRow) bool { return r.job != nil }) {
 			out = append(out, [2]string{"t", i18n.T("chooses the tracks")})
+		}
+		if len(s.review.rows) > 0 {
+			out = append(out, [2]string{"m", i18n.T("matches this one by hand")})
 		}
 		return out
 	}
@@ -1544,15 +1577,19 @@ func (m *Model) addMuxSource(role muxRole, targets []string) bool {
 
 // handleMuxListKey handles the keys of the pairs, or of the track list that
 // is open over them.
-func (m *Model) handleMuxListKey(key string) {
-	if m.mux.picking {
+func (m *Model) handleMuxListKey(key string) tea.Cmd {
+	switch {
+	case m.mux.match != nil:
+		m.handleMuxMatchKey(key)
+	case m.mux.picking:
 		m.handleMuxPickKey(key)
-	} else {
-		m.handleMuxReviewKey(key)
+	default:
+		return m.handleMuxReviewKey(key)
 	}
+	return nil
 }
 
-func (m *Model) handleMuxReviewKey(key string) {
+func (m *Model) handleMuxReviewKey(key string) tea.Cmd {
 	s := &m.mux
 	n := len(s.review.rows)
 	s.review.told = true
@@ -1574,9 +1611,15 @@ func (m *Model) handleMuxReviewKey(key string) {
 	case "G", "end":
 		s.cur = max(0, n-1)
 	case " ":
-		if s.cur < n && s.review.rows[s.cur].usable() {
+		switch {
+		case s.cur >= n:
+		case s.review.rows[s.cur].usable():
 			s.review.rows[s.cur].off = !s.review.rows[s.cur].off
+		case s.review.rows[s.cur].job == nil:
+			m.matchByHand()
 		}
+	case "m", "M":
+		m.matchByHand()
 	case "a":
 		off := len(s.review.chosen()) > 0
 		for i := range s.review.rows {
@@ -1587,6 +1630,13 @@ func (m *Model) handleMuxReviewKey(key string) {
 			s.picking, s.pickCur, m.modalScroll = true, 0, 0
 		}
 	case "enter":
+		if s.hold != nil && s.review.unread() > 0 {
+			return m.checkByHand()
+		}
+		if len(s.review.chosen()) == 0 && s.cur < n && s.review.rows[s.cur].job == nil {
+			m.matchByHand()
+			return nil
+		}
 		if n := m.mux.review.lost; n > 0 {
 			m.openConfirm(confirmState{
 				title:    i18n.T("Replace the container?"),
@@ -1598,10 +1648,11 @@ func (m *Model) handleMuxReviewKey(key string) {
 					return nil
 				},
 			})
-			return
+			return nil
 		}
 		m.startMux()
 	}
+	return nil
 }
 
 // handleMuxPickKey handles the list of tracks, where each one is put in or
@@ -1982,6 +2033,9 @@ func (m *Model) viewMuxChecking(w, h, boxW, innerW int) string {
 
 func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 	s := &m.mux
+	if s.match != nil {
+		return m.viewMuxMatch(w, h, boxW, innerW)
+	}
 	v := &s.review
 	jobs := v.chosen()
 	total, usable := 0, 0
@@ -2013,6 +2067,10 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 	}
 	for _, warn := range v.warnings {
 		lines = append(lines, wrapped(styleAmber, "⚠ "+warn, innerW, 6)...)
+	}
+	unread := v.unread()
+	if unread > 0 {
+		lines = append(lines, wrapped(styleAmber, "? "+i18n.N(unread, "matched by hand: Enter checks it", "matched by hand: Enter checks them"), innerW, 0)...)
 	}
 	space := inView{first: -1}
 	tells := func(st lipgloss.Style, text string) {
@@ -2051,6 +2109,8 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 			mark, markSt = glyphErr, styleRed
 		case r.off:
 			mark, markSt = glyphUnchecked, styleDim
+		case r.unread:
+			mark, markSt = "?", styleAmber
 		}
 		if i != s.cur {
 			name := path.Base(r.name)
@@ -2085,10 +2145,19 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 		for _, f := range r.from {
 			block(styleRowFocusedMuted, "  ", f, 2)
 		}
-		if r.reason != "" {
+		switch {
+		case r.reason != "":
 			block(styleRed, "  ", r.reason, 6)
-		} else {
+			if r.job == nil {
+				block(styleRowFocusedMuted, "  ", i18n.T("m matches it by hand"), 2)
+			}
+		case r.unread:
+			block(styleAmber, "  ", i18n.T("matched by hand, still to be checked"), 2)
+		default:
 			block(styleRowNormal, "  ", "= "+r.tracks, 12)
+			if r.byHand {
+				block(styleRowFocusedMuted, "  ", i18n.T("matched by hand"), 1)
+			}
 			if r.sync != "" {
 				block(styleRowFocusedMuted, "  ", i18n.F("≈ sync by the audio: %s", r.sync), 3)
 			}
@@ -2111,11 +2180,18 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 	}
 
 	verb := i18n.T("Merge")
-	if s.req.stream {
+	switch {
+	case unread > 0:
+		verb = i18n.T("Check")
+	case s.req.stream:
 		verb = i18n.T("Send")
 	}
 	hint := i18n.T("Esc Back to the sources")
-	if usable > 0 {
+	if left := s.cur < len(v.rows) && v.rows[s.cur].job == nil; left && usable > 0 {
+		hint = i18n.F("↵ %s · m Match · Esc", verb)
+	} else if left {
+		hint = i18n.T("m Match · Esc Back to the sources")
+	} else if usable > 0 {
 		hint = i18n.F("↵ %s · ␣ · t Tracks · Esc", verb)
 		if innerW >= 56 {
 			hint = i18n.F("Enter %s · Space Take/leave · a All · t Tracks · Esc", verb)

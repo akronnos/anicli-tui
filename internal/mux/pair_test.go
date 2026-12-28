@@ -106,7 +106,7 @@ func TestPairFiles(t *testing.T) {
 			audio:  []string{"A - 01.mkv", "A - 01v2.mkv", "A - 02.mkv", "B - 02.mkv"},
 			want: []string{
 				"Show - 01.mkv a:A - 01v2.mkv",
-				"- Show - 02.mkv: 2 files of audio for the same episode in a single source (A - 02.mkv, B - 02.mkv); give each folder or file as a source",
+				"- Show - 02.mkv: 2 files of audio for the same episode in a single source (A - 02.mkv, B - 02.mkv)",
 				"- A - 01.mkv: source of audio without a matching video",
 				"- A - 02.mkv: source of audio without a matching video",
 				"- B - 02.mkv: source of audio without a matching video",

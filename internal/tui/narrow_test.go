@@ -150,6 +150,24 @@ func narrowScreens(t *testing.T) []narrowScreen {
 					i18n.T("the video's own audio plays where the source has nothing")},
 			}}}
 		}},
+		{"mux review, left out", func(m *Model) {
+			m.openMux(ModalNone, []string{anime}, false)
+			m.mux.phase = muxReview
+			m.mux.review = muxPlanView{target: "/home/x/Animes", rows: []muxRow{{job: &mux.Job{}, name: "K/K 01.mkv", ep: "S01E01", unread: true, off: true}, {
+				name: "[Reaktor] 91 Days - E13 - Special [1080p][x265][10-bit][Dual-Audio].mkv", ep: "E13", video: true,
+				reason: i18n.F("%d files of %s for the same episode in a single source (%s)", 2, i18n.T("audio"), "[Anirrent] 91 Days - 13 Especial [BDRip][1920x1080][AV1][Opus][B34F14DF][PT-BR].mkv, [Erai-raws] 91 Days - 13 Sp [1080p].mkv"),
+			}}}
+			m.mux.cur = 1
+		}},
+		{"mux review, by hand", func(m *Model) {
+			m.openMux(ModalNone, []string{anime}, false)
+			m.mux.phase = muxReview
+			m.mux.match = &muxMatch{video: true, ep: "S01E13", name: "E13 · [Reaktor] 91 Days - E13 - Special [1080p][x265][10-bit][Dual-Audio].mkv", cur: 1, alike: make([]mux.Match, 12), byHand: true, list: []mux.Candidate{
+				{Name: "91 Days 01.mkv", Episode: "E01", Folder: "91 Days", Kinds: [2]bool{true, false}},
+				{Name: "[Anirrent] 91 Days - 13 Especial [BDRip][1920x1080][AV1][Opus][B34F14DF][PT-BR].mkv", Episode: "E13", Folder: "91 Days - Especial", Kinds: [2]bool{true, true}, With: "S01E13"},
+				{Name: "13.ass", Episode: "E13", Folder: "Subs", Kinds: [2]bool{false, true}},
+			}}
+		}},
 		{"compare", func(m *Model) {
 			long := compareSource("nyaa:12", "[Judas] Kage no Jitsuryokusha ni Naritakute! (Season 02) [1080p][HEVC x265 10bit][Dual-Audio]", 12, 25, 87, "jpn por eng spa", "por por eng spa fre ger")
 			short := compareSource(anime, "Ano", 10, 20, 70, "jpn por", "por")

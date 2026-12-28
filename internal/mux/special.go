@@ -3,8 +3,11 @@ package mux
 import (
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
+
+	"anicli-tui/internal/transfer"
 )
 
 var reSxENum = regexp.MustCompile(`(?i)\bs\d{1,2}[ ._-]*ep?[ ._-]*\d{1,4}\b`)
@@ -29,6 +32,58 @@ func (f *file) title() string {
 		name = re.ReplaceAllString(name, " ")
 	}
 	return strings.Join(strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) }), " ")
+}
+
+// showIn is the name of the anime in that of a file, without spaces: "91days".
+// It is empty where the name only tells the episode.
+func showIn(name string) string {
+	video := transfer.IsVideoFile(name)
+	name = strings.TrimSuffix(name, path.Ext(name))
+	if !video {
+		name, _ = splitLangSuffix(name) // "ep05.pt-BR.srt"
+	}
+	name = strings.ReplaceAll(name, "_", " ")
+	if !strings.ContainsRune(name, ' ') {
+		name = strings.ReplaceAll(name, ".", " ")
+	}
+	name = reTech.ReplaceAllString(reBrackets.ReplaceAllString(name, " "), " ")
+	name = strings.TrimRight(strings.Join(strings.Fields(name), " "), " -.")
+	for _, re := range []*regexp.Regexp{reSxE, reNxM, reCreditless, reEpWord, reEpDash, reEpTrail} {
+		if at := re.FindStringIndex(name); at != nil {
+			name = name[:at[0]]
+			break
+		}
+	}
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			return unicode.ToLower(r)
+		}
+		return -1
+	}, reSeasonMark.ReplaceAllString(name, " "))
+}
+
+// sameShow leaves those of files that are named for the same anime as v, if
+// there are any. A release may come with shorts of another name that begin again
+// with 1: "91 Daze", next to the episodes of "91 Days".
+func sameShow(files []*file, v *file) []*file {
+	var out []*file
+	for _, f := range files {
+		if f.show == v.show {
+			out = append(out, f)
+		}
+	}
+	if len(out) == 0 {
+		return files
+	}
+	return out
+}
+
+// ofAnother reports whether another of the videos is called like f, when v, which
+// has the same number, isn't.
+func (f *file) ofAnother(v *file, videos []*file) bool {
+	return f.show != v.show && slices.ContainsFunc(videos, func(o *file) bool {
+		return o.key.season == v.key.season && o.key.ep == v.key.ep && o.key.kind == v.key.kind && o.show == f.show
+	})
 }
 
 // shared is what all the titles begin with: the name of the anime.

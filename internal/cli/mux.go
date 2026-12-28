@@ -34,7 +34,7 @@ anicli takes: Anitsu Cloud, World Cloud, Nyaa, AnimeTosho, .tar.enc containers
 (remote:), local folders/files and rclone remotes.
 
 Whole folders and torrents are matched by season and episode number. What has no match is
-listed instead of guessed; use --dry-run to only look.
+listed instead of guessed; use --dry-run to only look, and --match to match it by hand.
 Repeat --audio and --subs to add up tracks of several sources in the same episode.
 The delay of each episode is measured by comparing the audio of the other sources with
 the video's (the Japanese one, if there is; a dub works too, by its music and effects).
@@ -63,6 +63,8 @@ const muxExamples i18n.Text = `  # video of Nyaa, dub of Anitsu and subtitles of
   anicli mux %[1]s --video ~/Videos/Frieren --subs ~/Subtitles/Frieren --subs-delay -500 --keep-subs%[2]s
   # preset: jpn audio of the video + por of the other source, and the subtitles of both
   anicli mux %[1]s --preset dual --video nyaa:1234567 --subs nyaa:7654321%[2]s
+  # an episode that the names don't match (see --dry-run)
+  anicli mux %[1]s --video nyaa:1234567 --audio ~/Dub --match "E07.5 => Recap"%[2]s
   # only see which episodes match
   anicli mux %[1]s --video nyaa:1234567 --audio "remote:gdrive:Letra F/Frieren.tar.enc" --dry-run`
 
@@ -84,6 +86,7 @@ type cliMuxFlags struct {
 	covers, noCovers      bool
 	ost, noOST            bool
 	differentCuts         bool
+	matches               []string
 }
 
 // keepAll is the value of --keep-audio and --keep-subs without languages.
@@ -114,6 +117,7 @@ func (f *cliMuxFlags) register(cmd *cobra.Command) {
 	fl.StringArrayVar(&f.subsTracks, "subs-track", nil, i18n.T("Only these subtitles, the first one as default: number of --dry-run or text (e.g. 1,3 or \"por signs\"); repeatable"))
 	fl.IntSliceVar(&f.audioDelay, "audio-delay", nil, i18n.T("Fixed delay of the audio of --audio in ms, one for all the sources or one per source (negative is earlier); without it, it is measured by the audio"))
 	fl.IntSliceVar(&f.subsDelay, "subs-delay", nil, i18n.T("Fixed delay of the subtitles of --subs in ms, one for all the sources or one per source (negative is earlier); without it, it is measured by the audio"))
+	fl.StringArrayVar(&f.matches, "match", nil, i18n.T("Match a video with a file of the sources by hand, as 'video => file': the episode of each (E13) or a part of its name (repeatable)"))
 	fl.BoolVar(&f.differentCuts, "different-cuts", false, i18n.T("Also merge the episodes that can't be put in step all through, with the delay of the beginning"))
 	fl.BoolVar(&f.dryRun, "dry-run", false, i18n.T("Only show the matches and the tracks, without merging"))
 	fl.StringVar(&f.tempDir, "temp-dir", "", i18n.T("Temporary folder (default: the largest disk there is)"))
@@ -315,6 +319,12 @@ func (f *cliMuxFlags) prepare(ctx context.Context, cmd *cobra.Command, settings 
 		return nil, "", nil, err
 	}
 	status.Clear()
+	for _, m := range f.matches {
+		if err := plan.MatchNamed(m); err != nil {
+			plan.Close()
+			return nil, "", nil, fmt.Errorf("--match: %w", err)
+		}
+	}
 	printMuxPairs(os.Stdout, plan)
 	if len(plan.Jobs) == 0 {
 		plan.Close()
@@ -397,6 +407,9 @@ func printMuxPairs(w io.Writer, plan *mux.Plan) {
 		i18n.Fprintf(w, "Without a match, left out (%d):\n", len(plan.Unpaired))
 		for _, u := range plan.Unpaired {
 			fmt.Fprintf(w, "  - %s: %s\n", u.Name, u.Reason)
+		}
+		if slices.ContainsFunc(plan.Unpaired, func(u mux.Unpaired) bool { return u.Video }) {
+			fmt.Fprintln(w, i18n.T("--match 'video => file' matches them by hand. Of a folder with several releases, give only the folder of one."))
 		}
 	}
 }

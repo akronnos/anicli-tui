@@ -61,7 +61,7 @@ func kindName(kind transfer.MuxTrackKind) string {
 
 // describe fills in what f's name tells.
 func (f *file) describe() {
-	f.key = parseEpisode(f.item.Path)
+	f.key, f.show = parseEpisode(f.item.Path), showIn(f.name())
 	if name := f.name(); !transfer.IsVideoFile(name) {
 		f.standalone = true
 		_, f.nameLang = splitLangSuffix(strings.TrimSuffix(name, path.Ext(name)))

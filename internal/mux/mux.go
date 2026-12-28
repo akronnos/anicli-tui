@@ -89,6 +89,8 @@ type Options struct {
 	// Delays.
 	Sync bool
 
+	Matches []Match // made by hand; those of files that aren't there are left out
+
 	OnStatus func(string)
 }
 
@@ -103,6 +105,10 @@ type Plan struct {
 	Jobs     []*Job
 	Unpaired []Unpaired
 	Warnings []string // targets that could not be read while others could
+
+	videos      []*file
+	audio, subs role
+	matches     []Match // made by hand (byhand.go)
 
 	opts     Options
 	tmpDir   string
@@ -288,17 +294,8 @@ func Prepare(ctx context.Context, opts Options) (_ *Plan, err error) {
 		return nil, errors.New(strings.Join(p.Warnings, "; "))
 	}
 
-	pairs, unpaired := pairFiles(videos, audio, subs)
-	p.Unpaired = unpaired
-	taken := make(map[string]bool)
-	for _, pr := range pairs {
-		j := &Job{pair: pr, Rel: uniqueRel(pr.video.rel, taken), notes: pr.notes}
-		for _, f := range j.files() {
-			f.uses++
-		}
-		p.Jobs = append(p.Jobs, j)
-	}
-	p.countReads()
+	p.videos, p.audio, p.subs = videos, audio, subs
+	p.SetMatches(opts.Matches)
 	return p, nil
 }
 
@@ -642,9 +639,13 @@ func uniqueRel(rel string, taken map[string]bool) string {
 // analyzeParallel is how many episodes Analyze probes at once.
 const analyzeParallel = 3
 
-// Analyze reads the headers of every source and chooses the tracks. Jobs
-// that can't be merged get their Err set.
+// SetStatus changes who is told of what the plan is doing.
+func (p *Plan) SetStatus(tell func(string)) { p.opts.OnStatus = tell }
+
+// Analyze reads the headers of every source that wasn't read yet and chooses
+// the tracks. Jobs that can't be merged get their Err set.
 func (p *Plan) Analyze(ctx context.Context) error {
+	jobs := slices.DeleteFunc(slices.Clone(p.Jobs), (*Job).Checked)
 	var (
 		wg   sync.WaitGroup
 		mu   sync.Mutex
@@ -655,8 +656,8 @@ func (p *Plan) Analyze(ctx context.Context) error {
 	if p.opts.Sync {
 		what = i18n.T("Reading the tracks and measuring the sync")
 	}
-	p.opts.status(i18n.F("%s of %d episode(s)...", what, len(p.Jobs)))
-	for _, j := range p.Jobs {
+	p.opts.status(i18n.F("%s of %d episode(s)...", what, len(jobs)))
+	for _, j := range jobs {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -669,9 +670,12 @@ func (p *Plan) Analyze(ctx context.Context) error {
 			if j.read == nil {
 				j.measure(ctx, p.opts)
 			}
+			if ctx.Err() != nil {
+				j.info, j.read, j.synced = nil, nil, nil // still to be read
+			}
 			mu.Lock()
 			done++
-			p.opts.status(i18n.F("%s: %d/%d episode(s)...", what, done, len(p.Jobs)))
+			p.opts.status(i18n.F("%s: %d/%d episode(s)...", what, done, len(jobs)))
 			mu.Unlock()
 		}()
 	}

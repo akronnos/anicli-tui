@@ -527,7 +527,7 @@ func TestMuxWindowSeveralSourcesAndTracks(t *testing.T) {
 		t.Fatalf("no pairs: %s\n%s", m.mux.err, view)
 	}
 
-	if got := keysOf(m.windowKeys()); !slices.Equal(got, []string{"enter", " ", "a", "t"}) {
+	if got := keysOf(m.windowKeys()); !slices.Equal(got, []string{"enter", " ", "a", "t", "m"}) {
 		t.Fatalf("keys of the matches: %q", got)
 	}
 
@@ -915,5 +915,15 @@ func TestMuxReviewMeasuresTheSync(t *testing.T) {
 	}
 	if view := screen(m); !strings.Contains(view, "changes between 00:") {
 		t.Errorf("the reason isn't shown:\n%s", view)
+	}
+
+	// Matched by hand, it is left out again once the check finds that.
+	keys(m, "m", "g", "enter", "m", "end", "enter")
+	if r := m.mux.review.rows[2]; !r.unread || r.off || r.from[1] != "audio: Dub - 03.mkv" {
+		t.Fatalf("by hand: %+v", r)
+	}
+	checked(t, m, keys(m, "enter"))
+	if r := m.mux.review.rows; r[2].unread || !r[2].off || r[0].off || r[0].sync != "+0.75 s" {
+		t.Errorf("checked by hand: %+v", r)
 	}
 }

@@ -344,7 +344,7 @@ type tapPlace struct {
 }
 
 func (m *Model) tapPlace() tapPlace {
-	return tapPlace{m.loggedIn, m.modal, m.mux.phase, m.mux.picking, m.releases.view, m.selLayoutMode, m.catPick.listing, m.compare.pick != nil, m.more.open}
+	return tapPlace{m.loggedIn, m.modal, m.mux.phase, m.mux.picking || m.mux.match != nil, m.releases.view, m.selLayoutMode, m.catPick.listing, m.compare.pick != nil, m.more.open}
 }
 
 // lastTap is the last tap, for strayTap.
@@ -558,6 +558,9 @@ func (m *Model) focusRow(i int) {
 		m.trash.cur, m.trash.follow = m.trash.rows[i].id, true
 	case ModalMux:
 		switch s := &m.mux; {
+		case s.phase == muxReview && s.match != nil:
+			s.match.cur = i
+			m.seeAlike()
 		case s.phase == muxReview && s.picking:
 			s.pickCur = i
 		case s.phase == muxReview:

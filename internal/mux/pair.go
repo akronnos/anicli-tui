@@ -19,6 +19,7 @@ type file struct {
 	rel  string // where the merged episode goes (videos only)
 	keep int    // how many names of rel, from the first, are not the release's
 	key  epKey
+	show string // the anime that its name says it is of: showIn
 
 	standalone bool   // a bare subtitle or audio file: its name gives the language
 	nameLang   string // language in its name
@@ -38,9 +39,11 @@ func (f *file) id() string {
 
 // Unpaired is a file left out of the merge, and why.
 type Unpaired struct {
+	ID      string // for Candidates
 	Name    string
 	Episode string // "S01E05", or "" when the name gives none
 	Reason  string
+	Video   bool // or else a file of the sources
 }
 
 // pair is the sources of one episode.
@@ -83,8 +86,9 @@ func (r role) files() []*file {
 // pairFiles matches every video with its audio and subtitle files by season
 // and episode, one file from every source that has it. A role without files
 // is not asked for. Files that match nothing, or more than one thing, are
-// reported instead of guessed.
-func pairFiles(videos []*file, audio, subs role) (pairs []pair, unpaired []Unpaired) {
+// reported instead of guessed. What was given by hand goes first.
+func pairFiles(videos []*file, audio, subs role, matches ...Match) (pairs []pair, unpaired []Unpaired) {
+	given := byHand(matches)
 	markFirstSeason(videos)
 	for _, r := range []role{audio, subs} {
 		for _, s := range r.sources {
@@ -109,7 +113,7 @@ func pairFiles(videos []*file, audio, subs role) (pairs []pair, unpaired []Unpai
 			if len(want.files()) == 0 {
 				continue
 			}
-			got, notes, reason := want.match(v, videos)
+			got, notes, reason := want.match(v, videos, given)
 			if reason != "" {
 				missing = append(missing, reason)
 				continue
@@ -121,7 +125,7 @@ func pairFiles(videos []*file, audio, subs role) (pairs []pair, unpaired []Unpai
 			missing = p.notes // optional ones, both of them
 		}
 		if len(missing) > 0 {
-			unpaired = append(unpaired, Unpaired{Name: v.item.Title, Episode: v.key.String(), Reason: strings.Join(missing, "; ")})
+			unpaired = append(unpaired, Unpaired{ID: v.id(), Name: v.item.Title, Episode: v.key.String(), Reason: strings.Join(missing, "; "), Video: true})
 			continue
 		}
 		for _, f := range slices.Concat(p.audio, p.subs) {
@@ -135,7 +139,7 @@ func pairFiles(videos []*file, audio, subs role) (pairs []pair, unpaired []Unpai
 		for _, f := range r.files() {
 			if !used[f.id()] && !seen[f.id()] {
 				seen[f.id()] = true
-				unpaired = append(unpaired, Unpaired{Name: f.item.Title, Episode: f.key.String(), Reason: i18n.F("source of %s without a matching video", r.name)})
+				unpaired = append(unpaired, Unpaired{ID: f.id(), Name: f.item.Title, Episode: f.key.String(), Reason: i18n.F("source of %s without a matching video", r.name)})
 			}
 		}
 	}
@@ -144,22 +148,24 @@ func pairFiles(videos []*file, audio, subs role) (pairs []pair, unpaired []Unpai
 
 // match finds the files of r for the video v, one of videos. reason says why
 // there is none.
-func (r role) match(v *file, videos []*file) (got []sourced, notes []string, reason string) {
+func (r role) match(v *file, videos []*file, given hand) (got []sourced, notes []string, reason string) {
 	numbered := v.key.ep != "" || v.key.kind != ""
 	named := r.named(v, videos)
-	if !numbered && len(videos) > 1 && len(named) == 0 {
+	if !numbered && len(videos) > 1 && len(named) == 0 && !given.has(v) {
 		return nil, nil, i18n.T("no episode number in the name")
 	}
 	seen := make(map[string]bool)
 	lacks := make([]string, len(r.sources))
 	var gave []source
 	for i, s := range r.sources {
-		var files []*file
 		var note, reason string
-		if named[i] != nil {
+		files, rest := given.split(v, s)
+		switch {
+		case len(files) > 0:
+		case named[i] != nil && !given.taken[named[i].id()]:
 			files = []*file{named[i]}
-		} else if numbered || len(videos) == 1 {
-			files, note, reason = s.match(v, videos, r)
+		case numbered || len(videos) == 1:
+			files, note, reason = rest.match(v, videos, r)
 		}
 		if reason != "" {
 			return nil, nil, reason
@@ -186,7 +192,7 @@ func (r role) match(v *file, videos []*file) (got []sourced, notes []string, rea
 		if !numbered && v.key.season == 0 {
 			reason = i18n.F("no source of %s matches", r.name)
 		}
-		if r.optional {
+		if r.optional || given.has(v) {
 			return nil, []string{reason}, ""
 		}
 		return nil, nil, reason
@@ -221,7 +227,7 @@ func (s source) match(v *file, videos []*file, r role) (got []*file, note, reaso
 		if !r.counts.sameSeason(v, f) {
 			continue
 		}
-		if r.counts.files.ep(f) == r.counts.videos.ep(v) && f.key.kind == v.key.kind {
+		if r.counts.files.ep(f) == r.counts.videos.ep(v) && f.key.kind == v.key.kind && !f.ofAnother(v, videos) {
 			got = append(got, f)
 		}
 		covers = covers || f.key.kind == ""
@@ -237,20 +243,16 @@ func (s source) match(v *file, videos []*file, r role) (got []*file, note, reaso
 	// inside a video of the same episode.
 	var bare []*file
 	for _, f := range got {
-		if f.standalone && isSubtitleName(f.name()) {
+		if f.bareSubtitle() {
 			bare = append(bare, f)
 		}
 	}
 	if len(bare) > 0 {
 		return newestVersions(bare), "", ""
 	}
-	got = newestVersions(got)
+	got = sameShow(newestVersions(got), v)
 	if len(got) > 1 {
-		names := make([]string, 0, 3)
-		for _, f := range got[:min(len(got), 3)] {
-			names = append(names, f.item.Title)
-		}
-		return nil, "", i18n.F("%d files of %s for the same episode in a single source (%s); give each folder or file as a source", len(got), r.name, strings.Join(names, ", "))
+		return nil, "", i18n.F("%d files of %s for the same episode in a single source (%s)", len(got), r.name, someNames(got))
 	}
 	return got, "", ""
 }
