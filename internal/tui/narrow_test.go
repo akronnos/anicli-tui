@@ -158,7 +158,7 @@ func narrowScreens(t *testing.T) []narrowScreen {
 			m.mux.phase = muxReview
 			m.mux.review = muxPlanView{target: "/home/x/Animes", rows: []muxRow{{
 				job: &mux.Job{}, name: "Kage/[Me] Kage no Jitsuryokusha ni Naritakute! - 02 [CRC32].mkv", ep: "S01E02", off: true,
-				from:   []string{"video: [BD] Kage - 02.mkv", "audio: [TV] Kage - 02.mkv"},
+				from:   []muxFrom{{muxVideo, "[BD] Kage - 02.mkv"}, {muxAudio, "[TV] Kage - 02.mkv"}},
 				tracks: "video HEVC 1080p · audio jpn Opus (of the video) · audio por AAC",
 				sync:   "audio −1.25 s · subtitle same as the video (up to the change)",
 				notes:  []string{"the sync of [TV] Kage no Jitsuryokusha ni Naritakute! - 02 (1080p).mkv changes between 09:27 and 10:37 (from −1.25 s to +1.25 s): they were cut differently, and it changes again later"},
@@ -169,7 +169,7 @@ func narrowScreens(t *testing.T) []narrowScreen {
 			m.mux.phase = muxReview
 			m.mux.review = muxPlanView{target: "/home/x/Animes", rows: []muxRow{{
 				job: &mux.Job{}, name: "Bake/[Me] Bakemonogatari - 01 [CRC32].mkv", ep: "S01E01", off: true,
-				from:   []string{"video: [BD] Bakemonogatari - 01.mkv", "audio: [gg]_Bakemonogatari_-_01_[CC0CF5D2].mkv"},
+				from:   []muxFrom{{muxVideo, "[BD] Bakemonogatari - 01.mkv"}, {muxAudio, "[gg]_Bakemonogatari_-_01_[CC0CF5D2].mkv"}},
 				tracks: "video HEVC 1080p · audio por AAC → Opus · audio jpn Opus (of the video)",
 				sync:   i18n.T("same as the video") + ", " + i18n.F("%s from %s on", "+90.04 s", "04:16") + ", " + i18n.F("%s from %s on", "+83.04 s", "15:00"),
 				notes: []string{i18n.F("%s was cut differently, and is put in step part by part: %s", "[gg]_Bakemonogatari_-_01_[CC0CF5D2].mkv", i18n.F("at %s it lacks %s", "02:46", "1 min 30 s")+"; "+i18n.F("at %s it has %s more, which are cut out", "15:00", "7.0 s")),
@@ -951,6 +951,74 @@ func TestWindowsShowTheNameInFocusWhole(t *testing.T) {
 		t.Cleanup(m.play.sess.Close)
 		m.modal = ModalPlay
 		check("play", func(i int) { m.play.cur = i })
+	}
+}
+
+// The matches of a merge show which files go together: the names are whole, up to
+// the number that tells two extras apart, and only the folders are shortened.
+func TestMuxReviewShowsTheNamesWhole(t *testing.T) {
+	const folder = "Dr. Stone/Dr.STONE.S01.1080p.BluRay.Opus2.0.x265-akronnos/Extras/"
+	inEveryLanguage(t, func(t *testing.T) {
+		for _, h := range []int{37, 21} {
+			m := muxTestModel(t, 42, h)
+			m.openMux(ModalNone, []string{"local:/home/x/Dr. Stone"}, false)
+			m.mux.phase = muxReview
+			m.mux.review = muxPlanView{target: "/home/x/Animes"}
+			var names [][]string
+			for i := range 9 {
+				video := fmt.Sprintf("Dr.STONE.S01NCED%d.1080p.BluRay.Opus2.0.x265-akronnos.mkv", i)
+				subs := fmt.Sprintf("[Judas] Dr. Stone - S01 Creditless Ending %d.mkv", i)
+				names = append(names, []string{video, subs})
+				m.mux.review.rows = append(m.mux.review.rows, muxRow{
+					job: &mux.Job{}, name: folder + video, ep: fmt.Sprintf("S01 NCED%d", i), off: true,
+					from:   []muxFrom{{muxVideo, "Extras/" + video}, {muxSubs, "[Judas] Dr. Stone (Seasons 1-2) [BD 1080p]/[Judas] Dr. Stone S1/Extras/" + subs}},
+					tracks: "video HEVC 1080p · audio jpn Opus (of the video) · subtitle eng PGS", sync: "−1.01 s",
+				})
+			}
+			for _, i := range []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 7, 6, 5, 4, 3, 2, 1, 0} {
+				m.mux.cur = i
+				view := screen(m)
+				assertFits(t, view, 42, h, "mux review")
+				var row []string
+				for _, l := range strings.Split(view, "\n") {
+					if _, l, ok := strings.Cut(l, "┃ "); ok {
+						row = append(row, strings.TrimSpace(strings.TrimRight(l, " │▌")))
+					}
+				}
+				all := strings.ReplaceAll(strings.Join(row, ""), " ", "")
+				for name, times := range map[string]int{names[i][0]: 2, names[i][1]: 1} {
+					if n := strings.Count(all, strings.ReplaceAll(name, " ", "")); n != times {
+						t.Fatalf("%d rows: %q is there %d times in row %d, want %d:\n%s", h, name, n, i, times, view)
+					}
+				}
+				for _, whole := range []string{"= video HEVC 1080p", "audio jpn Opus (of the video)", "subtitle eng PGS", muxFrom{role: muxVideo}.label() + "Extras/"} {
+					if !slices.Contains(row, whole) {
+						t.Fatalf("%d rows: no line with %q alone in row %d:\n%s", h, whole, i, view)
+					}
+				}
+				if !strings.Contains(view, "S1/Extras/") || !strings.Contains(view, "−1.01 s") {
+					t.Fatalf("%d rows: row %d lacks its folder or its sync:\n%s", h, i, view)
+				}
+			}
+		}
+	})
+}
+
+func TestWrapPartsKeepsThemWhole(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		w    int
+		want string
+	}{
+		{"video HEVC 1080p · audio jpn Opus", 40, "video HEVC 1080p · audio jpn Opus"},
+		{"video HEVC 1080p · audio jpn Opus", 32, "video HEVC 1080p|audio jpn Opus"},
+		{"a b · c d · e f", 9, "a b · c d|e f"},
+		{"audio jpn Opus (of the video) · x", 16, "audio jpn Opus|(of the video)|x"},
+		{"alone", 9, "alone"}, {"", 9, ""},
+	} {
+		if got := strings.Join(wrapParts(c.in, c.w), "|"); got != c.want {
+			t.Errorf("wrapParts(%q, %d) = %q, want %q", c.in, c.w, got, c.want)
+		}
 	}
 }
 

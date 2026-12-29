@@ -916,13 +916,13 @@ func TestMuxReviewMeasuresTheSync(t *testing.T) {
 	if len(v.chosen()) != 3 {
 		t.Error("the episode that can't be put in step can't be marked")
 	}
-	if view := screen(m); !strings.Contains(view, "changes between 00:") {
+	if view := flat(m); !strings.Contains(view, "changes between 00:") {
 		t.Errorf("the reason isn't shown:\n%s", view)
 	}
 
 	// Matched by hand, it is left out again once the check finds that.
 	keys(m, "m", "g", "enter", "m", "end", "enter")
-	if r := m.mux.review.rows[2]; !r.unread || r.off || r.from[1] != "audio: Dub - 03.mkv" {
+	if r := m.mux.review.rows[2]; !r.unread || r.off || r.from[1].String() != "audio: Dub - 03.mkv" {
 		t.Fatalf("by hand: %+v", r)
 	}
 	checked(t, m, keys(m, "enter"))

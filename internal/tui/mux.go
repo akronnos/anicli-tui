@@ -905,7 +905,7 @@ type muxRow struct {
 	name   string
 	ep     string // "S01E05", shown first: narrow screens cut the name
 	reason string // why it is left out or can't be merged
-	from   []string
+	from   []muxFrom
 	tracks string
 	sync   string // delays measured from the audio
 	notes  []string
@@ -917,6 +917,25 @@ type muxRow struct {
 }
 
 func (r *muxRow) usable() bool { return r.job != nil && r.reason == "" }
+
+// muxFrom is a file that an episode is merged from.
+type muxFrom struct {
+	role muxRole
+	file string
+}
+
+func (f muxFrom) String() string { return f.label() + f.file }
+
+// label is what the file is taken for, as said before its name.
+func (f muxFrom) label() string {
+	switch f.role {
+	case muxAudio:
+		return i18n.F("audio: %s", "")
+	case muxSubs:
+		return i18n.F("subtitles: %s", "")
+	}
+	return i18n.F("video: %s", "")
+}
 
 type muxPlanView struct {
 	rows     []muxRow
@@ -1057,12 +1076,12 @@ func (v *muxPlanView) setRows(plan *mux.Plan, req muxRequest) {
 	}
 	for i, p := range plan.Pairs() {
 		j := plan.Jobs[i]
-		r := muxRow{job: j, id: j.ID(), file: p.Video, unread: !j.Checked(), byHand: plan.ByHand(j.ID()), name: p.Rel, ep: p.Episode, tracks: j.Tracks(), sync: j.Sync(), notes: j.Notes(), off: isOff(j), from: []string{i18n.F("video: %s", p.Video)}}
+		r := muxRow{job: j, id: j.ID(), file: p.Video, unread: !j.Checked(), byHand: plan.ByHand(j.ID()), name: p.Rel, ep: p.Episode, tracks: j.Tracks(), sync: j.Sync(), notes: j.Notes(), off: isOff(j), from: []muxFrom{{muxVideo, p.Video}}}
 		for _, a := range p.Audio {
-			r.from = append(r.from, i18n.F("audio: %s", a))
+			r.from = append(r.from, muxFrom{muxAudio, a})
 		}
 		for _, sub := range p.Subs {
-			r.from = append(r.from, i18n.F("subtitles: %s", sub))
+			r.from = append(r.from, muxFrom{muxSubs, sub})
 		}
 		if j.Err != nil {
 			r.reason = j.Err.Error()
@@ -2196,38 +2215,63 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 			continue
 		}
 
+		// The marks and labels are in a column of their own, and the names of
+		// the files whole after it: their ends tell which episodes they are.
 		keep.first = len(lines)
-		block := func(st lipgloss.Style, indent, text string, maxLines int) {
-			for li, l := range strings.Split(wrapWords(text, rowW-len(indent)), "\n") {
-				if maxLines > 0 && li >= maxLines {
-					break
+		textW := rowW - 2
+		row := func(text string) {
+			lines = append(lines, tapRow(i, " ")+styleAccent.Render("┃ ")+styleRowFocused.Width(rowW).Render(text))
+		}
+		block := func(st lipgloss.Style, mark string, text []string) {
+			st = st.Background(colorHighlight)
+			for li, l := range text {
+				if li > 0 || mark == "" {
+					mark = " "
 				}
-				lines = append(lines, tapRow(i, " ")+styleAccent.Render("┃ ")+st.Background(colorHighlight).Width(rowW).Render(indent+l))
+				row(st.Render(mark + " " + l))
 			}
 		}
-		block(styleRowFocused, "", mark+" "+r.name, 4)
+		prose := func(text string, maxLines int) []string {
+			return capLines(strings.Split(wrapWords(text, textW), "\n"), maxLines, textW)
+		}
+		dir, name := path.Split(r.name)
+		if ansi.StringWidth(r.name) <= textW {
+			dir, name = "", r.name
+		}
+		block(styleRowFocused, mark, wrapName(name, textW))
+		if dir != "" {
+			block(styleMuted, "", []string{truncLeft(dir, textW)})
+		}
 		for _, f := range r.from {
-			block(styleRowFocusedMuted, "  ", f, 2)
+			label, text := f.label(), styleRowNormal.Background(colorHighlight)
+			room := rowW - ansi.StringWidth(label)
+			if ansi.StringWidth(f.file) <= room {
+				row(styleRowFocusedMuted.Render(label) + text.Render(f.file))
+				continue
+			}
+			dir, name := path.Split(f.file)
+			row(styleRowFocusedMuted.Render(label) + styleMuted.Background(colorHighlight).Render(truncLeft(dir, room)))
+			block(text, "", wrapName(name, textW))
 		}
 		switch {
 		case r.reason != "":
-			block(styleRed, "  ", r.reason, 6)
+			block(styleRed, "", prose(r.reason, 12))
 			if r.job == nil {
-				block(styleRowFocusedMuted, "  ", i18n.T("m matches it by hand"), 2)
+				block(styleRowFocusedMuted, "", prose(i18n.T("m matches it by hand"), 2))
 			}
 		case r.unread:
-			block(styleAmber, "  ", i18n.T("matched by hand, still to be checked"), 2)
+			block(styleAmber, "", prose(i18n.T("matched by hand, still to be checked"), 2))
 		default:
-			block(styleRowNormal, "  ", "= "+r.tracks, 12)
+			block(styleRowNormal, "=", capLines(wrapParts(r.tracks, textW), 12, textW))
 			if r.byHand {
-				block(styleRowFocusedMuted, "  ", i18n.T("matched by hand"), 1)
+				block(styleRowFocusedMuted, "", prose(i18n.T("matched by hand"), 1))
 			}
 			if r.sync != "" {
-				block(styleRowFocusedMuted, "  ", i18n.F("≈ sync by the audio: %s", r.sync), 3)
+				block(styleRowFocusedMuted, "≈", prose(i18n.F("sync by the audio: %s", r.sync), 6))
 			}
 		}
 		for _, n := range r.notes {
-			block(styleAmber, "  ", "⚠ "+n, 8)
+			block(styleAmber, "⚠", prose(n, 8))
 		}
 		if r.exists {
 			what := i18n.T("exists already: will be skipped")
@@ -2237,10 +2281,10 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 			case len(r.old) > 0:
 				what = i18n.T("exists already: only the old version is taken out")
 			}
-			block(styleAmber, "  ", what, 2)
+			block(styleAmber, "", prose(what, 2))
 		}
 		for _, e := range r.old {
-			block(styleAmber, "  ", "↻ "+i18n.F("in place of %s", path.Base(e.Path)), 3)
+			block(styleAmber, "↻", wrapName(i18n.F("in place of %s", path.Base(e.Path)), textW))
 		}
 		keep.last = len(lines) - 1
 	}

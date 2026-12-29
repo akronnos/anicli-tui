@@ -58,7 +58,7 @@ func rowsOf(m *Model) []string {
 		case r.job == nil:
 			s = "- " + s
 		case len(r.from) > 1:
-			s += " > " + strings.TrimPrefix(r.from[1], "subtitles: ")
+			s += " > " + r.from[1].file
 		}
 		if r.unread {
 			s += " ?"

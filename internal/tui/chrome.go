@@ -974,8 +974,8 @@ func (m *Model) renderListModal(w, h, boxW int, title string, bodyLines []string
 	case keep.first < 0:
 	case keep.top && keep.last < availBody:
 		m.modalScroll = 0
-	case keep.first < m.modalScroll:
-		m.modalScroll = keep.first - 1
+	case keep.first < m.modalScroll: // with the line above it, if there is room for that too
+		m.modalScroll = max(keep.first-1, min(keep.last+2-availBody, keep.first))
 	case keep.last+1 >= m.modalScroll+availBody: // its start, if there is no room for all
 		m.modalScroll = min(keep.last+2-availBody, keep.first)
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"path"
 	"slices"
-	"strings"
 	"sync/atomic"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -208,7 +207,11 @@ func (m *Model) viewMuxMatch(w, h, boxW, innerW int) string {
 	if !l.video {
 		ask = i18n.T("Which episode is this file of?")
 	}
-	lines := append(wrapped(styleCyan, l.name, innerW, 4), wrapped(styleDim, ask, innerW, 0)...)
+	var lines []string
+	for _, line := range capLines(wrapName(l.name, innerW), 4, innerW) {
+		lines = append(lines, styleCyan.Render(line))
+	}
+	lines = append(lines, wrapped(styleDim, ask, innerW, 0)...)
 	apart := slices.ContainsFunc(l.list, func(c mux.Candidate) bool { return c.Kinds != l.list[0].Kinds })
 	kinds := func(c mux.Candidate) string {
 		switch {
@@ -247,7 +250,7 @@ func (m *Model) viewMuxMatch(w, h, boxW, innerW int) string {
 		keep.first = len(lines)
 		rowW := max(10, innerW-2)
 		block := func(st lipgloss.Style, text string) {
-			for _, line := range strings.Split(wrapWords(text, rowW), "\n") {
+			for _, line := range wrapName(text, rowW) {
 				lines = append(lines, tapRow(i, "enter")+styleAccent.Render("┃ ")+st.Background(colorHighlight).Width(rowW).Render(line))
 			}
 		}

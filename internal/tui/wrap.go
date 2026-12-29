@@ -122,6 +122,27 @@ func wrapName(s string, w int) []string {
 	return out
 }
 
+// wrapParts breaks a text whose parts have a " · " between them into lines of at
+// most w columns, after one of those: only a part longer than a line is broken.
+func wrapParts(s string, w int) []string {
+	const sep = " · "
+	var out []string
+	line := ""
+	for part := range strings.SplitSeq(s, sep) {
+		if line != "" && ansi.StringWidth(line+sep+part) <= w {
+			line += sep + part
+			continue
+		}
+		if line != "" {
+			out = append(out, line)
+		}
+		broken := strings.Split(wrapWords(part, w), "\n")
+		out = append(out, broken[:len(broken)-1]...)
+		line = broken[len(broken)-1]
+	}
+	return append(out, line)
+}
+
 // folderLines tells in at most two lines which folder a list is of. If there is
 // no room for all of its path, the folders it is in give way to its own name.
 func folderLines(dir string, w int) []string { return pathLines("◂ ", "/"+dir, w) }
