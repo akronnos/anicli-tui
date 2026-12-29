@@ -123,6 +123,7 @@ type Plan struct {
 	choice   Choice
 	ost      ost
 	old      outdated     // of the container it goes to (upgrade.go)
+	replaced []Replaced   // once it was sent
 	reads    atomic.Int32 // Anitsu/World Cloud files an episode reads side by side
 	merging  atomic.Bool  // begun, as a transfer: its sources stand back for players
 }

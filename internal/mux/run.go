@@ -417,6 +417,8 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 	}
 	var uploaded *archive.ArchiveIndex
 	var older []crypto.TarEntryMeta
+	var old map[*Job][]crypto.TarEntryMeta
+	made := make(map[*Job]crypto.TarEntryMeta)
 	switch {
 	case container == nil:
 		if opts.OnNew != nil {
@@ -432,7 +434,8 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 		}
 		uploaded = c.Index
 		if opts.IfExists == archive.IfExistsUpgrade {
-			old, warning := p.Outdated(ctx, uploaded)
+			var warning string
+			old, warning = p.Outdated(ctx, uploaded)
 			older = p.giveWay(old)
 			if warning != "" {
 				tracker.Warn(warning)
@@ -466,6 +469,11 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 				present++
 				p.finish(j, tracker, "skipped", "")
 				tracker.RenameFile(j.Rel, earlier)
+				for _, e := range uploaded.Entries {
+					if e.Path == earlier {
+						made[j] = e
+					}
+				}
 				continue
 			}
 		}
@@ -500,10 +508,16 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 		p.finish(j, tracker, "ok", "")
 		tracker.RenameFile(j.Rel, rel)
 		items = append(items, it)
+		made[j] = crypto.TarEntryMeta{Path: rel, Size: it.Size}
 		batch.Made(it.Size)
 	}
 	tracker.Caution("")
 	plan.Items = items
+	done := func() {
+		if opts.IfExists == archive.IfExistsUpgrade {
+			p.noteReplaced(made, old)
+		}
+	}
 	if len(items) == 0 && len(p.SongsToSend(uploaded)) == 0 {
 		res := transfer.StreamResult{
 			RemoteTarget:  container.RemotePath,
@@ -515,6 +529,7 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 		taken := archive.TakeOut(ctx, *container, older, opts.StreamOptions, &res)
 		res.Duration = time.Since(started)
 		tracker.SetStage(transfer.StageDone, i18n.F("Nothing to send: %s already has the %d episode(s)", container.Name, present)+taken)
+		done()
 		return res, nil
 	}
 	if container != nil {
@@ -530,6 +545,9 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 		res, err = archive.Upload(ctx, p.opts.Resolve.Client, plan, opts.StreamOptions, opts.IfExists)
 	}
 	res.Duration = time.Since(started)
+	if err == nil {
+		done()
+	}
 	if present > 0 && err == nil {
 		res.FilesPresent += present
 		archive.ReportAdded(res, tracker)

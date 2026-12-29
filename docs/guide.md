@@ -305,6 +305,10 @@ ANICLI_PASSWORD="your-password" ./anicli stream "Animes/Letra R/Re-Zero"
 ./anicli remote edit Frieren.tar.enc --move "*NCOP* => Frieren/Extras/" --delete "Frieren/Samples" --dry-run
 ./anicli remote edit Frieren.tar.enc --undo                     # takes back the last change
 
+# Delete containers, with all their parts: it says what is nowhere else, and asks
+./anicli remote delete Frieren.tar.enc --dry-run
+./anicli remote delete "gdrive2:Animes/Frieren.tar.enc"
+
 # List, peek, get covers/OST and restore .tar.enc files of the remote
 ./anicli remote ls
 ./anicli remote peek Re-Zero.tar.enc
@@ -628,6 +632,10 @@ The **Upgrades** section of `D`, or `anicli backup upgrades`, shows the seasons 
   - **Before it starts**: the check says how many old versions go and how large they are (`↻`), and the episode in focus says which. Episodes that you take out with `Space` leave theirs alone. In the CLI, `--dry-run` lists them, if it has the password without asking for it (saved, in `ANICLI_PASSWORD` or with `--ask-password`).
   - **Changing your mind**: the old ones are only taken out after the new ones arrived and were checked, and they stay on the remote until the container is [joined](#joining-into-a-single-file). Until then `Z` in the container's contents, or `anicli remote edit <container> --undo`, brings them [back](#moving-and-deleting-inside-a-container). Joining is what frees their space.
   - **If it can't be done**, such as when the connection drops after the upload, both versions are there and a warning says so. The same merge again sends nothing and takes the old ones out. That also goes for a container where an earlier version of aniCLI left both.
+  - <a id="the-old-version-elsewhere"></a>**If the old version is in another container too**, on any remote of the backup, the merge leaves it alone and says where it is when it ends. In `8 Transfers`, `Enter` on the merge opens the window that [deletes](#deleting) it, which asks first. If that container has something else that would be lost with it, nothing is offered: `Enter` goes to it in `6 Remote`, where you can [delete only the old files](#moving-and-deleting-inside-a-container). In the CLI, the last lines say where it is and give the command that deletes it.
+    - Only what the merge took out, or was made from, counts as the old version. Other releases of the same season show in `D`. Nor are the tracks compared: if the old one has a dub that you left out of the merge, it goes with it.
+    - It needs a backup that was read before (`D`, or `anicli backup`), of which only what is new is read then.
+    - What took the place of what is kept in `replaced.json`, in aniCLI's data folder, by the names and sizes of the files. So `D` and the windows that delete know that a `10.5` is stored as `S00E01`, for example. It isn't synced between devices.
   - **To keep both**, choose `add`. `replace` replaces the whole container, with all it has.
   - **If the container has another name**, the check says which one has the anime, and `c` [sends the merge there](#there-under-another-name).
 - **OST**: with *Include the OST* in the window, or `--ost`, the soundtrack of the anime goes along too, in `<Anime>/OST` or in that of the season, as in [`download`](#features). It comes from Anitsu, wherever the episodes come from, so it needs a login there. *Include the OST* begins as in the settings (`include_ost`, off at first).
@@ -784,6 +792,7 @@ A container damaged on its way would open normally, and the damage would only sh
 
 - **Before asking**, the window shows what goes away and what is lost. `✗` is what is nowhere else in the backup, `✓` is what is still there (and where), and `!` is what you may miss, such as openings and songs. With several marked, they are considered all together: two copies don't vouch for each other. The copies it relies on are checked on the remote at that moment, as another device may have deleted one.
 - **On Google Drive**, it goes to the trash: for 30 days you can [restore it](#trash), but until then it still takes space. `t` changes to deleting for good, which frees the space right away. Other services may have no trash, and the window says so. `crypt` and `alias` remotes on top of Drive use its trash too.
+- **In the command line**, `anicli remote delete` does it for containers, not for folders. It says the same as the window and asks. `--dry-run` only says it, `--yes` doesn't ask, and `--no-trash` deletes for good.
 - **On the device** there is no trash. The window compares the videos with the backup, so that you know whether they are stored.
 - **What it doesn't delete**: the backup's folder, the downloads folder, your home folder, aniCLI's own folders, mounted disks and any folder with one of these inside. Nor does it delete what a transfer or the player is using, or what changed after the window opened.
 - **What it warns of**: that the library opened it a short while ago (someone may be watching on the phone), that the transfer queue still needs it and, on the device, that it is outside the downloads folder.

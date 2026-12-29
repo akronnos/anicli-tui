@@ -32,8 +32,9 @@ Suggested next: **78** and **123**, both small, then **99**.
 
 - **112 · Choose the format of the OST in the window.** The windows say in what format the OST comes, but only `9 Settings` and `--ost-format` change it.
 - **125 · Two versions in one container.** **Repeated** compares containers with each other, so an episode that one of them has twice isn't listed there. It could show them, and take the worse ones out without merging again.
-- **126 · Free the old copies after an upgrade.** Once a season was upgraded, its old version often stays in a container of another remote. The end of the merge could say where, and offer to delete it.
 - **127 · The space in a merge's `--dry-run`.** It counts every episode, also those that the container has already, and may say that a merge doesn't fit when nothing would be merged. The merge itself counts right.
+- **128 · What the old version has and the new one doesn't.** When an old copy is deleted after a merge, or takes second place in `D`, nobody compares the tracks: a dub or subtitles that only it has would go unnoticed. The window that deletes could say so.
+- **129 · Know on every device what a merge replaced.** It is kept only where the merge ran, so another device may still warn that an old copy has an episode that is nowhere else. The sync could take it along.
 - **115 · Take out of a container what it has twice.** Those sent before a format was chosen for the OST have albums as FLAC and as MP3, or two MP3 versions, some of them over a GB of it. The contents of a container could mark what isn't needed, to delete it from there.
 
 ## Restores and queue
@@ -164,3 +165,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **119** Compare sources: the video of a merge comes from two torrents, one with the episodes and one with the OVA, and an OVA goes with the one that another release calls `10.5`
 - **122** what is marked of several anime goes to one container for each, with its seasons and episodes together; the same for lists, where "replace" kept only the last season and "skip" left it out
 - **124** a merge takes the place of the old episodes also when a release is named with dots (`Elfen.Lied.S01E05…`) or is made from a copy on another remote, and Upgrades no longer lists what was upgraded that way
+- **126** a merge says which other containers still have the old version, and `Enter` on it offers to delete those that have nothing else; `anicli remote delete`

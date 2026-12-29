@@ -304,6 +304,7 @@ func (inv *Inventory) After(gone, doubt []string) []Fate {
 		}
 		return to
 	}
+	instead := inv.replacements(stays)
 	out := make([]Fate, len(gone))
 	for i, target := range gone {
 		f := &out[i]
@@ -348,6 +349,9 @@ func (inv *Inventory) After(gone, doubt []string) []Fate {
 					}
 				}
 				if len(ts) == 0 {
+					_, ts = instead(x)
+				}
+				if len(ts) == 0 {
 					f.Extras++
 				} else {
 					f.Kept++
@@ -366,11 +370,22 @@ func (inv *Inventory) After(gone, doubt []string) []Fate {
 			if !same {
 				copied = false
 				sf.In = nil
+				nums := numberOfEach(s.files)
 				for j, e := range s.has(g) {
-					if len(rest[e]) == 0 {
+					ts := rest[e]
+					for n := 0; n < len(nums) && len(ts) == 0; n++ {
+						if nums[n] != s.Episodes[j] {
+							continue
+						}
+						var now video
+						if now, ts = instead(s.files[n]); len(ts) > 0 && other == nil {
+							other = inv.shareWith(now, ts[0]) // it goes by another season there
+						}
+					}
+					if len(ts) == 0 {
 						sf.Lost = append(sf.Lost, s.Episodes[j])
 					}
-					sf.In = add(sf.In, rest[e]...)
+					sf.In = add(sf.In, ts...)
 				}
 				if len(sf.In) > 0 {
 					sf.Other = other

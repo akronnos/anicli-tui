@@ -10,6 +10,7 @@ import (
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/player"
+	"anicli-tui/internal/transfer"
 )
 
 // An upload with archive.IfExistsUpgrade adds the merged episodes to the
@@ -94,6 +95,45 @@ func (j *Job) sourcesIn(idx *archive.ArchiveIndex) (out []crypto.TarEntryMeta) {
 		}
 	}
 	return out
+}
+
+// Replaced is a video of the backup and the merged one that took its place, by
+// their paths and sizes.
+type Replaced struct{ Old, New crypto.TarEntryMeta }
+
+// Replaced tells what the episodes took the place of, once Stream has ended well
+// with archive.IfExistsUpgrade: what it took out of the container that they went to,
+// and what they are made from in others, which it leaves there.
+func (p *Plan) Replaced() []Replaced { return p.replaced }
+
+// noteReplaced works that out. made is what each job became in the container, and
+// old what it took the place of there.
+func (p *Plan) noteReplaced(made map[*Job]crypto.TarEntryMeta, old map[*Job][]crypto.TarEntryMeta) {
+	p.replaced = nil
+	type video struct {
+		name string
+		size int64
+	}
+	of := func(e crypto.TarEntryMeta) video { return video{strings.ToLower(path.Base(e.Path)), e.Size} }
+	for _, j := range p.Jobs {
+		now, ok := made[j]
+		if !ok {
+			continue
+		}
+		was := slices.Clone(old[j])
+		for _, f := range j.reads() {
+			if f.item.Source == player.SourceArchive {
+				was = append(was, crypto.TarEntryMeta{Path: f.item.Path, Size: f.item.Size})
+			}
+		}
+		seen := map[video]bool{of(now): true}
+		for _, e := range was {
+			if !seen[of(e)] && transfer.IsVideoFile(e.Path) {
+				seen[of(e)] = true
+				p.replaced = append(p.replaced, Replaced{e, now})
+			}
+		}
+	}
 }
 
 // UploadedAs returns the path of an earlier result of the job in a

@@ -41,6 +41,8 @@ type backupState struct {
 	catalogs int // counts changes of the catalog
 	version  int // counts readings of the backup
 
+	recalled bool // what was read of it before was asked for, for a merge
+
 	asking bool // AniList is being asked while containers are read
 	asked  time.Time
 
@@ -328,6 +330,7 @@ func (m *Model) refreshBackup() {
 	b.marks = b.inv.Report(list, backupSeen)
 	b.rep = b.inv.Report(list, backupStatuses[b.status].want)
 	m.seeSecond()
+	m.seeLeftovers()
 	if !b.picked {
 		b.section = b.first()
 	}
@@ -384,8 +387,13 @@ func (m *Model) backupMatched() []mal.MatchedAnime {
 // backupTick reads the backup again after something was sent to it, if the
 // user has looked at it before.
 func (m *Model) backupTick() tea.Cmd {
-	if b := &m.backup; b.inv != nil && b.feed == nil && m.uploadsDone.Load() != b.uploads {
+	b := &m.backup
+	if b.inv != nil && b.feed == nil && m.uploadsDone.Load() != b.uploads {
 		return m.startBackupScan()
+	}
+	if b.inv == nil && b.feed == nil && !b.recalled && m.seeksLeftovers() { // no catalog came
+		b.recalled = true
+		return m.cmdSortBackup(false)
 	}
 	return m.cmdUpgrades()
 }

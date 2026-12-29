@@ -371,6 +371,8 @@ func (m *Model) retryJob(old *TransferJob, manual bool) {
 // is slow. Called with jobsMu held.
 func (m *Model) jobNote(j *TransferJob, now time.Time) string {
 	switch {
+	case j.Done && len(j.old) > 0:
+		return leftoverNote(j.old)
 	case j.Running && !j.Done && !j.Tracker.IsPaused() && traffic.StandingBack():
 		return i18n.T("Slowly: the player waits for data")
 	case j.saved == nil || j.Running:

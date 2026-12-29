@@ -121,12 +121,15 @@ type TransferJob struct {
 	// Kept in the queue file, so it survives closing (nil: not kept). The
 	// fields below change under jobsMu.
 	saved    *queue.Job
-	uses     []string  // the targets it reads, when saved doesn't have them
-	password string    // the containers' password it runs with; never kept
-	srcPass  string    // its sources' password
-	retryAt  time.Time // when it is tried again by itself (zero: not)
-	left     bool      // left unfinished by an aniCLI before: runs when asked
-	err      error     // how its last run ended (set by the runner)
+	uses     []string          // the targets it reads, when saved doesn't have them
+	password string            // the containers' password it runs with; never kept
+	srcPass  string            // its sources' password
+	retryAt  time.Time         // when it is tried again by itself (zero: not)
+	left     bool              // left unfinished by an aniCLI before: runs when asked
+	err      error             // how its last run ended (set by the runner)
+	replaced []mux.Replaced    // what a merge took the place of
+	old      []backup.Leftover // the containers that still have it (leftovers.go)
+	oldTold  bool
 	meter    tally.Meter
 }
 
@@ -3150,7 +3153,9 @@ func (m *Model) handleTransfersKey(key string) (tea.Model, tea.Cmd) {
 			m.play.returnModal = ModalNone
 			m.modalScroll = 0
 			m.modal = ModalPlay
+			return m, nil
 		}
+		return m, m.openLeftovers(j)
 	case "p", " ":
 		m.jobsMu.Lock()
 		if m.transfCur < len(m.jobs) {

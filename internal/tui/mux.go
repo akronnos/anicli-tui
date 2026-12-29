@@ -1204,6 +1204,9 @@ func (m *Model) startMux() {
 		if uerr := hold.use(func() { err = runMux(ctx, hold.plan, req, j.Tracker) }); uerr != nil {
 			err = uerr
 		}
+		if err == nil && req.stream {
+			m.noteReplaced(j, hold.plan.Replaced())
+		}
 		if err != nil {
 			if st := j.Tracker.Snapshot().Stage; st != transfer.StageError && st != transfer.StageCancelled {
 				j.Tracker.SetError(err)

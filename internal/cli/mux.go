@@ -815,6 +815,7 @@ version in it, and all else in there stays (--if-exists). --dry-run tells which 
 				return err
 			}
 			printUpload(res)
+			tellLeftovers(ctx, os.Stdout, os.Stderr, settings, send.Password, plan.Replaced())
 			gotReleases(os.Stdout, slices.Concat(flags.video, flags.audio, flags.subs))
 			return nil
 		},

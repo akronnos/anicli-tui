@@ -136,6 +136,13 @@ func TestStreamInPlaceOfTheSources(t *testing.T) {
 	if len(asked) != 2 {
 		t.Errorf("looked again for what the check had told: %q", asked)
 	}
+	const made = " > [Me] [New] Show - S01E01.mkv"
+	if got := replacedIn(p); !slices.Equal(got, []string{"[Old] Show - S01E01.mkv" + made, "Show - S01E01 (TV).mkv" + made}) {
+		t.Errorf("it says that it took the place of %q", got)
+	}
+	if r := p.Replaced()[0]; r.Old.Size != int64(len(data)) || r.New.Size != sizesIn(t, container)[r.New.Path] {
+		t.Errorf("of other files: %+v", r)
+	}
 	if snap := to.Tracker.Snapshot(); !strings.HasPrefix(snap.Message, "1 file(s) added to Show.tar.enc; 2 older version(s) taken out, and joining it frees ") || !slices.Contains(snap.Warnings, "it may not be all") {
 		t.Errorf("said %q, %q", snap.Message, snap.Warnings)
 	}
@@ -148,8 +155,9 @@ func TestStreamInPlaceOfTheSources(t *testing.T) {
 	opts.Audio.Targets = []string{"remote:" + container + "|Show/[Old] Show S1/[Old] Show - S01E02.mkv"}
 	opts.Video = []string{filepath.Join(better, "Show", "[New] Show S1", "[New] Show - S01E02.mkv")}
 	to.IfExists, to.Tracker, asked = archive.IfExistsAdd, nil, nil
-	if res, err = prepared(t, t.Context(), opts).Stream(t.Context(), to); err != nil || res.TakenOut != 0 || res.FilesCount != 1 {
-		t.Fatalf("%+v, %v", res, err)
+	p = prepared(t, t.Context(), opts)
+	if res, err = p.Stream(t.Context(), to); err != nil || res.TakenOut != 0 || res.FilesCount != 1 || p.Replaced() != nil {
+		t.Fatalf("%+v, %v, %v", res, err, p.Replaced())
 	}
 	if got := namesIn(t, container); len(got) != len(want)+1 || len(asked) > 0 {
 		t.Errorf("added to, it has %q", got)
@@ -195,9 +203,14 @@ func TestStreamInPlaceOfACopy(t *testing.T) {
 		t.Fatalf("added to, it has %q", got)
 	}
 	to.IfExists, to.Tracker = archive.IfExistsUpgrade, transfer.NewTracker("t", nil)
-	res, err := prepared(t, t.Context(), opts).Stream(t.Context(), to)
+	p := prepared(t, t.Context(), opts)
+	res, err := p.Stream(t.Context(), to)
 	if err != nil || !res.Skipped || res.FilesPresent != 1 || res.TakenOut != 1 {
 		t.Fatalf("again: %+v, %v", res, err)
+	}
+	const replaced = "Show - 10.5 [Old].mkv > Show.S00E01.1080p.BluRay.x265-Me.mkv"
+	if got := replacedIn(p); !slices.Equal(got, []string{replaced}) || p.Replaced()[0].New.Size != sizesIn(t, container)[p.Replaced()[0].New.Path] {
+		t.Errorf("again, it took the place of %+v", p.Replaced())
 	}
 	if got := namesIn(t, container); len(got) != 1 || strings.Contains(got[0], folder) {
 		t.Errorf("in the end it has %q", got)
@@ -205,6 +218,21 @@ func TestStreamInPlaceOfACopy(t *testing.T) {
 	if got := namesIn(t, elsewhere); len(got) != 1 || got[0] != "Show/"+old {
 		t.Errorf("the copy that it is made from has %q", got)
 	}
+	// In a container of its own there is nothing to take out, and the old one is
+	// where it was read from all the same.
+	to.RemoteDir, to.Tracker = t.TempDir(), nil
+	p = prepared(t, t.Context(), opts)
+	if res, err := p.Stream(t.Context(), to); err != nil || res.AddedTo != "" || !slices.Equal(replacedIn(p), []string{replaced}) {
+		t.Errorf("anew: %+v, %v, in the place of %q", res, err, replacedIn(p))
+	}
+}
+
+// replacedIn names what a merge says that it took the place of.
+func replacedIn(p *Plan) (out []string) {
+	for _, r := range p.Replaced() {
+		out = append(out, filepath.Base(r.Old.Path)+" > "+filepath.Base(r.New.Path))
+	}
+	return out
 }
 
 // An episode of the container that gets subtitles is no earlier result of that
@@ -235,5 +263,16 @@ func TestStreamOverASource(t *testing.T) {
 			t.Errorf("%s: it had %v, and has %v", how, before, after)
 		}
 		before = after
+	}
+}
+
+// Subtitles beside the old episode go with it, but only videos are looked for elsewhere.
+func TestOnlyVideosAreReplaced(t *testing.T) {
+	j := &Job{pair: pair{video: &file{item: player.Item{Source: player.SourceLocal}}}}
+	p := &Plan{Jobs: []*Job{j, {}}}
+	old, now := crypto.TarEntryMeta{Path: "Show/Show - 01.mkv", Size: 5}, crypto.TarEntryMeta{Path: "Show/Show S01E01.mkv", Size: 7}
+	p.noteReplaced(map[*Job]crypto.TarEntryMeta{j: now}, map[*Job][]crypto.TarEntryMeta{j: {old, {Path: "Show/Show - 01.ass", Size: 1}, now, old}})
+	if got := p.Replaced(); !slices.Equal(got, []Replaced{{old, now}}) {
+		t.Errorf("replaced %+v", got)
 	}
 }

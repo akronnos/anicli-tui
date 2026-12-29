@@ -235,6 +235,13 @@ func (m *Model) contextBinds() []keyBind {
 				kb("c", "c", i18n.T("Clear"), i18n.T("Clear the finished ones")),
 			}
 		}
+		if spare, others := m.leftoversOf(m.focusedJob()); spare+others > 0 {
+			open := kb("enter", "Enter", i18n.T("Delete the old version"), i18n.T("Delete the old version"))
+			if spare == 0 {
+				open = kb("enter", "Enter", i18n.T("Open the old version"), i18n.T("Open the old version"))
+			}
+			return []keyBind{open, kb("c", "c", i18n.T("Clear"), i18n.T("Clear the finished ones"))}
+		}
 		return []keyBind{
 			kb("p", "p", i18n.T("Pause"), i18n.T("Pause/resume the transfer")),
 			kb("r", "r", i18n.T("Again"), i18n.T("Try again what failed or was left from last time")),

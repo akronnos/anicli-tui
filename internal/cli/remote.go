@@ -27,7 +27,7 @@ func newRemoteCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "remote",
 		Aliases: []string{"backups", "archives"},
-		Short:   i18n.T("List, look into (peek), restore (all or a part), get extras for, edit, move and join .tar.enc files of the rclone remote"),
+		Short:   i18n.T("List, look into (peek), restore (all or a part), get extras for, edit, move, join and delete .tar.enc files of the rclone remote"),
 	}
 	cmd.AddCommand(
 		newRemoteLsCmd(),
@@ -37,6 +37,7 @@ func newRemoteCmd() *cobra.Command {
 		newRemoteEditCmd(),
 		newRemoteMoveCmd(),
 		newRemoteJoinCmd(),
+		newRemoteDeleteCmd(),
 	)
 	return cmd
 }

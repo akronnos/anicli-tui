@@ -6,10 +6,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/backup"
+	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/transfer"
 )
@@ -219,4 +222,162 @@ func TestRemoteEdit(t *testing.T) {
 	r.run("", "✓ 1 file(s) deleted in Show.tar.enc", "edit", "Show.tar.enc", "--delete", "*ep3*", "--yes")
 	r.run("", "is now a single file", "join", "Show.tar.enc")
 	r.run("nothing to undo", "", "edit", "Show.tar.enc", "--undo")
+}
+
+// inShow sends files of the anime Show to a container of a remote.
+func (r *remoteTest) inShow(remote, container string, files ...string) {
+	r.t.Helper()
+	dir := r.t.TempDir()
+	for _, name := range files {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(name), 0o644)); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	var tops []string
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		tops = append(tops, filepath.Join(dir, e.Name()))
+	}
+	plan, err := transfer.BuildLocalPlan(tops)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := archive.Upload(r.t.Context(), nil, plan, transfer.StreamOptions{RemoteDir: remote, ContainerName: container, Password: "secret", Flat: true}, archive.IfExistsAdd); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *remoteTest) gone(files ...string) {
+	r.t.Helper()
+	for _, p := range files {
+		if _, err := os.Stat(filepath.Join(r.root, filepath.FromSlash(p))); !os.IsNotExist(err) {
+			r.t.Errorf("%s is still there: %v", p, err)
+		}
+	}
+}
+
+func TestRemoteDelete(t *testing.T) {
+	r := newRemoteTest(t)
+	t.Setenv(config.EnvPasswordVar, "")
+	r.save(config.Settings{}, "account:Animes", "account2:Animes")
+	r.run("set ANICLI_PASSWORD", "", "delete", "One.tar.enc")
+	r.save(config.Settings{DefaultPassword: "secret"}, "account:Animes", "account2:Animes")
+	r.inShow("account:Animes", "One", "Show/[A] Show - 01.mkv", "Show/[A] Show - 02.mkv", "Show/[A] Show - 03.mkv")
+	r.inShow("account:Animes", "One", "Show/[A] Show - 04.mkv")
+	r.inShow("account2:Animes", "Two", "Show/[B] Show - 01.mkv", "Show/[B] Show - 02.mkv")
+	r.inShow("account2:Animes", "Same", "Show/[B] Show - 01.mkv", "Show/[B] Show - 02.mkv")
+	all := []string{"account/Animes/One.tar.enc", "account/Animes/One.part2.tar.enc", "account2/Animes/Two.tar.enc", "account2/Animes/Same.tar.enc", "account/Animes/mine.txt", "another/Animes/Out.tar.enc"}
+	for _, p := range all[4:] {
+		if err := os.WriteFile(filepath.Join(r.root, filepath.FromSlash(p)), []byte("mine"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	says := func(lines ...string) {
+		t.Helper()
+		for _, l := range lines {
+			if !strings.Contains(r.out.String(), l) {
+				t.Errorf("doesn't say %q: %s", l, r.out.String())
+			}
+		}
+	}
+
+	// What it doesn't delete, not even with --yes.
+	r.run("Three.tar.enc isn't there any more", "", "delete", "One.tar.enc", "account:Animes/Three.tar.enc", "--yes")
+	r.run("mine.txt isn't a .tar.enc container", "", "delete", "account:Animes/mine.txt", "--yes")
+	r.run("isn't a .tar.enc container", "", "delete", "another:Animes", "--yes")
+	r.has(all...)
+
+	r.run("", "Nothing was changed (--dry-run)", "delete", "account:Animes/One.tar.enc", "--dry-run", "--yes")
+	says("account:Animes/One.tar.enc (", "  + account:Animes/One.part2.tar.enc\n", "  ✗ Show (4 ep): you lose ep 3, 4\n", "  It can't be undone: it doesn't go to a trash.\n")
+	for _, r.in = range []string{"", "n\n", "\n"} {
+		r.run("", "Delete 1 container(s)? [y/N] ", "delete", "account2:Animes/Two.tar.enc")
+		says("  ✓ Identical in Same: Show (2 ep)\n", "Nothing was changed.")
+	}
+	// Two copies can't count on each other, but there is another version.
+	r.run("", "Delete 2 container(s)? [y/N] ", "delete", "account2:Animes/Two.tar.enc", "account2:Animes/Same.tar.enc", "account2:Animes/Two.tar.enc")
+	says("  ✓ Show (2 ep): another version stays in One: 4 ep")
+	r.run("", "It is outside the backup, so I don't know what is in it.", "delete", "another:Animes/Out.tar.enc")
+	r.has(all...)
+
+	r.in = "y\n"
+	r.run("", "✓ account2:Animes/Two.tar.enc deleted: ", "delete", "account2:Animes/Two.tar.enc")
+	r.gone("account2/Animes/Two.tar.enc")
+	if slices.ContainsFunc(backup.Known(), func(c backup.Container) bool { return strings.HasSuffix(c.Target, "/Two.tar.enc") }) {
+		t.Error("what was deleted still counts as being in the backup")
+	}
+	r.in = ""
+	r.run("", "✓ account:Animes/One.tar.enc deleted: ", "rm", "account:Animes/One.part2.tar.enc", "--yes") // a part is of its container
+	says("  ✗ Show (4 ep): you lose ep 3, 4\n")
+	r.gone(all[:2]...)
+	r.has(all[3:]...)
+}
+
+// After a merge, the command that it gives deletes the old version that is left in
+// another container, and nothing that isn't in the new one is said to be lost.
+func TestMuxTellsWhereTheOldVersionIs(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg isn't available")
+	}
+	r := newRemoteTest(t)
+	t.Setenv(config.EnvPasswordVar, "")
+	r.save(config.Settings{DefaultPassword: "secret", BaseURL: "http://127.0.0.1:1"}, "account:Animes", "account2:Animes")
+	archive.SetBackupRemotes([]string{"account:Animes", "account2:Animes"})           // as Execute does
+	entries := []catalog.Entry{{Name: "Show", Path: "Animes/Letra S", Title: "Show"}} // or they would be fetched
+	if err := errors.Join(catalog.SaveCache(entries), catalog.SaveWorldsubCache(entries)); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	show := filepath.Join(dir, "new", "Show")
+	video, source := filepath.Join(show, "Show.S00E01.1080p.BluRay.x265-New.mkv"), filepath.Join(dir, "old", "Show", "[Old] Show - 10.5.mkv")
+	if err := errors.Join(os.MkdirAll(show, 0o755), os.MkdirAll(filepath.Dir(source), 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{video, source} {
+		if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x36:r=5:d=1", "-f", "lavfi", "-i", "sine=d=1",
+			"-c:v", "libx264", "-preset", "ultrafast", "-c:a", "flac", "-metadata", "title="+filepath.Base(p), "-metadata:s:a:0", "language=por", p).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	plan, err := transfer.BuildLocalPlan([]string{filepath.Dir(source)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, to := range []transfer.StreamOptions{{RemoteDir: "account:Animes"}, {RemoteDir: "account2:Animes", ContainerName: "Old_Show", Flat: true}} {
+		to.Password = "secret"
+		if _, err := archive.Upload(t.Context(), nil, plan, to, archive.IfExistsAdd); err != nil {
+			t.Fatal(err)
+		}
+	}
+	merge := func(audio string) string {
+		t.Helper()
+		return printed(t, func() {
+			root := NewRootCmd(nil)
+			root.SetArgs([]string{"mux", "stream", "--video", "local:" + show, "--audio", audio, "--audio-lang", "por", "--audio-delay", "0", "--no-covers"})
+			if err := root.ExecuteContext(t.Context()); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	const other = "remote:account2:Animes/Old_Show.tar.enc|Show"
+	if said := merge(other); !strings.Contains(said, "1 older version(s) taken out") || strings.Contains(said, "The old version is still") {
+		t.Errorf("with a backup that was never read, it says %q", said)
+	}
+	if _, _, err := backup.Scan(t.Context(), backup.Options{Remote: "account:Animes", Password: "secret"}); err != nil {
+		t.Fatal(err)
+	}
+	const command = "To delete it: anicli remote delete \"account2:Animes/Old_Show.tar.enc\""
+	if said := merge(other); !strings.Contains(said, "Nothing to send") || !strings.Contains(said, "The old version is still in account2:Animes/Old_Show (") || !strings.Contains(said, command) {
+		t.Errorf("it says %q", said)
+	}
+	r.in = "y\n"
+	r.run("", "✓ Show - 10.5 (1 ep): another version stays in Letra S/Show: 1 extra · ", "delete", "account2:Animes/Old_Show.tar.enc")
+	if strings.Contains(r.out.String(), "✗") || strings.Contains(r.out.String(), "lose") {
+		t.Errorf("it is said to be lost: %s", r.out.String())
+	}
+	r.gone("account2/Animes/Old_Show.tar.enc")
+	r.has("account/Animes/Letra S/Show.tar.enc")
+	if said := merge("local:" + source); strings.Contains(said, "The old version is still") {
+		t.Errorf("once it is gone, it says %q", said)
+	}
 }

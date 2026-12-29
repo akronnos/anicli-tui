@@ -141,7 +141,10 @@ func (r Release) Summary() string { return r.describe() }
 func (s *Share) describe() string {
 	eps := strconv.Itoa(len(s.Episodes)) + " ep"
 	if n := len(s.extras); n > 0 {
-		eps += " + " + count(n, i18n.T("extra"), i18n.T("extras"))
+		extras := count(n, i18n.T("extra"), i18n.T("extras"))
+		if eps += " + " + extras; len(s.Episodes) == 0 { // an OVA by itself
+			eps = extras
+		}
 	}
 	parts := []string{eps, transfer.FormatBytes(s.Size)}
 	if s.Release != "" {
