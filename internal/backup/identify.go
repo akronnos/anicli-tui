@@ -70,14 +70,7 @@ type Inventory struct {
 // before.
 func Identify(ctx context.Context, cs []Container, entries []catalog.Entry, offline bool) *Inventory {
 	inv := &Inventory{Containers: cs}
-	by := make(map[string]catalog.Entry, len(entries))
-	for _, e := range entries {
-		if k := catalog.Normalize(e.Name); k != "" {
-			if _, dup := by[k]; !dup {
-				by[k] = e
-			}
-		}
-	}
+	by := byName(entries)
 	groups := make(map[string]*Group)
 	for _, c := range cs {
 		if c.Read {
@@ -117,6 +110,19 @@ func Identify(ctx context.Context, cs []Container, entries []catalog.Entry, offl
 		inv.merge(groups, g, key)
 	}
 	return inv
+}
+
+// byName are the anime by the names of their folders, as Normalize gives them.
+func byName(entries []catalog.Entry) map[string]catalog.Entry {
+	by := make(map[string]catalog.Entry, len(entries))
+	for _, e := range entries {
+		if k := catalog.Normalize(e.Name); k != "" {
+			if _, dup := by[k]; !dup {
+				by[k] = e
+			}
+		}
+	}
+	return by
 }
 
 // called is what the folder of a season that isn't known calls it, and the

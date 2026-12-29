@@ -95,6 +95,21 @@ func (p *ProgressRenderer) terminalWidth() int {
 	return 80
 }
 
+// Say prints a line at once, above the progress.
+func (p *ProgressRenderer) Say(line string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.above(line)
+}
+
+func (p *ProgressRenderer) above(line string) {
+	if p.lastRows > 0 {
+		fmt.Fprintf(p.out, "\r\x1b[%dA\x1b[J", p.lastRows)
+		p.lastRows = 0
+	}
+	fmt.Fprintln(p.out, line)
+}
+
 func (p *ProgressRenderer) Update(snap transfer.Snapshot) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -109,11 +124,7 @@ func (p *ProgressRenderer) Update(snap transfer.Snapshot) {
 
 	if snap.Caution != "" && !p.warned { // once: its numbers change all the time
 		p.warned = true
-		if p.lastRows > 0 {
-			fmt.Fprintf(p.out, "\r\x1b[%dA\x1b[J", p.lastRows)
-			p.lastRows = 0
-		}
-		fmt.Fprintln(p.out, i18n.F("Warning: %s", snap.Caution))
+		p.above(i18n.F("Warning: %s", snap.Caution))
 	}
 
 	w := p.terminalWidth()

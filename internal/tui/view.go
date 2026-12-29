@@ -1324,7 +1324,7 @@ func (m *Model) viewWindow(w, h int) string {
 				focusLine = len(lines) - 1
 			}
 		}
-		title, hint := "Stream .tar.enc", i18n.T("[Enter] Start · [Ctrl+L] Layout · [Esc]")
+		title, hint := "Stream .tar.enc", i18n.T(streamHint)
 		// What it would do stays on screen, whatever is in focus: the choices
 		// change it. If there is no room for all of it, that is told with the
 		// last of them.

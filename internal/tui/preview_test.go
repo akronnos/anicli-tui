@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -332,8 +333,11 @@ func TestUploadWindowOnNarrowScreens(t *testing.T) {
 			p.Changed, p.Lost = 2, 3
 		})
 		for name, seen := range map[string]queue.Preview{
-			"new":     {Uploads: []*archive.UploadPreview{ahead(12, 0, false)}},
-			"long":    {Uploads: []*archive.UploadPreview{long}},
+			"new":  {Uploads: []*archive.UploadPreview{ahead(12, 0, false)}},
+			"long": {Uploads: []*archive.UploadPreview{long}},
+			"home": {Uploads: []*archive.UploadPreview{with(ahead(12, 0, false), func(p *archive.UploadPreview) { p.Homes = []archive.Home{home("Re_Zero_Directors_Cut[SOURCE]", "")} })}},
+			"home, no room": {Uploads: []*archive.UploadPreview{with(ahead(12, 0, false), func(p *archive.UploadPreview) { p.Homes = []archive.Home{home("Abbr", "")} })},
+				NoRoom: map[archive.IfExists]string{archive.IfExistsAdd: "on bk: the upload has 12.0 GiB, and there are 5 B free; emptying its trash (1.0 TiB) is enough, or make room on it, or send to another remote"}},
 			"no room": {Uploads: []*archive.UploadPreview{long}, NoRoom: map[archive.IfExists]string{archive.IfExistsAdd: "on bk: the upload has 7.0 GiB, and there are 5 B free; emptying its trash (1.0 TiB) is enough, or make room on it, or send to another remote"}},
 		} {
 			for _, size := range [][2]int{{36, 14}, {36, 20}, {42, 21}, {42, 37}, {100, 30}} {
@@ -354,9 +358,11 @@ func TestUploadWindowOnNarrowScreens(t *testing.T) {
 						t.Errorf("%s at %v: row %d is out of sight\n%s", name, size, focus, screen(m))
 					}
 					for _, want := range map[string][]string{
-						"new":     {"New container on bk:", "All 12 files go, 12.0 GiB"},
-						"long":    {"Exists already on bk:", "7 of 24 files go, 7.0 GiB"},
-						"no room": {"Exists already on bk:", "7 of 24 files go, 7.0 GiB", "✗ Doesn't fit"},
+						"new":           {"New container on bk:", "All 12 files go, 12.0 GiB"},
+						"long":          {"Exists already on bk:", "7 of 24 files go, 7.0 GiB"},
+						"home":          {"All 12 files go, 12.0 GiB", "Re_Zero_Directors_", "Ctrl+T Send there"},
+						"home, no room": {"All 12 files go, 12.0 GiB", "Abbr", "Ctrl+T Send there", "✗ Doesn't fit"},
+						"no room":       {"Exists already on bk:", "7 of 24 files go, 7.0 GiB", "✗ Doesn't fit"},
 					}[name] {
 						if size[1] >= 20 && inEnglish() && !strings.Contains(v, want) {
 							t.Errorf("%s at %v, row %d: want %q in\n%s", name, size, focus, want, screen(m))
@@ -385,6 +391,187 @@ func TestUploadWindowOnNarrowScreens(t *testing.T) {
 			}
 		}
 	})
+}
+
+// The less room there is, the less it says: the name goes first, and the offer of
+// another container only when nothing but the numbers fits.
+func TestPreviewTextFitsTheRoom(t *testing.T) {
+	text := previewText{
+		is: []string{"is", "is"}, name: []string{"name"}, does: []string{"does"}, why: []string{"why", "why", "why"}, short: []string{"short"},
+		home: []string{"home", "home", "home", "home"}, homeShort: []string{"offer", "offer"},
+	}
+	for room, want := range map[int]string{
+		11: "is is name does home home home home why why why",
+		10: "is is name does offer offer why why why",
+		8:  "is is does offer offer why why why",
+		7:  "is is does offer offer short",
+		5:  "does offer offer short",
+		3:  "does short",
+		1:  "does",
+	} {
+		if got := strings.Join(text.within(room), " "); got != want {
+			t.Errorf("%d lines: %q, want %q", room, got, want)
+		}
+	}
+}
+
+// home is a container with the anime under another name. Where dir isn't "", an
+// upload has to be told of it.
+func home(name, dir string) archive.Home {
+	return archive.Home{RemoteEntry: archive.RemoteEntry{Name: name + ".tar.enc", RemotePath: cmp.Or(dir, "bk:Animes/Letra S") + "/" + name + ".tar.enc"}, Container: name, RemoteDir: dir}
+}
+
+// Where the backup has the anime in a container with another name, the window says
+// so, and a key sends it there: to one after the other, and back.
+func TestUploadWindowOffersWhereTheAnimeIs(t *testing.T) {
+	homes := []archive.Home{home("Abbr", ""), home("Other[note]", "ex:Animes/Letra O")}
+	var last []queue.Job
+	m := uploadModel(t, 42, 40, func(_ context.Context, jobs []queue.Job, env queue.Env) (*queue.Preview, error) {
+		last = jobs
+		if env.Homes == nil {
+			t.Error("nobody is asked where the anime is")
+		}
+		j := jobs[0]
+		if j.Container == "" || j.Container == "Mine" {
+			return &queue.Preview{Uploads: []*archive.UploadPreview{with(ahead(12, 0, false), func(p *archive.UploadPreview) { p.Homes = homes })}}, nil
+		}
+		return &queue.Preview{Uploads: []*archive.UploadPreview{ahead(12, 4, true)}}, nil
+	})
+	const says, first, next, back = "! The backup has this anime already, in bk:Animes/Letra S/Abbr.tar.enc", "Ctrl+T Send there", "Ctrl+T Send to Other[note], which has it too", "Ctrl+T Back to a new container"
+	shows := func(what string, want ...string) {
+		t.Helper()
+		v := flat(m)
+		for _, text := range []string{says, first, next, back} {
+			if strings.Contains(v, text) != slices.Contains(want, text) {
+				t.Errorf("%s: %q is there or not as it shouldn't:\n%s", what, text, screen(m))
+			}
+		}
+	}
+	goes := func(what, container, remote string, chosen bool) {
+		t.Helper()
+		if c, r := m.streamContainerIn.Value(), m.streamRemoteIn.Value(); c != container || r != remote {
+			t.Errorf("%s: the fields say %q and %q, not %q and %q", what, c, r, container, remote)
+		}
+		if j := last[0]; j.Container != container || j.RemoteDir != cmp.Or(remote, "bk:Animes") || j.RemoteChosen != chosen && m.streamRemoteChosen {
+			t.Errorf("%s: looked up %+v", what, j)
+		}
+	}
+	cmd := sized(m)
+	shows("not known yet")
+	remote := m.streamRemoteIn.Value()
+	found(t, m, cmd)
+	shows("a new one", says, first)
+	goes("a new one", "", remote, false)
+	found(t, m, keys(m, homeKey))
+	shows("the first", next)
+	goes("the first", "Abbr", remote, false)
+	found(t, m, keys(m, homeKey))
+	shows("the second", back)
+	goes("the second", "Other[note]", "ex:Animes/Letra O", true)
+	found(t, m, keys(m, homeKey))
+	shows("back", says, first)
+	goes("back", "", remote, false)
+
+	// With a name typed before, that one comes back. One that exists needs no other.
+	m.streamFocus = 3 // else it waits for more of it
+	m.streamContainerIn.SetValue("Mine")
+	found(t, m, keys(m, "f12"))
+	shows("under a name of one's own", says, first)
+	found(t, m, keys(m, homeKey))
+	found(t, m, keys(m, homeKey))
+	found(t, m, keys(m, homeKey))
+	goes("back to it", "Mine", remote, false)
+	m.streamContainerIn.SetValue("Exists")
+	found(t, m, keys(m, "f12"))
+	shows("one that exists")
+	if cmd := keys(m, homeKey); cmd != nil || m.streamContainerIn.Value() != "Exists" {
+		t.Errorf("the key does something with nothing to offer: %q", m.streamContainerIn.Value())
+	}
+
+	// By touch, and sent there.
+	m.streamContainerIn.SetValue("")
+	found(t, m, keys(m, "f12"))
+	var cmdTap tea.Cmd
+	m.View()
+	for i, l := range m.frame.win.lines {
+		for _, z := range l.zones {
+			if z.key == homeKey {
+				rest(m)
+				_, cmdTap = m.Update(tea.MouseMsg{X: m.frame.win.x0 + z.x0, Y: m.frame.win.y0 + i, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+			}
+		}
+	}
+	if m.streamContainerIn.Value() != "Abbr" {
+		t.Fatalf("a tap doesn't send it there:\n%s", screen(m))
+	}
+	found(t, m, cmdTap)
+	keys(m, "enter")
+	if len(m.jobs) != 1 || m.jobs[0].saved.Container != "Abbr" || m.jobs[0].saved.RemoteDir != "bk:Animes" {
+		t.Fatalf("sent %+v", m.jobs)
+	}
+	m.openStreamModal([]string{"Animes/Letra O/Other"}, false)
+	if _, does, _ := m.homeOffer(); does != "" || m.preview.among != nil {
+		t.Errorf("the next window offers the last one's: %q", does)
+	}
+}
+
+// Of several uploads, those whose anime is in the backup go there together.
+func TestUploadWindowOffersWhereSeveralAre(t *testing.T) {
+	var last []queue.Job
+	m := uploadModel(t, 42, 40, func(_ context.Context, jobs []queue.Job, _ queue.Env) (*queue.Preview, error) {
+		last = jobs
+		p := &queue.Preview{}
+		for _, j := range jobs {
+			u := with(ahead(5, 1, j.Container != "" || j.Targets[0] == "Animes/Letra C/Cee"), func(p *archive.UploadPreview) { p.Of = j.Targets })
+			switch {
+			case u.There != nil:
+			case j.Targets[0] == "Animes/Letra A/Aye":
+				u.Homes = []archive.Home{home("Abbr", ""), home("Second", "")}
+			case j.Targets[0] == "Animes/Letra B/Bee":
+				u.Homes = []archive.Home{home("Other", "ex:Animes/Letra O")}
+			}
+			p.Uploads = append(p.Uploads, u)
+		}
+		return p, nil
+	})
+	m.modal = ModalNone
+	keys(m, "f12")
+	m.streamPerEntry = true
+	m.openStreamModal([]string{"Animes/Letra A/Aye", "Animes/Letra B/Bee", "Animes/Letra C/Cee", "Animes/Letra D/Dee"}, true)
+	m.streamPerEntry = true
+	goes := func(what string, want ...string) {
+		t.Helper()
+		var got []string
+		for _, j := range last {
+			got = append(got, j.Container+" "+j.RemoteDir)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", what, got, want)
+		}
+	}
+	const bk = "bk:Animes"
+	found(t, m, sized(m))
+	goes("new ones", " "+bk, " "+bk, " "+bk, " "+bk)
+	if v := flat(m); !strings.Contains(v, "4 containers: 3 new and 1 that exists already") || !strings.Contains(v, "! Of the new ones, the backup has 2 already, under another name Ctrl+T Send there") {
+		t.Errorf("new ones:\n%s", screen(m))
+	}
+	found(t, m, keys(m, homeKey))
+	goes("sent there", "Abbr "+bk, "Other ex:Animes/Letra O", " "+bk, " "+bk)
+	if v := flat(m); !strings.Contains(v, "4 containers: 1 new and 3 that exist already") || !strings.Contains(v, "Ctrl+T Back to new containers") || m.streamContainerIn.Value() != "" {
+		t.Errorf("sent there:\n%s", screen(m))
+	}
+	found(t, m, keys(m, homeKey))
+	goes("back", " "+bk, " "+bk, " "+bk, " "+bk)
+	keys(m, homeKey, "enter")
+	if len(m.jobs) != 4 {
+		t.Fatalf("%d jobs", len(m.jobs))
+	}
+	last = nil
+	for _, j := range m.jobs {
+		last = append(last, *j.saved)
+	}
+	slices.SortFunc(last, func(a, b queue.Job) int { return strings.Compare(a.Targets[0], b.Targets[0]) })
+	goes("enqueued", "Abbr "+bk, "Other ex:Animes/Letra O", " "+bk, " "+bk)
 }
 
 // Before one takes the place of another, what is known of it is said.

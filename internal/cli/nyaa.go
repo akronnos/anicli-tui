@@ -381,6 +381,7 @@ func newTorrentStreamCmd(spec torrentSiteCLI) *cobra.Command {
 					RcloneFlags:    extraFlags,
 					Reencode:       reenc,
 					Tracker:        tracker,
+					OnNew:          tellHomes(ctx, homes(ctx), targets, true, renderer.Say),
 				},
 				IfExists:       policy,
 				IncludeCovers:  includeCovers,

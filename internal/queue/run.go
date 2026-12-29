@@ -33,6 +33,7 @@ type Env struct {
 	SourcePassword string
 	Index          map[string]*archive.ArchiveIndex
 	Indexed        *archive.ArchiveIndex // a restore's container, already read (nil: read it)
+	Homes          archive.HomesOf       // for PreviewUploads: which containers have the anime of an upload (nil: nobody knows)
 	// Aside reports whether other jobs wait for this one to end. A long one
 	// then stops with archive.ErrAside, to go on after them. May be nil.
 	Aside func() bool
@@ -87,6 +88,7 @@ func (j Job) upload(ctx context.Context, env Env, tracker *transfer.Tracker) arc
 		IndexCache:     env.Index,
 		NyaaBaseURL:    s.NyaaBaseURL,
 		NyaaStageFirst: j.StageFirst,
+		Homes:          env.Homes,
 	}
 }
 

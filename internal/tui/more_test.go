@@ -19,6 +19,7 @@ import (
 	"anicli-tui/internal/mal"
 	"anicli-tui/internal/mux"
 	"anicli-tui/internal/player"
+	"anicli-tui/internal/queue"
 	"anicli-tui/internal/watch"
 )
 
@@ -221,6 +222,17 @@ func keyScreens(t *testing.T) []keyScreen {
 		keys(m, "L", "down", "down")
 	})
 	with("layout, from a download", func(m *Model) { m.openLayoutEditorFrom(ModalDownload, []string{anime + " => X/Y"}); keys(m, "down") })
+	with("upload, the anime is elsewhere", func(m *Model) {
+		m.settings.DefaultRemote = "bk:Animes"
+		m.previewWith = func(_ context.Context, jobs []queue.Job, _ queue.Env) (*queue.Preview, error) {
+			return &queue.Preview{Uploads: []*archive.UploadPreview{ahead(3, 0, false)}}, nil
+		}
+		m.openStreamModal([]string{anime}, false)
+		m.streamFocus, m.streamSizeLoading = 3, false
+		m.syncPreview()
+		m.preview.home.homes = []archive.Home{home("Abbr", "")}
+		m.preview.seen, _ = m.previewWith(nil, nil, queue.Env{})
+	})
 	with("mux, some in hand", func(m *Model) { m.openMux(ModalNone, []string{anime, "nyaa:12"}, false) })
 	with("mux, a source", func(m *Model) {
 		m.openMux(ModalNone, nil, false)
@@ -347,7 +359,7 @@ func TestTheListTellsOfEveryKey(t *testing.T) {
 	for c := '!'; c <= '~'; c++ {
 		typed = append(typed, string(c))
 	}
-	typed = append(typed, " ", "enter", "backspace", "delete", "ctrl+s", "ctrl+d", "ctrl+r", "ctrl+u")
+	typed = append(typed, " ", "enter", "backspace", "delete", "ctrl+s", "ctrl+d", "ctrl+r", "ctrl+u", homeKey)
 	// Those that only say why there is nothing for them to do aren't told of, nor
 	// what asks for a name to give to nothing, opens an empty window, or does as
 	// another key does.

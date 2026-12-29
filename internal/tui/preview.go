@@ -39,6 +39,14 @@ type previewState struct {
 	big    bool // videos are re-encoded: nobody knows how large they get
 	memory *once.Memory
 	cancel context.CancelFunc
+
+	// The containers that have the anime of what would make a new one, of the
+	// open window: see homes.go.
+	among  archive.HomesOf
+	home   homeChoice
+	each   map[string]archive.Home // of several uploads, by what each is of
+	toEach bool                    // these go there
+	atOnce bool                    // homeKey changed the fields: nobody is typing
 }
 
 type msgPreviewRest struct{ seq int }
@@ -69,7 +77,7 @@ func (p *previewState) halt() {
 // stop is halt for a window that closes, or opens.
 func (p *previewState) stop() {
 	p.halt()
-	p.memory = nil
+	p.memory, p.among, p.home, p.each, p.toEach, p.atOnce = nil, nil, homeChoice{}, nil, false, false
 }
 
 func (p *previewState) busy() bool { return p.key != "" && p.seen == nil && p.err == nil }
@@ -102,8 +110,9 @@ func (m *Model) syncPreview() tea.Cmd {
 	if key == p.key {
 		return nil
 	}
-	typed := p.key != "" && m.streamFocus <= 2
+	typed := p.key != "" && m.streamFocus <= 2 && !p.atOnce
 	p.halt()
+	p.atOnce = false
 	p.key, p.big = key, m.streamReencode
 	if typed {
 		seq := p.seq
@@ -131,6 +140,10 @@ func (m *Model) lookAhead() tea.Cmd {
 	p := &m.preview
 	jobs := m.previewJobs()
 	env := m.queueEnv(m.streamPassword(), m.effectiveRemotePassword(""), nil)
+	if p.among == nil {
+		p.among = m.homesAmong()
+	}
+	env.Homes = p.among
 	ctx, cancel := context.WithCancel(once.With(m.ctx, p.asked()))
 	p.cancel = cancel
 	seq, look := p.seq, m.previewWith
@@ -147,6 +160,7 @@ func (m *Model) lookAhead() tea.Cmd {
 func (m *Model) onPreview(msg msgPreview) {
 	if msg.seq == m.preview.seq {
 		m.preview.seen, m.preview.err = msg.seen, msg.err
+		m.seeHomes(msg.seen)
 	}
 }
 
@@ -199,16 +213,20 @@ type previewText struct {
 	is   []string // whether the container is there
 	name []string
 	does []string // what is sent, and what that does
+	home []string // where the anime is already, or could go as well
 	why  []string // what goes wrong
-	// why in a line each, for where there is no room for it
-	short []string
+	// why and home in a line each, for where there is no room for them
+	short, homeShort []string
 }
 
-func (t previewText) all() []string { return slices.Concat(t.is, t.name, t.does, t.why) }
+func (t previewText) all() []string { return slices.Concat(t.is, t.name, t.does, t.home, t.why) }
 
 // within is as much of it as at most room lines can tell.
 func (t previewText) within(room int) []string {
-	for _, some := range [][][]string{{t.is, t.name, t.does, t.why}, {t.is, t.does, t.why}, {t.is, t.does, t.short}, {t.does, t.short}, {t.does}} {
+	for _, some := range [][][]string{
+		{t.is, t.name, t.does, t.home, t.why}, {t.is, t.name, t.does, t.homeShort, t.why}, {t.is, t.does, t.homeShort, t.why}, {t.is, t.does, t.homeShort, t.short},
+		{t.does, t.homeShort, t.short}, {t.does, t.short}, {t.does},
+	} {
 		if lines := slices.Concat(some...); len(lines) <= room {
 			return lines
 		}
@@ -274,6 +292,7 @@ func (m *Model) previewText(w int) (t previewText) {
 		text += i18n.F(". Goes to %s", to)
 	}
 	t.does = wrapped(st, text, w, 0)
+	t.home, t.homeShort = m.homeLines(w)
 	if s.failed != nil {
 		some := i18n.F("%s sent", count(s.failedMany, i18n.T("can't be##one"), i18n.T("can't be##many")))
 		wrong(some, some+": "+s.failed.Error())

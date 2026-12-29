@@ -20,6 +20,7 @@ import (
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mux"
+	"anicli-tui/internal/once"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
@@ -647,6 +648,27 @@ func printOutdated(ctx context.Context, plan *mux.Plan, opts transfer.StreamOpti
 	}
 }
 
+// muxHomes says which containers have the anime of a merge that makes a new one.
+func muxHomes(ctx context.Context, plan *mux.Plan, opts transfer.StreamOptions) (out []string) {
+	for _, h := range plan.FindHomes(once.With(ctx, &once.Memory{}), opts, homes(ctx)) {
+		out = append(out, i18n.F("Warning: %s", homeHint(h, true)))
+	}
+	return out
+}
+
+// tellMuxHomes does so for a merge that isn't done yet, if it is to make a new one.
+func tellMuxHomes(ctx context.Context, plan *mux.Plan, opts transfer.StreamOptions) {
+	if opts.RemoteDir == "" {
+		return
+	}
+	if found, err := plan.FindUploaded(ctx, opts); err != nil || found != nil {
+		return
+	}
+	for _, hint := range muxHomes(ctx, plan, opts) {
+		fmt.Fprintln(os.Stderr, hint)
+	}
+}
+
 // printMuxOST tells what goes along of the OST, if it was asked for.
 func printMuxOST(plan *mux.Plan, left []paths.PlannedItem) {
 	if about := plan.AboutOST(left); about != "" {
@@ -771,6 +793,7 @@ version in it, and all else in there stays (--if-exists). --dry-run tells which 
 						return archive.RemoteSpace(ctx, remote, opts.RcloneBin, opts.RcloneFlags)
 					})
 				}
+				tellMuxHomes(ctx, plan, opts)
 				if policy == archive.IfExistsUpgrade && opts.RemoteDir != "" {
 					opts.Password = nonEmpty(pass, nonEmpty(os.Getenv(config.EnvPasswordVar), settings.DefaultPassword))
 					printOutdated(ctx, plan, opts)
@@ -781,6 +804,11 @@ version in it, and all else in there stays (--if-exists). --dry-run tells which 
 			renderer := NewProgressRenderer(os.Stderr)
 			tracker := transfer.NewTracker(nonEmpty(containerName, "Mux"), renderer.Update)
 			send.Tracker = tracker
+			send.OnNew = func(paths.Plan, transfer.StreamOptions) {
+				for _, hint := range muxHomes(ctx, plan, opts) {
+					renderer.Say(hint)
+				}
+			}
 			res, err := plan.Stream(ctx, send)
 			renderer.Finish(tracker.Snapshot())
 			if err != nil {

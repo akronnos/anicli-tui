@@ -149,35 +149,49 @@ func (v *muxPlanView) unread() int {
 // checkByHand reads what was matched by hand, as checkMux does with the rest.
 // Stopping it goes back to the matches.
 func (m *Model) checkByHand() tea.Cmd {
-	s := &m.mux
-	hold, req, before := s.hold, s.req, s.review
-	s.seq++
-	seq := s.seq
 	first := ""
-	for _, r := range before.rows {
+	for _, r := range m.mux.review.rows {
 		if r.unread && first == "" {
 			first = r.id
 		}
 	}
+	return m.checkAgain(i18n.T("Reading the tracks…"), m.mux.req, first, func(ctx context.Context, plan *mux.Plan, tell func(string)) bool {
+		if plan.Analyze(ctx) != nil {
+			return false
+		}
+		plan.FindOST(ctx, tell)
+		return true
+	})
+}
+
+// checkAgain reads more of the checked plan, if there is what to read, and looks at
+// what sending it as req asks does. The marks of the rows stay, and the one called
+// at is in focus then. Stopped, all is as it was.
+func (m *Model) checkAgain(doing string, req muxRequest, at string, read func(ctx context.Context, plan *mux.Plan, tell func(string)) bool) tea.Cmd {
+	s := &m.mux
+	hold, was, before := s.hold, s.req, s.review
+	s.seq++
+	seq := s.seq
 	ctx, cancel := context.WithCancel(hold.ctx)
 	status := new(atomic.Pointer[string])
 	tell := func(t string) { status.Store(&t) }
-	tell(i18n.T("Reading the tracks…"))
+	tell(doing)
 	s.status, s.cancel, s.hold = status, cancel, nil
 	s.phase, s.again = muxChecking, true
 	m.modalScroll = 0
 	return func() tea.Msg {
 		defer cancel()
-		msg := msgMuxChecked{seq: seq, req: req, hold: hold, at: first}
+		msg := msgMuxChecked{seq: seq, req: req, hold: hold, at: at}
 		err := hold.use(func() {
 			hold.plan.SetStatus(tell)
-			if hold.plan.Analyze(ctx) != nil { // stopped
-				msg.view, msg.stopped = before, true
-				msg.view.setRows(hold.plan, req)
-				return
+			done := read == nil || read(ctx, hold.plan, tell)
+			if done {
+				msg.view = newMuxPlanView(ctx, hold.plan, req, before.rows...)
 			}
-			hold.plan.FindOST(hold.ctx, tell)
-			msg.view = newMuxPlanView(hold.ctx, hold.plan, req, before.rows...)
+			if !done || ctx.Err() != nil {
+				msg.view, msg.req, msg.stopped = before, was, true
+				msg.view.setRows(hold.plan, was)
+			}
 		})
 		if err != nil {
 			hold.cancel()

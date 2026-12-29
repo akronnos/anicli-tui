@@ -6,11 +6,12 @@ What aniCLI could still get. In Claude Code, `/next 90` starts on one of these a
 - What gets built moves to [Done](#done), and what was looked at and dropped to [Set aside](#set-aside), with the reason.
 - It goes to GitHub with the code: no names of remotes, accounts or people.
 
-Suggested next: **77**, then **99**.
+Suggested next: **99**, then **121**.
 
 ## Backup and uploads
 
-- **77 · Suggest the container that is there.** An anime whose folder and container are called a little differently gets a second container today. The upload window (`s`) should offer the existing one when the catalog says that it is the same anime, and so should a merge that is sent: in a container of its own it takes the place of no old episode.
+- **121 · Make one container of two.** An anime may be in two containers with different names, from before the upload window offered the one that is there. `J` joins only the parts of one: it could take the other in, and say what both have.
+- **122 · One container per item for what is marked.** Only the upload of a list has that choice. Two anime marked in a tab go into a single container.
 - **113 · Uploads that keep the new folders.** After a folder of a container was renamed, new episodes sent from the cloud still go to the folder with the old name. They could follow the others.
 - **114 · Don't send again what was deleted.** An upload of the whole anime brings back what was deleted inside its container. The upload window could say so, and offer to leave it out.
 - **78 · Name the new containers.** With several containers, the upload window only counts the new ones; it should say which they are.
@@ -135,6 +136,7 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **73** no folder line while filtering a container
 - **74** the folder under each name of the selection
 - **75** the folder once, above its files
+- **77** an upload or merge that would make a new container offers the one that has the anime under another name
 - **82** Upgrades reads an episode where names don't tell
 - **84** make a Google Drive remote from aniCLI
 - **85** take the client from `client_secret.json`

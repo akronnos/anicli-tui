@@ -627,6 +627,7 @@ func newMALStreamCmd() *cobra.Command {
 				batches = [][]string{targets}
 			}
 
+			of := homes(ctx)
 			for idx, batch := range batches {
 				i18n.Fprintf(os.Stderr, "\n[%d/%d] Mapping: %s\n", idx+1, len(batches), batch[0])
 				files, err := client.ResolveTargets(tellingWaits(ctx), batch, nil)
@@ -668,6 +669,7 @@ func newMALStreamCmd() *cobra.Command {
 					RcloneFlags:    settings.RcloneFlags,
 					Reencode:       reenc,
 					Tracker:        tracker,
+					OnNew:          tellHomes(ctx, of, batch, len(batches) == 1, renderer.Say),
 				}, policy)
 				renderer.Finish(tracker.Snapshot())
 				if err != nil {

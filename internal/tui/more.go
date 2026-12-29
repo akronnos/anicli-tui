@@ -47,6 +47,10 @@ func (m *Model) windowKeys() [][2]string {
 		return m.compareKeys()
 	case ModalMux:
 		return m.muxKeys()
+	case ModalStream:
+		if _, does, _ := m.homeOffer(); does != "" && m.streamFocus > 2 {
+			return m.streamKeys()
+		}
 	case ModalRemotes:
 		return m.remotesKeys()
 	case ModalLibrary:

@@ -258,6 +258,25 @@ func (p *Plan) FindUploaded(ctx context.Context, opts transfer.StreamOptions) (*
 	return archive.FindExisting(ctx, p.layout(), opts)
 }
 
+// FindHomes finds the containers that Stream could upload to instead, when there
+// is none by the name that it goes by: there the episodes take the place of the
+// old ones. Those that the episodes are made from come first; of may be nil.
+func (p *Plan) FindHomes(ctx context.Context, opts transfer.StreamOptions, of archive.HomesOf) []archive.Home {
+	var from []string
+	for _, j := range p.Jobs {
+		for _, f := range j.files() {
+			if f.item.Source != player.SourceArchive {
+				continue
+			}
+			in := paths.ParseTarget(f.item.Origin).RemoteArchive
+			if _, _, ok := archive.BackupRemoteOf(in); ok && !slices.Contains(from, in) {
+				from = append(from, in)
+			}
+		}
+	}
+	return archive.FindHomes(ctx, p.layout(), opts, of, from, nil)
+}
+
 // CompareUploaded reads container, which FindUploaded returned.
 func (p *Plan) CompareUploaded(ctx context.Context, container archive.RemoteEntry, opts transfer.StreamOptions) (*archive.Comparison, error) {
 	plan := p.layout()
@@ -400,6 +419,10 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 	var older []crypto.TarEntryMeta
 	switch {
 	case container == nil:
+		if opts.OnNew != nil {
+			opts.OnNew(p.layout(), opts.StreamOptions)
+			opts.OnNew = nil // or it would be told again once all is merged
+		}
 	case opts.IfExists == archive.IfExistsSkip:
 		return archive.SkipUpload(*container, tracker), nil
 	case opts.IfExists != archive.IfExistsReplace:

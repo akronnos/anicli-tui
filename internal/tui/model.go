@@ -3990,6 +3990,9 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "ctrl+l":
 			m.openLayoutEditorFrom(ModalStream, m.streamTargets)
 			return m, nil
+		case homeKey:
+			m.sendHome()
+			return m, nil
 		case "tab", "down":
 			m.streamFocus = (m.streamFocus + 1) % (maxFocus + 1)
 			m.syncStreamFocus()
@@ -4684,7 +4687,7 @@ func (m *Model) streamJobs(targets []string, remoteDir, containerName string, in
 		if perEntry && len(batches) > 1 {
 			cName = ""
 		}
-		jobs = append(jobs, queue.Job{
+		job := queue.Job{
 			Kind:         queue.Stream,
 			Label:        "↑ Stream " + nonEmptyStr(cName, m.targetName(b[0])),
 			Targets:      b,
@@ -4697,7 +4700,11 @@ func (m *Model) streamJobs(targets []string, remoteDir, containerName string, in
 			OST:          includeOST,
 			OSTFormat:    m.settings.OSTFormat,
 			Reencode:     reencode,
-		})
+		}
+		if perEntry && len(batches) > 1 {
+			m.sentHome(&job)
+		}
+		jobs = append(jobs, job)
 	}
 	return jobs
 }

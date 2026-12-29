@@ -1429,6 +1429,7 @@ func newStreamCmd() *cobra.Command {
 				batches = [][]string{targets}
 			}
 
+			of := homes(ctx)
 			for idx, batch := range batches {
 				if len(batches) > 1 {
 					i18n.Fprintf(os.Stderr, "\n[%d/%d] Preparing: %s\n", idx+1, len(batches), batch[0])
@@ -1466,6 +1467,7 @@ func newStreamCmd() *cobra.Command {
 							RcloneFlags:    extraFlags,
 							Reencode:       reenc,
 							Tracker:        tracker,
+							OnNew:          tellHomes(ctx, of, batch, len(batches) == 1, renderer.Say),
 						},
 						IfExists:       policy,
 						IncludeCovers:  includeCovers,
@@ -1526,6 +1528,7 @@ func newStreamCmd() *cobra.Command {
 						RcloneFlags:    extraFlags,
 						Reencode:       reenc,
 						Tracker:        tracker,
+						OnNew:          tellHomes(ctx, of, batch, len(batches) == 1, renderer.Say),
 					}, policy)
 					renderer.Finish(tracker.Snapshot())
 				}
@@ -1620,6 +1623,7 @@ func newUploadCmd() *cobra.Command {
 				batches = [][]string{args}
 			}
 
+			of := homes(cmd.Context())
 			for idx, batch := range batches {
 				cName := containerName
 				if perEntry && len(batches) > 1 {
@@ -1668,6 +1672,7 @@ func newUploadCmd() *cobra.Command {
 							RcloneFlags:    extraFlags,
 							Reencode:       reenc,
 							Tracker:        tracker,
+							OnNew:          tellHomes(cmd.Context(), of, rawTargets, len(batches) == 1, renderer.Say),
 						},
 						IfExists: policy,
 					})
@@ -1702,6 +1707,7 @@ func newUploadCmd() *cobra.Command {
 						RcloneFlags:    extraFlags,
 						Reencode:       reenc,
 						Tracker:        tracker,
+						OnNew:          tellHomes(cmd.Context(), of, batch, len(batches) == 1, renderer.Say),
 					}, policy)
 					renderer.Finish(tracker.Snapshot())
 				}

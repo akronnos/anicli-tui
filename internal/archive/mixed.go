@@ -60,6 +60,7 @@ type MixedStreamOptions struct {
 	IndexCache     map[string]*ArchiveIndex
 	NyaaBaseURL    string
 	NyaaStageFirst bool
+	Homes          HomesOf // for PreviewUpload; nil if nobody knows
 }
 
 type archiveSelectGroup struct {

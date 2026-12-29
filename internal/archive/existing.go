@@ -333,6 +333,9 @@ func upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 		return nil
 	}
 	if container == nil {
+		if opts.OnNew != nil {
+			opts.OnNew(plan, opts)
+		}
 		if err := checkRoom(); err != nil {
 			return fail(err)
 		}

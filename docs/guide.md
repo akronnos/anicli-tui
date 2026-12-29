@@ -37,7 +37,7 @@ How each feature works, with all the commands and keys. The [README](../README.m
   - **Names and folders on Drive**: by default the container takes the **name of the anime/folder without spaces** (`_` instead, e.g. `No Game No Life` → `No_Game_No_Life.tar.enc`), inside Anitsu's structure (`0-9`, `Letra A`–`Letra Z`, or `--flat`), and keeps the original folder of the anime/seasons inside the file. Compatible with `openssl enc -d -aes-256-cbc -pbkdf2` and `anicli decrypt`.
   - **Complete a backup without sending it all again**: if the container already exists on Drive, only what is missing is sent, in a file next to it (`No_Game_No_Life.part2.tar.enc`), and nothing that was there is touched. Listing, peeking, playing and restoring treat the parts as one container. `--if-exists replace` replaces everything, `--if-exists skip` skips it, and `J` [joins the parts](#joining-into-a-single-file) into a single file (see [Containers in parts](#containers-in-parts)).
   - **Tidy a container without sending it again**: files and folders inside it get other names and places, or go away, in a few seconds, and it can be undone (see [Moving and deleting inside a container](#moving-and-deleting-inside-a-container)).
-  - **See what an upload will do before it starts**: the upload window (`s`) says whether the container exists and on which remote, how many files go and how much that is, and what is lost by replacing it (see [Before sending](#before-sending)).
+  - **See what an upload will do before it starts**: the upload window (`s`) says whether the container exists and on which remote, how many files go and how much that is, and what is lost by replacing it (see [Before sending](#before-sending)). If the anime is in a container with another name, it [offers that one](#there-under-another-name).
   - **Checked on arrival**: the MD5 of each upload is compared with that of what Google Drive received. What arrives damaged is deleted and sent again by itself. [How it works](#checked-uploads).
 - **Watch in external players (`anicli play` / `P` key)**:
   - A local HTTP server with a random token in its URLs, **seeking (HTTP Range)** and an **M3U playlist** serves videos from **every source** — Anitsu Cloud, World Cloud, local files, `rclone` remotes, entries of `.tar.enc` containers (AES decrypted on demand, with instant seeking) and Nyaa torrents (downloaded on demand, first the stretch that the player asks for) — to **mpv, VLC, IINA, Celluloid, MX Player, mpv-android, Just Player** and others.
@@ -348,6 +348,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `U` / `7` | Open the `Local` tab to browse and pick local files/folders |
 | `i` / `I` / `z` | Inspect video + score (Anitsu, Remote, Peek and Selection) / all of the item in focus, with the anime's synopsis (`I`) / size (`z`) |
 | `V` | See the cover of the anime or album in focus enlarged, also when peeking into a container (`↑↓`/mouse wheel: previous/next; `Esc` or `V` closes) |
+| `Ctrl+T` *(S)* · `c` *(check of a merge)* | Send to the container that [has the anime under another name](#there-under-another-name); again for the next one, and back |
 | `L` / `Tab` *(Selection)* · `Ctrl+L` *(D/S)* | Layout editor, as a tree (`n` new folder, `r` rename, `m` move, `u` one level up, `W` wrap, `R` restore) |
 | `n` / `R` *(Local/Remote)* | Create a folder / rename a file or folder on the local disk or the rclone remote |
 | `u` *(Local/Remote)* | Update the listing. It also updates by itself when a transfer ends; `Local`, moreover, whenever you come back to the tab |
@@ -626,6 +627,7 @@ The **Upgrades** section of `D`, or `anicli backup upgrades`, shows the seasons 
   - **Changing your mind**: the old ones are only taken out after the new ones arrived and were checked, and they stay on the remote until the container is [joined](#joining-into-a-single-file). Until then `Z` in the container's contents, or `anicli remote edit <container> --undo`, brings them [back](#moving-and-deleting-inside-a-container). Joining is what frees their space.
   - **If it can't be done**, such as when the connection drops after the upload, both versions are there and a warning says so. The same merge again sends nothing and takes the old ones out.
   - **To keep both**, choose `add`. `replace` replaces the whole container, with all it has.
+  - **If the container has another name**, the check says which one has the anime, and `c` [sends the merge there](#there-under-another-name).
 - **OST**: with *Include the OST* in the window, or `--ost`, the soundtrack of the anime goes along too, in `<Anime>/OST` or in that of the season, as in [`download`](#features). It comes from Anitsu, wherever the episodes come from, so it needs a login there. *Include the OST* begins as in the settings (`include_ost`, off at first).
   - **FLAC or MP3**: it comes in the [format of the settings](#features) (`ost_format`), or in that of `--ost-format`, and the check says how much stays out because of it, the worse of [two MP3 versions](#features) included.
   - **What it says before**: the check shows how many files go and how large they are (`♪` in the window), or that none was found, and they count for the room. If the cloud didn't answer, it says that instead, and the merge asks again as it starts.
@@ -674,13 +676,34 @@ Letra F/Frieren.tar.enc
 size
 ```
 
-- "New container" where you expected one that exists is usually a mistyped name: you can fix it before sending.
+- "New container" where you expected one that exists is usually another name: the window [offers the one that has the anime](#there-under-another-name), or you can fix what you typed before sending.
 - The text follows your choices: the container's name, destination, password, OST, re-encode, one container per item and `If it exists`. With "replace", it says how many files are only there and will be lost; with "skip", how many are missing.
 - It also says if the container doesn't open with the password, and if what is missing doesn't fit on the remote.
 - There is no need to wait: `Enter` starts the upload at any moment, and it checks everything again on its own.
 - Covers aren't counted. With a re-encode, the size is the most it can be ("up to"), as it is only known afterwards.
 - On small screens the text gets shorter so that the options fit; on the window's last option it shows whole.
 - Nothing is downloaded for this, just the lists of files. A magnet link that aniCLI never opened needs someone in the torrent to tell what it has.
+
+### There under another name
+
+An upload goes by the name of the container. If yours is `TNK.tar.enc` and the folder is called `Tenki no Ko`, it would make a second one. So, whenever a new container would be made, aniCLI looks for the anime in those that you have:
+
+```
+New container on gdrive:
+Letra T/Tenki_no_Ko.tar.enc
+1 file goes, 9.8 GiB
+! The backup has this anime already,
+in gdrive:Animes/Letra T/TNK.tar.enc
+Ctrl+T Send there
+```
+
+- **In the upload window (`s`)**: `Ctrl+T`, or a tap on that line, fills in the name of that container, and its remote if need be, and shows what the upload does there. Again, it goes to the next container that has the anime, if there is one, and then back to what was there before. Nothing changes until you press it.
+- **With one container per item**, it says how many of the new ones the backup has already, and `Ctrl+T` sends all of those to where they are.
+- **In a merge that is sent (`M`)**: "Check the matches" says the same, and `c` goes there. The episodes then [take the place of the old ones](#merges-that-upgrade), which can't happen in a container of their own. What you marked stays, and nothing is read again but the container. If the episodes come from a container, that one is the first to be offered.
+- **In the CLI**: `stream`, `upload`, `mal stream`, `nyaa stream`, `tosho stream` and `mux stream` (with `--dry-run` too) say in which container the anime is, as they are about to make a new one, and which `--container` (and `--remote`) sends it there. They don't stop for it.
+- **Which comes first**: the containers with the same season or film, then those with no other anime, then those with the most videos.
+- **How it knows**: by the catalog, the folders and the names of the files, as in [Backup status](#backup-status), and only by what was read of the backup so far: `D`, or `anicli backup`, reads what is new. All that it asks for is the list of the folder, to see that the container is still there.
+- **What it doesn't do**: it offers nothing for an upload of several anime in one container, nor for files whose names don't tell which anime they are of. A container without videos, or that couldn't be read, isn't offered, nor is the one that the files come from, except in merges. Two containers that you have already of one anime stay two.
 
 ### How it works
 

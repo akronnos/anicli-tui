@@ -47,6 +47,10 @@ type StreamOptions struct {
 	TellsMD5       bool              // the service is known to tell the MD5 of what it has
 	KeepsCut       bool              // what is cut short may stay there, as in a folder, so it is deleted
 
+	// OnNew is told of what goes to a container that has to be made, as there is
+	// none by its name, and with which options. May be nil.
+	OnNew func(paths.Plan, StreamOptions)
+
 	// For an upload that is a step of something else.
 	Saying string                   // what it is, as the tracker shows it
 	Copy   func() io.Writer         // asked, each time that it is sent, for what gets it too

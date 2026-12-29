@@ -25,6 +25,7 @@ import (
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mux"
+	"anicli-tui/internal/once"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
@@ -145,6 +146,7 @@ type muxState struct {
 	req    muxRequest
 	cur    int
 
+	home    homeChoice  // the containers with the anime of an upload that would make a new one
 	match   *muxMatch   // the list of what to match by hand is open over the pairs
 	matched []mux.Match // by hand in the last plan, for the next one
 	again   bool        // the check is only of what was matched by hand
@@ -557,6 +559,8 @@ type muxRequest struct {
 	dest       string
 	force      bool
 	upload     transfer.StreamOptions
+	to         [2]string       // the fields of the container and the remote
+	homes      archive.HomesOf // finds the containers with the anime
 	ifExists   archive.IfExists
 	tempRemote string
 	space      func(ctx context.Context, remote string) (archive.Space, error)
@@ -619,7 +623,6 @@ func (m *Model) readMuxForm() (req muxRequest, ok bool) {
 
 	set := m.settings
 	reenc := transfer.ReencodeOptionsFromSettings(set)
-	remote, remoteChosen := m.destination(*s.in[mfRemote])
 	catalogNow := slices.Clone(m.allCatalogEntries())
 	req = muxRequest{
 		stream:     s.stream,
@@ -654,10 +657,8 @@ func (m *Model) readMuxForm() (req muxRequest, ok bool) {
 				KnownSizes:      make(map[string]int64, len(m.remoteEntries)),
 			},
 		},
+		homes: m.homesAmong(),
 		upload: transfer.StreamOptions{
-			RemoteDir:      remote,
-			RemoteChosen:   remoteChosen,
-			ContainerName:  strings.TrimSpace(s.in[mfContainer].Value()),
 			Password:       m.muxUploadPassword(),
 			Threads:        set.Threads,
 			ChunkSizeMB:    set.ChunkSizeMB,
@@ -667,6 +668,7 @@ func (m *Model) readMuxForm() (req muxRequest, ok bool) {
 			RcloneFlags:    set.RcloneFlags,
 		},
 	}
+	m.muxTo(&req)
 	for k, v := range m.peekCache {
 		req.opts.Resolve.IndexCache[k] = v
 	}
@@ -879,6 +881,13 @@ func (m *Model) onMuxChecked(msg msgMuxChecked) {
 	}
 	s.phase, s.picking, s.match, s.again = muxReview, false, nil, false
 	s.hold, s.key, s.review, s.req = msg.hold, msg.req.key, msg.view, msg.req
+	if msg.stopped {
+		s.in[mfContainer].SetValue(msg.req.to[0])
+		s.in[mfRemote].SetValue(msg.req.to[1])
+	}
+	if s.home.at(s.in[mfContainer], s.in[mfRemote]) < 0 { // else the key goes on to the next one, or back
+		s.home.homes = msg.view.homes
+	}
 	s.cur = max(0, slices.IndexFunc(s.review.rows, func(r muxRow) bool { return msg.at != "" && r.id == msg.at }))
 	if msg.stopped {
 		m.setToast(i18n.T("Check cancelled"), false)
@@ -928,6 +937,7 @@ type muxPlanView struct {
 
 	// Of the container that is already on the remote, if any.
 	uploadedTo string                             // UploadTarget when it was looked for
+	homes      []archive.Home                     // others that have the anime, if that one isn't there
 	uploaded   *archive.ArchiveIndex              // what it has, when it is added to
 	old        map[*mux.Job][]crypto.TarEntryMeta // of that, what gives way to each episode
 	lost       int                                // files only it has, when it is replaced
@@ -984,6 +994,7 @@ func newMuxPlanView(ctx context.Context, plan *mux.Plan, req muxRequest, was ...
 // checkUploaded looks for the container on the remote, to say what the upload
 // will do to it.
 func (v *muxPlanView) checkUploaded(ctx context.Context, plan *mux.Plan, req muxRequest) {
+	ctx = once.With(ctx, &once.Memory{}) // the same folders are looked at for all of it
 	v.uploadedTo = plan.UploadTarget(req.upload)
 	warn := func(w string) { v.warnings = append(v.warnings, w) }
 	found, err := plan.FindUploaded(ctx, req.upload)
@@ -1003,6 +1014,9 @@ func (v *muxPlanView) checkUploaded(ctx context.Context, plan *mux.Plan, req mux
 	}()
 	defer func() { v.remotes = <-asked }()
 	if found == nil {
+		if err == nil {
+			v.homes = plan.FindHomes(ctx, req.upload, req.homes)
+		}
 		return
 	}
 	c, err := plan.CompareUploaded(ctx, *found, req.upload)
@@ -1400,6 +1414,9 @@ func (m *Model) muxKeys() [][2]string {
 		if slices.ContainsFunc(s.review.rows, func(r muxRow) bool { return r.job != nil }) {
 			out = append(out, [2]string{"t", i18n.T("chooses the tracks")})
 		}
+		if _, does := s.homeOffer(); does != "" {
+			out = append(out, [2]string{homeLetter, does})
+		}
 		if len(s.review.rows) > 0 {
 			out = append(out, [2]string{"m", i18n.T("matches this one by hand")})
 		}
@@ -1662,6 +1679,8 @@ func (m *Model) handleMuxReviewKey(key string) tea.Cmd {
 		for i := range s.review.rows {
 			s.review.rows[i].off = off
 		}
+	case homeLetter, homeKey:
+		return m.muxHome()
 	case "t":
 		if len(s.review.trackRows()) > 0 {
 			s.picking, s.pickCur, m.modalScroll = true, 0, 0
@@ -2102,6 +2121,15 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 	}
 	if usable > 0 {
 		lines = append(lines, wrapped(styleMuted, "→ "+v.target, innerW, 0)...)
+		says, does := s.homeOffer()
+		if says != "" {
+			lines = append(lines, wrapped(styleAmber, "! "+says, innerW, 0)...)
+		}
+		if does != "" {
+			for _, l := range wrapped(styleMuted, homeLetter+" "+does, innerW, 0) {
+				lines = append(lines, tapKey(homeLetter, l))
+			}
+		}
 		if ost := m.muxOST(); ost != "" {
 			lines = append(lines, wrapped(styleMuted, "♪ "+ost, innerW, 0)...)
 		}

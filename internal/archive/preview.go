@@ -28,6 +28,10 @@ type UploadPreview struct {
 	Present int           // files it has already
 	Lost    int           // files only it has, which a replacement would drop
 	Unread  error         // why it couldn't: adding to it goes wrong, too
+
+	// Homes has the containers that it could go to instead, if There is nil.
+	Homes []Home
+	Of    []string // the targets that were chosen
 }
 
 // UploadSending is what an upload sends.
@@ -86,14 +90,15 @@ func PreviewUpload(ctx context.Context, client *anitsu.Client, rawTargets []stri
 	if err != nil {
 		return nil, err
 	}
-	p := &UploadPreview{}
+	p := &UploadPreview{Of: rawTargets}
 	p.Name, p.Place = transfer.ResolveRemoteTarget(opts.StreamOptions, plan)
 	if p.There, err = FindExisting(ctx, plan, opts.StreamOptions); err != nil {
 		return nil, err
 	}
 	p.All = p.sending(plan.Items, IfExistsReplace, plan, opts.StreamOptions)
 	if p.There == nil {
-		return p, nil
+		p.Homes = FindHomes(ctx, plan, opts.StreamOptions, opts.Homes, nil, ContainersIn(rawTargets))
+		return p, ctx.Err()
 	}
 	p.Name, p.Place = p.There.Name, p.There.Place()
 	c, err := Compare(ctx, plan, *p.There, opts.StreamOptions)
