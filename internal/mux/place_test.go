@@ -1,7 +1,10 @@
 package mux
 
 import (
+	"context"
 	"path"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -76,5 +79,66 @@ func TestUniqueRel(t *testing.T) {
 		if got := uniqueRel("A/01.mkv", taken); got != want {
 			t.Errorf("got %q, want %q", got, want)
 		}
+	}
+}
+
+// The episodes and the OVA of a release may be two torrents: they go to one
+// folder, and so to one container.
+func TestPlaceOfAnOVAInATorrentOfItsOwn(t *testing.T) {
+	const episodes, ova = "Elfen.Lied.S01.1080p.BluRay.Dual-Audio.Opus2.0.x265-BlackRose", "Elfen.Lied.S00E01.1080p.BluRay.Dual-Audio.Opus2.0.x265-BlackRose.mkv"
+	first := episodes + "/Elfen.Lied.S01E01.1080p.BluRay.Dual-Audio.Opus2.0.x265-BlackRose.mkv"
+	eps := int64(13)
+	for what, c := range map[string]struct {
+		known []catalog.Entry
+		dir   string
+	}{
+		"in the catalog":      {[]catalog.Entry{{ID: 1, Name: "Elfen Lied", Title: "Elfen Lied", Type: "TV", Episodes: &eps}}, "Elfen Lied"},
+		"without the catalog": {nil, episodes},
+	} {
+		p := &Plan{opts: Options{Catalog: c.known}}
+		var got []string
+		for _, it := range [][2]string{{episodes, first}, {ova, ova}, {"Other.Show.S01E01.1080p.mkv", "Other.Show.S01E01.1080p.mkv"}} {
+			f := &file{item: player.Item{Name: path.Base(it[1]), Path: it[1], Release: it[0], Source: player.SourceTorrent}}
+			f.describe()
+			p.place([]*file{f}, paths.ParseTarget("nyaa:1"))
+			dir, _, _ := strings.Cut(f.rel, "/")
+			got = append(got, dir)
+		}
+		if got[0] != c.dir || got[1] != c.dir || got[2] == c.dir {
+			t.Errorf("%s: folders %q, want the first two to be %q", what, got, c.dir)
+		}
+	}
+
+	// What the catalog knows goes to its own folder, whatever came before.
+	p := &Plan{opts: Options{Catalog: []catalog.Entry{{ID: 1, Name: "Show 2nd Season", Title: "Show 2nd Season", Type: "TV", Episodes: &eps}}}}
+	var dirs []string
+	for _, it := range [][2]string{{"[G] Show [BD]", "[G] Show [BD]/[G] Show - 01.mkv"}, {"[G] Show 2nd Season [BD]", "[G] Show 2nd Season [BD]/[G] Show - 01.mkv"}} {
+		f := &file{item: player.Item{Name: path.Base(it[1]), Path: it[1], Release: it[0], Source: player.SourceTorrent}}
+		f.describe()
+		p.place([]*file{f}, paths.ParseTarget("nyaa:1"))
+		dir, _, _ := strings.Cut(f.rel, "/")
+		dirs = append(dirs, dir)
+	}
+	if !slices.Equal(dirs, []string{"Show", "Show 2nd Season"}) {
+		t.Errorf("one the catalog knows: folders %q", dirs)
+	}
+
+	// The same after they were downloaded.
+	dir := t.TempDir()
+	folder, second, loose, other := filepath.Join(dir, episodes), filepath.Join(dir, "BlackRose 2"), filepath.Join(dir, ova), filepath.Join(dir, "Other.Show.S01E01.1080p.mkv")
+	for _, f := range []string{filepath.Join(folder, path.Base(first)), filepath.Join(second, "Elfen.Lied.S01E02.1080p.mkv"), loose, other} {
+		write(t, f, "x")
+	}
+	p, err := Prepare(context.Background(), Options{Video: []string{paths.FormatLocalTarget(folder), paths.FormatLocalTarget(second), paths.FormatLocalTarget(loose), paths.FormatLocalTarget(other)}, Subs: TrackSource{Targets: []string{paths.FormatLocalTarget(folder)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	var got []string
+	for _, f := range p.videos {
+		got = append(got, path.Dir(f.rel))
+	}
+	if len(got) != 4 || got[0] != episodes || got[1] != "BlackRose 2" || got[2] != episodes || got[3] == episodes {
+		t.Errorf("local: folders %q", got)
 	}
 }

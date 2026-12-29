@@ -71,7 +71,7 @@ func (p *Plan) pair() {
 }
 
 func (p pair) same(o pair) bool {
-	return p.video == o.video && slices.Equal(p.audio, o.audio) && slices.Equal(p.subs, o.subs)
+	return p.video == o.video && slices.Equal(p.audio, o.audio) && slices.Equal(p.subs, o.subs) && slices.Equal(p.guessed, o.guessed)
 }
 
 // Matches are those made by hand, to use with a later plan.

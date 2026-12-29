@@ -266,8 +266,7 @@ func printSuggestion(w io.Writer, sources []compare.Source, p compare.Pick) {
 		}
 		return strings.Join(numbers, " + ")
 	}
-	from("--video", p.Video)
-	parts = append(parts, i18n.F("video of %d", p.Video+1))
+	parts = append(parts, i18n.F("video of %s", from("--video", p.VideoFrom()...)))
 	if p.Audio >= 0 {
 		parts = append(parts, i18n.F("Portuguese audio of %s", from("--audio", p.AudioFrom()...)))
 		args = append(args, "--audio-lang por", "--keep-audio")

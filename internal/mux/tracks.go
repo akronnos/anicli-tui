@@ -255,6 +255,11 @@ func (p *Plan) build() {
 
 func (j *Job) build(opts Options, choice Choice) error {
 	j.notes, j.tracks, j.spec, j.cut = slices.Clone(j.pair.notes), nil, transfer.MuxSpec{}, ""
+	for _, f := range j.pair.guessed {
+		if m, ok := j.synced[f]; !ok || m.err != nil {
+			j.note(i18n.F("%s goes with it only for being the one special of the source: check that it is the same", f.name()))
+		}
+	}
 	vinfo := j.info[j.pair.video]
 	b := specBuilder{job: j, inputs: make(map[inputKey]int)}
 	b.spec.DurationSec = vinfo.DurationSec

@@ -343,13 +343,16 @@ func TestCompareSourcesThatCompleteEachOther(t *testing.T) {
 	if !slices.Equal(subs(), both) {
 		t.Fatalf("the two again: %q", subs())
 	}
-	keys(m, "v") // only one source for the video, whatever its episodes
-	at("Valar")
-	keys(m, "v")
-	if got := m.compare.role[muxVideo]; len(got) != 1 || !strings.Contains(got[0], "/91 Days/BD") {
+	keys(m, "v") // the video too: this takes the place of what has the special
+	if got := m.compare.role[muxVideo]; len(got) != 1 || !strings.Contains(got[0], "Especial") {
 		t.Fatalf("the video comes from %q", got)
 	}
-	at("UDF")
+	at("Valar")
+	keys(m, "v")
+	if got := m.compare.role[muxVideo]; len(got) != 2 || !strings.Contains(got[1], "/91 Days/BD") {
+		t.Fatalf("the video comes from %q", got)
+	}
+	at("UDF") // and this, of both
 	keys(m, "v")
 	if got := m.compare.role[muxVideo]; !slices.Equal(got, []string{udf}) {
 		t.Fatalf("the video comes from %q", got)
@@ -379,4 +382,79 @@ func TestCompareSourcesThatCompleteEachOther(t *testing.T) {
 	if got := m.compare.role[muxSubs]; len(got) != 0 || !slices.Equal(m.compare.role[muxVideo], []string{udf}) {
 		t.Fatalf("a release that was left out: %q", got)
 	}
+}
+
+// The user's case, "Elfen Lied": the episodes and the OVA of the best release are
+// two torrents, and the container with the subtitles calls the OVA 10.5.
+func TestCompareVideosThatCompleteEachOther(t *testing.T) {
+	const container, episodes, ova = "remote:entropy:Animes/Elfen_Lied.tar.enc", "nyaa:https://nyaa.si/view/2085213", "nyaa:https://nyaa.si/view/2085214"
+	const tail = ".1080p.BluRay.Dual-Audio.Opus2.0.x265-BlackRose"
+	of := func(target, label string, picture, total int, subs string, names ...string) compare.Source {
+		s := compareSource(target, label, len(names), picture, total, "jpn", subs)
+		for _, n := range names {
+			s.Files = append(s.Files, player.Item{Name: path.Base(n), Path: n, Rel: n})
+		}
+		return s
+	}
+	var matt, black []string
+	for i := 1; i <= 13; i++ {
+		matt = append(matt, fmt.Sprintf("Elfen Lied + OVA [Mattmurdock] [BD 1080p]/Elfen Lied - %02d [BD 1080p x265 AAC 5.1][Mattmurdock].mkv", i))
+		black = append(black, fmt.Sprintf("Elfen.Lied.S01%s/Elfen.Lied.S01E%02d%s.mkv", tail, i, tail))
+	}
+	matt = append(matt, "Elfen Lied + OVA [Mattmurdock] [BD 1080p]/Elfen Lied - 10.5 [BD 1080p x265 AAC 5.1][Mattmurdock].mkv")
+	m, _, _ := compareModel(t, []compare.Source{of(container, "Elfen Lied + OVA [Mattmurdock]", 20, 79, "por eng", matt...),
+		of(ova, "Elfen.Lied.S00E01"+tail, 25, 88, "eng", "Elfen.Lied.S00E01"+tail+".mkv"), of(episodes, "Elfen.Lied.S01"+tail, 25, 88, "eng", black...)}, nil)
+	for _, x := range []string{container, episodes, ova} {
+		m.selected[x] = true
+	}
+	settle(m, keys(m, "F"))
+	at := func(target string) {
+		m.compare.cur = slices.IndexFunc(m.compare.rows, func(r compareRow) bool { return r.target == target })
+	}
+	videos := func() []string { return slices.Sorted(slices.Values(m.compare.role[muxVideo])) }
+	if !slices.Equal(videos(), []string{episodes, ova}) || !slices.Equal(m.compare.role[muxSubs], []string{container}) {
+		t.Fatalf("suggested %q", m.compare.role)
+	}
+	at(container)
+	if view := flat(m); strings.Count(view, "✓ Mux: video from here") != 2 || !strings.Contains(view, "✓ Mux: subtitles from here") || strings.Contains(view, "of 14 ep") {
+		t.Fatalf("the marks:\n%s", view)
+	}
+
+	// By hand: off and on again, and one that has all of it in place of both.
+	at(ova)
+	keys(m, "v")
+	if !slices.Equal(videos(), []string{episodes}) {
+		t.Fatalf("taken off: %q", videos())
+	}
+	keys(m, "v")
+	if !slices.Equal(videos(), []string{episodes, ova}) {
+		t.Fatalf("back: %q", videos())
+	}
+	at(container)
+	keys(m, "v")
+	if !slices.Equal(videos(), []string{container}) {
+		t.Fatalf("in place of both: %q", videos())
+	}
+	at(ova)
+	keys(m, "v")
+	at(episodes)
+	keys(m, "v")
+	m.compare.role[muxSubs] = []string{container, ova} // the video's own subtitles stay anyway
+
+	// The merge names what it makes after the episodes, whichever was marked first.
+	keys(m, "enter")
+	s := &m.mux
+	if m.modal != ModalMux || !slices.Equal(s.src[muxVideo], []string{episodes, ova}) || !slices.Equal(s.src[muxSubs], []string{container}) || len(s.src[muxAudio]) != 0 {
+		t.Fatalf("modal %d, sources %q", m.modal, s.src)
+	}
+	if s.in[mfSubsLang].Value() != "por" || !s.keep[muxSubs] || strings.Contains(m.statusMsg, "Different editions") {
+		t.Fatalf("language %q, kept %v, %q", s.in[mfSubsLang].Value(), s.keep, m.statusMsg)
+	}
+	keys(m, "esc")
+	at(episodes)
+	keys(m, "x")
+	if !slices.Equal(videos(), []string{ova}) {
+		t.Fatalf("one of them is gone: %q", videos())
+	}
+	wantOnScreen(t, m, "✓ Mux: subtitles from here")
 }

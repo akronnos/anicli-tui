@@ -112,7 +112,8 @@ type Plan struct {
 
 	videos      []*file
 	audio, subs role
-	matches     []Match // made by hand (byhand.go)
+	matches     []Match           // made by hand (byhand.go)
+	folders     map[string]string // that each anime goes to, by its name in the files: see withItsShow
 
 	opts     Options
 	tmpDir   string
@@ -506,7 +507,12 @@ func (p *Plan) place(files []*file, target paths.ParsedTarget) {
 						names = append(names, o.item.Path)
 					}
 				}
-				root, _ = nyaa.ResolveAnimeRoot(it.Release, "", names, p.opts.Catalog)
+				var known *catalog.Entry
+				root, known = nyaa.ResolveAnimeRoot(it.Release, "", names, p.opts.Catalog)
+				if known == nil { // it is the name of the release, and the OVA has one of its own
+					root = p.withItsShow(f, root)
+				}
+				p.keepFolder(f, root)
 				torrents[it.Release] = root
 			}
 			rel = nyaa.FormatBundleRelPath(root, it.Path)
@@ -536,8 +542,10 @@ func (p *Plan) place(files []*file, target paths.ParsedTarget) {
 			if isFolderTarget(it, target) {
 				rel = folderRel(folder, it.Rel)
 			} else {
-				rel = animeFolder(folder, it.Name) + "/" + it.Name
+				rel = p.withItsShow(f, animeFolder(folder, it.Name)) + "/" + it.Name
 			}
+			root, _, _ := strings.Cut(rel, "/")
+			p.keepFolder(f, root)
 		}
 		rel = strings.TrimSuffix(rel, path.Ext(rel)) + ".mkv"
 		segs := strings.Split(strings.Trim(rel, "/"), "/")
@@ -546,6 +554,25 @@ func (p *Plan) place(files []*file, target paths.ParsedTarget) {
 		}
 		f.rel = strings.Join(segs, "/")
 	}
+}
+
+// withItsShow is the folder that the files of the same anime from an earlier
+// source go to, or else root.
+func (p *Plan) withItsShow(f *file, root string) string {
+	if before := p.folders[f.show]; before != "" {
+		return before
+	}
+	return root
+}
+
+func (p *Plan) keepFolder(f *file, root string) {
+	if f.show == "" || p.folders[f.show] != "" {
+		return
+	}
+	if p.folders == nil {
+		p.folders = make(map[string]string)
+	}
+	p.folders[f.show] = root
 }
 
 func (p *Plan) placeAnitsu(files []*file) map[string]string {
@@ -687,6 +714,9 @@ func (p *Plan) Analyze(ctx context.Context) error {
 		}()
 	}
 	wg.Wait()
+	if ctx.Err() == nil && p.dropUnlike() {
+		return p.Analyze(ctx) // an episode may have something else left to read
+	}
 	p.build()
 	return ctx.Err()
 }

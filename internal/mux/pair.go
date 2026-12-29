@@ -52,6 +52,8 @@ type pair struct {
 	audio []sourced
 	subs  []sourced
 	notes []string
+
+	guessed []*file // the only special of each side: see lone
 }
 
 // sourced is a file and which source of its role it came from, from 1 on.
@@ -73,6 +75,7 @@ type role struct {
 	optional bool // an episode can do without it when it has the other role
 
 	counts numbering // how its files and the videos are numbered (numbering.go)
+	unlike []Match   // specials that were taken for the same, until their audio was compared
 }
 
 func (r role) files() []*file {
@@ -83,14 +86,28 @@ func (r role) files() []*file {
 	return out
 }
 
+// Names is what the names of some files tell. Reading them takes longer than
+// matching them, so it is done once.
+type Names []file
+
+// NamesOf reads the names of some files.
+func NamesOf(items []player.Item) Names {
+	out := make(Names, len(items))
+	for i, it := range items {
+		out[i].item = it
+		out[i].describe()
+	}
+	return out
+}
+
 // Has tells which of the videos the files of a source have the episode of, by
 // their names, as Prepare matches them.
-func Has(videos, from []player.Item) []bool {
-	files := func(items []player.Item) []*file {
-		out := make([]*file, len(items))
-		for i, it := range items {
-			out[i] = &file{item: it}
-			out[i].describe()
+func Has(videos, from Names) []bool {
+	files := func(n Names) []*file {
+		n = slices.Clone(n) // matching changes them
+		out := make([]*file, len(n))
+		for i := range n {
+			out[i] = &n[i]
 		}
 		return out
 	}
@@ -133,12 +150,13 @@ func pairFiles(videos []*file, audio, subs role, matches ...Match) (pairs []pair
 			if len(want.files()) == 0 {
 				continue
 			}
-			got, notes, reason := want.match(v, videos, given)
+			got, guessed, notes, reason := want.match(v, videos, given)
 			if reason != "" {
 				missing = append(missing, reason)
 				continue
 			}
 			*want.to = got
+			p.guessed = append(p.guessed, guessed...)
 			p.notes = append(p.notes, notes...)
 		}
 		if len(missing) == 0 && len(p.audio)+len(p.subs) == 0 {
@@ -166,17 +184,18 @@ func pairFiles(videos []*file, audio, subs role, matches ...Match) (pairs []pair
 	return pairs, unpaired
 }
 
-// match finds the files of r for the video v, one of videos. reason says why
-// there is none.
-func (r role) match(v *file, videos []*file, given hand) (got []sourced, notes []string, reason string) {
+// match finds the files of r for the video v, one of videos, and says which of
+// them are guessed. reason says why there is none.
+func (r role) match(v *file, videos []*file, given hand) (got []sourced, guessed []*file, notes []string, reason string) {
 	numbered := v.key.ep != "" || v.key.kind != ""
 	named := r.named(v, videos)
 	if !numbered && len(videos) > 1 && len(named) == 0 && !given.has(v) {
-		return nil, nil, i18n.T("no episode number in the name")
+		return nil, nil, nil, i18n.T("no episode number in the name")
 	}
 	seen := make(map[string]bool)
 	lacks := make([]string, len(r.sources))
 	var gave []source
+	var unlike *file
 	for i, s := range r.sources {
 		var note, reason string
 		files, rest := given.split(v, s)
@@ -188,7 +207,17 @@ func (r role) match(v *file, videos []*file, given hand) (got []sourced, notes [
 			files, note, reason = rest.match(v, videos, r)
 		}
 		if reason != "" {
-			return nil, nil, reason
+			return nil, nil, nil, reason
+		}
+		if len(files) == 0 {
+			switch only := rest.lone(v, videos, r); {
+			case len(only) == 0:
+			case slices.ContainsFunc(only, func(f *file) bool { return slices.Contains(r.unlike, Match{v.id(), f.id()}) }):
+				unlike = only[0]
+			default:
+				files, note = only, ""
+				guessed = append(guessed, only...)
+			}
 		}
 		lacks[i] = note
 		if len(files) > 0 {
@@ -212,12 +241,15 @@ func (r role) match(v *file, videos []*file, given hand) (got []sourced, notes [
 		if !numbered && v.key.season == 0 {
 			reason = i18n.F("no source of %s matches", r.name)
 		}
-		if r.optional || given.has(v) {
-			return nil, []string{reason}, ""
+		if unlike != nil {
+			reason = i18n.F("%s is the only special of the source, but its audio is different: match them by hand if they are the same", unlike.name())
 		}
-		return nil, nil, reason
+		if r.optional || given.has(v) {
+			return nil, nil, []string{reason}, ""
+		}
+		return nil, nil, nil, reason
 	}
-	return got, notes, ""
+	return got, guessed, notes, ""
 }
 
 // overlap reports whether some episode is in both sources.
@@ -259,22 +291,27 @@ func (s source) match(v *file, videos []*file, r role) (got []*file, note, reaso
 		return nil, note, ""
 	}
 
-	// Bare subtitle files come one per language, and win over the tracks
-	// inside a video of the same episode.
+	if got = oneOf(got, v); len(got) > 1 && !got[0].bareSubtitle() {
+		return nil, "", i18n.F("%d files of %s for the same episode in a single source (%s)", len(got), r.name, someNames(got))
+	}
+	return got, "", ""
+}
+
+// oneOf leaves those of files, all of the episode v, that a merge takes. Bare
+// subtitle files come one per language, and win over the tracks inside a video of
+// the same episode. Of anything else, more than one is left when nothing tells
+// which.
+func oneOf(files []*file, v *file) []*file {
 	var bare []*file
-	for _, f := range got {
+	for _, f := range files {
 		if f.bareSubtitle() {
 			bare = append(bare, f)
 		}
 	}
 	if len(bare) > 0 {
-		return newestVersions(bare), "", ""
+		return newestVersions(bare)
 	}
-	got = sameShow(newestVersions(got), v)
-	if len(got) > 1 {
-		return nil, "", i18n.F("%d files of %s for the same episode in a single source (%s)", len(got), r.name, someNames(got))
-	}
-	return got, "", ""
+	return sameShow(newestVersions(files), v)
 }
 
 // newestVersions drops the files that a v2 or later of the same release

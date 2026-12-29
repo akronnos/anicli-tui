@@ -24,6 +24,49 @@ func (f *file) special() bool {
 	return false
 }
 
+// aside reports whether the file is one of the specials that each release may
+// number in its way: "S00E01" in one is "OVA" in another, or "10.5" in one that
+// puts it after the episode that it follows.
+func (f *file) aside() bool {
+	return f.key.kind == "ova" || f.key.kind == "sp" || f.key.kind == "" && strings.Contains(f.key.ep, ".")
+}
+
+// lone finds the special of s that goes with the video v when each side has a
+// single one, whatever they are called. That is a guess, as a 10.5 is often a
+// recap: Analyze goes by the audio to tell.
+func (s source) lone(v *file, videos []*file, r role) []*file {
+	if !v.aside() || slices.ContainsFunc(videos, func(o *file) bool { return o != v && (o.aside() || o.special()) }) {
+		return nil
+	}
+	var found []*file
+	for _, f := range s.files {
+		switch {
+		case !f.aside() && !f.special():
+			continue
+		case !f.aside(), len(found) > 0 && (f.key.ep != found[0].key.ep || f.key.kind != found[0].key.kind || f.show != found[0].show):
+			return nil
+		}
+		found = append(found, f)
+	}
+	stated := map[int]bool{v.key.season: true}
+	for _, f := range found {
+		stated[f.key.season] = true
+	}
+	for _, side := range []count{r.counts.videos, r.counts.files} {
+		for season := range side.spans {
+			stated[season] = true
+		}
+	}
+	delete(stated, 0)
+	if len(found) == 0 || len(stated) > 1 {
+		return nil
+	}
+	if found = oneOf(found, v); len(found) > 1 && !found[0].bareSubtitle() {
+		return nil
+	}
+	return found
+}
+
 // title is what the name of a file says, without what tells of the release, the
 // season, the number and the kind: "fate stay night sunny day".
 func (f *file) title() string {

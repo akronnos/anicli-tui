@@ -302,3 +302,103 @@ func TestSourcesThatCompleteEachOther(t *testing.T) {
 		t.Error("a source without names has episodes")
 	}
 }
+
+// The user's case, "Elfen Lied": the best release has the episodes and the OVA in
+// a torrent each, and the subtitles are in one folder with all of them.
+func TestVideoOfSourcesThatCompleteEachOther(t *testing.T) {
+	of := func(target string, picture, total int, audio, subs string, names ...string) Source {
+		s := src(1080, picture, total, audio, subs)
+		s.Target, s.Info.DurationSec, s.Files = target, 25*60, listing(names...)
+		s.Videos = len(s.Files)
+		s.Episodes = len(regular(s.parsed().clips))
+		return s
+	}
+	const tail = ".1080p.BluRay.Dual-Audio.Opus2.0.x265-BlackRose"
+	rem := of("remote:a:Elfen_Lied.tar.enc", 20, 79, "jpn", "por eng", "Elfen Lied + OVA [Mattmurdock] [BD 1080p]/Elfen Lied - {01-13} [BD 1080p x265 AAC 5.1][Mattmurdock].mkv",
+		"Elfen Lied + OVA [Mattmurdock] [BD 1080p]/Elfen Lied - 10.5 [BD 1080p x265 AAC 5.1][Mattmurdock].mkv")
+	episodes := of("nyaa:2085213", 25, 88, "jpn eng", "eng", "Elfen.Lied.S01"+tail+"/Elfen.Lied.S01E{01-13}"+tail+".mkv")
+	ova := of("nyaa:2085214", 25, 88, "jpn eng", "eng", "Elfen.Lied.S00E01"+tail+".mkv")
+
+	suggests := func(what string, all []Source, want Pick) {
+		t.Helper()
+		if got := Suggest(all); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: suggests %+v, want %+v", what, got, want)
+		}
+	}
+	both := Pick{Video: 1, MoreVideo: []int{2}, Audio: -1, Subs: 0}
+	suggests("as compared", []Source{rem, episodes, ova}, both)
+	suggests("the OVA before", []Source{ova, rem, episodes}, Pick{Video: 2, MoreVideo: []int{0}, Audio: -1, Subs: 1})
+	if got := Suggest([]Source{rem, episodes, ova}).VideoFrom(); !slices.Equal(got, []int{1, 2}) || noPick().VideoFrom() != nil {
+		t.Errorf("the video comes from %v", got)
+	}
+	better := ova
+	better.Info.Score.Total, better.Info.Score.Breakdown.Resolution = 95, 30
+	suggests("the OVA looks better", []Source{rem, episodes, better}, both)
+	if a, b := rem.Covers(episodes, ova), rem.Covers(ova); len(a) != 14 || a.Count() != 14 || len(b) != 1 || b.Count() != 1 {
+		t.Errorf("covers %v and %v", a, b)
+	}
+
+	// The OVA of another group, no better than what has the subtitles.
+	worse := ova
+	worse.Info.Score.Total, worse.Info.Score.Breakdown.Resolution = 70, 15
+	one := Pick{Video: 1, Audio: -1, Subs: 0}
+	suggests("a worse OVA", []Source{rem, episodes, worse}, one)
+	whole := of("nyaa:3", 24, 85, "jpn", "eng", "[X] Elfen Lied/[X] Elfen Lied - {01-13}.mkv", "[X] Elfen Lied/[X] Elfen Lied OVA.mkv")
+	suggests("a better OVA in a release that has it all", []Source{rem, episodes, whole}, one)
+	suggests("two of the same", []Source{rem, episodes, ova, whole}, both)
+
+	long := ova
+	long.Info.DurationSec = 50 * 60
+	suggests("an OVA that may be another edition", []Source{rem, episodes, long}, one)
+
+	// What has the Portuguese already isn't merged, nor what would get nothing.
+	dubbed := ova
+	dubbed.Info.Subtitles = rem.Info.Subtitles
+	suggests("an OVA that lacks something else", []Source{rem, episodes, dubbed}, one)
+	done, full := episodes, ova
+	done.Info.Audio, done.Info.Subtitles = src(0, 0, 0, "por", "").Info.Audio, rem.Info.Subtitles
+	suggests("episodes that lack nothing", []Source{rem, done, full}, Pick{Video: 2, Audio: -1, Subs: 0})
+	short := of("remote:a:Elfen_Lied.tar.enc", 20, 79, "jpn", "por", "Elfen Lied - {01-13} [BD 1080p].mkv")
+	suggests("subtitles without the OVA", []Source{short, episodes, ova}, one)
+	only := of("remote:a:OVA.tar.enc", 20, 79, "jpn", "por", "Elfen Lied - 10.5 [BD 1080p].mkv", "Elfen Lied - NCOP.mkv")
+	suggests("subtitles of the OVA alone", []Source{only, episodes, ova}, Pick{Video: 2, Audio: -1, Subs: 0})
+	suggests("subtitles of each in a folder of its own", []Source{short, only, episodes, ova}, Pick{Video: 2, MoreVideo: []int{3}, Audio: -1, Subs: 0, MoreSubs: []int{1}})
+
+	// Names that say nothing add nothing.
+	unknown := ova
+	unknown.Files = nil
+	suggests("a source without names", []Source{rem, episodes, unknown}, one)
+	strange := of("nyaa:4", 24, 87, "jpn", "eng", "[Y] Elfen Lied/Begegnung.mkv", "[Y] Elfen Lied/Vernichtung.mkv")
+	suggests("episodes without numbers", []Source{rem, episodes, strange}, one)
+
+	// Two seasons that begin with 1 each may be of anything.
+	first := of("nyaa:5", 25, 90, "jpn", "eng", "[A] Show - {01-12}.mkv")
+	sequel := of("nyaa:6", 25, 89, "jpn", "eng", "[A] Show Sequel - {01-12}.mkv")
+	subbed := of("local:/s", 20, 70, "jpn", "por", "Show/[S] Show - {01-12}.mkv")
+	suggests("two seasons from 1", []Source{subbed, first, sequel}, one)
+	second := of("nyaa:7", 25, 89, "jpn", "eng", "[A] Show 2nd Season - {13-24}.mkv")
+	all := of("local:/s", 20, 70, "jpn", "por", "Show/[S] Show - {01-24}.mkv")
+	suggests("two seasons that go on", []Source{all, first, second}, both)
+
+	// Folders of one anime complete each other too, in whatever order.
+	days, special := of("Animes/Show", 25, 90, "jpn", "eng", "Show/[A] Show - {01-12}.mkv"), of("Animes/Show", 25, 90, "jpn", "eng", "Show - Special/[A] Show - 13.mkv")
+	days.seasons, special.seasons = []int{0}, []int{1}
+	thirteen := of("nyaa:8", 20, 70, "jpn", "por", "[S] Show - {01-13}.mkv")
+	suggests("two folders", []Source{thirteen, days, special}, both)
+	suggests("two folders, the other way round", []Source{special, days, thirteen}, Pick{Video: 1, MoreVideo: []int{0}, Audio: -1, Subs: 2})
+
+	for what, c := range map[string]struct {
+		a, b Source
+		want bool
+	}{
+		"episodes and OVA": {episodes, ova, true}, "all and OVA": {rem, ova, false}, "OVA by a name without a number": {whole, ova, false},
+		"loose episodes":     {of("nyaa:8", 1, 1, "", "", "[L] Show - 05.mkv"), of("nyaa:9", 1, 1, "", "", "[L] Show - 06.mkv"), true},
+		"each episode twice": {of("nyaa:8", 1, 1, "", "", "[L] Show - {05-06}.mkv"), of("nyaa:9", 1, 1, "", "", "[M] Show - {05-06}.mkv", "[N] Show - {05-06}.mkv"), false},
+		"the same, loose":    {of("nyaa:8", 1, 1, "", "", "[L] Show - 05.mkv"), of("nyaa:9", 1, 1, "", "", "[M] Show - 05.mkv"), false},
+		"openings of each":   {of("nyaa:8", 1, 1, "", "", "[L] Show - {01-03}.mkv", "[L] Show - NCOP1.mkv"), of("nyaa:9", 1, 1, "", "", "[L] Show - {04-06}.mkv", "[L] Show - NCOP1.mkv"), true},
+	} {
+		if Apart(c.a, c.b) != c.want || Apart(c.b, c.a) != c.want {
+			t.Errorf("%s: apart isn't %v", what, c.want)
+		}
+	}
+}

@@ -415,3 +415,69 @@ func TestSharedSourceWithNothingToTake(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// The user's case, "Elfen Lied": its OVA is "S00E01" in one release and "10.5" in
+// the other. Each side has only that, so they go together, until the audio says
+// otherwise.
+func TestPairTheOnlySpecialOfEachSide(t *testing.T) {
+	const ova = "Elfen.Lied.S00E01.1080p.BluRay.Dual-Audio.Opus2.0.x265-BlackRose.mkv"
+	black := season("Elfen.Lied.S01.1080p.BluRay.Dual-Audio.Opus2.0.x265-BlackRose/Elfen.Lied.S01E##.1080p.BluRay.Dual-Audio.Opus2.0.x265-BlackRose.mkv", 1, 13)
+	matt := season("Elfen Lied + OVA [Mattmurdock] [BD 1080p]/Elfen Lied - ## [BD 1080p x265 AAC 5.1][Mattmurdock].mkv", 1, 13)
+	const half = "Elfen Lied + OVA [Mattmurdock] [BD 1080p]/Elfen Lied - 10.5 [BD 1080p x265 AAC 5.1][Mattmurdock].mkv"
+	with := func(files []string, more ...string) []string { return append(slices.Clone(files), more...) }
+
+	pairs, left := pairFiles(testFiles(with(black, ova)...), role{name: "audio"}, testRole("subtitle", with(matt, half)))
+	if len(pairs) != 14 || len(left) != 0 {
+		t.Fatalf("%d episodes matched, left out %+v", len(pairs), left)
+	}
+	for i, p := range pairs {
+		if guess := i == 13; len(p.subs) != 1 || (len(p.guessed) == 1) != guess || !guess && p.video.key.ep != p.subs[0].key.ep || len(p.notes) != 0 {
+			t.Errorf("%s: %d subtitles, guessed %d, notes %q", p.video.name(), len(p.subs), len(p.guessed), p.notes)
+		}
+	}
+
+	for _, c := range []struct {
+		what           string
+		videos, tracks []string
+		video, goes    string // "" when it is left out
+	}{
+		{"the other way round", with(matt, half), with(black, ova), half, ova},
+		{"only the OVA", []string{ova}, with(matt, half), ova, half},
+		{"without a number", with(black, ova), with(matt, "OVA/Elfen Lied OVA.mkv"), ova, "OVA/Elfen Lied OVA.mkv"},
+		{"openings aren't specials", with(black, ova, "Elfen.Lied.NCOP1.mkv"), with(matt, half, "NC/Elfen Lied - NCED.mkv", "Elfen Lied - Menu.mkv"), ova, half},
+		{"a newer version", with(black, ova), with(matt, half, strings.Replace(half, "10.5", "10.5v2", 1)), ova, strings.Replace(half, "10.5", "10.5v2", 1)},
+		{"both with a half episode", with(matt, half), with(matt[:3], half), half, half},
+
+		{"none in the source", with(black, ova), matt, ova, ""},
+		{"two in the source", with(black, ova), with(matt, half, "Elfen Lied - 12.5.mkv"), ova, ""},
+		{"the same in two releases", with(black, ova), with(matt, half, strings.ReplaceAll(half, "Mattmurdock", "Other")), ova, ""},
+		{"two videos", with(black, ova, strings.Replace(ova, "S00E01", "S00E02", 1)), with(matt, half), ova, ""},
+		{"a film in the source", with(black, ova), with(matt, half, "Elfen Lied Movie.mkv"), ova, ""},
+		{"a film among the videos", with(black, ova, "Elfen Lied - The Film.mkv"), with(matt, half), ova, ""},
+		{"only a film", with(black, ova), with(matt, "Elfen Lied Movie.mkv"), ova, ""},
+		{"several seasons", with(black, ova, "Elfen.Lied.S02E01.mkv"), with(matt, half), ova, ""},
+		{"of another season", with(season("Elfen.Lied.S02E##.mkv", 1, 5), ova), with(season("Elfen Lied S01E##.mkv", 1, 5), "Elfen Lied S01E03.5.mkv"), ova, ""},
+		{"an episode for a special", append(slices.Clone(black), "Elfen.Lied.S01E14.mkv"), with(matt, half), "Elfen.Lied.S01E14.mkv", ""},
+	} {
+		got := strings.Join(pairing(c.videos, nil, c.tracks), "\n") + "\n"
+		if want := c.video + " s:" + c.goes + "\n"; c.goes != "" && !strings.Contains(got, want) || c.goes == "" && !strings.Contains(got, "- "+c.video+": ") {
+			t.Errorf("%s: no %q in\n%s", c.what, want, got)
+		}
+	}
+	// Loose subtitles come one per language.
+	bare := with(season("S/ep##.por.ass", 1, 13), "S/ep10.5.por.ass", "S/ep10.5.eng.ass")
+	if got := strings.Join(pairing(with(black, ova), nil, bare), "\n"); !strings.Contains(got, ova+" s:S/ep10.5.por.ass s:S/ep10.5.eng.ass") {
+		t.Errorf("loose subtitles:\n%s", got)
+	}
+	// Two specials of one number are still two.
+	bare = with(season("S/ep##.por.ass", 1, 13), "S/OVA 1.por.ass", "S/SP 1.por.ass")
+	if got := strings.Join(pairing(with(matt, half), nil, bare), "\n"); !strings.Contains(got, "- "+half+": ") {
+		t.Errorf("an OVA and a special:\n%s", got)
+	}
+	// What was matched by hand is no guess, and stays.
+	p := planOf(with(black, ova), role{name: "audio"}, testRole("subtitle", with(matt, half)))
+	p.Match(give(t, p, ova, "10.5 [BD 1080p x265 AAC 5.1][Mattmurdock].mkv"))
+	if j := p.Jobs[13]; len(j.pair.guessed) != 0 || len(j.pair.subs) != 1 {
+		t.Errorf("by hand: guessed %d, subtitles %d", len(j.pair.guessed), len(j.pair.subs))
+	}
+}

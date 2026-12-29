@@ -31,7 +31,7 @@ type compareState struct {
 	pick  *releasePick // the releases of a row are being chosen
 	alone bool         // it was opened on one item
 
-	role   [muxRoles][]string // rows each thing comes from, by their ids: only one for the video
+	role   [muxRoles][]string // rows each thing comes from, by their ids
 	picked bool               // roles were changed by hand: suggestions stop
 	covers map[string]string  // what a row has of the video's episodes, once asked: see share
 
@@ -177,7 +177,7 @@ func (c *compareState) suggest() {
 	if p.Video < 0 {
 		return
 	}
-	for r, from := range map[muxRole][]int{muxVideo: {p.Video}, muxAudio: p.AudioFrom(), muxSubs: p.SubsFrom()} {
+	for r, from := range map[muxRole][]int{muxVideo: p.VideoFrom(), muxAudio: p.AudioFrom(), muxSubs: p.SubsFrom()} {
 		for _, i := range from {
 			c.role[r] = append(c.role[r], c.rows[i].id())
 		}
@@ -207,13 +207,18 @@ func (c *compareState) marked() bool {
 // share is "12 of 13 ep" when a row that audio or subtitles come from doesn't
 // have all the episodes of the video, "" when it does or nothing tells.
 func (c *compareState) share(r compareRow) string {
-	if len(c.role[muxVideo]) == 0 || c.role[muxVideo][0] == r.id() {
+	from := c.role[muxVideo]
+	if len(from) == 0 || slices.Contains(from, r.id()) {
 		return ""
 	}
-	key := c.role[muxVideo][0] + "\n\n" + r.id()
+	key := strings.Join(from, "\n\n") + "\n\n\n" + r.id()
 	text, known := c.covers[key]
-	if v := c.row(c.role[muxVideo][0]); !known && v != nil {
-		if has := r.src.Covers(v.src); has != nil && has.Count() < len(has) {
+	if !known {
+		var videos []compare.Source
+		for _, v := range c.videos() {
+			videos = append(videos, v.src)
+		}
+		if has := r.src.Covers(videos...); has.Count() < len(has) {
 			text = i18n.F("%d of %d ep", has.Count(), len(has))
 		}
 		if c.covers == nil {
@@ -222,6 +227,19 @@ func (c *compareState) share(r compareRow) string {
 		c.covers[key] = text
 	}
 	return text
+}
+
+// videos are the rows that the video comes from, the one with the most episodes
+// first: it names the folder of a merge.
+func (c *compareState) videos() []*compareRow {
+	var out []*compareRow
+	for _, id := range c.role[muxVideo] {
+		if r := c.row(id); r != nil {
+			out = append(out, r)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b *compareRow) int { return b.src.Count() - a.src.Count() })
+	return out
 }
 
 // sources are what the rows have, read or not.
@@ -684,7 +702,7 @@ func (m *Model) toggleCompareRole(role muxRole, row *compareRow) {
 	}
 	stay := slices.DeleteFunc(c.role[role], func(o string) bool {
 		r := c.row(o)
-		return role == muxVideo || r == nil || !compare.Apart(r.src, row.src)
+		return r == nil || !compare.Apart(r.src, row.src)
 	})
 	c.role[role] = append(stay, id)
 }
@@ -692,17 +710,17 @@ func (m *Model) toggleCompareRole(role muxRole, row *compareRow) {
 // muxFromCompare opens the merge window with the sources picked here.
 func (m *Model) muxFromCompare() {
 	c, s := &m.compare, &m.mux
-	video := c.row(strings.Join(c.role[muxVideo], ""))
+	videos := c.videos()
 	from := make(map[muxRole][]*compareRow)
 	for _, role := range []muxRole{muxAudio, muxSubs} {
 		for _, id := range c.role[role] {
-			if r := c.row(id); r != nil && r != video { // the video's own tracks stay anyway
+			if r := c.row(id); r != nil && !slices.Contains(videos, r) { // the video's own tracks stay anyway
 				from[role] = append(from[role], r)
 			}
 		}
 	}
 	switch {
-	case video == nil:
+	case len(videos) == 0:
 		m.setToast(i18n.T("Mark where the video (v), the audio (a) and the subtitles (l) come from"), true)
 		return
 	case len(from) == 0:
@@ -725,10 +743,12 @@ func (m *Model) muxFromCompare() {
 	if s.joint && !slices.Equal(audio, subs) {
 		s.setJoint(false)
 	}
-	s.src = [muxRoles][]string{muxVideo: video.from(), muxAudio: audio, muxSubs: subs}
+	s.src = [muxRoles][]string{muxVideo: targets(videos), muxAudio: audio, muxSubs: subs}
 	for role, rows := range from {
 		for _, r := range rows {
-			if !slices.ContainsFunc(rows, func(o *compareRow) bool { return compare.Fits(video.src, o.src, r.src) }) {
+			if !slices.ContainsFunc(videos, func(v *compareRow) bool {
+				return slices.ContainsFunc(rows, func(o *compareRow) bool { return compare.Fits(v.src, o.src, r.src) })
+			}) {
 				m.setToast(i18n.T("Different editions: the episodes probably don't match"), true)
 			}
 		}

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -119,9 +120,34 @@ func TestSuggestionOfSourcesThatCompleteEachOther(t *testing.T) {
 		of("nyaa:12", 20, "eng", "[U] 91 Days - 11.mkv", "[U] 91 Days - 12.mkv", "[U] 91 Days - 13.mkv")}
 	var out bytes.Buffer
 	printSuggestion(&out, sources, compare.Suggest(sources))
-	for _, want := range []string{"video of 3, Portuguese subtitles of 1 + 2", "--video nyaa:12 --subs 'Animes/91 Days/91 Days' --subs 'Animes/91 Days/Especial' --subs-lang por"} {
+	for _, want := range []string{"video of 3, Portuguese subtitles of 1 + 2\n", "--video nyaa:12 --subs 'Animes/91 Days/91 Days' --subs 'Animes/91 Days/Especial' --subs-lang por"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("no %q in:\n%s", want, out.String())
 		}
+	}
+}
+
+// The video comes from two torrents, that of the episodes and that of the OVA.
+func TestSuggestionOfVideosThatCompleteEachOther(t *testing.T) {
+	of := func(target string, picture int, subs string, names ...string) compare.Source {
+		s := comparedSource(target, target, picture, picture, "jpn", subs)
+		s.Episodes, s.Videos = len(names), len(names)
+		for _, n := range names {
+			s.Files = append(s.Files, player.Item{Name: n, Path: n, Rel: n})
+		}
+		return s
+	}
+	sources := []compare.Source{of("local:/a", 10, "por", "Elfen Lied - 01.mkv", "Elfen Lied - 02.mkv", "Elfen Lied - 10.5.mkv"),
+		of("nyaa:14", 20, "eng", "Elfen.Lied.S00E01.mkv"), of("nyaa:13", 20, "eng", "Elfen.Lied.S01E01.mkv", "Elfen.Lied.S01E02.mkv")}
+	pick := compare.Suggest(sources)
+	var out bytes.Buffer
+	printSuggestion(&out, sources, pick)
+	for _, want := range []string{"video of 3 + 2, Portuguese subtitles of 1\n", "anicli mux download --video nyaa:13 --video nyaa:14 --subs local:/a --subs-lang por"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in:\n%s", want, out.String())
+		}
+	}
+	if js, err := json.Marshal(pick); err != nil || string(js) != `{"video":2,"audio":-1,"subs":0,"more_video":[1]}` {
+		t.Errorf("as JSON: %s, %v", js, err)
 	}
 }

@@ -2,6 +2,7 @@ package mux
 
 import (
 	"context"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/avsync"
+	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
@@ -170,6 +172,106 @@ func TestInParts(t *testing.T) {
 		}
 		if says := "x was cut differently, and is put in step part by part: " + c.says; !same || m.describeParts("x") != says {
 			t.Errorf("%s:\n%+v\nwant\n%+v\n%s", c.name, m.parts, c.want, m.describeParts("x"))
+		}
+	}
+}
+
+// A special that goes with the video only for being the one of its source has to
+// sound like it.
+func TestTheOnlySpecialHasToSoundTheSame(t *testing.T) {
+	dir := t.TempDir()
+	const ova = "Show.S00E01.1080p.mkv"
+	of := func(name string) string { return filepath.Join(dir, name) }
+	another := "anullsink;" + strings.Replace(soundtrack, "s=7", "s=99", 1)
+	makeRelease(t, of("BD/"+ova), "anull")
+	makeRelease(t, of("A/Show - 10.5.mkv"), "atrim=0.75,asetpts=PTS-STARTPTS")
+	makeRelease(t, of("B/Show - 10.5.mkv"), another)
+	for _, name := range []string{"A/Show - 01.mkv", "A/Show - 02.mkv", "B/Show - 01.mkv", "B/Show - 02.mkv"} { // never read
+		write(t, of(name), "x")
+	}
+	opts := func(sync bool, from ...string) Options {
+		o := Options{Video: []string{paths.FormatLocalTarget(of("BD"))}, Sync: sync}
+		for _, f := range from {
+			o.Subs.Targets = append(o.Subs.Targets, paths.FormatLocalTarget(of(f)))
+		}
+		return o
+	}
+	ctx := context.Background()
+
+	p := prepared(t, ctx, opts(true, "A", "B"))
+	if len(p.Jobs) != 1 || len(p.Jobs[0].pair.subs) != 1 || !strings.HasSuffix(p.Jobs[0].pair.subs[0].item.Path, "A/Show - 10.5.mkv") {
+		t.Fatalf("with one that is the same and one that isn't: %q", pairsOf(p))
+	}
+	if j := p.Jobs[0]; j.Err != nil || !j.Checked() || j.Sync() != "+0.75 s" || len(j.Notes()) != 0 {
+		t.Errorf("err %v, sync %q, notes %q", j.Err, j.Sync(), j.Notes())
+	}
+
+	p = prepared(t, ctx, opts(true, "B"))
+	reason := ""
+	for _, u := range p.Unpaired {
+		if u.Video {
+			reason = u.Reason
+		}
+	}
+	if len(p.Jobs) != 0 || reason != "Show - 10.5.mkv is the only special of the source, but its audio is different: match them by hand if they are the same" {
+		t.Fatalf("another special: %q, %q", pairsOf(p), reason)
+	}
+	// By hand it goes in, whatever it sounds like, and stays so.
+	p.Match(give(t, p, ova, "10.5.mkv"))
+	if err := p.Analyze(ctx); err != nil || len(p.Jobs) != 1 || p.Jobs[0].Err != nil || len(p.Jobs[0].Notes()) != 1 || !strings.Contains(p.Jobs[0].Notes()[0], "didn't match the video's anywhere") {
+		t.Errorf("by hand: %v, %q", err, pairsOf(p))
+	}
+
+	// Without comparing them, it is told that they may not be the same.
+	p = prepared(t, ctx, opts(false, "B"))
+	if len(p.Jobs) != 1 || len(p.Jobs[0].Notes()) != 1 || !strings.Contains(p.Jobs[0].Notes()[0], "check that it is the same") {
+		t.Errorf("not measured: %q", pairsOf(p))
+	}
+}
+
+// Where the audio couldn't be read, it tells nothing: the special stays, with a
+// warning.
+func TestTheOnlySpecialWithoutAudioToCompare(t *testing.T) {
+	for _, c := range []struct {
+		m    measured
+		drop bool
+	}{{measured{err: errors.New("no audio")}, false}, {measured{}, true}} {
+		p := planOf([]string{"Show.S00E01.mkv"}, role{name: "audio"}, testRole("subtitle", []string{"Show - 01.mkv", "Show - 10.5.mkv"}))
+		j := p.Jobs[0]
+		j.info = map[*file]inspect.VideoInfo{j.pair.video: {DurationSec: 1500}}
+		j.synced = map[*file]measured{j.pair.subs[0].file: c.m}
+		if p.dropUnlike() != c.drop || (len(p.Jobs) == 0) != c.drop {
+			t.Errorf("%+v: %q", c.m, pairsOf(p))
+		}
+	}
+}
+
+func TestAlike(t *testing.T) {
+	at := func(delays ...float64) (out []avsync.Point) { // at 10%, 50% and 90% of 1000 s
+		for i, d := range delays {
+			if !math.IsNaN(d) {
+				out = append(out, avsync.Point{At: 100 + 400*float64(i), Delay: d})
+			}
+		}
+		return out
+	}
+	no := math.NaN()
+	for what, c := range map[string]struct {
+		res  avsync.Result
+		want bool
+	}{
+		"all of it":                          {avsync.Result{Points: at(1, 1, 1)}, true},
+		"all but the end":                    {avsync.Result{Points: at(1, 1, no)}, true},
+		"nothing":                            {avsync.Result{}, false},
+		"the opening":                        {avsync.Result{Points: at(1, no, no)}, false},
+		"the middle alone":                   {avsync.Result{Points: at(no, 1, no)}, false},
+		"the opening and the ending":         {avsync.Result{Points: at(1, no, 1)}, false},
+		"at another speed":                   {avsync.Result{Points: at(1, 21, 41), Change: &avsync.Change{Gradual: true}}, true},
+		"a cut, all of it found":             {avsync.Result{Points: at(1, 1, 5), Change: &avsync.Change{}, Sections: make([]avsync.Section, 2)}, true},
+		"delays that no cut can account for": {avsync.Result{Points: at(1, 7, 3), Change: &avsync.Change{}}, false},
+	} {
+		if got := (measured{res: c.res}).alike(1000); got != c.want {
+			t.Errorf("%s: %v", what, got)
 		}
 	}
 }

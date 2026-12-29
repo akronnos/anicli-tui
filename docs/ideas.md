@@ -56,6 +56,7 @@ Suggested next: **77**, then **99**.
 - **27 · Loose episodes as one source.** Take the twelve torrents of a weekly release as one source, to compare, download or merge.
 - **28 · Remember comparisons.** Keep what was read of each source, so that opening `F` again is instant.
 - **100 · Show the matches of a merge sooner.** The check measures the sync of every episode before it shows any, which takes minutes for a long season in the cloud.
+- **120 · An OVA of another length.** Compare sources takes an OVA in a torrent of its own for another edition when it is much shorter or longer than the episodes, and doesn't suggest it. Marking it with `v` works.
 - **98 · A single long episode.** When the only source is one loose episode of double length, the other releases still look like another edition.
 
 ## Awaited releases
@@ -155,3 +156,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **111** of two MP3 versions of an album only the better one comes, once a format is chosen for the OST
 - **116** two MP3 versions with nothing in common in their names are told to be the same by the FLACs of the album
 - **117** a merge that is sent to a container that is there takes the place of the old versions of its episodes, and of nothing else; it can be undone
+- **119** Compare sources: the video of a merge comes from two torrents, one with the episodes and one with the OVA, and an OVA goes with the one that another release calls `10.5`

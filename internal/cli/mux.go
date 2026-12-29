@@ -346,10 +346,17 @@ func (f *cliMuxFlags) prepare(ctx context.Context, cmd *cobra.Command, settings 
 
 // analyze reads the tracks of every pair and prints what goes in the files.
 func (f *cliMuxFlags) analyze(ctx context.Context, plan *mux.Plan, status *statusLine) error {
+	paired := len(plan.Jobs)
 	err := plan.Analyze(ctx)
 	status.Clear()
 	if err != nil {
 		return err
+	}
+	if len(plan.Jobs) != paired { // some aren't the same episode, by their audio
+		printMuxPairs(os.Stdout, plan)
+		if len(plan.Jobs) == 0 {
+			return i18n.Error("no episode has all the sources; nothing to merge")
+		}
 	}
 	for kind, patterns := range [][]string{f.audioTracks, f.subsTracks} {
 		if len(patterns) > 0 {

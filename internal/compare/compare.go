@@ -17,6 +17,7 @@ import (
 
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/inspect"
+	"anicli-tui/internal/mux"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
@@ -42,6 +43,25 @@ type Source struct {
 	Releases []Release     `json:"-"` // what the target has, when all of it was asked for
 	Files    []player.Item `json:"-"` // the names of its videos, which tell its episodes
 	seasons  []int
+	read     *parsed // what Files tell, once read
+}
+
+// parsed is what the names of the videos of a source tell, to a merge and here.
+type parsed struct {
+	names mux.Names
+	clips []clip
+}
+
+func (s Source) parsed() parsed {
+	if s.read != nil {
+		return *s.read
+	}
+	out := parsed{mux.NamesOf(s.Files), make([]clip, len(s.Files))}
+	for i, it := range s.Files {
+		out.clips[i] = clipOf(filepath.ToSlash(it.Path), it.Size)
+		out.clips[i].extra = clipOf(it.Rel, 0).extra // whatever the folders above it are called
+	}
+	return out
 }
 
 // From is what names the files of the source.
@@ -134,14 +154,14 @@ func Read(ctx context.Context, target string, opts Options) Source {
 			return s
 		}
 	}
-	clips := make([]clip, len(lib.Items))
-	for i, it := range lib.Items {
+	for _, it := range lib.Items {
 		s.Videos++
 		s.Size += it.Size
-		clips[i] = clipOf(filepath.ToSlash(it.Path), it.Size)
-		clips[i].extra = clipOf(it.Rel, 0).extra // whatever the folders above it are called
-		s.Files = append(s.Files, player.Item{Name: it.Name, Title: it.Title, Path: it.Path, Rel: it.Rel, Origin: it.Origin, Source: it.Source})
+		s.Files = append(s.Files, player.Item{Name: it.Name, Title: it.Title, Path: it.Path, Rel: it.Rel, Origin: it.Origin, Source: it.Source, Size: it.Size})
 	}
+	names := s.parsed()
+	s.read = &names
+	clips := names.clips
 	sample := 0
 	if eps := regular(clips); len(eps) > 0 {
 		s.Episodes = len(eps)

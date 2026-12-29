@@ -1,9 +1,9 @@
 package compare
 
 import (
+	"cmp"
 	"fmt"
 	"math"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -212,11 +212,13 @@ type Pick struct {
 	Subs  int `json:"subs"`
 
 	// What has the episodes that these lack: a special, in a folder of its own.
+	MoreVideo []int `json:"more_video,omitempty"`
 	MoreAudio []int `json:"more_audio,omitempty"`
 	MoreSubs  []int `json:"more_subs,omitempty"`
 }
 
-// AudioFrom and SubsFrom are all the sources that each comes from.
+// VideoFrom, AudioFrom and SubsFrom are all the sources that each comes from.
+func (p Pick) VideoFrom() []int { return allOf(p.Video, p.MoreVideo) }
 func (p Pick) AudioFrom() []int { return allOf(p.Audio, p.MoreAudio) }
 func (p Pick) SubsFrom() []int  { return allOf(p.Subs, p.MoreSubs) }
 
@@ -229,8 +231,9 @@ func allOf(first int, more []int) []int {
 
 func noPick() Pick { return Pick{Video: -1, Audio: -1, Subs: -1} }
 
-// Suggest picks the best picture, then Portuguese audio and subtitles from
-// another source when the picture's source lacks them, the best scored first.
+// Suggest picks the best picture of each episode, then Portuguese audio and
+// subtitles from another source when the picture's lacks them, the best scored
+// first.
 // Only sources of one edition go together: the reference's, or another one
 // when nothing else is of the reference's. All are -1 when there is nothing
 // to merge.
@@ -276,44 +279,114 @@ func editions(sources []Source) [][]int {
 }
 
 func suggest(sources []Source, group []int) Pick {
-	p := noPick()
-	for _, i := range group {
-		s := sources[i]
-		if p.Video < 0 || s.videoScore() > sources[p.Video].videoScore() ||
-			(s.videoScore() == sources[p.Video].videoScore() && s.Info.Score.Total > sources[p.Video].Info.Score.Total) {
-			p.Video = i
+	best, videos := pictures(sources, group)
+	for {
+		if slices.Equal(videos, []int{best}) {
+			return pick(sources, group, videos, false) // it is worth a merge even if the names don't tell
+		}
+		p := pick(sources, group, videos, true)
+		// Those that would get nothing stay out of the merge.
+		in := slices.DeleteFunc(slices.Clone(videos), func(v int) bool {
+			at := slices.Index(videos, v)
+			gets := func(from []int) bool {
+				return from == nil || slices.ContainsFunc(from, func(i int) bool {
+					c := sources[i].coversEach(these(sources, videos))
+					return c != nil && c[at].Count() > 0
+				})
+			}
+			return p.Video < 0 || !gets(p.AudioFrom()) || !gets(p.SubsFrom())
+		})
+		switch len(in) {
+		case len(videos):
+			return p
+		case 0:
+			in = []int{best}
+		}
+		videos = in
+	}
+}
+
+// pictures are the sources with the best picture of each episode, of those that
+// lack something and all of them the same, the one with the most episodes first.
+// best is the one with the best picture of all.
+func pictures(sources []Source, group []int) (best int, videos []int) {
+	better := func(a, b int) int {
+		return cmp.Or(sources[b].videoScore()-sources[a].videoScore(), sources[b].Info.Score.Total-sources[a].Info.Score.Total)
+	}
+	best = slices.MinFunc(group, better)
+	videos = []int{best}
+	// Those of another season of the same folder are in no group with it.
+	var others []int
+	for i, s := range sources {
+		if i != best && s.OK() && slices.ContainsFunc(group, func(j int) bool { return j != i && together(sources[j], s) }) {
+			others = append(others, i)
 		}
 	}
-	audio, subs := sources[p.Video].Portuguese()
+	slices.SortStableFunc(others, better)
+	for at, i := range others {
+		// A better one may have its episodes and not be taken, for having others
+		// that are better elsewhere: then these are as good as they get there.
+		if !slices.ContainsFunc(append([]int{best}, others[:at]...), func(j int) bool { return !disjoint(sources[i], sources[j]) }) {
+			videos = append(videos, i)
+		}
+	}
+	lacking := slices.DeleteFunc(slices.Clone(videos), func(i int) bool { a, l := sources[i].Portuguese(); return a && l })
+	if len(lacking) == 0 {
+		return best, []int{best}
+	}
+	slices.SortStableFunc(lacking, func(a, b int) int { return sources[b].Count() - sources[a].Count() })
+	audio, subs := sources[lacking[0]].Portuguese()
+	return best, slices.DeleteFunc(lacking, func(i int) bool { a, l := sources[i].Portuguese(); return a != audio || l != subs })
+}
+
+// pick says where the audio and subtitles come from for the videos, all of which
+// lack the same. sure leaves out what has none of their episodes, by the names.
+func pick(sources []Source, group, videos []int, sure bool) Pick {
+	p := noPick()
+	audio, subs := sources[videos[0]].Portuguese()
 	if !audio {
-		p.Audio, p.MoreAudio = from(sources, group, p.Video, func(s Source) bool { a, _ := s.Portuguese(); return a })
+		p.Audio, p.MoreAudio = from(sources, group, videos, sure, func(s Source) bool { a, _ := s.Portuguese(); return a })
 	}
 	if !subs {
-		p.Subs, p.MoreSubs = from(sources, group, p.Video, func(s Source) bool { _, l := s.Portuguese(); return l })
+		p.Subs, p.MoreSubs = from(sources, group, videos, sure, func(s Source) bool { _, l := s.Portuguese(); return l })
 	}
 	if p.Audio < 0 && p.Subs < 0 {
 		return noPick() // the best one has it all: nothing to merge
 	}
+	p.Video = videos[0]
+	if len(videos) > 1 {
+		p.MoreVideo = videos[1:]
+	}
 	return p
 }
 
+// these are the sources at some places.
+func these(sources []Source, at []int) []Source {
+	out := make([]Source, len(at))
+	for i, n := range at {
+		out[i] = sources[n]
+	}
+	return out
+}
+
 // from is the source of group, of those that have what is wanted, to take it
-// from for the episodes of video: the best scored, leaving out those with few of
-// them. more are the others, of any group, with the episodes that it lacks.
-func from(sources []Source, group []int, video int, has func(Source) bool) (first int, more []int) {
+// from for the episodes of the videos: the best scored, leaving out those with few
+// of them, or also those not known to have any when it has to be sure. more are the
+// others, of any group, with the episodes that it lacks.
+func from(sources []Source, group, videos []int, sure bool, has func(Source) bool) (first int, more []int) {
 	first = -1
 	covers := make([]Cover, len(sources))
 	most := 0
 	for i, s := range sources {
-		if i != video && has(s) {
-			covers[i] = s.Covers(sources[video])
+		if !slices.Contains(videos, i) && has(s) {
+			covers[i] = s.Covers(these(sources, videos)...)
 			if slices.Contains(group, i) {
 				most = max(most, covers[i].Count())
 			}
 		}
 	}
 	for _, i := range group {
-		if i == video || !has(sources[i]) || covers[i] != nil && 2*covers[i].Count() < most {
+		if slices.Contains(videos, i) || !has(sources[i]) || covers[i] != nil && 2*covers[i].Count() < most || sure && covers[i].Count() == 0 {
 			continue
 		}
 		if first < 0 || sources[i].Info.Score.Total > sources[first].Info.Score.Total {
@@ -327,7 +400,7 @@ func from(sources []Source, group []int, video int, has func(Source) bool) (firs
 	for {
 		best, adds := -1, 0
 		for i, c := range covers {
-			if n := c.Count(); n > adds && !c.meets(got) && Fits(sources[video], sources[first], sources[i]) {
+			if n := c.Count(); n > adds && !c.meets(got) && slices.ContainsFunc(videos, func(v int) bool { return Fits(sources[v], sources[first], sources[i]) }) {
 				best, adds = i, n
 			}
 		}
@@ -341,7 +414,7 @@ func from(sources []Source, group []int, video int, has func(Source) bool) (firs
 	}
 }
 
-// Cover tells which of the episodes of a video a source has.
+// Cover tells which of the episodes of some videos a source has.
 type Cover []bool
 
 // Count is how many it has.
@@ -365,38 +438,67 @@ func (c Cover) meets(o Cover) bool {
 	return false
 }
 
-// Covers tells which of the regular episodes of video, or of its videos when it
-// has none, s has too, by the names of the files, as a merge matches them. It is
-// nil when the files of either aren't known.
-func (s Source) Covers(video Source) Cover {
-	if len(s.Files) == 0 || len(video.Files) == 0 {
-		return nil
+// Covers tells which of the regular episodes of the sources that a video comes
+// from, or of all the videos of one that has none, s has too, by the names of the
+// files, as a merge of them all matches them. It is nil when the files of any
+// aren't known.
+func (s Source) Covers(videos ...Source) Cover {
+	return slices.Concat(s.coversEach(videos)...)
+}
+
+// coversEach is Covers for each of the videos.
+func (s Source) coversEach(videos []Source) []Cover {
+	var names mux.Names
+	all := make([]parsed, len(videos))
+	for i, v := range videos {
+		if len(s.Files) == 0 || len(v.Files) == 0 {
+			return nil
+		}
+		all[i] = v.parsed()
+		names = append(names, all[i].names...)
 	}
-	has := mux.Has(video.Files, s.Files)
-	clips := make([]clip, len(video.Files))
-	for i, it := range video.Files {
-		clips[i] = clipOf(filepath.ToSlash(it.Path), 0)
-		clips[i].extra = clipOf(it.Rel, 0).extra
-	}
-	eps := regular(clips)
-	if len(eps) == 0 {
-		return has
-	}
-	out := make(Cover, len(eps))
-	for i, at := range eps {
-		out[i] = has[at]
+	has := mux.Has(names, s.parsed().names)
+	out := make([]Cover, len(videos))
+	for i, v := range all {
+		var mine Cover
+		mine, has = has[:len(v.clips)], has[len(v.clips):]
+		eps := regular(v.clips)
+		if len(eps) == 0 {
+			out[i] = mine
+			continue
+		}
+		for _, at := range eps {
+			out[i] = append(out[i], mine[at])
+		}
 	}
 	return out
 }
 
 // Apart reports whether two sources are known to have no episode in common, so
 // that one can complete the other.
-func Apart(a, b Source) bool {
-	if !sameSeason(a, b) {
+func Apart(a, b Source) bool { return !sameSeason(a, b) || disjoint(a, b) }
+
+// disjoint is Apart by the names of the files alone, openings and such aside. Two
+// seasons that both begin with 1 may not look it.
+func disjoint(a, b Source) bool {
+	if len(a.Files) == 0 || len(b.Files) == 0 {
+		return false
+	}
+	x, y := a.parsed(), b.parsed()
+	if len(x.clips) == 1 && len(y.clips) == 1 { // a merge would take two loose episodes for the same
+		if r, o := x.clips[0], y.clips[0]; len(regular(x.clips)) > 0 && len(regular(y.clips)) > 0 && r.ep != o.ep && r.season == o.season {
+			return true
+		}
+	}
+	none := func(of, in parsed) bool {
+		for i, has := range mux.Has(of.names, in.names) {
+			if has && !of.clips[i].extra {
+				return false
+			}
+		}
 		return true
 	}
-	c := a.Covers(b)
-	return c != nil && c.Count() == 0
+	return none(x, y) && none(y, x)
 }
 
 // Fits reports whether s goes with the video, alone or completing what is taken

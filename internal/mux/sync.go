@@ -35,6 +35,35 @@ type measured struct {
 // ok reports whether delay can be trusted.
 func (m measured) ok() bool { return m.err == nil && m.res.Measured() }
 
+// alike reports whether the two are the same episode, for all that the audio
+// tells of one that lasts so many seconds. Different ones may have the opening
+// and the ending in common, at the same places, but not what lies between them.
+func (m measured) alike(lasts float64) bool {
+	c := m.res.Change
+	return len(m.res.Points) > 1 && (c == nil || c.Gradual || len(m.res.Sections) > 0) &&
+		slices.ContainsFunc(m.res.Points, func(p avsync.Point) bool { return p.At > lasts/4 && p.At < lasts*3/4 })
+}
+
+// dropUnlike takes apart the specials that were taken for the same, as each side
+// has a single one, but don't sound so. It reports whether there were any.
+func (p *Plan) dropUnlike() bool {
+	var unlike []Match
+	for _, j := range p.Jobs {
+		for _, f := range j.pair.guessed {
+			if m, ok := j.synced[f]; ok && m.err == nil && !m.alike(j.info[j.pair.video].DurationSec) {
+				unlike = append(unlike, Match{j.ID(), f.id()})
+			}
+		}
+	}
+	if len(unlike) == 0 {
+		return false
+	}
+	p.audio.unlike = append(p.audio.unlike, unlike...)
+	p.subs.unlike = append(p.subs.unlike, unlike...)
+	p.pair()
+	return true
+}
+
 // clockBase is how much of a file's own clock the merge takes off: MPEG-TS
 // clocks start anywhere, so they are moved to 0.
 func clockBase(f *file, info inspect.VideoInfo) float64 {
