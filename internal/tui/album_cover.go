@@ -150,7 +150,7 @@ func inwards(dir string) []string {
 // inPeek tells if the item in focus is the one of the window with the contents
 // of a container.
 func (m *Model) inPeek() bool {
-	return !m.cover.backdrop && m.peekIndex != nil && !m.peekIsTorrent && !m.peekLoading && !m.peekNeedPass &&
+	return !m.cover.backdrop && m.peekIndex != nil && m.peekOf == peekContainer && !m.peekLoading && !m.peekNeedPass &&
 		(m.modal == ModalRemotePeek || m.modal == ModalCover && m.cover.back == ModalRemotePeek)
 }
 
@@ -235,7 +235,7 @@ func (m *Model) findPeekAlbums() {
 			break
 		}
 	}
-	if m.peekHasAlbums && m.peekBox == nil && !m.peekIsTorrent {
+	if m.peekHasAlbums && m.peekBox == nil && m.peekOf == peekContainer {
 		m.peekBox = player.NewContainer(m.ctx, m.peekIndex, m.coverSource())
 	}
 }

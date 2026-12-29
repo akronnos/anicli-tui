@@ -194,7 +194,7 @@ func (m *Model) openRemotePeekModal(entry archive.RemoteEntry) tea.Cmd {
 		m.peekCancel()
 		m.peekCancel = nil
 	}
-	m.peekIsTorrent = false
+	m.peekOf, m.peekFor, m.peekLoose = peekContainer, nil, false
 	m.nyaaPeekSource = ""
 	m.peekTarget = entry.RemotePath
 	m.peekName = entry.Name
@@ -1029,8 +1029,11 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.tab = TabTransfers
 		return m, nil
 	case "u":
-		if m.peekIsTorrent {
+		switch m.peekOf {
+		case peekTorrent:
 			return m, m.startNyaaPeek(m.nyaaPeekSource, m.peekName, m.peekSize)
+		case peekFolder:
+			return m, m.startFolderPeek(m.ctx, m.peekName, m.peekFolder.Targets("")) // not what the comparison was told
 		}
 		if m.peekCache != nil {
 			delete(m.peekCache, m.peekTarget)
@@ -1061,7 +1064,7 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.peekFilterIn.Focus()
 		}
 	case "p":
-		if m.peekIsTorrent {
+		if m.peekOf != peekContainer {
 			return m, nil
 		}
 		// Re-prompt for password (e.g. if wrong password was used for this archive).
@@ -1108,15 +1111,17 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.openMoveOf([]string{m.peekTarget}, true)
 	case "i":
-		if m.peekIsTorrent {
-			if m.peekIndex != nil && m.peekCur < len(m.peekRows) {
-				return m, m.openInspectModalFrom(ModalRemotePeek, m.nyaaPeekTargets([]string{m.peekRows[m.peekCur].Path})[0])
-			}
-			return m, nil
-		}
 		if m.peekIndex != nil && len(m.peekRows) > 0 && m.peekCur < len(m.peekRows) {
 			row := m.peekRows[m.peekCur]
-			return m, m.openInspectModalFrom(ModalRemotePeek, paths.FormatRemotePartialTarget(m.peekTarget, row.Path))
+			target := m.peekTargetOf(row.Path)
+			if kind, at, _, _ := player.Locate(target); kind == player.SourceRclone {
+				if row.IsDir {
+					m.setToast(i18n.T("Go into the folder and choose a .tar.enc or video"), true)
+					return m, nil
+				}
+				return m, m.openInspectPlainRemoteModal(ModalRemotePeek, at, row.Size)
+			}
+			return m, m.openInspectModalFrom(ModalRemotePeek, target)
 		}
 	case "I":
 		if m.peekIndex != nil && len(m.peekRows) > 0 && m.peekCur < len(m.peekRows) {
@@ -1174,49 +1179,57 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
-		sel, _ := m.peekSelectedPathsAndBytes()
-		if len(sel) == 0 && len(m.peekRows) > 0 && m.peekCur < len(m.peekRows) {
-			sel = []string{m.peekRows[m.peekCur].Path}
-		}
-		if m.peekIsTorrent {
-			targets := m.nyaaPeekTargets(sel)
-			return m, m.openDownloadModal(targets)
-		}
-		m.openRemoteRestoreModal(m.peekTarget, m.peekName, m.peekSize, m.peekIndex, sel, true)
-	case "+", "s":
-		if m.peekIndex == nil {
+		if m.peekLoose {
+			m.tellLoose()
 			return m, nil
 		}
 		sel, _ := m.peekSelectedPathsAndBytes()
 		if len(sel) == 0 && len(m.peekRows) > 0 && m.peekCur < len(m.peekRows) {
 			sel = []string{m.peekRows[m.peekCur].Path}
 		}
-		if m.peekIsTorrent && key == "s" {
-			targets := m.nyaaPeekTargets(sel)
-			return m, m.openStreamModal(targets, false)
+		if m.peekOf != peekContainer {
+			return m, m.openDownloadModal(m.peekTargets(sel))
+		}
+		m.openRemoteRestoreModal(m.peekTarget, m.peekName, m.peekSize, m.peekIndex, sel, true)
+	case "+", "s":
+		if m.peekIndex == nil {
+			return m, nil
+		}
+		if m.peekLoose {
+			m.tellLoose()
+			return m, nil
+		}
+		sel, _ := m.peekSelectedPathsAndBytes()
+		if len(sel) == 0 && len(m.peekRows) > 0 && m.peekCur < len(m.peekRows) {
+			sel = []string{m.peekRows[m.peekCur].Path}
+		}
+		if m.peekOf != peekContainer && key == "s" {
+			return m, m.openStreamModal(m.peekTargets(sel), false)
 		}
 		if len(sel) > 0 {
 			if m.selected == nil {
 				m.selected = make(map[string]bool)
 			}
-			for _, p := range sel {
-				if m.peekIsTorrent {
-					t := paths.FormatNyaaTarget(m.nyaaPeekSource, p)
-					m.cacheNyaaTitle(t, m.peekName+" › "+p)
-					m.selected[t] = true
-				} else {
-					m.selected[paths.FormatRemotePartialTarget(m.peekTarget, p)] = true
-				}
+			targets := m.peekTargets(sel)
+			for _, t := range targets {
+				m.selected[t] = true
 			}
 			m.peekSelected = make(map[string]bool)
-			if m.peekIsTorrent {
+			switch m.peekOf {
+			case peekTorrent:
 				m.setToast(i18n.F("+%d %s item(s) in the selection (total: %d)", len(sel), torrentSiteName(m.nyaaPeekSource), len(m.selected)), false)
-			} else {
+			case peekFolder:
+				m.setToast(i18n.F("+%d item(s) in the selection (total: %d)", len(targets), len(m.selected)), false)
+			default:
 				m.setToast(i18n.F("+%d remote item(s) in the selection (total: %d)", len(sel), len(m.selected)), false)
 			}
 		}
 	case "d", "R":
-		if m.peekIsTorrent {
+		if m.peekLoose {
+			m.tellLoose()
+			return m, nil
+		}
+		if m.peekOf != peekContainer {
 			var sel []string
 			if key == "d" {
 				sel, _ = m.peekSelectedPathsAndBytes()
@@ -1224,7 +1237,7 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					sel = []string{m.peekRows[m.peekCur].Path}
 				}
 			}
-			return m, m.openDownloadModal(m.nyaaPeekTargets(sel))
+			return m, m.openDownloadModal(m.peekTargets(sel))
 		}
 		if key == "R" && m.peekIndex != nil {
 			m.openRemoteRestoreModal(m.peekTarget, m.peekName, m.peekSize, m.peekIndex, nil, true)
@@ -1233,13 +1246,17 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.peekIndex == nil {
 			return m, nil
 		}
+		if m.peekLoose {
+			m.tellLoose()
+			return m, nil
+		}
 		sel, _ := m.peekSelectedPathsAndBytes()
 		if len(sel) == 0 && len(m.peekRows) > 0 && m.peekCur < len(m.peekRows) {
 			// Restore the currently focused folder or file directly!
 			sel = []string{m.peekRows[m.peekCur].Path}
 		}
-		if m.peekIsTorrent {
-			return m, m.openDownloadModal(m.nyaaPeekTargets(sel))
+		if m.peekOf != peekContainer {
+			return m, m.openDownloadModal(m.peekTargets(sel))
 		}
 		m.openRemoteRestoreModal(m.peekTarget, m.peekName, m.peekSize, m.peekIndex, sel, true)
 	}
@@ -1258,7 +1275,8 @@ func (m *Model) peekKeys() [][2]string {
 	case !some:
 	case row.IsDir:
 		add("Enter", i18n.T("opens the folder"))
-	case m.peekIsTorrent:
+	case m.peekLoose:
+	case m.peekOf != peekContainer:
 		add("Enter", i18n.T("downloads"))
 	default:
 		add("Enter", i18n.T("restores"))
@@ -1267,7 +1285,9 @@ func (m *Model) peekKeys() [][2]string {
 	if some {
 		add(i18n.T("Space"), i18n.T("marks"))
 	}
-	if m.peekIsTorrent {
+	if m.peekLoose {
+		// neither downloaded nor sent
+	} else if m.peekOf != peekContainer {
 		if some {
 			add("d", i18n.T("downloads what is marked, or in focus"))
 			add("s", i18n.T("sends what is marked, or in focus"))
@@ -1280,9 +1300,11 @@ func (m *Model) peekKeys() [][2]string {
 		add("R", i18n.T("restores all of it"))
 	}
 	if some {
-		if m.peekIsTorrent {
+		switch {
+		case m.peekLoose:
+		case m.peekOf != peekContainer:
 			add("+", i18n.T("adds it to the selection"))
-		} else {
+		default:
 			add("+/s", i18n.T("adds it to the selection"))
 		}
 		add("b", i18n.T("marks as watched"))
@@ -1315,26 +1337,11 @@ func (m *Model) peekKeys() [][2]string {
 	if m.peekCurDir != "" && (some || m.peekFilter == "") {
 		add("Bksp", i18n.T("goes up a folder"))
 	}
-	if !m.peekIsTorrent {
+	if m.peekOf == peekContainer {
 		add("p", i18n.T("asks for another password"))
 	}
 	add("u", i18n.T("reads again"))
 	add("t", i18n.T("shows the transfers"))
-	return out
-}
-
-func (m *Model) nyaaPeekTargets(sel []string) []string {
-	if len(sel) == 0 {
-		t := paths.FormatNyaaTarget(m.nyaaPeekSource, "")
-		m.cacheNyaaTitle(t, m.peekName)
-		return []string{t}
-	}
-	out := make([]string, 0, len(sel))
-	for _, p := range sel {
-		t := paths.FormatNyaaTarget(m.nyaaPeekSource, p)
-		m.cacheNyaaTitle(t, m.peekName+" › "+p)
-		out = append(out, t)
-	}
 	return out
 }
 
@@ -1599,13 +1606,18 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 		if !m.peekStartedAt.IsZero() {
 			elapsedStr = " · " + transfer.FormatElapsed(time.Since(m.peekStartedAt))
 		}
-		if m.peekIsTorrent {
+		switch m.peekOf {
+		case peekTorrent:
 			lines = append(lines,
 				styleCyan.Render(i18n.F("Loading the files of the torrent…%s", elapsedStr)),
 				styleMuted.Render(m.peekName),
 				styleDim.Render(i18n.T("Downloading the .torrent or the DHT/magnet metadata.")),
 			)
-			return m.renderScrollableModal(w, h, boxW, i18n.F("%s — Files", torrentSiteName(m.nyaaPeekSource)), lines, i18n.T("[Esc] Cancel"), -1)
+		case peekFolder:
+			lines = append(lines, styleCyan.Render(i18n.F("Listing the files…%s", elapsedStr)), styleMuted.Render(m.peekName))
+		}
+		if m.peekOf != peekContainer {
+			return m.renderScrollableModal(w, h, boxW, i18n.F("%s — Files", m.peekPlace()), lines, i18n.T("[Esc] Cancel"), -1)
 		}
 		progLine := i18n.F("Connecting to the remote (AES-CBC random access)…%s", elapsedStr)
 		if m.peekDiscovered != nil {
@@ -1625,8 +1637,8 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 		for _, ln := range strings.Split(wrapWords(i18n.F("Error: %s", m.peekErr), innerW), "\n") {
 			lines = append(lines, styleRed.Render(ln))
 		}
-		if m.peekIsTorrent {
-			return m.renderScrollableModal(w, h, boxW, i18n.F("%s — Files", torrentSiteName(m.nyaaPeekSource)), lines, i18n.T("[u] Try again · [Esc] Close"), -1)
+		if m.peekOf != peekContainer {
+			return m.renderScrollableModal(w, h, boxW, i18n.F("%s — Files", m.peekPlace()), lines, i18n.T("[u] Try again · [Esc] Close"), -1)
 		}
 		lines = append(lines, "", styleDim.Render(i18n.T("Press 'p' to give another password.")))
 		return m.renderScrollableModal(w, h, boxW, i18n.T("Peek into Container"), lines, i18n.T("[p] Another password · [Esc] Close"), -1)
@@ -1641,7 +1653,7 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 	if len(selPaths) > 0 {
 		summary += fmt.Sprintf(" · %d sel (%s)", len(selPaths), transfer.FormatBytes(selBytes))
 	}
-	if len(m.peekName) > max(10, innerW-10) {
+	if len(m.peekName) > max(10, innerW-10) || m.peekOf == peekFolder && ansi.StringWidth(m.peekPlace()+": "+m.peekName) > innerW-4 {
 		for _, nl := range capLines(wrapName(m.peekName, innerW), 3, innerW) {
 			lines = append(lines, styleRowNormal.Render(nl))
 		}
@@ -1726,9 +1738,15 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 
 	hint := i18n.T("Ent:Open P:▶ b:Seen i:Insp +/s:Sel r:Rst R:All Esc")
 	titlePrefix := i18n.T("Peek: ")
-	if m.peekIsTorrent {
+	if m.peekLoose {
+		hint = i18n.T("Ent:Open P:▶ b:Seen i:Insp Spc:Mk /:Fl Esc")
+		titlePrefix = m.peekPlace() + ": "
+		if innerW < 46 {
+			hint = "Ent P:▶ b:✓ i M:Mux Esc"
+		}
+	} else if m.peekOf != peekContainer {
 		hint = i18n.T("Ent/d:Get P:▶ b:Seen Spc:Mk +:Sel s:Str /:Fl Esc")
-		titlePrefix = torrentSiteName(m.nyaaPeekSource) + ": "
+		titlePrefix = m.peekPlace() + ": "
 		if innerW < 46 {
 			hint = "Ent/d P:▶ b:✓ +:Sel s Esc"
 		}
@@ -1744,7 +1762,11 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 			hint = i18n.F("%sm:Move x:Del Esc", strings.TrimSuffix(hint, "Esc"))
 		}
 	}
-	return m.renderListModal(w, h, boxW, titlePrefix+truncW(m.peekName, max(10, innerW-10)), lines, hint,
+	title := titlePrefix + truncW(m.peekName, max(10, innerW-10))
+	if m.peekOf == peekFolder && ansi.StringWidth(titlePrefix+m.peekName) > innerW-4 {
+		title = i18n.F("%s — Files", m.peekPlace())
+	}
+	return m.renderListModal(w, h, boxW, title, lines, hint,
 		inView{head: m.peekCard(h, innerW), first: focusLine, last: max(focusLine, lastLine)})
 }
 
@@ -1979,4 +2001,5 @@ func (m *Model) handleRemotePeekMsg(msg msgRemotePeekDone) {
 	m.peekPendingFocus = ""
 	m.peekCur = 0
 	m.rebuildPeekRows()
+	m.goInPeek()
 }

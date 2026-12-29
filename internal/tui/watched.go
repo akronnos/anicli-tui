@@ -183,10 +183,20 @@ func (m *Model) watchedFromRemote() {
 	m.toggleWatched(files, m.remoteCur, nil)
 }
 
-// peekFile is the entry p of the container or torrent on screen.
+// peekFile is the entry p of the container, torrent or folder on screen.
 func (m *Model) peekFile(p string, size int64) player.Item {
-	if m.peekIsTorrent {
+	switch m.peekOf {
+	case peekTorrent:
 		return player.TorrentFile(m.nyaaPeekSource, m.peekIndex.Name, p, size)
+	case peekFolder:
+		switch kind, at, _, _ := player.Locate(m.peekTargetOf(p)); kind {
+		case player.SourceLocal:
+			return player.LocalFile(at, size)
+		case player.SourceRclone:
+			return player.RemoteFile(at, size)
+		default:
+			return player.CloudFile(at, size)
+		}
 	}
 	it := player.ContainerFile(m.peekTarget, p, size)
 	it.Was = m.peekWas[p]

@@ -189,7 +189,7 @@ func releasesOf(target, title string, items []player.Item) []Release {
 		var under []string
 		for _, p := range cover(clips, mine, root) {
 			under = append(under, p)
-			r.Targets = append(r.Targets, targetOf(target, p))
+			r.Targets = append(r.Targets, TargetOf(target, p))
 		}
 		var in []clip
 		for _, c := range all {
@@ -544,8 +544,8 @@ func cover(clips []clip, mine func(string) bool, dir string) []string {
 	return out
 }
 
-// targetOf names what is at p, a path within target.
-func targetOf(target, p string) string {
+// TargetOf names what is at p, a path within target.
+func TargetOf(target, p string) string {
 	t := paths.ParseTarget(target)
 	switch {
 	case p == ".":

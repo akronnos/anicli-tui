@@ -444,18 +444,7 @@ func (m *Model) muxFromPeek() {
 	if !marked && m.peekCur < len(m.peekRows) {
 		sel = []string{m.peekRows[m.peekCur].Path}
 	}
-	var hand []string
-	switch {
-	case m.peekIsTorrent:
-		hand = m.nyaaPeekTargets(sel)
-	case len(sel) == 0:
-		hand = []string{paths.FormatRemotePartialTarget(m.peekTarget, "")}
-	default:
-		for _, p := range sel {
-			hand = append(hand, paths.FormatRemotePartialTarget(m.peekTarget, p))
-		}
-	}
-	m.openMux(ModalRemotePeek, hand, false)
+	m.openMux(ModalRemotePeek, m.peekTargets(sel), false)
 	m.mux.handPeek = marked
 }
 

@@ -202,7 +202,7 @@ func keyScreens(t *testing.T) []keyScreen {
 		}
 		m.modal, m.peekName, m.peekTarget, m.peekIndex, m.peekCurDir = ModalRemotePeek, "Ano.tar.enc", idx.Target, idx, "Ano"
 		if torrent {
-			m.peekIsTorrent, m.nyaaPeekSource, m.peekTarget = true, "nyaa:12", "nyaa:12"
+			m.peekOf, m.nyaaPeekSource, m.peekTarget = peekTorrent, "nyaa:12", "nyaa:12"
 		}
 		m.peekSelected = map[string]bool{}
 		m.rebuildPeekRows()
@@ -211,6 +211,14 @@ func keyScreens(t *testing.T) []keyScreen {
 	with("container, a file marked", func(m *Model) { contents(m, false); m.peekCur = 2; m.peekSelected["Ano/extra.mkv"] = true })
 	with("container, filtered to nothing", func(m *Model) { contents(m, false); keys(m, "/", "z", "z", "z", "enter") })
 	with("torrent, a file marked", func(m *Model) { contents(m, true); m.peekCur = 2; m.peekSelected["Ano/extra.mkv"] = true })
+	with("release on a remote, a folder in focus", func(m *Model) { releaseOnScreen(m, "g:Animes/Letra A/Ano") })
+	with("release on a remote, an episode in focus", func(m *Model) { releaseOnScreen(m, "g:Animes/Letra A/Ano"); keys(m, "enter", "enter") })
+	with("release, an episode in focus", func(m *Model) { releaseOnScreen(m, anime); keys(m, "enter", "enter") })
+	with("releases to compare, a season in focus", func(m *Model) {
+		m.compare.rows, m.compare.rels[anime] = []compareRow{{target: anime, asks: true}}, ubwReleases()
+		m.pickReleases(m.compare.rows[0])
+		m.modal = ModalCompare
+	})
 	with("selection of three", func(m *Model) {
 		m.selected = map[string]bool{anime: true, "Animes/Letra B/Bo": true, "nyaa:12": true}
 		m.openSelectionModal()
@@ -363,7 +371,7 @@ func TestTheListTellsOfEveryKey(t *testing.T) {
 	// Those that only say why there is nothing for them to do aren't told of, nor
 	// what asks for a name to give to nothing, opens an empty window, or does as
 	// another key does.
-	why := []string{"They are the same files", "This source has a single release", "Connect MyAnimeList", "Nothing to update on MAL", "Keep at least 1 target", "Ano.tar.enc is a single file already", "there is nothing to undo"}
+	why := []string{"They are the same files", "This source has a single release", "Connect MyAnimeList", "Nothing to update on MAL", "Keep at least 1 target", "Ano.tar.enc is a single file already", "there is nothing to undo", "Choose one of the releases", "Only what is in a .tar.enc"}
 	of := map[string]string{"layout": "W r m", "layout, from a download": "x", "selection of nothing": "F M", "mux, a source": "v a l", "mux, nothing": "v a l", "releases, suggestions": "+", "releases, one": "+"}
 	seen := map[string]bool{}
 	for i, sc := range keyScreens(t) {

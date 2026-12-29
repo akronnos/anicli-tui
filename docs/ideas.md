@@ -45,6 +45,7 @@ Suggested next: **78** and **123**, both small, then **99**.
 - **17 · Add to the queue from the CLI.** `download` and `stream` run at once; an option would leave them in the saved queue.
 - **18 · Show how much was done.** When aniCLI offers to resume the queue, tell how far each transfer was.
 - **92 · Keep the phone awake.** Hold Termux's `termux-wake-lock` while something is transferred.
+- **131 · Transfer loose files of a remote.** What is on a remote without being in a `.tar.enc` can be watched, inspected, compared and merged, but not downloaded, sent or added to the selection.
 
 ## Playing and torrents
 
@@ -86,6 +87,7 @@ Suggested next: **78** and **123**, both small, then **99**.
 - **102 · Edges that only name what works.** With the root of the layout in focus, or a container filtered down to nothing, the edge of the window still names keys that do nothing there. Tiny.
 - **76 · Source in the heading of the selection.** Show `[Rem]` and the like once per folder instead of in each row. Tiny.
 - **6 · From AniGUI.** Favorites, shuffle, skip the opening, a CBZ reader and the Discord status. Each is an idea of its own.
+- **132 · Shortened names that keep the episode.** On a narrow screen, an episode with a subtitle file next to it is shown as `…FLAC].mkv` and `…FLAC].srt`: told apart from each other, but without saying which episode it is.
 
 ## Set aside
 
@@ -166,3 +168,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **122** what is marked of several anime goes to one container for each, with its seasons and episodes together; the same for lists, where "replace" kept only the last season and "skip" left it out
 - **124** a merge takes the place of the old episodes also when a release is named with dots (`Elfen.Lied.S01E05…`) or is made from a copy on another remote, and Upgrades no longer lists what was upgraded that way
 - **126** a merge says which other containers still have the old version, and `Enter` on it offers to delete those that have nothing else; `anicli remote delete`
+- **130** Compare sources: open a release to see its files, and inspect one before choosing it

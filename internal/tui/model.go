@@ -578,8 +578,11 @@ type Model struct {
 	peekCancel       context.CancelFunc
 	peekDiscovered   *atomic.Int64
 	peekStartedAt    time.Time
-	peekIsTorrent    bool
-	nyaaPeekSource   string
+	peekOf           peekKind
+	nyaaPeekSource   string           // of a torrent
+	peekFolder       compare.Contents // of a folder
+	peekLoose        bool             // of a folder of a remote, which isn't downloaded nor sent
+	peekFor          []string         // targets to go to in there, once it was read
 	peekRows         []peekRow
 	peekAlbums       map[string]peekAlbum // of peekAlbumsOf, by folder
 	peekAlbumsOf     *archive.ArchiveIndex
@@ -1881,6 +1884,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case msgNyaaPeekDone:
 		m.handleNyaaPeekDone(msg)
+		return m, nil
+
+	case msgFolderPeek:
+		m.handleFolderPeek(msg)
 		return m, nil
 
 	case msgToshoSearchDone:
@@ -3727,9 +3734,13 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 // opened from, if there is one.
 func (m *Model) goBack() {
 	m.modal, m.backTo = m.backTo, ModalNone
-	if m.modal == ModalReleases {
+	switch m.modal {
+	case ModalReleases:
 		m.modalScroll = 0
 		m.refreshReleases()
+	case ModalCompare: // from what one of its releases has
+		m.modalScroll = 0
+		m.backTo, m.compare.back = m.compare.back, ModalNone
 	}
 }
 

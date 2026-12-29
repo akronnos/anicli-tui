@@ -105,6 +105,32 @@ func (p *releasePick) chosen() []compare.Release {
 	return out
 }
 
+// name is what the row in focus is called.
+func (p *releasePick) name() string {
+	r := p.rels[p.of(p.rows[p.cur])[0]]
+	if p.rows[p.cur].rel < 0 {
+		return r.Season
+	}
+	return r.Name
+}
+
+// targets are those of the row in focus.
+func (p *releasePick) targets() (out []string) {
+	for _, i := range p.of(p.rows[p.cur]) {
+		out = append(out, p.rels[i].Targets...)
+	}
+	return out
+}
+
+// keys says what can be done with the row in focus.
+func (p *releasePick) keys() [][2]string {
+	out := [][2]string{{"Enter", i18n.T("compares what is marked, or in focus")}, {i18n.T("Space"), i18n.T("marks")}, {"o", i18n.T("lists its files")}}
+	if p.rows[p.cur].rel >= 0 {
+		out = append(out, [2]string{"i", i18n.T("inspects the video")})
+	}
+	return append(out, [][2]string{{"A", i18n.T("marks all, or none")}, {"F", i18n.T("closes the comparison")}}...)
+}
+
 func (p *releasePick) move(delta int) { p.cur = min(max(0, p.cur+delta), len(p.rows)-1) }
 
 // compareAll reports whether the releases are of a single season, and few: they
@@ -213,6 +239,13 @@ func (m *Model) handleReleasePickKey(key string) (tea.Model, tea.Cmd) {
 		p.toggle(p.rows[p.cur])
 	case "a", "A":
 		p.toggle(p.rows...)
+	case "o", "right":
+		return m, m.openRelease(p.name(), p.targets())
+	case "i":
+		if at := p.rows[p.cur].rel; at >= 0 {
+			return m, m.inspectRelease(p.target, p.rels[at])
+		}
+		m.setToast(i18n.T("Choose one of the releases"), true)
 	case "enter":
 		c.pick = nil
 		return m, m.compareOnly(p.target, p.chosen())
@@ -266,7 +299,7 @@ func (m *Model) viewReleasePick(w, h, boxW, innerW int) string {
 			keep.last = len(lines) - 1
 		}
 	}
-	return m.renderListModal(w, h, boxW, i18n.T("Choose releases"), lines, i18n.T("↵ Compare · ␣ Mark · A All · Esc Back"), keep)
+	return m.renderListModal(w, h, boxW, i18n.T("Choose releases"), lines, i18n.T("↵ Compare · o Open · i Look · ␣ Mark · A All · Esc Back"), keep)
 }
 
 // severalLine says what a source has, when one of its releases has to be chosen.

@@ -48,7 +48,7 @@ func newEditInput() textinput.Model {
 
 // canEdit tells whether what is inside the container on screen can be changed.
 func (m *Model) canEdit() bool {
-	return !m.peekIsTorrent && m.peekIndex != nil && !m.peekNeedPass && !m.peekLoading && m.peekErr == ""
+	return m.peekOf == peekContainer && m.peekIndex != nil && !m.peekNeedPass && !m.peekLoading && m.peekErr == ""
 }
 
 // editing is canEdit, and says why not while something is being changed.
@@ -363,7 +363,7 @@ func (m *Model) handleEdited(msg msgEdited) {
 	}
 	m.remoteLists.forget()
 	m.uploadsDone.Add(1) // has the backup read again, and the folder on screen listed
-	if m.peekTarget != msg.target || m.peekIsTorrent || m.peekIndex == nil {
+	if m.peekTarget != msg.target || m.peekOf != peekContainer || m.peekIndex == nil {
 		return
 	}
 	m.peekIndex = idx
@@ -403,7 +403,7 @@ func (m *Model) followPeekDir(moved map[string]string) {
 
 // editLines tell what was changed in the container, below what it has.
 func (m *Model) editLines(innerW int) (out []string) {
-	if m.edit.busy != "" && m.edit.busy == m.peekTarget && !m.peekIsTorrent {
+	if m.edit.busy != "" && m.edit.busy == m.peekTarget && m.peekOf == peekContainer {
 		return wrapped(styleAmber, i18n.T("Saving the change…"), innerW, 2)
 	}
 	n := m.peekIndex.Changes()

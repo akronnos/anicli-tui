@@ -1092,29 +1092,19 @@ func (m *Model) playFromPeek() tea.Cmd {
 	if m.peekIndex == nil {
 		return nil
 	}
-	mk := func(p string) string {
-		if m.peekIsTorrent {
-			t := paths.FormatNyaaTarget(m.nyaaPeekSource, p)
-			m.cacheNyaaTitle(t, m.peekName)
-			return t
-		}
-		return paths.FormatRemotePartialTarget(m.peekTarget, p)
-	}
 	label := strings.TrimSuffix(m.peekName, ".tar.enc")
 	req := playRequest{label: label, ret: ModalRemotePeek}
 	if sel, _ := m.peekSelectedPathsAndBytes(); len(sel) > 0 {
-		for _, p := range sel {
-			req.targets = append(req.targets, mk(p))
-		}
+		req.targets = m.peekTargets(sel)
 		return m.startPlay(req)
 	}
 	if len(m.peekRows) == 0 || m.peekCur >= len(m.peekRows) {
-		req.targets = []string{mk(m.peekCurDir)}
+		req.targets = m.peekTargets([]string{m.peekCurDir})
 		return m.startPlay(req)
 	}
 	row := m.peekRows[m.peekCur]
 	if row.IsDir {
-		req.targets = []string{mk(row.Path)}
+		req.targets = m.peekTargets([]string{row.Path})
 		req.label = label + " › " + strings.TrimSpace(row.Label)
 		return m.startPlay(req)
 	}
@@ -1122,12 +1112,17 @@ func (m *Model) playFromPeek() tea.Cmd {
 		m.setToast(i18n.T("It isn't a video or audio file"), true)
 		return nil
 	}
+	req.sizes = make(map[string]int64)
 	for _, r := range m.peekRows {
 		if !r.IsDir && sameMediaKind(r.Path, row.Path) {
-			req.targets = append(req.targets, mk(r.Path))
+			t := m.peekTargetOf(r.Path)
+			req.targets = append(req.targets, t)
+			if m.peekOf == peekFolder {
+				req.sizes[t] = r.Size // not asked for again, one by one
+			}
 		}
 	}
-	req.focus = mk(row.Path)
+	req.focus = m.peekTargetOf(row.Path)
 	return m.startPlay(req)
 }
 

@@ -257,7 +257,7 @@ func (m *Model) knownBytes(targets []string) int64 {
 		case paths.TargetRemotePartial:
 			idx = m.peekCache[pt.RemoteArchive]
 		case paths.TargetNyaa:
-			if m.peekIsTorrent && m.nyaaPeekSource == pt.NyaaSource {
+			if m.peekOf == peekTorrent && m.nyaaPeekSource == pt.NyaaSource {
 				idx = m.peekIndex
 			} else if pt.InnerPath == "" {
 				n = m.listedTorrentBytes(pt.Raw)

@@ -1283,7 +1283,7 @@ func TestNyaaSearchPeekSelectionAndNarrowView(t *testing.T) {
 
 	// Open Nyaa Peek via msgNyaaPeekDone, drill down, mark single episode, '+' adds partial to selection.
 	m.peekSeq = 1
-	m.peekIsTorrent = true
+	m.peekOf = peekTorrent
 	m.nyaaPeekSource = "https://nyaa.si/view/1890001"
 	m.peekTarget = wantWhole
 	m.peekName = "[SubsPlease] Sousou no Frieren"
@@ -1506,7 +1506,7 @@ func TestFullTitlesAndFilenamesVisibleAcrossNyaaPeekSelectionAndDetails(t *testi
 	// Inside ModalRemotePeek (Nyaa), focused file must wrap completely on narrow screen, and 'I' opens details returning to Peek!
 	m.Update(tea.WindowSizeMsg{Width: 36, Height: 20})
 	m.peekSeq = 2
-	m.peekIsTorrent = true
+	m.peekOf = peekTorrent
 	m.nyaaPeekSource = "https://nyaa.si/view/1999999"
 	m.peekName = longTitle
 	m.peekSelected = make(map[string]bool)
@@ -1700,7 +1700,7 @@ func TestSelectionModalSetDestinationWithTabSuggestions(t *testing.T) {
 
 	// Inside ModalRemotePeek, pressing 'i' inspects focused entry and returns to ModalRemotePeek on 'i'/Esc.
 	m.modal = ModalRemotePeek
-	m.peekIsTorrent = false
+	m.peekOf = peekContainer
 	m.peekTarget = "gdrive:Animes/Letra N/NGNL_Extras.tar.enc"
 	m.peekIndex = &archive.ArchiveIndex{
 		Target:  m.peekTarget,

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -15,6 +16,7 @@ import (
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/compare"
 	"anicli-tui/internal/i18n"
+	"anicli-tui/internal/once"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/seasons"
@@ -30,6 +32,7 @@ type compareState struct {
 	want  int          // episodes the anime has, 0 when unknown
 	pick  *releasePick // the releases of a row are being chosen
 	alone bool         // it was opened on one item
+	back  ModalKind    // where Esc leads, while a window opened from here is in front
 
 	role   [muxRoles][]string // rows each thing comes from, by their ids
 	picked bool               // roles were changed by hand: suggestions stop
@@ -81,8 +84,9 @@ func (r compareRow) from() []string {
 }
 
 type msgCompareRead struct {
-	seq int
-	src compare.Source
+	seq     int
+	src     compare.Source
+	inspect int // the inspection that it was read for, 0 when it is for the comparison
 }
 
 // msgCompareWant says how many episodes the season has.
@@ -273,7 +277,7 @@ func (m *Model) openCompare(targets []string) tea.Cmd {
 	}
 
 	m.stopCompare()
-	c.ctx, c.cancel = context.WithCancel(m.ctx)
+	c.ctx, c.cancel = context.WithCancel(once.With(m.ctx, &once.Memory{})) // a release is opened without listing it again
 	c.rows, c.cur, c.picked, c.role, c.covers = nil, 0, false, [muxRoles][]string{}, nil
 	c.found, c.warnings, c.searchErr, c.query, c.searching = nil, nil, "", "", false
 	c.want, c.pick, c.alone = 0, nil, len(targets) == 1
@@ -408,8 +412,18 @@ func (m *Model) compareReader() func(ctx context.Context, target string, choice 
 	if read == nil {
 		read = compare.Read
 	}
+	opts := compare.Options{FFmpegBin: transfer.ReencodeOptionsFromSettings(m.settings).Bin, Resolve: m.resolveOptions()}
+	return func(ctx context.Context, target string, choice *compare.Choice, split bool) compare.Source {
+		opts := opts
+		opts.Choice, opts.Split = choice, split
+		return read(ctx, target, opts)
+	}
+}
+
+// resolveOptions is what it takes to open a source to look at it.
+func (m *Model) resolveOptions() player.ResolveOptions {
 	reenc := transfer.ReencodeOptionsFromSettings(m.settings)
-	opts := compare.Options{FFmpegBin: reenc.Bin, Resolve: player.ResolveOptions{
+	opts := player.ResolveOptions{
 		Client:          m.client,
 		Password:        m.effectiveRemotePassword(""),
 		RcloneBin:       m.settings.RcloneBin,
@@ -419,18 +433,14 @@ func (m *Model) compareReader() func(ctx context.Context, target string, choice 
 		FallbackTempDir: reenc.FallbackTempDir,
 		IndexCache:      make(map[string]*archive.ArchiveIndex, len(m.peekCache)),
 		KnownSizes:      make(map[string]int64, len(m.remoteEntries)),
-	}}
-	maps.Copy(opts.Resolve.IndexCache, m.peekCache)
+	}
+	maps.Copy(opts.IndexCache, m.peekCache)
 	for _, e := range m.remoteEntries {
 		if e.Size > 0 {
-			opts.Resolve.KnownSizes[e.RemotePath] = e.Size
+			opts.KnownSizes[e.RemotePath] = e.Size
 		}
 	}
-	return func(ctx context.Context, target string, choice *compare.Choice, split bool) compare.Source {
-		opts := opts
-		opts.Choice, opts.Split = choice, split
-		return read(ctx, target, opts)
-	}
+	return opts
 }
 
 func (m *Model) cmdCompareRead(row compareRow) tea.Cmd {
@@ -465,6 +475,10 @@ func (m *Model) handleCompareRead(msg msgCompareRead) tea.Cmd {
 	if len(msg.src.Releases) > 0 {
 		c.rels[msg.src.Target], c.names[msg.src.Target] = msg.src.Releases, msg.src.Badge+" "+msg.src.Label
 	}
+	if msg.inspect != 0 {
+		m.showInspection(msg)
+		return nil
+	}
 	if msg.seq != c.seq {
 		return nil
 	}
@@ -477,7 +491,7 @@ func (m *Model) handleCompareRead(msg msgCompareRead) tea.Cmd {
 		}
 	}
 	c.suggest()
-	if c.reading() == 0 && m.modal != ModalCompare {
+	if c.reading() == 0 && !m.overCompare() {
 		ready := i18n.T("Comparison ready · F shows it")
 		if slices.ContainsFunc(c.rows, func(r compareRow) bool { return r.asks }) {
 			ready = i18n.T("Several releases · F chooses which to compare")
@@ -536,7 +550,7 @@ func (m *Model) handleCompareFound(msg msgCompareFound) {
 	}
 	c.searching = false
 	if msg.err != nil {
-		c.searchErr = msg.err.Error()
+		c.searchErr = strings.ReplaceAll(msg.err.Error(), "\n", " · ") // of both sites
 		return
 	}
 	c.found, c.warnings = msg.found, msg.warnings
@@ -643,14 +657,19 @@ func (m *Model) handleCompareKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "i":
 		if row != nil && row.src.OK() {
-			info := row.src.Info
-			m.inspectSeq++
-			m.inspectReturnModal, m.inspectTarget = ModalCompare, row.target
-			m.inspectLoading, m.inspectErr, m.inspectInfo = false, "", &info
-			m.modal, m.modalScroll = ModalInspect, 0
+			m.inspectSource(row.target, row.src)
+		}
+	case "o", "right":
+		switch {
+		case row != nil:
+			return m, m.openRelease(m.releaseName(*row), row.from())
+		case found != nil:
+			return m, m.openRelease(found.Title, []string{found.Target})
 		}
 	case "d", "s", "P":
-		if ts := c.focusTargets(); len(ts) > 0 {
+		if ts := c.focusTargets(); key != "P" && areLoose(ts) {
+			m.tellLoose()
+		} else if len(ts) > 0 {
 			cmd, _ := m.dispatchTargetAction(key, ts, false, false)
 			return m, cmd
 		}
@@ -662,10 +681,13 @@ func (m *Model) handleCompareKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) compareKeys() [][2]string {
 	c := &m.compare
 	row, found := c.focus()
-	if c.pick != nil || c.typing || row == nil && found == nil {
+	if c.pick != nil {
+		return c.pick.keys()
+	}
+	if c.typing || row == nil && found == nil {
 		return nil
 	}
-	use := [][2]string{{"d", i18n.T("downloads")}, {"s", i18n.T("sends")}, {"P", i18n.T("watches")}}
+	use := [][2]string{{"o", i18n.T("lists its files")}, {"d", i18n.T("downloads")}, {"s", i18n.T("sends")}, {"P", i18n.T("watches")}}
 	search := [2]string{"f", i18n.T("searches for others")}
 	if found != nil {
 		return slices.Concat([][2]string{{"Enter", i18n.T("compares it too")}}, use, [][2]string{search})
@@ -769,6 +791,9 @@ func (m *Model) muxFromCompare() {
 
 // --- Drawing ---
 
+// reRoleKeys finds the keys at the start of the text that tells what they do.
+var reRoleKeys = regexp.MustCompile(`^v, a( \S+ )l\b`)
+
 func (m *Model) viewCompareModal(w, h, boxW, innerW int) string {
 	c := &m.compare
 	if c.pick != nil {
@@ -799,7 +824,11 @@ func (m *Model) viewCompareModal(w, h, boxW, innerW int) string {
 	if why := compare.Nothing(srcs); why != "" && c.reading() == 0 && !c.picked {
 		lines = append(lines, styleMuted.Render(why), "")
 	} else if best >= 0 {
-		lines = append(lines, styleMuted.Render(i18n.T("v, a and l say which source the video, the audio and the subtitles come from. Enter opens the mux with them.")), "")
+		says := i18n.T("v, a and l say which source the video, the audio and the subtitles come from. Enter opens the mux with them.")
+		if at := reRoleKeys.FindStringSubmatch(says); at != nil { // on a phone, the edge has no room for them
+			says = tapKey("v", "v") + ", " + tapKey("a", "a") + at[1] + tapKey("l", "l") + says[len(at[0]):]
+		}
+		lines = append(lines, styleMuted.Render(says), "")
 	}
 
 	head, search := i18n.T("Search Nyaa and AnimeTosho: "), tapRow(len(c.rows), "enter")
@@ -845,14 +874,14 @@ func (m *Model) viewCompareModal(w, h, boxW, innerW int) string {
 	case c.typing:
 		hint = i18n.T("↵ Search · Esc Back")
 	case found != nil:
-		hint = i18n.T("↵ Compare · d Download · s Stream · f Search · Esc")
+		hint = i18n.T("↵ Compare · o Open · d Download · s Stream · f Search · Esc")
 	case row != nil:
-		hint = i18n.T("↵ Mux · v/a/l Use · d Download · s Stream · i Look · x Remove · f Search · Esc")
+		hint = i18n.T("↵ Mux · o Open · v/a/l Use · d Download · s Stream · i Look · x Remove · f Search · Esc")
 		switch {
 		case row.asks:
-			hint = i18n.T("↵ Choose · x Remove · f Search · Esc")
+			hint = i18n.T("↵ Choose · o Open · x Remove · f Search · Esc")
 		case row.src.Err != "":
-			hint = i18n.T("r Reread · x Remove · f Search · Esc")
+			hint = i18n.T("r Reread · o Open · x Remove · f Search · Esc")
 		}
 	}
 	return m.renderListModal(w, h, boxW, i18n.T(compareTitle), lines, hint, keep)

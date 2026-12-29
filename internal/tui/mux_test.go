@@ -222,7 +222,7 @@ func TestMuxWindowFromRemoteTab(t *testing.T) {
 // Files picked inside a torrent go in together, and Esc goes back to them.
 func TestMuxWindowFromPeek(t *testing.T) {
 	m := muxTestModel(t, 36, 60)
-	m.peekIsTorrent, m.nyaaPeekSource, m.peekName = true, "77", "[Dub] Frieren"
+	m.peekOf, m.nyaaPeekSource, m.peekName = peekTorrent, "77", "[Dub] Frieren"
 	m.peekIndex = &archive.ArchiveIndex{Entries: []crypto.TarEntryMeta{{Path: "ep01.mkv", Size: 1}, {Path: "ep02.mkv", Size: 1}, {Path: "ep03.mkv", Size: 1}}}
 	m.rebuildPeekRows()
 	m.modal = ModalRemotePeek

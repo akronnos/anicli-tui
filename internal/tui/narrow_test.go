@@ -134,8 +134,19 @@ func narrowScreens(t *testing.T) []narrowScreen {
 		}},
 		{"peek loading", func(m *Model) { m.modal, m.peekName, m.peekLoading = ModalRemotePeek, "Ano.tar.enc", true }},
 		{"torrent loading", func(m *Model) {
-			m.modal, m.peekName, m.peekLoading, m.nyaaPeekSource = ModalRemotePeek, "Ano", true, "nyaa:12"
+			m.modal, m.peekOf, m.peekName, m.peekLoading, m.nyaaPeekSource = ModalRemotePeek, peekTorrent, "Ano", true, "nyaa:12"
 		}},
+		{"release loading", func(m *Model) {
+			m.compare.ctx = context.Background()
+			m.openRelease("[#AnimeNSK] [Blu-Ray 1920x1080] [HEVC 10Bit]", []string{anime})
+		}},
+		{"release that is gone", func(m *Model) {
+			m.compare.ctx = context.Background()
+			m.openRelease("[#AnimeNSK] [Blu-Ray 1920x1080] [HEVC 10Bit]", []string{anime})
+			m.handleFolderPeek(msgFolderPeek{seq: m.peekSeq, err: errors.New("the cloud didn't answer: it took too long (try again in a moment)")})
+		}},
+		{"release of two seasons", func(m *Model) { releaseOnScreen(m, anime) }},
+		{"release on a remote", func(m *Model) { releaseOnScreen(m, "g:Animes/Letra A/Ano") }},
 		{"mux", func(m *Model) { m.openMux(ModalNone, []string{anime}, false) }},
 		{"mux delay", func(m *Model) {
 			m.openMux(ModalNone, []string{anime}, false)
@@ -957,4 +968,15 @@ func TestTimeLeftStaysInOnePiece(t *testing.T) {
 			}
 		}
 	}
+}
+
+// releaseOnScreen opens the window on a release with a folder in each season.
+func releaseOnScreen(m *Model, anime string) {
+	m.compare.ctx = context.Background()
+	m.openRelease("[#AnimeNSK] [Blu-Ray 1920x1080] [HEVC 10Bit]", []string{anime + "/Season 1/NSK", anime + "/Season 2/NSK"})
+	what := m.peekFolder
+	for _, p := range []string{"Season 1/NSK/[#AnimeNSK]_Ano_-_01_[Blu-Ray_1920x1080]_[HEVC_10Bit]_(7988BC5A).mkv", "Season 2/NSK/[#AnimeNSK]_Ano_-_13_[Blu-Ray_1920x1080]_[HEVC_10Bit]_(1D3EFC9D).mkv"} {
+		what.Files = append(what.Files, compare.File{Path: p, Size: 1 << 30})
+	}
+	m.handleFolderPeek(msgFolderPeek{seq: m.peekSeq, what: what})
 }

@@ -249,7 +249,7 @@ func TestEditNotWhileInUse(t *testing.T) {
 func TestEditNotInATorrent(t *testing.T) {
 	m := muxTestModel(t, 42, 37)
 	idx := &archive.ArchiveIndex{Target: "nyaa:12", Entries: []crypto.TarEntryMeta{{Path: "A/1.mkv", Size: 1}, {Path: "A/2.mkv", Size: 1}}}
-	m.modal, m.peekIsTorrent, m.nyaaPeekSource, m.peekTarget, m.peekIndex, m.peekSelected = ModalRemotePeek, true, "nyaa:12", "nyaa:12", idx, map[string]bool{}
+	m.modal, m.peekOf, m.nyaaPeekSource, m.peekTarget, m.peekIndex, m.peekSelected = ModalRemotePeek, peekTorrent, "nyaa:12", "nyaa:12", idx, map[string]bool{}
 	m.rebuildPeekRows()
 	for _, k := range []string{"x", "m", "Z", "J"} {
 		keys(m, k)

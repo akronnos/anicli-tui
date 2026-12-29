@@ -195,6 +195,10 @@ func (m *Model) cmdNyaaSearch(query string) tea.Cmd {
 }
 
 func (m *Model) startNyaaPeek(rawSource, titleHint string, knownSize int64) tea.Cmd {
+	return m.startTorrentPeek(m.ctx, rawSource, titleHint, knownSize)
+}
+
+func (m *Model) startTorrentPeek(ctx context.Context, rawSource, titleHint string, knownSize int64) tea.Cmd {
 	src := strings.TrimSpace(rawSource)
 	if pt := paths.ParseTarget(src); pt.Kind == paths.TargetNyaa && pt.NyaaSource != "" {
 		src = pt.NyaaSource
@@ -208,7 +212,7 @@ func (m *Model) startNyaaPeek(rawSource, titleHint string, knownSize int64) tea.
 	}
 	m.peekSeq++
 	seq := m.peekSeq
-	m.peekIsTorrent = true
+	m.peekOf, m.peekFor, m.peekLoose = peekTorrent, nil, false
 	m.nyaaPeekSource = src
 	m.peekTarget = paths.FormatNyaaTarget(src, "")
 	m.peekName = nonEmptyStr(titleHint, src)
@@ -232,7 +236,7 @@ func (m *Model) startNyaaPeek(rawSource, titleHint string, knownSize int64) tea.
 	m.modalScroll = 0
 	m.modal = ModalRemotePeek
 
-	pCtx, cancel := context.WithCancel(m.ctx)
+	pCtx, cancel := context.WithCancel(ctx)
 	m.peekCancel = cancel
 	baseURL := m.settings.NyaaBaseURL
 
@@ -265,7 +269,7 @@ func (m *Model) handleNyaaSearchDone(msg msgNyaaSearchDone) {
 }
 
 func (m *Model) handleNyaaPeekDone(msg msgNyaaPeekDone) {
-	if msg.seq != m.peekSeq || !m.peekIsTorrent {
+	if msg.seq != m.peekSeq || m.peekOf != peekTorrent {
 		return
 	}
 	m.peekLoading = false
@@ -298,6 +302,7 @@ func (m *Model) handleNyaaPeekDone(msg msgNyaaPeekDone) {
 	m.peekSize = msg.meta.TotalSize
 	m.cacheNyaaTitle(idx.Target, m.peekName)
 	m.rebuildPeekRows()
+	m.goInPeek()
 }
 
 func (m *Model) handleNyaaListKey(key string) (tea.Model, tea.Cmd) {

@@ -458,7 +458,7 @@ func TestAlbumsOfAContainerShowTheirOwnCover(t *testing.T) {
 	}
 
 	// A torrent isn't joined for this.
-	m.peekIsTorrent = true
+	m.peekOf = peekTorrent
 	m.rebuildPeekRows()
 	keys(m, "V")
 	if m.syncCover(); m.cover.want.key != "" || m.modal != ModalRemotePeek {
