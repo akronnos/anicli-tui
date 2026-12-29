@@ -929,6 +929,42 @@ type cliExtrasFlags struct {
 	noCovers bool
 	ost      bool
 	noOST    bool
+	format   ostFormatFlag
+}
+
+// ostFormatFlag is the value of --ost-format, which has the OST come along too.
+type ostFormatFlag struct {
+	given bool
+	val   string // config.OSTFLAC, config.OSTMP3 or "" for all
+}
+
+func (f *ostFormatFlag) Type() string { return "string" }
+
+func (f *ostFormatFlag) String() string { return f.val }
+
+func (f *ostFormatFlag) Set(s string) error {
+	format, ok := config.ParseOSTFormat(s)
+	if !ok || strings.TrimSpace(s) == "" {
+		return badOSTFormat()
+	}
+	f.given, f.val = true, format
+	return nil
+}
+
+func badOSTFormat() error {
+	return i18n.Errorf("use %s", strings.Join(config.OSTFormats, ", "))
+}
+
+func (f *ostFormatFlag) register(cmd *cobra.Command) {
+	cmd.Flags().Var(f, "ost-format", i18n.T("Format of the OST for the albums that are there in both: flac, mp3 or all. Implies --ost"))
+}
+
+// or is the format to use, that of the settings if none was given.
+func (f *ostFormatFlag) or(settings config.Settings) string {
+	if f.given {
+		return f.val
+	}
+	return settings.OSTFormat
 }
 
 func (f *cliExtrasFlags) register(cmd *cobra.Command) {
@@ -936,6 +972,7 @@ func (f *cliExtrasFlags) register(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&f.noCovers, "no-covers", false, i18n.T("Don't include covers with the files"))
 	cmd.Flags().BoolVar(&f.ost, "ost", false, i18n.T("Also download/include the anime's OST when there is one"))
 	cmd.Flags().BoolVar(&f.noOST, "no-ost", false, i18n.T("Don't include the OST with the anime"))
+	f.format.register(cmd)
 }
 
 func (f *cliExtrasFlags) resolve(cmd *cobra.Command, settings config.Settings) (includeCovers, includeOST bool) {
@@ -946,7 +983,7 @@ func (f *cliExtrasFlags) resolve(cmd *cobra.Command, settings config.Settings) (
 	if f.noCovers {
 		includeCovers = false
 	}
-	includeOST = settings.IncludeOST
+	includeOST = settings.IncludeOST || f.format.given
 	if cmd.Flags().Changed("ost") {
 		includeOST = f.ost
 	}
@@ -1168,6 +1205,7 @@ func newDownloadCmd() *cobra.Command {
 					RemotePassword:   remotePass,
 					IncludeCovers:    includeCovers,
 					IncludeOST:       includeOST,
+					OSTFormat:        extras.format.or(settings),
 					Force:            force,
 					Threads:          threads,
 					Concurrency:      concurrency,
@@ -1220,6 +1258,7 @@ func newDownloadCmd() *cobra.Command {
 				Catalog:       catEntries,
 				IncludeCovers: includeCovers,
 				IncludeOST:    includeOST,
+				OSTFormat:     extras.format.or(settings),
 				OnStatus:      status.Set,
 				OnMissing:     warnOfOST(status),
 			})
@@ -1431,6 +1470,7 @@ func newStreamCmd() *cobra.Command {
 						IfExists:       policy,
 						IncludeCovers:  includeCovers,
 						IncludeOST:     includeOST,
+						OSTFormat:      extras.format.or(settings),
 						Catalog:        catEntries,
 						NyaaBaseURL:    settings.NyaaBaseURL,
 						NyaaStageFirst: stageFirst,
@@ -1459,6 +1499,7 @@ func newStreamCmd() *cobra.Command {
 						Catalog:       catEntries,
 						IncludeCovers: includeCovers,
 						IncludeOST:    includeOST,
+						OSTFormat:     extras.format.or(settings),
 						OnStatus:      status.Set,
 						OnMissing:     warnOfOST(status),
 					})
@@ -2095,6 +2136,7 @@ func newConfigCmd() *cobra.Command {
 				coverGraphics, _ := config.NormalizeCoverGraphics(s.CoverGraphics)
 				fmt.Printf("cover_graphics    = %s\n", coverGraphics)
 				fmt.Printf("include_ost       = %v\n", s.IncludeOST)
+				fmt.Printf("ost_format        = %s\n", nonEmpty(s.OSTFormat, config.OSTFormats[0]))
 				fmt.Printf("ffmpeg_reencode        = %v\n", s.FFmpegReencode)
 				fmt.Printf("ffmpeg_http_input      = %v\n", s.FFmpegHTTPInput)
 				fmt.Printf("ffmpeg_skip_same_codec = %v\n", s.FFmpegSkipSameCodec)
@@ -2265,6 +2307,12 @@ func newConfigCmd() *cobra.Command {
 						return i18n.Errorf("invalid boolean value: %w", err)
 					}
 					s.IncludeOST = b
+				case "ost_format":
+					format, ok := config.ParseOSTFormat(val)
+					if !ok {
+						return fmt.Errorf("ost_format: %w", badOSTFormat())
+					}
+					s.OSTFormat = format
 				case "ffmpeg_reencode", "reencode":
 					b, err := strconv.ParseBool(val)
 					if err != nil {

@@ -2,6 +2,7 @@ package mux
 
 import (
 	"bytes"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"anicli-tui/internal/anitsu/anitsutest"
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/config"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/transfer"
 )
@@ -85,13 +87,13 @@ func TestSavedMergesGetTheirOST(t *testing.T) {
 	// What it takes counts: without room for the songs it may still start.
 	save := DownloadOptions{DestDir: dest}
 	need := p.DownloadBytes(save)
-	if p.SetOST(false); p.DownloadBytes(save) != need-size {
+	if p.SetOST(false, ""); p.DownloadBytes(save) != need-size {
 		t.Errorf("takes %d, and %d without the OST of %d", need, p.DownloadBytes(save), size)
 	}
 	if _, about := p.SongsToSave(dest), p.AboutOST(nil); about != "" {
 		t.Errorf("without it, %q", about)
 	}
-	p.SetOST(true)
+	p.SetOST(true, "")
 	if warn, err := p.CheckDownload(transfer.Room{Bytes: need - 1}, save); err != nil || !strings.HasPrefix(warn, "the OST may not fit whole: with it, about ") {
 		t.Errorf("with little room: %q, %v", warn, err)
 	}
@@ -223,10 +225,10 @@ func TestSentMergesGetTheirOST(t *testing.T) {
 	p.FindOST(t.Context(), nil)
 	with := p.UploadBytes(nil)
 	size := bytesOf(p.SongsToSend(nil))
-	if p.SetOST(false); size == 0 || p.UploadBytes(nil) != with-size {
+	if p.SetOST(false, ""); size == 0 || p.UploadBytes(nil) != with-size {
 		t.Errorf("sends %d, and %d without the OST of %d", with, p.UploadBytes(nil), size)
 	}
-	p.SetOST(true)
+	p.SetOST(true, "")
 	c, err := p.FindUploaded(t.Context(), send.StreamOptions)
 	if err != nil {
 		t.Fatal(err)
@@ -304,6 +306,39 @@ func TestOSTOfTheSeasonsThatAreMerged(t *testing.T) {
 	}
 }
 
+// What stays out for its format is told, and another format is another search.
+func TestTheOSTOfAMergeInOneFormat(t *testing.T) {
+	opts, cloud, _ := showWithOST(t)
+	cloud.Put("OSTs/Animes/S/Show/Blue Sky/01.flac", bytes.Repeat([]byte("f"), 300_000))
+	opts.OSTFormat = config.OSTFLAC
+	p := prepared(t, t.Context(), opts)
+	dest := t.TempDir()
+	about := func(want string, songs ...string) {
+		t.Helper()
+		var said []string
+		p.FindOST(t.Context(), func(s string) { said = append(said, s) })
+		if len(said) == 0 {
+			t.Error("it didn't look")
+		}
+		p.FindOST(t.Context(), func(s string) { t.Errorf("looked again: %s", s) })
+		var got []string
+		for _, it := range p.SongsToSave(dest) {
+			got = append(got, filepath.Base(it.RelPath))
+		}
+		if slices.Sort(got); !slices.Equal(got, songs) {
+			t.Errorf("it has %q", got)
+		}
+		if a := p.AboutOST(p.SongsToSave(dest)); !strings.HasSuffix(a, want) || !strings.HasPrefix(a, fmt.Sprintf("OST: %d files, ", len(songs))) {
+			t.Errorf("said %q", a)
+		}
+	}
+	about("KiB, without 97.7 KiB of the same songs in MP3", "01.flac", "02.mp3")
+	p.SetOST(true, config.OSTMP3)
+	about("KiB, without 293.0 KiB of the same songs in FLAC", "01.mp3", "02.mp3")
+	p.SetOST(true, "")
+	about("KiB", "01.flac", "01.mp3", "02.mp3")
+}
+
 // "No OST" is only said when the cloud was asked, and the merge asks again.
 func TestAnOSTThatTheCloudDidntListYet(t *testing.T) {
 	opts, cloud, _ := showWithOST(t)
@@ -335,7 +370,7 @@ func TestAnOSTThatTheCloudDidntListYet(t *testing.T) {
 	// Unless it wasn't asked for any more.
 	p = prepared(t, t.Context(), opts)
 	p.FindOST(t.Context(), nil)
-	p.SetOST(false)
+	p.SetOST(false, "")
 	if about := p.AboutOST(nil); about != "" {
 		t.Errorf("without it, %q", about)
 	}

@@ -33,6 +33,7 @@ type MixedDownloadOptions struct {
 	IndexCache       map[string]*ArchiveIndex
 	IncludeCovers    bool
 	IncludeOST       bool
+	OSTFormat        string // see transfer.PlanExtrasOptions
 	Force            bool
 	Threads          int
 	Concurrency      int
@@ -53,6 +54,7 @@ type MixedStreamOptions struct {
 	IfExists       IfExists
 	IncludeCovers  bool
 	IncludeOST     bool
+	OSTFormat      string // see transfer.PlanExtrasOptions
 	Catalog        []catalog.Entry
 	SourcePassword string
 	IndexCache     map[string]*ArchiveIndex
@@ -510,6 +512,7 @@ func resolveAnitsuMixedPlan(
 	anitsuTargets []paths.ParsedTarget,
 	catEntries []catalog.Entry,
 	includeCovers, includeOST bool,
+	ostFormat string,
 	tracker *transfer.Tracker,
 ) (paths.Plan, error) {
 	if len(anitsuTargets) == 0 {
@@ -561,6 +564,7 @@ func resolveAnitsuMixedPlan(
 			Catalog:       catEntries,
 			IncludeCovers: includeCovers,
 			IncludeOST:    includeOST,
+			OSTFormat:     ostFormat,
 			OnStatus: func(s string) {
 				if tracker != nil {
 					tracker.SetStage(transfer.StageCovers, s)
@@ -629,6 +633,7 @@ func resolveAnitsuMixedPlan(
 					Catalog:       catEntries,
 					IncludeCovers: includeCovers,
 					IncludeOST:    includeOST,
+					OSTFormat:     ostFormat,
 					OnStatus: func(s string) {
 						if tracker != nil {
 							tracker.SetStage(transfer.StageCovers, s)
@@ -989,7 +994,7 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 			return noRoom()
 		}
 		if wantsExtras {
-			extraFiles, extraBytes := downloadPlanExtrasLocal(ctx, destDir, remoteRoots, remoteHints, remotePaths, client, opts.Catalog, opts.IncludeCovers, opts.IncludeOST, opts.Threads, tracker)
+			extraFiles, extraBytes := downloadPlanExtrasLocal(ctx, destDir, remoteRoots, remoteHints, remotePaths, client, opts.Catalog, opts.IncludeCovers, opts.IncludeOST, opts.OSTFormat, opts.Threads, tracker)
 			msg := i18n.F("Remote restore done")
 			if extraFiles > 0 {
 				msg = i18n.F("Remote restore done (+%d cover/OST, %s)", extraFiles, transfer.FormatBytes(extraBytes))
@@ -1008,7 +1013,7 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 		return nil
 	}
 
-	anitsuPlan, err := resolveAnitsuMixedPlan(ctx, client, tg.AnitsuTargets, opts.Catalog, opts.IncludeCovers, opts.IncludeOST, tracker)
+	anitsuPlan, err := resolveAnitsuMixedPlan(ctx, client, tg.AnitsuTargets, opts.Catalog, opts.IncludeCovers, opts.IncludeOST, opts.OSTFormat, tracker)
 	if err != nil {
 		tracker.SetError(err)
 		return err
@@ -1055,7 +1060,7 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 				return noRoom()
 			}
 			if wantsExtras {
-				extraFiles, extraBytes := downloadPlanExtrasLocal(ctx, destDir, remoteRoots, remoteHints, remotePaths, client, opts.Catalog, opts.IncludeCovers, opts.IncludeOST, opts.Threads, tracker)
+				extraFiles, extraBytes := downloadPlanExtrasLocal(ctx, destDir, remoteRoots, remoteHints, remotePaths, client, opts.Catalog, opts.IncludeCovers, opts.IncludeOST, opts.OSTFormat, opts.Threads, tracker)
 				msg := i18n.T("Remote restore done")
 				if extraFiles > 0 {
 					msg = i18n.F("Remote restore done (+%d cover/OST, %s)", extraFiles, transfer.FormatBytes(extraBytes))
@@ -1087,6 +1092,7 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 			Catalog:       opts.Catalog,
 			IncludeCovers: opts.IncludeCovers,
 			IncludeOST:    opts.IncludeOST,
+			OSTFormat:     opts.OSTFormat,
 			ContainerName: singleAnime,
 			Reencode:      opts.Reencode,
 			SeedRatio:     opts.TorrentSeedRatio,
@@ -1132,6 +1138,7 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 				Dest:          destDir,
 				IncludeCovers: opts.IncludeCovers,
 				IncludeOST:    opts.IncludeOST,
+				OSTFormat:     opts.OSTFormat,
 				OnStatus: func(s string) {
 					tracker.SetActivity(s)
 				},
@@ -1356,7 +1363,7 @@ func planMixed(ctx context.Context, client *anitsu.Client, rawTargets []string, 
 	}
 	covers := opts.IncludeCovers && !src.noCovers
 
-	anitsuPlan, err := resolveAnitsuMixedPlan(ctx, client, tg.AnitsuTargets, opts.Catalog, covers, opts.IncludeOST, tracker)
+	anitsuPlan, err := resolveAnitsuMixedPlan(ctx, client, tg.AnitsuTargets, opts.Catalog, covers, opts.IncludeOST, opts.OSTFormat, tracker)
 	if err != nil {
 		return fail(err)
 	}
@@ -1411,6 +1418,7 @@ func planMixed(ctx context.Context, client *anitsu.Client, rawTargets []string, 
 			Catalog:       opts.Catalog,
 			IncludeCovers: covers,
 			IncludeOST:    opts.IncludeOST,
+			OSTFormat:     opts.OSTFormat,
 			ContainerName: overrideRoot,
 			Reencode:      opts.Reencode,
 			StageFirst:    opts.NyaaStageFirst,
@@ -1431,6 +1439,7 @@ func planMixed(ctx context.Context, client *anitsu.Client, rawTargets []string, 
 				Catalog:       opts.Catalog,
 				IncludeCovers: covers,
 				IncludeOST:    opts.IncludeOST,
+				OSTFormat:     opts.OSTFormat,
 				OnStatus: func(s string) {
 					tracker.SetActivity(s)
 				},

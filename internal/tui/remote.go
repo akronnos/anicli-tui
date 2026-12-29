@@ -619,18 +619,19 @@ func (m *Model) startRestoreJob(target, name string, knownSize int64, destDir, p
 	}
 	label := prefix + nonEmptyStr(name, lastSeg(target))
 	m.enqueueSaved(queue.Job{
-		Kind:     queue.Restore,
-		Label:    label,
-		Targets:  []string{target},
-		Name:     name,
-		Size:     knownSize,
-		DestDir:  destDir,
-		Select:   append([]string(nil), selectPaths...),
-		Force:    force,
-		Covers:   includeCovers,
-		OST:      includeOST,
-		Reencode: reenc,
-		WhatFits: whatFits,
+		Kind:      queue.Restore,
+		Label:     label,
+		Targets:   []string{target},
+		Name:      name,
+		Size:      knownSize,
+		DestDir:   destDir,
+		Select:    append([]string(nil), selectPaths...),
+		Force:     force,
+		Covers:    includeCovers,
+		OST:       includeOST,
+		OSTFormat: m.settings.OSTFormat,
+		Reencode:  reenc,
+		WhatFits:  whatFits,
 	}, password, password, idx)
 }
 
@@ -1793,7 +1794,11 @@ func (m *Model) viewRemoteRestoreModal(w, h, boxW, innerW int) string {
 	if m.restoreFocus == ostIdx {
 		focusLine = len(lines)
 	}
-	lines = append(lines, lbl(ostIdx, i18n.F("%s Get OST (Anitsu)", chk(m.restoreOST))))
+	ost := i18n.F("%s Get OST (Anitsu)", chk(m.restoreOST))
+	if format := m.ostFormat(); format != "" {
+		ost = i18n.F("%s Get OST in %s (Anitsu)", chk(m.restoreOST), format)
+	}
+	lines = append(lines, lbl(ostIdx, ost))
 
 	if partialIdx >= 0 && len(m.restoreSelect) > 0 {
 		partChk := i18n.F("[✓] Restore only the selection (%d)", len(m.restoreSelect))

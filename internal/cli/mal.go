@@ -507,6 +507,7 @@ func newMALDownloadCmd() *cobra.Command {
 				Catalog:       catEntries,
 				IncludeCovers: includeCovers,
 				IncludeOST:    includeOST,
+				OSTFormat:     extras.format.or(settings),
 				OnStatus:      status.Set,
 				OnMissing:     warnOfOST(status),
 			})
@@ -641,6 +642,7 @@ func newMALStreamCmd() *cobra.Command {
 					Catalog:       catEntries,
 					IncludeCovers: includeCovers,
 					IncludeOST:    includeOST,
+					OSTFormat:     extras.format.or(settings),
 					OnStatus:      status.Set,
 					OnMissing:     warnOfOST(status),
 				})

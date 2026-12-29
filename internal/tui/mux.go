@@ -637,6 +637,7 @@ func (m *Model) readMuxForm() (req muxRequest, ok bool) {
 			Catalog:       append([]catalog.Entry(nil), m.allCatalogEntries()...),
 			IncludeCovers: s.covers,
 			IncludeOST:    s.ost,
+			OSTFormat:     set.OSTFormat,
 			Tag:           strings.TrimSpace(s.in[mfTag].Value()),
 			Sync:          true,
 			Resolve: player.ResolveOptions{
@@ -787,7 +788,7 @@ func (m *Model) checkMux() tea.Cmd {
 			var err error
 			uerr := hold.use(func() {
 				hold.plan.SetTag(req.opts.Tag)
-				hold.plan.SetOST(req.opts.IncludeOST)
+				hold.plan.SetOST(req.opts.IncludeOST, req.opts.OSTFormat)
 				if err = hold.plan.Retrack(req.opts.Audio, req.opts.Subs); err == nil {
 					hold.plan.FindOST(hold.ctx, func(t string) { status.Store(&t) })
 					view = newMuxPlanView(hold.ctx, hold.plan, req)
@@ -1973,7 +1974,11 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 		case mfCovers:
 			add(f, check(s.covers, i18n.T("Include covers")))
 		case mfOST:
-			add(f, check(s.ost, i18n.T("Include the OST")))
+			ost := i18n.T("Include the OST")
+			if format := m.ostFormat(); format != "" {
+				ost = i18n.F("Include the OST in %s", format)
+			}
+			add(f, check(s.ost, ost))
 			if s.focus == f && m.isPublicOnlyMode() {
 				lines = append(lines, wrapStyled(styleDim.Render("    "+i18n.T("It comes from Anitsu, and needs a login there")), innerW)...)
 			}

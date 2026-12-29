@@ -547,6 +547,7 @@ type BuildOptions struct {
 	Catalog       []catalog.Entry
 	IncludeCovers bool
 	IncludeOST    bool
+	OSTFormat     string // see transfer.PlanExtrasOptions
 	ContainerName string // optional override (used for AnimeRoot when given cleanly without .tar.enc)
 	Reencode      transfer.ReencodeOptions
 	TempDir       string
@@ -1493,6 +1494,7 @@ func attachExtrasForSelections(
 		Catalog:       catEntries,
 		IncludeCovers: opts.IncludeCovers,
 		IncludeOST:    opts.IncludeOST,
+		OSTFormat:     opts.OSTFormat,
 		OnStatus: func(msg string) {
 			if opts.Tracker != nil {
 				opts.Tracker.SetActivity(msg)

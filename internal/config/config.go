@@ -47,6 +47,7 @@ type Settings struct {
 	CoverHalfBlocks     bool     `json:"cover_half_blocks,omitempty"` // draw covers with half blocks only (fonts without the other block elements)
 	CoverGraphics       string   `json:"cover_graphics,omitempty"`    // real-image covers: "" (auto-detect), off, sixel, iterm2, kitty
 	IncludeOST          bool     `json:"include_ost"`
+	OSTFormat           string   `json:"ost_format,omitempty"` // OSTFLAC or OSTMP3: of albums that have both. "" = both
 	TempDir             string   `json:"temp_dir,omitempty"`
 	TempRemote          string   `json:"temp_remote,omitempty"`
 	FFmpegBin           string   `json:"ffmpeg_bin,omitempty"`
@@ -131,6 +132,27 @@ type Settings struct {
 	MuxTag string `json:"mux_tag,omitempty"`
 }
 
+// The formats of an OST that can be chosen, for the albums that the cloud has in
+// both.
+const (
+	OSTFLAC = "flac"
+	OSTMP3  = "mp3"
+)
+
+// OSTFormats are what ost_format can be, and in what order the TUI shows it.
+var OSTFormats = []string{"all", OSTFLAC, OSTMP3}
+
+// ParseOSTFormat gives one of the formats, or "" for all.
+func ParseOSTFormat(s string) (format string, ok bool) {
+	switch s = strings.ToLower(strings.TrimSpace(s)); s {
+	case OSTFLAC, OSTMP3:
+		return s, true
+	case "", "all", "both":
+		return "", true
+	}
+	return "", false
+}
+
 func DefaultDownloadDir() string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
@@ -187,6 +209,7 @@ func (s Settings) Clamped() Settings {
 	} else {
 		s.CoverGraphics = mode
 	}
+	s.OSTFormat, _ = ParseOSTFormat(s.OSTFormat)
 	s.FFmpegSkipCodecs = ParseSkipCodecs(s.FFmpegSkipCodecs...)
 	s.DefaultRemote = strings.TrimSpace(s.DefaultRemote)
 	s.ExtraRemotes = cleanRemotes(s.DefaultRemote, s.ExtraRemotes)

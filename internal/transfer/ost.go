@@ -33,8 +33,10 @@ type PlanExtrasOptions struct {
 	onlyCovers    bool                // nothing else waits for them
 	IncludeCovers bool
 	IncludeOST    bool
+	OSTFormat     string // of the albums that are there in both (config.OSTFLAC, OSTMP3), or "" for all
 	OnStatus      func(string)
-	OnMissing     func(error) // why the plan may lack some of the OST: the cloud didn't list it
+	OnMissing     func(error)      // why the plan may lack some of the OST: the cloud didn't list it
+	OnLeftOut     func(size int64) // of what is there in OSTFormat as well
 }
 
 // BuildPlanWithExtras builds a LCA-preserving paths.Plan from files and
@@ -673,7 +675,15 @@ func attachMatchedOSTsForTargets(
 				missing(err)
 				continue
 			}
-			if err != nil || len(ostFiles) == 0 {
+			ostFiles, twice := inOneFormat(ostFiles, opts.OSTFormat)
+			if len(twice) > 0 && opts.OnLeftOut != nil {
+				var size int64
+				for _, f := range twice {
+					size += f.Size
+				}
+				opts.OnLeftOut(size)
+			}
+			if len(ostFiles) == 0 {
 				continue
 			}
 			ostLeaf := paths.SafeName(ostEntry.Name)

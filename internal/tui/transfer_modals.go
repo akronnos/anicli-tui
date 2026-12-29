@@ -231,7 +231,7 @@ func (m *Model) viewDownloadModal(w, h, boxW, innerW int) string {
 		lbl(0, i18n.T("Local destination folder:")),
 		inputView(m.dlDestIn),
 		lbl(1, i18n.F("%s Include covers (Space)", chk(m.dlCovers))),
-		lbl(2, i18n.F("%s Download the OST too (Space)", chk(m.dlOST))),
+		lbl(2, m.ostRow(chk(m.dlOST))),
 		lbl(3, i18n.F("%s Re-enc FFmpeg (%s)", chk(m.dlReencode), ffHint)),
 		lbl(4, i18n.F("Skip: %s (Space)", skipHint)),
 	)

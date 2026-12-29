@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/config"
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
@@ -19,13 +20,16 @@ type ost struct {
 	looked map[string]bool     // folders of episodes that it was looked for for
 	songs  []paths.PlannedItem // where they go, as a download would put them
 	err    error               // why there may be more: they are looked for again
+	format string              // Options.OSTFormat, when they were
+	twice  int64               // the size of the songs that are left out for it
 
 	dir  string          // where it was seen which of them are there
 	here map[string]bool // by their path
 }
 
-// SetOST says whether the OST goes along, for a plan that is used again.
-func (p *Plan) SetOST(on bool) { p.opts.IncludeOST = on }
+// SetOST says whether the OST goes along, and in what format, for a plan that is
+// used again.
+func (p *Plan) SetOST(on bool, format string) { p.opts.IncludeOST, p.opts.OSTFormat = on, format }
 
 // canFindOST reports whether somebody is signed in: only Anitsu has them.
 func (p *Plan) canFindOST() bool {
@@ -44,7 +48,7 @@ func (p *Plan) FindOST(ctx context.Context, onStatus func(string)) {
 	for _, j := range p.Jobs {
 		looked[path.Dir(j.Rel)] = true
 	}
-	known := true
+	known := p.ost.format == p.opts.OSTFormat
 	for dir := range looked {
 		known = known && p.ost.looked[dir]
 	}
@@ -56,11 +60,14 @@ func (p *Plan) FindOST(ctx context.Context, onStatus func(string)) {
 		episodes = append(episodes, j.Rel)
 	}
 	var missing error
+	var twice int64
 	plan := transfer.AttachExtrasForRoots(ctx, paths.Plan{}, p.roots(), nil, transfer.PlanExtrasOptions{
 		ItemPaths:  episodes,
 		Client:     p.opts.Resolve.Client,
 		Catalog:    p.opts.Catalog,
 		IncludeOST: true,
+		OSTFormat:  p.opts.OSTFormat,
+		OnLeftOut:  func(size int64) { twice += size },
 		OnStatus:   onStatus,
 		OnMissing:  func(err error) { missing = err },
 	})
@@ -70,7 +77,7 @@ func (p *Plan) FindOST(ctx context.Context, onStatus func(string)) {
 	if missing != nil {
 		looked = nil
 	}
-	p.ost = ost{looked: looked, songs: plan.Items, err: missing}
+	p.ost = ost{looked: looked, songs: plan.Items, err: missing, format: p.opts.OSTFormat, twice: twice}
 }
 
 // missingOST is why some of the OST may be missing, if it is to go along.
@@ -138,6 +145,10 @@ func (p *Plan) AboutOST(left []paths.PlannedItem) string {
 		return i18n.T("No OST was found on Anitsu")
 	case len(left) == 0:
 		return i18n.F("OST: %s there already", i18n.N(len(all), "file", "files"))
+	case p.ost.twice > 0 && p.ost.format == config.OSTFLAC:
+		return i18n.F("OST: %s, %s, without %s of the same songs in MP3", i18n.N(len(left), "file", "files"), transfer.FormatBytes(bytesOf(left)), transfer.FormatBytes(p.ost.twice))
+	case p.ost.twice > 0:
+		return i18n.F("OST: %s, %s, without %s of the same songs in FLAC", i18n.N(len(left), "file", "files"), transfer.FormatBytes(bytesOf(left)), transfer.FormatBytes(p.ost.twice))
 	}
 	return i18n.F("OST: %s, %s", i18n.N(len(left), "file", "files"), transfer.FormatBytes(bytesOf(left)))
 }

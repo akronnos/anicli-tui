@@ -46,11 +46,14 @@ type Job struct {
 	Label string    `json:"label"`
 	Added time.Time `json:"added"`
 
-	Targets  []string                 `json:"targets,omitempty"`
-	DestDir  string                   `json:"dest_dir,omitempty"`
-	Covers   bool                     `json:"covers,omitempty"`
-	OST      bool                     `json:"ost,omitempty"`
-	Reencode transfer.ReencodeOptions `json:"reencode"`
+	Targets []string `json:"targets,omitempty"`
+	DestDir string   `json:"dest_dir,omitempty"`
+	Covers  bool     `json:"covers,omitempty"`
+	OST     bool     `json:"ost,omitempty"`
+	// OSTFormat is that of the albums that are there in both (config.OSTFLAC,
+	// OSTMP3), or "" for all.
+	OSTFormat string                   `json:"ost_format,omitempty"`
+	Reencode  transfer.ReencodeOptions `json:"reencode"`
 
 	// A stream's. RemoteDir is also the remote that a move goes to, or a join
 	// if the container isn't to stay where it is.

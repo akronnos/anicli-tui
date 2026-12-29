@@ -362,6 +362,7 @@ type RestoreOptions struct {
 	Reencode          transfer.ReencodeOptions
 	IncludeCovers     bool
 	IncludeOST        bool
+	OSTFormat         string // see transfer.PlanExtrasOptions
 	Client            *anitsu.Client
 	Catalog           []catalog.Entry
 	Tracker           *transfer.Tracker
@@ -1447,7 +1448,7 @@ func downloadRestoreExtras(
 		return 0, 0
 	}
 
-	return downloadPlanExtrasLocal(ctx, absDest, roots, hintsByRoot, extractedPaths, opts.Client, opts.Catalog, opts.IncludeCovers, opts.IncludeOST, opts.Threads, tracker)
+	return downloadPlanExtrasLocal(ctx, absDest, roots, hintsByRoot, extractedPaths, opts.Client, opts.Catalog, opts.IncludeCovers, opts.IncludeOST, opts.OSTFormat, opts.Threads, tracker)
 }
 
 func downloadPlanExtrasLocal(
@@ -1460,6 +1461,7 @@ func downloadPlanExtrasLocal(
 	cat []catalog.Entry,
 	includeCovers bool,
 	includeOST bool,
+	ostFormat string,
 	threads int,
 	tracker *transfer.Tracker,
 ) (int, int64) {
@@ -1477,6 +1479,7 @@ func downloadPlanExtrasLocal(
 		Dest:          absDest,
 		IncludeCovers: includeCovers,
 		IncludeOST:    includeOST,
+		OSTFormat:     ostFormat,
 		OnStatus: func(s string) {
 			if tracker != nil {
 				tracker.SetActivity(s)

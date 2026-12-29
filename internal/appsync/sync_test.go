@@ -505,6 +505,19 @@ func TestLibrarySettingsStayOnTheDevice(t *testing.T) {
 	}
 }
 
+func TestTheFormatOfTheOSTIsSynced(t *testing.T) {
+	flac := config.Settings{OSTFormat: config.OSTFLAC}
+	if got := appsync.ApplyPortableSettings(config.Settings{}, appsync.ToPortableSettings(flac)); got.OSTFormat != config.OSTFLAC {
+		t.Errorf("on the other device: %q", got.OSTFormat)
+	}
+	if got := appsync.ApplyPortableSettings(flac, appsync.ToPortableSettings(config.Settings{})); got.OSTFormat != "" {
+		t.Errorf("back to all: %q", got.OSTFormat)
+	}
+	if got := appsync.ApplyPortableSettings(flac, appsync.PortableSettings{}); got.OSTFormat != config.OSTFLAC {
+		t.Errorf("an older version made it %q", got.OSTFormat)
+	}
+}
+
 func TestExtraRemotesAreSynced(t *testing.T) {
 	p := appsync.ToPortableSettings(config.Settings{DefaultRemote: "gdrive:A", ExtraRemotes: []string{"g2:A"}}.Clamped())
 	got := appsync.ApplyPortableSettings(config.Settings{DefaultRemote: "gdrive:A"}, p)

@@ -1282,7 +1282,7 @@ func (m *Model) viewWindow(w, h int) string {
 			lbl(2, i18n.T("Password (empty = ENV/default):")),
 			inputView(m.streamPassIn),
 			lbl(3, i18n.F("%s Include covers (Space)", chk(m.streamCovers))),
-			lbl(4, i18n.F("%s Download the OST too (Space)", chk(m.streamOST))),
+			lbl(4, m.ostRow(chk(m.streamOST))),
 			lbl(5, i18n.F("%s Re-enc FFmpeg (%s)", chk(m.streamReencode), ffHint)),
 			lbl(6, i18n.F("Skip: %s (Space)", skipHint)),
 		)

@@ -8,6 +8,7 @@ import (
 
 	"anicli-tui/internal/anitsu/anitsutest"
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/config"
 	"anicli-tui/internal/paths"
 )
 
@@ -99,6 +100,14 @@ func TestListStreamIsWhatPrepareStreamSends(t *testing.T) {
 		}
 		if !slices.Equal(got, want) || len(got) != tc.files {
 			t.Errorf("%s: listed %d: %q\nsent %d: %q", name, len(got), got, len(want), want)
+		}
+	}
+	cloud.Put("OSTs/Letra S/Show OST/MP3/01.mp3", make([]byte, 3))
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	for format, want := range map[string]int{"": 8, config.OSTFLAC: 7, config.OSTMP3: 7} {
+		opts := BuildOptions{Client: cloud.Client, Catalog: entry, IncludeOST: true, OSTFormat: format, ContainerName: "Show"}
+		if plan, err := ListStream(t.Context(), []GroupedTarget{{Source: show}}, opts); err != nil || len(plan.Items) != want {
+			t.Errorf("OST as %q: listed %d, %v", format, len(plan.Items), err)
 		}
 	}
 	if n := cloud.Reads.Load(); n != 0 {

@@ -3316,6 +3316,7 @@ var settingDocs = map[string]i18n.Text{
 	"cover_half_blocks":      "Sharp draws covers with all the blocks (quadrants ▘▚ and eighths ▂▅▎▊): outlines as fine as 1/8 of a cell. In Termux the height of the blocks of the font is measured and made up for. Use Compatible (half blocks ▀) if the terminal's font lacks those blocks.",
 	"cover_graphics":         "Shows covers as real pictures when the terminal draws graphics: Kitty (kitty, Ghostty), iTerm2 (iTerm2, WezTerm, Termux with picture support — versions after 0.118.3) or Sixel (foot, Konsole, Windows Terminal, xterm). Automatic asks the terminal as the app opens; without support, covers are still drawn in blocks. Forcing a protocol that the terminal doesn't know may mess up the screen.",
 	"include_ost":            "Includes the soundtrack in <Anime>/OST (or per season) in downloads and streams.",
+	"ost_format":             "The cloud has many albums twice, as FLAC and as MP3. With one of them chosen, the songs that are there in both only come in that one. What is there in a single format always comes, such as the radio shows that some FLAC albums have as MP3. For the OST that goes along, not for folders that you choose yourself.",
 	"ffmpeg_reencode":        "Re-encodes videos with FFmpeg during downloads/streams (smaller files, more CPU).",
 	"ffmpeg_http_input":      "FFmpeg reads directly over HTTP Range instead of downloading the file first. Faster, without using the disk.",
 	"ffmpeg_skip_same_codec": "Skips videos that have the target codec already (a double re-encode loses quality).",
@@ -3457,6 +3458,7 @@ func (m *Model) configRows() []cfgRow {
 		{"cover_half_blocks", i18n.T("How covers are drawn"), coverStyleStr, "", ""},
 		{"cover_graphics", i18n.T("Covers as pictures"), m.coverGraphicsLabel(), "", ""},
 		{"include_ost", i18n.T("Get the OST too"), ostStr, "", ""},
+		{"ost_format", i18n.T("Format of the OST"), m.ostFormatLabel(), "", ""},
 		{"player_cmd", i18n.T("External player (P)"), m.playerSettingValue(), "", ""},
 		{"player_bind", i18n.T("Who can reach the player"), playerBindLabel(m.settings.PlayerBind), "", ""},
 		{"player_share_ip", i18n.T("IP of the link (local network)"), shareIPSettingLabel(m.settings.PlayerShareIP, m.settings.PlayerShareIface), "", ""},
@@ -3533,6 +3535,8 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 		case "include_ost":
 			m.settings.IncludeOST = !m.settings.IncludeOST
 			m.saveSettings(i18n.T("OST setting updated"))
+		case "ost_format":
+			m.nextOSTFormat()
 		case "ffmpeg_reencode":
 			m.settings.FFmpegReencode = !m.settings.FFmpegReencode
 			m.saveSettings(i18n.T("FFmpeg re-encode setting updated"))
@@ -4613,14 +4617,15 @@ func (m *Model) startDownloadJobWithOpts(targets []string, destDir, remotePass s
 		remotePass = m.effectiveRemotePassword("")
 	}
 	m.enqueueSaved(queue.Job{
-		Kind:     queue.Download,
-		Label:    label,
-		Targets:  append([]string(nil), targets...),
-		DestDir:  destDir,
-		Covers:   includeCovers,
-		OST:      includeOST,
-		Reencode: reencode,
-		WhatFits: whatFits,
+		Kind:      queue.Download,
+		Label:     label,
+		Targets:   append([]string(nil), targets...),
+		DestDir:   destDir,
+		Covers:    includeCovers,
+		OST:       includeOST,
+		OSTFormat: m.settings.OSTFormat,
+		Reencode:  reencode,
+		WhatFits:  whatFits,
 	}, remotePass, remotePass, nil)
 }
 
@@ -4675,10 +4680,35 @@ func (m *Model) streamJobs(targets []string, remoteDir, containerName string, in
 			StageFirst:   stageFirst,
 			Covers:       includeCovers,
 			OST:          includeOST,
+			OSTFormat:    m.settings.OSTFormat,
 			Reencode:     reencode,
 		})
 	}
 	return jobs
+}
+
+// ostFormat is the only one that the OST comes in, as it is shown, or "".
+func (m *Model) ostFormat() string { return strings.ToUpper(m.settings.OSTFormat) }
+
+func (m *Model) ostFormatLabel() string {
+	if format := m.ostFormat(); format != "" {
+		return i18n.F("%s, if in both", format)
+	}
+	return i18n.T("All there are")
+}
+
+func (m *Model) nextOSTFormat() {
+	at := max(slices.Index(config.OSTFormats, m.settings.OSTFormat), 0)
+	m.settings.OSTFormat, _ = config.ParseOSTFormat(config.OSTFormats[(at+1)%len(config.OSTFormats)])
+	m.saveSettings(i18n.F("Format of the OST: %s", m.ostFormatLabel()))
+}
+
+// ostRow is the row of a window that has the OST come along, with its mark.
+func (m *Model) ostRow(mark string) string {
+	if format := m.ostFormat(); format != "" {
+		return i18n.F("%s Download OST in %s (Space)", mark, format)
+	}
+	return i18n.F("%s Download the OST too (Space)", mark)
 }
 
 func (m *Model) startCoversJob(targets []string) {
@@ -4712,12 +4742,13 @@ func (m *Model) startExtrasJob(targets []string, includeCovers, includeOST bool)
 	}
 
 	m.enqueueSaved(queue.Job{
-		Kind:    queue.Extras,
-		Label:   label,
-		Targets: append([]string(nil), targets...),
-		Covers:  includeCovers,
-		OST:     includeOST,
-		DestDir: m.settings.DownloadDir,
+		Kind:      queue.Extras,
+		Label:     label,
+		Targets:   append([]string(nil), targets...),
+		Covers:    includeCovers,
+		OST:       includeOST,
+		OSTFormat: m.settings.OSTFormat,
+		DestDir:   m.settings.DownloadDir,
 	}, "", "", nil)
 }
 

@@ -83,7 +83,8 @@ type Options struct {
 
 	Catalog       []catalog.Entry // names anime folders and finds covers
 	IncludeCovers bool
-	IncludeOST    bool // of the anime, from Anitsu (ost.go)
+	IncludeOST    bool   // of the anime, from Anitsu (ost.go)
+	OSTFormat     string // see transfer.PlanExtrasOptions
 
 	// Sync measures, by comparing their audio with the video's, how much
 	// later each episode's other sources must play, for the roles given no

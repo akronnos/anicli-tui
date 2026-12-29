@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -86,5 +87,27 @@ func TestMuxTakesTheOST(t *testing.T) {
 	}
 	if said, saved := mux("--no-ost"); strings.Contains(said, "OST:") || len(saved) > 0 {
 		t.Errorf("--no-ost: %q, saved %q", said, saved)
+	}
+
+	// In one format: --ost-format wins over the settings, and is enough.
+	cloud.Put("OSTs/Animes/S/Show/01.flac", make([]byte, 4096))
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	settings.IncludeOST, settings.OSTFormat = false, config.OSTMP3
+	if err := errors.Join(config.Save(settings), catalog.SaveCache(entries), catalog.SaveWorldsubCache(entries)); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		args, saved []string
+		about       string
+	}{
+		{nil, nil, ""},
+		{[]string{"--ost"}, []string{"01.mp3"}, "OST: 1 file, 2.0 KiB, without 4.0 KiB of the same songs in FLAC"},
+		{[]string{"--ost-format", "FLAC"}, []string{"01.flac"}, "OST: 1 file, 4.0 KiB, without 2.0 KiB of the same songs in MP3"},
+		{[]string{"--ost-format", "all"}, []string{"01.flac", "01.mp3"}, "OST: 2 files, 6.0 KiB\n"},
+		{[]string{"--ost-format", "flac", "--no-ost"}, nil, ""},
+	} {
+		if said, saved := mux(c.args...); !strings.Contains(said+"\n", c.about) || !slices.Equal(saved, c.saved) {
+			t.Errorf("%q: %q, saved %q", c.args, said, saved)
+		}
 	}
 }

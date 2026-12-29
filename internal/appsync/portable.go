@@ -2,6 +2,7 @@ package appsync
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"sort"
 
@@ -19,6 +20,7 @@ type PortableSettings struct {
 	DefaultPassword     string   `json:"default_password"`
 	IncludeCovers       bool     `json:"include_covers"`
 	IncludeOST          bool     `json:"include_ost"`
+	OSTFormat           string   `json:"ost_format"` // never "", which is of a version that doesn't know of it
 	FFmpegReencode      bool     `json:"ffmpeg_reencode"`
 	FFmpegHTTPInput     bool     `json:"ffmpeg_http_input"`
 	FFmpegSkipSameCodec bool     `json:"ffmpeg_skip_same_codec"`
@@ -68,6 +70,7 @@ func ToPortableSettings(s config.Settings) PortableSettings {
 		DefaultPassword:     c.DefaultPassword,
 		IncludeCovers:       c.IncludeCovers,
 		IncludeOST:          c.IncludeOST,
+		OSTFormat:           cmp.Or(c.OSTFormat, config.OSTFormats[0]),
 		FFmpegReencode:      c.FFmpegReencode,
 		FFmpegHTTPInput:     c.FFmpegHTTPInput,
 		FFmpegSkipSameCodec: c.FFmpegSkipSameCodec,
@@ -124,6 +127,9 @@ func ApplyPortableSettings(base config.Settings, p PortableSettings) config.Sett
 	out.DefaultPassword = p.DefaultPassword
 	out.IncludeCovers = p.IncludeCovers
 	out.IncludeOST = p.IncludeOST
+	if p.OSTFormat != "" {
+		out.OSTFormat = p.OSTFormat
+	}
 	out.FFmpegReencode = p.FFmpegReencode
 	out.FFmpegHTTPInput = p.FFmpegHTTPInput
 	out.FFmpegSkipSameCodec = p.FFmpegSkipSameCodec

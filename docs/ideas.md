@@ -28,7 +28,8 @@ Suggested next: **77**, then **99**.
 - **83 · Languages in the backup window.** The start of an episode that Upgrades reads also tells its audio and subtitle languages, so `D` could list the seasons without Portuguese subtitles.
 - **81 · "Mine is fine" in Upgrades.** A key to stop listing a season.
 
-- **109 · Choose the format of an OST.** Many albums are on the cloud as FLAC and as MP3, and both come: of the 12.8 GiB of Angel Beats!, 4.6 are the MP3s of the same songs. A setting could take only one of them where there are both.
+- **111 · One MP3 version of an album.** Some albums have two MP3 rips, `MP3` and `MP3/Versão 02`, and with `ost_format` on `mp3` both come. The better one would do.
+- **112 · Choose the format of the OST in the window.** The windows say in what format the OST comes, but only `9 Settings` and `--ost-format` change it.
 
 ## Restores and queue
 
@@ -146,4 +147,5 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **106** a frame more or less isn't a different cut: the audio stays as it is
 - **107** a merge isn't taken for a player: transfers no longer go slowly for it, and it goes slowly for players
 - **108** the OST of an anime with many albums: aniCLI waits for the cloud, which lists 60 folders a minute, and no longer keeps a list of OSTs that is missing most of them
+- **109** choose the format of an OST: of the songs that the cloud has as FLAC and as MP3, only one comes
 - **110** the list of an OST is kept: the next check of a merge or upload doesn't ask the cloud for all its folders again

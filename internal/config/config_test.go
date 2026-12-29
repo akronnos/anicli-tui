@@ -118,6 +118,23 @@ func TestPlayerSettingsClamp(t *testing.T) {
 	}
 }
 
+func TestOSTFormats(t *testing.T) {
+	for in, want := range map[string]string{"": "", "all": "", " Both ": "", "FLAC": OSTFLAC, " mp3 ": OSTMP3} {
+		if got, ok := ParseOSTFormat(in); got != want || !ok {
+			t.Errorf("%q = %q, %v", in, got, ok)
+		}
+	}
+	if got, ok := ParseOSTFormat("ogg"); got != "" || ok {
+		t.Errorf("ogg = %q, %v", got, ok)
+	}
+	if s := (Settings{OSTFormat: "Flac "}).Clamped(); s.OSTFormat != OSTFLAC {
+		t.Errorf("clamped to %q", s.OSTFormat)
+	}
+	if s := (Settings{OSTFormat: "?"}).Clamped(); s.OSTFormat != "" {
+		t.Errorf("clamped to %q", s.OSTFormat)
+	}
+}
+
 func TestCoverGraphicsValues(t *testing.T) {
 	for in, want := range map[string]string{
 		"": "auto", " AUTO ": "auto", "off": "off", "Sixel": "sixel",

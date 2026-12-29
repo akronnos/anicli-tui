@@ -364,6 +364,7 @@ func newRemoteRestoreCmd() *cobra.Command {
 				Reencode:      reenc,
 				IncludeCovers: includeCovers,
 				IncludeOST:    includeOST,
+				OSTFormat:     extras.format.or(settings),
 				Client:        client,
 				Catalog:       catEntries,
 				Tracker:       tracker,
@@ -431,7 +432,7 @@ func newRemoteExtrasCmd() *cobra.Command {
 			includeCovers := true
 			includeOST := true
 			called := strings.ToLower(cmd.CalledAs())
-			if (called == "cover" || called == "covers") && !cmd.Flags().Changed("ost") && !cmd.Flags().Changed("no-ost") {
+			if (called == "cover" || called == "covers") && !cmd.Flags().Changed("ost") && !cmd.Flags().Changed("no-ost") && !extras.format.given {
 				includeOST = false
 			}
 			if called == "ost" && !cmd.Flags().Changed("covers") && !cmd.Flags().Changed("no-covers") {
@@ -487,6 +488,7 @@ func newRemoteExtrasCmd() *cobra.Command {
 				Catalog:       catEntries,
 				IncludeCovers: includeCovers,
 				IncludeOST:    includeOST,
+				OSTFormat:     extras.format.or(settings),
 				OnStatus:      tracker.SetActivity,
 			}, transfer.LocalDownloadOptions{
 				DestDir:     dest,

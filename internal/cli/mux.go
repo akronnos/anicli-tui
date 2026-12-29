@@ -85,6 +85,7 @@ type cliMuxFlags struct {
 	passwordStdin         bool
 	covers, noCovers      bool
 	ost, noOST            bool
+	ostFormat             ostFormatFlag
 	differentCuts         bool
 	matches               []string
 }
@@ -127,6 +128,7 @@ func (f *cliMuxFlags) register(cmd *cobra.Command) {
 	fl.BoolVar(&f.noCovers, "no-covers", false, i18n.T("Don't include covers"))
 	fl.BoolVar(&f.ost, "ost", false, i18n.T("Also download/include the anime's OST when there is one"))
 	fl.BoolVar(&f.noOST, "no-ost", false, i18n.T("Don't include the OST with the anime"))
+	f.ostFormat.register(cmd)
 	_ = cmd.MarkFlagRequired("video")
 }
 
@@ -277,7 +279,7 @@ func (f *cliMuxFlags) prepare(ctx context.Context, cmd *cobra.Command, settings 
 		covers = f.covers
 	}
 	covers = covers && !f.noCovers && !f.dryRun
-	ost := settings.IncludeOST
+	ost := settings.IncludeOST || f.ostFormat.given
 	if cmd.Flags().Changed("ost") {
 		ost = f.ost
 	}
@@ -311,6 +313,7 @@ func (f *cliMuxFlags) prepare(ctx context.Context, cmd *cobra.Command, settings 
 		Catalog:       cat,
 		IncludeCovers: covers,
 		IncludeOST:    ost,
+		OSTFormat:     f.ostFormat.or(settings),
 		Tag:           tag,
 		Sync:          true,
 		OnStatus:      status.Set,
