@@ -871,9 +871,17 @@ func (s *seconder) more(ctx context.Context, c RemoteEntry, stale []placed) (str
 	case err != nil:
 		return "", i18n.Errorf("read its index in the backup, to know whether the second copy has more: %w", err)
 	}
-	size := make(map[string]int64)
+	size, ours := make(map[string]int64), make(map[string]bool)
+	for _, e := range now.Entries {
+		if e.Was != "" {
+			size[entryKey(e.Was)] = e.Size
+		}
+	}
 	for _, e := range now.Entries {
 		size[entryKey(e.Path)] = e.Size
+	}
+	for _, f := range now.each() {
+		ours[f.salt()] = true
 	}
 	var theirs []RemoteEntry
 	for _, f := range stale {
@@ -898,8 +906,13 @@ func (s *seconder) more(ctx context.Context, c RemoteEntry, stale []placed) (str
 	var only, other []string
 	for _, e := range before.Entries {
 		name := path.Base(e.Path)
-		switch n, ok := size[entryKey(e.Path)]; {
+		n, ok := size[entryKey(e.Path)]
+		if !ok && e.Was != "" {
+			n, ok = size[entryKey(e.Was)]
+		}
+		switch {
 		case e.IsDir || ok && n == e.Size || strings.HasPrefix(name, "cover."):
+		case ours[before.file(e.Part).salt()]: // it was moved or deleted in the same file since
 		case ok:
 			other = append(other, name)
 		default:

@@ -27,6 +27,7 @@ type moveState struct {
 	found   *moveFound         // nil while it is looked up
 	cur     int                // in found.to
 	forever bool               // the originals go past the trash
+	ret     ModalKind          // the window that it was opened from
 }
 
 // moveFound is what was asked to be moved, and where it can go.
@@ -63,7 +64,10 @@ const moveSpaceWait = 12 * time.Second
 // openMove asks where to move the marked containers, or else what is under the
 // cursor. With join, it is to make one file of each.
 func (m *Model) openMove(join bool) tea.Cmd {
-	targets := m.remoteTargets()
+	return m.openMoveOf(m.remoteTargets(), join)
+}
+
+func (m *Model) openMoveOf(targets []string, join bool) tea.Cmd {
 	if join {
 		targets = slices.DeleteFunc(targets, func(t string) bool { return !archive.IsArchiveName(t) })
 		if len(targets) == 0 {
@@ -83,7 +87,7 @@ func (m *Model) openMove(join bool) tea.Cmd {
 		s.stop()
 	}
 	ctx, stop := context.WithCancel(m.ctx)
-	*s = moveState{join: join, seq: s.seq + 1, stop: stop}
+	*s = moveState{join: join, seq: s.seq + 1, stop: stop, ret: m.modal}
 	m.modal, m.modalScroll = ModalMove, 0
 	seq, ask, opts := s.seq, m.spaceFn(), queue.DeleteOptions(m.settings, false)
 	return func() tea.Msg {
@@ -245,10 +249,10 @@ func (m *Model) handleMoveKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		s.cur = (s.cur + step + n) % n
 	case key == "esc", key == "q", key == "n", key == "N", key == "m" && !s.join, key == "J" && s.join:
 		s.stop()
-		m.modal, m.modalScroll = ModalNone, 0
+		m.modal, m.modalScroll = s.ret, 0
 	case to == nil:
 		if key == "enter" && s.found != nil {
-			m.modal, m.modalScroll = ModalNone, 0
+			m.modal, m.modalScroll = s.ret, 0
 		}
 	case (key == "t" || key == "T") && to.trash:
 		s.forever = !s.forever

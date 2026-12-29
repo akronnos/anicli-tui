@@ -20,6 +20,7 @@ How each feature works, with all the commands and keys. The [README](../README.m
 - [Backup status](#backup-status)
 - [Merging tracks of different files (`mux`)](#merging-tracks-of-different-files-mux)
 - [Containers in parts](#containers-in-parts)
+- [Moving and deleting inside a container](#moving-and-deleting-inside-a-container)
 - [Checked uploads](#checked-uploads)
 - [Deleting](#deleting)
 - [Backup on several remotes](#backup-on-several-remotes)
@@ -35,6 +36,7 @@ How each feature works, with all the commands and keys. The [README](../README.m
   - Optimized pipeline: multi-connection HTTP/1.1 downloads (or local / Nyaa / repacked remote files) into a **bounded ring buffer in RAM** (`64 MiB` by default) → `tar` without compression, with an **embedded PAX index (`ANICLI-IDX-V1`)** → **OpenSSL AES-256-CBC/PBKDF2** (`.tar.enc`) → `rclone rcat --size <exact> --drive-chunk-size 64M`.
   - **Names and folders on Drive**: by default the container takes the **name of the anime/folder without spaces** (`_` instead, e.g. `No Game No Life` → `No_Game_No_Life.tar.enc`), inside Anitsu's structure (`0-9`, `Letra A`–`Letra Z`, or `--flat`), and keeps the original folder of the anime/seasons inside the file. Compatible with `openssl enc -d -aes-256-cbc -pbkdf2` and `anicli decrypt`.
   - **Complete a backup without sending it all again**: if the container already exists on Drive, only what is missing is sent, in a file next to it (`No_Game_No_Life.part2.tar.enc`), and nothing that was there is touched. Listing, peeking, playing and restoring treat the parts as one container. `--if-exists replace` replaces everything, `--if-exists skip` skips it, and `J` [joins the parts](#joining-into-a-single-file) into a single file (see [Containers in parts](#containers-in-parts)).
+  - **Tidy a container without sending it again**: files and folders inside it get other names and places, or go away, in a few seconds, and it can be undone (see [Moving and deleting inside a container](#moving-and-deleting-inside-a-container)).
   - **See what an upload will do before it starts**: the upload window (`s`) says whether the container exists and on which remote, how many files go and how much that is, and what is lost by replacing it (see [Before sending](#before-sending)).
   - **Checked on arrival**: the MD5 of each upload is compared with that of what Google Drive received. What arrives damaged is deleted and sent again by itself. [How it works](#checked-uploads).
 - **Watch in external players (`anicli play` / `P` key)**:
@@ -296,6 +298,11 @@ ANICLI_PASSWORD="your-password" ./anicli stream "Animes/Letra R/Re-Zero"
 ./anicli remote join Frieren.tar.enc
 ./anicli remote join Frieren.tar.enc --to gdrive2 --no-trash    # leaves the new file on another remote and deletes the old ones for good
 
+# Move, rename and delete what is inside a container, without sending its files again
+./anicli remote edit Frieren.tar.enc --move "Frieren/S1 => Frieren/Season 1"
+./anicli remote edit Frieren.tar.enc --move "*NCOP* => Frieren/Extras/" --delete "Frieren/Samples" --dry-run
+./anicli remote edit Frieren.tar.enc --undo                     # takes back the last change
+
 # List, peek, get covers/OST and restore .tar.enc files of the remote
 ./anicli remote ls
 ./anicli remote peek Re-Zero.tar.enc
@@ -346,6 +353,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `x` *(Local/Remote)* | Delete the marked ones, or the one in focus: shows what is lost first, and asks (see [below](#deleting)) |
 | `m` *(Remote)* | Move the marked ones, or the one in focus, to another remote of the backup (see [below](#moving-to-another-remote)) |
 | `J` *(Remote)* | Join each container that is in parts into a single file: the marked ones, or the one in focus (see [below](#joining-into-a-single-file)) |
+| `m` / `x` / `Z` / `J` *(Peek of a container)* | Move or rename / delete the marked files and folders, or the one in focus / undo the last change / join the container (see [below](#moving-and-deleting-inside-a-container)) |
 | `C` *(Remote)* | Copy the marked ones, or the one in focus, to the second copy of the backup, or only check whether they are whole (see [below](#second-copy-of-the-backup)) |
 | `m` | Edit the MAL entry, or move/rename the destination (`=>`) in the Selection (`Tab`/`↑↓` suggests) |
 | `a`/`p`/`C`/`h`/`x`/`t` *(MAL)* | Filter the MAL list (Watching, Planned, Completed, On hold, Dropped, All) · `S` sorts · `E` exports |
@@ -685,6 +693,27 @@ size
 - **It needs the password**, as everything is decrypted and encrypted again in memory. A part that doesn't open with it, or is incomplete, stays as it is, and the transfer says so.
 - **While it joins**, you can watch: what is playing goes on in the new file, after a pause of a few seconds at the exchange. An upload to the same anime waits its turn.
 
+## Moving and deleting inside a container
+
+Open a container in `6 Remote` (`Enter` or `p`). In the list of what it has:
+
+| Key | What it does |
+|---|---|
+| `m` | Moves or renames the marked files and folders, or the one in focus. A single one shows its whole path, to be corrected; several ask for the folder to put them in. `Tab`/`↑↓`, or a tap, goes through the folders that are there; one that doesn't exist is made |
+| `x` | Deletes them. It asks first, and says whether the videos are anywhere else in the backup |
+| `Z` | Undoes the last change, and then the one before it |
+| `J` | [Joins the container](#joining-into-a-single-file), which frees the space of what was deleted |
+
+In the command line, it is `anicli remote edit`, with `--move "from => to"`, `--delete` and `--undo`; `--dry-run` shows what would happen. In there, a destination that ends in `/` is a folder to put things in, and `*` and `?` stand for anything in the names of files.
+
+- **Nothing is sent again**: the container stays as it is, and what changed is written down in a file of some KB beside it (`Frieren.part2.tar.enc`). It takes a few seconds, whatever the size of the container.
+- **The space of what was deleted** is only freed by joining, as a file on Drive can't be cut. The window says how much that is. Joining also makes the changes final: from then on there is nothing to undo.
+- **Everything goes by the new places**: peeking, playing, restoring, the library, the second copy and the uploads that take from the container. What pointed to the old place still finds the file: a saved list, the queue, a comparison, and the mark of a watched episode.
+- **A later upload** to the same container knows the files that were moved, and doesn't send them again. What was deleted counts as missing: if you send the whole anime again, it comes back.
+- **What it refuses**: to put a file over another one, to delete everything (`x` in `6 Remote` deletes the container itself) or what is playing, to change a container that has a damaged part, and one that another device changed since you opened it.
+- **On a full account**, the small file goes to another remote of the backup.
+- **Outside of aniCLI**, or with a version from before 12/2026, the container shows as it was before the changes until it is joined.
+
 ## Checked uploads
 
 A container damaged on its way would open normally, and the damage would only show on the day you needed it. So everything that is sent is checked as soon as it arrives: containers and parts, the episodes that wait in `--temp-remote` and the sync's package.
@@ -696,7 +725,7 @@ A container damaged on its way would open normally, and the damage would only sh
 
 ## Deleting
 
-`x` deletes in the Remote tab (containers, with their parts, or whole folders), in the Local tab and in the Repeated section of `D`. It goes for the marked ones or, without any, for the one in focus.
+`x` deletes in the Remote tab (containers, with their parts, or whole folders), in the Local tab and in the Repeated section of `D`. It goes for the marked ones or, without any, for the one in focus. Files inside a container are [another matter](#moving-and-deleting-inside-a-container).
 
 - **Before asking**, the window shows what goes away and what is lost. `✗` is what is nowhere else in the backup, `✓` is what is still there (and where), and `!` is what you may miss, such as openings and songs. With several marked, they are considered all together: two copies don't vouch for each other. The copies it relies on are checked on the remote at that moment, as another device may have deleted one.
 - **On Google Drive**, it goes to the trash: for 30 days you can [restore it](#trash), but until then it still takes space. `t` changes to deleting for good, which frees the space right away. Other services may have no trash, and the window says so. `crypt` and `alias` remotes on top of Drive use its trash too.

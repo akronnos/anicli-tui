@@ -98,9 +98,24 @@ func (s *Store) place(it player.Item) (anime, rel string) {
 	return anime, rel
 }
 
+// kept returns what is known of it, nil if nothing is. What was moved inside its
+// container may be kept as what it was before. Called with s.mu held.
+func (s *Store) kept(it player.Item) *Episode {
+	anime, rel := s.place(it)
+	e := s.eps[Episode{Anime: anime, Rel: rel}.key()]
+	if e == nil && it.Was != "" {
+		it.Path, it.Was = it.Was, ""
+		return s.kept(it)
+	}
+	return e
+}
+
 // identify tells which anime and episode it is. Called with s.mu held.
 func (s *Store) identify(it player.Item) Episode {
 	anime, rel := s.place(it)
+	if e := s.kept(it); e != nil {
+		anime, rel = e.Anime, e.Rel
+	}
 	season, number, kind := mux.ParseEpisode(slashed(it))
 	return Episode{
 		Anime:  anime,

@@ -192,7 +192,7 @@ func Selects(target string, it Item) bool {
 		meta := nyaa.TorrentMeta{Files: []nyaa.FileEntry{{Path: it.Path, DisplayPath: it.Rel}}}
 		return len(nyaa.SelectMetaFiles(meta, []string{c.inner})) > 0
 	case kindArchive:
-		return len(archive.FilterEntries([]crypto.TarEntryMeta{{Path: it.Path}}, []string{c.inner})) > 0
+		return len(archive.FilterEntries([]crypto.TarEntryMeta{{Path: it.Path, Was: it.Was}}, []string{c.inner})) > 0
 	}
 	return true
 }
@@ -503,7 +503,7 @@ func resolveArchive(ctx context.Context, lib *Library, arch string, selectors []
 	for i, j := range idx {
 		e := entries[j]
 		it := ContainerFile(pb.Index.Target, e.Path, e.Size) // where it is now
-		it.Title, it.Badge, it.Rel = titles[i], "[Rem]", e.Path
+		it.Title, it.Badge, it.Rel, it.Was = titles[i], "[Rem]", e.Path, e.Was
 		it.OpenAt = func(ctx context.Context, off int64) (io.ReadCloser, error) {
 			return pb.OpenEntryAt(ctx, e, off)
 		}

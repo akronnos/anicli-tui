@@ -351,7 +351,7 @@ func TestTheListTellsOfEveryKey(t *testing.T) {
 	// Those that only say why there is nothing for them to do aren't told of, nor
 	// what asks for a name to give to nothing, opens an empty window, or does as
 	// another key does.
-	why := []string{"They are the same files", "This source has a single release", "Connect MyAnimeList", "Nothing to update on MAL", "Keep at least 1 target"}
+	why := []string{"They are the same files", "This source has a single release", "Connect MyAnimeList", "Nothing to update on MAL", "Keep at least 1 target", "Ano.tar.enc is a single file already", "there is nothing to undo"}
 	of := map[string]string{"layout": "W r m", "layout, from a download": "x", "selection of nothing": "F M", "mux, a source": "v a l", "mux, nothing": "v a l", "releases, suggestions": "+", "releases, one": "+"}
 	seen := map[string]bool{}
 	for i, sc := range keyScreens(t) {

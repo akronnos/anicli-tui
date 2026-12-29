@@ -184,16 +184,22 @@ func Compare(ctx context.Context, plan paths.Plan, container RemoteEntry, opts t
 func compare(plan paths.Plan, container RemoteEntry, idx *ArchiveIndex, reencode bool) *Comparison {
 	c := &Comparison{Container: container, Index: idx}
 	files := make(map[string]int64)
+	came := make(map[string]int64) // those that were moved in there, by the path they came with
 	dirs := make(map[string]bool)
 	for _, e := range idx.Entries {
-		key := entryKey(e.Path)
-		if e.IsDir {
-			dirs[key] = true
-		} else {
-			files[key] = e.Size
+		note := func(p string, in map[string]int64) {
+			key := entryKey(p)
+			if e.IsDir {
+				dirs[key] = true
+			} else {
+				in[key] = e.Size
+			}
+			for d := path.Dir(key); d != "." && !dirs[d]; d = path.Dir(d) {
+				dirs[d] = true
+			}
 		}
-		for d := path.Dir(key); d != "." && !dirs[d]; d = path.Dir(d) {
-			dirs[d] = true
+		if note(e.Path, files); e.Was != "" {
+			note(e.Was, came)
 		}
 	}
 	sent := make(map[string]bool)
@@ -208,12 +214,18 @@ func compare(plan paths.Plan, container RemoteEntry, idx *ArchiveIndex, reencode
 		}
 		size, there := files[key]
 		sizeMatters := it.Size > 0 && !it.IsCover
+		if !there {
+			if size, there = came[key]; there && sizeMatters && size != it.Size { // another file: the one that was moved stays
+				there = false
+			}
+		}
 		if reencode && transfer.IsVideoFile(it.RelPath) {
 			// Only the name tells: the size will be another once encoded.
 			encoded := entryKey(transfer.ReencodeOutputRelPath(it.RelPath))
 			sent[encoded] = true
 			_, encodedThere := files[encoded]
-			there, sizeMatters = there || encodedThere, false
+			_, cameEncoded := came[encoded]
+			there, sizeMatters = there || encodedThere || cameEncoded, false
 		}
 		switch {
 		case !there:
@@ -226,7 +238,7 @@ func compare(plan paths.Plan, container RemoteEntry, idx *ArchiveIndex, reencode
 		}
 	}
 	for _, e := range idx.Entries {
-		if !e.IsDir && !sent[entryKey(e.Path)] {
+		if !e.IsDir && !sent[entryKey(e.Path)] && !(e.Was != "" && sent[entryKey(e.Was)]) {
 			c.Lost = append(c.Lost, e.Path)
 		}
 	}

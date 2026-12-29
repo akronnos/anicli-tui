@@ -300,6 +300,36 @@ func TestBackupIsBrowsedAndPlayed(t *testing.T) {
 	}
 }
 
+// A player that listed a container goes on finding its files after they were moved
+// in there.
+func TestWhatIsMovedIsStillFound(t *testing.T) {
+	needRclone(t)
+	old := idleClose
+	idleClose = 50 * time.Millisecond
+	defer func() { idleClose = old }()
+	l := start(t, Sources{})
+	one, two := blob("one", 100_000), blob("two", 90_000)
+	remote := ":local:" + t.TempDir()
+	upload(t, remote, "Show", map[string][]byte{"S1/ep01.mkv": one, "S1/ep02.mkv": two})
+	l.from = Sources{RemoteDir: remote, Password: key}
+	l.wantBytes("/Backup/Letra S/Show/S1/ep01.mkv", one)
+	target := remote + "/Letra S/Show.tar.enc"
+	idx, err := archive.Peek(t.Context(), target, archive.PeekOptions{Password: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := archive.EditContainer(t.Context(), idx, archive.Edit{Move: []archive.MoveTo{{From: "Show/S1/ep01.mkv", To: "Show/Extras/NCOP.mkv"}}}, archive.EditOptions{Password: key}); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); len(l.Open()) > 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("still open")
+		}
+	}
+	l.wantBytes("/Backup/Letra S/Show/S1/ep01.mkv", one) // by where it was
+	l.wantBytes("/Backup/Letra S/Show/S1/ep02.mkv", two)
+}
+
 func TestContainerIsClosedWhenNobodyReadsIt(t *testing.T) {
 	needRclone(t)
 	old := idleClose

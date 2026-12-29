@@ -461,7 +461,7 @@ func TestTrashRestoredMeanwhile(t *testing.T) {
 	if x.quitCmd(); x.modal != ModalConfirm {
 		t.Fatalf("quits in the middle of it: modal %v", x.modal)
 	}
-	x.shows("It is still deleting, or restoring, what you asked for")
+	x.shows("It is still deleting, moving or restoring what you asked for")
 	finish() // under the question
 	x.shows("Quit aniCLI?")
 	x.press("n")

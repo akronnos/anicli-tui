@@ -111,6 +111,21 @@ func narrowScreens(t *testing.T) []narrowScreen {
 			m.modal, m.peekName, m.peekTarget, m.peekIndex = ModalRemotePeek, "Ano.tar.enc", peek.Target, peek
 			m.rebuildPeekRows()
 		}},
+		{"peek, move one", func(m *Model) { peekMoveScreen(m) }},
+		{"peek, move several to a long folder", func(m *Model) {
+			peekMoveScreen(m, "Ano/extra.mkv", "Ano/S1/01.mkv")
+			for range 40 {
+				if keys(m, "tab"); strings.Contains(m.edit.in.Value(), "Season 01") {
+					break
+				}
+			}
+		}},
+		{"peek, move refused", func(m *Model) {
+			peekMoveScreen(m)
+			m.edit.in.SetValue("Ano/extra.mkv/In a file/[Group] A rather long name of a release")
+			keys(m, "enter")
+		}},
+		{"peek, saving a change", func(m *Model) { peekMoveScreen(m); keys(m, "esc"); m.edit.busy = m.peekTarget }},
 		{"peek error", func(m *Model) {
 			m.modal, m.peekName, m.peekErr = ModalRemotePeek, "Ano.tar.enc", "wrong password or damaged container: couldn't read the index"
 		}},

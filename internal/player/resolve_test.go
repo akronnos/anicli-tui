@@ -38,4 +38,10 @@ func TestSelects(t *testing.T) {
 			t.Errorf("Selects(%q) = %v, want %v", target, got, want)
 		}
 	}
+	moved := Item{Path: "Show/Extras/ep01.mkv", Was: "Show/Dub/ep01.mkv"} // inside the container
+	for inner, want := range map[string]bool{"Show/Extras/ep01.mkv": true, "Show/Dub/ep01.mkv": true, "Show/Dub": true, "Show/ep01.mkv": false} {
+		if got := Selects("remote:gdrive:A/Show.tar.enc|"+inner, moved); got != want {
+			t.Errorf("Selects(%q) = %v of a file that was moved", inner, got)
+		}
+	}
 }

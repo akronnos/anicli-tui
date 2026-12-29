@@ -141,6 +141,7 @@ type joiner struct {
 	dest    string        // where the new file goes
 	old     []RemoteEntry // the files that it replaces, the container itself first
 	stay    []RemoteEntry // its parts that don't open
+	lists   []string      // those of old that only have changes of the others (changes.go)
 	last    int           // the highest number of any
 	changed bool          // the container isn't as it was
 }
@@ -256,6 +257,14 @@ func (j *joiner) leaveOut(idx *ArchiveIndex) error {
 		j.stay = append(j.stay, f)
 		j.Tracker.Warn(i18n.F("%s stays as it is: it is incomplete or has another password", f.Name))
 	}
+	for _, f := range idx.each() {
+		if f.unread {
+			return errors.New(f.Warnings[0])
+		}
+		if f.changes != nil {
+			j.lists = append(j.lists, f.Target)
+		}
+	}
 	if len(j.old) == 1 {
 		return i18n.Errorf("there is nothing to join: the parts of %s are incomplete or have another password", j.name)
 	}
@@ -278,7 +287,7 @@ func (j *joiner) isFree(dest string) error {
 }
 
 // whole returns the file of a container that has the newest copy of everything
-// in it, if one does.
+// in it, and has it where the container shows it, if one does.
 func (idx *ArchiveIndex) whole() *ArchiveIndex {
 	part, folders := -1, map[string]bool{}
 	for _, e := range idx.Entries {
@@ -294,8 +303,11 @@ func (idx *ArchiveIndex) whole() *ArchiveIndex {
 		}
 	}
 	part = max(part, 0)
-	for _, e := range idx.file(part).Entries {
-		if e.IsDir && (part > 0 || e.Part == 0) { // the first has the entries of all
+	if part < len(idx.altered) && idx.altered[part] {
+		return nil
+	}
+	for _, e := range idx.raw(part) {
+		if e.IsDir {
 			folders[entryKey(e.Path)] = true
 		}
 	}
@@ -316,7 +328,7 @@ func (j *joiner) send(ctx context.Context, c *container, still func() error) err
 	entries := c.Index.Entries // by path, each once
 	plan := paths.Plan{Items: make([]paths.PlannedItem, len(entries))}
 	for i, e := range entries {
-		plan.Items[i] = paths.PlannedItem{RelPath: e.Path, PreserveRelPath: true, Size: e.Size, IsDir: e.IsDir, ModTime: e.ModTime}
+		plan.Items[i] = paths.PlannedItem{RelPath: e.Path, PreserveRelPath: true, Size: e.Size, IsDir: e.IsDir, ModTime: e.ModTime, Was: e.Was}
 		if !e.IsDir {
 			p := c.piece(e)
 			plan.Items[i].Piece = p
@@ -454,18 +466,40 @@ func (j *joiner) replace(ctx context.Context, whole string, size int64) error {
 		return errors.Join(errs...)
 	}
 	old := slices.DeleteFunc(slices.Clone(j.old), func(f RemoteEntry) bool { return f.RemotePath == whole })
-	// The container goes last: until then its name leads to all of it.
-	parts := slices.DeleteFunc(slices.Clone(old), func(f RemoteEntry) bool { return f.Name == j.name })
+	// The container goes last: until then its name leads to all of it. Only what
+	// was moved or deleted in there stays longer: what is left would be shown as
+	// it was, and go into the next join.
+	var parts, first, lists []RemoteEntry
+	for _, f := range old {
+		switch {
+		case slices.Contains(j.lists, f.RemotePath):
+			lists = append(lists, f)
+		case f.Name == j.name:
+			first = append(first, f)
+		default:
+			parts = append(parts, f)
+		}
+	}
 	if err := drop(parts); err != nil {
 		return err
 	}
-	if err := drop(slices.DeleteFunc(slices.Clone(old), func(f RemoteEntry) bool { return f.Name != j.name })); err != nil {
+	if err := drop(first); err != nil {
 		return err
+	}
+	inPlace := func(f RemoteEntry) bool { return f.RemotePath == dest }
+	if slices.ContainsFunc(lists, inPlace) { // it was left without the container, and got its name
+		if err := drop(lists); err != nil {
+			return err
+		}
+		lists = nil
 	}
 	if whole != dest {
 		if err := j.rename(ctx, whole, dest); err != nil {
 			return i18n.Errorf("everything of %s is in %s, which couldn't get its name: try again (%w)", j.name, path.Base(whole), err)
 		}
+	}
+	if err := drop(lists); err != nil {
+		return err
 	}
 	done := i18n.F("%s is now a single file, of %s", j.name, transfer.FormatBytes(size))
 	if r, _, ok := BackupRemoteOf(dest); ok && len(BackupRemotes()) > 1 {

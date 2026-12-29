@@ -274,7 +274,11 @@ func (grp archiveSelectGroup) items(idx *ArchiveIndex) ([]chosenEntry, error) {
 
 	out := make([]chosenEntry, 0, len(matched))
 	for _, e := range matched {
-		rel, err := sanitizeArchiveRelPath(e.Path)
+		from := e.Path
+		if grp.DestOverride != "" {
+			from = chosenAs(e, sel)
+		}
+		rel, err := sanitizeArchiveRelPath(from)
 		if err != nil {
 			return nil, err
 		}

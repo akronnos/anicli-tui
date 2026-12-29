@@ -32,6 +32,7 @@ type PlannedItem struct {
 	PreserveRelPath bool                                             // true when RelPath came from an explicit "=> dest" override
 	Size            int64
 	ModTime         time.Time // optional: the date that a container gives it, instead of that of the upload
+	Was             string    // optional: the path that it had before it was moved inside a container
 	IsCover         bool
 	IsDir           bool
 	CoverData       []byte

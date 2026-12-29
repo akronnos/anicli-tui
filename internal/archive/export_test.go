@@ -19,6 +19,31 @@ func JoinsRetryAtOnce(t *testing.T) {
 	t.Cleanup(func() { joinRetry = was })
 }
 
+// LockContainer has something be sent to target until unlock.
+func LockContainer(t *testing.T, target string) (unlock func()) {
+	unlock, free := tryLockContainer(target)
+	if !free {
+		t.Fatalf("%s is locked", target)
+	}
+	return unlock
+}
+
+// SetMaxChanges bounds the lists of changes to n bytes.
+func SetMaxChanges(t *testing.T, n int) {
+	was := maxChanges
+	maxChanges = n
+	t.Cleanup(func() { maxChanges = was })
+}
+
+// ListFile is a file of a container with text where the changes are.
+func ListFile(t *testing.T, text, password string) []byte {
+	data, err := wrapChanges(text, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
 // OnRenewPause has f run before what takes the place of a container is looked
 // for again, instead of a wait.
 func OnRenewPause(t *testing.T, f func()) {

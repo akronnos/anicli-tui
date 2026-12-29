@@ -49,8 +49,12 @@ type ArchiveIndex struct {
 	// Warnings says what is missing from Entries, such as a damaged part.
 	Warnings []string `json:"warnings,omitempty"`
 
-	partFiles []RemoteEntry // the parts as listed when Entries was read
-	date      string        // of Target when it was read, as its server says it; "" if it doesn't
+	partFiles []RemoteEntry         // the parts as listed when Entries was read
+	own       []crypto.TarEntryMeta // the entries of Target alone, once Entries has those of the parts
+	changes   *changeList           // what Target says was moved or deleted in the container, if it is one of those
+	unread    bool                  // Target has changes in a way that isn't known here
+	altered   []bool                // by Part: something in that file isn't where it has it
+	date      string                // of Target when it was read, as its server says it; "" if it doesn't
 }
 
 type PeekOptions struct {
@@ -192,6 +196,15 @@ func peekFromSource(
 		}
 	}
 
+	var changes *changeList
+	var warnings []string
+	if len(entries) == 0 {
+		var cerr error
+		if changes, cerr = readChanges(io.NewSectionReader(dec, 0, plainSize)); cerr != nil {
+			warnings = append(warnings, fmt.Sprintf("%s: %v", src.Name(), cerr))
+		}
+	}
+
 	idx := &ArchiveIndex{
 		Target:        src.Target(),
 		Name:          src.Name(),
@@ -204,6 +217,9 @@ func peekFromSource(
 		Duration:      time.Since(started),
 		FastServe:     src.FastServe(),
 		EmbeddedIndex: embeddedIndex,
+		Warnings:      warnings,
+		changes:       changes,
+		unread:        len(warnings) > 0,
 	}
 	if date := src.live().date.Load(); date != nil {
 		idx.date = *date
@@ -264,6 +280,9 @@ func fetchEmbeddedIndex(ctx context.Context, src *RemoteSource, dec *crypto.Rand
 //   - folder prefixes ("SAO/Season 2" or "SAO/Season 2/")
 //   - wildcard globs matched against full path or basename ("*.mkv", "*ep01*")
 //
+// A selector that finds nothing is taken for a path from before the files were
+// moved inside the container: lists, the queue and what was watched keep those.
+//
 // When selectors is empty, all regular-file entries are returned.
 func FilterEntries(entries []crypto.TarEntryMeta, selectors []string) []crypto.TarEntryMeta {
 	var cleanSels []string
@@ -276,20 +295,39 @@ func FilterEntries(entries []crypto.TarEntryMeta, selectors []string) []crypto.T
 		}
 	}
 
+	old := oldSelectors(entries, cleanSels)
 	var matched []crypto.TarEntryMeta
 	for _, e := range entries {
 		if e.IsDir {
 			continue
 		}
-		if len(cleanSels) == 0 {
-			matched = append(matched, e)
-			continue
-		}
-		if matchesAnySelector(e.Path, cleanSels) {
+		if len(cleanSels) == 0 || matchesAnySelector(e.Path, cleanSels) || e.Was != "" && matchesAnySelector(e.Was, old) {
 			matched = append(matched, e)
 		}
 	}
 	return matched
+}
+
+// oldSelectors are those that only find what was moved, where it was.
+func oldSelectors(entries []crypto.TarEntryMeta, selectors []string) (out []string) {
+	if !slices.ContainsFunc(entries, func(e crypto.TarEntryMeta) bool { return e.Was != "" }) {
+		return nil
+	}
+	for _, sel := range selectors {
+		if !slices.ContainsFunc(entries, func(e crypto.TarEntryMeta) bool { return !e.IsDir && matchesAnySelector(e.Path, []string{sel}) }) {
+			out = append(out, sel)
+		}
+	}
+	return out
+}
+
+// chosenAs is the path that selectors chose e by: the one that it had before it was
+// moved, if only that one is among them.
+func chosenAs(e crypto.TarEntryMeta, selectors []string) string {
+	if e.Was != "" && !matchesAnySelector(e.Path, selectors) && matchesAnySelector(e.Was, selectors) {
+		return e.Was
+	}
+	return e.Path
 }
 
 func matchesAnySelector(entryPath string, selectors []string) bool {
@@ -779,7 +817,7 @@ func (idx *ArchiveIndex) Fit(opts RestoreOptions, room transfer.Room) (need int6
 
 // writing tells what it takes to restore e.
 func (opts RestoreOptions) writing(e crypto.TarEntryMeta, force bool) transfer.Writing {
-	dest, err := crypto.SafeJoinExtract(opts.DestDir, opts.outRel(e.Path))
+	dest, err := crypto.SafeJoinExtract(opts.DestDir, opts.outRel(e))
 	if err != nil {
 		return transfer.Writing{}
 	}
@@ -787,13 +825,13 @@ func (opts RestoreOptions) writing(e crypto.TarEntryMeta, force bool) transfer.W
 }
 
 // outRel is where the file of the container goes in the destination.
-func (opts RestoreOptions) outRel(rel string) string {
+func (opts RestoreOptions) outRel(e crypto.TarEntryMeta) string {
 	if opts.MapRelPath != nil {
-		if mapped := strings.Trim(strings.ReplaceAll(opts.MapRelPath(rel), "\\", "/"), "/"); mapped != "" {
+		if mapped := strings.Trim(strings.ReplaceAll(opts.MapRelPath(chosenAs(e, opts.SelectPaths)), "\\", "/"), "/"); mapped != "" {
 			return mapped
 		}
 	}
-	return rel
+	return e.Path
 }
 
 func restorePartial(
@@ -879,12 +917,12 @@ func restorePartial(
 	}
 	mapOutRel := opts.outRel
 	for _, ed := range emptyRestoreDirs {
-		if dest, err := crypto.SafeJoinExtract(absDest, mapOutRel(ed)); err == nil {
+		if dest, err := crypto.SafeJoinExtract(absDest, mapOutRel(crypto.TarEntryMeta{Path: ed})); err == nil {
 			_ = os.MkdirAll(dest, 0o755)
 		}
 	}
 	for _, e := range selected {
-		outRel := mapOutRel(e.Path)
+		outRel := mapOutRel(e)
 		dest, err := crypto.SafeJoinExtract(absDest, outRel)
 		if err != nil {
 			return fail(err)
@@ -993,7 +1031,7 @@ func restorePartial(
 			if !tracker.WaitIfPaused(ctx.Done()) {
 				return fail(context.Canceled)
 			}
-			outRel := mapOutRel(e.Path)
+			outRel := mapOutRel(e)
 			dest, err := crypto.SafeJoinExtract(absDest, outRel)
 			if err != nil {
 				return fail(err)
@@ -1113,7 +1151,7 @@ func restorePartial(
 
 		if runLen == 0 {
 			for _, e := range run {
-				if err := writeEmptyEntry(absDest, mapOutRel(e.Path), e); err != nil {
+				if err := writeEmptyEntry(absDest, mapOutRel(e), e); err != nil {
 					return fail(err)
 				}
 				restoredFiles++
@@ -1160,7 +1198,7 @@ func restorePartial(
 				}
 			}
 
-			outRel := mapOutRel(e.Path)
+			outRel := mapOutRel(e)
 			dest, err := crypto.SafeJoinExtract(absDest, outRel)
 			if err != nil {
 				_ = stream.Close()
@@ -1304,14 +1342,14 @@ func restorePartial(
 
 	roots := newRelRootSet()
 	for _, e := range httpReencJobs {
-		roots.AddRel(mapOutRel(e.Path))
+		roots.AddRel(mapOutRel(e))
 	}
 	for _, e := range todo {
-		roots.AddRel(mapOutRel(e.Path))
+		roots.AddRel(mapOutRel(e))
 	}
 	if skippedCount > 0 {
 		for _, e := range selected {
-			roots.AddRel(mapOutRel(e.Path))
+			roots.AddRel(mapOutRel(e))
 		}
 	}
 

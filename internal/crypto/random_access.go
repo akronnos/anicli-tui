@@ -355,6 +355,9 @@ type TarEntryMeta struct {
 	// Part says which file of a container in parts holds the entry: 0 for the
 	// container itself, n for its n-th added part.
 	Part int `json:"part,omitempty"`
+	// Was is the path that it came with, if it was moved inside the container
+	// since. What has it at that path has the same file.
+	Was string `json:"was,omitempty"`
 }
 
 // PeekEncryptedTar walks all tar headers of an OpenSSL AES-256-CBC .tar.enc

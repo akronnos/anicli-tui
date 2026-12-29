@@ -39,6 +39,7 @@ type Item struct {
 	Path    string // slash path within the source: remote path, archive entry, file inside the torrent (release folder included), absolute local path
 	Rel     string // Path relative to the folder that was asked for (file name for a single file); torrents: relative to the release folder
 	Release string // torrent title
+	Was     string // Path before it was moved inside its container, if it was
 
 	// OpenAt opens a sequential reader positioned at byte off (HTTP, rclone
 	// and archive sources). Seeks reopen lazily at the new offset.

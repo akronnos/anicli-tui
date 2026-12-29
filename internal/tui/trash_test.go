@@ -235,7 +235,7 @@ func TestTrashEmptiedMeanwhile(t *testing.T) {
 	if x.quitCmd(); x.modal != ModalConfirm {
 		t.Fatal("quits in the middle of it")
 	}
-	x.shows("It is still deleting, or restoring, what you asked for")
+	x.shows("It is still deleting, moving or restoring what you asked for")
 	finish() // under the question
 	x.press("n")
 	x.wantModal(ModalRemotes) // there is nothing left to show in the window

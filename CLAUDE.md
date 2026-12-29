@@ -28,6 +28,7 @@ go test -run='^$' -bench=. -benchmem ./benchmarks/...
 **Transfers.** `internal/transfer` has downloads, encrypted streams, re-encoding, room checks and the `Tracker` whose `Snapshot` both front ends draw. `internal/archive` builds on it for the `.tar.enc` containers on remotes: listing, reading, uploading, restoring, moving, joining, deleting, the trash and the second copy. `StreamMixed` and `DownloadMixed` in `archive/mixed.go` take targets of several sources at once.
 
 - Uploads go through `archive.Upload` or `StreamMixed`, never straight to `transfer.StreamToRemote`: an existing container must get a new part (`.partN.tar.enc`) and not be replaced by a few files.
+- What is moved or deleted inside a container is a list in a part of its own, without files (`archive/changes.go`), until it is joined. An entry that was moved keeps its first path in `Was`: whatever finds files by path has to fall back to it.
 - Everything is sent through `transfer/rcat.go`, which checks the MD5 of what arrived.
 - The upload window's preview and the upload itself plan with the same `planMixed`; they have to say and do the same.
 - A new kind of transfer has to say whether its bytes were received, sent, moved or only read (`transfer/work.go`), for the statistics.

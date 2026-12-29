@@ -531,6 +531,10 @@ func (m *Model) focusRow(i int) {
 			m.selCur = i
 		}
 	case ModalRemotePeek:
+		if m.edit.typing {
+			m.pickEditFolder(i)
+			return
+		}
 		m.stopTyping()
 		m.peekCur = i
 	case ModalPalette:

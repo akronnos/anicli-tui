@@ -402,6 +402,34 @@ func TestMarksFollowTheFile(t *testing.T) {
 	}
 }
 
+// What is moved inside its container is still the same episode, for the mark and
+// for what was played of it.
+func TestMarksFollowWhatIsMoved(t *testing.T) {
+	m := newMarks(t)
+	at := func(p string) player.Item {
+		return player.ContainerFile("gdrive:Animes/Letra S/Frieren.tar.enc", "Sousou no Frieren/"+p, 1)
+	}
+	old, moved := at("S1/Frieren - 05.mkv"), at("Season 1/Frieren - 05 (v2).mkv")
+	moved.Was = old.Path
+	m.mark(old)
+	if !m.Watched(moved) || m.Watched(at("Season 1/Frieren - 06.mkv")) {
+		t.Error("the mark didn't follow the file")
+	}
+	m.mark(moved)
+	if got := m.Episodes(); len(got) != 1 {
+		t.Errorf("it is two episodes now: %+v", got)
+	}
+	m.unmark(moved)
+	if m.Watched(old) || m.Watched(moved) {
+		t.Error("still watched")
+	}
+	again := at("S2/Frieren - 05.mkv")
+	m.mark(again)
+	if again.Was = old.Path; !m.Watched(again) { // what is known at its place comes first
+		t.Error("what was marked at its place is lost")
+	}
+}
+
 // Other processes keep their own store: what was said last counts.
 func TestMarksBetweenProcesses(t *testing.T) {
 	m := newMarks(t)

@@ -23,7 +23,8 @@ import (
 // for "Show.tar.enc" (paths.ContainerPartName). Each file is a complete
 // container; reading "Show.tar.enc" reads them all as one, where the newest
 // copy of a file wins. The parts may be on any remote of the backup (see
-// remotes.go), and a second "Show.tar.enc" on another one counts as a part.
+// remotes.go), and a second "Show.tar.enc" on another one counts as a part. What
+// is moved or deleted in there goes in a part too (changes.go).
 
 // maxPartPeeks bounds the parts whose indexes are read at once.
 const maxPartPeeks = 6
@@ -169,48 +170,52 @@ func (idx *ArchiveIndex) Describes(e RemoteEntry) bool {
 	return idx != nil && (e.Size <= 0 || idx.CipherSize == e.Size) && idx.hasParts(e.Parts)
 }
 
+// hasParts goes by the dates too, where they are known: lists of changes that
+// come and go may have the same name and size.
 func (idx *ArchiveIndex) hasParts(parts []RemoteEntry) bool {
 	return slices.EqualFunc(idx.partFiles, parts, func(a, b RemoteEntry) bool {
-		return a.RemotePath == b.RemotePath && a.Size == b.Size
+		return a.RemotePath == b.RemotePath && a.Size == b.Size &&
+			(a.ModTime.IsZero() || b.ModTime.IsZero() || a.ModTime.Unix() == b.ModTime.Unix())
 	})
 }
 
-// withParts merges the index of a container with those of its parts.
+// withParts merges the index of a container with those of its parts, some of
+// which may only have changes of the others (changes.go).
 func withParts(base *ArchiveIndex, parts []*ArchiveIndex) *ArchiveIndex {
 	if len(parts) == 0 {
 		return base
 	}
 	merged := *base
 	merged.Parts = parts
-	merged.Entries = nil
-	at := make(map[string]int)
-	for part := range len(parts) + 1 {
-		entries := base.Entries
-		if part > 0 {
-			entries = parts[part-1].Entries
+	if merged.own = base.raw(0); merged.own == nil {
+		merged.own = []crypto.TarEntryMeta{}
+	}
+	all := merged.stored(merged.steps())
+	merged.Entries, merged.altered = nil, make([]bool, len(parts)+1)
+	for _, s := range all {
+		if s.now != s.Path {
+			merged.altered[s.Part] = true
 		}
-		for _, e := range entries {
-			e.Part = part
-			key := entryKey(e.Path)
-			if i, dup := at[key]; !dup {
-				at[key] = len(merged.Entries)
-				merged.Entries = append(merged.Entries, e)
-			} else if !e.IsDir {
-				merged.Entries[i] = e
-			}
-		}
+	}
+	for _, i := range visible(all) {
+		merged.Entries = append(merged.Entries, all[i].entry())
 	}
 	slices.SortStableFunc(merged.Entries, func(a, b crypto.TarEntryMeta) int {
 		return paths.NaturalCompare(a.Path, b.Path)
 	})
-	merged.TotalFiles, merged.TotalBytes = 0, 0
-	for _, e := range merged.Entries {
+	merged.count()
+	return &merged
+}
+
+// count sums what is in idx.
+func (idx *ArchiveIndex) count() {
+	idx.TotalFiles, idx.TotalBytes = 0, 0
+	for _, e := range idx.Entries {
 		if !e.IsDir {
-			merged.TotalFiles++
-			merged.TotalBytes += e.Size
+			idx.TotalFiles++
+			idx.TotalBytes += e.Size
 		}
 	}
-	return &merged
 }
 
 // entryKey is the form in which paths inside containers are compared.
@@ -303,6 +308,7 @@ func openWithParts(ctx context.Context, target string, opts PeekOptions, listed 
 		switch err := errs[i]; {
 		case err == nil && complete(indexes[i]):
 			parts, open, sources[i] = append(parts, indexes[i]), append(open, sources[i]), nil
+			warnings = append(warnings, indexes[i].Warnings...)
 		case err == nil, errors.Is(err, crypto.ErrInvalidPadding), errors.Is(err, crypto.ErrInvalidHeader):
 			// One bad file, such as an upload cut short, must not take the
 			// rest of the backup with it.
@@ -632,9 +638,15 @@ func (c *container) renewed(ctx context.Context) (*container, error) {
 
 // has returns the entry of c that is e in the container it took the place of.
 func (c *container) has(e crypto.TarEntryMeta) (crypto.TarEntryMeta, bool) {
-	i := slices.IndexFunc(c.Index.Entries, func(o crypto.TarEntryMeta) bool {
-		return !o.IsDir && o.Size == e.Size && entryKey(o.Path) == entryKey(e.Path)
-	})
+	at := func(p func(o crypto.TarEntryMeta) string) int {
+		return slices.IndexFunc(c.Index.Entries, func(o crypto.TarEntryMeta) bool {
+			return !o.IsDir && o.Size == e.Size && entryKey(p(o)) == entryKey(e.Path)
+		})
+	}
+	i := at(func(o crypto.TarEntryMeta) string { return o.Path })
+	if i < 0 { // it was moved in there meanwhile
+		i = at(func(o crypto.TarEntryMeta) string { return o.Was })
+	}
 	if i < 0 {
 		return e, false
 	}

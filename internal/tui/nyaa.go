@@ -222,6 +222,7 @@ func (m *Model) startNyaaPeek(rawSource, titleHint string, knownSize int64) tea.
 	m.peekCurDir = ""
 	m.peekPendingFocus = ""
 	m.peekFilter = ""
+	m.stopEditTyping()
 	m.peekFilterMode = false
 	m.peekFilterIn.SetValue("")
 	m.peekFilterIn.Blur()

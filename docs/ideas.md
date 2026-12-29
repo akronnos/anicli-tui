@@ -11,7 +11,8 @@ Suggested next: **77**, then **99**.
 ## Backup and uploads
 
 - **77 · Suggest the container that is there.** An anime whose folder and container are called a little differently gets a second container today. The upload window (`s`) should offer the existing one when the catalog says that it is the same anime.
-- **88 · Move files around inside a container.** Give what a container has other folders or names without sending the videos again.
+- **113 · Uploads that keep the new folders.** After a folder of a container was renamed, new episodes sent from the cloud still go to the folder with the old name. They could follow the others.
+- **114 · Don't send again what was deleted.** An upload of the whole anime brings back what was deleted inside its container. The upload window could say so, and offer to leave it out.
 - **78 · Name the new containers.** With several containers, the upload window only counts the new ones; it should say which they are.
 - **3 · `--dry-run` for `download` and `stream`.** Only `mux` and the sync have it. For uploads it is small, as `queue.PreviewUploads` already knows what would be sent.
 - **49 · Free space in the upload window.** Always show how much the remote has free, and not only whether the upload fits.
@@ -137,6 +138,7 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **85** take the client from `client_secret.json`
 - **86** choose remotes from a list
 - **87** take the OST along in a merge
+- **88** move, rename and delete files and folders inside a container, without sending it again
 - **89** taps in every window
 - **90** every key of a window by touch, with `? More`
 - **91** Compare sources: long episodes, names with hyphens, and choosing among the releases of a folder

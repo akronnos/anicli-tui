@@ -227,6 +227,13 @@ func (src *source) item(ctx context.Context, p string) (player.Item, func(), err
 			ok = true
 		}
 	}
+	if !ok { // it was moved in there since the player listed it
+		for _, moved := range src.items {
+			if p != "" && moved.Was == p {
+				it, ok = moved, true
+			}
+		}
+	}
 	if !ok {
 		go release()
 		return player.Item{}, nil, errors.New(i18n.F("the file isn't in the container any more: %s", p))

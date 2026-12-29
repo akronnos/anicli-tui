@@ -26,6 +26,7 @@ type compactIndexEntry struct {
 	O int64  `json:"o"`           // payload offset relative to end of PAX global header
 	T int64  `json:"t,omitempty"` // ModTime unix timestamp (UTC seconds)
 	D bool   `json:"d,omitempty"` // IsDir
+	W string `json:"w,omitempty"` // Was
 }
 
 // EncodeArchiveIndexPAX encodes a slice of tar entries (whose DataOffset fields
@@ -48,6 +49,7 @@ func EncodeArchiveIndexPAX(entries []TarEntryMeta) (string, error) {
 			O: e.DataOffset,
 			T: modUnix,
 			D: e.IsDir,
+			W: e.Was,
 		}
 	}
 	rawJSON, err := json.Marshal(compact)
@@ -157,6 +159,7 @@ func DecodeArchiveIndexPAX(hdr *tar.Header, baseOffset int64) ([]TarEntryMeta, b
 			ModTime:    modTime,
 			IsDir:      c.D,
 			DataOffset: baseOffset + c.O,
+			Was:        c.W,
 		})
 	}
 	return entries, true

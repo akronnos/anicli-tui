@@ -52,8 +52,7 @@ func (s *Store) Watched(it player.Item) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	anime, rel := s.place(it)
-	e := s.eps[Episode{Anime: anime, Rel: rel}.key()]
+	e := s.kept(it)
 	return e != nil && e.Watched
 }
 

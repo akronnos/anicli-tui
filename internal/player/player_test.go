@@ -830,15 +830,18 @@ func TestFocusIndexMatchesAcrossPrefixes(t *testing.T) {
 		{Origin: "/home/u/Show/Season 2/01.mkv"},
 		{Origin: "remote:gdrive:B/Show.tar.enc|Show/Season 2/02.mkv"},
 		{Origin: "nyaa:123|Show - 03.mkv"},
+		{Origin: "remote:gdrive:B/Show.tar.enc|Show/Extras/NCOP.mkv", Was: "Show/Season 1/Opening.mkv"}, // moved in there
 	}
 	cases := map[string]int{
-		"/home/u/Show/Season 2/01.mkv":                      1,
-		"local:/home/u/Show/Season 1/01.mkv":                0,
-		"remote:gdrive:B/Show.tar.enc|Show/Season 2/02.mkv": 2,
-		"nyaa:123|[Grp] Show/Show - 03.mkv":                 3,
-		"Animes/Show/Season 2/01.MKV":                       1,
-		"nothing.mkv":                                       -1,
-		"":                                                  -1,
+		"/home/u/Show/Season 2/01.mkv":                           1,
+		"local:/home/u/Show/Season 1/01.mkv":                     0,
+		"remote:gdrive:B/Show.tar.enc|Show/Season 2/02.mkv":      2,
+		"nyaa:123|[Grp] Show/Show - 03.mkv":                      3,
+		"Animes/Show/Season 2/01.MKV":                            1,
+		"nothing.mkv":                                            -1,
+		"remote:gdrive:B/Show.tar.enc|Show/Extras/NCOP.mkv":      4,
+		"remote:gdrive:B/Show.tar.enc|Show/Season 1/Opening.mkv": 4,
+		"": -1,
 	}
 	for focus, want := range cases {
 		if got := FocusIndex(items, focus); got != want {

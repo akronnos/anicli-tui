@@ -188,7 +188,9 @@ func (m *Model) peekFile(p string, size int64) player.Item {
 	if m.peekIsTorrent {
 		return player.TorrentFile(m.nyaaPeekSource, m.peekIndex.Name, p, size)
 	}
-	return player.ContainerFile(m.peekTarget, p, size)
+	it := player.ContainerFile(m.peekTarget, p, size)
+	it.Was = m.peekWas[p]
+	return it
 }
 
 func (m *Model) watchedFromPeek() {

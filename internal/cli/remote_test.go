@@ -19,6 +19,7 @@ import (
 type remoteTest struct {
 	t    *testing.T
 	root string
+	in   string          // for the next run
 	out  strings.Builder // of the last run
 }
 
@@ -68,6 +69,7 @@ func (r *remoteTest) run(wantErr, want string, args ...string) {
 	r.out.Reset()
 	cmd := NewRootCmd(nil)
 	cmd.SetArgs(append([]string{"remote"}, args...))
+	cmd.SetIn(strings.NewReader(r.in))
 	cmd.SetOut(&r.out)
 	cmd.SetErr(&r.out)
 	err := cmd.ExecuteContext(r.t.Context())
@@ -156,4 +158,65 @@ func TestRemoteJoin(t *testing.T) {
 	}
 	r.run("", "is now a single file", "join", "Show.tar.enc")
 	r.has("account2/Animes/Letra S/Show.tar.enc")
+}
+
+func TestRemoteEdit(t *testing.T) {
+	r := newRemoteTest(t)
+	t.Setenv(config.EnvPasswordVar, "")
+	r.save(config.Settings{DefaultPassword: "secret"}, "account:Animes")
+	src := filepath.Join(t.TempDir(), "Show")
+	for _, name := range []string{"S1/ep1.mkv", "S1/ep2.mkv", "S1/ep3.mkv", "OST/song.mp3"} {
+		p := filepath.Join(src, filepath.FromSlash(name))
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(name), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan, err := transfer.BuildLocalPlan([]string{src})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := archive.Upload(t.Context(), nil, plan, transfer.StreamOptions{RemoteDir: "account:Animes", Password: "secret"}, archive.IfExistsAdd); err != nil {
+		t.Fatal(err)
+	}
+	const list = "account/Animes/Letra S/Show.part2.tar.enc"
+	untouched := func() {
+		t.Helper()
+		if _, err := os.Stat(filepath.Join(r.root, filepath.FromSlash(list))); err == nil {
+			t.Errorf("it was changed: %s", r.out.String())
+		}
+	}
+	r.run("say what to do", "", "edit", "Show.tar.enc")
+	r.run("--undo goes alone", "", "edit", "Show.tar.enc", "--undo", "--delete", "Show/S1")
+	r.run(`isn't "from => to"`, "", "edit", "Show.tar.enc", "--move", "Show/S1=Show/S2")
+	r.run(`isn't "from => to"`, "", "edit", "Show.tar.enc", "--move", "Show/S1 =>")
+	r.run("Show/S3 isn't in the container", "", "edit", "Show.tar.enc", "--delete", "Show/S3")
+	r.run("there is nothing to undo", "", "edit", "Show.tar.enc", "--undo")
+
+	args := []string{"edit", "Show.tar.enc", "--delete", "Show/S1/ep2.mkv", "--move", "Show/S1 => Show/Season 1", "--move", "*song* => Show/Extras/"}
+	r.run("", "Nothing was changed (--dry-run)", append(args, "--dry-run")...)
+	for _, line := range []string{"Delete  Show/S1/ep2.mkv\n", "Move    Show/S1  →  Show/Season 1/  (2 file(s))\n", "Move    Show/OST/song.mp3  →  Show/Extras/song.mp3\n", "The backup wasn't read yet"} {
+		if !strings.Contains(r.out.String(), line) {
+			t.Errorf("doesn't say %q: %s", line, r.out.String())
+		}
+	}
+	for _, r.in = range []string{"", "n\n", "\n"} {
+		r.run("", "Delete 1 file(s) in Show.tar.enc? [y/N] ", args...)
+		if !strings.Contains(r.out.String(), "Nothing was changed.") {
+			t.Errorf("%q: %s", r.in, r.out.String())
+		}
+	}
+	untouched()
+	r.in = "y\n"
+	r.run("", "✓ 3 file(s) moved and 1 deleted in Show.tar.enc\nJoining it frees 10 B: anicli remote join \"Show.tar.enc\"", args...)
+	r.has(list)
+
+	r.in = ""
+	r.run("", "✓ 2 file(s) moved in Show.tar.enc", "edit", "Show.tar.enc", "-m", "Show/Season 1 => Show/One/")
+	r.run("", "Move    Show/One/Season 1  →  Show/Season 1/  (2 file(s))\n", "edit", "Show.tar.enc", "--undo", "--dry-run")
+	r.run("", "✓ the last change of Show.tar.enc was undone", "edit", "Show.tar.enc", "--undo")
+	r.run("", "Back    Show/S1/ep2.mkv", "edit", "Letra S/Show.tar.enc", "-u")
+	untouched()
+	r.run("", "✓ 1 file(s) deleted in Show.tar.enc", "edit", "Show.tar.enc", "--delete", "*ep3*", "--yes")
+	r.run("", "is now a single file", "join", "Show.tar.enc")
+	r.run("nothing to undo", "", "edit", "Show.tar.enc", "--undo")
 }

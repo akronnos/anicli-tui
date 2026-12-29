@@ -35,6 +35,9 @@ func (m *Model) windowKeys() [][2]string {
 		}
 		return m.selectionKeys()
 	case ModalRemotePeek:
+		if m.edit.typing {
+			return nil
+		}
 		return m.peekKeys()
 	case ModalPlay:
 		return m.playKeys()

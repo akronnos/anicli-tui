@@ -202,6 +202,7 @@ func (m *Model) openRemotePeekModal(entry archive.RemoteEntry) tea.Cmd {
 	m.peekIndex = nil
 	m.peekRows = nil
 	m.peekSelected = make(map[string]bool)
+	m.stopEditTyping()
 	m.peekFilter = ""
 	m.peekFilterMode = false
 	m.peekFilterIn.SetValue("")
@@ -303,9 +304,17 @@ func (m *Model) startRemotePeek(password string) tea.Cmd {
 func (m *Model) rebuildPeekRows() {
 	defer m.findPeekAlbums()
 	defer m.markAlike()
-	m.peekRows = nil
+	m.peekRows, m.peekWas = nil, nil
 	if m.peekIndex == nil {
 		return
+	}
+	for _, e := range m.peekIndex.Entries {
+		if e.Was != "" {
+			if m.peekWas == nil {
+				m.peekWas = make(map[string]string)
+			}
+			m.peekWas[strings.Trim(e.Path, "/")] = e.Was
+		}
 	}
 	q := strings.ToLower(strings.TrimSpace(m.peekFilter))
 
@@ -953,6 +962,9 @@ func (m *Model) handleRemoteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 
+	if m.edit.typing {
+		return m.handleEditKey(msg)
+	}
 	if m.peekNeedPass {
 		switch key {
 		case "esc":
@@ -1080,6 +1092,21 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.watchedFromPeek()
 	case "M":
 		m.muxFromPeek()
+	case "m":
+		m.openPeekMove()
+	case "x":
+		m.deleteInPeek()
+	case "Z":
+		m.undoInPeek()
+	case "J":
+		if !m.editing() {
+			break
+		}
+		if len(m.peekIndex.Parts) == 0 {
+			m.setToast(i18n.F("%s is a single file already", m.peekName), false)
+			break
+		}
+		return m, m.openMoveOf([]string{m.peekTarget}, true)
 	case "i":
 		if m.peekIsTorrent {
 			if m.peekIndex != nil && m.peekCur < len(m.peekRows) {
@@ -1260,6 +1287,18 @@ func (m *Model) peekKeys() [][2]string {
 		}
 		add("b", i18n.T("marks as watched"))
 		add("i", i18n.T("inspects the video"))
+	}
+	if m.canEdit() {
+		if some {
+			add("m", i18n.T("moves or renames what is marked, or in focus"))
+			add("x", i18n.T("deletes what is marked, or in focus"))
+		}
+		if m.peekIndex.Changes() > 0 {
+			add("Z", i18n.T("undoes the last change"))
+		}
+		if len(m.peekIndex.Parts) > 0 {
+			add("J", i18n.T("joins it into a single file"))
+		}
 	}
 	add("/", i18n.T("filters by name"))
 	if m.inPeek() {
@@ -1534,6 +1573,9 @@ func (m *Model) viewRemoteList(w, h int) string {
 }
 
 func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
+	if m.edit.typing {
+		return m.viewPeekMove(w, h, boxW, innerW)
+	}
 	var lines []string
 	focusLine, lastLine := -1, -1 // of the row in focus
 
@@ -1608,6 +1650,7 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 	for _, w := range m.peekIndex.Warnings {
 		lines = append(lines, wrapped(styleAmber, "⚠ "+w, innerW, 3)...)
 	}
+	lines = append(lines, m.editLines(innerW)...)
 	if m.peekCurDir != "" && strings.TrimSpace(m.peekFilter) == "" { // a filter looks everywhere
 		for _, dl := range folderLines(m.peekCurDir, innerW) {
 			lines = append(lines, tapRow(rowBack, "")+styleDim.Render(dl))
@@ -1697,6 +1740,9 @@ func (m *Model) viewRemotePeekModal(w, h, boxW, innerW int) string {
 			hint = i18n.F("%sV:Cover Esc", strings.TrimSuffix(hint, "Esc"))
 		}
 		hint = strings.TrimSuffix(hint, "Esc") + "M:Mux Esc"
+		if m.canEdit() {
+			hint = i18n.F("%sm:Move x:Del Esc", strings.TrimSuffix(hint, "Esc"))
+		}
 	}
 	return m.renderListModal(w, h, boxW, titlePrefix+truncW(m.peekName, max(10, innerW-10)), lines, hint,
 		inView{head: m.peekCard(h, innerW), first: focusLine, last: max(focusLine, lastLine)})

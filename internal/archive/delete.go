@@ -126,6 +126,7 @@ var (
 	toDelete = purpose{verb: "delete##verb", order: "delete##order"}
 	toMove   = purpose{verb: "move##verb", order: "move##order", anywhere: true}
 	toJoin   = purpose{verb: "join##verb", order: "join##order", anywhere: true, left: true}
+	toChange = purpose{verb: "change##verb", order: "change##order"}
 )
 
 func find(ctx context.Context, targets []string, opts DeleteOptions, to purpose, fresh bool) []Found {

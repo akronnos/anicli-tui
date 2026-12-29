@@ -120,6 +120,7 @@ func planTarLayout(items []paths.PlannedItem, modTime time.Time) (*tar.Header, i
 				ModTime:    hdr.ModTime,
 				IsDir:      it.IsDir,
 				DataOffset: relDataOffset,
+				Was:        it.Was,
 			})
 		}
 		entriesTotal = relDataOffset

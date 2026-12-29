@@ -589,6 +589,8 @@ type Model struct {
 	peekFilterMode   bool
 	peekFilterIn     textinput.Model
 	peekCur          int
+	peekWas          map[string]string // where the files that were moved in there were
+	edit             editState
 
 	restoreTarget     string
 	restoreName       string
@@ -842,6 +844,7 @@ func NewModel(ctx context.Context) *Model {
 		remotePathIn:      remPathIn,
 		peekPassIn:        peekPassIn,
 		peekFilterIn:      peekFiltIn,
+		edit:              editState{in: newEditInput()},
 		restoreDestIn:     restDestIn,
 		restorePassIn:     restPassIn,
 		syncRemoteIn:      syncRemIn,
@@ -1827,6 +1830,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.handleSecondSeen(msg)
 		return m, nil
 
+	case msgEdited:
+		m.handleEdited(msg)
+		return m, nil
+
 	case msgMoveFound:
 		m.handleMoveFound(msg)
 		return m, nil
@@ -2322,7 +2329,7 @@ func (m *Model) quitCmd() tea.Cmd {
 		lines = append(lines, i18n.T("Someone is watching through the library: the video will stop."))
 	}
 	if m.deleting > 0 {
-		lines = append(lines, i18n.T("It is still deleting, or restoring, what you asked for: what is left stays as it is."))
+		lines = append(lines, i18n.T("It is still deleting, moving or restoring what you asked for: what is left stays as it is."))
 	}
 	m.openConfirm(confirmState{
 		title: i18n.T("Quit aniCLI?"),
@@ -3728,7 +3735,7 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case m.more.open:
 		return m.handleMoreKey(msg)
-	case key == "?" && m.frame.win.more && !m.peekFilterMode:
+	case key == "?" && m.frame.win.more && !m.peekFilterMode && !m.edit.typing:
 		m.openMoreKeys()
 		return m, nil
 	}
@@ -3783,7 +3790,7 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.modal == ModalRemotePeek {
-			if m.peekFilterMode || m.peekFilter != "" {
+			if m.peekFilterMode || m.peekFilter != "" || m.edit.typing {
 				return m.handleRemotePeekModalKey(msg)
 			}
 			if m.peekCancel != nil {

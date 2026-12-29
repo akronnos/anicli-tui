@@ -144,13 +144,15 @@ func FocusIndex(items []Item, focus string) int {
 		if it.Origin == focus {
 			return i
 		}
-		os := originSegments(it.Origin)
-		n := 0
-		for n < len(fs) && n < len(os) && strings.EqualFold(fs[len(fs)-1-n], os[len(os)-1-n]) {
-			n++
-		}
-		if n > bestN {
-			best, bestN = i, n
+		for _, at := range []string{it.Origin, it.Was} { // it may have been moved since
+			os := originSegments(at)
+			n := 0
+			for n < len(fs) && n < len(os) && strings.EqualFold(fs[len(fs)-1-n], os[len(os)-1-n]) {
+				n++
+			}
+			if n > bestN {
+				best, bestN = i, n
+			}
 		}
 	}
 	return best
