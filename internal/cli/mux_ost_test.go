@@ -101,7 +101,7 @@ func TestMuxTakesTheOST(t *testing.T) {
 		about       string
 	}{
 		{nil, nil, ""},
-		{[]string{"--ost"}, []string{"01.mp3"}, "OST: 1 file, 2.0 KiB, without 4.0 KiB of the same songs in FLAC"},
+		{[]string{"--ost"}, []string{"01.mp3"}, "OST: 1 file, 2.0 KiB, without 4.0 KiB of the same songs in other versions"},
 		{[]string{"--ost-format", "FLAC"}, []string{"01.flac"}, "OST: 1 file, 4.0 KiB, without 2.0 KiB of the same songs in MP3"},
 		{[]string{"--ost-format", "all"}, []string{"01.flac", "01.mp3"}, "OST: 2 files, 6.0 KiB\n"},
 		{[]string{"--ost-format", "flac", "--no-ost"}, nil, ""},

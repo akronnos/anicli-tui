@@ -148,7 +148,7 @@ func (p *Plan) AboutOST(left []paths.PlannedItem) string {
 	case p.ost.twice > 0 && p.ost.format == config.OSTFLAC:
 		return i18n.F("OST: %s, %s, without %s of the same songs in MP3", i18n.N(len(left), "file", "files"), transfer.FormatBytes(bytesOf(left)), transfer.FormatBytes(p.ost.twice))
 	case p.ost.twice > 0:
-		return i18n.F("OST: %s, %s, without %s of the same songs in FLAC", i18n.N(len(left), "file", "files"), transfer.FormatBytes(bytesOf(left)), transfer.FormatBytes(p.ost.twice))
+		return i18n.F("OST: %s, %s, without %s of the same songs in other versions", i18n.N(len(left), "file", "files"), transfer.FormatBytes(bytesOf(left)), transfer.FormatBytes(p.ost.twice))
 	}
 	return i18n.F("OST: %s, %s", i18n.N(len(left), "file", "files"), transfer.FormatBytes(bytesOf(left)))
 }

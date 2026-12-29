@@ -29,8 +29,9 @@ Suggested next: **77**, then **99**.
 - **83 · Languages in the backup window.** The start of an episode that Upgrades reads also tells its audio and subtitle languages, so `D` could list the seasons without Portuguese subtitles.
 - **81 · "Mine is fine" in Upgrades.** A key to stop listing a season.
 
-- **111 · One MP3 version of an album.** Some albums have two MP3 rips, `MP3` and `MP3/Versão 02`, and with `ost_format` on `mp3` both come. The better one would do.
 - **112 · Choose the format of the OST in the window.** The windows say in what format the OST comes, but only `9 Settings` and `--ost-format` change it.
+- **115 · Take out of a container what it has twice.** Those sent before a format was chosen for the OST have albums as FLAC and as MP3, or two MP3 versions, some of them over a GB of it. The contents of a container could mark what isn't needed, to delete it from there.
+- **116 · Two MP3 versions with a number typed wrong.** Both come when the titles differ too, as with the first CD of 86. The FLACs of the album could tell that they are the same. Tiny.
 
 ## Restores and queue
 
@@ -151,3 +152,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **108** the OST of an anime with many albums: aniCLI waits for the cloud, which lists 60 folders a minute, and no longer keeps a list of OSTs that is missing most of them
 - **109** choose the format of an OST: of the songs that the cloud has as FLAC and as MP3, only one comes
 - **110** the list of an OST is kept: the next check of a merge or upload doesn't ask the cloud for all its folders again
+- **111** of two MP3 versions of an album only the better one comes, once a format is chosen for the OST

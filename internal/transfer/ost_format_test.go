@@ -42,8 +42,8 @@ func TestInOneFormat(t *testing.T) {
 			-A/01 - Crow Song.flac 312
 			-A/02 - Alchemy.flac 312
 			-A/A.cue 1
-			A/MP3/01 - Crow Song.mp3 82
-			A/MP3/02 - Alchemy.mp3 84
+			-A/MP3/01 - Crow Song.mp3 82
+			-A/MP3/02 - Alchemy.mp3 84
 			A/MP3/folder.jpg 1
 			A/MP3/Versão 02/01 - Crow Song.mp3 95
 			A/MP3/Versão 02/02 - Alchemy.mp3 98
@@ -137,6 +137,101 @@ func TestInOneFormat(t *testing.T) {
 			B/01 - Theme.mp3 90
 			C/Opus 1/01 - Theme.mp3 90
 			C/01 - Theme.flac 300`},
+		// Two MP3 versions, with sizes from the cloud.
+		{"the first is as good", mp3, `
+			A/01 - 000329.mp3 847
+			A/02 - Milk Tablet.mp3 1047
+			A/folder.jpg 8
+			-A/Versão 02/01 - 3pun 29byou.mp3 838
+			-A/Versão 02/02 - Milk Tablet.mp3 1039
+			-A/Versão 02/Nipponsei - OP Single.txt 1`},
+		{"a little larger, for the pictures inside", mp3, `
+			A/CD 01/1-01 - Tomorrowland.mp3 709
+			A/CD 01/1-06 - Ryūsazai.mp3 561
+			-A/CD 01/Versão 02/01 - Tomorrowland.mp3 722
+			-A/CD 01/Versão 02/06 - Ryusazai.mp3 574`},
+		{"pictures inside, and a short song", mp3, `
+			A/12 - Test.mp3 510
+			A/21 - On The Uilleann Pipes.mp3 60
+			-A/Versão 02/12 - Test.mp3 479
+			-A/Versão 02/21 - On The Uileann Pipes.mp3 29`},
+		{"pictures inside the second, and a short song", mp3, `
+			A/11 - Morning.mp3 950
+			A/12 - Test.mp3 900
+			A/21 - Pipes.mp3 29
+			-A/Versão 02/11 - Morning.mp3 981
+			-A/Versão 02/12 - Test.mp3 931
+			-A/Versão 02/21 - Pipes.mp3 60`},
+		{"an album that is only there as MP3", flac, `
+			-S/A mp3/01 - Connect.mp3 800
+			-S/A mp3/02 - Dualism.mp3 700
+			S/A mp3/Versão 02/01 - Connect.mp3 940
+			S/A mp3/Versão 02/02 - Dualism.mp3 830
+			S/B/01 - Connect.mp3 800`},
+		{"the smaller one has more songs", mp3, `
+			A/01 - Magia.mp3 1156
+			A/02 - Magia (Magic Mix).mp3 670
+			A/05 - Snow Falling.mp3 915
+			-A/Versão 02/01 - Magia.mp3 1252
+			-A/Versão 02/02 - snow falling.mp3 1131`},
+		{"the second has more songs, and isn't larger", mp3, `
+			-A/01 - Gomakashi.mp3 1033
+			-A/02 - Utsuroi.mp3 945
+			A/Versão 02/01 - Gomakashi.mp3 1008
+			A/Versão 02/02 - Utsuroi.mp3 927
+			A/Versão 02/03 - Gomakashi -TV ver.-.mp3 370`},
+		{"each has a song that the other lacks", mp3, `
+			A/01 - Colorful.mp3 934
+			A/02 - Surely.mp3 896
+			A/04 - Colorful -Instrumental-.mp3 949
+			A/Versão 02/01 - Colourful.mp3 1082
+			A/Versão 02/02 - Surely.mp3 1044
+			A/Versão 02/04 - Colourful -movie MIX-.mp3 400`},
+		{"the same, and as many aren't left", mp3, `
+			A/01 - Luminous.mp3 839
+			A/04 - Luminous -movie MIX-.mp3 349
+			A/05 - Connect -Orchestra ver.-.mp3 318
+			A/Versão 02/01 - Luminous.mp3 1006
+			A/Versão 02/04 - Luminous -instrumental-.mp3 1005`},
+		{"one title, and other recordings", mp3, `
+			A/01 - Theme.mp3 900
+			A/02 - Song.mp3 900
+			A/Versão 02/01 - Theme.mp3 1000
+			A/Versão 02/02 - Song.mp3 400`},
+		{"one title on two discs, twice", mp3, `
+			A/1-01 - Theme.mp3 900
+			A/Versão 02/2-01 - Theme.mp3 1000`},
+		{"titles without a letter, twice", mp3, `
+			A/01 - ♪.mp3 900
+			A/Versão 02/05 - ….mp3 1000`},
+		{"two songs of one title", mp3, `
+			A/01 - Theme.mp3 900
+			A/02 - Theme.mp3 900
+			A/Versão 02/01 - Theme.mp3 1000
+			A/Versão 02/03 - Song.mp3 1000`},
+		{"no telling which is better", mp3, `
+			A/01 - Theme.mp3 0
+			A/Versão 02/01 - Theme.mp3 1000`},
+		{"three versions", mp3, `
+			-A/01 - Theme.mp3 700
+			-A/Versão 02/01 - Theme.mp3 800
+			A/Versão 03/01 - Theme.mp3 1000`},
+		{"three versions, each a little larger", mp3, `
+			-A/01 - Theme.mp3 1000
+			-A/Versão 02/01 - Theme.mp3 1040
+			A/Versão 03/01 - Theme.mp3 1080`},
+		{"another kind of file", mp3, `
+			A/01 - Theme.m4a 700
+			A/Versão 02/01 - Theme.mp3 1000`},
+		{"two versions of a radio show next to the FLACs of others", flac, `
+			A/1-01 - Radio Vol.2-1.flac 3220
+			-A/MP3/2-01 - Turn 05.mp3 337
+			-A/MP3/2-02 - Turn 06.mp3 368
+			A/MP3/Versão 02/2-01 - Turn 05.mp3 437
+			A/MP3/Versão 02/2-02 - Turn 06.mp3 468`},
+		{"all versions", "", `
+			A/01 - Theme.mp3 700
+			A/Versão 02/01 - Theme.mp3 1000`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -166,6 +261,24 @@ func TestInOneFormat(t *testing.T) {
 				t.Errorf("%d and %d of %d", len(left), len(out), len(files))
 			}
 		})
+	}
+}
+
+// The better version of an album may be in the folder of the other, which has the
+// picture: that is still the album's.
+func TestTheVersionThatStaysHasItsPicture(t *testing.T) {
+	var files []anitsu.RemoteFile
+	for name, size := range map[string]int64{"01 - Theme.flac": 3000, "MP3/01 - Theme.mp3": 700, "MP3/folder.jpg": 9, "MP3/Versão 02/01 - Theme.mp3": 1000} {
+		files = append(files, anitsu.RemoteFile{RemotePath: "Show/OST/Album/" + name, Size: size})
+	}
+	left, _ := inOneFormat(files, config.OSTMP3)
+	var music []musicFile
+	for _, f := range left {
+		music = append(music, musicFile{rel: f.RemotePath, size: f.Size})
+	}
+	dirs := songDirs(music)
+	if len(left) != 2 || len(dirs) != 1 || path.Base(dirs[0].dir) != "Versão 02" || len(dirs[0].near) != 1 || path.Base(dirs[0].near[0].rel) != "folder.jpg" {
+		t.Errorf("of %+v, the folders without a picture are %+v", left, dirs)
 	}
 }
 

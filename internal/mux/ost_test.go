@@ -334,7 +334,7 @@ func TestTheOSTOfAMergeInOneFormat(t *testing.T) {
 	}
 	about("KiB, without 97.7 KiB of the same songs in MP3", "01.flac", "02.mp3")
 	p.SetOST(true, config.OSTMP3)
-	about("KiB, without 293.0 KiB of the same songs in FLAC", "01.mp3", "02.mp3")
+	about("KiB, without 293.0 KiB of the same songs in other versions", "01.mp3", "02.mp3")
 	p.SetOST(true, "")
 	about("KiB", "01.flac", "01.mp3", "02.mp3")
 }

@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"math"
 	"path"
 	"regexp"
 	"slices"
@@ -16,7 +17,8 @@ import (
 // "MP3" there, "01 - Song.mp3", sometimes with a second "Versão 02" in it. That
 // folder isn't always a copy: next to the FLACs of a radio show it has other
 // episodes, and one that the album has only as MP3. So each song is looked for
-// in the other format, and stays if it isn't found.
+// in the other format, and stays if it isn't found. Of two MP3 versions, one
+// goes if the other has all of its songs.
 
 var (
 	// reVersion is a folder with an album, or a disc of one, in some format or
@@ -37,12 +39,13 @@ type track struct {
 	title      string
 	size       int64
 	isLossless bool
+	isMP3      bool
 }
 
 func trackOf(i int, f anitsu.RemoteFile) track {
 	dir, name := path.Split(f.RemotePath)
 	ext := path.Ext(name)
-	t := track{file: i, dir: path.Clean(dir), size: f.Size, isLossless: isLossless(name)}
+	t := track{file: i, dir: path.Clean(dir), size: f.Size, isLossless: isLossless(name), isMP3: strings.EqualFold(ext, ".mp3")}
 	name = strings.TrimSpace(strings.TrimSuffix(name, ext))
 	if m := reTrack.FindStringSubmatch(name); m != nil {
 		t.disc, _ = strconv.Atoi(m[1])
@@ -75,8 +78,9 @@ func albumOf(dir string) string {
 }
 
 // inOneFormat leaves out the songs of an OST that are there in the other format
-// as well, and what only they needed. out are those. With config.OSTFLAC, any
-// lossless format will do, and with config.OSTMP3 any other.
+// as well, or in a better MP3 version, and what only they needed. out are those.
+// With config.OSTFLAC, any lossless format will do, and with config.OSTMP3 any
+// other.
 func inOneFormat(files []anitsu.RemoteFile, format string) (left, out []anitsu.RemoteFile) {
 	if format != config.OSTFLAC && format != config.OSTMP3 {
 		return files, nil
@@ -101,6 +105,9 @@ func inOneFormat(files []anitsu.RemoteFile, format string) (left, out []anitsu.R
 	twice := make(map[int]bool)
 	for _, a := range albums {
 		for _, t := range alsoIn(a.wanted, a.others) {
+			twice[t.file] = true
+		}
+		for _, t := range worseMP3s(slices.DeleteFunc(slices.Concat(a.wanted, a.others), func(t track) bool { return twice[t.file] || !t.isMP3 })) {
 			twice[t.file] = true
 		}
 	}
@@ -144,19 +151,98 @@ func inOneFormat(files []anitsu.RemoteFile, format string) (left, out []anitsu.R
 	return left, out
 }
 
+// byDir are the folders of tracks, in their order, and what is in each.
+func byDir(tracks []track) (dirs []string, in map[string][]track) {
+	in = make(map[string][]track)
+	for _, t := range tracks {
+		if in[t.dir] == nil {
+			dirs = append(dirs, t.dir)
+		}
+		in[t.dir] = append(in[t.dir], t)
+	}
+	return dirs, in
+}
+
+// worseMP3s are the songs of the MP3 versions of an album that aren't needed, as
+// another one has them all: that with fewer songs, or else the smaller files. An
+// album isn't put together from two versions, so if each has a song that the
+// other lacks, both stay.
+func worseMP3s(tracks []track) (worse []track) {
+	dirs, in := byDir(tracks)
+	slices.Sort(dirs) // "MP3" before the "Versão 02" in it
+	for i, v := range dirs {
+		for _, w := range dirs[i+1:] {
+			if in[v] == nil || in[w] == nil {
+				continue
+			}
+			goes, stays := v, w
+			if len(in[v]) > len(in[w]) {
+				goes, stays = w, v
+			}
+			size, other, ok := sameSongs(in[goes], in[stays])
+			if !ok {
+				continue
+			}
+			// Pictures inside the songs make up to a twentieth.
+			if len(in[v]) == len(in[w]) && other <= size+size/20 {
+				goes = w
+			}
+			worse = append(worse, in[goes]...)
+			delete(in, goes) // one always stays
+		}
+	}
+	return worse
+}
+
+// sameSongs tells if all the songs of a, an MP3 version of an album, are in b,
+// another one, and what size these have in each. They are told by title, or else
+// by number if as many are left in both.
+// "04 - Song (Instrumental)" and "04 - Song (TV size)" aren't the same, which
+// only their sizes tell: those of one version are larger by about as much for
+// each song. On the cloud that differed by up to 1.35 times between the songs of
+// an album, and by 2.5 or more when some weren't the same.
+func sameSongs(a, b []track) (sizeA, sizeB int64, ok bool) {
+	var pairs [][2]track
+	var rest []track
+	left := slices.Clone(b)
+	for _, t := range a {
+		i := slices.IndexFunc(left, func(o track) bool { return t.title != "" && o.title == t.title && o.sameDisc(t) })
+		if i < 0 {
+			rest = append(rest, t)
+			continue
+		}
+		pairs = append(pairs, [2]track{t, left[i]})
+		left = slices.Delete(left, i, i+1)
+	}
+	if len(rest) > 0 {
+		numbered := byNumber(rest, left)
+		if numbered == nil {
+			return 0, 0, false
+		}
+		pairs = append(pairs, numbered...)
+	}
+	// A picture inside each song of one version is a lot for a short one.
+	more, less := int64(math.MaxInt64), int64(math.MaxInt64)
+	for _, p := range pairs {
+		if p[0].size <= 0 || p[1].size <= 0 {
+			return 0, 0, false
+		}
+		sizeA += p[0].size
+		sizeB += p[1].size
+		more, less = min(more, p[0].size-p[1].size), min(less, p[1].size-p[0].size)
+	}
+	more, less = max(more, 0), max(less, 0)
+	low, high := math.Inf(1), 0.0
+	for _, p := range pairs {
+		part := float64(p[0].size-more) / float64(p[1].size-less)
+		low, high = min(low, part), max(high, part)
+	}
+	return sizeA, sizeB, high <= 1.7*low
+}
+
 // alsoIn are those of others, songs of one album, that are among wanted, which
 // is the same album in another format.
 func alsoIn(wanted, others []track) (same []track) {
-	byDir := func(tracks []track) (dirs []string, in map[string][]track) {
-		in = make(map[string][]track)
-		for _, t := range tracks {
-			if in[t.dir] == nil {
-				dirs = append(dirs, t.dir)
-			}
-			in[t.dir] = append(in[t.dir], t)
-		}
-		return dirs, in
-	}
 	wantedDirs, wantedIn := byDir(wanted)
 	otherDirs, otherIn := byDir(others)
 	titled := func(t track, among []track) bool {
@@ -187,8 +273,26 @@ func alsoIn(wanted, others []track) (same []track) {
 // make sense. An MP3 took a tenth to four fifths of its FLAC on the cloud, and
 // those of one album not three times more for one song than for another.
 func sameTracks(a, b []track) bool {
-	if len(a) == 0 || len(a) != len(b) {
-		return false
+	low, high := 1.0, 0.0
+	for _, p := range byNumber(a, b) {
+		small, large := p[0].size, p[1].size
+		if p[0].isLossless {
+			small, large = large, small
+		}
+		if small <= 0 || small >= large {
+			return false
+		}
+		part := float64(small) / float64(large)
+		low, high = min(low, part), max(high, part)
+	}
+	return high > 0 && high <= 3*low
+}
+
+// byNumber are the songs of a with those of b that have the same numbers, or nil
+// if that isn't one for each.
+func byNumber(a, b []track) (pairs [][2]track) {
+	if len(a) != len(b) {
+		return nil
 	}
 	discs := !slices.ContainsFunc(slices.Concat(a, b), func(t track) bool { return t.disc == 0 })
 	numbered := make(map[[2]int]track, len(b))
@@ -202,24 +306,15 @@ func sameTracks(a, b []track) bool {
 		numbered[key(t)] = t
 	}
 	if len(numbered) != len(b) {
-		return false
+		return nil
 	}
-	low, high := 1.0, 0.0
 	for _, t := range a {
 		o, ok := numbered[key(t)]
 		if !ok || t.no == 0 || !t.sameDisc(o) {
-			return false
+			return nil
 		}
 		delete(numbered, key(t))
-		small, large := t.size, o.size
-		if t.isLossless {
-			small, large = large, small
-		}
-		if small <= 0 || small >= large {
-			return false
-		}
-		part := float64(small) / float64(large)
-		low, high = min(low, part), max(high, part)
+		pairs = append(pairs, [2]track{t, o})
 	}
-	return high <= 3*low
+	return pairs
 }
