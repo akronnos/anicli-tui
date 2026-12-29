@@ -172,3 +172,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **126** a merge says which other containers still have the old version, and `Enter` on it offers to delete those that have nothing else; `anicli remote delete`
 - **130** Compare sources: open a release to see its files, and inspect one before choosing it
 - **133** Compare sources and `mux`: a release that doesn't say which season it is (`Dr. STONE - Stone Wars`) is told by the other sources, and the video of a merge comes from a torrent for each season
+- **134** Compare sources: the search asks for the seasons that the item has, and puts those of other seasons last

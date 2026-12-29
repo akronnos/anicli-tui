@@ -366,6 +366,9 @@ func (t *Title) readNames(s string) {
 	}
 }
 
+// Seasons are those that the title says it has, in order: none when it doesn't tell.
+func (t Title) Seasons() []int { return t.seasons }
+
 // words are those of all of its names.
 func (t Title) words() []string { return wordsOf(strings.Join(t.names, " ")) }
 

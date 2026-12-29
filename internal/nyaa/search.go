@@ -2,6 +2,7 @@ package nyaa
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base32"
 	"encoding/hex"
@@ -98,6 +99,12 @@ type TorrentItem struct {
 	Trusted    bool      `json:"trusted"`
 	Remake     bool      `json:"remake"`
 	Comments   int       `json:"comments"`
+}
+
+// Target is how anicli names the release.
+func (it TorrentItem) Target() string {
+	src := cmp.Or(strings.TrimSpace(it.ViewURL), strings.TrimSpace(it.Magnet), strings.TrimSpace(it.TorrentURL), strings.TrimSpace(it.InfoHash))
+	return paths.FormatNyaaTarget(src, "")
 }
 
 type SearchResult struct {

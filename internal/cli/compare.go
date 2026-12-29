@@ -54,10 +54,14 @@ another source, where it lacks them.`),
 			if len(args) == 0 && query == "" {
 				return i18n.Error("give the sources, or the name of the anime with --query")
 			}
+			var seasons []int // of what the others are to be compared with
 			if search && query == "" {
 				if query = compare.Name(args[0], ""); query == "" {
 					return i18n.Errorf("%s doesn't tell the name of the anime: give it with --query", args[0])
 				}
+			}
+			if len(args) > 0 {
+				seasons = compare.SeasonsOf(args[0], "")
 			}
 			settings, err := config.Load()
 			if err != nil {
@@ -65,7 +69,7 @@ another source, where it lacks them.`),
 			}
 			targets := append([]string(nil), args...)
 			if query != "" {
-				found, warnings, err := compare.Search(ctx, query, compare.SearchOptions{NyaaBaseURL: settings.NyaaBaseURL})
+				found, warnings, err := compare.Search(ctx, query, compare.SearchOptions{NyaaBaseURL: settings.NyaaBaseURL, Seasons: seasons})
 				if err != nil {
 					return i18n.Errorf("search %q: %w", query, err)
 				}

@@ -84,7 +84,7 @@ func TestMergeListsReleasesOnce(t *testing.T) {
 	}, []tosho.Item{
 		{Title: "[B] Show S01 [BD 1080p]", InfoHash: "H5", Seeders: 25, SeaDex: true, TorrentURL: "https://x/5.torrent"},
 		{Title: "[C] Show S01", InfoHash: "h7", Seeders: 10, TorrentURL: "https://x/7.torrent"},
-	}, 20)
+	}, nil, 20)
 	var lines []string
 	for _, f := range got {
 		lines = append(lines, fmt.Sprintf("%s|%s|%d|%v|%d", f.Title, f.Site, f.Seeders, f.SeaDex, f.Loose))
@@ -100,7 +100,7 @@ func TestMergeListsReleasesOnce(t *testing.T) {
 	if !slices.Equal(lines, want) {
 		t.Fatalf("got\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	}
-	if n := len(merge(nil, []tosho.Item{{Title: "a"}, {Title: "b"}}, 1)); n != 1 {
+	if n := len(merge(nil, []tosho.Item{{Title: "a"}, {Title: "b"}}, nil, 1)); n != 1 {
 		t.Fatalf("limit ignored: %d", n)
 	}
 	// The one that stands for the loose ones is about as long as most of them.
@@ -110,7 +110,7 @@ func TestMergeListsReleasesOnce(t *testing.T) {
 		it.SizeBytes = mib << 20
 		weekly = append(weekly, it)
 	}
-	if of := merge(weekly, nil, 9); len(of) != 1 || of[0].Title != "[S] Show - 02 (1080p).mkv" || of[0].Loose != 6 || of[0].Seeders != 99 {
+	if of := merge(weekly, nil, nil, 9); len(of) != 1 || of[0].Title != "[S] Show - 02 (1080p).mkv" || of[0].Loose != 6 || of[0].Seeders != 99 {
 		t.Fatalf("%+v", of)
 	}
 	if s := got[4].Summary(); !strings.Contains(s, "600 seeders") || !strings.Contains(s, "2 loose episodes, this is one") {
@@ -128,6 +128,9 @@ func TestLooseEpisodes(t *testing.T) {
 		"[S] Show - 13-24 [1080p]":        false,
 		"[S] Show S01 [BD 1080p]":         false,
 		"[S] Show - 12 [Batch]":           false,
+		// Of a title, what follows a dot isn't the ending of a file.
+		"[sam] Dr. STONE - Science Future - S04E32 (WEB 1080p HEVC x265 10-bit EAC-3) [Dual-Audio]": true,
+		"[S] Dr. Stone - 05 (1080p) [AAAAAAAA].mkv":                                                 true,
 	} {
 		if _, got := loose(title); got != want {
 			t.Errorf("%q: loose = %v, want %v", title, got, want)
@@ -434,5 +437,96 @@ func TestReadTorrentFetchesLittle(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(temp); len(left) > 0 {
 		t.Errorf("left in the temporary folder: %v", left)
+	}
+}
+
+// The user's case: of what "Dr. Stone" finds, nearly all is of the season that is
+// airing, and the comparison is of the first two.
+func TestSearchForSomeSeasons(t *testing.T) {
+	const page = `<table class="torrent-list"><tbody>%s</tbody></table>`
+	row := func(id int, title string, seeders int) string {
+		return fmt.Sprintf(`<tr class="default"><td><a href="/?c=1_2" title="Anime - English-translated"></a></td><td colspan="2"><a href="/view/%d" title="%s">%s</a></td>`+
+			`<td><a href="/download/%d.torrent"></a><a href="magnet:?xt=urn:btih:%040d"></a></td><td>1.0 GiB</td><td data-timestamp="1700000000">x</td><td>%d</td><td>0</td><td>1</td></tr>`, id, title, title, id, id, seeders)
+	}
+	var (
+		mu    sync.Mutex
+		asked []string
+		fails bool
+	)
+	ny := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, q)
+		if q != "Dr. Stone" && !strings.Contains(q, "S3") {
+			if fails {
+				http.Error(w, "busy", http.StatusTooManyRequests)
+				return
+			}
+			fmt.Fprintf(w, page, row(1, "[J] Dr. Stone (Seasons 1-2) [BD]", 88)+row(2, "[F] Dr. Stone - S01 [BD]", 53)+row(3, "[S] Dr. Stone 2nd Season: Stone Wars", 38))
+			return
+		}
+		fmt.Fprintf(w, page, row(4, "[S] Dr. STONE - Science Future - S04E32 (WEB)", 110)+row(5, "[S] Dr. STONE - Science Future - S04E33 (WEB)", 108)+
+			row(6, "[J] Dr Stone - Science Future (Season 04)", 109)+row(1, "[J] Dr. Stone (Seasons 1-2) [BD]", 88)+row(7, "[X] Dr. Stone [BD]", 5))
+	}))
+	defer ny.Close()
+	to := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `[{"id": 7, "title": "[P] Pocket Monsters (Complete)", "seeders": 300, "torrent_url": "https://x/7.torrent"}]`)
+	}))
+	defer to.Close()
+	find := func(query string, seasons ...int) (out []string, warnings []string) {
+		t.Helper()
+		mu.Lock()
+		asked = nil
+		mu.Unlock()
+		found, warnings, err := Search(t.Context(), query, SearchOptions{NyaaBaseURL: ny.URL, ToshoURL: to.URL, Seasons: seasons})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range found {
+			out = append(out, f.Title)
+		}
+		slices.Sort(asked)
+		return out, warnings
+	}
+	const (
+		both, first, second = "[J] Dr. Stone (Seasons 1-2) [BD]", "[F] Dr. Stone - S01 [BD]", "[S] Dr. Stone 2nd Season: Stone Wars"
+		loose, fourth       = "[S] Dr. STONE - Science Future - S04E32 (WEB)", "[J] Dr Stone - Science Future (Season 04)"
+		untold, unlike      = "[X] Dr. Stone [BD]", "[P] Pocket Monsters (Complete)"
+	)
+	got, _ := find("Dr. Stone", 1, 2)
+	if want := []string{both, first, second, untold, unlike, fourth, loose}; !slices.Equal(got, want) {
+		t.Errorf("found\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if want := []string{"Dr. Stone", "Dr. Stone (s01|s1|s02|s2|season|seasons)"}; !slices.Equal(asked, want) {
+		t.Errorf("asked %q, want %q", asked, want)
+	}
+	// Without knowing them, or with one in the query, only that is asked.
+	if got, _ = find("Dr. Stone"); !slices.Equal(got, []string{fourth, both, untold, loose, unlike}) || len(asked) != 1 {
+		t.Errorf("without seasons: %q, asked %q", got, asked)
+	}
+	if got, _ = find("Dr. Stone S3", 1, 2); len(asked) != 1 || got[0] != untold {
+		t.Errorf("the query has the season: %q, asked %q", got, asked)
+	}
+	fails = true
+	if got, warnings := find("Dr. Stone", 1, 2); !slices.Equal(got, []string{both, untold, unlike, fourth, loose}) || len(warnings) != 0 {
+		t.Errorf("the second search fails: %q, warnings %q", got, warnings)
+	}
+
+	for _, c := range []struct {
+		target, title string
+		want          []int
+	}{
+		{"nyaa:1", "[Judas] Dr. Stone (Seasons 1-2) [BD 1080p][HEVC x265 10bit]", []int{1, 2}},
+		{"nyaa:1", "", nil},
+		{"Animes/Letra D/Dr. Stone/[2021.1] Dr. Stone 2nd Season/[A] [BD 1080p]", "", []int{2}},
+		{"Animes/Letra D/Dr. Stone", "", nil},
+		{"local:/home/x/Mob Psycho 100/Season 3", "", []int{3}},
+		{"remote:x:Animes/Dr_Stone_S2.tar.enc|", "", []int{2}},
+		{"remote:x:Animes/Dr_Stone.tar.enc|Dr. Stone/Season 1", "", []int{1}},
+	} {
+		if got := SeasonsOf(c.target, c.title); !slices.Equal(got, c.want) {
+			t.Errorf("SeasonsOf(%q, %q) = %v, want %v", c.target, c.title, got, c.want)
+		}
 	}
 }

@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"anicli-tui/internal/compare"
 	"anicli-tui/internal/filelock"
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/nyaa"
@@ -335,7 +334,7 @@ func (w *Wait) sort(ny []nyaa.TorrentItem, to []tosho.Item, now time.Time) {
 		take(it.InfoHash, r)
 	}
 	for _, it := range ny {
-		r := Release{Target: compare.NyaaTarget(it), Title: it.Title, Site: "Nyaa", Size: it.SizeBytes, Seeders: it.Seeders, Date: it.Date}
+		r := Release{Target: it.Target(), Title: it.Title, Site: "Nyaa", Size: it.SizeBytes, Seeders: it.Seeders, Date: it.Date}
 		if !r.Facts().Portuguese {
 			switch it.CategoryID {
 			case "1_4":

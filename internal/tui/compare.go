@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -41,6 +42,7 @@ type compareState struct {
 	in        textinput.Model
 	typing    bool
 	query     string // last one searched
+	seasons   []int  // of what it was opened on, once known: releases of others come last
 	searching bool
 	searchErr string
 	warnings  []string
@@ -279,7 +281,7 @@ func (m *Model) openCompare(targets []string) tea.Cmd {
 	m.stopCompare()
 	c.ctx, c.cancel = context.WithCancel(once.With(m.ctx, &once.Memory{})) // a release is opened without listing it again
 	c.rows, c.cur, c.picked, c.role, c.covers = nil, 0, false, [muxRoles][]string{}, nil
-	c.found, c.warnings, c.searchErr, c.query, c.searching = nil, nil, "", "", false
+	c.found, c.warnings, c.searchErr, c.query, c.searching, c.seasons = nil, nil, "", "", false, nil
 	c.want, c.pick, c.alone = 0, nil, len(targets) == 1
 	c.in.SetValue("")
 	cmds := []tea.Cmd{m.cmdEpisodesOf(targets)}
@@ -287,6 +289,7 @@ func (m *Model) openCompare(targets []string) tea.Cmd {
 		cmds = append(cmds, m.addCompare(t))
 		if c.in.Value() == "" {
 			c.in.SetValue(compare.Name(t, m.compareTitleOf(t)))
+			c.seasons = compare.SeasonsOf(t, m.compareTitleOf(t))
 		}
 	}
 	switch {
@@ -488,6 +491,8 @@ func (m *Model) handleCompareRead(msg msgCompareRead) tea.Cmd {
 		c.covers = nil
 		if msg.src.Asks() {
 			cmd = m.severalIn(i)
+		} else if i == 0 {
+			cmd = m.searchItsSeasons(msg.src)
 		}
 	}
 	c.suggest()
@@ -527,8 +532,10 @@ func (m *Model) typeCompareSearch() {
 func (m *Model) cmdCompareSearch(query string) tea.Cmd {
 	c := &m.compare
 	c.searchSeq++
-	c.query, c.searching, c.searchErr = query, true, ""
-	c.found, c.warnings = nil, nil
+	if c.query != query { // else what is there stays until there is more
+		c.found = nil
+	}
+	c.query, c.searching, c.searchErr, c.warnings = query, true, "", nil
 	if c.ctx == nil {
 		c.ctx, c.cancel = context.WithCancel(m.ctx)
 	}
@@ -536,11 +543,42 @@ func (m *Model) cmdCompareSearch(query string) tea.Cmd {
 	if search == nil {
 		search = compare.Search
 	}
-	opts := compare.SearchOptions{NyaaBaseURL: m.settings.NyaaBaseURL}
+	opts := compare.SearchOptions{NyaaBaseURL: m.settings.NyaaBaseURL, Seasons: c.seasons}
 	return func() tea.Msg {
 		found, warnings, err := search(ctx, query, opts)
 		return msgCompareFound{seq: seq, found: found, warnings: warnings, err: err}
 	}
+}
+
+// searchItsSeasons searches again, once src, which the window was opened on, was
+// read and tells the seasons that its name didn't.
+func (m *Model) searchItsSeasons(src compare.Source) tea.Cmd {
+	c := &m.compare
+	if !c.alone || c.query == "" || len(c.seasons) > 0 || !src.OK() {
+		return nil
+	}
+	if c.seasons = src.Stated(); len(c.seasons) == 0 && m.isFirstSeason(src) {
+		c.seasons = []int{1}
+	}
+	if len(c.seasons) == 0 {
+		return nil
+	}
+	return m.cmdCompareSearch(c.query)
+}
+
+// isFirstSeason reports whether src is, on Anitsu, the anime that the catalog has:
+// its first season.
+func (m *Model) isFirstSeason(src compare.Source) bool {
+	p := paths.ParseTarget(src.Target).AnitsuPath
+	if _, _, world := paths.SplitWorldsubPath(p); world || p == "" || len(src.Files) == 0 { // World Cloud has an entry for each season
+		return false
+	}
+	dir := path.Dir(src.Files[0].Path)
+	for _, e := range catalog.MatchFolders(m.allCatalogEntries(), []string{dir}) {
+		folder := seasons.Folder(e, dir)
+		return folder == "" || seasons.IsAnime(e, folder)
+	}
+	return false
 }
 
 func (m *Model) handleCompareFound(msg msgCompareFound) {
@@ -549,13 +587,22 @@ func (m *Model) handleCompareFound(msg msgCompareFound) {
 		return
 	}
 	c.searching = false
+	if msg.err != nil && len(c.found) > 0 { // the first search found something
+		return
+	}
 	if msg.err != nil {
 		c.searchErr = strings.ReplaceAll(msg.err.Error(), "\n", " · ") // of both sites
 		return
 	}
+	_, on := c.focus()
 	c.found, c.warnings = msg.found, msg.warnings
 	for _, f := range c.found {
 		m.cacheNyaaTitle(f.Target, f.Title)
+	}
+	if on != nil { // stays on the same release
+		if i := slices.IndexFunc(c.others(), func(f compare.Found) bool { return f.Target == on.Target }); i >= 0 {
+			c.cur = len(c.rows) + 1 + i
+		}
 	}
 	c.move(0)
 }
@@ -816,7 +863,11 @@ func (m *Model) viewCompareModal(w, h, boxW, innerW int) string {
 		}
 		lines = append(lines, m.compareCard(r, i == best, compare.EditionNote(srcs, i))...)
 		if n := len(c.rels[r.target]); i == c.cur && n > 1 && !r.asks {
-			lines = append(lines, "    "+tapKey("e", styleDim.Render(i18n.F("e Releases (%d)", n))))
+			what := i18n.F("e Releases (%d)", n)
+			if rels := c.rels[r.target]; !compare.Several(rels) { // one, with several seasons
+				what = i18n.F("e Seasons (%d)", n)
+			}
+			lines = append(lines, "    "+tapKey("e", styleDim.Render(what)))
 		}
 		if i == c.cur && !c.typing {
 			keep.last = len(lines) - 1

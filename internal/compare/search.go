@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"path"
 	"regexp"
@@ -13,11 +14,13 @@ import (
 	"sync"
 	"time"
 
+	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mux"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
+	"anicli-tui/internal/releases"
 	"anicli-tui/internal/tosho"
 )
 
@@ -79,6 +82,8 @@ type Found struct {
 	// Loose is 0 for a complete release; for one episode, how many episodes
 	// of the same release were found, this one standing for them.
 	Loose int `json:"loose_episodes,omitempty"`
+
+	elsewhere bool // of other seasons, or of another anime
 }
 
 // SearchOptions says where to search.
@@ -87,6 +92,41 @@ type SearchOptions struct {
 	ToshoURL    string
 	HTTPClient  *http.Client
 	Limit       int // the most releases returned; 0 means 20
+
+	// Seasons are those that the releases are for: the ones that say to have only
+	// others come last. What the query says itself goes before.
+	Seasons []int
+}
+
+// SeasonsOf are the seasons that a target is of, or the title given (a torrent's),
+// going by its name: none when it doesn't tell.
+func SeasonsOf(target, title string) []int {
+	if title != "" {
+		return releases.Read(title).Seasons()
+	}
+	p := paths.ParseTarget(target)
+	name := cmp.Or(p.AnitsuPath, p.LocalPath, p.InnerPath)
+	if p.Kind == paths.TargetRemotePartial && name == "" {
+		name = strings.TrimSuffix(strings.TrimSuffix(p.RemoteArchive, ".enc"), ".tar")
+	}
+	segs := strings.Split(strings.Trim(strings.ReplaceAll(name, "\\", "/"), "/"), "/")
+	for i := len(segs) - 1; i >= max(0, len(segs)-3); i-- {
+		if of := releases.Read(segs[i]).Seasons(); len(of) > 0 {
+			return of
+		}
+	}
+	return nil
+}
+
+// bySeason asks for the releases that say which seasons they have. Those of an
+// anime that is airing take all of the first page of an ordinary search. Nyaa
+// finds whole words, and nothing for a phrase among several.
+func bySeason(query string, seasons []int) string {
+	var words []string
+	for _, s := range seasons[:min(len(seasons), 4)] {
+		words = append(words, fmt.Sprintf("s%02d", s), fmt.Sprintf("s%d", s))
+	}
+	return query + " (" + strings.Join(append(words, "season", "seasons"), "|") + ")"
 }
 
 // Search looks for query on Nyaa and AnimeTosho at once, the best releases
@@ -101,7 +141,16 @@ func Search(ctx context.Context, query string, opts SearchOptions) (found []Foun
 		ny               nyaa.SearchResult
 		to               tosho.SearchResult
 		nyaaErr, toshErr error
+
+		named nyaa.SearchResult
 	)
+	seasons := releases.Read(query).Seasons()
+	if len(seasons) == 0 && len(opts.Seasons) > 0 {
+		seasons = opts.Seasons
+		wg.Go(func() { // when it fails, there is what the other one finds
+			named, _ = nyaa.Search(ctx, nyaa.SearchOptions{Query: bySeason(query, seasons), BaseURL: opts.NyaaBaseURL, HTTPClient: opts.HTTPClient})
+		})
+	}
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
@@ -122,7 +171,30 @@ func Search(ctx context.Context, query string, opts SearchOptions) (found []Foun
 		warnings = append(warnings, "AnimeTosho: "+toshErr.Error())
 	}
 
-	return merge(ny.Items, to.Items, cmp.Or(opts.Limit, 20)), warnings, nil
+	elsewhere := func(title string) bool { return !about(query, title) || onlyOthers(title, seasons) }
+	return merge(slices.Concat(ny.Items, named.Items), to.Items, elsewhere, cmp.Or(opts.Limit, 20)), warnings, nil
+}
+
+// about reports whether a title has some word of the query: AnimeTosho also finds
+// what is only written a little like it.
+func about(query, title string) bool {
+	title = catalog.Normalize(title)
+	long := false
+	for w := range strings.FieldsSeq(query) {
+		if w = catalog.Normalize(w); len([]rune(w)) >= 3 {
+			if long = true; strings.Contains(title, w) {
+				return true
+			}
+		}
+	}
+	return !long
+}
+
+// onlyOthers reports whether a title says which seasons it has, and it is none of
+// these.
+func onlyOthers(title string, seasons []int) bool {
+	of := releases.Read(title).Seasons()
+	return len(seasons) > 0 && len(of) > 0 && !slices.ContainsFunc(of, func(s int) bool { return slices.Contains(seasons, s) })
 }
 
 var (
@@ -136,7 +208,11 @@ var (
 // what the other episodes of the same release share.
 func loose(title string) (key string, single bool) {
 	bare := reCRC.ReplaceAllString(title, "")
-	if _, num, kind := mux.ParseEpisode(bare); num == "" || kind != "" || reBatch.MatchString(bare) || hasRange(bare) {
+	name := bare
+	if !player.IsVideo(name) {
+		name += ".mkv" // or what follows the dot of "Dr. Stone" would be taken for one
+	}
+	if _, num, kind := mux.ParseEpisode(name); num == "" || kind != "" || reBatch.MatchString(bare) || hasRange(bare) {
 		return "", false
 	}
 	key = reLooseNum.ReplaceAllString(bare, "$1#")
@@ -161,8 +237,8 @@ func hasRange(title string) bool {
 // and so are the loose episodes of one release: the most seeded stands for
 // them, of those about as big as most, as the first and the last are often twice
 // as long. The best come first: marked on SeaDex, then complete releases, then
-// the most seeded.
-func merge(ny []nyaa.TorrentItem, to []tosho.Item, limit int) []Found {
+// the most seeded, but those that elsewhere tells of, if not nil, come last.
+func merge(ny []nyaa.TorrentItem, to []tosho.Item, elsewhere func(title string) bool, limit int) []Found {
 	var all []Found
 	byHash := make(map[string]int)
 	add := func(f Found, hash string) {
@@ -178,7 +254,7 @@ func merge(ny []nyaa.TorrentItem, to []tosho.Item, limit int) []Found {
 		all = append(all, f)
 	}
 	for _, it := range ny {
-		add(Found{Target: NyaaTarget(it), Title: it.Title, Site: "Nyaa", Size: it.SizeBytes, Seeders: it.Seeders, Date: it.Date}, it.InfoHash)
+		add(Found{Target: it.Target(), Title: it.Title, Site: "Nyaa", Size: it.SizeBytes, Seeders: it.Seeders, Date: it.Date}, it.InfoHash)
 	}
 	for _, it := range to {
 		add(Found{Target: paths.FormatToshoTarget(it.Source(), ""), Title: it.Title, Site: "AnimeTosho", Size: it.SizeBytes, Seeders: it.Seeders, Date: it.Date, SeaDex: it.SeaDex}, it.InfoHash)
@@ -213,6 +289,9 @@ func merge(ny []nyaa.TorrentItem, to []tosho.Item, limit int) []Found {
 		f.SeaDex, f.Loose = out[i].SeaDex, out[i].Loose
 		out[i] = f
 	}
+	for i, f := range out {
+		out[i].elsewhere = elsewhere != nil && elsewhere(f.Title)
+	}
 	first := func(yes, other bool) int {
 		switch {
 		case yes == other:
@@ -223,13 +302,7 @@ func merge(ny []nyaa.TorrentItem, to []tosho.Item, limit int) []Found {
 		return 1
 	}
 	slices.SortStableFunc(out, func(a, b Found) int {
-		return cmp.Or(first(a.SeaDex, b.SeaDex), first(a.Loose == 0, b.Loose == 0))
+		return cmp.Or(first(!a.elsewhere, !b.elsewhere), first(a.SeaDex, b.SeaDex), first(a.Loose == 0, b.Loose == 0))
 	})
 	return out[:min(len(out), limit)]
-}
-
-// NyaaTarget is how anicli names a Nyaa release.
-func NyaaTarget(it nyaa.TorrentItem) string {
-	src := cmp.Or(strings.TrimSpace(it.ViewURL), strings.TrimSpace(it.Magnet), strings.TrimSpace(it.TorrentURL), strings.TrimSpace(it.InfoHash))
-	return paths.FormatNyaaTarget(src, "")
 }

@@ -438,6 +438,9 @@ func TestVideoOfTwoSeasons(t *testing.T) {
 	if all := []Source{judas, fle, sam}; !Apart(all, 1, 2) || !Apart(all, 2, 1) || Apart(all, 0, 2) || Apart([]Source{fle, sam}, 0, 1) || Apart([]Source{failed, fle, sam}, 1, 2) {
 		t.Error("what the third source tells of the two isn't used, or it is without it")
 	}
+	if got := judas.Stated(); !slices.Equal(got, []int{1, 2}) || sam.Stated() != nil {
+		t.Errorf("seasons %v and %v", got, sam.Stated())
+	}
 	// The other way round: the subtitles are in two, and one has the video of both.
 	first, second := of("nyaa:5", 70, "por", "[Erai] Dr. Stone - {01-24}.mkv"), of("nyaa:6", 71, "por", "[Erai] Dr. Stone - Stone Wars - {01-11}.mkv")
 	best := of("nyaa:7", 95, "eng", "[B] Dr. STONE - S01E{01-24}.mkv", "[B] Dr. STONE - S02E{01-11}.mkv")

@@ -84,6 +84,19 @@ func ID(target string, parts []string) string {
 // and one has to be chosen.
 func (s Source) Asks() bool { return s.Err == "" && !s.OK() && Several(s.Releases) }
 
+// Stated are the seasons that the names of its episodes say, in order.
+func (s Source) Stated() []int {
+	var out []int
+	clips := s.parsed().clips
+	for _, i := range regular(clips) {
+		if n := clips[i].season; n > 0 && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // PerEpisode is the average size of its videos.
 func (s Source) PerEpisode() int64 {
 	if s.Videos == 0 {
