@@ -31,7 +31,6 @@ Suggested next: **77**, then **99**.
 
 - **112 · Choose the format of the OST in the window.** The windows say in what format the OST comes, but only `9 Settings` and `--ost-format` change it.
 - **115 · Take out of a container what it has twice.** Those sent before a format was chosen for the OST have albums as FLAC and as MP3, or two MP3 versions, some of them over a GB of it. The contents of a container could mark what isn't needed, to delete it from there.
-- **116 · Two MP3 versions with a number typed wrong.** Both come when the titles differ too, as with the first CD of 86. The FLACs of the album could tell that they are the same. Tiny.
 
 ## Restores and queue
 
@@ -153,3 +152,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **109** choose the format of an OST: of the songs that the cloud has as FLAC and as MP3, only one comes
 - **110** the list of an OST is kept: the next check of a merge or upload doesn't ask the cloud for all its folders again
 - **111** of two MP3 versions of an album only the better one comes, once a format is chosen for the OST
+- **116** two MP3 versions with nothing in common in their names are told to be the same by the FLACs of the album

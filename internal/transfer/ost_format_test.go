@@ -243,6 +243,80 @@ func TestInOneFormat(t *testing.T) {
 			-A/01 - Theme.mp3 1000
 			-A/Versão 02/01 - Theme.mp3 1040
 			A/Versão 03/01 - Theme.mp3 1080`},
+		{"a number typed wrong, and the FLACs tell", mp3, `
+			-A/1-01 - THE ANSWER.flac 3029
+			-A/1-02 - 8SIX.flac 3141
+			-A/1-06 - sp∃ar.flac 3389
+			-A/1-08 - 6eighty.flac 3452
+			-A/1-09 - 2side.flac 2801
+			-A/MP3/1-01 - THE ANSWER.mp3 773
+			-A/MP3/1-02 - EIGHTY-SIX.mp3 1055
+			-A/MP3/1-06 - Spear Head.mp3 1087
+			-A/MP3/1-08 - Six-eighty.mp3 1080
+			-A/MP3/1-09 - Two-Side.mp3 943
+			A/MP3/Versão 02/01 - THE ANSWER.mp3 905
+			A/MP3/Versão 02/02 - 8SIX.mp3 1241
+			A/MP3/Versão 02/06 - spear.mp3 1250
+			A/MP3/Versão 02/08 - 2side.mp3 1092
+			A/MP3/Versão 02/08 - 6eighty.mp3 1240`},
+		{"a number typed wrong, and no FLACs", mp3, `
+			A/MP3/1-01 - THE ANSWER.mp3 773
+			A/MP3/1-02 - EIGHTY-SIX.mp3 1055
+			A/MP3/1-06 - Spear Head.mp3 1087
+			A/MP3/1-08 - Six-eighty.mp3 1080
+			A/MP3/1-09 - Two-Side.mp3 943
+			A/MP3/Versão 02/01 - THE ANSWER.mp3 905
+			A/MP3/Versão 02/02 - 8SIX.mp3 1241
+			A/MP3/Versão 02/06 - spear.mp3 1250
+			A/MP3/Versão 02/08 - 2side.mp3 1092
+			A/MP3/Versão 02/08 - 6eighty.mp3 1240`},
+		{"the second folder of FLACs tells", mp3, `
+			A/FLAC/1-01 - Overture.flac 3029
+			-A/Lossless/1-01 - THE ANSWER.flac 3029
+			-A/Lossless/1-02 - 8SIX.flac 3141
+			-A/Lossless/1-06 - sp∃ar.flac 3389
+			-A/Lossless/1-08 - 6eighty.flac 3452
+			-A/Lossless/1-09 - 2side.flac 2801
+			A/WAV/1-01 - Overture.wav 5029
+			-A/MP3/1-01 - THE ANSWER.mp3 773
+			-A/MP3/1-02 - EIGHTY-SIX.mp3 1055
+			-A/MP3/1-06 - Spear Head.mp3 1087
+			-A/MP3/1-08 - Six-eighty.mp3 1080
+			-A/MP3/1-09 - Two-Side.mp3 943
+			A/MP3/Versão 02/01 - THE ANSWER.mp3 905
+			A/MP3/Versão 02/02 - 8SIX.mp3 1241
+			A/MP3/Versão 02/06 - spear.mp3 1250
+			A/MP3/Versão 02/08 - 2side.mp3 1092
+			A/MP3/Versão 02/08 - 6eighty.mp3 1240`},
+		{"a number typed wrong in the first", mp3, `
+			-A/01 - One.flac 3000
+			-A/02 - Two.flac 3000
+			-A/MP3/01 - One.mp3 900
+			-A/MP3/01 - Two.mp3 900
+			A/MP3/Versão 02/01 - Hitotsu.mp3 1000
+			A/MP3/Versão 02/02 - Futatsu.mp3 1000`},
+		{"a number typed wrong, and one more song", mp3, `
+			-A/01 - One.flac 3000
+			-A/02 - Two.flac 3000
+			-A/MP3/01 - Hitotsu.mp3 900
+			-A/MP3/02 - Futatsu.mp3 900
+			A/MP3/Versão 02/01 - One.mp3 1000
+			A/MP3/Versão 02/01 - Two.mp3 1000
+			A/MP3/Versão 02/03 - Three.mp3 1000`},
+		{"like the FLACs, but not as long as the other", mp3, `
+			-A/01 - One.flac 3000
+			-A/02 - Two.flac 3000
+			A/MP3/01 - Hitotsu.mp3 900
+			A/MP3/02 - Futatsu.mp3 900
+			A/MP3/Versão 02/01 - One.mp3 1000
+			A/MP3/Versão 02/01 - Two.mp3 350`},
+		{"not all of one is there as FLAC", mp3, `
+			-A/01 - One.flac 3000
+			A/02 - Two.flac 3000
+			A/MP3/01 - One.mp3 900
+			A/MP3/03 - Mittsu.mp3 900
+			A/MP3/Versão 02/01 - One.mp3 1000
+			A/MP3/Versão 02/04 - Three.mp3 1000`},
 		{"another kind of file", mp3, `
 			A/01 - Theme.m4a 700
 			A/Versão 02/01 - Theme.mp3 1000`},
