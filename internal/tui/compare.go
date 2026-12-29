@@ -722,9 +722,11 @@ func (m *Model) toggleCompareRole(role muxRole, row *compareRow) {
 		c.role[role] = slices.Delete(c.role[role], at, at+1)
 		return
 	}
+	srcs := c.sources()
+	at := func(id string) int { return slices.IndexFunc(c.rows, func(r compareRow) bool { return r.id() == id }) }
 	stay := slices.DeleteFunc(c.role[role], func(o string) bool {
-		r := c.row(o)
-		return r == nil || !compare.Apart(r.src, row.src)
+		i := at(o)
+		return i < 0 || !compare.Apart(srcs, i, at(id))
 	})
 	c.role[role] = append(stay, id)
 }

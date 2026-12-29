@@ -44,18 +44,38 @@ func (m measured) alike(lasts float64) bool {
 		slices.ContainsFunc(m.res.Points, func(p avsync.Point) bool { return p.At > lasts/4 && p.At < lasts*3/4 })
 }
 
-// dropUnlike takes apart the specials that were taken for the same, as each side
-// has a single one, but don't sound so. It reports whether there were any.
+// dropUnlike takes apart what was guessed to be the same but doesn't sound so: the
+// specials, as each side has a single one, and the seasons, by most of their
+// episodes, as one of them may be cut differently. It reports whether there were
+// any.
 func (p *Plan) dropUnlike() bool {
 	var unlike []Match
+	seasons := make(map[*seasonGuess]int) // how many more episodes sound alike than not
 	for _, j := range p.Jobs {
 		for _, f := range j.pair.guessed {
-			if m, ok := j.synced[f]; ok && m.err == nil && !m.alike(j.info[j.pair.video].DurationSec) {
+			m, ok := j.synced[f]
+			if !ok || m.err != nil {
+				continue
+			}
+			alike := m.alike(j.info[j.pair.video].DurationSec)
+			switch g := guessedSeason(j.pair.video, f); {
+			case g != nil && alike:
+				seasons[g]++
+			case g != nil:
+				seasons[g]--
+			case !alike:
 				unlike = append(unlike, Match{j.ID(), f.id()})
 			}
 		}
 	}
-	if len(unlike) == 0 {
+	wrong := false
+	for g, more := range seasons {
+		if more < 0 {
+			g.notSo(slices.Concat(p.videos, p.sourceFiles()))
+			wrong = true
+		}
+	}
+	if len(unlike) == 0 && !wrong {
 		return false
 	}
 	p.audio.unlike = append(p.audio.unlike, unlike...)

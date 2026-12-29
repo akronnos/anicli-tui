@@ -256,7 +256,12 @@ func (p *Plan) build() {
 func (j *Job) build(opts Options, choice Choice) error {
 	j.notes, j.tracks, j.spec, j.cut = slices.Clone(j.pair.notes), nil, transfer.MuxSpec{}, ""
 	for _, f := range j.pair.guessed {
-		if m, ok := j.synced[f]; !ok || m.err != nil {
+		if m, ok := j.synced[f]; ok && m.err == nil {
+			continue
+		}
+		if g := guessedSeason(j.pair.video, f); g != nil {
+			j.note(i18n.F("%s goes with it only for looking like season %d, by its title or number of episodes: check that it is the same", f.name(), g.season))
+		} else {
 			j.note(i18n.F("%s goes with it only for being the one special of the source: check that it is the same", f.name()))
 		}
 	}

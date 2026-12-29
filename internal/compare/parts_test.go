@@ -289,7 +289,7 @@ func TestSourcesThatCompleteEachOther(t *testing.T) {
 		"seasons that number alike": {of("local:/a", 1, 1, "jpn", "", []int{0}, 24, "Show/[A] Show - {01-02}.mkv"), of("local:/a", 1, 1, "jpn", "", []int{1}, 24, "Sequel/[A] Show - {01-02}.mkv"), true},
 		"special of another site":   {days, of("nyaa:5", 1, 1, "jpn", "", nil, 24, "[Y] 91 Days - 13.mkv"), true},
 	} {
-		if Apart(c.a, c.b) != c.want || Apart(c.b, c.a) != c.want {
+		if Apart([]Source{c.a, c.b}, 0, 1) != c.want || Apart([]Source{c.b, c.a}, 0, 1) != c.want {
 			t.Errorf("%s: apart isn't %v", what, c.want)
 		}
 	}
@@ -397,8 +397,51 @@ func TestVideoOfSourcesThatCompleteEachOther(t *testing.T) {
 		"the same, loose":    {of("nyaa:8", 1, 1, "", "", "[L] Show - 05.mkv"), of("nyaa:9", 1, 1, "", "", "[M] Show - 05.mkv"), false},
 		"openings of each":   {of("nyaa:8", 1, 1, "", "", "[L] Show - {01-03}.mkv", "[L] Show - NCOP1.mkv"), of("nyaa:9", 1, 1, "", "", "[L] Show - {04-06}.mkv", "[L] Show - NCOP1.mkv"), true},
 	} {
-		if Apart(c.a, c.b) != c.want || Apart(c.b, c.a) != c.want {
+		if Apart([]Source{c.a, c.b}, 0, 1) != c.want || Apart([]Source{c.b, c.a}, 0, 1) != c.want {
 			t.Errorf("%s: apart isn't %v", what, c.want)
 		}
+	}
+}
+
+// The user's case, "Dr. Stone": the subtitles are in a release of both seasons, the
+// best video is in one torrent for each, and the second doesn't say that it is.
+func TestVideoOfTwoSeasons(t *testing.T) {
+	of := func(target string, total int, subs string, names ...string) Source {
+		s := src(1080, total/4, total, "jpn eng", subs)
+		s.Target, s.Info.DurationSec, s.Files = target, 24*60, listing(names...)
+		s.Videos, s.Episodes = len(s.Files), len(regular(s.parsed().clips))
+		return s
+	}
+	judas := of("nyaa:1655039", 84, "eng por", "[Judas] Dr. Stone S1/[Judas] Dr. Stone - S01E{01-24}.mkv", "[Judas] Dr. Stone S1/Extras/[Judas] Dr. Stone - S01 NCED 01.mkv", "[Judas] Dr. Stone S2/[Judas] Dr. Stone - S02E{01-11}.mkv")
+	fle := of("tosho:525802", 93, "eng", "Dr.STONE.S01E{01-24}.1080p.BluRay.Opus2.0.x265-FLE.mkv", "Extras/Dr.STONE.S01NCED1.1080p.BluRay.Opus2.0.x265-FLE.mkv")
+	sam := of("nyaa:1634504", 93, "eng", "[sam] Dr. STONE - Stone Wars - {01-11} [BD 1080p FLAC] [610F31C0].mkv", "Extras/[sam] Dr. STONE - Stone Wars - NCED [BD 1080p FLAC] [4F953F26].mkv")
+
+	for _, c := range []struct {
+		what string
+		in   []Source
+		want Pick
+	}{
+		{"as compared", []Source{judas, fle, sam}, Pick{Video: 1, MoreVideo: []int{2}, Audio: -1, Subs: 0}},
+		{"in another order", []Source{sam, judas, fle}, Pick{Video: 2, MoreVideo: []int{0}, Audio: -1, Subs: 1}},
+		{"only the second", []Source{judas, sam}, Pick{Video: 1, Audio: -1, Subs: 0}},
+		{"nothing tells the seasons", []Source{of("nyaa:2", 84, "por", "[P] Dr. Stone - S01E{01-24}.mkv"), fle, sam}, Pick{Video: 1, Audio: -1, Subs: 0}},
+	} {
+		if got := Suggest(c.in); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: suggests %+v, want %+v", c.what, got, c.want)
+		}
+	}
+	if c := judas.Covers(fle, sam); len(c) != 35 || c.Count() != 35 {
+		t.Errorf("subtitles for %d of %d", c.Count(), len(c))
+	}
+	failed := judas
+	failed.Err = "x"
+	if all := []Source{judas, fle, sam}; !Apart(all, 1, 2) || !Apart(all, 2, 1) || Apart(all, 0, 2) || Apart([]Source{fle, sam}, 0, 1) || Apart([]Source{failed, fle, sam}, 1, 2) {
+		t.Error("what the third source tells of the two isn't used, or it is without it")
+	}
+	// The other way round: the subtitles are in two, and one has the video of both.
+	first, second := of("nyaa:5", 70, "por", "[Erai] Dr. Stone - {01-24}.mkv"), of("nyaa:6", 71, "por", "[Erai] Dr. Stone - Stone Wars - {01-11}.mkv")
+	best := of("nyaa:7", 95, "eng", "[B] Dr. STONE - S01E{01-24}.mkv", "[B] Dr. STONE - S02E{01-11}.mkv")
+	if got, want := Suggest([]Source{best, first, second}), (Pick{Video: 0, Audio: -1, Subs: 1, MoreSubs: []int{2}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("subtitles of two: %+v, want %+v", got, want)
 	}
 }

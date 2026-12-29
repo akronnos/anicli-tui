@@ -323,10 +323,11 @@ func pictures(sources []Source, group []int) (best int, videos []int) {
 		}
 	}
 	slices.SortStableFunc(others, better)
+	told := settled(sources)
 	for at, i := range others {
 		// A better one may have its episodes and not be taken, for having others
 		// that are better elsewhere: then these are as good as they get there.
-		if !slices.ContainsFunc(append([]int{best}, others[:at]...), func(j int) bool { return !disjoint(sources[i], sources[j]) }) {
+		if !slices.ContainsFunc(append([]int{best}, others[:at]...), func(j int) bool { return !disjoint(told[i], told[j]) }) {
 			videos = append(videos, i)
 		}
 	}
@@ -474,12 +475,38 @@ func (s Source) coversEach(videos []Source) []Cover {
 	return out
 }
 
-// Apart reports whether two sources are known to have no episode in common, so
-// that one can complete the other.
-func Apart(a, b Source) bool { return !sameSeason(a, b) || disjoint(a, b) }
+// settled are the sources with the seasons of those that state none, where another
+// of them tells: "Stone Wars", next to a release of the first and the second.
+func settled(sources []Source) []Source {
+	out := slices.Clone(sources)
+	for i, s := range sources {
+		if !s.OK() || len(s.Files) == 0 {
+			continue
+		}
+		p := s.parsed()
+		for j, o := range sources {
+			if j == i || !o.OK() || len(o.Files) == 0 {
+				continue
+			}
+			if names, told := p.names.SeasonsBy(o.parsed().names); told {
+				p.names = names
+				break
+			}
+		}
+		out[i].read = &p
+	}
+	return out
+}
 
-// disjoint is Apart by the names of the files alone, openings and such aside. Two
-// seasons that both begin with 1 may not look it.
+// Apart reports whether sources[i] and sources[j] are known to have no episode in
+// common, so that one can complete the other. The rest may tell.
+func Apart(sources []Source, i, j int) bool {
+	told := settled(sources)
+	return !sameSeason(told[i], told[j]) || disjoint(told[i], told[j])
+}
+
+// disjoint is Apart by the names of the files of the two alone, openings and such
+// aside. Two seasons that both begin with 1 may not look it.
 func disjoint(a, b Source) bool {
 	if len(a.Files) == 0 || len(b.Files) == 0 {
 		return false

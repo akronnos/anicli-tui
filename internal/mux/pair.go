@@ -21,6 +21,9 @@ type file struct {
 	key  epKey
 	show string // the anime that its name says it is of: showIn
 
+	guess *seasonGuess // its season, when only the other side tells it (seasonof.go)
+	isnt  int          // the season that it was taken for, until its audio was compared
+
 	standalone bool   // a bare subtitle or audio file: its name gives the language
 	nameLang   string // language in its name
 
@@ -53,7 +56,7 @@ type pair struct {
 	subs  []sourced
 	notes []string
 
-	guessed []*file // the only special of each side: see lone
+	guessed []*file // the only special of each side (see lone), or of a season that was guessed
 }
 
 // sourced is a file and which source of its role it came from, from 1 on.
@@ -103,16 +106,8 @@ func NamesOf(items []player.Item) Names {
 // Has tells which of the videos the files of a source have the episode of, by
 // their names, as Prepare matches them.
 func Has(videos, from Names) []bool {
-	files := func(n Names) []*file {
-		n = slices.Clone(n) // matching changes them
-		out := make([]*file, len(n))
-		for i := range n {
-			out[i] = &n[i]
-		}
-		return out
-	}
-	vs := files(videos)
-	pairs, _ := pairFiles(vs, role{sources: []source{{files: files(from)}}}, role{})
+	vs := slices.Clone(videos).files() // matching changes them
+	pairs, _ := pairFiles(vs, role{sources: []source{{files: slices.Clone(from).files()}}}, role{})
 	out := make([]bool, len(vs))
 	for i, v := range vs {
 		out[i] = slices.ContainsFunc(pairs, func(p pair) bool { return p.video == v })
@@ -126,6 +121,9 @@ func Has(videos, from Names) []bool {
 // reported instead of guessed. What was given by hand goes first.
 func pairFiles(videos []*file, audio, subs role, matches ...Match) (pairs []pair, unpaired []Unpaired) {
 	given := byHand(matches)
+	files := slices.Concat(audio.files(), subs.files())
+	tellSeasons(videos, files)
+	tellSeasons(files, videos) // by what they were just told, too
 	markFirstSeason(videos)
 	for _, r := range []role{audio, subs} {
 		for _, s := range r.sources {
@@ -205,6 +203,11 @@ func (r role) match(v *file, videos []*file, given hand) (got []sourced, guessed
 			files = []*file{named[i]}
 		case numbered || len(videos) == 1:
 			files, note, reason = rest.match(v, videos, r)
+			for _, f := range files {
+				if guessedSeason(v, f) != nil {
+					guessed = append(guessed, f)
+				}
+			}
 		}
 		if reason != "" {
 			return nil, nil, nil, reason
@@ -241,6 +244,9 @@ func (r role) match(v *file, videos []*file, given hand) (got []sourced, guessed
 		if !numbered && v.key.season == 0 {
 			reason = i18n.F("no source of %s matches", r.name)
 		}
+		if name, season := r.mistaken(v); name != "" {
+			reason = i18n.F("%s looked like season %d, but its audio is different: match them by hand if they are the same", name, season)
+		}
 		if unlike != nil {
 			reason = i18n.F("%s is the only special of the source, but its audio is different: match them by hand if they are the same", unlike.name())
 		}
@@ -250,6 +256,20 @@ func (r role) match(v *file, videos []*file, given hand) (got []sourced, guessed
 		return nil, nil, nil, reason
 	}
 	return got, guessed, notes, ""
+}
+
+// mistaken is the file that v would go with, or v itself, if it were of the
+// season that it was taken for before the audio was compared.
+func (r role) mistaken(v *file) (name string, season int) {
+	if v.isnt > 0 {
+		return v.name(), v.isnt
+	}
+	for _, f := range r.files() {
+		if f.isnt > 0 && f.isnt == v.key.season && f.key.ep == v.key.ep && f.key.kind == v.key.kind {
+			return f.name(), f.isnt
+		}
+	}
+	return "", 0
 }
 
 // overlap reports whether some episode is in both sources.

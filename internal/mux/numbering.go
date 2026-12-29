@@ -41,6 +41,7 @@ func markFirstSeason(files []*file) {
 	lowest, unstated := 0, false
 	for _, f := range telling(files) {
 		switch s := f.key.season; {
+		case f.isnt > 0: // it may be of any other
 		case s == 0:
 			unstated = true
 		case lowest == 0 || s < lowest:
@@ -51,7 +52,7 @@ func markFirstSeason(files []*file) {
 		return
 	}
 	for _, f := range files {
-		if f.key.season == 0 {
+		if f.key.season == 0 && f.isnt == 0 {
 			f.key.season = 1
 		}
 	}

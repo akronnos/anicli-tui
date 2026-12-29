@@ -27,6 +27,7 @@ Suggested next: **78** and **123**, both small, then **99**.
 - **99 · Choose a release when sending or downloading.** `s` and `d` on a folder with several releases of each season take them all. The list that **Compare sources** has could ask which.
 - **95 · Mark damaged containers in the lists.** A container that a check found cut or damaged shows it only in the **2nd copy** section and in `anicli backup`, not in `6 Remote`.
 - **97 · A move keeps what was checked.** After a move, the container counts as never checked at its new place.
+- **136 · Releases of several seasons in the backup.** A release that has its seasons in folders inside its own (`Dr. Stone (Seasons 1-2)/Dr. Stone S1`) isn't recognised: the backup window shows it with `?`, and a merge doesn't take the place of its episodes.
 - **83 · Languages in the backup window.** The start of an episode that Upgrades reads also tells its audio and subtitle languages, so `D` could list the seasons without Portuguese subtitles.
 - **81 · "Mine is fine" in Upgrades.** A key to stop listing a season.
 
@@ -63,6 +64,7 @@ Suggested next: **78** and **123**, both small, then **99**.
 - **28 · Remember comparisons.** Keep what was read of each source, so that opening `F` again is instant.
 - **100 · Show the matches of a merge sooner.** The check measures the sync of every episode before it shows any, which takes minutes for a long season in the cloud.
 - **120 · An OVA of another length.** Compare sources takes an OVA in a torrent of its own for another edition when it is much shorter or longer than the episodes, and doesn't suggest it. Marking it with `v` works.
+- **135 · Video of only one season of a release.** In Compare sources, when the best video is of the second season and the first is only in releases of both, the suggested merge has just the second. It could take the first from one of those, without its second.
 - **98 · A single long episode.** When the only source is one loose episode of double length, the other releases still look like another edition.
 
 ## Awaited releases
@@ -169,3 +171,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **124** a merge takes the place of the old episodes also when a release is named with dots (`Elfen.Lied.S01E05…`) or is made from a copy on another remote, and Upgrades no longer lists what was upgraded that way
 - **126** a merge says which other containers still have the old version, and `Enter` on it offers to delete those that have nothing else; `anicli remote delete`
 - **130** Compare sources: open a release to see its files, and inspect one before choosing it
+- **133** Compare sources and `mux`: a release that doesn't say which season it is (`Dr. STONE - Stone Wars`) is told by the other sources, and the video of a merge comes from a torrent for each season
