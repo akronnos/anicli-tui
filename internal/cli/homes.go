@@ -17,11 +17,13 @@ import (
 // already, under another name. It goes by what was read of the backup and of the
 // catalog before, whatever its age.
 func homes(ctx context.Context) archive.HomesOf {
-	return backup.HomesAmong(backup.Known, func() []catalog.Entry {
-		cat, _ := catalog.LoadCache(0)
-		cloud, _ := catalog.FetchCloudFolders(ctx, false, nil)
-		return catalog.MergeEntries(cat, cloud)
-	})
+	return backup.HomesAmong(backup.Known, func() []catalog.Entry { return knownAnime(ctx) })
+}
+
+func knownAnime(ctx context.Context) []catalog.Entry {
+	cat, _ := catalog.LoadCache(0)
+	cloud, _ := catalog.FetchCloudFolders(ctx, false, nil)
+	return catalog.MergeEntries(cat, cloud)
 }
 
 // tellHomes is an OnNew that says which ones have the anime of what targets bring.

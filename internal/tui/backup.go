@@ -853,7 +853,7 @@ func (m *Model) handleBackupFolders(msg msgBackupFolders) tea.Cmd {
 	if msg.key == "F" {
 		cmd = m.openCompare(msg.targets)
 	} else {
-		cmd, _ = m.dispatchTargetAction(msg.key, msg.targets, false, false)
+		cmd, _ = m.dispatchTargetAction(msg.key, msg.targets, !one, false)
 	}
 	if c := b.rep.Home(msg.anime[0]); msg.key == "s" && one && c != nil {
 		// Next to what there is of it, whatever the container is called.

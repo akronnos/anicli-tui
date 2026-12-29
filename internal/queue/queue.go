@@ -62,6 +62,7 @@ type Job struct {
 	Container    string           `json:"container,omitempty"`
 	IfExists     archive.IfExists `json:"if_exists,omitempty"`
 	StageFirst   bool             `json:"stage_first,omitempty"`
+	Batch        string           `json:"batch,omitempty"` // see transfer.StreamOptions.Batch
 
 	// A restore's: Targets[0] is the container.
 	Name   string   `json:"name,omitempty"`

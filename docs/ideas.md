@@ -6,15 +6,15 @@ What aniCLI could still get. In Claude Code, `/next 90` starts on one of these a
 - What gets built moves to [Done](#done), and what was looked at and dropped to [Set aside](#set-aside), with the reason.
 - It goes to GitHub with the code: no names of remotes, accounts or people.
 
-Suggested next: **99**, then **121**.
+Suggested next: **78** and **123**, both small, then **99**.
 
 ## Backup and uploads
 
 - **121 · Make one container of two.** An anime may be in two containers with different names, from before the upload window offered the one that is there. `J` joins only the parts of one: it could take the other in, and say what both have.
-- **122 · One container per item for what is marked.** Only the upload of a list has that choice. Two anime marked in a tab go into a single container.
 - **113 · Uploads that keep the new folders.** After a folder of a container was renamed, new episodes sent from the cloud still go to the folder with the old name. They could follow the others.
 - **114 · Don't send again what was deleted.** An upload of the whole anime brings back what was deleted inside its container. The upload window could say so, and offer to leave it out.
-- **78 · Name the new containers.** With several containers, the upload window only counts the new ones; it should say which they are.
+- **78 · Name the new containers.** With several containers, the upload window only counts the new ones; it should say which they are. It matters more now that marked anime go apart by themselves.
+- **123 · Name the container after the anime.** When everything is of one anime, or goes into one container, its name may still be that of a folder: two episodes marked in `Season 1` on the disk make `Season_1.tar.enc`, and the same anime from both clouds may make `anitsu-archive.tar.enc`.
 - **3 · `--dry-run` for `download` and `stream`.** Only `mux` and the sync have it. For uploads it is small, as `queue.PreviewUploads` already knows what would be sent.
 - **49 · Free space in the upload window.** Always show how much the remote has free, and not only whether the upload fits.
 - **19 · `--stage-first` skips what is there.** Files of a torrent that the container already has are downloaded first and only then compared.
@@ -159,3 +159,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **116** two MP3 versions with nothing in common in their names are told to be the same by the FLACs of the album
 - **117** a merge that is sent to a container that is there takes the place of the old versions of its episodes, and of nothing else; it can be undone
 - **119** Compare sources: the video of a merge comes from two torrents, one with the episodes and one with the OVA, and an OVA goes with the one that another release calls `10.5`
+- **122** what is marked of several anime goes to one container for each, with its seasons and episodes together; the same for lists, where "replace" kept only the last season and "skip" left it out

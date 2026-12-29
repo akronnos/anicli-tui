@@ -38,6 +38,7 @@ How each feature works, with all the commands and keys. The [README](../README.m
   - **Complete a backup without sending it all again**: if the container already exists on Drive, only what is missing is sent, in a file next to it (`No_Game_No_Life.part2.tar.enc`), and nothing that was there is touched. Listing, peeking, playing and restoring treat the parts as one container. `--if-exists replace` replaces everything, `--if-exists skip` skips it, and `J` [joins the parts](#joining-into-a-single-file) into a single file (see [Containers in parts](#containers-in-parts)).
   - **Tidy a container without sending it again**: files and folders inside it get other names and places, or go away, in a few seconds, and it can be undone (see [Moving and deleting inside a container](#moving-and-deleting-inside-a-container)).
   - **See what an upload will do before it starts**: the upload window (`s`) says whether the container exists and on which remote, how many files go and how much that is, and what is lost by replacing it (see [Before sending](#before-sending)). If the anime is in a container with another name, it [offers that one](#there-under-another-name).
+  - **Several anime at once**: what you mark in the tabs goes to one container for each anime, with all that you marked of it (see [Several anime at once](#several-anime-at-once)).
   - **Checked on arrival**: the MD5 of each upload is compared with that of what Google Drive received. What arrives damaged is deleted and sent again by itself. [How it works](#checked-uploads).
 - **Watch in external players (`anicli play` / `P` key)**:
   - A local HTTP server with a random token in its URLs, **seeking (HTTP Range)** and an **M3U playlist** serves videos from **every source** — Anitsu Cloud, World Cloud, local files, `rclone` remotes, entries of `.tar.enc` containers (AES decrypted on demand, with instant seeking) and Nyaa torrents (downloaded on demand, first the stretch that the player asks for) — to **mpv, VLC, IINA, Celluloid, MX Player, mpv-android, Just Player** and others.
@@ -316,7 +317,7 @@ ANICLI_PASSWORD="your-password" ./anicli stream "Animes/Letra R/Re-Zero"
 ./anicli list create queue "Animes/Letra R/Re-Zero" "Animes/0-9/86 Eighty-Six"
 ./anicli download --list queue
 ./anicli stream --list queue             # 1 combined container
-./anicli stream --list queue --per-entry # 1 container per item of the list
+./anicli stream --list queue --per-entry # 1 container per anime of the list
 
 # Get covers only (Anitsu, World Cloud, Nyaa, local or remote .tar.enc / rclone)
 ./anicli covers --list queue
@@ -360,6 +361,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `m` | Edit the MAL entry, or move/rename the destination (`=>`) in the Selection (`Tab`/`↑↓` suggests) |
 | `a`/`p`/`C`/`h`/`x`/`t` *(MAL)* | Filter the MAL list (Watching, Planned, Completed, On hold, Dropped, All) · `S` sorts · `E` exports |
 | `d` / `s` / `S` / `v` / `w` | Download (opens the cover/OST/FFmpeg options) / `.tar.enc` stream (`S` options) / get just the covers, those of the [OST's albums](#cover-of-each-album) too / save a list |
+| `s` / `S` *(Lists)* | Send the list to one container / to [one for each anime](#several-anime-at-once) |
 | `Y` / `y` *(Lists/Login)* | Encrypted sync of the app (lists, settings, sessions, what you watched and the awaited releases, through rclone) |
 | `W` *(Login)* / `Enter` | Enter World Cloud (public, no login) / sign in with Discord OAuth |
 | `o` *(Remote)* | Remotes of the backup: see the free space, add, remove, choose the default one and open the [trash](#trash) (`e`), to restore or empty it |
@@ -677,12 +679,32 @@ size
 ```
 
 - "New container" where you expected one that exists is usually another name: the window [offers the one that has the anime](#there-under-another-name), or you can fix what you typed before sending.
-- The text follows your choices: the container's name, destination, password, OST, re-encode, one container per item and `If it exists`. With "replace", it says how many files are only there and will be lost; with "skip", how many are missing.
+- The text follows your choices: the container's name, destination, password, OST, re-encode, [one container per anime](#several-anime-at-once) and `If it exists`. With "replace", it says how many files are only there and will be lost; with "skip", how many are missing.
 - It also says if the container doesn't open with the password, and if what is missing doesn't fit on the remote.
 - There is no need to wait: `Enter` starts the upload at any moment, and it checks everything again on its own.
 - Covers aren't counted. With a re-encode, the size is the most it can be ("up to"), as it is only known afterwards.
 - On small screens the text gets shorter so that the options fit; on the window's last option it shows whole.
 - Nothing is downloaded for this, just the lists of files. A magnet link that aniCLI never opened needs someone in the torrent to tell what it has.
+
+### Several anime at once
+
+When what you send is of more than one anime, the upload window has a choice at its end:
+
+```
+[✓] One container per anime (3)
+
+3 containers: 2 new and 1 that exists already
+All 40 files go, 52.1 GiB
+```
+
+- **What is of one anime goes together**: its seasons, episodes and films, and what comes from different places: Anitsu, World Cloud, torrents, the disk and other containers.
+- **All in one**: `Space` on that line, or two taps, puts everything in a single container. So does typing a name for the container, as a name is only for one.
+- **What it starts with**: one per anime for what you marked in the tabs and in `D`. In `5 Lists`, `s` starts with all in one and `S` with one per anime. After you change the layout of what is marked, it starts with all in one, as that layout is of a single container. So does what you pick while comparing sources, in the awaited releases and inside a torrent.
+- **How it knows**: by the folders and names, and by the catalog when they are written in different ways. For a torrent, it is the name of the release: if that isn't known yet, two of the same anime are put together as soon as the window has looked them up.
+- **What doesn't tell its anime**, such as a folder called `Extras`, goes with the others if they are all of one anime, or else by itself.
+- **The name of each container** is that of the anime's folder. When what goes in it has no folder with that name, as loose episodes or `Movie`, it gets the name of the anime anyway.
+- **"Replace" and "skip"** are only about what was there before the upload: if two of the uploads that you started together turn out to go to one container, the second adds to it.
+- **In the CLI**: `stream --per-entry` does the same, and `mal stream` makes one per anime unless `--per-entry=false`. `upload --per-entry` makes one for each argument, whatever it is of.
 
 ### There under another name
 
@@ -698,7 +720,7 @@ Ctrl+T Send there
 ```
 
 - **In the upload window (`s`)**: `Ctrl+T`, or a tap on that line, fills in the name of that container, and its remote if need be, and shows what the upload does there. Again, it goes to the next container that has the anime, if there is one, and then back to what was there before. Nothing changes until you press it.
-- **With one container per item**, it says how many of the new ones the backup has already, and `Ctrl+T` sends all of those to where they are.
+- **With [one container per anime](#several-anime-at-once)**, it says how many of the new ones the backup has already, and `Ctrl+T` sends all of those to where they are.
 - **In a merge that is sent (`M`)**: "Check the matches" says the same, and `c` goes there. The episodes then [take the place of the old ones](#merges-that-upgrade), which can't happen in a container of their own. What you marked stays, and nothing is read again but the container. If the episodes come from a container, that one is the first to be offered.
 - **In the CLI**: `stream`, `upload`, `mal stream`, `nyaa stream`, `tosho stream` and `mux stream` (with `--dry-run` too) say in which container the anime is, as they are about to make a new one, and which `--container` (and `--remote`) sends it there. They don't stop for it.
 - **Which comes first**: the containers with the same season or film, then those with no other anime, then those with the most videos.

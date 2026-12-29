@@ -38,14 +38,18 @@ func sortHomes(cs []Container, entries func() []catalog.Entry) *homes {
 	if len(h.cs) == 0 {
 		return h
 	}
-	// The World Cloud has a folder for each season, which would be an anime of
-	// its own.
-	h.entries = slices.DeleteFunc(slices.Clone(entries()), func(e catalog.Entry) bool { return paths.IsWorldsubTarget(e.Folder()) })
+	h.entries = withoutSeasons(entries())
 	h.by = byName(h.entries)
 	for _, c := range h.cs {
 		h.anime = append(h.anime, h.animeOf(c))
 	}
 	return h
+}
+
+// withoutSeasons leaves out those of the World Cloud, which has a folder for each
+// season: it would be an anime of its own.
+func withoutSeasons(entries []catalog.Entry) []catalog.Entry {
+	return slices.DeleteFunc(slices.Clone(entries), func(e catalog.Entry) bool { return paths.IsWorldsubTarget(e.Folder()) })
 }
 
 // reListed matches the number that the World Cloud gives the folders of one

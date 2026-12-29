@@ -477,3 +477,51 @@ func TestStreamMixedReadsAContainerInParts(t *testing.T) {
 		t.Errorf("the copy holds %q", got)
 	}
 }
+
+// Uploads that are started together may go to one container: what one of them sent
+// isn't replaced or skipped by the next, while what was there before is.
+func TestUploadsOfOneBatchAddToEachOther(t *testing.T) {
+	for _, tc := range []struct {
+		answer archive.IfExists
+		before bool
+		want   []string // of the files that are there at the end
+	}{
+		{archive.IfExistsReplace, true, []string{"ep01.mkv", "ep02.mkv"}},
+		{archive.IfExistsReplace, false, []string{"ep01.mkv", "ep02.mkv"}},
+		{archive.IfExistsSkip, true, []string{"old.mkv"}},
+		{archive.IfExistsSkip, false, []string{"ep01.mkv", "ep02.mkv"}},
+	} {
+		r := newPartsRemote(t, "")
+		has := func() (out []string) {
+			for _, e := range r.peek(t).Entries {
+				if !e.IsDir {
+					out = append(out, strings.TrimPrefix(e.Path, "Show/"))
+				}
+			}
+			slices.Sort(out)
+			return out
+		}
+		if tc.before {
+			r.mustUpload(t, map[string]string{"old.mkv": "old"}, archive.IfExistsAdd)
+		}
+		r.opts.Batch = t.Name() + r.dir
+		r.mustUpload(t, map[string]string{"ep01.mkv": "one"}, tc.answer)
+		r.mustUpload(t, map[string]string{"ep02.mkv": "two"}, tc.answer)
+		if got := has(); !slices.Equal(got, tc.want) {
+			t.Errorf("%s, with one before: %v, leaves %q, want %q", tc.answer, tc.before, got, tc.want)
+		}
+		// Another batch, or an upload by itself, goes by the answer.
+		for _, batch := range []string{r.opts.Batch + "x", ""} {
+			r.opts.Batch = batch
+			was := has()
+			r.mustUpload(t, map[string]string{"ep03.mkv": "three"}, tc.answer)
+			want := []string{"ep03.mkv"}
+			if tc.answer == archive.IfExistsSkip {
+				want = was
+			}
+			if got := has(); !slices.Equal(got, want) {
+				t.Errorf("%s, batch %q: leaves %q, want %q", tc.answer, batch, got, want)
+			}
+		}
+	}
+}

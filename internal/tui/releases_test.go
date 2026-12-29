@@ -13,6 +13,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"anicli-tui/internal/backup"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/compare"
 	"anicli-tui/internal/mal"
@@ -423,7 +424,7 @@ func TestTorrentsAreTransferredByName(t *testing.T) {
 	target := r.dlTargets[0]
 	r.startDownloadJobWithOpts([]string{target}, t.TempDir(), "", false, false, transfer.ReencodeOptions{}, false)
 	r.startDownloadJobWithOpts([]string{target + "|ep01.mkv"}, t.TempDir(), "", false, false, transfer.ReencodeOptions{}, false)
-	r.startStreamJobWithOpts([]string{target}, "bk:Animes", "", "secret", false, false, false, transfer.ReencodeOptions{})
+	r.startStreamJobWithOpts([]backup.Batch{{Targets: []string{target}}}, "bk:Animes", "secret", false, false, transfer.ReencodeOptions{})
 	want := map[string]bool{"↓ " + relBD: true, "↓ ep01.mkv": true, "↑ Stream " + relBD: true}
 	for _, j := range r.jobs {
 		if !want[j.Label] {

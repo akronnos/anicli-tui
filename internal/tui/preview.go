@@ -128,8 +128,7 @@ func (m *Model) previewJobs() []queue.Job {
 	if remote == "" || len(m.streamTargets) == 0 {
 		return nil
 	}
-	jobs := m.streamJobs(m.streamTargets, remote, strings.TrimSpace(m.streamContainerIn.Value()),
-		m.streamCovers, m.streamOST, m.streamPerEntry, m.streamReencoding())
+	jobs := m.streamJobs(m.streamInto(), remote, m.streamCovers, m.streamOST, m.streamReencoding())
 	for i := range jobs {
 		jobs[i].RemoteChosen, jobs[i].IfExists, jobs[i].StageFirst = chosen, "", false
 	}
@@ -160,7 +159,10 @@ func (m *Model) lookAhead() tea.Cmd {
 func (m *Model) onPreview(msg msgPreview) {
 	if msg.seq == m.preview.seq {
 		m.preview.seen, m.preview.err = msg.seen, msg.err
-		m.seeHomes(msg.seen)
+		if msg.seen != nil {
+			m.seeHomes(msg.seen)
+			m.joinBatches(msg.seen)
+		}
 	}
 }
 

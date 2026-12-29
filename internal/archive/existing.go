@@ -315,6 +315,9 @@ func upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 		container.RemotePath = container.Place()
 		tracker.Warn(i18n.F("%s wasn't there any more: %s took its place", container.Name, part))
 	}
+	if container != nil {
+		ifExists = afterOthers(opts.Batch, container.RemotePath, ifExists)
+	}
 	target, replaces := UploadTarget(plan, container, ifExists, opts)
 	on, ok := driveOf(ctx, target, opts.RcloneBin, opts.RcloneFlags)
 	opts.TellsMD5 = ok && !on.wrapped
@@ -339,7 +342,11 @@ func upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 		if err := checkRoom(); err != nil {
 			return fail(err)
 		}
-		return transfer.StreamToRemote(ctx, client, plan, opts)
+		res, err := transfer.StreamToRemote(ctx, client, plan, opts)
+		if err == nil {
+			tellOthers(opts.Batch, res.RemoteTarget)
+		}
+		return res, err
 	}
 	opts.Target = target
 
@@ -355,6 +362,7 @@ func upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 		if err != nil {
 			return res, err
 		}
+		tellOthers(opts.Batch, opts.Target)
 		for _, part := range append([]RemoteEntry{*container}, container.Parts...) {
 			if part.RemotePath == opts.Target {
 				continue

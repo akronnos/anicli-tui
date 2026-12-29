@@ -1,0 +1,101 @@
+package tui
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"slices"
+	"strings"
+
+	"anicli-tui/internal/backup"
+	"anicli-tui/internal/i18n"
+	"anicli-tui/internal/paths"
+	"anicli-tui/internal/queue"
+)
+
+// What the upload window sends may be of several anime. Each then goes to a
+// container of its own, with all that was chosen of it, or everything goes to one:
+// that is a choice of the window, and a name typed for the container is one too.
+
+// sortStream finds out which anime the upload window is about.
+func (m *Model) sortStream() {
+	m.streamBatches = backup.Apart(m.streamTargets, m.backupEntries(), func(t string) string {
+		title, _, _ := strings.Cut(m.nyaaTitleCache[t], " › ") // "release › file"
+		return title
+	})
+}
+
+// severalAnime reports whether there is a choice.
+func (m *Model) severalAnime() bool { return len(m.streamBatches) > 1 }
+
+// severalUploads reports whether the upload window makes a container for each anime.
+func (m *Model) severalUploads() bool {
+	return m.streamApart && m.severalAnime() && strings.TrimSpace(m.streamContainerIn.Value()) == ""
+}
+
+// toggleApart changes the choice. A name is only for one container.
+func (m *Model) toggleApart() {
+	if m.streamApart = !m.severalUploads(); m.streamApart {
+		m.streamContainerIn.SetValue("")
+	}
+}
+
+func (m *Model) apartRow() string {
+	if m.severalUploads() {
+		return i18n.F("[✓] One container per anime (%d)", len(m.streamBatches))
+	}
+	return i18n.T("[ ] All in one (1 .tar.enc)")
+}
+
+func (m *Model) containerLabel() string {
+	if m.severalUploads() {
+		return i18n.T("Container (empty: 1 per anime):")
+	}
+	return i18n.T("Container (optional):")
+}
+
+// streamInto is what goes to each container that the upload window makes.
+func (m *Model) streamInto() []backup.Batch {
+	if m.severalUploads() {
+		return m.streamBatches
+	}
+	return []backup.Batch{{Targets: m.streamTargets, Container: strings.TrimSpace(m.streamContainerIn.Value())}}
+}
+
+// newBatch is a name for the uploads that are started now: see queue.Job.Batch.
+func newBatch() string {
+	var id [6]byte
+	_, _ = rand.Read(id[:])
+	return hex.EncodeToString(id[:])
+}
+
+// joinBatches puts together what turned out to go to one container, as two torrents
+// may when nobody knows yet what they are called. The next look is at that.
+func (m *Model) joinBatches(seen *queue.Preview) {
+	if !m.severalUploads() || m.preview.toEach { // then an anime may go to one of several
+		return
+	}
+	at := make(map[string]int)
+	for _, u := range seen.Uploads {
+		i := slices.IndexFunc(m.streamBatches, func(b backup.Batch) bool { return slices.Equal(b.Targets, u.Of) })
+		if i < 0 {
+			return // they were sorted again since
+		}
+		first, there := at[u.Place]
+		if !there {
+			at[u.Place] = i
+			continue
+		}
+		if slices.ContainsFunc(append(slices.Clone(u.Of), m.streamBatches[first].Targets...), func(t string) bool { return paths.ParseTarget(t).Kind == paths.TargetLocal }) {
+			continue // together they would be called after the folder that they share
+		}
+		to := &m.streamBatches[first]
+		to.Targets = append(slices.Clone(to.Targets), u.Of...)
+		m.streamBatches[i].Targets = nil
+		m.preview.atOnce = true
+	}
+	_, row, _, _ := m.streamExtraFocusIndices()
+	m.streamBatches = slices.DeleteFunc(m.streamBatches, func(b backup.Batch) bool { return len(b.Targets) == 0 })
+	if !m.severalAnime() && m.streamFocus >= row { // the row of the choice is gone
+		m.streamFocus--
+	}
+}

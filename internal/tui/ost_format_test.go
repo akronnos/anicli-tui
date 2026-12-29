@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/backup"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/i18n"
@@ -113,7 +114,7 @@ func TestTheFormatOfTheOST(t *testing.T) {
 			m.startDownloadJobWithOpts(show, t.TempDir(), "x", false, true, none, false)
 			m.startExtrasJob(show, false, true)
 			m.startRestoreJob("gdrive:Animes/Show.tar.enc", "Show", 0, t.TempDir(), "x", nil, nil, false, false, true, none, false)
-			for _, j := range m.streamJobs(show, "gdrive:Animes", "", false, true, false, none) {
+			for _, j := range m.streamJobs([]backup.Batch{{Targets: show}}, "gdrive:Animes", false, true, none) {
 				m.enqueueSaved(j, "x", "x", nil)
 			}
 			for _, tj := range m.jobs[:4] {

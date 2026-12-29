@@ -21,6 +21,7 @@ import (
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/auth"
+	"anicli-tui/internal/backup"
 	"anicli-tui/internal/bench"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/childproc"
@@ -1419,27 +1420,28 @@ func newStreamCmd() *cobra.Command {
 				catEntries = loadCombinedCatalogForTargets(ctx, targets, false)
 			}
 
-			// Decide batches: single combined container (default) or one per entry (--per-entry).
-			var batches [][]string
-			if perEntry && len(targets) > 1 {
-				for _, t := range targets {
-					batches = append(batches, []string{t})
-				}
-			} else {
-				batches = [][]string{targets}
+			// Decide batches: single combined container (default) or one per anime (--per-entry).
+			batches := []backup.Batch{{Targets: targets}}
+			if perEntry {
+				batches = apart(ctx, targets, settings)
 			}
 
 			of := homes(ctx)
-			for idx, batch := range batches {
+			for idx, b := range batches {
+				batch := b.Targets
 				if len(batches) > 1 {
-					i18n.Fprintf(os.Stderr, "\n[%d/%d] Preparing: %s\n", idx+1, len(batches), batch[0])
+					what := batch[0]
+					if len(batch) > 1 {
+						what = nonEmpty(b.Anime, what)
+					}
+					i18n.Fprintf(os.Stderr, "\n[%d/%d] Preparing: %s\n", idx+1, len(batches), what)
 				}
 
 				tgBatch := paths.PartitionAllTargets(batch)
 				localPart, remPart, nyaaPart := tgBatch.Locals, tgBatch.Remotes, tgBatch.Nyaas
 				cName := containerName
-				if perEntry && len(batches) > 1 {
-					cName = "" // each entry uses its own LCA dir name
+				if len(batches) > 1 {
+					cName = b.Container // or the name that its folders give
 				}
 
 				var res transfer.StreamResult
@@ -1468,6 +1470,7 @@ func newStreamCmd() *cobra.Command {
 							Reencode:       reenc,
 							Tracker:        tracker,
 							OnNew:          tellHomes(ctx, of, batch, len(batches) == 1, renderer.Say),
+							Batch:          togetherAs,
 						},
 						IfExists:       policy,
 						IncludeCovers:  includeCovers,
@@ -1529,6 +1532,7 @@ func newStreamCmd() *cobra.Command {
 						Reencode:       reenc,
 						Tracker:        tracker,
 						OnNew:          tellHomes(ctx, of, batch, len(batches) == 1, renderer.Say),
+						Batch:          togetherAs,
 					}, policy)
 					renderer.Finish(tracker.Snapshot())
 				}
@@ -1542,7 +1546,7 @@ func newStreamCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVarP(&listFile, "list", "l", "", i18n.T("File or name of a download list"))
-	cmd.Flags().BoolVar(&perEntry, "per-entry", false, i18n.T("Make a separate .tar.enc container for each item of the list"))
+	cmd.Flags().BoolVar(&perEntry, "per-entry", false, i18n.T("Make a separate .tar.enc container for each anime of the list"))
 	cmd.Flags().StringVarP(&containerName, "container", "n", "", i18n.T("Container name (default: the anime's name)"))
 	cmd.Flags().StringVarP(&remoteDir, "remote", "r", "", i18n.T("rclone destination (e.g. gdrive:Animes)"))
 	extras.register(cmd)
@@ -1673,6 +1677,7 @@ func newUploadCmd() *cobra.Command {
 							Reencode:       reenc,
 							Tracker:        tracker,
 							OnNew:          tellHomes(cmd.Context(), of, rawTargets, len(batches) == 1, renderer.Say),
+							Batch:          togetherAs,
 						},
 						IfExists: policy,
 					})
@@ -1708,6 +1713,7 @@ func newUploadCmd() *cobra.Command {
 						Reencode:       reenc,
 						Tracker:        tracker,
 						OnNew:          tellHomes(cmd.Context(), of, batch, len(batches) == 1, renderer.Say),
+						Batch:          togetherAs,
 					}, policy)
 					renderer.Finish(tracker.Snapshot())
 				}

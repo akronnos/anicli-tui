@@ -51,6 +51,11 @@ type StreamOptions struct {
 	// none by its name, and with which options. May be nil.
 	OnNew func(paths.Plan, StreamOptions)
 
+	// Batch is the same for the uploads that are started together, or "". What one
+	// of them sent isn't replaced or skipped by another that goes to the same
+	// container, but added to.
+	Batch string
+
 	// For an upload that is a step of something else.
 	Saying string                   // what it is, as the tracker shows it
 	Copy   func() io.Writer         // asked, each time that it is sent, for what gets it too

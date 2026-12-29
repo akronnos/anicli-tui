@@ -440,7 +440,7 @@ func (m *Model) handleSelectionModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "d", "D", "s", "v", "w", "P":
 		if len(items) > 0 {
 			originList := m.selOriginList
-			cmd, _ := m.dispatchTargetAction(key, items, false, true)
+			cmd, _ := m.dispatchTargetAction(key, items, true, true)
 			if key == "w" && originList != "" {
 				m.saveListIn.SetValue(originList)
 			}

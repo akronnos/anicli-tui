@@ -646,7 +646,7 @@ func (m *Model) handleMALKey(key string) (tea.Model, tea.Cmd) {
 	case "d", "s", "v", "w", "P":
 		targets := m.activeMALTargets()
 		if len(targets) > 0 {
-			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)
+			cmd, _ := m.dispatchTargetAction(key, targets, true, len(m.selected) > 0)
 			return m, cmd
 		}
 		if key == "w" {

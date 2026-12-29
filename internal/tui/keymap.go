@@ -167,7 +167,7 @@ func (m *Model) contextBinds() []keyBind {
 			kb("enter", "Enter", i18n.T("Load"), i18n.T("Load the list into the selection")),
 			kb("d", "d", i18n.T("Download"), i18n.T("Download the items of the list")),
 			kb("s", "s", "Stream", i18n.T("Stream (1 container for all)")),
-			kb("S", "S", i18n.T("Separ."), i18n.T("Stream (1 container per item)")),
+			kb("S", "S", i18n.T("Separ."), i18n.T("Stream (1 container per anime)")),
 			kb("P", "P", "", i18n.T("Watch the items of the list in the player")),
 			kb("n", "n", i18n.T("New##list"), i18n.T("New list from the selection")),
 			kb("x", "x", i18n.T("Delete##list"), i18n.T("Delete the list")),

@@ -417,7 +417,7 @@ func (m *Model) handleLocalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "U":
 		targets := m.activeLocalTargets()
 		if len(targets) > 0 {
-			cmd, _ := m.dispatchTargetAction("s", targets, false, len(m.selected) > 0)
+			cmd, _ := m.dispatchTargetAction("s", targets, true, len(m.selected) > 0)
 			return m, cmd
 		}
 	case "x", "delete":
@@ -429,7 +429,7 @@ func (m *Model) handleLocalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "d", "s", "v", "w":
 		targets := m.activeLocalTargets()
 		if len(targets) > 0 {
-			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)
+			cmd, _ := m.dispatchTargetAction(key, targets, true, len(m.selected) > 0)
 			return m, cmd
 		}
 	}

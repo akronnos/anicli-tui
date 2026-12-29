@@ -71,3 +71,33 @@ func TestPreviewUploads(t *testing.T) {
 		t.Errorf("given up: %+v, %v", p, err)
 	}
 }
+
+// Two uploads of one batch that go to one container: the second doesn't take the
+// place of the first.
+func TestJobsOfOneBatch(t *testing.T) {
+	if _, err := exec.LookPath("rclone"); err != nil {
+		t.Skip("rclone isn't available")
+	}
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	env := Env{Settings: config.Settings{RcloneBin: "rclone"}, Password: "x"}
+	for batch, want := range map[string]int{"one": 2, "": 1} {
+		remote := t.TempDir()
+		for _, f := range []string{"ep1.mkv", "ep2.mkv"} {
+			dir := filepath.Join(t.TempDir(), "Show")
+			if err := errors.Join(os.Mkdir(dir, 0o755), os.WriteFile(filepath.Join(dir, f), []byte(f), 0o644)); err != nil {
+				t.Fatal(err)
+			}
+			job := Job{Kind: Stream, Targets: []string{paths.FormatLocalTarget(dir)}, RemoteDir: remote, IfExists: archive.IfExistsReplace, Batch: batch}
+			if err := Run(t.Context(), job, env, transfer.NewTracker("t", nil)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		idx, err := archive.Peek(t.Context(), remote+"/Letra S/Show.tar.enc", archive.PeekOptions{Password: "x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if idx.TotalFiles != want {
+			t.Errorf("batch %q: %d files, want %d", batch, idx.TotalFiles, want)
+		}
+	}
+}

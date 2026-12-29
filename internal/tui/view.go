@@ -1268,7 +1268,7 @@ func (m *Model) viewWindow(w, h int) string {
 		}
 		lblStart := len(lines)
 		lines = append(lines,
-			lbl(0, i18n.T("Container (optional):")),
+			lbl(0, m.containerLabel()),
 			inputView(m.streamContainerIn),
 			lbl(1, m.destinationLabel()),
 			inputView(m.streamRemoteIn),
@@ -1296,7 +1296,7 @@ func (m *Model) viewWindow(w, h int) string {
 			focusLine = len(lines)
 			lines = append(lines, styleDim.Render("    "+existsHint))
 		}
-		layoutIdx, perEntryIdx, stageFirstIdx, lastFocus := m.streamExtraFocusIndices()
+		layoutIdx, apartIdx, stageFirstIdx, lastFocus := m.streamExtraFocusIndices()
 		tgStr := paths.PartitionAllTargets(m.streamTargets)
 		layoutTag := i18n.T("Change folders/names (Enter/Ctrl+L)")
 		if tgStr.HasCustomLayout() {
@@ -1307,13 +1307,9 @@ func (m *Model) viewWindow(w, h int) string {
 		if m.streamFocus == layoutIdx {
 			focusLine = len(lines) - 1
 		}
-		if perEntryIdx >= 0 {
-			pe := i18n.T("[ ] All in one (1 .tar.enc)")
-			if m.streamPerEntry {
-				pe = i18n.T("[✓] Separate (1 per item)")
-			}
-			lines = append(lines, lbl(perEntryIdx, pe))
-			if m.streamFocus == perEntryIdx {
+		if apartIdx >= 0 {
+			lines = append(lines, lbl(apartIdx, m.apartRow()))
+			if m.streamFocus == apartIdx {
 				focusLine = len(lines) - 1
 			}
 		}

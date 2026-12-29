@@ -69,6 +69,7 @@ func (j Job) upload(ctx context.Context, env Env, tracker *transfer.Tracker) arc
 			RemoteDir:      j.RemoteDir,
 			RemoteChosen:   j.RemoteChosen,
 			ContainerName:  j.Container,
+			Batch:          j.Batch,
 			Password:       env.Password,
 			Threads:        s.Threads,
 			ChunkSizeMB:    s.ChunkSizeMB,

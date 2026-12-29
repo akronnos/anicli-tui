@@ -396,9 +396,9 @@ type Model struct {
 
 	// Stream Modal inputs
 	streamTargets       []string
-	streamFromList      bool
 	streamFromSelection bool
-	streamPerEntry      bool
+	streamBatches       []backup.Batch // the targets by anime
+	streamApart         bool           // each goes to a container of its own: see severalUploads
 	streamIfExists      archive.IfExists
 	streamCovers        bool
 	streamOST           bool
@@ -2797,7 +2797,7 @@ func (m *Model) handleSearchKey(key string) (tea.Model, tea.Cmd) {
 	case "d", "s", "v", "w", "P":
 		targets := m.activeSearchTargets()
 		if len(targets) > 0 {
-			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)
+			cmd, _ := m.dispatchTargetAction(key, targets, true, len(m.selected) > 0)
 			return m, cmd
 		}
 	case "b":
@@ -2938,7 +2938,7 @@ func (m *Model) handleBrowserKey(key string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if len(targets) > 0 {
-			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)
+			cmd, _ := m.dispatchTargetAction(key, targets, true, len(m.selected) > 0)
 			return m, cmd
 		}
 	case "z":
@@ -3023,7 +3023,7 @@ func (m *Model) handleCatalogKey(key string) (tea.Model, tea.Cmd) {
 	case "d", "s", "v", "w", "P":
 		targets := m.activeCatalogTargets()
 		if len(targets) > 0 {
-			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)
+			cmd, _ := m.dispatchTargetAction(key, targets, true, len(m.selected) > 0)
 			return m, cmd
 		}
 	case "z":
@@ -3092,14 +3092,12 @@ func (m *Model) handleListsKey(key string) (tea.Model, tea.Cmd) {
 		m.saveListFromSelection = true
 	case "d", "s", "v", "P":
 		if len(m.listPreview) > 0 {
-			cmd, _ := m.dispatchTargetAction(key, m.listPreview, true, false)
+			cmd, _ := m.dispatchTargetAction(key, m.listPreview, false, false)
 			return m, cmd
 		}
 	case "S":
 		if len(m.listPreview) > 0 {
-			cmd := m.openStreamModal(m.listPreview, true)
-			m.streamPerEntry = true
-			return m, cmd
+			return m, m.openStreamModal(m.listPreview, true)
 		}
 	case "z":
 		if len(m.listPreview) > 0 {
@@ -3985,7 +3983,7 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case ModalStream:
-		layoutIdx, perEntryIdx, stageFirstIdx, maxFocus := m.streamExtraFocusIndices()
+		layoutIdx, apartIdx, stageFirstIdx, maxFocus := m.streamExtraFocusIndices()
 		switch key {
 		case "ctrl+l":
 			m.openLayoutEditorFrom(ModalStream, m.streamTargets)
@@ -4023,8 +4021,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					m.openLayoutEditorFrom(ModalStream, m.streamTargets)
 					return m, nil
 				}
-				if perEntryIdx >= 0 && m.streamFocus == perEntryIdx {
-					m.streamPerEntry = !m.streamPerEntry
+				if apartIdx >= 0 && m.streamFocus == apartIdx {
+					m.toggleApart()
 					return m, nil
 				}
 				if stageFirstIdx >= 0 && m.streamFocus == stageFirstIdx {
@@ -4061,13 +4059,12 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.syncStreamFocus()
 				return m, nil
 			}
-			container := strings.TrimSpace(m.streamContainerIn.Value())
 			reenc := m.streamReencoding()
 			start := func() tea.Cmd {
 				m.modal = ModalNone
 				m.streamRemoteChosen = chosen
-				m.startStreamJobWithOpts(m.streamTargets, remote, container, pass, m.streamCovers, m.streamOST, m.streamPerEntry, reenc)
-				m.streamTargets, m.streamIfExists, m.streamRemoteChosen = nil, "", false
+				m.startStreamJobWithOpts(m.streamInto(), remote, pass, m.streamCovers, m.streamOST, reenc)
+				m.streamTargets, m.streamBatches, m.streamIfExists, m.streamRemoteChosen = nil, nil, "", false
 				if m.streamFromSelection {
 					m.clearSelection()
 					m.streamFromSelection = false
@@ -4141,20 +4138,20 @@ func (cs ifExistsChoices) row(v archive.IfExists) (row, hint string) {
 	return i18n.F("If it exists: ‹ %s ›", i18n.T(c.label)), i18n.T(c.hint)
 }
 
-func (m *Model) streamExtraFocusIndices() (layoutIdx, perEntryIdx, stageFirstIdx, maxFocus int) {
+func (m *Model) streamExtraFocusIndices() (layoutIdx, apartIdx, stageFirstIdx, maxFocus int) {
 	layoutIdx = 8
-	perEntryIdx = -1
+	apartIdx = -1
 	stageFirstIdx = -1
 	maxFocus = 8
-	if m.streamFromList && len(m.streamTargets) > 1 {
+	if m.severalAnime() {
 		maxFocus++
-		perEntryIdx = maxFocus
+		apartIdx = maxFocus
 	}
 	if m.streamHasNyaa {
 		maxFocus++
 		stageFirstIdx = maxFocus
 	}
-	return layoutIdx, perEntryIdx, stageFirstIdx, maxFocus
+	return layoutIdx, apartIdx, stageFirstIdx, maxFocus
 }
 
 // streamPassword is the one that the upload window would encrypt with.
@@ -4171,12 +4168,14 @@ func (m *Model) streamReencoding() transfer.ReencodeOptions {
 	return re
 }
 
-func (m *Model) openStreamModal(targets []string, fromList bool) tea.Cmd {
+// openStreamModal opens the upload window. apart is what it starts with when targets
+// are of several anime: a container for each.
+func (m *Model) openStreamModal(targets []string, apart bool) tea.Cmd {
 	m.preview.stop()
 	m.streamTargets = append([]string(nil), targets...)
-	m.streamFromList = fromList
+	m.sortStream()
 	m.streamFromSelection = false
-	m.streamPerEntry = false
+	m.streamApart = apart
 	m.streamIfExists = archive.IfExistsAdd
 	m.streamHasNyaa = len(paths.PartitionAllTargets(targets).Nyaas) > 0
 	m.streamStageFirst = false
@@ -4355,7 +4354,9 @@ func (m *Model) clearSelection() {
 
 // dispatchTargetAction handles d, D, s, v, and w for a resolved target slice and clears
 // m.selected once a transfer is queued or list save succeeds when fromSelection is true.
-func (m *Model) dispatchTargetAction(key string, targets []string, fromList, fromSelection bool) (tea.Cmd, bool) {
+// apart has the upload of several anime start with a container for each. A layout that
+// was changed is that of one container.
+func (m *Model) dispatchTargetAction(key string, targets []string, apart, fromSelection bool) (tea.Cmd, bool) {
 	switch key {
 	case "d", "D":
 		cmd := m.openDownloadModal(targets)
@@ -4366,7 +4367,7 @@ func (m *Model) dispatchTargetAction(key string, targets []string, fromList, fro
 		}
 		return cmd, true
 	case "s":
-		cmd := m.openStreamModal(targets, fromList)
+		cmd := m.openStreamModal(targets, apart && !paths.PartitionAllTargets(targets).HasCustomLayout())
 		m.streamFromSelection = fromSelection
 		return cmd, true
 	case "v":
@@ -4647,61 +4648,40 @@ func (m *Model) startDownloadJobWithOpts(targets []string, destDir, remotePass s
 	}, remotePass, remotePass, nil)
 }
 
-func (m *Model) startStreamJob(targets []string, remoteDir, containerName, password string, includeCovers, perEntry bool) {
-	m.startStreamJobWithOpts(
-		targets,
-		remoteDir,
-		containerName,
-		password,
-		includeCovers,
-		m.settings.IncludeOST,
-		perEntry,
-		transfer.ReencodeOptionsFromSettings(m.settings),
-	)
-}
-
-func (m *Model) startStreamJobWithOpts(targets []string, remoteDir, containerName, password string, includeCovers, includeOST, perEntry bool, reencode transfer.ReencodeOptions) {
-	srcPass := m.effectiveRemotePassword("")
-	for _, j := range m.streamJobs(targets, remoteDir, containerName, includeCovers, includeOST, perEntry, reencode) {
+func (m *Model) startStreamJobWithOpts(into []backup.Batch, remoteDir, password string, includeCovers, includeOST bool, reencode transfer.ReencodeOptions) {
+	srcPass, batch := m.effectiveRemotePassword(""), ""
+	if len(into) > 1 {
+		batch = newBatch()
+	}
+	for _, j := range m.streamJobs(into, remoteDir, includeCovers, includeOST, reencode) {
+		j.Batch = batch
 		m.enqueueSaved(j, password, srcPass, nil)
 	}
 }
 
 // streamJobs is the uploads that this starts, one for each container.
-func (m *Model) streamJobs(targets []string, remoteDir, containerName string, includeCovers, includeOST, perEntry bool, reencode transfer.ReencodeOptions) []queue.Job {
-	var batches [][]string
-	if perEntry && len(targets) > 1 {
-		for _, t := range targets {
-			batches = append(batches, []string{t})
-		}
-	} else {
-		batches = [][]string{targets}
-	}
-
-	// Captured now: the job runs later.
-	stageFirst, ifExists, remoteChosen := m.streamStageFirst, m.streamIfExists, m.streamRemoteChosen
+func (m *Model) streamJobs(into []backup.Batch, remoteDir string, includeCovers, includeOST bool, reencode transfer.ReencodeOptions) []queue.Job {
 	var jobs []queue.Job
-	for _, batch := range batches {
-		b := append([]string(nil), batch...)
-		cName := containerName
-		if perEntry && len(batches) > 1 {
-			cName = ""
+	for _, b := range into {
+		name := b.Container
+		if len(b.Targets) > 1 {
+			name = nonEmptyStr(b.Anime, name)
 		}
 		job := queue.Job{
 			Kind:         queue.Stream,
-			Label:        "↑ Stream " + nonEmptyStr(cName, m.targetName(b[0])),
-			Targets:      b,
+			Label:        "↑ Stream " + nonEmptyStr(name, m.targetName(b.Targets[0])),
+			Targets:      append([]string(nil), b.Targets...),
 			RemoteDir:    remoteDir,
-			RemoteChosen: remoteChosen,
-			Container:    cName,
-			IfExists:     ifExists,
-			StageFirst:   stageFirst,
+			RemoteChosen: m.streamRemoteChosen,
+			Container:    b.Container,
+			IfExists:     m.streamIfExists,
+			StageFirst:   m.streamStageFirst,
 			Covers:       includeCovers,
 			OST:          includeOST,
 			OSTFormat:    m.settings.OSTFormat,
 			Reencode:     reencode,
 		}
-		if perEntry && len(batches) > 1 {
+		if len(into) > 1 {
 			m.sentHome(&job)
 		}
 		jobs = append(jobs, job)

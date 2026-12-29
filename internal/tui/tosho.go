@@ -262,7 +262,7 @@ func (m *Model) handleToshoListKey(key string) (tea.Model, tea.Cmd) {
 		}
 	case "d", "s", "w", "P":
 		if targets := m.activeToshoTargets(); len(targets) > 0 {
-			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)
+			cmd, _ := m.dispatchTargetAction(key, targets, true, len(m.selected) > 0)
 			return m, cmd
 		}
 	}

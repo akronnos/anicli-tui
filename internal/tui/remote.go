@@ -876,7 +876,7 @@ func (m *Model) handleRemoteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.tab = TabTransfers
 				return m, nil
 			}
-			cmd, _ := m.dispatchTargetAction(key, targets, false, len(m.selected) > 0)
+			cmd, _ := m.dispatchTargetAction(key, targets, true, len(m.selected) > 0)
 			return m, cmd
 		}
 	case "f":

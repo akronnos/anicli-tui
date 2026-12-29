@@ -101,12 +101,9 @@ func (c *homeChoice) offers(name, remote *textinput.Model) (says, does, short st
 // seeHomes keeps the containers that the uploads just looked up could go to.
 func (m *Model) seeHomes(seen *queue.Preview) {
 	p := &m.preview
-	if seen == nil {
-		return
-	}
 	if len(seen.Uploads)+len(seen.Failed) > 1 {
 		for _, u := range seen.Uploads {
-			if u.There == nil && len(u.Homes) > 0 && len(u.Of) == 1 {
+			if u.There == nil && len(u.Homes) > 0 {
 				if p.each == nil {
 					p.each = make(map[string]archive.Home)
 				}
@@ -120,14 +117,21 @@ func (m *Model) seeHomes(seen *queue.Preview) {
 	}
 }
 
-// severalUploads reports whether the upload window makes a container of each item.
-func (m *Model) severalUploads() bool { return m.streamPerEntry && len(m.streamTargets) > 1 }
+// homesOfEach counts the uploads that have such a container.
+func (m *Model) homesOfEach() (n int) {
+	for _, b := range m.streamBatches {
+		if _, ok := m.preview.each[b.Targets[0]]; ok {
+			n++
+		}
+	}
+	return n
+}
 
 // sendHome does what homeKey does in the upload window.
 func (m *Model) sendHome() {
 	p := &m.preview
 	switch {
-	case m.severalUploads() && len(p.each) > 0:
+	case m.severalUploads() && m.homesOfEach() > 0:
 		p.toEach = !p.toEach
 	case !m.severalUploads() && len(p.home.homes) > 0:
 		p.home.next(&m.streamContainerIn, &m.streamRemoteIn)
@@ -156,7 +160,7 @@ func (m *Model) homeOffer() (says, does, short string) {
 	if !m.severalUploads() {
 		return p.home.offers(&m.streamContainerIn, &m.streamRemoteIn)
 	}
-	switch n := len(p.each); {
+	switch n := m.homesOfEach(); {
 	case n == 0:
 		return "", "", ""
 	case p.toEach:

@@ -109,6 +109,7 @@ func (m *Model) finishLayoutReturn() tea.Cmd {
 	}
 	if ret == ModalStream {
 		m.streamTargets = updated
+		m.sortStream()
 		m.streamHasNyaa = len(paths.PartitionAllTargets(updated).Nyaas) > 0
 		m.syncStreamFocus()
 		m.streamSizeSeq++
@@ -417,7 +418,7 @@ func (m *Model) handleSelectionLayoutKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.openSizeModal(targets)
 		}
 		originList := m.selOriginList
-		cmd, _ := m.dispatchTargetAction(key, targets, false, true)
+		cmd, _ := m.dispatchTargetAction(key, targets, true, true)
 		if key == "w" && originList != "" {
 			m.saveListIn.SetValue(originList)
 		}

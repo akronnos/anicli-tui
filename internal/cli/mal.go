@@ -670,6 +670,7 @@ func newMALStreamCmd() *cobra.Command {
 					Reencode:       reenc,
 					Tracker:        tracker,
 					OnNew:          tellHomes(ctx, of, batch, len(batches) == 1, renderer.Say),
+					Batch:          togetherAs,
 				}, policy)
 				renderer.Finish(tracker.Snapshot())
 				if err != nil {

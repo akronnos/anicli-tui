@@ -522,7 +522,7 @@ func TestUploadWindowOffersWhereSeveralAre(t *testing.T) {
 		last = jobs
 		p := &queue.Preview{}
 		for _, j := range jobs {
-			u := with(ahead(5, 1, j.Container != "" || j.Targets[0] == "Animes/Letra C/Cee"), func(p *archive.UploadPreview) { p.Of = j.Targets })
+			u := with(ahead(5, 1, j.Container != "" || j.Targets[0] == "Animes/Letra C/Cee"), func(p *archive.UploadPreview) { p.Of, p.Place = j.Targets, "bk:"+j.Targets[0] })
 			switch {
 			case u.There != nil:
 			case j.Targets[0] == "Animes/Letra A/Aye":
@@ -536,9 +536,7 @@ func TestUploadWindowOffersWhereSeveralAre(t *testing.T) {
 	})
 	m.modal = ModalNone
 	keys(m, "f12")
-	m.streamPerEntry = true
 	m.openStreamModal([]string{"Animes/Letra A/Aye", "Animes/Letra B/Bee", "Animes/Letra C/Cee", "Animes/Letra D/Dee"}, true)
-	m.streamPerEntry = true
 	goes := func(what string, want ...string) {
 		t.Helper()
 		var got []string
