@@ -422,7 +422,7 @@ func isExtra(rest []string) bool {
 // titleOf is what a video's name says it is of, its season included:
 // "Show 2nd Season - 03 [1080p].mkv" gives "Show 2nd Season".
 func titleOf(name string) string {
-	s := strings.TrimSuffix(name, path.Ext(name))
+	s := catalog.Undotted(strings.TrimSuffix(name, path.Ext(name)))
 	s = reTags.ReplaceAllString(strings.ReplaceAll(s, "_", " "), " ")
 	s = reParens.ReplaceAllStringFunc(s, func(p string) string {
 		if reYearTag.MatchString(p) {

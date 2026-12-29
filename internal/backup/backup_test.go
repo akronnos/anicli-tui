@@ -322,6 +322,9 @@ func TestTitleOf(t *testing.T) {
 		"91 Days - 01 [BD].mkv": "91 Days",
 		"86 - 01.mkv":           "86",
 		"01.mkv":                "",
+		"Elfen.Lied.S01E05.1080p.BluRay.Dual-Audio.Opus2.0.x265-BlackRose.mkv":                    "Elfen Lied",
+		"Clannad.2007.S02E03.1080p.BluRay.Opus2.0.H.265-ChucksMux.mkv":                            "Clannad (2007) S2",
+		"Weathering.With.You.2019.1080p.BluRay.x265-Me.mkv":                                       "Weathering With You (2019)",
 		"[Moshi Moshi] Cowboy Bebop The Movie - Knockin' on Heaven's Door [BDRip 1080p HVEC].mkv": "Cowboy Bebop The Movie - Knockin' on Heaven's Door",
 		"[FLE] Re ZERO - Memory Snow (2018) (BD 1080p HEVC FLAC) [Dual Audio].mkv":                "Re ZERO - Memory Snow (2018)",
 	} {

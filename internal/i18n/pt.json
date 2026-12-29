@@ -3349,6 +3349,7 @@
 	"episodes were only marked": "episódios foram só marcados",
 	"episodes##only": "os episódios",
 	"everything of %s is in %s, which couldn't get its name: try again (%w)": "tudo de %s está em %s, que não pôde ter o nome dele: tente de novo (%w)",
+	"exists already: only the old version is taken out": "já existe: só a versão antiga é retirada",
 	"exists already: will be done again": "já existe: será refeito",
 	"exists already: will be skipped": "já existe: será pulado",
 	"export <list-name-or-file>": "export <nome-ou-arquivo-lista>",

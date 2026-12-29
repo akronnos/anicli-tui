@@ -176,6 +176,8 @@ func TestAsks(t *testing.T) {
 		"[1999] Re Zero kara Hajimeru Isekai Seikatsu":                                "Re Zero kara Hajimeru Isekai Seikatsu", // a namesake
 		"Re Zero kara Hajimeru Isekai Seikatsu S02":                                   "Re Zero kara Hajimeru Isekai Seikatsu 2nd Season",
 		"[2018] Other Name": "Other Name",
+		"Re.Zero.kara.Hajimeru.Isekai.Seikatsu.S01.1080p.BluRay.Dual-Audio.Opus2.0.x265-Me": "",
+		"Re.Zero.kara.Hajimeru.Isekai.Seikatsu.S02.1080p.BluRay.Dual-Audio.Opus2.0.x265-Me": "Re Zero kara Hajimeru Isekai Seikatsu 2nd Season",
 	} {
 		got, _, ok := query(reZero(), folder)
 		if got != want || ok != (want != "") {
@@ -183,6 +185,7 @@ func TestAsks(t *testing.T) {
 		}
 	}
 	if !IsAnime(reZero(), "[2016.1] Re Zero Kara Hajimeru Isekai Seikatsu") || !IsAnime(reZero(), "Season 1") || !IsAnime(reZero(), "[BD 1080p]") ||
+		!IsAnime(reZero(), "Re.Zero.kara.Hajimeru.Isekai.Seikatsu.S01.1080p.BluRay.Opus2.0.x265-Me") || IsAnime(reZero(), "Re.Zero.kara.Hajimeru.Isekai.Seikatsu.S02.1080p.BluRay.Opus2.0.x265-Me") ||
 		IsAnime(reZero(), "[2019] Re Zero kara Hajimeru Isekai Seikatsu Shin Henshuu-ban") || IsAnime(reZero(), "Extras") {
 		t.Error("IsAnime")
 	}

@@ -221,6 +221,33 @@ func TestUpgradesOfTheBestVersion(t *testing.T) {
 	}
 }
 
+// The user's case, "Elfen Lied": what they had is still on one remote, and what
+// they merged with the best picture is on another, named with dots.
+func TestUpgradedAlready(t *testing.T) {
+	const old, merged = "Elfen Lied + OVA [M] [BD 1080p]/Elfen Lied - %02d [BD 1080p x265][M].mkv", "Elfen.Lied.S01.1080p.BluRay.Opus2.0.x265-Me/Elfen.Lied.S01E%02d.1080p.BluRay.Opus2.0.x265-Me.mkv"
+	best := recommended(934, torrent("*", "BlackRose", 13, 580, "Elfen.Lied.S01E%02d.1080p.BluRay.Dual-Audio.Opus2.0.x265-BlackRose.mkv"))
+	for _, c := range []struct {
+		files []string
+		want  int
+	}{{[]string{old}, 1}, {[]string{old, merged}, 0}, {[]string{merged, old}, 0}, {[]string{merged}, 0}} {
+		t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+		seasonstest.Serve(t, &seasons.APIURL)
+		seadextest.Serve(t, best)
+		var o owner
+		o.has(934, "Elfen Lied", "2004-10-17", 8, 13, c.files...)
+		for i, f := range c.files {
+			mib := map[string]int64{old: 280, merged: 550}[f]
+			for k := range o.containers[i].Files {
+				o.containers[i].Files[k].Size = mib << 20
+			}
+		}
+		u, err := FindUpgrades(t.Context(), o.report(), false)
+		if err != nil || u.Seasons != 1 || len(u.List) != c.want {
+			t.Errorf("with %q: %s, %v", c.files, u.Summary(), err)
+		}
+	}
+}
+
 // Half of a release may be from DVD, which its label can't tell.
 func TestMixedRelease(t *testing.T) {
 	mixed := func(small int) (Better, bool) {

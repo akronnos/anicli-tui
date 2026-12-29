@@ -998,6 +998,10 @@ func TestMuxWindowTakesThePlaceOfOldEpisodes(t *testing.T) {
 		keys(m, "g")
 		says("↻ In place of 2 older versions (8.0 KiB). The rest of the container stays", "↻ No lugar de 2 versões antigas (8.0 KiB). O resto do contêiner fica")
 		says("↻ in place of [Old] Frieren - 01 (BD 720p)", "↻ no lugar de [Old] Frieren - 01 (BD 720p)")
+		focused := &m.mux.review.rows[m.mux.cur] // as if merged before, when the old one was left there
+		focused.exists = true
+		says("exists already: only the old version is taken out", "já existe: só a versão antiga é retirada")
+		focused.exists = false
 		for _, size := range [][2]int{{42, 37}, {42, 21}, {36, 14}, {120, 35}} {
 			m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 			for i := range m.mux.review.rows {

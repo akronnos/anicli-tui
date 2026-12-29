@@ -28,6 +28,9 @@ func TestOlder(t *testing.T) {
 		nc   = higu + "Higurashi no Naku Koro ni [Blue] [DVD 480p]/NC/[Blue] Higurashi no Naku Koro ni - NCOP%d.mkv"
 		s2   = higu + "[2007.2] Higurashi no Naku Koro ni Kai [Green] [DVD 480p]/Higurashi no Naku Koro ni Kai - %02d [DVD].mkv"
 		me1  = higu + "Higurashi no Naku Koro ni [BD 1080p] [Me]/[Me] Higurashi no Naku Koro ni - S01E%02d [BD 1080p][CRC32].mkv"
+		note = "Death Note + OVA [Red] [BD 1080p]/Death Note - %02d [BD 1080p x265][Red].mkv"
+		dots = "Death Note/Death.Note.S01.1080p.BluRay.Opus2.0.x265-Me/Death.Note.S01E%02d.1080p.BluRay.Opus2.0.x265-Me.mkv"
+		ova  = "Death Note/Death.Note.S00E01.1080p.BluRay.Opus2.0.x265-Me.mkv"
 		me2  = higu + "Higurashi no Naku Koro ni Kai [BD 1080p] [Me]/[Me] Higurashi no Naku Koro ni Kai - %02d [BD 1080p].mkv"
 	)
 	both := indexOf(episodes(s1, 1, 26), episodes(nc, 1, 2), episodes(s2, 27, 50), []File{{higu + "cover.jpg", 1}, {higu + "OST/01.flac", 1}, {strings.ReplaceAll(fmt.Sprintf(s1, 7), ".mkv", ".ass"), 1}})
@@ -50,6 +53,9 @@ func TestOlder(t *testing.T) {
 		"a film":                      {indexOf(film), []File{{"Tenki no Ko/[Me] Tenki no Ko [BD 1080p].mkv", 0}}, film[:1]},
 		"beside shorts":               {shorts, episodes(me1, 1, 26), episodes(s1, 1, 26)},
 		"another anime":               {indexOf(film, episodes(s1, 1, 26)), episodes("Death Note/[Me] Death Note - %02d.mkv", 1, 13), nil},
+		"dots for spaces":             {indexOf(episodes(note, 1, 37)), episodes(dots, 1, 37), episodes(note, 1, 37)},
+		"dots for spaces, there":      {indexOf(episodes(dots, 1, 37)), episodes(note, 3, 4), episodes(dots, 3, 4)},
+		"an OVA with dots":            {indexOf(episodes(note, 1, 37)), []File{{ova, 0}}, nil},
 		"nothing there":               {indexOf(), episodes(me1, 1, 2), nil},
 	} {
 		t.Run(name, func(t *testing.T) {

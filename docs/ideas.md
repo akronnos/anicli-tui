@@ -31,6 +31,9 @@ Suggested next: **78** and **123**, both small, then **99**.
 - **81 · "Mine is fine" in Upgrades.** A key to stop listing a season.
 
 - **112 · Choose the format of the OST in the window.** The windows say in what format the OST comes, but only `9 Settings` and `--ost-format` change it.
+- **125 · Two versions in one container.** **Repeated** compares containers with each other, so an episode that one of them has twice isn't listed there. It could show them, and take the worse ones out without merging again.
+- **126 · Free the old copies after an upgrade.** Once a season was upgraded, its old version often stays in a container of another remote. The end of the merge could say where, and offer to delete it.
+- **127 · The space in a merge's `--dry-run`.** It counts every episode, also those that the container has already, and may say that a merge doesn't fit when nothing would be merged. The merge itself counts right.
 - **115 · Take out of a container what it has twice.** Those sent before a format was chosen for the OST have albums as FLAC and as MP3, or two MP3 versions, some of them over a GB of it. The contents of a container could mark what isn't needed, to delete it from there.
 
 ## Restores and queue
@@ -160,3 +163,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **117** a merge that is sent to a container that is there takes the place of the old versions of its episodes, and of nothing else; it can be undone
 - **119** Compare sources: the video of a merge comes from two torrents, one with the episodes and one with the OVA, and an OVA goes with the one that another release calls `10.5`
 - **122** what is marked of several anime goes to one container for each, with its seasons and episodes together; the same for lists, where "replace" kept only the last season and "skip" left it out
+- **124** a merge takes the place of the old episodes also when a release is named with dots (`Elfen.Lied.S01E05…`) or is made from a copy on another remote, and Upgrades no longer lists what was upgraded that way

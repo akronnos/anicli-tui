@@ -179,6 +179,7 @@ func Title(folder string) (name string, year int) { return clean(folder) }
 // clean takes the year, the release tags and what comes along ("+ Especial")
 // off a folder's name.
 func clean(folder string) (name string, year int) {
+	folder = catalog.Undotted(folder)
 	if m := reYear.FindStringSubmatch(folder); m != nil {
 		year, _ = strconv.Atoi(m[1])
 	} else if m := reParenYear.FindStringSubmatch(folder); m != nil {

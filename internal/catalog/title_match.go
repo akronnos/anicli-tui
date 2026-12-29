@@ -19,13 +19,30 @@ var (
 		".flac": true, ".mp3": true, ".opus": true, ".aac": true,
 		".torrent": true, ".tar": true, ".enc": true,
 	}
-	reShared = regexp.MustCompile(`(?i)^(?:downloads?|animes?|anitsu|v[ií]deos?|home|music|pictures|others?|library|android|mangas?|complete|specials?|extras?|sps?|openings?|endings?)$`)
+	reCleanMarks = regexp.MustCompile(`(?i)(?:\s+(?:repack|proper|dual|multi|uncensored|remux|bd|dvd|web|tv|amzn|cr|nf))+$`)
+	reCleanYear  = regexp.MustCompile(`(?i)\s((?:19|20)\d{2})(\s+s\d{1,2}(?:e\d.*)?)?$`)
+	reShared     = regexp.MustCompile(`(?i)^(?:downloads?|animes?|anitsu|v[ií]deos?|home|music|pictures|others?|library|android|mangas?|complete|specials?|extras?|sps?|openings?|endings?)$`)
 )
 
 // IsShared tells if a folder is, by its name, one of many anime, or of what
 // any of them has. Some titles begin with these: "Down Load…", "Special A",
 // "Extra Olympia Kyklos".
 func IsShared(name string) bool { return reShared.MatchString(strings.TrimSpace(name)) }
+
+// Undotted is the name of a file or folder as most releases write it, when dots
+// stand for its spaces: "Show.2018.S02E03.REPACK.1080p.Blu-ray.Opus2.0.x265-Me"
+// gives "Show (2018) S02E03". What tells how it was made goes, as nothing sets it
+// apart there. Any other name stays as it is.
+func Undotted(name string) string {
+	if strings.Contains(name, " ") || strings.Count(name, ".") < 2 {
+		return name
+	}
+	s := strings.Join(strings.Fields(strings.ReplaceAll(name, ".", " ")), " ")
+	if cut := reCleanTech.ReplaceAllString(s, ""); cut != s {
+		s = reCleanMarks.ReplaceAllString(cut, "")
+	}
+	return reCleanYear.ReplaceAllString(s, " ($1)$2")
+}
 
 // ExtractCleanAnimeName normalizes an archive name (e.g. "No_Game_No_Life.tar.enc"),
 // folder name, or video filename into a clean anime title suitable for catalog

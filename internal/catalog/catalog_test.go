@@ -206,6 +206,27 @@ func TestMatchByTitleKnowsSharedFolders(t *testing.T) {
 	}
 }
 
+func TestUndotted(t *testing.T) {
+	for name, want := range map[string]string{
+		"Elfen.Lied.S01.1080p.BluRay.Dual-Audio.Opus2.0.x265-BlackRose":               "Elfen Lied S01",
+		"Elfen.Lied.S00E01.1080p.BluRay.Opus2.0.x265-Me":                              "Elfen Lied S00E01",
+		"86.Eighty.Six.S01E02.REPACK.1080p.Blu-ray.Opus2.0.x265-koala":                "86 Eighty Six S01E02",
+		"Show.S01.DUAL.BD.1080p.HEVC-Me":                                              "Show S01",
+		"Clannad.2007.S02E03.1080p.BluRay.Opus2.0.H.265-ChucksMux":                    "Clannad (2007) S02E03",
+		"Weathering.With.You.2019.2160p.WEB-DL.x265-Me":                               "Weathering With You (2019)",
+		"91.Days.S01E07.A.Poor.Player.1080p.BluRay.Remux.Dual-Audio.FLAC2.0.H.264-Me": "91 Days S01E07 A Poor Player",
+		"Show.S01":                       "Show.S01", // one dot may be the title's: "Dr.Stone"
+		"A.I.C.O. Incarnation":           "A.I.C.O. Incarnation",
+		"[Me] Show - 01 [BD.1080p.x265]": "[Me] Show - 01 [BD.1080p.x265]",
+		"1080p.x265.mkv":                 "1080p", // something is left
+		"":                               "",
+	} {
+		if got := Undotted(name); got != want {
+			t.Errorf("Undotted(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
 func TestExtractCleanAnimeNameAndMatchByTitle(t *testing.T) {
 	cases := map[string]string{
 		"No_Game_No_Life.tar.enc":                                           "No Game No Life",

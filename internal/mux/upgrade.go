@@ -9,7 +9,6 @@ import (
 
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/crypto"
-	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
 )
 
@@ -80,10 +79,12 @@ func (p *Plan) giveWay(old map[*Job][]crypto.TarEntryMeta) (out []crypto.TarEntr
 	return out
 }
 
-// sourcesIn are the files of a container that the job is made from.
+// sourcesIn are the files of a container that the job is made from. They may
+// have been read from a copy of it, as the backup often has one on another
+// remote: the same path and size are the same file.
 func (j *Job) sourcesIn(idx *archive.ArchiveIndex) (out []crypto.TarEntryMeta) {
 	for _, f := range j.files() {
-		if f.item.Source != player.SourceArchive || paths.ParseTarget(f.item.Origin).RemoteArchive != idx.Target {
+		if f.item.Source != player.SourceArchive {
 			continue
 		}
 		for _, e := range idx.Entries {

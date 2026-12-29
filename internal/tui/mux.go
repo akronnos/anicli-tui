@@ -2239,8 +2239,11 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 		}
 		if r.exists {
 			what := i18n.T("exists already: will be skipped")
-			if s.req.force {
+			switch {
+			case s.req.force:
 				what = i18n.T("exists already: will be done again")
+			case len(r.old) > 0:
+				what = i18n.T("exists already: only the old version is taken out")
 			}
 			block(styleAmber, "  ", what, 2)
 		}

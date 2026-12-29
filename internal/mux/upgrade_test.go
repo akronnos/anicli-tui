@@ -115,8 +115,16 @@ func TestStreamInPlaceOfTheSources(t *testing.T) {
 	if want := []string{"Show/[New] Show S1/[Me] [New] Show - S01E01.mkv", "Show/[New] Show S1/[Me] [New] Show - S01E02.mkv"}; !slices.Equal(asked, want) {
 		t.Errorf("asked about %q", asked)
 	}
-	if got := p.Jobs[0].sourcesIn(&archive.ArchiveIndex{Target: "elsewhere:Show.tar.enc", Entries: c.Index.Entries}); len(got) > 0 {
-		t.Errorf("made from what another container has: %v", got)
+	// A copy of the container has the same source, unless that is another file.
+	elsewhere := &archive.ArchiveIndex{Target: "elsewhere:Show.tar.enc", Entries: slices.Clone(c.Index.Entries)}
+	if got := p.Jobs[0].sourcesIn(elsewhere); len(got) != 1 || got[0].Path != "Show/[Old] Show S1/[Old] Show - S01E01.mkv" {
+		t.Errorf("in a copy, it is made from %v", got)
+	}
+	for i := range elsewhere.Entries {
+		elsewhere.Entries[i].Size++
+	}
+	if got := p.Jobs[0].sourcesIn(elsewhere); len(got) > 0 {
+		t.Errorf("made from what is only called the same: %v", got)
 	}
 	all := p.Jobs
 	p.Jobs = all[:1]
@@ -153,6 +161,49 @@ func TestStreamInPlaceOfTheSources(t *testing.T) {
 	}
 	if got := namesIn(t, container); len(got) != len(want) || slices.Contains(got, want[3]) {
 		t.Errorf("in the end it has %q", got)
+	}
+}
+
+// The user's case, "Elfen Lied": the backup has a container on two remotes, and
+// the merge is made from one and goes to the other. An OVA that is "10.5" there
+// and "S00E01" in the better release still takes its place, also when the merge
+// is made again because the first time it didn't.
+func TestStreamInPlaceOfACopy(t *testing.T) {
+	dir := t.TempDir()
+	const folder, old, name = "Show + OVA [Old] [BD 1080p]", "Show + OVA [Old] [BD 1080p]/Show - 10.5 [Old].mkv", "Show.S00E01.1080p.BluRay.x265-New.mkv"
+	data, err := os.ReadFile(makeVideo(t, filepath.Join(dir, "Show", filepath.FromSlash(old)), "30", "jpn", "por"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	container, to := inTheBackup(t, filepath.Join(dir, "Show"))
+	raw, err := os.ReadFile(container)
+	if err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := write(t, filepath.Join(t.TempDir(), "Another_Name.tar.enc"), string(raw))
+	opts := Options{
+		Video:   []string{filepath.Dir(write(t, filepath.Join(t.TempDir(), "Show", name), string(data)))},
+		Audio:   TrackSource{Targets: []string{"remote:" + elsewhere + "|Show/" + old}, Langs: []string{"por"}},
+		Tag:     "Me",
+		Resolve: player.ResolveOptions{TempDir: t.TempDir(), Password: "pw"},
+	}
+	to.IfExists = archive.IfExistsAdd
+	if res, err := prepared(t, t.Context(), opts).Stream(t.Context(), to); err != nil || res.AddedTo != container || res.TakenOut != 0 {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	if got := namesIn(t, container); len(got) != 2 {
+		t.Fatalf("added to, it has %q", got)
+	}
+	to.IfExists, to.Tracker = archive.IfExistsUpgrade, transfer.NewTracker("t", nil)
+	res, err := prepared(t, t.Context(), opts).Stream(t.Context(), to)
+	if err != nil || !res.Skipped || res.FilesPresent != 1 || res.TakenOut != 1 {
+		t.Fatalf("again: %+v, %v", res, err)
+	}
+	if got := namesIn(t, container); len(got) != 1 || strings.Contains(got[0], folder) {
+		t.Errorf("in the end it has %q", got)
+	}
+	if got := namesIn(t, elsewhere); len(got) != 1 || got[0] != "Show/"+old {
+		t.Errorf("the copy that it is made from has %q", got)
 	}
 }
 
