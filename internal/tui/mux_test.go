@@ -17,11 +17,14 @@ import (
 
 	"anicli-tui/internal/anitsu"
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/mux"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
+	"anicli-tui/internal/seasons"
+	"anicli-tui/internal/seasons/seasonstest"
 	"anicli-tui/internal/transfer"
 )
 
@@ -926,4 +929,131 @@ func TestMuxReviewMeasuresTheSync(t *testing.T) {
 	if r := m.mux.review.rows; r[2].unread || !r[2].off || r[0].off || r[0].sync != "+0.75 s" {
 		t.Errorf("checked by hand: %+v", r)
 	}
+}
+
+// Merges sent to a container that is there take the place of the older versions
+// of their episodes, unless told otherwise; the window tells of which.
+func TestMuxWindowTakesThePlaceOfOldEpisodes(t *testing.T) {
+	if _, err := exec.LookPath("rclone"); err != nil {
+		t.Skip("rclone isn't available")
+	}
+	videos, subs := muxFixture(t)
+	inEveryLanguage(t, func(t *testing.T) {
+		t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+		seasonstest.Serve(t, &seasons.APIURL)
+		m := muxTestModel(t, 42, 37)
+		m.settings.DefaultRemote, m.settings.DefaultPassword = t.TempDir(), "pw"
+		m.mux.stream = true
+		id, eps := int64(52991), int64(28)
+		m.catAll = []catalog.Entry{{ID: 1, MALID: id, Name: "Frieren", Path: "Animes/Letra F", Title: "Frieren", Episodes: &eps}}
+		if m.mux.ifExists != archive.IfExistsUpgrade {
+			t.Fatalf("merges start with %q", m.mux.ifExists)
+		}
+
+		// What was backed up before: two episodes of it, an opening and a film.
+		dir := filepath.Join(t.TempDir(), "Frieren")
+		old := filepath.Join(dir, "[Old] Frieren (BD 720p) [Portuguese-BR]")
+		for p, size := range map[string]int{
+			filepath.Join(old, "[Old] Frieren - 01 (BD 720p) [0A1B2C3D].mkv"): 3 << 10,
+			filepath.Join(old, "[Old] Frieren - 02 (BD 720p) [4E5F6071].mkv"): 5 << 10,
+			filepath.Join(old, "[Old] Frieren - NCOP1.mkv"):                   7 << 10,
+			filepath.Join(dir, "Film", "Frieren the Movie.mkv"):               9 << 10,
+		} {
+			if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, make([]byte, size), 0o600)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		plan, err := transfer.BuildLocalPlan([]string{dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := transfer.StreamOptions{RemoteDir: filepath.Join(m.settings.DefaultRemote, "Letra F"), Password: "pw"}
+		if _, err := archive.Upload(t.Context(), nil, plan, opts, archive.IfExistsAdd); err != nil {
+			t.Fatal(err)
+		}
+		review := func() {
+			m.openMux(ModalNone, nil, false)
+			m.addMuxSource(muxVideo, []string{"local:" + videos})
+			m.addMuxSource(muxSubs, []string{"local:" + subs})
+			checked(t, m, m.checkMux())
+			if m.mux.phase != muxReview {
+				t.Fatalf("no pairs to review: %s", m.mux.err)
+			}
+		}
+
+		review()
+		if r := m.mux.review.rows; len(r[0].old) != 1 || len(r[1].old) != 1 || !strings.Contains(r[1].old[0].Path, "- 02 ") || len(r[2].old) != 0 {
+			t.Fatalf("rows %+v", r)
+		}
+		says := func(english, portuguese string) {
+			t.Helper()
+			want := english
+			if !inEnglish() {
+				want = portuguese
+			}
+			if v := flat(m); !strings.Contains(v, want) {
+				t.Errorf("it lacks %q:\n%s", want, screen(m))
+			}
+		}
+		keys(m, "g")
+		says("↻ In place of 2 older versions (8.0 KiB). The rest of the container stays", "↻ No lugar de 2 versões antigas (8.0 KiB). O resto do contêiner fica")
+		says("↻ in place of [Old] Frieren - 01 (BD 720p)", "↻ no lugar de [Old] Frieren - 01 (BD 720p)")
+		for _, size := range [][2]int{{42, 37}, {42, 21}, {36, 14}, {120, 35}} {
+			m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+			for i := range m.mux.review.rows {
+				m.mux.cur = i
+				assertFits(t, m.View(), size[0], size[1], "review of an upgrade")
+				if !strings.Contains(screen(m), "┃ ") {
+					t.Fatalf("row %d out of view at %v:\n%s", i, size, screen(m))
+				}
+			}
+		}
+		m.Update(tea.WindowSizeMsg{Width: 42, Height: 37})
+		keys(m, "g", " ") // only what is merged takes a place
+		says("↻ In place of 1 older version (5.0 KiB)", "↻ No lugar de 1 versão antiga (5.0 KiB)")
+		keys(m, "enter")
+		if snap := waitJob(t, m, m.jobs[0]); snap.Stage != transfer.StageDone || len(snap.Warnings) > 0 {
+			t.Fatalf("job = %+v", snap)
+		}
+		has := func() (names []string) {
+			t.Helper()
+			idx, err := archive.Peek(t.Context(), filepath.Join(opts.RemoteDir, "Frieren.tar.enc"), archive.PeekOptions{Password: "pw"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range idx.Entries {
+				if !e.IsDir {
+					names = append(names, filepath.Base(e.Path))
+				}
+			}
+			slices.Sort(names)
+			return names
+		}
+		want := []string{"Frieren - 02.mkv", "Frieren the Movie.mkv", "[Old] Frieren - 01 (BD 720p) [0A1B2C3D].mkv", "[Old] Frieren - NCOP1.mkv"}
+		if got := has(); !slices.Equal(got, want) {
+			t.Errorf("it has %q", got)
+		}
+
+		// Beside the old ones, when that is chosen, and only for that merge.
+		m.openMux(ModalNone, nil, false)
+		m.mux.setFocus(mfIfExists)
+		says("If it exists: ‹ upgrade ›", "Se existir: ‹ atualizar ›")
+		says("In place of the old episodes", "No lugar dos episódios antigos")
+		assertFits(t, m.View(), 42, 37, "if it exists")
+		keys(m, "right")
+		review()
+		if v := flat(m); m.mux.ifExists != archive.IfExistsAdd || strings.Contains(v, "↻") {
+			t.Errorf("%q takes the place of something:\n%s", m.mux.ifExists, screen(m))
+		}
+		keys(m, "enter")
+		if snap := waitJob(t, m, m.jobs[0]); snap.Stage != transfer.StageDone {
+			t.Fatalf("job = %+v", snap)
+		}
+		if got, all := has(), slices.Insert(want, 0, "Frieren - 01.mkv"); !slices.Equal(got, all) {
+			t.Errorf("added to, it has %q", got)
+		}
+		if m.mux.ifExists != archive.IfExistsUpgrade {
+			t.Errorf("the next merge starts with %q", m.mux.ifExists)
+		}
+	})
 }

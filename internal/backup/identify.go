@@ -442,26 +442,33 @@ func titleOf(name string) string {
 }
 
 // numbers are the episodes that the files of one group are, each once.
-// Files without a number count one by one.
-func numbers(files []File) []string {
-	var out []string
-	add := func(s string) {
+func numbers(files []File) []string { return unique(numberOfEach(files)) }
+
+func unique(in []string) (out []string) {
+	for _, s := range in {
 		if !slices.Contains(out, s) {
 			out = append(out, s)
 		}
 	}
-	for _, f := range files {
+	return out
+}
+
+// numberOfEach is the episode that each of the files of one group is. Those without
+// a number go by their name.
+func numberOfEach(files []File) []string {
+	out := make([]string, len(files))
+	for i, f := range files {
 		num, kind := episode(path.Base(f.Path))
 		if num == "" {
 			num = strings.ToLower(titleOf(path.Base(f.Path)))
 		} else if kind != "" {
 			num = kind + num
 		}
-		add(num)
+		out[i] = num
 	}
 	// "Show 02 Someone 01", "Show 03 Someone 02": the episode is the number
 	// after what all the names begin with.
-	if byPlace := placed(files); len(byPlace) > len(out) {
+	if byPlace := placed(files); len(unique(byPlace)) > len(unique(out)) {
 		return byPlace
 	}
 	return out
@@ -491,9 +498,7 @@ func placed(files []File) []string {
 		if err != nil {
 			return nil
 		}
-		if s := strconv.Itoa(n); !slices.Contains(out, s) {
-			out = append(out, s)
-		}
+		out = append(out, strconv.Itoa(n))
 	}
 	return out
 }

@@ -20,8 +20,9 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"anicli-tui/internal/archive"
-	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/backup"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mux"
 	"anicli-tui/internal/paths"
@@ -169,7 +170,7 @@ func newMuxState(stream bool) muxState {
 		return in
 	}
 	return muxState{
-		stream: stream,
+		stream: stream, ifExists: muxIfExists[0].value,
 		typeIn: *field("", 1024),
 		nameIn: *field("", 40),
 		in: map[muxField]*textinput.Model{
@@ -619,6 +620,7 @@ func (m *Model) readMuxForm() (req muxRequest, ok bool) {
 	set := m.settings
 	reenc := transfer.ReencodeOptionsFromSettings(set)
 	remote, remoteChosen := m.destination(*s.in[mfRemote])
+	catalogNow := slices.Clone(m.allCatalogEntries())
 	req = muxRequest{
 		stream:     s.stream,
 		dest:       transfer.ExpandLocalPath(nonEmptyStr(strings.TrimSpace(s.in[mfDest].Value()), set.DownloadDir)),
@@ -634,12 +636,13 @@ func (m *Model) readMuxForm() (req muxRequest, ok bool) {
 			Threads:       set.Threads,
 			ChunkSizeMB:   set.ChunkSizeMB,
 			RAMBufferMB:   set.RAMBufferMB,
-			Catalog:       append([]catalog.Entry(nil), m.allCatalogEntries()...),
+			Catalog:       catalogNow,
 			IncludeCovers: s.covers,
 			IncludeOST:    s.ost,
 			OSTFormat:     set.OSTFormat,
 			Tag:           strings.TrimSpace(s.in[mfTag].Value()),
 			Sync:          true,
+			Older:         backup.OlderAmong(catalogNow),
 			Resolve: player.ResolveOptions{
 				Client:          m.client,
 				RcloneBin:       set.RcloneBin,
@@ -908,9 +911,10 @@ type muxRow struct {
 	tracks string
 	sync   string // delays measured from the audio
 	notes  []string
-	exists bool // already saved by an earlier merge
-	off    bool // unmarked by the user, or left out for a different cut
-	unread bool // matched by hand after the check
+	exists bool                  // already saved by an earlier merge
+	old    []crypto.TarEntryMeta // what it takes the place of in the container
+	off    bool                  // unmarked by the user, or left out for a different cut
+	unread bool                  // matched by hand after the check
 	byHand bool
 }
 
@@ -923,10 +927,11 @@ type muxPlanView struct {
 	warnings []string
 
 	// Of the container that is already on the remote, if any.
-	uploadedTo string                // UploadTarget when it was looked for
-	uploaded   *archive.ArchiveIndex // what it has, when it is added to
-	lost       int                   // files only it has, when it is replaced
-	skipped    bool                  // as it is there, nothing is sent
+	uploadedTo string                             // UploadTarget when it was looked for
+	uploaded   *archive.ArchiveIndex              // what it has, when it is added to
+	old        map[*mux.Job][]crypto.TarEntryMeta // of that, what gives way to each episode
+	lost       int                                // files only it has, when it is replaced
+	skipped    bool                               // as it is there, nothing is sent
 
 	remotes *archive.UploadRoom // what the remotes of an upload have free
 	told    bool                // the window keeps the row in focus on screen, no longer why it may not fit
@@ -941,6 +946,29 @@ func (v *muxPlanView) chosen() []*mux.Job {
 		}
 	}
 	return out
+}
+
+// givesWay tells what the episodes that will be merged take the place of.
+func (v *muxPlanView) givesWay() string {
+	seen, size := make(map[string]bool), int64(0)
+	for i := range v.rows {
+		if r := &v.rows[i]; r.usable() && !r.off {
+			for _, e := range r.old {
+				if !seen[e.Path] {
+					seen[e.Path] = true
+					size += e.Size
+				}
+			}
+		}
+	}
+	switch n := len(seen); n {
+	case 0:
+		return ""
+	case 1:
+		return i18n.F("In place of 1 older version (%s). The rest of the container stays", transfer.FormatBytes(size))
+	default:
+		return i18n.F("In place of %d older versions (%s). The rest of the container stays", n, transfer.FormatBytes(size))
+	}
 }
 
 // newMuxPlanView keeps the marks of the rows of an earlier view of the plan.
@@ -992,6 +1020,12 @@ func (v *muxPlanView) checkUploaded(ctx context.Context, plan *mux.Plan, req mux
 		return
 	}
 	v.uploaded = c.Index
+	if req.ifExists == archive.IfExistsUpgrade {
+		var why string
+		if v.old, why = plan.Outdated(ctx, v.uploaded); why != "" {
+			warn(why)
+		}
+	}
 	warn(i18n.F("Exists on the remote already; what is missing will be added: %s", found.RemotePath))
 }
 
@@ -1032,7 +1066,9 @@ func (v *muxPlanView) setRows(plan *mux.Plan, req muxRequest) {
 		}
 		if req.stream {
 			// Another choice of tracks may name the container differently.
-			r.exists = v.uploaded != nil && v.uploadedTo == v.target && j.UploadedAs(v.uploaded) != ""
+			if v.uploaded != nil && v.uploadedTo == v.target {
+				r.exists, r.old = j.UploadedAs(v.uploaded) != "", v.old[j]
+			}
 		} else {
 			dst, exists := j.Destination(req.dest)
 			r.name = path.Join(path.Dir(p.Rel), lastSeg(strings.ReplaceAll(dst, "\\", "/")))
@@ -1179,7 +1215,7 @@ func (m *Model) startMux() {
 	s.hand = nil
 	s.phase = muxForm
 	s.review = muxPlanView{}
-	s.force, s.ifExists = false, archive.IfExistsAdd
+	s.force, s.ifExists = false, muxIfExists[0].value
 	for _, f := range []muxField{mfAudioDelay, mfSubsDelay, mfContainer} { // they belong to these sources
 		s.in[f].SetValue("")
 	}
@@ -1291,7 +1327,7 @@ func (m *Model) handleMuxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if key == "left" || key == "h" {
 				step = -1
 			}
-			s.ifExists = nextIfExists(s.ifExists, step)
+			s.ifExists = muxIfExists.next(s.ifExists, step)
 		case mfCovers:
 			s.covers = !s.covers
 		case mfOST:
@@ -1962,7 +1998,7 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 		case mfUploadPass:
 			below(f, i18n.T("Password of the upload:"))
 		case mfIfExists:
-			row, hint := ifExistsRow(s.ifExists)
+			row, hint := muxIfExists.row(s.ifExists)
 			add(f, row)
 			if s.focus == f {
 				lines = append(lines, styleDim.Render("    "+hint))
@@ -2068,6 +2104,9 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 		lines = append(lines, wrapped(styleMuted, "→ "+v.target, innerW, 0)...)
 		if ost := m.muxOST(); ost != "" {
 			lines = append(lines, wrapped(styleMuted, "♪ "+ost, innerW, 0)...)
+		}
+		if old := v.givesWay(); old != "" {
+			lines = append(lines, wrapped(styleAmber, "↻ "+old, innerW, 0)...)
 		}
 	}
 	for _, warn := range v.warnings {
@@ -2176,6 +2215,9 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 				what = i18n.T("exists already: will be done again")
 			}
 			block(styleAmber, "  ", what, 2)
+		}
+		for _, e := range r.old {
+			block(styleAmber, "  ", "↻ "+i18n.F("in place of %s", path.Base(e.Path)), 3)
 		}
 		keep.last = len(lines) - 1
 	}

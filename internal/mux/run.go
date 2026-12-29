@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/inspect"
 	"anicli-tui/internal/paths"
@@ -264,18 +265,6 @@ func (p *Plan) CompareUploaded(ctx context.Context, container archive.RemoteEntr
 	return archive.Compare(ctx, plan, container, opts)
 }
 
-// UploadedAs returns the path of an earlier result of the job in a
-// container, or "".
-func (j *Job) UploadedAs(idx *archive.ArchiveIndex) string {
-	want := strings.ToLower(path.Dir(j.Rel))
-	for _, e := range idx.Entries {
-		if !e.IsDir && strings.ToLower(path.Dir(e.Path)) == want && sealedAs(path.Base(j.Rel), path.Base(e.Path)) {
-			return e.Path
-		}
-	}
-	return ""
-}
-
 // batch is what merging jobs takes: in TempDir for an upload, or else in dest,
 // where they stay. Torrents are fetched to TempDir before they can be read.
 func (p *Plan) batch(jobs []*Job, dest string) *transfer.Batch {
@@ -371,8 +360,8 @@ func (p *Plan) downloadBatch(opts DownloadOptions) *transfer.Batch {
 // StreamOptions configures Plan.Stream.
 type StreamOptions struct {
 	transfer.StreamOptions
-	IfExists   archive.IfExists
-	TempRemote string // rclone folder for the merged episodes until the upload
+	IfExists   archive.IfExists // archive.IfExistsUpgrade is only for merges
+	TempRemote string           // rclone folder for the merged episodes until the upload
 }
 
 // Stream merges the jobs and uploads them as one encrypted container. The
@@ -380,6 +369,8 @@ type StreamOptions struct {
 // it starts: in the temporary folder, or one by one into TempRemote when set.
 // Any episode that fails stops everything before the upload. Episodes that a
 // container on the remote already has are not merged again to be added to it.
+// With archive.IfExistsUpgrade they then take the place of their older versions
+// in there (upgrade.go).
 func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamResult, error) {
 	started := time.Now()
 	tracker := trackerOr(opts.Tracker, "Mux")
@@ -406,6 +397,7 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 		return fail(err)
 	}
 	var uploaded *archive.ArchiveIndex
+	var older []crypto.TarEntryMeta
 	switch {
 	case container == nil:
 	case opts.IfExists == archive.IfExistsSkip:
@@ -416,6 +408,13 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 			return fail(err)
 		}
 		uploaded = c.Index
+		if opts.IfExists == archive.IfExistsUpgrade {
+			old, warning := p.Outdated(ctx, uploaded)
+			older = p.giveWay(old)
+			if warning != "" {
+				tracker.Warn(warning)
+			}
+		}
 	}
 
 	scratch, err := transfer.NewRcloneScratchSession(opts.TempRemote, opts.RcloneBin, opts.RcloneFlags, opts.DriveChunkSize, tracker)
@@ -483,15 +482,17 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 	tracker.Caution("")
 	plan.Items = items
 	if len(items) == 0 && len(p.SongsToSend(uploaded)) == 0 {
-		tracker.SetStage(transfer.StageDone, i18n.F("Nothing to send: %s already has the %d episode(s)", container.Name, present))
-		return transfer.StreamResult{
+		res := transfer.StreamResult{
 			RemoteTarget:  container.RemotePath,
 			ContainerName: container.Name,
 			AddedTo:       container.RemotePath,
 			FilesPresent:  present,
 			Skipped:       true,
-			Duration:      time.Since(started),
-		}, nil
+		}
+		taken := archive.TakeOut(ctx, *container, older, opts.StreamOptions, &res)
+		res.Duration = time.Since(started)
+		tracker.SetStage(transfer.StageDone, i18n.F("Nothing to send: %s already has the %d episode(s)", container.Name, present)+taken)
+		return res, nil
 	}
 	if container != nil {
 		opts.Target = container.Place() // the episodes left may suggest another
@@ -499,7 +500,12 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 	plan.Items = append(plan.Items, p.songsOf(p.Jobs)...)
 	plan = p.withCovers(ctx, plan, nil, "")
 	paths.SortPlanned(plan.Items)
-	res, err := archive.Upload(ctx, p.opts.Resolve.Client, plan, opts.StreamOptions, opts.IfExists)
+	var res transfer.StreamResult
+	if opts.IfExists == archive.IfExistsUpgrade {
+		res, err = archive.Upgrade(ctx, p.opts.Resolve.Client, plan, opts.StreamOptions, older)
+	} else {
+		res, err = archive.Upload(ctx, p.opts.Resolve.Client, plan, opts.StreamOptions, opts.IfExists)
+	}
 	res.Duration = time.Since(started)
 	if present > 0 && err == nil {
 		res.FilesPresent += present

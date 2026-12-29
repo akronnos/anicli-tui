@@ -671,6 +671,20 @@ type EditOptions struct {
 // EditContainer does e to the container idx was read from, if it is still what
 // it was then.
 func EditContainer(ctx context.Context, idx *ArchiveIndex, e Edit, opts EditOptions) (*Edited, error) {
+	done, err := idx.planEdit(e, opts)
+	if err != nil {
+		return nil, err
+	}
+	unlock, err := Found{Entry: RemoteEntry{Name: idx.Name, RemotePath: idx.Target, IsArchive: true}}.lockNow()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	return idx.edit(ctx, done, opts)
+}
+
+// planEdit is Plan for a container that is about to be changed.
+func (idx *ArchiveIndex) planEdit(e Edit, opts EditOptions) (*Edited, error) {
 	if whole, n := paths.SplitContainerPart(idx.Name); n > 1 {
 		return nil, i18n.Errorf("%s is only a part of %s: join that first", idx.Name, whole)
 	}
@@ -688,12 +702,11 @@ func EditContainer(ctx context.Context, idx *ArchiveIndex, e Edit, opts EditOpti
 	if !bytes.Equal(km.Key, idx.KeyMat.Key) {
 		return nil, i18n.Errorf("%s has another password", idx.Name)
 	}
+	return done, nil
+}
 
-	unlock, err := Found{Entry: RemoteEntry{Name: idx.Name, RemotePath: idx.Target, IsArchive: true}}.lockNow()
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
+// edit does what was planned to the container, which is locked.
+func (idx *ArchiveIndex) edit(ctx context.Context, done *Edited, opts EditOptions) (*Edited, error) {
 	now := find(ctx, []string{idx.Target}, opts.DeleteOptions, toChange, true)[0]
 	switch {
 	case ctx.Err() != nil:

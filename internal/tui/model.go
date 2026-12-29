@@ -4013,7 +4013,7 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.openSkipCodecsModal(ModalStream)
 				return m, nil
 			case 7:
-				m.streamIfExists = nextIfExists(m.streamIfExists, 1)
+				m.streamIfExists = uploadIfExists.next(m.streamIfExists, 1)
 				return m, nil
 			default:
 				if m.streamFocus == layoutIdx {
@@ -4038,7 +4038,7 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				if key == "left" {
 					step = -1
 				}
-				m.streamIfExists = nextIfExists(m.streamIfExists, step)
+				m.streamIfExists = uploadIfExists.next(m.streamIfExists, step)
 				return m, nil
 			}
 		case "enter":
@@ -4101,18 +4101,26 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // --- Modal helpers ---
 
-// ifExistsChoices are the answers to "If it exists", with what each does.
-var ifExistsChoices = []struct {
+// ifExistsChoices are the answers to "If it exists", with what each does. The
+// first one is the default.
+type ifExistsChoices []struct {
 	value       archive.IfExists
 	label, hint i18n.Text
-}{
-	{archive.IfExistsAdd, "add##if exists", "Sends only what is missing"},
-	{archive.IfExistsReplace, "replace##if exists", "What is only there is lost"},
-	{archive.IfExistsSkip, "skip##if exists", "Sends nothing"},
 }
 
-func ifExistsIndex(v archive.IfExists) int {
-	for i, c := range ifExistsChoices {
+var (
+	uploadIfExists = ifExistsChoices{
+		{archive.IfExistsAdd, "add##if exists", "Sends only what is missing"},
+		{archive.IfExistsReplace, "replace##if exists", "What is only there is lost"},
+		{archive.IfExistsSkip, "skip##if exists", "Sends nothing"},
+	}
+	muxIfExists = append(ifExistsChoices{
+		{archive.IfExistsUpgrade, "upgrade##if exists", "In place of the old episodes"},
+	}, uploadIfExists...)
+)
+
+func (cs ifExistsChoices) index(v archive.IfExists) int {
+	for i, c := range cs {
 		if c.value == v {
 			return i
 		}
@@ -4120,13 +4128,13 @@ func ifExistsIndex(v archive.IfExists) int {
 	return 0
 }
 
-func nextIfExists(v archive.IfExists, step int) archive.IfExists {
-	n := len(ifExistsChoices)
-	return ifExistsChoices[(ifExistsIndex(v)+step+n)%n].value
+func (cs ifExistsChoices) next(v archive.IfExists, step int) archive.IfExists {
+	n := len(cs)
+	return cs[(cs.index(v)+step+n)%n].value
 }
 
-func ifExistsRow(v archive.IfExists) (row, hint string) {
-	c := ifExistsChoices[ifExistsIndex(v)]
+func (cs ifExistsChoices) row(v archive.IfExists) (row, hint string) {
+	c := cs[cs.index(v)]
 	return i18n.F("If it exists: ‹ %s ›", i18n.T(c.label)), i18n.T(c.hint)
 }
 

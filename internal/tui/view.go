@@ -1290,7 +1290,7 @@ func (m *Model) viewWindow(w, h int) string {
 		if m.streamFocus >= 2 {
 			focusLine = passStart + []int{0, 2, 3, 4, 5}[min(m.streamFocus-2, 4)]
 		}
-		existsRow, existsHint := ifExistsRow(m.streamIfExists)
+		existsRow, existsHint := uploadIfExists.row(m.streamIfExists)
 		lines = append(lines, lbl(7, existsRow))
 		if m.streamFocus == 7 {
 			focusLine = len(lines)

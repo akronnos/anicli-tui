@@ -15,15 +15,21 @@ import (
 type ifExistsFlags struct {
 	value string
 	skip  bool
+	merge bool // of a merge, which can also upgrade
 }
 
 func (f *ifExistsFlags) register(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&f.value, "if-exists", string(archive.IfExistsAdd), i18n.T("If the container is on the remote already: add (send only what is missing), replace (replace everything) or skip"))
+	about := i18n.T("If the container is on the remote already: add (send only what is missing), replace (replace everything) or skip")
+	if f.merge {
+		about = i18n.T("If the container is on the remote already: upgrade (add what is missing, in place of the old versions of the same episodes), add (leave those too), replace (replace everything) or skip")
+	}
+	usual, _ := archive.ParseIfExists("", f.merge)
+	cmd.Flags().StringVar(&f.value, "if-exists", string(usual), about)
 	cmd.Flags().BoolVar(&f.skip, "skip-existing", false, i18n.T("The same as --if-exists skip"))
 }
 
 func (f *ifExistsFlags) resolve(cmd *cobra.Command) (archive.IfExists, error) {
-	v, err := archive.ParseIfExists(f.value)
+	v, err := archive.ParseIfExists(f.value, f.merge)
 	if err != nil {
 		return "", fmt.Errorf("--if-exists: %w", err)
 	}
@@ -44,6 +50,7 @@ func printUpload(res transfer.StreamResult) {
 		if res.CoversLeft > 0 {
 			i18n.Printf("%d new cover(s) go once there is something else to send\n", res.CoversLeft)
 		}
+		printTakenOut(res)
 		return
 	case res.Skipped:
 		i18n.Printf("Skipped (exists already): %s\n", res.RemoteTarget)
@@ -65,4 +72,15 @@ func printUpload(res transfer.StreamResult) {
 	if res.FilesPresent > 0 {
 		i18n.Printf("%d file(s) already there\n", res.FilesPresent)
 	}
+	printTakenOut(res)
+}
+
+// printTakenOut says what an upgrade took out of a container, and what can be
+// done about it.
+func printTakenOut(res transfer.StreamResult) {
+	if res.TakenOut == 0 {
+		return
+	}
+	i18n.Printf("%d older version(s) taken out of the container. To have them back: anicli remote edit %q --undo\n", res.TakenOut, res.AddedTo)
+	i18n.Printf("Joining it frees %s: anicli remote join %q\n", transfer.FormatBytes(res.Unused), res.AddedTo)
 }

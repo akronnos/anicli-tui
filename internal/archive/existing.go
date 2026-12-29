@@ -36,15 +36,27 @@ const (
 	IfExistsReplace IfExists = "replace"
 	// IfExistsSkip uploads nothing.
 	IfExistsSkip IfExists = "skip"
+	// IfExistsUpgrade is IfExistsAdd, and then what is new takes the place of
+	// the older versions of it that the container has. It is the default of
+	// merges, and only for them: they know which those are (Upgrade). To Upload
+	// it is IfExistsAdd.
+	IfExistsUpgrade IfExists = "upgrade"
 )
 
-// ParseIfExists reads an IfExists; empty is the default.
-func ParseIfExists(s string) (IfExists, error) {
-	switch v := IfExists(s); v {
-	case "":
+// ParseIfExists reads an IfExists, of a merge or of another upload; empty is
+// the default.
+func ParseIfExists(s string, merge bool) (IfExists, error) {
+	switch v := IfExists(s); {
+	case s == "" && merge:
+		return IfExistsUpgrade, nil
+	case s == "":
 		return IfExistsAdd, nil
-	case IfExistsAdd, IfExistsReplace, IfExistsSkip:
+	case v == IfExistsAdd, v == IfExistsReplace, v == IfExistsSkip, v == IfExistsUpgrade && merge:
 		return v, nil
+	case v == IfExistsUpgrade:
+		return "", i18n.Error("upgrade is only for merges (mux stream)")
+	case merge:
+		return "", i18n.Errorf("%q isn't upgrade, add, replace or skip", s)
 	}
 	return "", i18n.Errorf("%q isn't add, replace or skip", s)
 }
@@ -256,6 +268,11 @@ func (idx *ArchiveIndex) Lacks(files []paths.PlannedItem) []paths.PlannedItem {
 // Upload streams plan to the remote as transfer.StreamToRemote does, minding
 // a container that is already there.
 func Upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts transfer.StreamOptions, ifExists IfExists) (transfer.StreamResult, error) {
+	return upload(ctx, client, plan, opts, ifExists, nil)
+}
+
+// upload is Upload, or Upgrade when there are older versions.
+func upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts transfer.StreamOptions, ifExists IfExists, older []crypto.TarEntryMeta) (transfer.StreamResult, error) {
 	started := time.Now()
 	name, target := transfer.ResolveRemoteTarget(opts, plan)
 	if opts.Tracker == nil {
@@ -352,21 +369,24 @@ func Upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 		return fail(err)
 	}
 	tracker.Warn(c.Index.Warnings...)
+	older = without(older, plan.Items)
 	if len(c.Missing) == 0 {
 		msg := i18n.F("Nothing to send: %s already has the %d file(s)", container.Name, c.Present)
 		if c.Covers > 0 {
 			msg += i18n.F(", and %d new cover(s) go once there is something else to send", c.Covers)
 		}
-		tracker.SetStage(transfer.StageDone, msg)
-		return transfer.StreamResult{
+		res := transfer.StreamResult{
 			RemoteTarget:  container.RemotePath,
 			ContainerName: container.Name,
 			AddedTo:       container.RemotePath,
 			FilesPresent:  c.Present,
 			CoversLeft:    c.Covers,
 			Skipped:       true,
-			Duration:      time.Since(started),
-		}, nil
+		}
+		takeOut(ctx, *container, older, opts, &res)
+		res.Duration = time.Since(started)
+		tracker.SetStage(transfer.StageDone, msg+saysTakenOut(res))
+		return res, nil
 	}
 	plan.Items = c.Missing
 	if err := checkRoom(); err != nil {
@@ -376,7 +396,9 @@ func Upload(ctx context.Context, client *anitsu.Client, plan paths.Plan, opts tr
 	if err != nil {
 		return res, err
 	}
-	res.AddedTo, res.FilesPresent, res.Duration = container.RemotePath, c.Present, time.Since(started)
+	res.AddedTo, res.FilesPresent = container.RemotePath, c.Present
+	takeOut(ctx, *container, older, opts, &res)
+	res.Duration = time.Since(started)
 	ReportAdded(res, tracker)
 	return res, nil
 }
@@ -393,7 +415,7 @@ func ReportAdded(res transfer.StreamResult, tracker *transfer.Tracker) {
 	if res.SameMD5 {
 		msg += i18n.T("; MD5 checked")
 	}
-	tracker.SetStage(transfer.StageDone, msg)
+	tracker.SetStage(transfer.StageDone, msg+saysTakenOut(res))
 }
 
 // SkipUpload ends an upload that container, already there, made unnecessary.

@@ -93,6 +93,8 @@ type Options struct {
 
 	Matches []Match // made by hand; those of files that aren't there are left out
 
+	Older Older // for uploads with archive.IfExistsUpgrade; without it, only the sources count
+
 	OnStatus func(string)
 }
 
@@ -119,6 +121,7 @@ type Plan struct {
 	labels   [2][]string
 	choice   Choice
 	ost      ost
+	old      outdated     // of the container it goes to (upgrade.go)
 	reads    atomic.Int32 // Anitsu/World Cloud files an episode reads side by side
 	merging  atomic.Bool  // begun, as a transfer: its sources stand back for players
 }

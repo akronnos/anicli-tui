@@ -10,7 +10,7 @@ Suggested next: **77**, then **99**.
 
 ## Backup and uploads
 
-- **77 · Suggest the container that is there.** An anime whose folder and container are called a little differently gets a second container today. The upload window (`s`) should offer the existing one when the catalog says that it is the same anime.
+- **77 · Suggest the container that is there.** An anime whose folder and container are called a little differently gets a second container today. The upload window (`s`) should offer the existing one when the catalog says that it is the same anime, and so should a merge that is sent: in a container of its own it takes the place of no old episode.
 - **113 · Uploads that keep the new folders.** After a folder of a container was renamed, new episodes sent from the cloud still go to the folder with the old name. They could follow the others.
 - **114 · Don't send again what was deleted.** An upload of the whole anime brings back what was deleted inside its container. The upload window could say so, and offer to leave it out.
 - **78 · Name the new containers.** With several containers, the upload window only counts the new ones; it should say which they are.
@@ -18,11 +18,11 @@ Suggested next: **77**, then **99**.
 - **49 · Free space in the upload window.** Always show how much the remote has free, and not only whether the upload fits.
 - **19 · `--stage-first` skips what is there.** Files of a torrent that the container already has are downloaded first and only then compared.
 - **48 · Re-encode and merge in parts.** When the temporary disk can't hold all the episodes, make and send a few at a time.
-- **11 · Redo one episode.** Replace an episode of a container with one with other tracks, without replacing the whole container.
 - **13 · An index for old containers.** Those without one inside take minutes to be listed the first time.
 - **30 · Say how a move will go.** Tell before it starts whether Google can copy directly between the two accounts, instead of finding out by trying.
 - **45 · The trash in the CLI.** List, restore, delete and empty, as the window of `o` does.
 - **94 · Second copy by itself.** Send what is new in the backup to the second place after each upload.
+- **118 · `upgrade` for other uploads.** Only merges take the place of the old versions of their episodes. A better release that is sent as it is (`s`) still goes in beside the old one, or in place of the whole container.
 - **99 · Choose a release when sending or downloading.** `s` and `d` on a folder with several releases of each season take them all. The list that **Compare sources** has could ask which.
 - **95 · Mark damaged containers in the lists.** A container that a check found cut or damaged shows it only in the **2nd copy** section and in `anicli backup`, not in `6 Remote`.
 - **97 · A move keeps what was checked.** After a move, the container counts as never checked at its new place.
@@ -98,6 +98,7 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **8** seasons kept in two releases, in the backup window
 - **9** Upgrades: backups clearly worse than the best release
 - **10** move an anime between remotes
+- **11** redo one episode of a container with other tracks: merge it, and it takes the place of the old one (see 117)
 - **12** join the parts of a container
 - **14** each season's own cover in its folder
 - **15** what an upload would do, before it starts
@@ -153,3 +154,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **110** the list of an OST is kept: the next check of a merge or upload doesn't ask the cloud for all its folders again
 - **111** of two MP3 versions of an album only the better one comes, once a format is chosen for the OST
 - **116** two MP3 versions with nothing in common in their names are told to be the same by the FLACs of the album
+- **117** a merge that is sent to a container that is there takes the place of the old versions of its episodes, and of nothing else; it can be undone

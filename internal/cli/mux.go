@@ -14,8 +14,10 @@ import (
 	"github.com/spf13/cobra"
 
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/backup"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/mux"
 	"anicli-tui/internal/paths"
@@ -317,6 +319,12 @@ func (f *cliMuxFlags) prepare(ctx context.Context, cmd *cobra.Command, settings 
 		Tag:           tag,
 		Sync:          true,
 		OnStatus:      status.Set,
+		Older: func(ctx context.Context, idx *archive.ArchiveIndex, made []string) ([][]crypto.TarEntryMeta, string) {
+			if cat == nil {
+				cat = loadCombinedCatalogForTargets(ctx, f.video, false)
+			}
+			return backup.Older(ctx, idx, made, cat)
+		},
 	})
 	if err != nil {
 		return nil, "", nil, err
@@ -602,6 +610,36 @@ func newMuxDownloadCmd() *cobra.Command {
 	return cmd
 }
 
+// printOutdated tells what the merge would take the place of, in the container
+// that is there. Not being able to see it is no reason to stop a dry run.
+func printOutdated(ctx context.Context, plan *mux.Plan, opts transfer.StreamOptions) {
+	found, err := plan.FindUploaded(ctx, opts)
+	if err == nil && found == nil {
+		return
+	}
+	var c *archive.Comparison
+	if err == nil && opts.Password == "" {
+		err = crypto.ErrEmptyPassword
+	}
+	if err == nil {
+		c, err = plan.CompareUploaded(ctx, *found, opts)
+	}
+	if err != nil {
+		i18n.Fprintf(os.Stderr, "Warning: couldn't see what the merge would take the place of: %v\n", err)
+		return
+	}
+	old, warning := plan.Outdated(ctx, c.Index)
+	if warning != "" {
+		i18n.Fprintf(os.Stderr, "Warning: %s\n", warning)
+	}
+	i18n.Printf("Exists on the remote already: %s\n", found.RemotePath)
+	for _, j := range plan.Jobs {
+		for _, e := range old[j] {
+			i18n.Printf("  taken out of it: %s (%s)\n", e.Path, transfer.FormatBytes(e.Size))
+		}
+	}
+}
+
 // printMuxOST tells what goes along of the OST, if it was asked for.
 func printMuxOST(plan *mux.Plan, left []paths.PlannedItem) {
 	if about := plan.AboutOST(left); about != "" {
@@ -631,7 +669,7 @@ func newMuxStreamCmd() *cobra.Command {
 		remoteDir      string
 		containerName  string
 		flat           bool
-		ifExists       ifExistsFlags
+		ifExists       = ifExistsFlags{merge: true}
 		tempRemote     string
 		driveChunkSize string
 		rcloneFlags    []string
@@ -644,7 +682,10 @@ func newMuxStreamCmd() *cobra.Command {
 tell its exact size at the start, so the merge ends before it: keep temporary space for
 the whole batch, or use --temp-remote to keep each finished episode on the remote and only
 one at a time on the disk.
-If any episode fails, nothing is sent.`),
+If any episode fails, nothing is sent.
+
+If the container is there already, each merged episode takes the place of its older
+version in it, and all else in there stays (--if-exists). --dry-run tells which go.`),
 		Example: fmt.Sprintf(i18n.T(muxExamples), "stream", " -r gdrive:Animes"),
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -675,7 +716,7 @@ If any episode fails, nothing is sent.`),
 			if opts.RemoteDir == "" && !flags.dryRun {
 				return i18n.Error("no remote path was given (use --remote, or set `anicli config set default_remote gdrive:folder`)")
 			}
-			plan, pass, status, err := flags.prepare(ctx, cmd, settings, !flags.dryRun)
+			plan, pass, status, err := flags.prepare(ctx, cmd, settings, !flags.dryRun || flags.askPassword || flags.passwordStdin)
 			if err != nil {
 				return err
 			}
@@ -722,6 +763,10 @@ If any episode fails, nothing is sent.`),
 					remotes = plan.AskRoom(ctx, nil, send, func(ctx context.Context, remote string) (archive.Space, error) {
 						return archive.RemoteSpace(ctx, remote, opts.RcloneBin, opts.RcloneFlags)
 					})
+				}
+				if policy == archive.IfExistsUpgrade && opts.RemoteDir != "" {
+					opts.Password = nonEmpty(pass, nonEmpty(os.Getenv(config.EnvPasswordVar), settings.DefaultPassword))
+					printOutdated(ctx, plan, opts)
 				}
 				return warnOfSpace(plan.CheckSpace(transfer.RoomAt(plan.TempDir()), tempRemote, nil, remotes))
 			}

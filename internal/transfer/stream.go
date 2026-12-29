@@ -86,6 +86,8 @@ type StreamResult struct {
 	FilesPresent  int    // files left out because AddedTo had them
 	CoversLeft    int    // covers left out because nothing else was to be added
 	SameMD5       bool   // the service has the MD5 of what was sent
+	TakenOut      int    // older versions of what was sent that AddedTo doesn't show any more
+	Unused        int64  // with TakenOut, what joining AddedTo frees
 	Duration      time.Duration
 }
 
