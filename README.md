@@ -1,4 +1,4 @@
-# aniCLI — anime sources client, server and management tool, with a CLI and a TUI
+# anime sources client, server and management tool, with a CLI and a TUI
 
 Browse, download, watch and back up anime from Anitsu Cloud, World Cloud, Nyaa and AnimeTosho, in the terminal. Written in Go, and made to fit a phone in Termux as well as a wide screen. In English, with [Portuguese](#language) as an option.
 
