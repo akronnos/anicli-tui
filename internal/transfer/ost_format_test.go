@@ -131,6 +131,29 @@ func TestInOneFormat(t *testing.T) {
 			-S/Blue Sky [MP3 320]/01 - One.mp3 90
 			S/Red Sky (MP3)/01 - One.mp3 90
 			S/Blue Sky [Ending]/01 - One.mp3 90`},
+		{"TV sizes where the others have the instrumentals", flac, `
+			A/01 - Avid.flac 3156
+			A/06 - Avid (Instrumental).flac 2972
+			A/07 - Hands Up to the Sky (Instrumental).flac 2648
+			-A/MP3/01 - Avid.mp3 861
+			-A/MP3/06 - Avid (Instrumental).mp3 1014
+			-A/MP3/07 - Hands Up to the Sky (Instrumental).mp3 848
+			-A/MP3/Versão 02/01 - Avid.mp3 1002
+			A/MP3/Versão 02/06 - Avid (TV size).mp3 371
+			A/MP3/Versão 02/07 - Hands Up to the Sky (TV size).mp3 355`},
+		{"a TV size where the other is the whole song", flac, `
+			A/03 - Colorful.flac 2972
+			A/MP3/03 - Colourful -TV MIX-.mp3 371`},
+		{"an instrumental where the other is sung", flac, `
+			A/03 - Colorful.flac 2972
+			A/MP3/03 - Colourful ~Instrumental~.mp3 949`},
+		{"the same takes, with translated titles", flac, `
+			A/03 - Mag Mell -TV animation Ver.-.flac 1200
+			A/05 - Mag Mell -off vocal ver.-.flac 3000
+			A/06 - Two Shadows (Instrumental).flac 3000
+			-A/MP3/03 - Megumeru (TV size).mp3 400
+			-A/MP3/05 - Megumeru ~Karaoke~.mp3 900
+			-A/MP3/06 - Kage Futatsu カラオケ.mp3 900`},
 		{"other albums, and a disc of the same", flac, `
 			A/CD 01/1-01 - Theme.flac 300
 			A/CD 02/2-01 - Theme.mp3 90

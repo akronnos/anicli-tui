@@ -27,6 +27,9 @@ var (
 	// reFormatTag says the format in the name of an album.
 	reFormatTag = regexp.MustCompile(`(?i)\s*[\[(](?:[^\])]*[^\])\pL\d])?(?:mp3|flac|lossless|lossy|hi-?res)(?:[^\])\pL][^\])]*)?[\])]`)
 	reTrack     = regexp.MustCompile(`^(?:(\d{1,2})[-.])?(\d{1,3})(?:\s*[-._)]+\s*|\s+)(\S.*)$`)
+	// reShort and reNoVoice say in a title that it isn't the song as it was sung.
+	reShort   = regexp.MustCompile(`(?i)\b(?:tv|anime|movie|game|short)[\s._-]*(?:animation|on[\s._-]air)?[\s._-]*(?:size|edit|cut|mix|ver)`)
+	reNoVoice = regexp.MustCompile(`(?i)\b(?:inst(?:rumental)?|karaoke|(?:off|without|no)[\s._-]*vocals?|vocals?[\s._-]*off)\b|カラオケ`)
 	// reAboutSongs is a file that says something of the songs next to it.
 	reAboutSongs = regexp.MustCompile(`(?i)\.(?:txt|cue|log|m3u8?|nfo|sfv|md5|ffp|accurip)$`)
 )
@@ -37,6 +40,8 @@ type track struct {
 	dir        string
 	disc, no   int // 0: the name doesn't say
 	title      string
+	isShort    bool // the title says so, of these two
+	isNoVoice  bool
 	size       int64
 	isLossless bool
 	isMP3      bool
@@ -52,7 +57,7 @@ func trackOf(i int, f anitsu.RemoteFile) track {
 		t.no, _ = strconv.Atoi(m[2])
 		name = m[3]
 	}
-	t.title = catalog.Normalize(name)
+	t.title, t.isShort, t.isNoVoice = catalog.Normalize(name), reShort.MatchString(name), reNoVoice.MatchString(name)
 	return t
 }
 
@@ -66,6 +71,10 @@ func isLossless(name string) bool {
 
 // sameDisc is false if both say of which they are, and it isn't the same.
 func (t track) sameDisc(o track) bool { return t.disc == 0 || o.disc == 0 || t.disc == o.disc }
+
+// sameTake is false if one is the TV size of a song, say, and the other isn't.
+// Editions of an album may have these where others have the instrumentals.
+func (t track) sameTake(o track) bool { return t.isShort == o.isShort && t.isNoVoice == o.isNoVoice }
 
 // albumOf is the folder of an album, or of a disc of it, that dir has some
 // version of.
@@ -289,7 +298,7 @@ func sameTracks(a, b []track) bool {
 }
 
 // byNumber are the songs of a with those of b that have the same numbers, or nil
-// if that isn't one for each.
+// if that isn't one for each, or not the same by what their titles say.
 func byNumber(a, b []track) (pairs [][2]track) {
 	if len(a) != len(b) {
 		return nil
@@ -310,7 +319,7 @@ func byNumber(a, b []track) (pairs [][2]track) {
 	}
 	for _, t := range a {
 		o, ok := numbered[key(t)]
-		if !ok || t.no == 0 || !t.sameDisc(o) {
+		if !ok || t.no == 0 || !t.sameDisc(o) || !t.sameTake(o) {
 			return nil
 		}
 		delete(numbered, key(t))
