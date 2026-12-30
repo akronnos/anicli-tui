@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"anicli-tui/internal/albums"
+	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/releases"
@@ -53,6 +54,7 @@ func TestMain(m *testing.M) {
 	clock = func(_ time.Duration, f func(time.Time) tea.Msg) tea.Cmd { return tea.Tick(time.Millisecond, f) }
 	seasons.APIURL = "http://127.0.0.1:1" // tests that look seasons up serve them
 	albums.APIURL = "http://127.0.0.1:1"
+	catalog.WorkerURL = "http://127.0.0.1:1"
 	// The same goes for the sites that have releases.
 	tosho.FeedURL, releases.ArmURL, releases.AniZipURL, seadex.URL = seasons.APIURL, seasons.APIURL, seasons.APIURL, seasons.APIURL
 	nyaa.NoSwarms = true // nobody on the network is asked for what tests make up

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"anicli-tui/internal/albums"
+	"anicli-tui/internal/seadex"
 )
 
 func TestMain(m *testing.M) {
@@ -21,7 +22,7 @@ func TestMain(m *testing.M) {
 	os.Setenv("HOME", dir) // nothing goes to the user's folders
 	os.Setenv("ANICLI_CACHE_DIR", dir)
 	os.Setenv("RCLONE_CONFIG", filepath.Join(dir, "rclone.conf")) // never the user's remotes
-	albums.APIURL = "http://127.0.0.1:1"
+	albums.APIURL, seadex.URL = "http://127.0.0.1:1", "http://127.0.0.1:1"
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)

@@ -29,6 +29,7 @@ import (
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
+	"anicli-tui/internal/seadex"
 	anilist "anicli-tui/internal/seasons"
 	"anicli-tui/internal/seasons/seasonstest"
 	"anicli-tui/internal/transfer"
@@ -49,6 +50,7 @@ func TestMain(m *testing.M) {
 	os.Setenv("RCLONE_CONFIG", filepath.Join(dir, "rclone.conf")) // never the user's remotes
 	anilist.APIURL = "http://127.0.0.1:1"                         // tests that look seasons up serve them
 	albums.APIURL = "http://127.0.0.1:1"
+	seadex.URL = "http://127.0.0.1:1"
 	nyaa.NoSwarms = true // nobody on the network is asked for what tests make up
 	code := m.Run()
 	os.RemoveAll(dir)

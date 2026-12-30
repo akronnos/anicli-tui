@@ -6,7 +6,9 @@ import (
 	"testing"
 
 	"anicli-tui/internal/albums"
+	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/nyaa"
+	"anicli-tui/internal/seadex"
 	"anicli-tui/internal/seasons"
 )
 
@@ -21,6 +23,8 @@ func TestMain(m *testing.M) {
 	os.Setenv("HOME", dir)
 	seasons.APIURL = "http://127.0.0.1:1" // tests that look seasons up serve them
 	albums.APIURL = "http://127.0.0.1:1"
+	catalog.WorkerURL = "http://127.0.0.1:1"
+	seadex.URL = "http://127.0.0.1:1"
 	nyaa.NoSwarms = true // nobody on the network is asked for what tests make up
 	code := m.Run()
 	os.RemoveAll(dir)

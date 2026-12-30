@@ -21,6 +21,7 @@ import (
 func TestMain(m *testing.M) {
 	nyaa.NoSwarms = true // nobody on the network is asked for what tests make up
 	albums.APIURL = "http://127.0.0.1:1"
+	catalog.WorkerURL = "http://127.0.0.1:1"
 	if os.Getenv("ANICLI_TESTS") != "" { // started by a test, whose folder it has
 		os.Exit(m.Run())
 	}

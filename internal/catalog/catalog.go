@@ -26,10 +26,10 @@ import (
 	"anicli-tui/internal/paths"
 )
 
-const (
-	WorkerURL = "https://aniapi.kingvegeta.workers.dev"
-	CacheTTL  = 4 * time.Hour
-)
+// WorkerURL is where the catalog comes from. Tests point it elsewhere.
+var WorkerURL = "https://aniapi.kingvegeta.workers.dev"
+
+const CacheTTL = 4 * time.Hour
 
 type Entry struct {
 	ID        int64    `json:"id"`
