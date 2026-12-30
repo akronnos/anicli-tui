@@ -6,7 +6,7 @@ What aniCLI could still get. In Claude Code, `/next 90` starts on one of these a
 - What gets built moves to [Done](#done), and what was looked at and dropped to [Set aside](#set-aside), with the reason.
 - It goes to GitHub with the code: no names of remotes, accounts or people.
 
-Suggested next: **78** and **123**, both small, then **99**.
+Suggested next: **137**, then **78** and **123**, both small, then **99**.
 
 ## Backup and uploads
 
@@ -18,7 +18,11 @@ Suggested next: **78** and **123**, both small, then **99**.
 - **3 · `--dry-run` for `download` and `stream`.** Only `mux` and the sync have it. For uploads it is small, as `queue.PreviewUploads` already knows what would be sent.
 - **49 · Free space in the upload window.** Always show how much the remote has free, and not only whether the upload fits.
 - **19 · `--stage-first` skips what is there.** Files of a torrent that the container already has are downloaded first and only then compared.
-- **48 · Re-encode and merge in parts.** When the temporary disk can't hold all the episodes, make and send a few at a time.
+- **138 · Send new containers in parts.** A first upload that is cut off leaves nothing on the remote and starts over. Sent as parts of whole files, in today's format, sending it again continues at the first missing one. After 137.
+  - Parts of about 10 GiB: at 20 MiB/s, at most some 8 minutes are sent again, and a container of 57 GiB is 6 files, about as many as are opened at once. A single file larger than that still starts over.
+  - Takes in **48**: when the temporary disk can't hold all the episodes of a re-encode or merge, make and send a few at a time.
+  - A container that was only half sent shows and plays, marked as unfinished, and `skip` doesn't take it for complete. Still open: where the mark is kept, as other devices have to see it.
+  - `replace` deletes the old container only once every new part has arrived.
 - **13 · An index for old containers.** Those without one inside take minutes to be listed the first time.
 - **30 · Say how a move will go.** Tell before it starts whether Google can copy directly between the two accounts, instead of finding out by trying.
 - **45 · The trash in the CLI.** List, restore, delete and empty, as the window of `o` does.
@@ -91,11 +95,27 @@ Suggested next: **78** and **123**, both small, then **99**.
 - **6 · From AniGUI.** Favorites, shuffle, skip the opening, a CBZ reader and the Discord status. Each is an idea of its own.
 - **132 · Shortened names that keep the episode.** On a narrow screen, an episode with a subtitle file next to it is shown as `…FLAC].mkv` and `…FLAC].srt`: told apart from each other, but without saying which episode it is.
 
+## Tests
+
+- **137 · Check every push on GitHub.** Tests only run when somebody runs them, and nothing proves that containers of earlier versions still open.
+  - On each push: `go vet`, all the tests with `-race`, the fuzz tests for 30 seconds each, and builds for Android, Linux, Windows and macOS. Once a week: longer fuzzing and `govulncheck`. No releases.
+  - Small containers made with the code of each stage of the format, and one made with plain `tar` and `openssl`, which every later version has to read.
+  - Fuzz tests for what reads bytes from outside: targets, containers and the SMB server.
+  - A missing `ffmpeg` or `rclone` skips a test on a device, and fails it on GitHub. A test that fails is run once more: if it passes then, so does the push, but the test is named.
+  - `/next` looks at the last run before it starts on an idea, and a failure is fixed first.
+  - Work goes on in `main`, brought up to date once: GitHub runs weekly checks only from there.
+  - Two bugs to fix along the way: `upload --stage-first` is accepted and does nothing (with a test that finds such options), and the target `/#x` is lost when a list is read back.
+  - Still open: how long it takes there, and which tests are unreliable. The first run tells.
+
 ## Set aside
 
 - **5 · Follow a Nyaa or AnimeTosho search.** Few anime of the catalog are airing, and it was declined.
 - **63 · Covers in `.m4a`, `.ogg`, `.opus` and `.wav` while they play.** No songs in these formats were found.
 - **68 · An album's own cover in the search.** The search never lists albums, only anime.
+- **139 · A new container format, in slices encrypted with age.** 138 gives most of what it does for uploads without a second format to keep for good, and `openssl` goes on being enough for recovery. What is given up: restores that notice damage, which only `backup check` does, and a password that is harder to guess.
+- **140 · rclone built into aniCLI.** It would save about 0.3 s per jump (estimated), as one `rclone` is already shared, and make the program 23 MB larger.
+- **141 · One description of a file for transfers and for playing.** It rewrites downloads, uploads and restores, which work, and shows nothing new. What would be noticed of it is 131.
+- **142 · A state of its own for each tab and window.** It touches the whole interface and shows nothing new.
 
 ## Done
 
