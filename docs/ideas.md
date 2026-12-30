@@ -6,7 +6,7 @@ What aniCLI could still get. In Claude Code, `/next 90` starts on one of these a
 - What gets built moves to [Done](#done), and what was looked at and dropped to [Set aside](#set-aside), with the reason.
 - It goes to GitHub with the code: no names of remotes, accounts or people.
 
-Suggested next: **137**, then **78** and **123**, both small, then **99**.
+Suggested next: **137**, then **78**, **123** and **146**, all small, then **99**.
 
 ## Backup and uploads
 
@@ -30,6 +30,7 @@ Suggested next: **137**, then **78** and **123**, both small, then **99**.
 - **118 · `upgrade` for other uploads.** Only merges take the place of the old versions of their episodes. A better release that is sent as it is (`s`) still goes in beside the old one, or in place of the whole container.
 - **99 · Choose a release when sending or downloading.** `s` and `d` on a folder with several releases of each season take them all. The list that **Compare sources** has could ask which.
 - **95 · Mark damaged containers in the lists.** A container that a check found cut or damaged shows it only in the **2nd copy** section and in `anicli backup`, not in `6 Remote`.
+- **147 · `[Deband]` on what is already there.** Only what is downloaded, sent or merged from now on gets the note. The backup's files tell which releases they are, so their folders could get it too, with a rename inside the container.
 - **97 · A move keeps what was checked.** After a move, the container counts as never checked at its new place.
 - **136 · Releases of several seasons in the backup.** A release that has its seasons in folders inside its own (`Dr. Stone (Seasons 1-2)/Dr. Stone S1`) isn't recognised: the backup window shows it with `?`, and a merge doesn't take the place of its episodes.
 - **83 · Languages in the backup window.** The start of an episode that Upgrades reads also tells its audio and subtitle languages, so `D` could list the seasons without Portuguese subtitles.
@@ -55,6 +56,7 @@ Suggested next: **137**, then **78** and **123**, both small, then **99**.
 ## Playing and torrents
 
 - **20 · Resume in the middle of an episode.** `P` opens the episode at its beginning. mpv's `--start` would apply to every item of the playlist, so it needs another way.
+- **146 · Deband by itself in mpv.** `P` could start mpv with the filter on for what is in a folder with `[Deband]`, or for a torrent that SeaDex says needs it, instead of leaving it to the `b` key.
 - **23 · Data-saving mode for torrents.** Download only a little ahead of what plays, for mobile data. `HeadersOnly`, made for comparing, is most of it.
 - **96 · Ask other peers sooner.** When a peer falls silent while the player waits, ask the others after about 5 s.
 - **39 · Delete watched episodes under WSL.** Do it as you go, even with room left, because the file that holds Linux's disk never shrinks.
@@ -63,6 +65,9 @@ Suggested next: **137**, then **78** and **123**, both small, then **99**.
 
 ## Merging and comparing
 
+- **144 · SeaDex's notes and pictures.** Each entry says why a release was chosen and links pictures that compare them. A key on a release in Compare sources could show the text and open the pictures.
+- **145 · A season whose name is that of another.** The catalog has one number per anime, and for some it is that of the second season (`Gochuumon wa Usagi desu ka??`). Compare sources now tells them apart by the year, or shows both; the backup window and Upgrades still take a folder with the plain name for that season.
+- **148 · `compare --json` with a search.** The list of what was found is printed before the JSON, which a script can't read. Tiny.
 - **25 · Check the sync of merged files.** Measure how far apart the tracks of a file are, or those of two releases, without merging.
 - **27 · Loose episodes as one source.** Take the twelve torrents of a weekly release as one source, to compare, download or merge.
 - **28 · Remember comparisons.** Keep what was read of each source, so that opening `F` again is instant.
@@ -193,3 +198,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **130** Compare sources: open a release to see its files, and inspect one before choosing it
 - **133** Compare sources and `mux`: a release that doesn't say which season it is (`Dr. STONE - Stone Wars`) is told by the other sources, and the video of a merge comes from a torrent for each season
 - **134** Compare sources: the search asks for the seasons that the item has, and puts those of other seasons last
+- **143** what SeaDex recommends comes first in Compare sources, counts in Awaited releases and is the suggested picture of a merge, with its tags; a release that needs deband gets `[Deband]` on its folder
