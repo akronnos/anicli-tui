@@ -493,7 +493,7 @@ func tryLockContainer(target string) (unlock func(), free bool) {
 // RenameRemote renames or moves a remote file or directory via `rclone
 // moveto`. The parts of a container go with it, and so does the same folder
 // on the backup's other remotes: what is on another remote than src stays
-// there.
+// there. Nothing that is there already is replaced.
 func RenameRemote(ctx context.Context, srcTarget, dstTarget, rcloneBin string, rcloneFlags []string) error {
 	src, dst := strings.TrimSpace(srcTarget), strings.TrimSpace(dstTarget)
 	if src == "" || dst == "" {
@@ -551,8 +551,11 @@ func RenameRemote(ctx context.Context, srcTarget, dstTarget, rcloneBin string, r
 			return i18n.Errorf("%s exists already", mv[1])
 		}
 	}
+	if err := nothingThere(ctx, moves, rcloneBin, rcloneFlags); err != nil {
+		return err
+	}
 	for i, mv := range moves {
-		err := runRcloneSimple(ctx, rcloneBin, rcloneFlags, "moveto", mv[0], mv[1])
+		err := runRcloneSimple(ctx, rcloneBin, rcloneFlags, "moveto", "--immutable", mv[0], mv[1])
 		if err == nil {
 			continue
 		}
@@ -563,6 +566,45 @@ func RenameRemote(ctx context.Context, srcTarget, dstTarget, rcloneBin string, r
 			}
 		}
 		return err
+	}
+	return nil
+}
+
+// nothingThere is an error if one of moves, from a path to another, goes where
+// something is already: rclone would put that in the trash, or delete it where
+// there is none, and say nothing. Names that only differ in capitals count, as
+// they are the same to some services.
+func nothingThere(ctx context.Context, moves [][2]string, rcloneBin string, rcloneFlags []string) error {
+	list := func(dir string, alone bool) ([]RemoteEntry, error) {
+		return ListRemote(ctx, ListOptions{RemoteDir: dir, RcloneBin: rcloneBin, RcloneFlags: rcloneFlags, IncludeAll: true, Alone: alone, Fresh: true})
+	}
+	listed := make(map[string][]RemoteEntry)
+	for _, mv := range moves {
+		dir, name := SplitRemoteParent(mv[1])
+		there, ok := listed[dir]
+		if !ok {
+			entries, err := list(dir, true)
+			if err != nil && !isNotFound(err) {
+				return i18n.Errorf("couldn't see what is already in %s: %w", dir, err)
+			}
+			for _, e := range entries {
+				there = append(append(there, e), e.Parts...)
+			}
+			listed[dir] = there
+		}
+		for _, e := range there {
+			_, taken := SplitRemoteParent(e.RemotePath)
+			if !strings.EqualFold(taken, name) || e.RemotePath == mv[0] {
+				continue
+			}
+			if whole, n := paths.SplitContainerPart(taken); len(moves) == 1 && !e.IsDir && n == 1 && IsArchiveName(mv[0]) && IsArchiveName(whole) {
+				all, err := list(dir, false) // its parts may be on the other remotes
+				if at := slices.IndexFunc(all, func(c RemoteEntry) bool { return c.Name == whole && !c.IsDir }); err == nil && at >= 0 {
+					return i18n.Errorf("%s exists already: choose another name, or %s to add this one to it", taken, paths.ContainerPartName(whole, all[at].nextPart()))
+				}
+			}
+			return i18n.Errorf("%s exists already: choose another name", taken)
+		}
 	}
 	return nil
 }

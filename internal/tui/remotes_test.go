@@ -10,8 +10,11 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/i18n"
 )
 
 // withRemotes has the backup of m on these remotes.
@@ -178,4 +181,71 @@ func TestRenameKeepsTheRemote(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(two, "New.tar.enc")); err != nil {
 		t.Error(err)
 	}
+}
+
+// A name that is taken is refused, and the message says so on a phone too.
+func TestRenameToWhatIsThere(t *testing.T) {
+	if _, err := exec.LookPath("rclone"); err != nil {
+		t.Skip("rclone isn't available")
+	}
+	inEveryLanguage(t, func(t *testing.T) {
+		m := newRemoteBrowserModel(t, &fakeRemote{dirs: map[string][]archive.RemoteEntry{}})
+		m.loggedIn = true
+		dir := t.TempDir()
+		withRemotes(t, m, ":local:"+dir)
+		show, special := filepath.Join(dir, "Dr.Stone.tar.enc"), filepath.Join(dir, "Special.tar.enc")
+		loose := filepath.Join(dir, "loose.txt")
+		for _, p := range []string{show, special, loose} {
+			if err := os.WriteFile(p, []byte(filepath.Base(p)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check := func(where, starts string) {
+			t.Helper()
+			for _, h := range []int{37, 21} {
+				if got := strings.Join(strings.Fields(strings.Join(m.toastLines(42, h), " ")), " "); !strings.HasPrefix(got, starts) || !m.statusIsErr {
+					t.Errorf("%s, 42x%d: %q, want %q first", where, h, got, starts)
+				}
+			}
+			for _, p := range []string{show, special, loose} {
+				if got, _ := os.ReadFile(p); string(got) != filepath.Base(p) {
+					t.Errorf("%s: %s has %q", where, p, got)
+				}
+			}
+		}
+
+		msg := m.cmdRenameRemote(":local:"+dir, ":local:"+special, "Dr.Stone.tar.enc")().(msgRemoteFsOpDone)
+		m.handleRemoteFsOpMsg(msg)
+		whole := i18n.F("Remote: %s", i18n.Errorf("%s exists already: choose another name, or %s to add this one to it", "Dr.Stone.tar.enc", "Dr.Stone.part2.tar.enc"))
+		if m.statusMsg != whole {
+			t.Errorf("says %q, want %q", m.statusMsg, whole)
+		}
+		if got := strings.Join(m.toastLines(42, 37), " "); strings.Contains(got, "…") {
+			t.Errorf("cut on a phone: %q", got)
+		}
+		check("remote", i18n.F("Remote: %s", i18n.Errorf("%s exists already: choose another name", "Dr.Stone.tar.enc")))
+
+		m.tab = TabLocal
+		m.loadLocalDir(dir, "loose.txt")
+		rename := func(to string) {
+			m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
+			if m.localActionMode != "rename" {
+				t.Fatalf("no box to rename in: %q", m.localActionMode)
+			}
+			m.localAddIn.SetValue(to)
+			m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		}
+		rename("Special.tar.enc")
+		check("local", i18n.F("Couldn't rename: %s", i18n.Errorf("%s exists already: choose another name", "Special.tar.enc")))
+
+		// Where capitals don't count, as on a phone, the new name is there already:
+		// it is the same file, as this one is.
+		if err := os.Link(loose, filepath.Join(dir, "LOOSE.txt")); err != nil {
+			t.Skip(err)
+		}
+		m.loadLocalDir(dir, "loose.txt")
+		if rename("LOOSE.txt"); m.statusIsErr {
+			t.Errorf("the capitals of a name can't be changed: %s", m.statusMsg)
+		}
+	})
 }

@@ -447,6 +447,8 @@
 	"%s download done (%s in %s) in %s\n": "%s download concluído (%s em %s) em %s\n",
 	"%s downloaded, %s sent": "%s baixados, %s enviados",
 	"%s exists already": "%s já existe",
+	"%s exists already: choose another name": "%s já existe: escolha outro nome",
+	"%s exists already: choose another name, or %s to add this one to it": "%s já existe: escolha outro nome, ou %s para juntar este a ele",
 	"%s for %s": "%s para %s",
 	"%s free of %s%s": "%s livres de %s%s",
 	"%s free##space": "%s livres",

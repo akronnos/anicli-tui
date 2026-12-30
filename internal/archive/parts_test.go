@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"testing"
 
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/archive/drivetest"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
 )
@@ -448,6 +450,91 @@ func TestRenameRemoteTakesThePartsAlong(t *testing.T) {
 	}
 	if got := r.files(t); !slices.Equal(got, []string{"Other.part2.tar.enc", "Other.tar.enc"}) {
 		t.Fatalf("renamed to %q", got)
+	}
+}
+
+// Renaming never puts a file or folder in the place of another.
+func TestRenameRemoteReplacesNothing(t *testing.T) {
+	s := newSpread(t, 2)
+	one, two := ":local:"+s.dirs[0]+"/Letra S/", ":local:"+s.dirs[1]+"/Letra S/"
+	s.put(0, "Letra S/Show.tar.enc", "the whole show")
+	s.put(1, "Letra S/Show.part2.tar.enc", "more of it")
+	s.put(0, "Letra S/Special.tar.enc", "a special")
+	s.put(0, "Letra S/Pair.tar.enc", "a")
+	s.put(0, "Letra S/Pair.part2.tar.enc", "b")
+	s.put(0, "Letra S/Left.part2.tar.enc", "of a container that is gone")
+	s.put(0, "Letra S/notes.txt", "n")
+	s.put(0, "Letra T/Other.tar.enc", "o")
+	was := s.everywhere()
+
+	const taken = " exists already: choose another name"
+	for _, c := range []struct{ from, to, want string }{
+		{one + "Special.tar.enc", one + "Show.tar.enc", "Show.tar.enc" + taken + ", or Show.part3.tar.enc to add this one to it"}, // the second part is on the other remote
+		{one + "Special.tar.enc", one + "SHOW.tar.enc", "Show.tar.enc" + taken + ", or Show.part3.tar.enc to add this one to it"},
+		{one + "Special.tar.enc", one + "Pair.part2.tar.enc", "Pair.part2.tar.enc" + taken},
+		{one + "Special.tar.enc", one + "notes.txt", "notes.txt" + taken},
+		{one + "notes.txt", one + "Show.tar.enc", "Show.tar.enc" + taken},
+		{one + "Pair.tar.enc", one + "Show.tar.enc", "Show.tar.enc" + taken},
+		{one + "Pair.tar.enc", one + "Left.tar.enc", "Left.part2.tar.enc" + taken}, // the first would have fit
+		{":local:" + s.dirs[0] + "/Letra T", ":local:" + s.dirs[0] + "/Letra S", "Letra S" + taken},
+	} {
+		if err := archive.RenameRemote(t.Context(), c.from, c.to, "", nil); err == nil || err.Error() != c.want {
+			t.Errorf("%s to %s: %v\nwant %s", c.from, c.to, err, c.want)
+		}
+	}
+	if now := s.everywhere(); !maps.Equal(now, was) {
+		t.Fatalf("something changed: %q\nit was %q", now, was)
+	}
+
+	// What it says makes one container of the two.
+	for _, mv := range [][2]string{
+		{one + "Special.tar.enc", one + "Show.part3.tar.enc"},
+		{one + "Pair.tar.enc", one + "pair.tar.enc"}, // only the capitals
+		{two + "Show.part2.tar.enc", two + "Notes.tar.enc"},
+	} {
+		if err := archive.RenameRemote(t.Context(), mv[0], mv[1], "", nil); err != nil {
+			t.Errorf("%s to %s: %v", mv[0], mv[1], err)
+		}
+	}
+	s.want("1:Letra S/Left.part2.tar.enc", "1:Letra S/Show.part3.tar.enc", "1:Letra S/Show.tar.enc", "1:Letra S/notes.txt", "1:Letra S/pair.part2.tar.enc", "1:Letra S/pair.tar.enc", "1:Letra T/Other.tar.enc", "2:Letra S/Notes.tar.enc")
+}
+
+// Not being able to look, or something that comes after looking, isn't a yes.
+func TestRenameRemoteWhenItCantTell(t *testing.T) {
+	s := newSpread(t, 1)
+	s.put(0, "Letra S/Special.tar.enc", "a special")
+	from, to := ":local:"+s.dirs[0]+"/Letra S/Special.tar.enc", ":local:"+s.dirs[0]+"/Letra S/Show.tar.enc"
+
+	count := filepath.Join(t.TempDir(), "n")
+	fails := fakeRclone(t, fmt.Sprintf(`[ "$1" = lsjson ] && { echo x >> '%s'; [ $(wc -l < '%[1]s') -gt 1 ] && { echo 'the network dropped' >&2; exit 1; }; }`, count))
+	if err := archive.RenameRemote(t.Context(), from, to, fails, nil); err == nil || !strings.Contains(err.Error(), "couldn't see what is already in") {
+		t.Errorf("without a listing: %v", err)
+	}
+	s.want("1:Letra S/Special.tar.enc")
+
+	late := fakeRclone(t, fmt.Sprintf(`[ "$1" = moveto ] && printf 'sent meanwhile' > '%s/Letra S/Show.tar.enc'`, s.dirs[0]))
+	if err := archive.RenameRemote(t.Context(), from, to, late, nil); err == nil {
+		t.Error("renamed over what came meanwhile")
+	}
+	s.want("1:Letra S/Show.tar.enc", "1:Letra S/Special.tar.enc")
+	if got, _ := os.ReadFile(filepath.Join(s.dirs[0], "Letra S/Show.tar.enc")); string(got) != "sent meanwhile" {
+		t.Errorf("there is %q now", got)
+	}
+}
+
+// On Google Drive the one that was there went to the trash, without a word.
+func TestRenameRemoteOnDrive(t *testing.T) {
+	d := newDriveTest(t)
+	d.Put("Animes/Show.tar.enc", []byte("the whole show"), dayOf(1))
+	d.Put("Animes/Special.tar.enc", []byte("a special"), dayOf(2))
+	err := archive.RenameRemote(t.Context(), drivetest.Remote+"Animes/Special.tar.enc", drivetest.Remote+"Animes/Show.tar.enc", "", d.opts.RcloneFlags)
+	if err == nil || !strings.Contains(err.Error(), "Show.tar.enc exists already") {
+		t.Errorf("renamed: %v", err)
+	}
+	d.want(true)
+	d.want(false, "Animes/Show.tar.enc the whole show", "Animes/Special.tar.enc a special")
+	if did := d.Did(); len(did) != 0 {
+		t.Errorf("asked for %q", did)
 	}
 }
 

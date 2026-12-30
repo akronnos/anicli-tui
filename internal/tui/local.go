@@ -252,6 +252,12 @@ func (m *Model) handleLocalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				dst := filepath.Join(filepath.Dir(oldPath), cleanNew)
 				if dst != oldPath {
+					if there, err := os.Lstat(dst); err == nil { // os.Rename would replace it, for good
+						if old, err := os.Lstat(oldPath); err != nil || !os.SameFile(old, there) { // or else only the capitals change
+							m.setToast(i18n.F("Couldn't rename: %s", i18n.Errorf("%s exists already: choose another name", cleanNew)), true)
+							return m, nil
+						}
+					}
 					if err := os.Rename(oldPath, dst); err != nil {
 						m.setToast(i18n.F("Couldn't rename: %s", err), true)
 						return m, nil

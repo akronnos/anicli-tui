@@ -359,7 +359,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -in Re-Zero.tar.enc | tar -xf -
 | `V` | See the cover of the anime or album in focus enlarged, also when peeking into a container (`↑↓`/mouse wheel: previous/next; `Esc` or `V` closes) |
 | `Ctrl+T` *(S)* · `c` *(check of a merge)* | Send to the container that [has the anime under another name](#there-under-another-name); again for the next one, and back |
 | `L` / `Tab` *(Selection)* · `Ctrl+L` *(D/S)* | Layout editor, as a tree (`n` new folder, `r` rename, `m` move, `u` one level up, `W` wrap, `R` restore) |
-| `n` / `R` *(Local/Remote)* | Create a folder / rename a file or folder on the local disk or the rclone remote |
+| `n` / `R` *(Local/Remote)* | Create a folder / rename a file or folder on the local disk or the rclone remote. A name that is taken is refused, so nothing is replaced (see [how to put a container into another](#one-container-into-another)) |
 | `u` *(Local/Remote)* | Update the listing. It also updates by itself when a transfer ends; `Local`, moreover, whenever you come back to the tab |
 | `x` *(Local/Remote)* | Delete the marked ones, or the one in focus: shows what is lost first, and asks (see [below](#deleting)) |
 | `m` *(Remote)* | Move the marked ones, or the one in focus, to another remote of the backup (see [below](#moving-to-another-remote)) |
@@ -781,6 +781,10 @@ Ctrl+T Send there
 - If Drive doesn't answer, the upload stops with an error, instead of supposing that the container doesn't exist.
 - A damaged part is told and left out; the rest is still readable, and what it had counts as missing again.
 - If the first file is gone and only the parts are left, the next upload puts the first of them in its place. Without that, the old episodes of the parts would hide those you sent later.
+
+### One container into another
+
+A special that was sent to a container of its own can go into that of its anime without being sent again: rename it (`R` in the Remote tab) to the next part of the other, as `Frieren.part2.tar.enc`. If you type `Frieren.tar.enc`, and it exists, nothing is renamed, and the message says which part is free. Both need the same password. What they have at the same path shows once, as the part has it.
 
 ### Joining into a single file
 
