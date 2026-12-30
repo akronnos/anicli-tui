@@ -135,6 +135,7 @@ func TestRetries(t *testing.T) {
 	}{
 		{context.Canceled, false},
 		{fmt.Errorf("stream ep01: %w", context.DeadlineExceeded), true},
+		{errors.New("read ep01.mkv: it took too long: nothing came for 3 min (swarm: 0 seeders · 2 peers)"), true},
 		{&net.OpError{Op: "read", Err: syscall.ECONNRESET}, true},
 		{&net.DNSError{Err: "no such host", Name: "x", IsTemporary: true}, true},
 		{&anitsu.StatusError{Status: 502}, true},

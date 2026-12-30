@@ -66,6 +66,10 @@ type PlaybackOptions struct {
 	// don't say when they are done: the rest of a file is fetched only while
 	// it is being played.
 	Browsed bool
+	// Whole, if any, tells whether the rest of a file is fetched as it is read.
+	// Until it does, only what is read comes, plus a little ahead: for files that
+	// are looked at first, several at once, and read whole later.
+	Whole func() bool
 }
 
 // PlaybackFile is one selected torrent file that can be read with seeking.
@@ -158,7 +162,7 @@ func (pf *PlaybackFile) acquire(r *playReader) error {
 	pf.discard = false
 	pf.kept, pf.left, pf.dropped = true, 0, time.Time{}
 	pf.started.Store(!pb.headersOnly)
-	pf.wanted = pf.wanted || !pb.browsed
+	pf.wanted = pf.wanted || !pb.browsed && pb.whole()
 	if old := pb.current; old != pf {
 		pb.current = pf
 		if old != nil && len(old.readers) == 0 {
@@ -225,7 +229,7 @@ func (pf *PlaybackFile) leave() {
 func (pf *PlaybackFile) want() {
 	pf.pb.mu.Lock()
 	defer pf.pb.mu.Unlock()
-	if !pf.wanted {
+	if !pf.wanted && pf.pb.whole() {
 		pf.wanted = true
 		pf.pb.fit()
 	}
@@ -326,6 +330,7 @@ type Playback struct {
 	takes     atomic.Int64  // counts when takeBack begins, and when it ends
 
 	headersOnly, mustFit, browsed bool
+	whole                         func() bool // see PlaybackOptions
 
 	parts bool // the disk gives back parts of files, so a stretch of one can be played
 
@@ -379,10 +384,13 @@ func OpenPlayback(ctx context.Context, groups []GroupedTarget, opts PlaybackOpti
 		return nil, err // stage dir already removed
 	}
 	pb := &Playback{
-		sess: sess, headersOnly: opts.HeadersOnly, mustFit: opts.MustFit, browsed: opts.Browsed,
+		sess: sess, headersOnly: opts.HeadersOnly, mustFit: opts.MustFit, browsed: opts.Browsed, whole: opts.Whole,
 		parts: !opts.HeadersOnly && freesParts(sess.StageDir),
 		done:  make(chan struct{}), look: make(chan struct{}, 1), jumps: make(chan struct{}, 1),
 		came: make(map[*torrent.Torrent]int64), taken: make(map[*torrent.Torrent]time.Time),
+	}
+	if pb.whole == nil {
+		pb.whole = func() bool { return true }
 	}
 	for _, sel := range selections {
 		pb.torrents = append(pb.torrents, sel.torrent)

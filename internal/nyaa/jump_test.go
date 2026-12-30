@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -586,4 +587,49 @@ func readAnywhere(t *testing.T, pb *nyaa.Playback, files []int64, rnd *rand.Rand
 		}
 		r.Close()
 	}
+}
+
+// Files that are looked at before they are read whole, several at once, get what
+// is read and a little ahead. Once they are to be read whole, all of it comes, also
+// of the one that was looked at last.
+func TestOnlyWhatIsLookedAtComes(t *testing.T) {
+	const size, read, ahead = 40 * mib, 3 * mib, 5 * mib // with the rest of a piece
+	t.Cleanup(nyaa.Jumps(100 * time.Millisecond))
+	t.Cleanup(nyaa.Browse(2*mib, time.Minute)) // much is read in one go, like fonts
+	s := newFarSwarm(t, mib, []int64{size, size, size}, farPeers(3, 40*mib, time.Millisecond, 20*time.Millisecond)...)
+	var whole atomic.Bool
+	pb := playFar(t, nyaa.PlaybackOptions{Whole: whole.Load}, s)
+	var wg sync.WaitGroup
+	for i := range pb.Files {
+		wg.Go(func() {
+			r := openFile(t, pb, i)
+			defer r.Close()
+			readAt(t, r, int64(i)*size, size-1000, 1000) // the index
+			readAt(t, r, int64(i)*size, 0, read)
+		})
+	}
+	wg.Wait()
+	time.Sleep(500 * time.Millisecond)
+	if n := pb.Taken(); n != 0 {
+		t.Errorf("what others wait for was taken back %d times", n)
+	}
+	more := make(map[int64]bool)
+	s.each(func(_ int, p *farPeer) {
+		for _, a := range p.asked {
+			if at := a.at % size; at >= read+ahead && at < size-mib {
+				more[a.at/mib] = true
+			}
+		}
+	})
+	if len(more) > 0 {
+		t.Fatalf("%d MiB more were asked for", len(more))
+	}
+
+	// It goes on about where the last one ended, which is no jump.
+	whole.Store(true)
+	last := slices.IndexFunc(pb.Files, func(f *nyaa.PlaybackFile) bool { return f.Current() })
+	r := openFile(t, pb, last)
+	defer r.Close()
+	readAt(t, r, int64(last)*size, 0, 1000)
+	until(t, "all of the file is there", func() bool { return pb.Files[last].BytesCompleted() == size })
 }

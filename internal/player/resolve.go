@@ -52,6 +52,7 @@ type ResolveOptions struct {
 	DisableTorrentNet bool               // no DHT/trackers (tests)
 	HeadersOnly       bool               // the files are only looked at: torrents fetch just what is read
 	Browsed           bool               // apps browse the files, and play some of them: see nyaa.PlaybackOptions
+	Whole             func() bool        // whether torrents fetch the rest of what is read: see nyaa.PlaybackOptions
 	ListOnly          bool               // only which files there are: torrents aren't joined, and their files can't be read
 }
 
@@ -654,6 +655,7 @@ func resolveNyaa(ctx context.Context, lib *Library, targets []string, opts Resol
 		HeadersOnly:     opts.HeadersOnly,
 		MustFit:         play,
 		Browsed:         opts.Browsed,
+		Whole:           opts.Whole,
 	})
 	if err != nil {
 		return nil, err

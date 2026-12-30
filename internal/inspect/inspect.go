@@ -451,7 +451,16 @@ func runFFprobe(ctx context.Context, ffprobeBin, input, targetLabel string, know
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := childproc.Run(cmd); err != nil {
-		return VideoInfo{}, fmt.Errorf("ffprobe: %w (%s)", err, strings.TrimSpace(stderr.String()))
+		said := strings.TrimSpace(stderr.String())
+		switch {
+		case ctx.Err() != nil: // which killed it
+			return VideoInfo{}, context.Cause(ctx)
+		case childproc.Killed(err):
+			return VideoInfo{}, i18n.Errorf("the system ended ffprobe (%w), maybe for lack of memory", err)
+		case said == "":
+			return VideoInfo{}, fmt.Errorf("ffprobe: %w", err)
+		}
+		return VideoInfo{}, fmt.Errorf("ffprobe: %w (%s)", err, said)
 	}
 
 	var raw ffprobeOut

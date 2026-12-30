@@ -1127,7 +1127,7 @@ func probeInput(ctx context.Context, src, ffmpegBin string) inputFacts {
 // ProbeMedia runs the ffprobe that belongs to ffmpegBin on src, a local file
 // or an HTTP input URL.
 func ProbeMedia(ctx context.Context, src, ffmpegBin string, timeout time.Duration) (inspect.VideoInfo, error) {
-	pctx, cancel := context.WithTimeout(ctx, timeout)
+	pctx, cancel := NoLongerThan(ctx, timeout)
 	defer cancel()
 	ffprobe := siblingFFprobe(ffmpegBin)
 	if isHTTPInput(src) {

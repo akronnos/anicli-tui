@@ -16,6 +16,7 @@ import (
 	"bytes"
 	"errors"
 	"os/exec"
+	"syscall"
 	"time"
 )
 
@@ -30,6 +31,18 @@ func Run(cmd *exec.Cmd) error {
 		return err
 	}
 	return cmd.Wait()
+}
+
+// Killed reports whether err is of a process that something else ended without
+// asking it, as the system does when memory runs out. So does the context of an
+// exec.CommandContext: look at that first.
+func Killed(err error) bool {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return false
+	}
+	status, ok := exit.Sys().(syscall.WaitStatus)
+	return ok && status.Signaled() && status.Signal() == syscall.SIGKILL
 }
 
 // SuspendWhile suspends cmd, which runs, while stop says so. It asks a few

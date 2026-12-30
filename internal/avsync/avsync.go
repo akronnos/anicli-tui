@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"anicli-tui/internal/i18n"
 )
@@ -61,9 +60,6 @@ const (
 	quiet    = 0.00316 // -50 dBFS: silence, nothing to compare
 )
 
-// decodeTimeout is long enough for a torrent to fetch a window's pieces.
-const decodeTimeout = 3 * time.Minute
-
 // points are where, in fractions of the reference, the sync is measured: the
 // opening and the ending are left aside, where releases differ most without
 // being out of sync.
@@ -74,6 +70,10 @@ type Track struct {
 	Src      string  // what ffmpeg opens: a path or URL
 	Index    int     // among the file's audio tracks
 	Duration float64 // seconds
+
+	// Within, if any, limits how long reading a stretch of it may take. The
+	// context.Cause of what it returns says why that ended.
+	Within func(context.Context) (context.Context, context.CancelFunc)
 }
 
 // Options says what to compare.
@@ -276,8 +276,11 @@ func (m measurer) both(ctx context.Context, refAt, refFor, otherAt, otherFor flo
 // decode returns length seconds of one audio track of t from start on (from
 // the file's start time), mixed down to mono at Rate.
 func decode(ctx context.Context, ffmpeg string, t Track, start, length float64) ([]float32, error) {
-	ctx, cancel := context.WithTimeout(ctx, decodeTimeout)
-	defer cancel()
+	if t.Within != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = t.Within(ctx)
+		defer cancel()
+	}
 	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin"}
 	if strings.HasPrefix(t.Src, "http://") || strings.HasPrefix(t.Src, "https://") {
 		args = append(args, "-reconnect", "1", "-reconnect_delay_max", "7")
@@ -293,10 +296,11 @@ func decode(ctx context.Context, ffmpeg string, t Track, start, length float64) 
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if ctx.Err() != nil && err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, i18n.Errorf("read the audio at %s: it took too long", Clock(start))
+		cause := context.Cause(ctx)
+		if errors.Is(cause, context.DeadlineExceeded) {
+			return nil, i18n.Errorf("read the audio at %s: %w", Clock(start), cause)
 		}
-		return nil, ctx.Err()
+		return nil, cause
 	}
 	msg := strings.TrimSpace(stderr.String())
 	if err == nil && strings.Contains(msg, "Error during demuxing") {

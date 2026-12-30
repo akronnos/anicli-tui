@@ -120,6 +120,7 @@ type Plan struct {
 	opts     Options
 	tmpDir   string
 	sessions []*player.Session
+	origins  []*origin
 	common   string // folder the videos share in Anitsu's tree, for its letter bucket
 	labels   [2][]string
 	choice   Choice
@@ -128,6 +129,7 @@ type Plan struct {
 	replaced []Replaced   // once it was sent
 	reads    atomic.Int32 // Anitsu/World Cloud files an episode reads side by side
 	merging  atomic.Bool  // begun, as a transfer: its sources stand back for players
+	begun    atomic.Bool  // merging: what is read from now on is read whole
 }
 
 // Job is the merge of one episode.
@@ -138,17 +140,23 @@ type Job struct {
 	Rel string
 	Err error // why it can't be merged (set by Analyze)
 
-	bare   string // what Rel would be without the note on the folder of the release, if it has one
-	pair   pair
-	info   map[*file]inspect.VideoInfo // what probing found
-	read   error                       // why a source could not be read
+	bare string // what Rel would be without the note on the folder of the release, if it has one
+	pair pair
+	reading
 	spec   transfer.MuxSpec
 	tracks []foundTrack // the output's, in order
 	notes  []string
-	synced map[*file]measured // what comparing each source's audio with the video's found
-	cut    string             // why no single delay puts a source in step
+	cut    string // why no single delay puts a source in step
 
 	languages int // how many the audio has
+}
+
+// reading is what was read of a job's sources.
+type reading struct {
+	info   map[*file]inspect.VideoInfo // what probing found
+	read   error                       // why they can't be merged
+	lost   *file                       // the one that couldn't be read, if that is why
+	synced map[*file]measured          // what comparing each source's audio with the video's found
 }
 
 func (j *Job) note(n string) {
@@ -335,6 +343,7 @@ func (p *Plan) tempOptions() transfer.ReencodeOptions {
 func (p *Plan) resolveOptions() player.ResolveOptions {
 	res := p.opts.Resolve
 	res.OnStatus = p.opts.OnStatus
+	res.Whole = p.begun.Load
 	res.Pick = func(names []string) []int {
 		var out []int
 		for i, n := range names {
@@ -405,6 +414,7 @@ func (p *Plan) open(ctx context.Context, targets []string, res player.ResolveOpt
 	if err != nil {
 		return nil, err
 	}
+	from, came := new(origin), make([]atomic.Int64, len(lib.Items))
 	for i := range lib.Items {
 		it := &lib.Items[i]
 		if open := it.OpenAt; open != nil && it.Source != player.SourceAnitsu {
@@ -412,6 +422,7 @@ func (p *Plan) open(ctx context.Context, targets []string, res player.ResolveOpt
 				return transfer.OpenWithIdleTimeout(ctx, func(ctx context.Context) (io.ReadCloser, error) { return open(ctx, off) })
 			}
 		}
+		from.count(it, &came[i])
 	}
 	p.Warnings = append(p.Warnings, lib.Warnings...)
 	sess, err := player.Serve(ctx, lib, player.ServeOptions{CacheBytes: p.opts.headerCache(), CacheHeadBytes: headerBytes, NoPlayer: true})
@@ -419,6 +430,8 @@ func (p *Plan) open(ctx context.Context, targets []string, res player.ResolveOpt
 		return nil, err
 	}
 	p.sessions = append(p.sessions, sess)
+	from.sess = sess
+	p.origins = append(p.origins, from)
 
 	files := make([]*file, 0, len(lib.Items))
 	names := make([]string, 0, len(lib.Items))
@@ -430,7 +443,7 @@ func (p *Plan) open(ctx context.Context, targets []string, res player.ResolveOpt
 		if own[it.Path] {
 			continue // merged by an earlier run into the source's own folder
 		}
-		f := &file{item: it, src: sess.ItemURL(i)}
+		f := &file{item: it, src: sess.ItemURL(i), from: from, came: &came[i]}
 		if it.Source == player.SourceLocal {
 			f.src = filepath.FromSlash(it.Path)
 		}
@@ -441,31 +454,37 @@ func (p *Plan) open(ctx context.Context, targets []string, res player.ResolveOpt
 	return files, nil
 }
 
-// probeTimeout is long enough for a torrent to find peers and fetch a
-// file's header.
-const probeTimeout = 3 * time.Minute
-
-// prober returns a function that probes f, once.
+// prober returns a function that probes f until it could be read.
 func (p *Plan) prober(f *file) func(context.Context) (inspect.VideoInfo, error) {
 	var (
 		mu   sync.Mutex
 		done bool
 		info inspect.VideoInfo
-		err  error
 	)
 	return func(ctx context.Context) (inspect.VideoInfo, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		if done {
+			return info, nil
+		}
+		if err := f.from.gaveUp(); err != nil {
 			return info, err
 		}
+		in, stop := f.within(ctx)
+		defer stop()
+		var err error
 		if isSubtitleName(f.name()) {
-			f.src, err = stageSubtitle(ctx, f.item, p.tmpDir, int(lastSub.Add(1)))
+			if f.src, err = stageSubtitle(in, f.item, p.tmpDir, int(lastSub.Add(1))); err != nil && in.Err() != nil {
+				err = context.Cause(in)
+			}
 		}
 		if err == nil {
-			info, err = transfer.ProbeMedia(ctx, f.src, p.opts.FFmpegBin, probeTimeout)
+			info, err = transfer.ProbeMedia(in, f.src, p.opts.FFmpegBin, readMost)
 		}
-		done = ctx.Err() == nil
+		if err != nil && ctx.Err() == nil {
+			err = f.from.explain(err)
+		}
+		done = err == nil
 		return info, err
 	}
 }
@@ -714,7 +733,19 @@ func (p *Plan) SetStatus(tell func(string)) { p.opts.OnStatus = tell }
 // Analyze reads the headers of every source that wasn't read yet and chooses
 // the tracks. Jobs that can't be merged get their Err set.
 func (p *Plan) Analyze(ctx context.Context) error {
-	jobs := slices.DeleteFunc(slices.Clone(p.Jobs), (*Job).Checked)
+	return p.check(ctx, slices.DeleteFunc(slices.Clone(p.Jobs), (*Job).Checked))
+}
+
+// ReadAgain is Analyze for the jobs of which something couldn't be read (see
+// Missed). Those that it doesn't get to stay as they are.
+func (p *Plan) ReadAgain(ctx context.Context) error {
+	return p.check(ctx, slices.DeleteFunc(slices.Clone(p.Jobs), func(j *Job) bool { return !j.Missed() }))
+}
+
+func (p *Plan) check(ctx context.Context, jobs []*Job) error {
+	for _, o := range p.origins {
+		o.silent.Store(nil)
+	}
 	var (
 		wg   sync.WaitGroup
 		mu   sync.Mutex
@@ -735,13 +766,7 @@ func (p *Plan) Analyze(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return
 			}
-			j.probe(ctx)
-			if j.read == nil {
-				j.measure(ctx, p.opts)
-			}
-			if ctx.Err() != nil {
-				j.info, j.read, j.synced = nil, nil, nil // still to be read
-			}
+			j.readSources(ctx, p.opts)
 			mu.Lock()
 			done++
 			p.opts.status(i18n.F("%s: %d/%d episode(s)...", what, done, len(jobs)))
@@ -749,11 +774,44 @@ func (p *Plan) Analyze(ctx context.Context) error {
 		}()
 	}
 	wg.Wait()
+	p.tryAgain(ctx, jobs)
 	if ctx.Err() == nil && p.dropUnlike() {
 		return p.Analyze(ctx) // an episode may have something else left to read
 	}
 	p.build()
 	return ctx.Err()
+}
+
+// readSources reads what a merge has to know of the job's sources. If ctx ends
+// meanwhile, all is as it was.
+func (j *Job) readSources(ctx context.Context, opts Options) {
+	before := j.reading
+	j.probe(ctx)
+	if j.read == nil {
+		j.measure(ctx, opts)
+	}
+	if ctx.Err() != nil {
+		j.reading = before
+	}
+}
+
+// tryAgain reads those of jobs once more that may go better now, one by one: what
+// a torrent sends goes to a single episode then. If one fails again, so would the
+// rest.
+func (p *Plan) tryAgain(ctx context.Context, jobs []*Job) {
+	jobs = slices.DeleteFunc(slices.Clone(jobs), func(j *Job) bool { return !j.mayPass() })
+	for i, j := range jobs {
+		if ctx.Err() != nil {
+			return
+		}
+		if j.lost != nil && j.lost.from.gaveUp() != nil {
+			continue
+		}
+		p.opts.status(i18n.F("Reading again what couldn't be read: %d/%d episode(s)...", i+1, len(jobs)))
+		if j.readSources(ctx, p.opts); j.mayPass() {
+			return
+		}
+	}
 }
 
 // Close releases every source and deletes the temporary files.

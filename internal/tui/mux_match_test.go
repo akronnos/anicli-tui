@@ -250,3 +250,90 @@ func TestMuxMatchesAFileByHand(t *testing.T) {
 		}
 	}
 }
+
+// What couldn't be read is told, and r reads it again: only that, with all that
+// was marked and matched as it was.
+func TestMuxReadsAgain(t *testing.T) {
+	videos, subs := muxFixture(t)
+	bad := filepath.Join(videos, "Frieren - 02.mkv")
+	good, err := os.ReadFile(bad)
+	if err == nil {
+		err = os.WriteFile(bad, []byte("not yet"), 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := muxTestModel(t, 42, 37)
+	prepared := 0
+	m.muxPrepare = func(ctx context.Context, opts mux.Options) (*mux.Plan, error) {
+		prepared++
+		return mux.Prepare(ctx, opts)
+	}
+	m.openMux(ModalNone, nil, false)
+	m.addMuxSource(muxVideo, []string{"local:" + videos})
+	m.addMuxSource(muxSubs, []string{"local:" + subs})
+	checked(t, m, m.checkMux())
+	wantOnScreen(t, m, "1 of 2 episodes", "⚠ 1 episode couldn't be read in full: r tries again", "✗ E02 · Frieren - 02.mkv")
+	if !hasKey(m, "r") {
+		t.Errorf("the keys don't tell of r: %q", m.windowKeys())
+	}
+	keys(m, " ", "down") // the first one stays out
+	wantOnScreen(t, m, "read Frieren - 02.mkv:", "↵ Merge · r Again · ? More · Esc")
+
+	// It may fail again, or be stopped.
+	for _, stopped := range []bool{false, true} {
+		cmd := keys(m, "r")
+		if m.mux.phase != muxChecking || cmd == nil {
+			t.Fatalf("phase %d", m.mux.phase)
+		}
+		if stopped {
+			keys(m, "x")
+		}
+		checked(t, m, cmd)
+		if m.mux.phase != muxReview || m.mux.review.missed() != 1 || m.mux.review.unread() != 0 || m.mux.cur != 1 {
+			t.Fatalf("stopped %v: phase %d, %d missed, on %d", stopped, m.mux.phase, m.mux.review.missed(), m.mux.cur)
+		}
+	}
+
+	if err := os.WriteFile(bad, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checked(t, m, keys(m, "r"))
+	if rows := m.mux.review.rows; !rows[0].off || !rows[1].usable() || rows[1].off || m.mux.cur != 1 || prepared != 1 {
+		t.Fatalf("rows %q, on %d, opened %d times", rowsOf(m), m.mux.cur, prepared)
+	}
+	wantOnScreen(t, m, "1 of 2 episodes", "= video H.264 36p")
+	if strings.Contains(screen(m), "read in full") || hasKey(m, "r") {
+		t.Errorf("there is nothing left to read:\n%s", screen(m))
+	}
+	if cmd := keys(m, "r"); cmd != nil || m.mux.phase != muxReview {
+		t.Error("r does something")
+	}
+}
+
+func hasKey(m *Model, key string) bool {
+	return slices.ContainsFunc(m.windowKeys(), func(k [2]string) bool { return k[0] == key })
+}
+
+func TestMuxTellsWhatWasMissedOnNarrowScreens(t *testing.T) {
+	inEveryLanguage(t, func(t *testing.T) {
+		videos, subs := muxFixture(t)
+		for _, ep := range []string{"01", "02"} {
+			if err := os.WriteFile(filepath.Join(videos, "Frieren - "+ep+".mkv"), []byte("not yet"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		m := muxTestModel(t, 42, 37)
+		m.openMux(ModalNone, nil, false)
+		m.addMuxSource(muxVideo, []string{"local:" + videos})
+		m.addMuxSource(muxSubs, []string{"local:" + subs})
+		checked(t, m, m.checkMux())
+		if m.mux.review.missed() != 2 {
+			t.Fatalf("%d missed", m.mux.review.missed())
+		}
+		for _, size := range [][2]int{{30, 40}, {36, 14}, {42, 21}, {42, 37}, {120, 35}} {
+			m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+			assertFits(t, m.View(), size[0], size[1], "missed")
+		}
+	})
+}

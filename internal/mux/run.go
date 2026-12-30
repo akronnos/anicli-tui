@@ -604,6 +604,7 @@ func (p *Plan) start(tracker *transfer.Tracker, songs []paths.PlannedItem) []*Jo
 // already dropped a connection for good is often back a moment later.
 func (p *Plan) merge(ctx context.Context, j *Job, dst string, tracker *transfer.Tracker) error {
 	p.merging.Store(traffic.IsTransfer(ctx))
+	p.begun.Store(true)
 	size := j.Size()
 	var counted int64
 	count := tracker.AddBytes

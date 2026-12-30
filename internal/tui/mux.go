@@ -913,6 +913,7 @@ type muxRow struct {
 	old    []crypto.TarEntryMeta // what it takes the place of in the container
 	off    bool                  // unmarked by the user, or left out for a different cut
 	unread bool                  // matched by hand after the check
+	missed bool                  // something of it couldn't be read: r tries again
 	byHand bool
 }
 
@@ -1055,7 +1056,7 @@ func (v *muxPlanView) checkUploaded(ctx context.Context, plan *mux.Plan, req mux
 func (v *muxPlanView) setRows(plan *mux.Plan, req muxRequest) {
 	off := make(map[*mux.Job]bool)
 	for _, r := range v.rows {
-		if !r.unread || r.off { // what checking finds out may leave it out
+		if !r.unread && !r.missed || r.off { // what checking finds out may leave it out
 			off[r.job] = r.off
 		}
 	}
@@ -1076,7 +1077,7 @@ func (v *muxPlanView) setRows(plan *mux.Plan, req muxRequest) {
 	}
 	for i, p := range plan.Pairs() {
 		j := plan.Jobs[i]
-		r := muxRow{job: j, id: j.ID(), file: p.Video, unread: !j.Checked(), byHand: plan.ByHand(j.ID()), name: p.Rel, ep: p.Episode, tracks: j.Tracks(), sync: j.Sync(), notes: j.Notes(), off: isOff(j), from: []muxFrom{{muxVideo, p.Video}}}
+		r := muxRow{job: j, id: j.ID(), file: p.Video, unread: !j.Checked(), missed: j.Missed(), byHand: plan.ByHand(j.ID()), name: p.Rel, ep: p.Episode, tracks: j.Tracks(), sync: j.Sync(), notes: j.Notes(), off: isOff(j), from: []muxFrom{{muxVideo, p.Video}}}
 		for _, a := range p.Audio {
 			r.from = append(r.from, muxFrom{muxAudio, a})
 		}
@@ -1425,6 +1426,9 @@ func (m *Model) muxKeys() [][2]string {
 		if slices.ContainsFunc(s.review.rows, func(r muxRow) bool { return r.job != nil }) {
 			out = append(out, [2]string{"t", i18n.T("chooses the tracks")})
 		}
+		if s.review.missed() > 0 {
+			out = append(out, [2]string{"r", i18n.T("reads again what couldn't be read")})
+		}
 		if _, does := s.homeOffer(); does != "" {
 			out = append(out, [2]string{homeLetter, does})
 		}
@@ -1692,6 +1696,10 @@ func (m *Model) handleMuxReviewKey(key string) tea.Cmd {
 		}
 	case homeLetter, homeKey:
 		return m.muxHome()
+	case "r":
+		if s.hold != nil && s.review.missed() > 0 {
+			return m.readMissed()
+		}
 	case "t":
 		if len(s.review.trackRows()) > 0 {
 			s.picking, s.pickCur, m.modalScroll = true, 0, 0
@@ -2155,6 +2163,11 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 	if unread > 0 {
 		lines = append(lines, wrapped(styleAmber, "? "+i18n.N(unread, "matched by hand: Enter checks it", "matched by hand: Enter checks them"), innerW, 0)...)
 	}
+	if n := v.missed(); n > 0 {
+		for _, l := range wrapped(styleAmber, "⚠ "+i18n.N(n, "episode couldn't be read in full: r tries again", "episodes couldn't be read in full: r tries again"), innerW, 0) {
+			lines = append(lines, tapKey("r", l))
+		}
+	}
 	space := inView{first: -1}
 	tells := func(st lipgloss.Style, text string) {
 		space.first, space.top = len(lines), true
@@ -2305,6 +2318,11 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 		hint = i18n.F("↵ %s · m Match · Esc", verb)
 	} else if left {
 		hint = i18n.T("m Match · Esc Back to the sources")
+	} else if s.cur < len(v.rows) && v.rows[s.cur].missed {
+		hint = i18n.T("r Read again · Esc Back to the sources")
+		if usable > 0 {
+			hint = i18n.F("↵ %s · r Again · Esc", verb)
+		}
 	} else if usable > 0 {
 		hint = i18n.F("↵ %s · ␣ · t Tracks · Esc", verb)
 		if innerW >= 56 {

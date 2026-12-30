@@ -74,11 +74,11 @@ const durationSlack = 2.0
 
 // probe reads the headers of the job's sources.
 func (j *Job) probe(ctx context.Context) {
-	j.info, j.read = make(map[*file]inspect.VideoInfo), nil
+	j.reading = reading{info: make(map[*file]inspect.VideoInfo)}
 	for _, f := range j.files() {
 		info, err := f.probe(ctx)
 		if err != nil {
-			j.read = i18n.Errorf("read %s: %w", f.name(), err)
+			j.read, j.lost = i18n.Errorf("read %s: %w", f.name(), err), f
 			return
 		}
 		j.info[f] = info

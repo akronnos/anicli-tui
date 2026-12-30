@@ -163,6 +163,29 @@ func (m *Model) checkByHand() tea.Cmd {
 	})
 }
 
+// missed is of how many episodes something couldn't be read.
+func (v *muxPlanView) missed() int {
+	n := 0
+	for i := range v.rows {
+		if v.rows[i].missed {
+			n++
+		}
+	}
+	return n
+}
+
+// readMissed reads those once more, and nothing else. Stopping it leaves them as
+// they were.
+func (m *Model) readMissed() tea.Cmd {
+	at := ""
+	if s := &m.mux; s.cur < len(s.review.rows) {
+		at = s.review.rows[s.cur].id
+	}
+	return m.checkAgain(i18n.T("Reading again what couldn't be read…"), m.mux.req, at, func(ctx context.Context, plan *mux.Plan, _ func(string)) bool {
+		return plan.ReadAgain(ctx) == nil
+	})
+}
+
 // checkAgain reads more of the checked plan, if there is what to read, and looks at
 // what sending it as req asks does. The marks of the rows stay, and the one called
 // at is in focus then. Stopped, all is as it was.

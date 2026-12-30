@@ -893,7 +893,23 @@ func TestMuxReviewMeasuresTheSync(t *testing.T) {
 	if view := screen(m); !strings.Contains(view, "Delay (ms): auto") || !strings.Contains(view, "Empty: measured by the audio") {
 		t.Fatalf("the delay field doesn't say it is measured:\n%s", view)
 	}
+	// What is cut differently is left out also when that is found out later.
+	dub := filepath.Join(dubs, "Dub - 03.mkv")
+	late, err := os.ReadFile(dub)
+	if err == nil {
+		err = os.WriteFile(dub, []byte("not yet"), 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 	checked(t, m, m.checkMux())
+	if r := m.mux.review.rows; len(r) != 3 || !r[2].missed || r[2].off {
+		t.Fatalf("rows before all is there: %+v", r)
+	}
+	if err := os.WriteFile(dub, late, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checked(t, m, keys(m, "r"))
 	v := &m.mux.review
 	if m.mux.phase != muxReview || len(v.rows) != 3 {
 		t.Fatalf("no review: %s\n%s", m.mux.err, screen(m))

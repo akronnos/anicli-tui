@@ -199,3 +199,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **133** Compare sources and `mux`: a release that doesn't say which season it is (`Dr. STONE - Stone Wars`) is told by the other sources, and the video of a merge comes from a torrent for each season
 - **134** Compare sources: the search asks for the seasons that the item has, and puts those of other seasons last
 - **143** what SeaDex recommends comes first in Compare sources, counts in Awaited releases and is the suggested picture of a merge, with its tags; a release that needs deband gets `[Deband]` on its folder
+- **149** a merge's check waits for a slow torrent as long as something comes, says why an episode couldn't be read, and `r` reads only those again; meanwhile torrents bring only what is read

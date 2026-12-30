@@ -6,6 +6,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/inspect"
@@ -30,6 +31,8 @@ type file struct {
 
 	uses int // merges still to read it
 
+	from  *origin
+	came  *atomic.Int64 // how much was read of it (origin.go)
 	probe func(context.Context) (inspect.VideoInfo, error)
 }
 

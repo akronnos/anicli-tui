@@ -139,8 +139,8 @@ func (j *Job) measure(ctx context.Context, opts Options) {
 			ri, oi := comparable(vinfo.Audio, info.Audio)
 			m.res, m.err = avsync.Measure(ctx, avsync.Options{
 				FFmpeg: ffmpeg,
-				Ref:    avsync.Track{Src: j.pair.video.src, Index: ri, Duration: vinfo.DurationSec},
-				Other:  avsync.Track{Src: f.src, Index: oi, Duration: info.DurationSec},
+				Ref:    avsync.Track{Src: j.pair.video.src, Index: ri, Duration: vinfo.DurationSec, Within: j.pair.video.within},
+				Other:  avsync.Track{Src: f.src, Index: oi, Duration: info.DurationSec, Within: f.within},
 			})
 			// The measurement counts from each file's start; the merge keeps
 			// their clocks, but for MPEG-TS.

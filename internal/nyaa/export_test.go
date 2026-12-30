@@ -222,3 +222,10 @@ func (p *Playback) Wasted() (n int64) {
 	}
 	return n
 }
+
+// Current reports whether pf is the file that was opened last.
+func (pf *PlaybackFile) Current() bool {
+	pf.pb.mu.Lock()
+	defer pf.pb.mu.Unlock()
+	return pf.pb.current == pf
+}
