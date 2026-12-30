@@ -368,6 +368,19 @@ func (s *muxState) sourcesChanged() {
 	}
 }
 
+// muxContainer is the name that the container of a merge gets by itself, or "" while
+// it isn't known: a check finds out what the sources don't tell.
+func (m *Model) muxContainer() string {
+	s := &m.mux
+	if name := m.oneContainer(s.src[muxVideo]).Name; name != "" {
+		return name
+	}
+	if s.hold != nil && s.req.stream && s.req.to[0] == "" && slices.Equal(s.req.opts.Video, s.src[muxVideo]) {
+		return containerNamed(s.review.target)
+	}
+	return ""
+}
+
 func (s *muxState) handTargets() []string {
 	if s.handAt > 0 && s.handAt <= len(s.hand) {
 		return s.hand[s.handAt-1 : s.handAt]
@@ -2032,7 +2045,12 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 				lines = append(lines, styleDim.Render("    "+hint))
 			}
 		case mfContainer:
-			below(f, i18n.T("Container (optional):"))
+			auto := m.muxContainer()
+			add(f, containerLabel(*s.in[f], auto))
+			s.in[f].Width = max(12, innerW-3)
+			for _, l := range containerView(*s.in[f], auto) {
+				lines = append(lines, "  "+l)
+			}
 		case mfUploadPass:
 			below(f, i18n.T("Password of the upload:"))
 		case mfIfExists:

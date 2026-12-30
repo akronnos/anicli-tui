@@ -1267,9 +1267,10 @@ func (m *Model) viewWindow(w, h int) string {
 			lines = append(lines, m.roomLines(innerW)...)
 		}
 		lblStart := len(lines)
+		container := containerView(m.streamContainerIn, m.autoContainer())
+		lines = append(lines, lbl(0, m.containerLabel()))
+		lines = append(lines, container...)
 		lines = append(lines,
-			lbl(0, m.containerLabel()),
-			inputView(m.streamContainerIn),
 			lbl(1, m.destinationLabel()),
 			inputView(m.streamRemoteIn),
 		)
@@ -1286,7 +1287,7 @@ func (m *Model) viewWindow(w, h int) string {
 			lbl(5, i18n.F("%s Re-enc FFmpeg (%s)", chk(m.streamReencode), ffHint)),
 			lbl(6, i18n.F("Skip: %s (Space)", skipHint)),
 		)
-		focusLine := lblStart + m.streamFocus*2
+		focusLine := lblStart + m.streamFocus*(1+len(container))
 		if m.streamFocus >= 2 {
 			focusLine = passStart + []int{0, 2, 3, 4, 5}[min(m.streamFocus-2, 4)]
 		}
@@ -1334,7 +1335,9 @@ func (m *Model) viewWindow(w, h int) string {
 		}
 		if len(does) > 0 {
 			switch m.streamFocus {
-			case 0, 2: // the field is under its name
+			case 0:
+				row.last += len(container)
+			case 2: // the field is under its name
 				row.last++
 			case 1:
 				row.last += 1 + min(1, len(remoteHint))

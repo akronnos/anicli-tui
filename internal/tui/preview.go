@@ -160,6 +160,7 @@ func (m *Model) onPreview(msg msgPreview) {
 	if msg.seq == m.preview.seq {
 		m.preview.seen, m.preview.err = msg.seen, msg.err
 		if msg.seen != nil {
+			m.seeAuto(msg.seen)
 			m.seeHomes(msg.seen)
 			m.joinBatches(msg.seen)
 		}

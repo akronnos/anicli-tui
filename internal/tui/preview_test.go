@@ -369,7 +369,7 @@ func TestUploadWindowOnNarrowScreens(t *testing.T) {
 						}
 					}
 					// What is typed is on the screen with what it is for.
-					want := map[int]string{0: "(optional): > ", 1: "folder): > bk:Animes", 2: "default): > "}[focus]
+					want := map[int]string{0: "(automatic): > ", 1: "folder): > bk:Animes", 2: "default): > "}[focus]
 					if hint := m.destinationHint(m.streamRemoteIn); focus == 1 && hint != "" {
 						want = hint
 					}

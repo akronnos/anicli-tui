@@ -151,7 +151,7 @@ func TestMarkedAnimeGoApart(t *testing.T) {
 	if _, at, _, last := m.streamExtraFocusIndices(); at >= 0 || last != 8 {
 		t.Errorf("row %d of %d is that choice", at, last)
 	}
-	shows("one anime", "Container (optional):", "All in one")
+	shows("one anime", "Container (automatic): > Aye", "All in one")
 	sends("one anime", []string{": " + aye1 + " + " + aye2})
 
 	// The layout is that of one container.

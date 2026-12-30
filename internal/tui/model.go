@@ -401,6 +401,7 @@ type Model struct {
 	streamTargets       []string
 	streamFromSelection bool
 	streamBatches       []backup.Batch // the targets by anime
+	streamAuto          string         // the name of the container, once it was looked up
 	apartMemo           apartMemo
 	streamApart         bool // each goes to a container of its own: see severalUploads
 	streamIfExists      archive.IfExists

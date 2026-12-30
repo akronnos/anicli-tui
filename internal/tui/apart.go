@@ -7,6 +7,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/charmbracelet/x/ansi"
+
 	"anicli-tui/internal/backup"
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
@@ -19,6 +22,7 @@ import (
 
 // sortStream finds out which anime the upload window is about.
 func (m *Model) sortStream() {
+	m.streamAuto = ""
 	m.streamBatches = backup.Apart(m.streamTargets, m.backupEntries(), m.releaseTitle)
 }
 
@@ -52,6 +56,26 @@ func (m *Model) oneContainer(targets []string) backup.Batch {
 	return m.apartMemo.batches[0]
 }
 
+// autoContainer is the name that the only container of the upload window gets by
+// itself, or "" while it isn't known. What was looked up knows best.
+func (m *Model) autoContainer() string {
+	if m.severalUploads() || len(m.streamBatches) == 0 {
+		return ""
+	}
+	name := m.streamAuto
+	if name == "" && !m.severalAnime() {
+		name = m.streamBatches[0].Name
+	}
+	return name
+}
+
+// seeAuto keeps the name that was looked up, while the next look goes on.
+func (m *Model) seeAuto(seen *queue.Preview) {
+	if len(seen.Uploads) == 1 && len(seen.Failed) == 0 && !m.severalUploads() && strings.TrimSpace(m.streamContainerIn.Value()) == "" {
+		m.streamAuto = containerNamed(seen.Uploads[0].Name)
+	}
+}
+
 // containerNamed is how the name of a container is typed.
 func containerNamed(file string) string { return strings.TrimSuffix(lastSeg(file), ".tar.enc") }
 
@@ -81,7 +105,30 @@ func (m *Model) containerLabel() string {
 	if m.severalUploads() {
 		return i18n.T("Container (empty: 1 per anime):")
 	}
+	return containerLabel(m.streamContainerIn, m.autoContainer())
+}
+
+// containerLabel is over the field of a container that is called auto by itself, or
+// "" if nobody knows yet.
+func containerLabel(in textinput.Model, auto string) string {
+	if auto != "" && in.Value() == "" {
+		return i18n.T("Container (automatic):")
+	}
 	return i18n.T("Container (optional):")
+}
+
+// containerView is that field, in lines. While it is empty, it shows all of auto.
+func containerView(in textinput.Model, auto string) []string {
+	if auto == "" || in.Value() != "" {
+		return []string{inputView(in)}
+	}
+	names := wrapName(auto, in.Width-2) // as inputView has them
+	in.Placeholder = names[0]
+	lines := []string{inputView(in)}
+	for _, l := range names[1:] {
+		lines = append(lines, strings.Repeat(" ", ansi.StringWidth(in.Prompt))+in.PlaceholderStyle.Render(l))
+	}
+	return lines
 }
 
 // streamInto is what goes to each container that the upload window makes.

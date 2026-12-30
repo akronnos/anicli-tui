@@ -1030,6 +1030,7 @@
 	"Connections": "Conexões",
 	"Connects or disconnects your MyAnimeList account.": "Conecta ou desconecta sua conta MyAnimeList.",
 	"Constant quality: lower = better quality and a larger file. 20–26 is usual for x265.": "Qualidade constante: menor = melhor qualidade e arquivo maior. 20–26 é típico para x265.",
+	"Container (automatic):": "Contêiner (automático):",
 	"Container (empty: 1 per anime):": "Contêiner (vazio: 1 por anime):",
 	"Container (optional):": "Contêiner (opcional):",
 	"Container name (default: the anime's folder)": "Nome do contêiner (padrão: pasta do anime)",

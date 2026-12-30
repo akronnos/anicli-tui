@@ -13,6 +13,7 @@ Suggested next: **137**, then **78** and **146**, both small, then **99**.
 - **121 · Make one container of two.** An anime may be in two containers with different names, from before the upload window offered the one that is there. `J` joins only the parts of one: it could take the other in, and say what both have.
 - **113 · Uploads that keep the new folders.** After a folder of a container was renamed, new episodes sent from the cloud still go to the folder with the old name. They could follow the others.
 - **114 · Don't send again what was deleted.** An upload of the whole anime brings back what was deleted inside its container. The upload window could say so, and offer to leave it out.
+- **153 · Edit the automatic name.** The box of the container shows it, but another one has to be typed whole. A key could put it into the box to change a part.
 - **78 · Name the new containers.** With several containers, the upload window only counts the new ones; it should say which they are. It matters more now that marked anime go apart by themselves.
 - **3 · `--dry-run` for `download` and `stream`.** Only `mux` and the sync have it. For uploads it is small, as `queue.PreviewUploads` already knows what would be sent.
 - **49 · Free space in the upload window.** Always show how much the remote has free, and not only whether the upload fits.
@@ -200,3 +201,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **143** what SeaDex recommends comes first in Compare sources, counts in Awaited releases and is the suggested picture of a merge, with its tags; a release that needs deband gets `[Deband]` on its folder
 - **149** a merge's check waits for a slow torrent as long as something comes, says why an episode couldn't be read, and `r` reads only those again; meanwhile torrents bring only what is read
 - **123** a container is called after its anime, also when what is sent is a season, a release or loose episodes, or when the release has another title; those with the old names are still found
+- **150** the box of the container shows the name that it gets by itself, in the upload and merge windows
