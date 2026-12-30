@@ -139,9 +139,9 @@ func (p *Plan) noteReplaced(made map[*Job]crypto.TarEntryMeta, old map[*Job][]cr
 // UploadedAs returns the path of an earlier result of the job in a
 // container, or "". What the job is made from is none.
 func (j *Job) UploadedAs(idx *archive.ArchiveIndex) string {
-	for _, rel := range []string{j.Rel, j.bare} {
+	for _, rel := range j.names() {
 		for _, e := range idx.Entries {
-			if rel != "" && isResult(e, rel) &&
+			if isResult(e, rel) &&
 				!slices.ContainsFunc(j.sourcesIn(idx), func(s crypto.TarEntryMeta) bool { return s.Path == e.Path }) {
 				return e.Path
 			}

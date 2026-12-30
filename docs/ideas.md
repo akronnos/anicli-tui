@@ -68,6 +68,7 @@ Suggested next: **137**, then **78** and **146**, both small, then **99**.
 - **144 · SeaDex's notes and pictures.** Each entry says why a release was chosen and links pictures that compare them. A key on a release in Compare sources could show the text and open the pictures.
 - **145 · A season whose name is that of another.** The catalog has one number per anime, and for some it is that of the second season (`Gochuumon wa Usagi desu ka??`). Compare sources now tells them apart by the year, or shows both; the backup window and Upgrades still take a folder with the plain name for that season.
 - **148 · `compare --json` with a search.** The list of what was found is printed before the JSON, which a script can't read. Tiny.
+- **152 · What a merged name says of the audio.** The name comes from the video's release: `FLACx2` stays when one of the two tracks was left out, and `Opus2.0` when the audio comes from another source and is AAC. It could say what the file has.
 - **25 · Check the sync of merged files.** Measure how far apart the tracks of a file are, or those of two releases, without merging.
 - **27 · Loose episodes as one source.** Take the twelve torrents of a weekly release as one source, to compare, download or merge.
 - **28 · Remember comparisons.** Keep what was read of each source, so that opening `F` again is instant.
@@ -202,3 +203,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **149** a merge's check waits for a slow torrent as long as something comes, says why an episode couldn't be read, and `r` reads only those again; meanwhile torrents bring only what is read
 - **123** a container is called after its anime, also when what is sent is a season, a release or loose episodes, or when the release has another title; those with the old names are still found
 - **150** the box of the container shows the name that it gets by itself, in the upload and merge windows
+- **151** merges of releases named with dots get names like the others (`[Me] Dr. Stone - S01E01 (1080p …)`)

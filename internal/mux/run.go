@@ -152,13 +152,16 @@ func (j *Job) Destination(dir string) (dst string, exists bool) {
 // destination is Destination with both paths: the one to write, which may
 // have crcMark in it, and that of the earlier result, if any.
 func (j *Job) destination(dir string) (dst, earlier string) {
-	dst, earlier = j.destinationAt(dir, j.Rel)
-	if earlier == "" && j.bare != "" {
-		if d, e := j.destinationAt(dir, j.bare); e != "" {
+	for i, rel := range j.names() {
+		d, e := j.destinationAt(dir, rel)
+		if e != "" {
 			return d, e
 		}
+		if i == 0 {
+			dst = d
+		}
 	}
-	return dst, earlier
+	return dst, ""
 }
 
 func (j *Job) destinationAt(dir, rel string) (dst, earlier string) {

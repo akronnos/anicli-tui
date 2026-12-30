@@ -140,8 +140,8 @@ type Job struct {
 	Rel string
 	Err error // why it can't be merged (set by Analyze)
 
-	bare string // what Rel would be without the note on the folder of the release, if it has one
-	pair pair
+	former [formerNames]string // the other paths that an earlier merge may have given it
+	pair   pair
 	reading
 	spec   transfer.MuxSpec
 	tracks []foundTrack // the output's, in order

@@ -20,7 +20,8 @@ import (
 
 // A merged file keeps the name of the video's release, and so do its folders,
 // without what is no longer true of it: the group, the version, the checksum,
-// and how many languages the audio has.
+// and how many languages the audio has. How the name is written may change: see
+// bracketed.
 
 // crcMark stands for the checksum in the name of a file yet to be written.
 const crcMark = "[CRC32]"
@@ -34,7 +35,7 @@ var (
 	reVersionAfter = regexp.MustCompile(`(?i)(\d)[ ._-]?v\d([^0-9a-z]|$)`)
 	reAudioCount   = regexp.MustCompile(`(?i)\b(?:dual|multi)[ ._-]*[aáÁ]udio\b`)
 	reAudioTag     = regexp.MustCompile(`(?i)([\[(])\s*(?:dual|multi)\s*([\])])`)
-	reAudioToken   = regexp.MustCompile(`([ .])DUAL([ .])`)
+	reAudioToken   = regexp.MustCompile(`([ .(])DUAL([ .)])`)
 	reWrittenCRC   = regexp.MustCompile(`^\[[0-9A-F]{8}\]$`)
 
 	reTrailGroup = regexp.MustCompile(`(\[[^\[\]\s]+\])(?:[ ._]*\[CRC32\])?$`)
@@ -97,18 +98,24 @@ var (
 // mergedRel returns the path of the file merged from the video at rel. The
 // first keep names of the path stay as they are. tag takes the place of the
 // release's group, which just goes when tag is empty. languages tells how many
-// the audio has in a part of the path: rel itself, or a folder of it.
-func mergedRel(rel string, keep int, tag string, languages func(part string) int) string {
+// the audio has in a part of the path: rel itself, or a folder of it. asWritten
+// leaves dots and all where they are, as merges had it until 2026.
+func mergedRel(rel string, keep int, tag string, asWritten bool, languages func(part string) int) string {
 	segs := strings.Split(rel, "/")
+	out := slices.Clone(segs)
 	at := 0
 	for i, seg := range segs {
 		at += len(seg)
 		if i >= keep {
-			segs[i] = mergedName(seg, tag, languages(rel[:at]), i < len(segs)-1)
+			folder := i < len(segs)-1
+			if !asWritten {
+				seg = bracketed(seg, segs[:i], folder)
+			}
+			out[i] = mergedName(seg, tag, languages(rel[:at]), folder)
 		}
 		at++
 	}
-	return strings.Join(segs, "/")
+	return strings.Join(out, "/")
 }
 
 // mergedName is mergedRel for one name of the path. Folders only change where
@@ -339,39 +346,93 @@ func (p *Plan) rename() {
 		}
 		j.languages = len(langs)
 	}
-	taken := make(map[string]bool)
-	name := func(j *Job, rel string) string {
-		if j.Err == nil && len(j.tracks) > 0 {
-			whole := rel
-			rel = mergedRel(rel, j.pair.video.keep, p.opts.Tag, func(part string) int {
-				if part == whole {
-					return j.languages
-				}
-				return languages[part]
-			})
+	name := func(j *Job, rel string, asWritten bool) string {
+		if j.Err != nil || len(j.tracks) == 0 || rel == "" {
+			return rel
 		}
-		return uniqueRel(rel, taken)
+		return mergedRel(rel, j.pair.video.keep, p.opts.Tag, asWritten, func(part string) int {
+			if part == rel {
+				return j.languages
+			}
+			return languages[part]
+		})
 	}
 	for _, j := range p.Jobs {
-		j.Rel = name(j, j.pair.video.rel)
+		j.former = [formerNames]string{}
 	}
-	for _, j := range p.Jobs {
-		if j.bare = ""; j.pair.video.bare != "" {
-			j.bare = name(j, j.pair.video.bare)
+	for n := range 1 + formerNames { // j.Rel, and then what it would have been
+		taken := make(map[string]bool)
+		for _, j := range p.Jobs {
+			rel := j.pair.video.rel
+			if n%2 == 1 {
+				rel = j.pair.video.bare
+			}
+			if rel = name(j, rel, n >= 2); rel != "" {
+				rel = uniqueRel(rel, taken)
+			}
+			switch {
+			case n == 0:
+				j.Rel = rel
+			case rel != j.Rel && !slices.Contains(j.former[:n-1], rel):
+				j.former[n-1] = rel
+			}
 		}
 	}
 }
 
-// settle has the episodes of a release go on where some of them are already,
-// with the note on its folder or without it. has tells whether there is an
-// earlier result at a path.
-func (p *Plan) settle(has func(rel string) bool) {
-	items := make([]paths.PlannedItem, len(p.Jobs))
-	for i, j := range p.Jobs {
-		items[i] = paths.PlannedItem{RelPath: j.Rel, Plain: j.bare}
+// formerNames is how many paths besides its own a merged file may have from an
+// earlier merge: without the note on the folder of the release, with the name as
+// the release writes it, and both.
+const formerNames = 3
+
+// names are the paths that the merged file may be at, its own first.
+func (j *Job) names() []string {
+	return slices.DeleteFunc(append([]string{j.Rel}, j.former[:]...), func(rel string) bool { return rel == "" })
+}
+
+// release tells which jobs are named alike: those of a folder, or, where the files
+// themselves have another name, of a season.
+func (j *Job) release() string {
+	segs := strings.Split(j.Rel, "/")
+	at := len(segs) - 1
+	for _, rel := range j.names()[1:] {
+		for i, seg := range strings.Split(rel, "/") {
+			if i < at && seg != segs[i] {
+				at = i
+			}
+		}
 	}
-	for i, it := range paths.Settled(items, has) {
-		p.Jobs[i].Rel, p.Jobs[i].bare = it.RelPath, it.Plain
+	if at < len(segs)-1 {
+		return strings.Join(segs[:at+1], "/")
+	}
+	return fmt.Sprintf("%s/%d", path.Dir(j.Rel), j.pair.video.key.season)
+}
+
+// settle has the episodes of a release go on where some of them are already, under
+// the names of an earlier merge. has tells whether there is an earlier result at a
+// path.
+func (p *Plan) settle(has func(rel string) bool) {
+	releases := make(map[string][]*Job)
+	for _, j := range p.Jobs {
+		if len(j.names()) > 1 {
+			releases[j.release()] = append(releases[j.release()], j)
+		}
+	}
+	for _, jobs := range releases {
+		if slices.ContainsFunc(jobs, func(j *Job) bool { return has(j.Rel) }) {
+			continue
+		}
+		for n := range formerNames {
+			if !slices.ContainsFunc(jobs, func(j *Job) bool { return j.former[n] != "" && has(j.former[n]) }) {
+				continue
+			}
+			for _, j := range jobs {
+				if j.former[n] != "" {
+					j.Rel, j.former[n] = j.former[n], ""
+				}
+			}
+			break
+		}
 	}
 }
 
@@ -380,7 +441,11 @@ func (p *Plan) settle(has func(rel string) bool) {
 func (p *Plan) ContainerPending() bool {
 	return slices.ContainsFunc(p.Jobs, func(j *Job) bool {
 		root, _, _ := strings.Cut(j.pair.video.rel, "/")
-		return j.pair.video.keep == 0 && (mergedName(root, p.opts.Tag, 1, true) != root || mergedName(root, p.opts.Tag, 2, true) != root)
+		if j.pair.video.keep > 0 {
+			return false
+		}
+		as := bracketed(root, nil, true)
+		return mergedName(as, p.opts.Tag, 1, true) != root || mergedName(as, p.opts.Tag, 2, true) != root
 	})
 }
 
@@ -488,17 +553,35 @@ func ownOutputs(files []string, tag string) map[string]bool {
 		out := make(map[string]bool)
 		segs := strings.Split(f, "/")
 		last := len(segs) - 1
-		for _, tag := range []string{tag, ""} {
-			for inFolder := 1; inFolder <= 3; inFolder++ {
-				dirs := slices.Clone(segs[:last])
-				for i := last; i >= 0; i-- {
-					if i < last {
-						if dirs[i] = named(naming{segs[i], tag, inFolder, true}); dirs[i] == segs[i] {
-							continue
+		// As the release writes them, and as merges do now, with the title of a
+		// folder above or without it, if that isn't one of the anime's.
+		ways := [][]string{segs}
+		for _, titled := range []bool{true, false} {
+			way := slices.Clone(segs)
+			for i, seg := range segs {
+				var above []string
+				if titled {
+					above = segs[:i]
+				}
+				way[i] = bracketed(seg, above, i < last)
+			}
+			if !slices.ContainsFunc(ways, func(w []string) bool { return slices.Equal(w, way) }) {
+				ways = append(ways, way)
+			}
+		}
+		for _, way := range ways {
+			for _, tag := range []string{tag, ""} {
+				for inFolder := 1; inFolder <= 3; inFolder++ {
+					dirs := slices.Clone(segs[:last])
+					for i := last; i >= 0; i-- {
+						if i < last {
+							if dirs[i] = named(naming{way[i], tag, inFolder, true}); dirs[i] == segs[i] {
+								continue
+							}
 						}
-					}
-					for languages := 1; languages <= inFolder; languages++ {
-						out[strings.Join(append(slices.Clone(dirs), named(naming{segs[last], tag, languages, false})), "/")] = true
+						for languages := 1; languages <= inFolder; languages++ {
+							out[strings.Join(append(slices.Clone(dirs), named(naming{way[last], tag, languages, false})), "/")] = true
+						}
 					}
 				}
 			}

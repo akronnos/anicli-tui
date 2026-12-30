@@ -208,7 +208,7 @@ func TestStreamInPlaceOfACopy(t *testing.T) {
 	if err != nil || !res.Skipped || res.FilesPresent != 1 || res.TakenOut != 1 {
 		t.Fatalf("again: %+v, %v", res, err)
 	}
-	const replaced = "Show - 10.5 [Old].mkv > Show.S00E01.1080p.BluRay.x265-Me.mkv"
+	const replaced = "Show - 10.5 [Old].mkv > [Me] Show - S00E01 (1080p BluRay x265).mkv"
 	if got := replacedIn(p); !slices.Equal(got, []string{replaced}) || p.Replaced()[0].New.Size != sizesIn(t, container)[p.Replaced()[0].New.Path] {
 		t.Errorf("again, it took the place of %+v", p.Replaced())
 	}
