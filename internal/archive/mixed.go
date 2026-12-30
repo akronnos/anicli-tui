@@ -485,9 +485,26 @@ func skipTorrentFilesAt(destDir, singleAnime string, force bool, reencode transf
 		return nil
 	}
 	return func(it paths.PlannedItem) bool {
-		rel := rebaseNyaaToAnimeRoot([]paths.PlannedItem{it}, singleAnime)[0].RelPath
-		return transfer.LocalCopyExists(paths.LocalPath(destDir, rel), it.Size, reencode)
+		return transfer.LocalCopyExists(torrentFileAt(destDir, singleAnime, it), it.Size, reencode)
 	}
+}
+
+// hasTorrentFileAt returns the BuildOptions.Has of such a download: whatever its
+// size, a file there says where the release goes.
+func hasTorrentFileAt(destDir, singleAnime string) func(paths.PlannedItem) bool {
+	return func(it paths.PlannedItem) bool {
+		p := torrentFileAt(destDir, singleAnime, it)
+		for _, p := range []string{p, transfer.ReencodeOutputLocalPath(p)} {
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+func torrentFileAt(destDir, singleAnime string, it paths.PlannedItem) string {
+	return paths.LocalPath(destDir, rebaseNyaaToAnimeRoot([]paths.PlannedItem{it}, singleAnime)[0].RelPath)
 }
 
 func rebaseNyaaToAnimeRoot(items []paths.PlannedItem, singleAnimeRoot string) []paths.PlannedItem {
@@ -506,7 +523,7 @@ func rebaseNyaaToAnimeRoot(items []paths.PlannedItem, singleAnimeRoot string) []
 		if first != "" && strings.EqualFold(paths.SafeName(first), rootSafe) {
 			continue
 		}
-		out[i].RelPath = path.Join(rootSafe, trimmed)
+		out[i].Under(rootSafe)
 	}
 	return out
 }
@@ -1103,6 +1120,7 @@ func DownloadMixed(ctx context.Context, client *anitsu.Client, rawTargets []stri
 			SeedRatio:     opts.TorrentSeedRatio,
 			Tracker:       tracker,
 			SkipFile:      skipTorrentFilesAt(destDir, singleAnime, opts.Force, opts.Reencode),
+			Has:           hasTorrentFileAt(destDir, singleAnime),
 			Also:          also,
 			WhatFits:      opts.WhatFits,
 		})

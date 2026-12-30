@@ -108,8 +108,9 @@ type unit struct {
 
 var (
 	reBrackets = regexp.MustCompile(`\[[^\]]+\]|\([^)]+\)|\{[^}]+\}`)
-	// A year, a checksum, a season, an episode: nothing of a release.
-	reNoTag  = regexp.MustCompile(`(?i)^.\s*(?:(?:19|20)\d{2}(?:[.\s-]\d{1,2})*|[0-9a-f]{8}|s?\d{1,3}(?:v\d)?|v\d|(?:season|temporada)\s*\d+)?\s*.$`)
+	// A year, a checksum, a season, an episode, aniCLI's own note: nothing of a
+	// release.
+	reNoTag  = regexp.MustCompile(`(?i)^.\s*(?:(?:19|20)\d{2}(?:[.\s-]\d{1,2})*|[0-9a-f]{8}|s?\d{1,3}(?:v\d)?|v\d|(?:season|temporada)\s*\d+|deband)?\s*.$`)
 	reLeadBy = regexp.MustCompile(`^\s*[\[(]((?:19|20)\d{2})(?:\.\d+)?[\])]`)
 	// Folders of what comes with a release, and those that have no episodes.
 	reAside  = regexp.MustCompile(`(?i)^(?:ovas?|oads?|specials?|especia(?:l|is)|sps?|extras?|b[oô]nus)$`)

@@ -685,7 +685,7 @@ func resolveNyaa(ctx context.Context, lib *Library, targets []string, opts Resol
 			files = append(files, f)
 			it := TorrentFile(f.Source, f.Title, f.Path, f.Size)
 			it.Origin = paths.FormatNyaaTarget(f.Source, f.DisplayPath)
-			it.Title, it.Badge, it.Rel = titles[i], paths.TorrentSourceBadge(f.Source), f.DisplayPath
+			it.Title, it.Badge, it.Rel, it.Hash = titles[i], paths.TorrentSourceBadge(f.Source), f.DisplayPath, f.Hash
 			it.Discard, it.OnDisk, it.OpenSeeker, it.look = f.Discard, f.BytesCompleted, f.Open, f.Look
 			it.inAlbum(path.Dir(it.Path), "", near)
 			items = append(items, it)
@@ -725,7 +725,7 @@ func listNyaa(ctx context.Context, groups []nyaa.GroupedTarget, opts ResolveOpti
 			f := files[j]
 			it := TorrentFile(g.Source, meta.Title, f.Path, f.Size)
 			it.Origin = paths.FormatNyaaTarget(g.Source, f.DisplayPath)
-			it.Title, it.Badge, it.Rel = f.DisplayPath, paths.TorrentSourceBadge(g.Source), f.DisplayPath
+			it.Title, it.Badge, it.Rel, it.Hash = f.DisplayPath, paths.TorrentSourceBadge(g.Source), f.DisplayPath, strings.ToLower(meta.InfoHash)
 			items = append(items, it)
 		}
 	}

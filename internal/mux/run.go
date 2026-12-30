@@ -53,6 +53,7 @@ type Result struct {
 func (p *Plan) Download(ctx context.Context, opts DownloadOptions) (Result, error) {
 	var res Result
 	tracker := trackerOr(opts.Tracker, "Mux")
+	p.settle(func(rel string) bool { return len(writtenAs(paths.LocalPath(opts.DestDir, rel))) > 0 })
 	p.FindOST(ctx, tracker.SetActivity)
 	jobs := p.start(tracker, p.songsOf(p.Jobs))
 	var there []*Job
@@ -151,7 +152,17 @@ func (j *Job) Destination(dir string) (dst string, exists bool) {
 // destination is Destination with both paths: the one to write, which may
 // have crcMark in it, and that of the earlier result, if any.
 func (j *Job) destination(dir string) (dst, earlier string) {
-	plain := paths.LocalPath(dir, j.Rel)
+	dst, earlier = j.destinationAt(dir, j.Rel)
+	if earlier == "" && j.bare != "" {
+		if d, e := j.destinationAt(dir, j.bare); e != "" {
+			return d, e
+		}
+	}
+	return dst, earlier
+}
+
+func (j *Job) destinationAt(dir, rel string) (dst, earlier string) {
+	plain := paths.LocalPath(dir, rel)
 	dst = plain
 	for n := 1; ; n++ {
 		there := writtenAs(dst)
@@ -433,6 +444,9 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 			return fail(err)
 		}
 		uploaded = c.Index
+		p.settle(func(rel string) bool {
+			return slices.ContainsFunc(uploaded.Entries, func(e crypto.TarEntryMeta) bool { return isResult(e, rel) })
+		})
 		if opts.IfExists == archive.IfExistsUpgrade {
 			var warning string
 			old, warning = p.Outdated(ctx, uploaded)

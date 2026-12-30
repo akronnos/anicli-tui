@@ -97,7 +97,7 @@ func (p *Plan) songsOf(jobs []*Job) []paths.PlannedItem {
 	return slices.DeleteFunc(slices.Clone(p.ost.songs), func(it paths.PlannedItem) bool {
 		over, _, _ := strings.Cut(strings.ToLower(it.RelPath), "/ost/")
 		return !slices.ContainsFunc(jobs, func(j *Job) bool {
-			return strings.HasPrefix(strings.ToLower(j.Rel), over+"/")
+			return strings.HasPrefix(strings.ToLower(j.Rel), over+"/") || strings.HasPrefix(strings.ToLower(j.bare), over+"/")
 		})
 	})
 }

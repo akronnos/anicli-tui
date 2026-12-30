@@ -45,6 +45,18 @@ func TestSkipTorrentFilesAt(t *testing.T) {
 		t.Error("--force should download everything")
 	}
 
+	// Where a release goes on is told by any file, also with --force.
+	has := hasTorrentFileAt(dest, "")
+	if !has(item("Frieren/[Grp] Frieren/ep02.mkv")) || has(item("Frieren/[Grp] Frieren/ep05.mkv")) || has(item("Frieren/[Grp] Frieren")) {
+		t.Error("only files that are there should be found, whatever their size")
+	}
+	if !hasTorrentFileAt(dest, "Sousou no Frieren")(item("Frieren/[Grp] Frieren/ep03.mkv")) {
+		t.Error("the copy under the shared anime folder should be found, also for where the release goes on")
+	}
+	if !has(item("Frieren/[Grp] Frieren/ep02.mp4")) {
+		t.Error("what was re-encoded from it should be found")
+	}
+
 	write("Frieren/[Grp] Frieren/ep06.mkv", 30) // re-encoded output, smaller
 	reenc := skipTorrentFilesAt(dest, "", false, transfer.ReencodeOptions{Enabled: true})
 	if !reenc(item("Frieren/[Grp] Frieren/ep06.mkv")) {

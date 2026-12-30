@@ -1,6 +1,6 @@
 // Package seadex asks SeaDex which releases of an anime are the best. People
 // who compare them keep that list, by AniList's numbers. It needs no account,
-// and only those numbers are sent.
+// and only those numbers are sent, or the hash of a torrent that is taken.
 package seadex
 
 import (
@@ -85,48 +85,16 @@ func find(ctx context.Context, ids []int64, out map[int64]Entry) error {
 	for i, id := range ids {
 		which[i] = "alID=" + strconv.FormatInt(id, 10)
 	}
-	q := url.Values{"expand": {"trs"}, "fields": {fields}, "perPage": {strconv.Itoa(2 * askAtOnce)}, "filter": {"(" + strings.Join(which, "||") + ")"}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, URL+"/api/collections/entries/records?"+q.Encode(), nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Accept", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		if e, ok := err.(*url.Error); ok {
-			err = e.Err // the address is long, and says nothing
-		}
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
-	if err != nil {
-		return err
-	}
 	var got struct {
 		Items []struct {
 			ID     int64 `json:"alID"`
 			Expand struct {
-				Torrents []struct {
-					Group   string   `json:"releaseGroup"`
-					Best    bool     `json:"isBest"`
-					Dual    bool     `json:"dualAudio"`
-					Tracker string   `json:"tracker"`
-					URL     string   `json:"url"`
-					Hash    string   `json:"infoHash"`
-					Tags    []string `json:"tags"`
-					Files   []struct {
-						Name string `json:"name"`
-						Size int64  `json:"length"`
-					} `json:"files"`
-				} `json:"trs"`
+				Torrents []torrent `json:"trs"`
 			} `json:"expand"`
 		} `json:"items"`
 	}
-	if err := json.Unmarshal(body, &got); err != nil {
+	err := ask(ctx, "entries", url.Values{"expand": {"trs"}, "fields": {fields}, "perPage": {strconv.Itoa(2 * askAtOnce)}, "filter": {"(" + strings.Join(which, "||") + ")"}}, &got)
+	if err != nil {
 		return err
 	}
 	for _, it := range got.Items {
@@ -144,6 +112,51 @@ func find(ctx context.Context, ids []int64, out map[int64]Entry) error {
 		out[it.ID] = e
 	}
 	return nil
+}
+
+// torrent is one as SeaDex tells of it.
+type torrent struct {
+	Group   string   `json:"releaseGroup"`
+	Best    bool     `json:"isBest"`
+	Dual    bool     `json:"dualAudio"`
+	Tracker string   `json:"tracker"`
+	URL     string   `json:"url"`
+	Hash    string   `json:"infoHash"`
+	Tags    []string `json:"tags"`
+	Files   []struct {
+		Name string `json:"name"`
+		Size int64  `json:"length"`
+	} `json:"files"`
+}
+
+// HTTPError is what SeaDex answered instead.
+type HTTPError struct{ Code int }
+
+func (e *HTTPError) Error() string { return fmt.Sprintf("HTTP %d", e.Code) }
+
+// ask reads what SeaDex answers about its entries or its torrents into got.
+func ask(ctx context.Context, what string, q url.Values, got any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, URL+"/api/collections/"+what+"/records?"+q.Encode(), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		if e, ok := err.(*url.Error); ok {
+			err = e.Err // the address is long, and says nothing
+		}
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return &HTTPError{resp.StatusCode}
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(body, got)
 }
 
 // isHash reports whether s tells a torrent. Of private trackers it says

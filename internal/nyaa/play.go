@@ -75,6 +75,7 @@ type PlaybackFile struct {
 	DisplayPath string // path relative to the release folder
 	Size        int64
 	Title       string // torrent title
+	Hash        string // the torrent's info hash
 	f           *torrent.File
 	piece       int64 // how long the pieces of its torrent are
 	sess        *Session
@@ -397,6 +398,7 @@ func OpenPlayback(ctx context.Context, groups []GroupedTarget, opts PlaybackOpti
 				DisplayPath: disp,
 				Size:        f.Length(),
 				Title:       sel.meta.Title,
+				Hash:        sel.torrent.InfoHash().HexString(),
 				f:           f,
 				piece:       sel.torrent.Info().PieceLength,
 				sess:        sess,

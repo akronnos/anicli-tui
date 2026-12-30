@@ -10,6 +10,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/paths"
 )
 
 // Source is what a release was made from.
@@ -136,7 +137,8 @@ func (s *span) through(a, b string) {
 // Read tells what the title of a torrent says, or that of an anime.
 func Read(title string) Title {
 	var t Title
-	s := norm.NFKC.String(signs.Replace(strings.TrimSpace(title)))
+	title, _ = paths.Unnoted(strings.TrimSpace(title)) // a folder that aniCLI made
+	s := norm.NFKC.String(signs.Replace(title))
 	s = reExt.ReplaceAllString(s, "")
 	if !strings.Contains(s, " ") {
 		s = strings.NewReplacer("_", " ", ".", " ").Replace(s) // Scene.Style.Names

@@ -2,6 +2,7 @@ package nyaa
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
+	"anicli-tui/internal/seadex"
 	"anicli-tui/internal/traffic"
 	"anicli-tui/internal/transfer"
 )
@@ -560,11 +562,16 @@ type BuildOptions struct {
 	// its destination (its RelPath and Size are set). Such a file is neither
 	// downloaded nor placed. nil downloads every file (--force).
 	SkipFile func(item paths.PlannedItem) bool
+	// Has, for downloads, reports whether there is any file at an item's
+	// destination. Releases go on in the folder that they are in already.
+	Has func(item paths.PlannedItem) bool
 	// Also is what the job brings to the same disk besides the torrents, for
 	// downloads. If all of it doesn't fit, nothing is fetched, or with
 	// WhatFits only the files that do.
 	Also     int64
 	WhatFits bool
+
+	taken bool // it is brought or sent, so SeaDex is asked what to know of it
 }
 
 type PreparedTorrentPlan struct {
@@ -606,6 +613,7 @@ type loadedTorrentSelection struct {
 	animeRoot       string
 	matchedCat      *catalog.Entry
 	layout          *torrentLayout
+	deband          bool // the player should smooth its gradients: its folder says so
 }
 
 type resolvedGroupInput struct {
@@ -832,8 +840,14 @@ func openTorrentsForGroups(
 		opened = append(opened, openedTorrent{group: grp, meta: meta, t: t})
 	}
 
+	hashes := make([]string, len(opened))
+	for i, item := range opened {
+		hashes[i] = item.t.InfoHash().HexString()
+	}
+	deband := opts.toDeband(ctx, hashes)
+
 	out := make([]loadedTorrentSelection, 0, len(opened))
-	for _, item := range opened {
+	for i, item := range opened {
 		grp, meta, t := item.group, item.meta, item.t
 
 		// Ensure no pieces are requested until explicitly enabled per selected file.
@@ -843,7 +857,7 @@ func openTorrentsForGroups(
 		}
 
 		sel := selectionOf(grp, meta, len(opened) == 1, opts)
-		sel.torrent, sel.layout = t, sess.layouts.get(t.Info())
+		sel.torrent, sel.layout, sel.deband = t, sess.layouts.get(t.Info()), deband[hashes[i]]
 		for _, fe := range sel.selectedEntries {
 			if fe.Index >= 0 && fe.Index < len(allFiles) {
 				sel.selectedFiles = append(sel.selectedFiles, allFiles[fe.Index])
@@ -852,6 +866,34 @@ func openTorrentsForGroups(
 		out = append(out, sel)
 	}
 	return out, nil
+}
+
+func (opts BuildOptions) toDeband(ctx context.Context, hashes []string) map[string]bool {
+	if !opts.taken {
+		return nil
+	}
+	out, warning := ToDeband(ctx, hashes)
+	if warning != "" && opts.Tracker != nil {
+		opts.Tracker.Warn(warning)
+	}
+	return out
+}
+
+// ToDeband tells which torrents, by their hashes, SeaDex says to watch with the
+// player's deband filter: their folders get a note (paths.Note). Without its
+// answer they go without one, and the warning says so.
+func ToDeband(ctx context.Context, hashes []string) (deband map[string]bool, warning string) {
+	said, err := seadex.Torrents(ctx, hashes)
+	if err != nil && ctx.Err() == nil {
+		warning = i18n.T("SeaDex didn't answer: if the release needs the player's deband filter, its folder doesn't say so")
+	}
+	deband = make(map[string]bool)
+	for h, s := range said {
+		if s.Deband() {
+			deband[h] = true
+		}
+	}
+	return deband, warning
 }
 
 // selectionOf is what grp chooses of the torrent of meta, and the folder of
@@ -905,10 +947,12 @@ func PrepareDownload(ctx context.Context, groups []GroupedTarget, baseDestOrTmp 
 		stageDir = d
 	}
 
+	opts.taken = true
 	sess, selections, err := startSessionAndOpenGroups(ctx, stageDir, resumable, groups, opts)
 	if err != nil {
 		return nil, err
 	}
+	settle(selections, opts.Has)
 	selections, skipped := skipExistingFiles(selections, opts.SkipFile)
 	if err := waitStageChecks(ctx, sess, selections, opts.Tracker); err != nil {
 		sess.Abort()
@@ -969,6 +1013,53 @@ func whatFits(selections []loadedTorrentSelection, room transfer.Room) (kept []l
 	return kept, leftOut, len(fit) > 0
 }
 
+// settle has releases go on where some of them is already, with the note on the
+// folder or without it: see paths.Settled.
+func settle(selections []loadedTorrentSelection, has func(paths.PlannedItem) bool) {
+	if has == nil {
+		return
+	}
+	for i := range selections {
+		sel := &selections[i]
+		if !sel.deband {
+			continue
+		}
+		var items []paths.PlannedItem
+		for at, f := range sel.selectedFiles {
+			items = append(items, sel.item(fileOf(f), sel.entry(at)))
+		}
+		at := paths.Settled(items, func(p string) bool { return has(paths.PlannedItem{RelPath: p}) })
+		sel.deband = slices.ContainsFunc(at, func(it paths.PlannedItem) bool { return it.Plain != "" })
+	}
+}
+
+func (sel loadedTorrentSelection) entry(i int) (e FileEntry) {
+	if i < len(sel.selectedEntries) {
+		e = sel.selectedEntries[i]
+	}
+	return e
+}
+
+// item is a file of the torrent as it is planned: where it goes.
+func (sel loadedTorrentSelection) item(f inTorrent, e FileEntry) paths.PlannedItem {
+	rel, preserve := resolveNyaaSelectedRelPath(sel, f, e)
+	it := paths.PlannedItem{RelPath: rel, PreserveRelPath: preserve, Size: f.length}
+	switch {
+	case !sel.deband:
+	case preserve: // the user's own folders stay as they are
+		_, dest := chosenDest(sel, f, e)
+		folder, _, _ := strings.Cut(sel.layout.filePath(f), "/")
+		segs := strings.Split(rel, "/")
+		if at := strings.Count(paths.CleanDestOverride(dest), "/") + 1; at < len(segs)-1 && segs[at] == folder && paths.Note(folder) != folder {
+			segs[at] = paths.Note(folder)
+			it.RelPath, it.Plain = strings.Join(segs, "/"), rel
+		}
+	default:
+		it.RelPath, it.Plain = NotedRelPath(sel.animeRoot, sel.layout.filePath(f)), rel
+	}
+	return it
+}
+
 // skipExistingFiles drops the selected files that skip reports as already at
 // their destination, and returns them as plan items.
 func skipExistingFiles(selections []loadedTorrentSelection, skip func(paths.PlannedItem) bool) ([]loadedTorrentSelection, []skippedFile) {
@@ -982,12 +1073,8 @@ func skipExistingFiles(selections []loadedTorrentSelection, skip func(paths.Plan
 		kept.selectedFiles = nil
 		kept.selectedEntries = nil
 		for idx, f := range sel.selectedFiles {
-			var entry FileEntry
-			if idx < len(sel.selectedEntries) {
-				entry = sel.selectedEntries[idx]
-			}
-			rel, preserve := resolveNyaaSelectedRelPath(sel, fileOf(f), entry)
-			item := paths.PlannedItem{RelPath: rel, PreserveRelPath: preserve, Size: f.Length()}
+			entry := sel.entry(idx)
+			item := sel.item(fileOf(f), entry)
 			if skip(item) {
 				skipped = append(skipped, skippedFile{item: item, sel: sel})
 				continue
@@ -1066,6 +1153,7 @@ func PrepareStream(ctx context.Context, groups []GroupedTarget, opts BuildOption
 	if err != nil {
 		return nil, err
 	}
+	opts.taken = true
 	// Stream uploads always clean up ephemeral torrent stage once finished.
 	sess, selections, err := startSessionAndOpenGroups(ctx, stageDir, false, groups, opts)
 	if err != nil {
@@ -1111,24 +1199,14 @@ func assembleStagedPlan(
 	for _, sel := range selections {
 		hasDefaultRoot := false
 		for idx, f := range sel.selectedFiles {
-			var entry FileEntry
-			if idx < len(sel.selectedEntries) {
-				entry = sel.selectedEntries[idx]
-			}
-			rel, preserve := resolveNyaaSelectedRelPath(sel, fileOf(f), entry)
-			if !preserve {
+			it := sel.item(fileOf(f), sel.entry(idx))
+			if !it.PreserveRelPath {
 				hasDefaultRoot = true
 			}
-			diskPath := sess.LocalDiskPath(sel.torrent, f)
-			sz := f.Length()
-			totalBytes += sz
-			allItems = append(allItems, paths.PlannedItem{
-				LocalPath:       diskPath,
-				RelPath:         rel,
-				PreserveRelPath: preserve,
-				Size:            sz,
-			})
-			moveMap[rel] = diskPath
+			it.LocalPath = sess.LocalDiskPath(sel.torrent, f)
+			totalBytes += it.Size
+			allItems = append(allItems, it)
+			moveMap[it.RelPath] = it.LocalPath
 		}
 		if hasDefaultRoot {
 			if _, exists := animeRoots[sel.animeRoot]; !exists {
@@ -1195,10 +1273,9 @@ func buildDirectOpenStreamPlan(
 	opts BuildOptions,
 ) (*PreparedTorrentPlan, error) {
 	type fileStreamEntry struct {
-		torrent  *torrent.Torrent
-		file     *torrent.File
-		rel      string
-		preserve bool
+		torrent *torrent.Torrent
+		file    *torrent.File
+		item    paths.PlannedItem
 	}
 
 	var streamOrder []fileStreamEntry
@@ -1208,15 +1285,11 @@ func buildDirectOpenStreamPlan(
 	for _, sel := range selections {
 		hasDefaultRoot := false
 		for selIdx, f := range sel.selectedFiles {
-			var fileEntry FileEntry
-			if selIdx < len(sel.selectedEntries) {
-				fileEntry = sel.selectedEntries[selIdx]
-			}
-			rel, preserve := resolveNyaaSelectedRelPath(sel, fileOf(f), fileEntry)
-			if !preserve {
+			it := sel.item(fileOf(f), sel.entry(selIdx))
+			if !it.PreserveRelPath {
 				hasDefaultRoot = true
 			}
-			streamOrder = append(streamOrder, fileStreamEntry{torrent: sel.torrent, file: f, rel: rel, preserve: preserve})
+			streamOrder = append(streamOrder, fileStreamEntry{torrent: sel.torrent, file: f, item: it})
 			totalBytes += f.Length()
 		}
 		if hasDefaultRoot {
@@ -1230,7 +1303,7 @@ func buildDirectOpenStreamPlan(
 	// order. Fetch and warm them in the order they are sent, or the first
 	// file sent can be the last one fetched.
 	slices.SortStableFunc(streamOrder, func(a, b fileStreamEntry) int {
-		return paths.ComparePlanned(paths.PlannedItem{RelPath: a.rel}, paths.PlannedItem{RelPath: b.rel})
+		return paths.ComparePlanned(paths.PlannedItem{RelPath: a.item.RelPath}, paths.PlannedItem{RelPath: b.item.RelPath})
 	})
 
 	// Without re-encoding, the tar reads each file once, in order, so a file
@@ -1264,8 +1337,9 @@ func buildDirectOpenStreamPlan(
 			stage = &paths.Stage{Dir: sess.StageDir, Have: e.file.BytesCompleted}
 		}
 		allItems = append(allItems, paths.PlannedItem{
-			RelPath:         e.rel,
-			PreserveRelPath: e.preserve,
+			RelPath:         e.item.RelPath,
+			Plain:           e.item.Plain,
+			PreserveRelPath: e.item.PreserveRelPath,
 			Size:            e.file.Length(),
 			Stage:           stage,
 			Once:            dropSent, // and seeds hang up on who had it all
@@ -1286,7 +1360,7 @@ func buildDirectOpenStreamPlan(
 					reader:  r,
 					file:    e.file,
 					torrent: e.torrent,
-					rel:     e.rel,
+					rel:     e.item.RelPath,
 					tracker: opts.Tracker,
 					ctx:     rctx,
 				}
@@ -1382,47 +1456,36 @@ func (s *swarmFileReader) Close() error {
 	return err
 }
 
-func resolveNyaaSelectedRelPath(sel loadedTorrentSelection, f inTorrent, fe FileEntry) (string, bool) {
-	rawPath := strings.Trim(strings.ReplaceAll(f.path, "\\", "/"), "/")
-	bestSel := ""
-	bestDest := ""
+// chosenDest is the destination that the user chose for f, if any, and what of
+// the torrent they chose it for ("" for all of it).
+func chosenDest(sel loadedTorrentSelection, f inTorrent, fe FileEntry) (of, dest string) {
+	clean := func(p string) string { return strings.Trim(strings.ReplaceAll(p, "\\", "/"), "/") }
 	if len(sel.group.DestOverrides) > 0 {
-		fp := strings.Trim(strings.ReplaceAll(fe.Path, "\\", "/"), "/")
-		if fp == "" {
-			fp = rawPath
-		}
-		fd := strings.Trim(strings.ReplaceAll(fe.DisplayPath, "\\", "/"), "/")
-		if fd == "" {
-			fd = fp
-		}
-		for candidate, dest := range sel.group.DestOverrides {
-			cleanCand := strings.Trim(strings.ReplaceAll(candidate, "\\", "/"), "/")
-			if cleanCand == "" || dest == "" {
+		fp := cmp.Or(clean(fe.Path), clean(f.path))
+		fd := cmp.Or(clean(fe.DisplayPath), fp)
+		for candidate, d := range sel.group.DestOverrides {
+			c := clean(candidate)
+			if c == "" || d == "" {
 				continue
 			}
-			if fp == cleanCand || strings.HasPrefix(fp, cleanCand+"/") || fd == cleanCand || strings.HasPrefix(fd, cleanCand+"/") {
-				if len(cleanCand) > len(bestSel) {
-					bestSel = cleanCand
-					bestDest = dest
-				}
+			if (fp == c || strings.HasPrefix(fp, c+"/") || fd == c || strings.HasPrefix(fd, c+"/")) && len(c) > len(of) {
+				of, dest = c, d
 			}
 		}
 	}
-	if bestDest != "" {
-		base := fe.Path
-		if base == "" {
-			base = rawPath
-		}
-		return uniqueOverrideRel(sel, f, paths.RebaseRelPathWithOverride(base, bestSel, bestDest)), true
+	if dest == "" {
+		dest = sel.group.DestOverride
 	}
-	if sel.group.DestOverride != "" {
-		base := fe.Path
-		if base == "" {
-			base = rawPath
-		}
-		return uniqueOverrideRel(sel, f, paths.RebaseRelPathWithOverride(base, "", sel.group.DestOverride)), true
+	return of, dest
+}
+
+func resolveNyaaSelectedRelPath(sel loadedTorrentSelection, f inTorrent, fe FileEntry) (string, bool) {
+	of, dest := chosenDest(sel, f, fe)
+	if dest == "" {
+		return FormatBundleRelPath(sel.animeRoot, sel.layout.filePath(f)), false
 	}
-	return FormatBundleRelPath(sel.animeRoot, sel.layout.filePath(f)), false
+	base := cmp.Or(fe.Path, strings.Trim(strings.ReplaceAll(f.path, "\\", "/"), "/"))
+	return uniqueOverrideRel(sel, f, paths.RebaseRelPathWithOverride(base, of, dest)), true
 }
 
 // uniqueOverrideRel gives a file placed through a destination override the
@@ -1530,11 +1593,7 @@ func downloadSelectedSwarmFiles(
 	// this run's total nor its speed.
 	for _, sel := range selections {
 		for idx, f := range sel.selectedFiles {
-			var entry FileEntry
-			if idx < len(sel.selectedEntries) {
-				entry = sel.selectedEntries[idx]
-			}
-			rel, _ := resolveNyaaSelectedRelPath(sel, fileOf(f), entry)
+			rel := sel.item(fileOf(f), sel.entry(idx)).RelPath
 			have := min(f.BytesCompleted(), f.Length())
 			allFiles = append(allFiles, f)
 			allNames = append(allNames, rel)

@@ -114,6 +114,9 @@ func mergedRel(rel string, keep int, tag string, languages func(part string) int
 // mergedName is mergedRel for one name of the path. Folders only change where
 // they state something: "Season 1" and the anime's title stay.
 func mergedName(full, tag string, languages int, folder bool) string {
+	if bare, ok := paths.Unnoted(full); ok && folder {
+		return paths.Note(mergedName(bare, tag, languages, folder)) // the picture is the same
+	}
 	name := full
 	if !folder {
 		name = strings.TrimSuffix(name, ".mkv")
@@ -260,6 +263,7 @@ func findGroup(name string) (at, end int, kind groupKind) {
 // ReleaseGroup is who made a release, going by the name of its folder or of one
 // of its files without the extension; "" when it doesn't say.
 func ReleaseGroup(name string) string {
+	name, _ = paths.Unnoted(name)
 	name = reCRC.ReplaceAllString(strings.ReplaceAll(name, "_", " "), crcMark)
 	at, end, kind := findGroup(strings.TrimSpace(name))
 	if kind == groupNone {
@@ -326,27 +330,48 @@ func (p *Plan) rename() {
 				langs[t.lang] = true
 			}
 		}
-		rel := j.pair.video.rel
-		for at := range rel {
-			if rel[at] == '/' {
-				languages[rel[:at]] = max(languages[rel[:at]], len(langs))
+		for _, rel := range []string{j.pair.video.rel, j.pair.video.bare} {
+			for at := range rel {
+				if rel[at] == '/' {
+					languages[rel[:at]] = max(languages[rel[:at]], len(langs))
+				}
 			}
 		}
 		j.languages = len(langs)
 	}
 	taken := make(map[string]bool)
-	for _, j := range p.Jobs {
-		v := j.pair.video
-		rel := v.rel
+	name := func(j *Job, rel string) string {
 		if j.Err == nil && len(j.tracks) > 0 {
-			rel = mergedRel(rel, v.keep, p.opts.Tag, func(part string) int {
-				if part == v.rel {
+			whole := rel
+			rel = mergedRel(rel, j.pair.video.keep, p.opts.Tag, func(part string) int {
+				if part == whole {
 					return j.languages
 				}
 				return languages[part]
 			})
 		}
-		j.Rel = uniqueRel(rel, taken)
+		return uniqueRel(rel, taken)
+	}
+	for _, j := range p.Jobs {
+		j.Rel = name(j, j.pair.video.rel)
+	}
+	for _, j := range p.Jobs {
+		if j.bare = ""; j.pair.video.bare != "" {
+			j.bare = name(j, j.pair.video.bare)
+		}
+	}
+}
+
+// settle has the episodes of a release go on where some of them are already,
+// with the note on its folder or without it. has tells whether there is an
+// earlier result at a path.
+func (p *Plan) settle(has func(rel string) bool) {
+	items := make([]paths.PlannedItem, len(p.Jobs))
+	for i, j := range p.Jobs {
+		items[i] = paths.PlannedItem{RelPath: j.Rel, Plain: j.bare}
+	}
+	for i, it := range paths.Settled(items, has) {
+		p.Jobs[i].Rel, p.Jobs[i].bare = it.RelPath, it.Plain
 	}
 }
 

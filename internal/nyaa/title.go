@@ -132,17 +132,7 @@ func ResolveAnimeRoot(torrentName, overrideRoot string, files []string, entries 
 // FormatBundleRelPath nests a torrent file cleanly inside animeRoot while
 // preserving multi-file release/season subfolders (and avoiding double nesting).
 func FormatBundleRelPath(animeRoot, torrentFilePath string) string {
-	root := paths.SafeName(animeRoot)
-	rawParts := strings.Split(strings.Trim(strings.ReplaceAll(torrentFilePath, "\\", "/"), "/"), "/")
-	safeParts := make([]string, 0, len(rawParts))
-	for _, p := range rawParts {
-		if p == "" || p == "." || p == ".." {
-			continue
-		}
-		if sp := paths.SafeName(p); sp != "" {
-			safeParts = append(safeParts, sp)
-		}
-	}
+	root, safeParts := paths.SafeName(animeRoot), safeSegments(torrentFilePath)
 	if len(safeParts) == 0 {
 		return root
 	}
@@ -155,4 +145,32 @@ func FormatBundleRelPath(animeRoot, torrentFilePath string) string {
 		return strings.Join(safeParts, "/")
 	}
 	return root + "/" + strings.Join(safeParts, "/")
+}
+
+// NotedRelPath is FormatBundleRelPath for a release whose folder has the note of
+// paths.Note. A film that is a single file gets a folder for it, and so does what
+// would share that of the anime.
+func NotedRelPath(animeRoot, torrentFilePath string) string {
+	parts := safeSegments(torrentFilePath)
+	if len(parts) == 0 {
+		return paths.SafeName(animeRoot)
+	}
+	if len(parts) == 1 {
+		parts = []string{strings.TrimSuffix(parts[0], filepath.Ext(parts[0])), parts[0]}
+	}
+	parts[0] = paths.Note(parts[0])
+	return paths.SafeName(animeRoot) + "/" + strings.Join(parts, "/")
+}
+
+func safeSegments(p string) []string {
+	var out []string
+	for part := range strings.SplitSeq(strings.Trim(strings.ReplaceAll(p, "\\", "/"), "/"), "/") {
+		if part == "" || part == "." || part == ".." {
+			continue
+		}
+		if sp := paths.SafeName(part); sp != "" {
+			out = append(out, sp)
+		}
+	}
+	return out
 }

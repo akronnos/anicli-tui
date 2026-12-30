@@ -3,6 +3,7 @@ package nyaa
 import (
 	"bytes"
 	"context"
+	"strings"
 
 	"github.com/anacrolix/torrent/metainfo"
 
@@ -52,17 +53,23 @@ func ListStream(ctx context.Context, groups []GroupedTarget, opts BuildOptions) 
 		selections []loadedTorrentSelection
 		animeRoots = make(map[string]*catalog.Entry)
 	)
-	for _, t := range found {
+	hashes := make([]string, len(found))
+	for i, t := range found {
+		hashes[i] = strings.ToLower(t.meta.InfoHash)
+	}
+	opts.taken = true // or it would tell of other folders than PrepareStream makes
+	deband := opts.toDeband(ctx, hashes)
+	for i, t := range found {
 		sel := selectionOf(t.group, t.meta, len(found) == 1, opts)
-		sel.layout = newTorrentLayout(&t.info)
+		sel.layout, sel.deband = newTorrentLayout(&t.info), deband[hashes[i]]
 		files := filesOf(&t.info)
 		for _, fe := range sel.selectedEntries {
 			if fe.Index < 0 || fe.Index >= len(files) {
 				continue
 			}
-			rel, preserve := resolveNyaaSelectedRelPath(sel, files[fe.Index], fe)
-			items = append(items, paths.PlannedItem{RelPath: rel, PreserveRelPath: preserve, Size: files[fe.Index].length})
-			if _, there := animeRoots[sel.animeRoot]; !preserve && !there {
+			it := sel.item(files[fe.Index], fe)
+			items = append(items, it)
+			if _, there := animeRoots[sel.animeRoot]; !it.PreserveRelPath && !there {
 				animeRoots[sel.animeRoot] = sel.matchedCat
 			}
 		}

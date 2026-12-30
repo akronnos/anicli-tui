@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -114,6 +115,7 @@ type Plan struct {
 	audio, subs role
 	matches     []Match           // made by hand (byhand.go)
 	folders     map[string]string // that each anime goes to, by its name in the files: see withItsShow
+	deband      map[string]bool   // the torrents, by hash, that SeaDex says so of
 
 	opts     Options
 	tmpDir   string
@@ -136,6 +138,7 @@ type Job struct {
 	Rel string
 	Err error // why it can't be merged (set by Analyze)
 
+	bare   string // what Rel would be without the note on the folder of the release, if it has one
 	pair   pair
 	info   map[*file]inspect.VideoInfo // what probing found
 	read   error                       // why a source could not be read
@@ -270,6 +273,7 @@ func Prepare(ctx context.Context, opts Options) (_ *Plan, err error) {
 			return nil, err
 		}
 		files = slices.DeleteFunc(files, func(f *file) bool { return slices.Contains(videos, f) })
+		p.askSeaDex(ctx, files)
 		p.place(files, paths.ParseTarget(raw))
 		videos = append(videos, files...)
 	}
@@ -472,6 +476,28 @@ var lastSub atomic.Int64
 // reEpisodeOnly matches a cleaned title that names no anime ("ep01", "05").
 var reEpisodeOnly = regexp.MustCompile(`(?i)^(?:s\d+ ?)?(?:eps?|e|episode|epis[oó]dio)?[ ._-]*\d+(?:\.5)?(?:v\d)?$`)
 
+// askSeaDex learns which torrents that files are in better go with the player's
+// deband filter, for the names of their folders.
+func (p *Plan) askSeaDex(ctx context.Context, files []*file) {
+	var hashes []string
+	for _, f := range files {
+		if h := f.item.Hash; h != "" && !slices.Contains(hashes, h) {
+			hashes = append(hashes, h)
+		}
+	}
+	if len(hashes) == 0 {
+		return
+	}
+	deband, warning := nyaa.ToDeband(ctx, hashes)
+	if warning != "" && !slices.Contains(p.Warnings, warning) {
+		p.Warnings = append(p.Warnings, warning)
+	}
+	if p.deband == nil {
+		p.deband = make(map[string]bool)
+	}
+	maps.Copy(p.deband, deband)
+}
+
 // place decides where the merged file of each video goes: where a download
 // of target would put the video, as .mkv.
 func (p *Plan) place(files []*file, target paths.ParsedTarget) {
@@ -517,6 +543,10 @@ func (p *Plan) place(files []*file, target paths.ParsedTarget) {
 				torrents[it.Release] = root
 			}
 			rel = nyaa.FormatBundleRelPath(root, it.Path)
+			if p.deband[it.Hash] {
+				f.bare = asMKV(rel)
+				rel = nyaa.NotedRelPath(root, it.Path)
+			}
 		case player.SourceArchive:
 			if dest != "" {
 				rel = paths.RebaseRelPathWithOverride(it.Path, target.InnerPath, dest)
@@ -548,13 +578,17 @@ func (p *Plan) place(files []*file, target paths.ParsedTarget) {
 			root, _, _ := strings.Cut(rel, "/")
 			p.keepFolder(f, root)
 		}
-		rel = strings.TrimSuffix(rel, path.Ext(rel)) + ".mkv"
-		segs := strings.Split(strings.Trim(rel, "/"), "/")
-		for i := range segs {
-			segs[i] = paths.SafeName(segs[i])
-		}
-		f.rel = strings.Join(segs, "/")
+		f.rel = asMKV(rel)
 	}
+}
+
+func asMKV(rel string) string {
+	rel = strings.TrimSuffix(rel, path.Ext(rel)) + ".mkv"
+	segs := strings.Split(strings.Trim(rel, "/"), "/")
+	for i := range segs {
+		segs[i] = paths.SafeName(segs[i])
+	}
+	return strings.Join(segs, "/")
 }
 
 // withItsShow is the folder that the files of the same anime from an earlier

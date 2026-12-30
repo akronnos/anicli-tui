@@ -29,6 +29,7 @@ type PlannedItem struct {
 	Once            bool                                             // OpenStream isn't sure to read it a second time
 	Piece           *Piece                                           // where OpenStream reads it, if that is in a file with other items
 	RelPath         string                                           // slash-separated safe path starting at the anime folder (used in tar & local dest)
+	Plain           string                                           // where it would go if the name of its folder told nothing (noted.go); "" if that is RelPath
 	PreserveRelPath bool                                             // true when RelPath came from an explicit "=> dest" override
 	Size            int64
 	ModTime         time.Time // optional: the date that a container gives it, instead of that of the upload

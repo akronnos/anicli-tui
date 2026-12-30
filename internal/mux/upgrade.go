@@ -139,12 +139,18 @@ func (p *Plan) noteReplaced(made map[*Job]crypto.TarEntryMeta, old map[*Job][]cr
 // UploadedAs returns the path of an earlier result of the job in a
 // container, or "". What the job is made from is none.
 func (j *Job) UploadedAs(idx *archive.ArchiveIndex) string {
-	want := strings.ToLower(path.Dir(j.Rel))
-	for _, e := range idx.Entries {
-		if !e.IsDir && strings.ToLower(path.Dir(e.Path)) == want && sealedAs(path.Base(j.Rel), path.Base(e.Path)) &&
-			!slices.ContainsFunc(j.sourcesIn(idx), func(s crypto.TarEntryMeta) bool { return s.Path == e.Path }) {
-			return e.Path
+	for _, rel := range []string{j.Rel, j.bare} {
+		for _, e := range idx.Entries {
+			if rel != "" && isResult(e, rel) &&
+				!slices.ContainsFunc(j.sourcesIn(idx), func(s crypto.TarEntryMeta) bool { return s.Path == e.Path }) {
+				return e.Path
+			}
 		}
 	}
 	return ""
+}
+
+// isResult reports whether e is the merged file that goes to rel.
+func isResult(e crypto.TarEntryMeta, rel string) bool {
+	return !e.IsDir && strings.EqualFold(path.Dir(e.Path), path.Dir(rel)) && sealedAs(path.Base(rel), path.Base(e.Path))
 }

@@ -214,6 +214,16 @@ func compare(plan paths.Plan, container RemoteEntry, idx *ArchiveIndex, reencode
 			note(e.Was, came)
 		}
 	}
+	plan.Items = paths.Settled(plan.Items, func(p string) bool {
+		for _, key := range []string{entryKey(p), entryKey(transfer.ReencodeOutputRelPath(p))} {
+			_, there := files[key]
+			_, moved := came[key]
+			if there || moved {
+				return true
+			}
+		}
+		return false
+	})
 	sent := make(map[string]bool)
 	for _, it := range plan.Items {
 		key := entryKey(it.RelPath)
