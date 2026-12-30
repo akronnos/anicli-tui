@@ -365,12 +365,19 @@ func newTorrentStreamCmd(spec torrentSiteCLI) *cobra.Command {
 			targets := spec.normalize(args, selectPaths)
 			renderer := NewProgressRenderer(os.Stderr)
 			tracker := transfer.NewTracker(nonEmpty(containerName, spec.site+" Stream"), renderer.Update)
+			auto := ""
+			if containerName == "" {
+				named := settings
+				named.NyaaBaseURL = baseURL
+				auto = automatic(ctx, targets, named)
+			}
 
 			res, err := archive.StreamMixed(ctx, client, targets, archive.MixedStreamOptions{
 				StreamOptions: transfer.StreamOptions{
 					RemoteDir:      remoteDir,
 					RemoteChosen:   remoteChosen,
 					ContainerName:  containerName,
+					Automatic:      auto,
 					Flat:           flat,
 					Password:       pass,
 					Threads:        settings.Threads,

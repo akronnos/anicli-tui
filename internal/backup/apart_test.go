@@ -73,7 +73,7 @@ func TestApart(t *testing.T) {
 		targets []string
 		want    string
 	}{
-		"one":     {[]string{cloud}, "1: "},
+		"one":     {[]string{cloud}, "1: Sousou no Frieren"},
 		"nothing": {nil, ": "},
 		"two anime": {[]string{cloud, "Animes/Letra B/Bocchi the Rock"},
 			"1: Sousou no Frieren\n2: Bocchi the Rock"},
@@ -83,14 +83,25 @@ func TestApart(t *testing.T) {
 			"1 2: New\n3: Newer"},
 		"anime of one franchise": {[]string{"Animes/Letra H/Hack (Franquia)/[2002] .hack - Sign", "Animes/Letra H/Hack (Franquia)/[2006] .hack - Roots/01.mkv", "Animes/Letra H/Hack (Franquia)/[2002] .hack - Sign/Extras"},
 			"1 3: [2002] .hack - Sign\n2: [2006] .hack - Roots"},
+		"a folder on the disk":                      {[]string{disk("a/Sousou no Frieren")}, "1: Sousou no Frieren"},
+		"a release on the disk":                     {[]string{disk("a/[G] New Show S1 [BD]")}, "1: New Show"}, // as paths.ContainerTitle has it
+		"a season on the disk":                      {[]string{disk("a/New Show/Season 1")}, "1: New Show > New_Show"},
+		"an episode of a season":                    {[]string{disk("a/New Show/Season 1/01.mkv")}, "1: New Show > New_Show"},
+		"a folder of many":                          {[]string{disk("Backup of mine/Videos")}, "1: "},
+		"extras of an anime":                        {[]string{disk("New Show/Extras")}, "1: New Show > New_Show"},
+		"one of many":                               {[]string{disk("Backup of mine/Others/[G] New Show - 01.mkv")}, "1: New Show"},
+		"who knows what":                            {[]string{disk("a/Season 1")}, "1: "},
+		"a release of one that is called otherwise": {[]string{disk("a/[G] Frieren - Beyond Journey's End S1 [BD]")}, "1: Sousou no Frieren > Sousou_no_Frieren"},
+		"the user's own name for one":               {[]string{disk("a/Frieren - Beyond Journey's End")}, "1: Sousou no Frieren"},
+		"a season of the World Cloud":               {[]string{"worldsub:/0:/Sousou no Frieren/2. Sousou no Frieren 2nd Season [BD]"}, "1: Sousou no Frieren > Sousou_no_Frieren"},
 		"both clouds": {[]string{cloud + "/S1", "worldsub:/0:/Sousou no Frieren/2. Sousou no Frieren 2nd Season [BD]", "worldsub:/0:/Bocchi the Rock! [BD]"},
-			"1 2: Sousou no Frieren > Sousou_no_Frieren\n3: Bocchi the Rock"},
+			"1 2: Sousou no Frieren > Sousou_no_Frieren\n3: Bocchi the Rock > Bocchi_the_Rock"}, // "Bocchi the Rock!" there
 		"called the same": {[]string{"worldsub:/0:/Bocchi the Rock/01.mkv", "Animes/Letra B/Bocchi the Rock", "Animes/Letra N/New/S1", "Animes/Filmes/New"},
 			"1 2: Bocchi the Rock > Bocchi_the_Rock\n3 4: New > New"},
 		"torrents": {[]string{"nyaa:1", "nyaa:2", "nyaa:4", "nyaa:99", "nyaa:98", "nyaa:99|01.mkv"},
 			"1 2: Sousou no Frieren\n3: New Show\n4 6: \n5: "},
 		"torrents that call it differently": {[]string{"nyaa:1", "nyaa:3", "nyaa:4", "nyaa:5"},
-			"1 2: Sousou no Frieren > Sousou_no_Frieren\n3 4: New Show > New_Show"},
+			"1 2: Sousou no Frieren\n3 4: New Show > New_Show"},
 		"torrents with a slash": {[]string{"nyaa:6", "nyaa:7", "nyaa:1"},
 			"1 2: Odd/late night > Odd_late_night\n3: Sousou no Frieren"},
 		"where the user has them go": {[]string{"nyaa:99 => Frieren X/S1", "nyaa:98 => Frieren X/S2", cloud + " => Mine/S1", "mkdir:Mine/Empty", "nyaa:97 => Bocchi the Rock"},
@@ -120,6 +131,39 @@ func TestApart(t *testing.T) {
 	} {
 		if got := apart(titles, tc.targets...); got != tc.want {
 			t.Errorf("%s:\n%s\nwant\n%s", name, got, tc.want)
+		}
+	}
+}
+
+// What a container gets called is known before anything is looked up, if the targets
+// tell.
+func TestApartTellsTheName(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	entries := func() []catalog.Entry {
+		return []catalog.Entry{
+			{Path: "Animes/Letra S", Name: "Sousou no Frieren", Title: "Frieren: Beyond Journey's End"},
+			{Path: "Animes/Letra H/Hack (Franquia)", Name: "[2002] .hack - Sign", Title: ".hack//Sign"},
+			{Path: "Animes/Letra K", Name: "Kimi 2nd Season", Title: "Kimi 2nd Season"},
+		}
+	}
+	titles := map[string]string{"nyaa:1": "[G] Frieren - Beyond Journey's End S2 - 03 (1080p).mkv", "nyaa:2": "New.Show.S02.1080p.BluRay.x265-G"}
+	for target, want := range map[string]string{
+		"Animes/Letra S/Sousou no Frieren/S1/01.mkv":         "Sousou_no_Frieren",
+		"Animes/Letra H/Hack (Franquia)/[2002] .hack - Sign": "[2002]_.hack_-_Sign",
+		"Animes/Letra K/Kimi 2nd Season":                     "Kimi_2nd_Season",
+		"nyaa:1":                                             "Sousou_no_Frieren",
+		"nyaa:2":                                             "New_Show",
+		"nyaa:3":                                             "", // what is it called?
+		"nyaa:3 => Mine/S1":                                  "Mine",
+		"remote:x:A/B.tar.enc|[G] Frieren S2/01.mkv":         "Sousou_no_Frieren",
+		"remote:x:A/B.tar.enc":                               "", // it depends on what is in there
+		"local:" + home + "/v/[G] New Show S1 [BD]":          "New_Show",
+		"local:" + home + "/v/New Show/Season 1":             "New_Show",
+		"local:" + home + "/v/Season 1":                      "",
+	} {
+		if got := Apart([]string{target}, entries, func(t string) string { return titles[t] }); len(got) != 1 || got[0].Name != want {
+			t.Errorf("%s: %+v, want %q", target, got, want)
 		}
 	}
 }

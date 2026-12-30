@@ -21,6 +21,18 @@ func apart(ctx context.Context, targets []string, settings config.Settings) []ba
 	})
 }
 
+// automatic is what a container for all of targets is to be called without a name of
+// its own, if they are of one anime and don't say so themselves.
+func automatic(ctx context.Context, targets []string, settings config.Settings) string {
+	if len(targets) == 1 && paths.ParseTarget(targets[0]).Kind == paths.TargetNyaa { // a torrent does
+		return ""
+	}
+	if b := apart(ctx, targets, settings); len(b) == 1 {
+		return b[0].Container
+	}
+	return ""
+}
+
 // togetherAs is what the uploads of one run of a command have in common: see
 // transfer.StreamOptions.Batch.
 var togetherAs = strconv.FormatInt(time.Now().UnixNano(), 36)

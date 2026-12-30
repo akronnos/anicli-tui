@@ -727,7 +727,7 @@ func BuildLayoutTree(targets []string) LayoutTree {
 	tree.CustomCount = customCount
 	tree.CommonRoot = commonTopLayoutRoot(targets)
 	if tree.CommonRoot != "" {
-		tree.ContainerName = SafeName(strings.Join(strings.Fields(tree.CommonRoot), "_")) + ".tar.enc"
+		tree.ContainerName = underscored(ContainerTitle(tree.CommonRoot))
 		tree.Bucket = AnitsuBucketForName(tree.ContainerName)
 	} else if len(targets) > 1 {
 		tree.ContainerName = "Selecao-Combinada.tar.enc"

@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"anicli-tui/internal/paths"
 )
 
 // SeasonDateMeta captures normalized season and release-date attributes parsed
@@ -128,7 +130,7 @@ func ParseSeasonDate(raw string) SeasonDateMeta {
 	}
 	if strings.HasSuffix(strings.ToLower(s), ".tar.enc") {
 		s = s[:len(s)-len(".tar.enc")]
-	} else if ext := strings.ToLower(filepath.Ext(s)); cleanMediaExts[ext] {
+	} else if ext := strings.ToLower(filepath.Ext(s)); paths.IsMediaExt(ext) {
 		s = strings.TrimSuffix(s, filepath.Ext(s))
 	}
 	s = reMetaCRC32.ReplaceAllString(s, " ")

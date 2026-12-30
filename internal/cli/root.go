@@ -1424,6 +1424,8 @@ func newStreamCmd() *cobra.Command {
 			batches := []backup.Batch{{Targets: targets}}
 			if perEntry {
 				batches = apart(ctx, targets, settings)
+			} else if containerName == "" {
+				batches[0].Container = automatic(ctx, targets, settings)
 			}
 
 			of := homes(ctx)
@@ -1441,7 +1443,7 @@ func newStreamCmd() *cobra.Command {
 				localPart, remPart, nyaaPart := tgBatch.Locals, tgBatch.Remotes, tgBatch.Nyaas
 				cName := containerName
 				if len(batches) > 1 {
-					cName = b.Container // or the name that its folders give
+					cName = ""
 				}
 
 				var res transfer.StreamResult
@@ -1453,12 +1455,13 @@ func newStreamCmd() *cobra.Command {
 					}
 					i18n.Fprintf(os.Stderr, "Preparing mixed stream (%d target(s))...\n", len(batch))
 					renderer := NewProgressRenderer(os.Stderr)
-					tracker := transfer.NewTracker(nonEmpty(cName, "Stream"), renderer.Update)
+					tracker := transfer.NewTracker(nonEmpty(cName, nonEmpty(b.Container, "Stream")), renderer.Update)
 					res, err = archive.StreamMixed(ctx, client, batch, archive.MixedStreamOptions{
 						StreamOptions: transfer.StreamOptions{
 							RemoteDir:      remoteDir,
 							RemoteChosen:   remoteChosen,
 							ContainerName:  cName,
+							Automatic:      b.Container,
 							Flat:           flat,
 							Password:       pass,
 							Threads:        threads,
@@ -1510,7 +1513,7 @@ func newStreamCmd() *cobra.Command {
 					})
 					status.Clear()
 
-					finalContainer := paths.ContainerFilename(cName, plan.DefaultContainerName())
+					finalContainer := paths.ContainerFilename(nonEmpty(cName, b.Container), plan.DefaultContainerName())
 					i18n.Fprintf(os.Stderr, "Container: %s | Folder inside: %s/ | %d file(s)\n",
 						finalContainer, nonEmpty(plan.CommonDirName, "."), len(plan.Items))
 
@@ -1521,6 +1524,7 @@ func newStreamCmd() *cobra.Command {
 						RemoteDir:      remoteDir,
 						RemoteChosen:   remoteChosen,
 						ContainerName:  cName,
+						Automatic:      b.Container,
 						Flat:           flat,
 						Password:       pass,
 						Threads:        threads,
@@ -1653,11 +1657,15 @@ func newUploadCmd() *cobra.Command {
 				if lerr != nil {
 					return lerr
 				}
+				auto := ""
+				if cName == "" {
+					auto = automatic(cmd.Context(), rawTargets, settings)
+				}
 				tgBatch := paths.PartitionAllTargets(rawTargets)
 				var res transfer.StreamResult
 				if tgBatch.HasCustomLayout() {
 					tree := paths.BuildLayoutTree(rawTargets)
-					finalContainer := paths.ContainerFilename(cName, tree.ContainerName)
+					finalContainer := paths.ContainerFilename(nonEmpty(cName, auto), tree.ContainerName)
 					i18n.Fprintf(os.Stderr, "Container of your own: %s | %d item(s)\n", finalContainer, len(rawTargets))
 					renderer := NewProgressRenderer(os.Stderr)
 					tracker := transfer.NewTracker(finalContainer, renderer.Update)
@@ -1666,6 +1674,7 @@ func newUploadCmd() *cobra.Command {
 							RemoteDir:      remoteDir,
 							RemoteChosen:   remoteChosen,
 							ContainerName:  cName,
+							Automatic:      auto,
 							Flat:           flat,
 							Password:       pass,
 							Threads:        settings.Threads,
@@ -1687,7 +1696,7 @@ func newUploadCmd() *cobra.Command {
 					if perr != nil {
 						return perr
 					}
-					finalContainer := paths.ContainerFilename(cName, plan.DefaultContainerName())
+					finalContainer := paths.ContainerFilename(nonEmpty(cName, auto), plan.DefaultContainerName())
 					if len(batches) > 1 {
 						i18n.Fprintf(os.Stderr, "\n[%d/%d] Sending: %s (%d file(s))\n", idx+1, len(batches), finalContainer, len(plan.Items))
 					} else {
@@ -1702,6 +1711,7 @@ func newUploadCmd() *cobra.Command {
 						RemoteDir:      remoteDir,
 						RemoteChosen:   remoteChosen,
 						ContainerName:  cName,
+						Automatic:      auto,
 						Flat:           flat,
 						Password:       pass,
 						Threads:        settings.Threads,

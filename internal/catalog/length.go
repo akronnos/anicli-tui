@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"anicli-tui/internal/paths"
 )
 
 // A film and a series may have one title: "Fate/stay night: Unlimited Blade
@@ -47,7 +49,7 @@ func lengthOf(files []string) length {
 			continue
 		}
 		videos++
-		name = reCleanTech.ReplaceAllString(name, "")
+		name = paths.ReleaseTech.ReplaceAllString(name, "")
 		for _, re := range []*regexp.Regexp{reStated, reAfter, reAnywhere} {
 			if m := re.FindStringSubmatch(name); m != nil {
 				numbers[strings.TrimLeft(strings.Join(m[1:], ""), "0")] = true

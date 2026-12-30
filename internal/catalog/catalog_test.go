@@ -255,6 +255,39 @@ func TestExtractCleanAnimeNameAndMatchByTitle(t *testing.T) {
 	}
 }
 
+// Releases put the words of a title in another order, and leave its marks out.
+func TestMatchByTitleInAnyOrder(t *testing.T) {
+	entries := []Entry{
+		{ID: 1, Name: "Umineko no Naku Koro ni", Title: "Umineko: When They Cry", AltTitles: []string{"When They Cry 3"}},
+		{ID: 2, Name: "Higurashi no Naku Koro Ni", Title: "Higurashi: When They Cry"},
+		{ID: 3, Name: "Beyond the End", Title: "Journey's End: Beyond"},
+		{ID: 4, Name: "Sky Blue", Title: "Sky Blue"},
+		{ID: 5, Name: "Song Of The Sea [OVA]", Title: "The Song of Sea"},
+		{ID: 6, Name: "Song Of The Sea [TV]", Title: "The Song of Sea", Image: "https://cdn/song.jpg"},
+	}
+	for name, want := range map[string]int{
+		"When They Cry Higurashi S03":            2,
+		"When They Cry Higurashi":                2,
+		"[G] When They Cry - Umineko [BD 1080p]": 1,
+		"They Cry When Higurashi":                2,
+		"Beyond Journeys End":                    3, // the mark isn't a space
+		"Of the Sea The Song":                    0, // a word more
+		"Sea of the Song":                        6, // the one with a cover, as always
+		"Blue Sky":                               0, // too few to tell
+		"When They Cry Higurashis":               0,
+		"When They Cry Hirugashi":                0, // the same letters
+	} {
+		if e, _ := MatchByTitle(name, entries); int(e.ID) != want {
+			t.Errorf("%q is %d (%s), want %d", name, e.ID, e.Name, want)
+		}
+	}
+	// A title that starts the same goes first.
+	entries = append(entries, Entry{ID: 7, Name: "When They Cry Higur", Title: "When They Cry Higur"})
+	if e, _ := MatchByTitle("When They Cry Higurashi", entries); e.ID != 7 {
+		t.Errorf("found %+v", e)
+	}
+}
+
 func TestParseSeasonDateAndScoring(t *testing.T) {
 	if m := ParseSeasonDate("Re-Zero_S02.tar.enc"); !m.HasSeason || m.Season != 2 {
 		t.Fatalf("Re-Zero_S02.tar.enc -> %+v, want Season=2", m)

@@ -32,6 +32,8 @@ func TestExtractCleanAnimeTitleAndCatalogMatch(t *testing.T) {
 		"[EMBER] Dandadan S01E01-E12 [1080p HEVC Dual Audio]":                                      "Dandadan",
 		"(Hi10) Cowboy Bebop (BD 1080p)":                                                           "Cowboy Bebop",
 		"86 Eighty-Six [BDRip 1080p]":                                                              "86 Eighty-Six",
+		"Dr.STONE.S01E02.1080p.BluRay.Opus2.0.x265-FLE.mkv":                                        "Dr STONE",
+		"When.They.Cry.Higurashi.S03.1080p.BluRay.x265-Y":                                          "When They Cry Higurashi S03",
 		"[akronnos] Re Zero kara Hajimeru Isekai Seikatsu 3rd Season (BDRip 1080p HEVC FLAC DUAL)": "Re Zero kara Hajimeru Isekai Seikatsu 3rd Season",
 	}
 	for in, want := range cases {
@@ -52,6 +54,12 @@ func TestExtractCleanAnimeTitleAndCatalogMatch(t *testing.T) {
 	)
 	if root != "Re-Zero kara Hajimeru Isekai Seikatsu" || matched == nil {
 		t.Fatalf("ResolveAnimeRoot got (%q, %+v), want catalog Re-Zero", root, matched)
+	}
+	higu := []catalog.Entry{{ID: 5, Name: "Higurashi no Naku Koro Ni", Title: "Higurashi: When They Cry"}}
+	for _, title := range []string{"[G] When They Cry Higurashi S03 (BD 1080p AVC Opus 2.0)", "When.They.Cry.Higurashi.S03.1080p.BluRay.x265-Y"} {
+		if root, m := nyaa.ResolveAnimeRoot(title, "", nil, higu); root != "Higurashi no Naku Koro Ni" || m == nil {
+			t.Errorf("%s goes to %q", title, root)
+		}
 	}
 	one, many := int64(1), int64(12)
 	ubw := []catalog.Entry{{ID: 3, Name: "[2010] UBW Movie", Title: "UBW", Type: "Movie", Episodes: &one, Fame: 1}, {ID: 4, Name: "[2014] UBW", Title: "UBW", Type: "TV", Episodes: &many, Fame: 2}}

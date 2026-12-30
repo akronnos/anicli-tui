@@ -34,7 +34,7 @@ How each feature works, with all the commands and keys. The [README](../README.m
 - **Anitsu login + public World Cloud support (`cloud.worldsub.workers.dev`)**: Discord OAuth2 PKCE with a manual fallback for Anitsu, plus full integration with the **World Fansub / World Cloud** catalog (no login needed; `W` on the first screen, a virtual `World Cloud (worldsub)` folder in `Browse`, unified `[WORLD]` results in `Search`/`Catalog`/MAL, Range downloads, inspection and `.tar.enc` streams straight to Drive from `cloud.worldsub.workers.dev/0:/...` or `worldsub:/0:/...` URLs).
 - **Encrypted stream upload to Google Drive with `rclone` (no disk used)**:
   - Optimized pipeline: multi-connection HTTP/1.1 downloads (or local / Nyaa / repacked remote files) into a **bounded ring buffer in RAM** (`64 MiB` by default) → `tar` without compression, with an **embedded PAX index (`ANICLI-IDX-V1`)** → **OpenSSL AES-256-CBC/PBKDF2** (`.tar.enc`) → `rclone rcat --size <exact> --drive-chunk-size 64M`.
-  - **Names and folders on Drive**: by default the container takes the **name of the anime/folder without spaces** (`_` instead, e.g. `No Game No Life` → `No_Game_No_Life.tar.enc`), inside Anitsu's structure (`0-9`, `Letra A`–`Letra Z`, or `--flat`), and keeps the original folder of the anime/seasons inside the file. Compatible with `openssl enc -d -aes-256-cbc -pbkdf2` and `anicli decrypt`.
+  - **Names and folders on Drive**: by default the container takes the [**name of the anime**](#the-name-of-a-container) without spaces (`_` instead, e.g. `No Game No Life` → `No_Game_No_Life.tar.enc`), inside Anitsu's structure (`0-9`, `Letra A`–`Letra Z`, or `--flat`), and keeps the original folder of the anime/seasons inside the file. Compatible with `openssl enc -d -aes-256-cbc -pbkdf2` and `anicli decrypt`.
   - **Complete a backup without sending it all again**: if the container already exists on Drive, only what is missing is sent, in a file next to it (`No_Game_No_Life.part2.tar.enc`), and nothing that was there is touched. Listing, peeking, playing and restoring treat the parts as one container. `--if-exists replace` replaces everything, `--if-exists skip` skips it, and `J` [joins the parts](#joining-into-a-single-file) into a single file (see [Containers in parts](#containers-in-parts)).
   - **Tidy a container without sending it again**: files and folders inside it get other names and places, or go away, in a few seconds, and it can be undone (see [Moving and deleting inside a container](#moving-and-deleting-inside-a-container)).
   - **See what an upload will do before it starts**: the upload window (`s`) says whether the container exists and on which remote, how many files go and how much that is, and what is lost by replacing it (see [Before sending](#before-sending)). If the anime is in a container with another name, it [offers that one](#there-under-another-name).
@@ -713,6 +713,15 @@ size
 - On small screens the text gets shorter so that the options fit; on the window's last option it shows whole.
 - Nothing is downloaded for this, just the lists of files. A magnet link that aniCLI never opened needs someone in the torrent to tell what it has.
 
+### The name of a container
+
+One container has all the seasons of an anime, so it is called after the anime. To choose another name, type it in the upload or merge window.
+
+- **What it comes from**: the folders and names of what you send, without the season, the group and the quality: `[Me] Show S03 (BD 1080p)` gives `Show`. The names of releases are looked up in the catalog too, also with the words of the title in another order: `When They Cry Higurashi S03` gives `Higurashi_no_Naku_Koro_Ni`, so that its seasons don't go to a container each. Folders like `Season 1` or `Extras` go by the anime's folder above them.
+- **What stays as it is**: the names of Anitsu's own folders, and those that say nothing of a release, such as one that you made. If nothing tells the anime, the name is that of the folder.
+- **Containers that you have** under the names that earlier versions gave them (`Show_S03_[BD].tar.enc`) are found, and what is new is added to them.
+- **In the CLI**: `stream`, `upload`, `nyaa stream`, `tosho stream` and `mux stream` name it the same way, and `--container` chooses another.
+
 ### Several anime at once
 
 When what you send is of more than one anime, the upload window has a choice at its end:
@@ -729,7 +738,7 @@ All 40 files go, 52.1 GiB
 - **What it starts with**: one per anime for what you marked in the tabs and in `D`. In `5 Lists`, `s` starts with all in one and `S` with one per anime. After you change the layout of what is marked, it starts with all in one, as that layout is of a single container. So does what you pick while comparing sources, in the awaited releases and inside a torrent.
 - **How it knows**: by the folders and names, and by the catalog when they are written in different ways. For a torrent, it is the name of the release: if that isn't known yet, two of the same anime are put together as soon as the window has looked them up.
 - **What doesn't tell its anime**, such as a folder called `Extras`, goes with the others if they are all of one anime, or else by itself.
-- **The name of each container** is that of the anime's folder. When what goes in it has no folder with that name, as loose episodes or `Movie`, it gets the name of the anime anyway.
+- **The name of each container** is [that of the anime](#the-name-of-a-container), also for loose episodes and folders like `Movie`.
 - **"Replace" and "skip"** are only about what was there before the upload: if two of the uploads that you started together turn out to go to one container, the second adds to it.
 - **In the CLI**: `stream --per-entry` does the same, and `mal stream` makes one per anime unless `--per-entry=false`. `upload --per-entry` makes one for each argument, whatever it is of.
 

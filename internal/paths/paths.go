@@ -152,35 +152,50 @@ func AnimeInitials(name string) string {
 }
 
 // DefaultContainerName returns the default container filename (without directory,
-// ending in ".tar.enc") derived from the anime's folder/title name with spaces
-// replaced by underscores (e.g. "No Game No Life" -> "No_Game_No_Life.tar.enc").
-func (p Plan) DefaultContainerName() string {
-	baseTitle := strings.TrimSpace(p.CommonDirName)
-	if baseTitle == "" && len(p.Items) == 1 {
-		base := path.Base(p.Items[0].RelPath)
-		ext := path.Ext(base)
-		baseTitle = strings.TrimSuffix(base, ext)
+// ending in ".tar.enc"): the title of the anime with spaces replaced by underscores
+// (e.g. "No Game No Life" -> "No_Game_No_Life.tar.enc").
+func (p Plan) DefaultContainerName() string { return underscored(p.ContainerTitle()) }
+
+// ContainerTitle is what the container is called after, or "" if nothing tells: the
+// anime that the folder or the only file is of (see ContainerTitle). A folder of
+// Anitsu's is one anime as it is.
+func (p Plan) ContainerTitle() string {
+	name := p.sourceName()
+	if ExtractAnitsuBucket(p.CommonDirPath) != "" {
+		return name
 	}
-	if fields := strings.Fields(baseTitle); len(fields) > 0 {
-		return ContainerFilename("", strings.Join(fields, "_"))
-	}
-	return "anitsu-archive.tar.enc"
+	return ContainerTitle(name)
 }
 
-// LegacyContainerName returns the default container filename of versions
-// before the underscore naming: the same title with its spaces kept (e.g.
-// "No Game No Life" -> "No Game No Life.tar.enc"). Uploads
-// use it to recognize containers those versions uploaded.
-func (p Plan) LegacyContainerName() string {
-	baseTitle := strings.TrimSpace(p.CommonDirName)
-	if baseTitle == "" && len(p.Items) == 1 {
+// sourceName is the folder that everything is in, or else the only file.
+func (p Plan) sourceName() string {
+	name := strings.TrimSpace(p.CommonDirName)
+	if name == "" && len(p.Items) == 1 {
 		base := path.Base(p.Items[0].RelPath)
-		baseTitle = strings.TrimSpace(strings.TrimSuffix(base, path.Ext(base)))
+		name = strings.TrimSpace(strings.TrimSuffix(base, path.Ext(base)))
 	}
-	if baseTitle == "" {
-		return "anitsu-archive.tar.enc"
+	return name
+}
+
+// OfRelease reports whether what everything is in is called as a release or a
+// season of an anime is, and not only as the anime.
+func (p Plan) OfRelease() bool { return p.ContainerTitle() != p.sourceName() }
+
+func underscored(title string) string {
+	return ContainerFilename("", strings.Join(strings.Fields(title), "_"))
+}
+
+// FormerContainerNames are the default container filenames of earlier versions, the
+// latest first: that of the whole name of the folder, season and all, unless it is
+// still the default, and that with its spaces kept (e.g. "No Game No Life.tar.enc").
+// Uploads use them to recognize containers those versions uploaded.
+func (p Plan) FormerContainerNames() []string {
+	name := p.sourceName()
+	spaced := ContainerFilename("", name)
+	if whole := underscored(name); whole != spaced && whole != p.DefaultContainerName() {
+		return []string{whole, spaced}
 	}
-	return ContainerFilename("", baseTitle)
+	return []string{spaced}
 }
 
 // ContainerFilename builds a safe ".tar.enc" container name. If custom is set,

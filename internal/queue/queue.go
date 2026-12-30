@@ -60,6 +60,7 @@ type Job struct {
 	RemoteDir    string           `json:"remote_dir,omitempty"`
 	RemoteChosen bool             `json:"remote_chosen,omitempty"`
 	Container    string           `json:"container,omitempty"`
+	Automatic    string           `json:"automatic,omitempty"` // see transfer.StreamOptions.Automatic
 	IfExists     archive.IfExists `json:"if_exists,omitempty"`
 	StageFirst   bool             `json:"stage_first,omitempty"`
 	Batch        string           `json:"batch,omitempty"` // see transfer.StreamOptions.Batch

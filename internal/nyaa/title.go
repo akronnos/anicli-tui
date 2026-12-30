@@ -32,7 +32,7 @@ func ExtractCleanAnimeTitle(torrentName string) string {
 	if ext := strings.ToLower(filepath.Ext(s)); videoExts[ext] {
 		s = strings.TrimSuffix(s, filepath.Ext(s))
 	}
-	s = reCRC32Bracket.ReplaceAllString(s, " ")
+	s = catalog.Undotted(strings.TrimSpace(reCRC32Bracket.ReplaceAllString(s, " ")))
 
 	if !strings.ContainsRune(s, ' ') && strings.Count(s, "_") >= 2 {
 		s = strings.ReplaceAll(s, "_", " ")

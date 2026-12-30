@@ -6,7 +6,7 @@ What aniCLI could still get. In Claude Code, `/next 90` starts on one of these a
 - What gets built moves to [Done](#done), and what was looked at and dropped to [Set aside](#set-aside), with the reason.
 - It goes to GitHub with the code: no names of remotes, accounts or people.
 
-Suggested next: **137**, then **78**, **123** and **146**, all small, then **99**.
+Suggested next: **137**, then **78** and **146**, both small, then **99**.
 
 ## Backup and uploads
 
@@ -14,7 +14,6 @@ Suggested next: **137**, then **78**, **123** and **146**, all small, then **99*
 - **113 · Uploads that keep the new folders.** After a folder of a container was renamed, new episodes sent from the cloud still go to the folder with the old name. They could follow the others.
 - **114 · Don't send again what was deleted.** An upload of the whole anime brings back what was deleted inside its container. The upload window could say so, and offer to leave it out.
 - **78 · Name the new containers.** With several containers, the upload window only counts the new ones; it should say which they are. It matters more now that marked anime go apart by themselves.
-- **123 · Name the container after the anime.** When everything is of one anime, or goes into one container, its name may still be that of a folder: two episodes marked in `Season 1` on the disk make `Season_1.tar.enc`, and the same anime from both clouds may make `anitsu-archive.tar.enc`.
 - **3 · `--dry-run` for `download` and `stream`.** Only `mux` and the sync have it. For uploads it is small, as `queue.PreviewUploads` already knows what would be sent.
 - **49 · Free space in the upload window.** Always show how much the remote has free, and not only whether the upload fits.
 - **19 · `--stage-first` skips what is there.** Files of a torrent that the container already has are downloaded first and only then compared.
@@ -200,3 +199,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **134** Compare sources: the search asks for the seasons that the item has, and puts those of other seasons last
 - **143** what SeaDex recommends comes first in Compare sources, counts in Awaited releases and is the suggested picture of a merge, with its tags; a release that needs deband gets `[Deband]` on its folder
 - **149** a merge's check waits for a slow torrent as long as something comes, says why an episode couldn't be read, and `r` reads only those again; meanwhile torrents bring only what is read
+- **123** a container is called after its anime, also when what is sent is a season, a release or loose episodes, or when the release has another title; those with the old names are still found

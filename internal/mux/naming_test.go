@@ -372,12 +372,16 @@ func TestMergedIntoRenamedFolder(t *testing.T) {
 		}
 	}
 
-	// Taken by itself, the release's folder names the container.
+	// Taken by itself, the release's folder names the container: after the anime.
 	opts.Video = []string{filepath.Join(anime, release)}
 	so := transfer.StreamOptions{RemoteDir: t.TempDir(), Password: "pw"}
 	p := prepared(t, ctx, opts)
 	defer p.Close()
-	if got, want := p.UploadTarget(so), filepath.Join(so.RemoteDir, "Letra S", "Show_S01_(BD_1080p)_[Me].tar.enc"); got != want || !p.ContainerPending() {
+	if got, want := p.UploadTarget(so), filepath.Join(so.RemoteDir, "Letra S", "Show.tar.enc"); got != want || !p.ContainerPending() {
 		t.Errorf("would be uploaded to %s, want %s", got, want)
+	}
+	// The one of an earlier version has the whole name of the folder.
+	if got := transfer.ContainerCandidates(so, p.layout()); !slices.Contains(got, filepath.Join(so.RemoteDir, "Letra S", "Show_S01_(BD_1080p)_[Me].tar.enc")) {
+		t.Errorf("looked for as %q", got)
 	}
 }

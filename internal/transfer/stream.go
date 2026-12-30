@@ -31,6 +31,7 @@ import (
 type StreamOptions struct {
 	RemoteDir      string   // rclone remote path, e.g. "gdrive:Animes"
 	ContainerName  string   // optional override; defaults to anime dir name + ".tar.enc"
+	Automatic      string   // the default instead of that, where the folder doesn't tell the anime (backup.Apart)
 	RemoteChosen   bool     // RemoteDir was picked for this upload: what is added to a container goes there too, wherever it is
 	Flat           bool     // bypass automatic Anitsu bucket subfolder ("0-9", "Letra X")
 	Target         string   // exact rclone path of the container; overrides the three above
@@ -213,6 +214,11 @@ func remoteBaseLastSegment(remoteDir string) string {
 	return s
 }
 
+// Called is the name that opts give the container, or "" if the plan does.
+func (o StreamOptions) Called() string {
+	return cmp.Or(strings.TrimSpace(o.ContainerName), strings.TrimSpace(o.Automatic))
+}
+
 // ResolveRemoteTarget computes the container filename and destination rclone
 // target path, automatically placing containers inside Anitsu's bucket folder
 // ("0-9" or "Letra A".."Letra Z") unless opts.Flat is true or opts.RemoteDir
@@ -221,7 +227,7 @@ func ResolveRemoteTarget(opts StreamOptions, plan paths.Plan) (container, remote
 	if opts.Target != "" {
 		return remoteBaseLastSegment(opts.Target), opts.Target
 	}
-	container = paths.ContainerFilename(opts.ContainerName, plan.DefaultContainerName())
+	container = paths.ContainerFilename(opts.Called(), plan.DefaultContainerName())
 	dir := remoteContainerDir(opts, plan, container)
 	if dir == "" {
 		return container, container
@@ -237,9 +243,11 @@ func remoteContainerDir(opts StreamOptions, plan paths.Plan, container string) s
 		return baseDir
 	}
 	bucket := paths.AnitsuBucketForName(container)
-	if strings.TrimSpace(opts.ContainerName) == "" {
+	if opts.Called() == "" {
 		if srcBucket := paths.ExtractAnitsuBucket(plan.CommonDirPath); srcBucket != "" {
 			bucket = srcBucket
+		} else if plan.CommonDirName != "" && container == plan.DefaultContainerName() {
+			bucket = paths.AnitsuBucketForName(plan.ContainerTitle())
 		} else if plan.CommonDirName != "" {
 			bucket = paths.AnitsuBucketForName(plan.CommonDirName)
 		}
@@ -254,18 +262,30 @@ func remoteContainerDir(opts StreamOptions, plan paths.Plan, container string) s
 // already be, in lookup order: its place, then where earlier versions
 // uploaded it, so their backups are still recognized:
 //   - main: flat in RemoteDir, spaces kept ("No Game No Life.tar.enc");
-//   - early v2: bucket folder, spaces kept ("Letra N/No Game No Life.tar.enc").
+//   - early v2: bucket folder, spaces kept ("Letra N/No Game No Life.tar.enc");
+//   - until 2026: bucket folder, called after the whole name of a release's folder
+//     ("Letra S/Show_S03.tar.enc").
 func ContainerCandidates(opts StreamOptions, plan paths.Plan) []string {
-	container, target := ResolveRemoteTarget(opts, plan)
+	_, target := ResolveRemoteTarget(opts, plan)
 	baseDir := strings.TrimSpace(opts.RemoteDir)
 	if opts.Target != "" || baseDir == "" {
 		return []string{target}
 	}
-	legacy := paths.ContainerFilename(opts.ContainerName, plan.LegacyContainerName())
+	var former []string
+	if name := opts.Called(); name != "" {
+		former = append(former, paths.ContainerFilename(name, ""))
+	}
+	// The folder of a release gave its name to that of its anime. One that says
+	// nothing of itself, like "Season 1", may have been that of any.
+	if strings.TrimSpace(opts.ContainerName) == "" && (opts.Automatic == "" || plan.OfRelease()) {
+		former = append(former, plan.FormerContainerNames()...)
+	}
 	out := []string{target}
-	for _, dir := range []string{baseDir, remoteContainerDir(opts, plan, container)} {
-		if t := JoinRclonePath(dir, legacy); !slices.Contains(out, t) {
-			out = append(out, t)
+	for _, name := range former {
+		for _, dir := range []string{baseDir, remoteContainerDir(opts, plan, name)} {
+			if t := JoinRclonePath(dir, name); !slices.Contains(out, t) {
+				out = append(out, t)
+			}
 		}
 	}
 	return out

@@ -401,7 +401,8 @@ type Model struct {
 	streamTargets       []string
 	streamFromSelection bool
 	streamBatches       []backup.Batch // the targets by anime
-	streamApart         bool           // each goes to a container of its own: see severalUploads
+	apartMemo           apartMemo
+	streamApart         bool // each goes to a container of its own: see severalUploads
 	streamIfExists      archive.IfExists
 	streamCovers        bool
 	streamOST           bool
@@ -4680,9 +4681,10 @@ func (m *Model) startStreamJobWithOpts(into []backup.Batch, remoteDir, password 
 // streamJobs is the uploads that this starts, one for each container.
 func (m *Model) streamJobs(into []backup.Batch, remoteDir string, includeCovers, includeOST bool, reencode transfer.ReencodeOptions) []queue.Job {
 	var jobs []queue.Job
+	typed := strings.TrimSpace(m.streamContainerIn.Value()) // for one container
 	for _, b := range into {
-		name := b.Container
-		if len(b.Targets) > 1 {
+		name := nonEmptyStr(typed, b.Container)
+		if len(b.Targets) > 1 && typed == "" {
 			name = nonEmptyStr(b.Anime, name)
 		}
 		job := queue.Job{
@@ -4691,7 +4693,8 @@ func (m *Model) streamJobs(into []backup.Batch, remoteDir string, includeCovers,
 			Targets:      append([]string(nil), b.Targets...),
 			RemoteDir:    remoteDir,
 			RemoteChosen: m.streamRemoteChosen,
-			Container:    b.Container,
+			Container:    typed,
+			Automatic:    b.Container,
 			IfExists:     m.streamIfExists,
 			StageFirst:   m.streamStageFirst,
 			Covers:       includeCovers,

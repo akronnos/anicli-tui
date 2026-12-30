@@ -229,8 +229,15 @@ func TestUploadsToOneContainerAreJoined(t *testing.T) {
 		t.Errorf("after:\n%s", screen(m))
 	}
 	keys(m, "enter")
-	if got := sorted(enqueued(m)); !slices.Equal(got, joined) {
+	jobs := enqueued(m)
+	if got := sorted(jobs); !slices.Equal(got, joined) {
 		t.Errorf("sends %q, want %q", got, joined)
+	}
+	// Each may be in a folder of its own, which then gives no name.
+	for _, j := range jobs {
+		if want := map[bool]string{true: "Show"}[len(j.Targets) == 2]; j.Automatic != want {
+			t.Errorf("%q go to %q, want %q", j.Targets, j.Automatic, want)
+		}
 	}
 
 	// With nothing else, there is no choice left, and no row for it.

@@ -1,104 +1,28 @@
 package catalog
 
 import (
-	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
+
+	"anicli-tui/internal/paths"
 )
 
-var (
-	reCleanLeadTag   = regexp.MustCompile(`^\s*(?:\[[^\]]+\]|\([^\)]+\))\s*`)
-	reCleanTrailTag  = regexp.MustCompile(`\s*(?:\[[^\]]*\]|\([^\)]*\))\s*$`)
-	reCleanCRC32     = regexp.MustCompile(`(?i)\[[0-9a-f]{8}\]`)
-	reCleanSeasonEp  = regexp.MustCompile(`(?i)(?:\s+-\s*(?:ep(?:isode)?\.?\s*)?\d+(?:\s*[-~]\s*\d+)?(?:v\d+)?(?:\s+(?:end|final))?|\s+(?:s\d{1,2}e\d{1,3}(?:\s*[-~]\s*e?\d{1,3})?|ep(?:isode)?\.?\s*\d+(?:\s*[-~]\s*\d+)?|\d{1,3}\s*[-~]\s*\d{1,3}|season\s+\d+|temporada\s+\d+|\d+(?:st|nd|rd|th)\s+season|part\s+\d+|parte\s+\d+|cour\s+\d+|s\d{1,2}|batch|extras?|ovas?|specials?|especiais|complete(?:\s+series)?))\s*$`)
-	reCleanTech      = regexp.MustCompile(`(?i)\s+(?:2160p|1080p|720p|480p|4k|bdrip|bd-?rip|bluray|blu-ray|web-?dl|webrip|hdtv|dvdrip|hevc|x265|h\.?265|x264|h\.?264|av1|10-?bit|8-?bit|dual[-\s]*audio|multi[-\s]*(?:sub|audio)|flac|aac|opus|ac3|dts)\b.*$`)
-	reCleanBracketOK = regexp.MustCompile(`(?i)1080p|720p|480p|2160p|4k|hevc|x265|x264|av1|10-?bit|8-?bit|bd|bluray|web|dual|multi|flac|opus|aac|batch|complete|season|temporada|hi10|raw|sub|dub|remux|v\d+$|^\d{1,3}[-~]\d{1,3}$|^[0-9a-f]{8}$|^\d{4}$`)
-	cleanMediaExts   = map[string]bool{
-		".mkv": true, ".mp4": true, ".avi": true, ".webm": true,
-		".mov": true, ".m4v": true, ".ts": true, ".m2ts": true,
-		".flac": true, ".mp3": true, ".opus": true, ".aac": true,
-		".torrent": true, ".tar": true, ".enc": true,
-	}
-	reCleanMarks = regexp.MustCompile(`(?i)(?:\s+(?:repack|proper|dual|multi|uncensored|remux|bd|dvd|web|tv|amzn|cr|nf))+$`)
-	reCleanYear  = regexp.MustCompile(`(?i)\s((?:19|20)\d{2})(\s+s\d{1,2}(?:e\d.*)?)?$`)
-	reShared     = regexp.MustCompile(`(?i)^(?:downloads?|animes?|anitsu|v[ií]deos?|home|music|pictures|others?|library|android|mangas?|complete|specials?|extras?|sps?|openings?|endings?)$`)
-)
+var reShared = regexp.MustCompile(`(?i)^(?:downloads?|animes?|anitsu|v[ií]deos?|home|music|pictures|others?|library|android|mangas?|complete|specials?|extras?|sps?|openings?|endings?)$`)
 
 // IsShared tells if a folder is, by its name, one of many anime, or of what
 // any of them has. Some titles begin with these: "Down Load…", "Special A",
 // "Extra Olympia Kyklos".
 func IsShared(name string) bool { return reShared.MatchString(strings.TrimSpace(name)) }
 
-// Undotted is the name of a file or folder as most releases write it, when dots
-// stand for its spaces: "Show.2018.S02E03.REPACK.1080p.Blu-ray.Opus2.0.x265-Me"
-// gives "Show (2018) S02E03". What tells how it was made goes, as nothing sets it
-// apart there. Any other name stays as it is.
-func Undotted(name string) string {
-	if strings.Contains(name, " ") || strings.Count(name, ".") < 2 {
-		return name
-	}
-	s := strings.Join(strings.Fields(strings.ReplaceAll(name, ".", " ")), " ")
-	if cut := reCleanTech.ReplaceAllString(s, ""); cut != s {
-		s = reCleanMarks.ReplaceAllString(cut, "")
-	}
-	return reCleanYear.ReplaceAllString(s, " ($1)$2")
-}
+// Undotted is paths.Undotted.
+func Undotted(name string) string { return paths.Undotted(name) }
 
 // ExtractCleanAnimeName normalizes an archive name (e.g. "No_Game_No_Life.tar.enc"),
 // folder name, or video filename into a clean anime title suitable for catalog
-// matching and OST lookups.
-func ExtractCleanAnimeName(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	if strings.HasSuffix(strings.ToLower(s), ".tar.enc") {
-		s = s[:len(s)-len(".tar.enc")]
-	} else if ext := strings.ToLower(filepath.Ext(s)); cleanMediaExts[ext] {
-		s = strings.TrimSuffix(s, filepath.Ext(s))
-	}
-	s = reCleanCRC32.ReplaceAllString(s, " ")
-	if !strings.ContainsRune(s, ' ') && strings.ContainsRune(s, '_') {
-		s = strings.ReplaceAll(s, "_", " ")
-	}
-	for {
-		next := reCleanLeadTag.ReplaceAllString(s, "")
-		if next == s || strings.TrimSpace(next) == "" {
-			break
-		}
-		s = next
-	}
-	for i := 0; i < 8; i++ {
-		prev := s
-		for {
-			m := reCleanTrailTag.FindString(s)
-			if m == "" {
-				break
-			}
-			tag := strings.TrimSpace(m)
-			inner := tag
-			if len(inner) >= 2 {
-				inner = inner[1 : len(inner)-1]
-			}
-			if reCleanBracketOK.MatchString(inner) || strings.HasPrefix(tag, "[") {
-				cand := strings.TrimSpace(strings.TrimSuffix(s, m))
-				if cand == "" {
-					break
-				}
-				s = cand
-				continue
-			}
-			break
-		}
-		s = reCleanTech.ReplaceAllString(s, "")
-		s = reCleanSeasonEp.ReplaceAllString(s, "")
-		s = strings.TrimRight(s, " -._")
-		if s == prev {
-			break
-		}
-	}
-	return strings.Join(strings.Fields(s), " ")
-}
+// matching and OST lookups: see paths.CleanTitle.
+func ExtractCleanAnimeName(raw string) string { return paths.CleanTitle(raw) }
 
 // MatchByTitle finds a high-confidence catalog entry for an anime title, folder
 // name, or `.tar.enc` container name (preferring entries with cover artwork on ties).
@@ -127,16 +51,23 @@ func MatchVideos(titleOrFilename string, files []string, entries []Entry) (Entry
 	var best Entry
 	bestScore := 0
 	l := lengthOf(files)
+	var reordered Entry // what has all the words of a query, in another order
+	anyOrder := false
 	for qIdx, rawQ := range queries {
 		qn := Normalize(rawQ)
 		if len(qn) < 2 {
 			continue
 		}
+		words := titleWords(rawQ)
 		for _, e := range entries {
 			for _, field := range e.AllTitles() {
 				fn := Normalize(field)
 				if fn == "" {
 					continue
+				}
+				if len(fn) == len(qn) && len(words) >= minReordered && fn != qn && slices.Equal(titleWords(field), words) &&
+					(!anyOrder || likelier(e, reordered, l)) {
+					reordered, anyOrder = e, true
 				}
 				score := 0
 				switch {
@@ -161,6 +92,9 @@ func MatchVideos(titleOrFilename string, files []string, entries []Entry) (Entry
 		if bestScore >= 900 {
 			break
 		}
+	}
+	if bestScore < 700 && anyOrder {
+		best, bestScore = reordered, 700
 	}
 	if bestScore < 700 {
 		return Entry{}, false
@@ -192,4 +126,20 @@ func minTitleDiff(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// minReordered is how many words tell an anime whatever their order.
+const minReordered = 3
+
+// titleWords are the words of a title, sorted: a release may call "Higurashi: When
+// They Cry" "When They Cry Higurashi".
+func titleWords(title string) []string {
+	words := strings.FieldsFunc(title, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r) && r != '\'' && r != '’'
+	})
+	for i, w := range words {
+		words[i] = Normalize(w)
+	}
+	slices.Sort(words)
+	return words
 }

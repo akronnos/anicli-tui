@@ -93,7 +93,7 @@ func TestPlaceOfAnOVAInATorrentOfItsOwn(t *testing.T) {
 		dir   string
 	}{
 		"in the catalog":      {[]catalog.Entry{{ID: 1, Name: "Elfen Lied", Title: "Elfen Lied", Type: "TV", Episodes: &eps}}, "Elfen Lied"},
-		"without the catalog": {nil, episodes},
+		"without the catalog": {nil, "Elfen Lied S01"},
 	} {
 		p := &Plan{opts: Options{Catalog: c.known}}
 		var got []string

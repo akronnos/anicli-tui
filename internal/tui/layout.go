@@ -430,6 +430,10 @@ func (m *Model) handleSelectionLayoutKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) viewSelectionLayoutModal(w, h, boxW, innerW int) string {
 	targets := m.activeLayoutTargets()
 	tree := paths.BuildLayoutTree(targets)
+	if name := m.oneContainer(targets).Name; name != "" { // it knows the anime
+		tree.ContainerName = name + ".tar.enc"
+		tree.Bucket = paths.AnitsuBucketForName(name)
+	}
 	if m.selLayoutCur >= len(tree.Nodes) {
 		m.selLayoutCur = max(0, len(tree.Nodes)-1)
 	}

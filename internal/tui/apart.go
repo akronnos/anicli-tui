@@ -3,6 +3,7 @@ package tui
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -18,11 +19,41 @@ import (
 
 // sortStream finds out which anime the upload window is about.
 func (m *Model) sortStream() {
-	m.streamBatches = backup.Apart(m.streamTargets, m.backupEntries(), func(t string) string {
-		title, _, _ := strings.Cut(m.nyaaTitleCache[t], " › ") // "release › file"
-		return title
-	})
+	m.streamBatches = backup.Apart(m.streamTargets, m.backupEntries(), m.releaseTitle)
 }
+
+// releaseTitle is what the torrent of a target is called, or "".
+func (m *Model) releaseTitle(target string) string {
+	title, _, _ := strings.Cut(m.nyaaTitleCache[target], " › ") // "release › file"
+	return title
+}
+
+// apartMemo is what was sorted last for a window that is drawn again and again.
+type apartMemo struct {
+	key     string
+	batches []backup.Batch
+}
+
+// oneContainer is what all of targets go to, when that is a single one and is known.
+func (m *Model) oneContainer(targets []string) backup.Batch {
+	if len(targets) == 0 {
+		return backup.Batch{}
+	}
+	key := fmt.Sprint(len(m.catAll), len(m.wsAll), len(m.cloudFolders))
+	for _, t := range targets {
+		key += "\n" + t + "\t" + m.releaseTitle(t)
+	}
+	if m.apartMemo.key != key {
+		m.apartMemo = apartMemo{key, backup.Apart(targets, m.backupEntries(), m.releaseTitle)}
+	}
+	if len(m.apartMemo.batches) != 1 {
+		return backup.Batch{}
+	}
+	return m.apartMemo.batches[0]
+}
+
+// containerNamed is how the name of a container is typed.
+func containerNamed(file string) string { return strings.TrimSuffix(lastSeg(file), ".tar.enc") }
 
 // severalAnime reports whether there is a choice.
 func (m *Model) severalAnime() bool { return len(m.streamBatches) > 1 }
@@ -55,10 +86,10 @@ func (m *Model) containerLabel() string {
 
 // streamInto is what goes to each container that the upload window makes.
 func (m *Model) streamInto() []backup.Batch {
-	if m.severalUploads() {
+	if m.severalUploads() || len(m.streamBatches) == 1 {
 		return m.streamBatches
 	}
-	return []backup.Batch{{Targets: m.streamTargets, Container: strings.TrimSpace(m.streamContainerIn.Value())}}
+	return []backup.Batch{{Targets: m.streamTargets}}
 }
 
 // newBatch is a name for the uploads that are started now: see queue.Job.Batch.
@@ -90,6 +121,9 @@ func (m *Model) joinBatches(seen *queue.Preview) {
 		}
 		to := &m.streamBatches[first]
 		to.Targets = append(slices.Clone(to.Targets), u.Of...)
+		if to.Container == "" { // they may be in folders of their own
+			to.Container = containerNamed(u.Name)
+		}
 		m.streamBatches[i].Targets = nil
 		m.preview.atOnce = true
 	}

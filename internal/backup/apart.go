@@ -21,6 +21,7 @@ type Batch struct {
 	Targets   []string
 	Anime     string // that they are of, or "" if nothing tells
 	Container string // what to call it, if they would give it another name
+	Name      string // what it gets called, or "" if only a look at them tells
 }
 
 // Apart sorts the targets of an upload by the anime that they are of, in the order
@@ -30,8 +31,8 @@ type Batch struct {
 // What says nothing of its anime, as a folder called "Extras", goes with the others
 // if they are all of one, or else by itself.
 func Apart(targets []string, entries func() []catalog.Entry, title func(target string) string) []Batch {
-	if len(targets) < 2 {
-		return []Batch{{Targets: targets}}
+	if len(targets) == 0 {
+		return []Batch{{}}
 	}
 	s := newSorter(targets, entries(), title)
 	all := make([]whose, len(targets))
@@ -66,39 +67,40 @@ func Apart(targets []string, entries func() []catalog.Entry, title func(target s
 				b.Anime = all[i].name
 			}
 		}
-		if !s.named(b.Targets, ws) {
+		plan, ok := s.named(b.Targets, ws)
+		if !ok {
 			name := strings.NewReplacer("/", " ", `\`, " ").Replace(cmp.Or(b.Anime, ws[0].name)) // no folders
 			b.Container = strings.Join(strings.Fields(name), "_")                                // as paths.Plan calls it
 		}
+		if ok && plan.CommonDirName == "" {
+			continue
+		}
+		b.Name = strings.TrimSuffix(paths.ContainerFilename(b.Container, plan.DefaultContainerName()), ".tar.enc")
 	}
 	return batches
 }
 
 // whose tells which anime a target is of.
 type whose struct {
-	key  string // the same for all that are of it
-	name string // what it is called, or "" if nobody knows
-	mute bool   // nothing tells: key stands for the target, or for the container it is in, called name
-	own  string // the folder that a container is called after for it, but not of what is local
-	at   string // where a cloud has that folder: two that are called the same have no name in common
+	key   string // the same for all that are of it
+	name  string // what it is called, or "" if nobody knows
+	known bool   // the catalog has it
+	mute  bool   // nothing tells: key stands for the target, or for the container it is in, called name
+	own   string // the folder that a container is called after for it, but not of what is local
+	at    string // where a cloud has that folder: two that are called the same have no name in common
 }
 
 type sorter struct {
 	entries []catalog.Entry
 	by      map[string]catalog.Entry
 	folders []string         // of the catalog, that the targets are in
-	guessed map[string]guess // by the name that was looked for: it takes long
+	guessed map[string]whose // by the name that was looked for: it takes long
 	title   func(string) string
 	home    string
 }
 
-type guess struct {
-	whose
-	known bool // the catalog has it
-}
-
 func newSorter(targets []string, entries []catalog.Entry, title func(string) string) *sorter {
-	s := &sorter{guessed: make(map[string]guess), title: title}
+	s := &sorter{guessed: make(map[string]whose), title: title}
 	var cloud []string
 	for _, t := range targets {
 		if pt := paths.ParseTarget(t); pt.Kind == paths.TargetAnitsu {
@@ -121,7 +123,9 @@ func says(name string) bool {
 		!reExtraDir.MatchString(strings.TrimSpace(name)) && (n == "" || !reNoName.MatchString(n))
 }
 
-func ofEntry(e catalog.Entry) whose { return whose{key: catalog.Normalize(e.Name), name: e.Name} }
+func ofEntry(e catalog.Entry) whose {
+	return whose{key: catalog.Normalize(e.Name), name: e.Name, known: true}
+}
 
 // folder is the anime that has a folder of that name in the catalog.
 func (s *sorter) folder(name string) (whose, bool) {
@@ -146,21 +150,21 @@ func itself(name string) whose {
 }
 
 // guess is the anime that the name of a folder, file or torrent is about.
-func (s *sorter) guess(name string) guess {
+func (s *sorter) guess(name string) whose {
 	if w, ok := s.folder(name); ok {
-		return guess{w, true}
+		return w
 	}
 	clean := cmp.Or(catalog.ExtractCleanAnimeName(reListed.ReplaceAllString(name, "")), name)
-	g, done := s.guessed[clean]
+	w, done := s.guessed[clean]
 	if !done {
 		if e, ok := catalog.MatchVideos(clean, nil, s.entries); ok {
-			g = guess{ofEntry(e), true}
+			w = ofEntry(e)
 		} else {
-			g = guess{itself(clean), false}
+			w = itself(clean)
 		}
-		s.guessed[clean] = g
+		s.guessed[clean] = w
 	}
-	return g
+	return w
 }
 
 // of tells of which anime a target is.
@@ -200,7 +204,7 @@ func (s *sorter) of(target string) whose {
 		switch {
 		case ok:
 		case paths.IsWorldsubTarget(target): // which calls them in its own way
-			w = s.guess(name).whose
+			w = s.guess(name)
 		default:
 			w = itself(name)
 		}
@@ -211,8 +215,10 @@ func (s *sorter) of(target string) whose {
 		if title == "" {
 			return whose{key: "\x00" + pt.NyaaSource}
 		}
-		w := s.guess(title).whose
-		w.own = nyaa.ExtractCleanAnimeTitle(title)
+		w := s.guess(title)
+		if w.own = w.name; !w.known {
+			w.own = nyaa.ExtractCleanAnimeTitle(title)
+		}
 		return w
 	case pt.Kind == paths.TargetRemotePartial:
 		if pt.InnerPath == "" {
@@ -228,7 +234,7 @@ func (s *sorter) file(target, name string) whose {
 	if !says(titleOf(name)) {
 		return whose{key: "\x00" + target, mute: true}
 	}
-	return s.guess(name).whose
+	return s.guess(name)
 }
 
 // inContainer goes by the folders of what is chosen of a container, and then by
@@ -241,14 +247,14 @@ func (s *sorter) inContainer(target string, dirs []string) (w whose) {
 		}
 	}
 	if len(dirs) > 0 && says(dirs[0]) {
-		return s.guess(dirs[0]).whose
+		return s.guess(dirs[0])
 	}
 	name := strings.TrimSuffix(path.Base(target), ".tar.enc")
-	g := s.guess(name)
-	if !g.known && len(dirs) > 0 { // "Extras" of who knows what
+	w = s.guess(name)
+	if !w.known && len(dirs) > 0 { // "Extras" of who knows what
 		return whose{key: "\x00" + target, name: name, mute: true}
 	}
-	return g.whose
+	return w
 }
 
 // upTo is how many folders above a file or folder may be that of its anime.
@@ -268,13 +274,16 @@ func (s *sorter) onDisk(target, at string, isFile bool) whose {
 		}
 	}
 	if file != "" && says(titleOf(file)) {
-		if g := s.guess(file); g.known {
-			return g.whose
+		if w := s.guess(file); w.known {
+			return w
 		}
 	}
 	for _, n := range names {
 		if says(n) {
-			return s.guess(n).whose
+			return s.guess(n)
+		}
+		if catalog.IsShared(n) && !reExtraDir.MatchString(n) { // "Videos": what that is in is of no anime
+			break
 		}
 	}
 	return s.file(target, file)
@@ -293,27 +302,28 @@ func (s *sorter) above(at string) (names []string) {
 }
 
 // named reports whether the container of targets gets the name of their anime by
-// itself, as archive.StreamMixed calls it.
-func (s *sorter) named(targets []string, ws []whose) bool {
+// itself, as archive.StreamMixed calls it: after the folder of plan, if it can be
+// told which.
+func (s *sorter) named(targets []string, ws []whose) (plan paths.Plan, ok bool) {
 	if len(ws) == 1 && ws[0].name == "" {
-		return true // there is none to give it
+		return plan, true // there is none to give it
 	}
-	own, at := "", ""
 	for _, w := range ws {
+		own, at := plan.CommonDirName, plan.CommonDirPath
 		if w.mute || w.own != "" && (!says(w.own) || own != "" && !strings.EqualFold(own, w.own)) || w.at != "" && at != "" && at != w.at {
-			return false
+			return plan, false
 		}
-		own, at = cmp.Or(own, w.own), cmp.Or(at, w.at)
+		plan.CommonDirName, plan.CommonDirPath = cmp.Or(own, w.own), cmp.Or(at, w.at)
 	}
-	if own != "" {
-		return true
+	if plan.CommonDirName != "" {
+		return plan, s.suits(plan, ws[0])
 	}
-	at = "" // on the disk: the one that is there, or the folder that they share
+	at := "" // on the disk: the one that is there, or the folder that they share
 	for i, t := range targets {
 		pt := paths.ParseTarget(t)
 		switch p := pt.LocalPath; {
 		case p == "" || pt.DestOverride != "":
-			return len(targets) == 1 && pt.DestOverride == ""
+			return plan, len(targets) == 1 && pt.DestOverride == ""
 		case len(targets) == 1:
 			at = p
 		case i == 0:
@@ -323,7 +333,15 @@ func (s *sorter) named(targets []string, ws []whose) bool {
 		}
 	}
 	name := filepath.Base(at)
-	return says(name) && says(titleOf(name)) && s.guess(name).key == ws[0].key
+	plan.CommonDirName = name
+	return plan, says(name) && says(titleOf(name)) && s.guess(name).key == ws[0].key && s.suits(plan, ws[0])
+}
+
+// suits reports whether the name that plan gives a container is right for it. That
+// of a release isn't always what the anime is called here, and may change from one
+// to the next. The user's own folders and those of the clouds keep theirs.
+func (s *sorter) suits(plan paths.Plan, w whose) bool {
+	return !w.known || !plan.OfRelease() || strings.EqualFold(plan.ContainerTitle(), w.name)
 }
 
 // common is the folder that two others are in.

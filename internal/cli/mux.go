@@ -751,6 +751,9 @@ version in it, and all else in there stays (--if-exists). --dry-run tells which 
 			}
 			defer plan.Close()
 			opts.Password = pass
+			if containerName == "" {
+				opts.Automatic = automatic(ctx, flags.video, settings)
+			}
 			if !flags.dryRun {
 				if err := opts.Check(); err != nil {
 					return err

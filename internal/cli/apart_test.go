@@ -55,7 +55,10 @@ func TestPerEntryIsPerAnime(t *testing.T) {
 		{[]string{"stream", "local:" + film, "local:" + film2, "--per-entry"}, []string{"Fourth_Wall 1", "Third_Kind 1"}},
 		{[]string{"stream", "--list", list, "--per-entry"}, []string{"Other_Side 1", "Show 2"}},
 		{[]string{"stream", "--list", list}, []string{filepath.Base(dir) + " 3"}},
-		{[]string{"upload", other, s1, twin, "--per-entry"}, []string{"Other_Side 2", "S1 1"}},
+		{[]string{"upload", other, s1, twin, "--per-entry"}, []string{"Other_Side 2", "Show 1"}},
+		{[]string{"upload", s1}, []string{"Show 1"}},
+		{[]string{"stream", "local:" + s1, "local:" + s2}, []string{"Show 2"}},
+		{[]string{"upload", s1, "-n", "Mine"}, []string{"Mine 1"}},
 	} {
 		for _, answer := range []string{"add", "replace", "skip"} {
 			remote := t.TempDir()

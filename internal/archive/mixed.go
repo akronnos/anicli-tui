@@ -1455,7 +1455,7 @@ func planMixed(ctx context.Context, client *anitsu.Client, rawTargets []string, 
 	combined := MergeMixedPlansWithNyaa(anitsuPlan, remoteItems, localPlan, nyaaPlan, fallbackName)
 	appendEmptyDirsToPlan(&combined, emptyDirs)
 	if covers || opts.IncludeOST {
-		stRoots, stHints := collectMixedStreamExtras(combined.Items, anitsuPlan.Items, nyaaPlan.Items, groups, tg.LocalTargets, fallbackName, opts.ContainerName)
+		stRoots, stHints := collectMixedStreamExtras(combined.Items, anitsuPlan.Items, nyaaPlan.Items, groups, tg.LocalTargets, fallbackName, opts.Called())
 		if len(stRoots) > 0 {
 			combined = transfer.AttachExtrasForRoots(ctx, combined, stRoots, stHints, transfer.PlanExtrasOptions{
 				Client:        client,
@@ -1473,8 +1473,8 @@ func planMixed(ctx context.Context, client *anitsu.Client, rawTargets []string, 
 	if len(combined.Items) == 0 {
 		return fail(i18n.Error("no file found in the selected targets"))
 	}
-	if combined.CommonDirName == "" && strings.TrimSpace(opts.ContainerName) == "" {
-		opts.ContainerName = "Selecao-Combinada"
+	if combined.CommonDirName == "" && opts.Called() == "" {
+		opts.Automatic = "Selecao-Combinada"
 	}
 	return combined, nil
 }
