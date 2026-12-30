@@ -119,10 +119,10 @@ func TestUpgrades(t *testing.T) {
 	if l := b[0].Label(); l != "★ charlie · 1080p HEVC · 17.6 GiB" {
 		t.Error(l)
 	}
-	if l := b[1].Label(); l != "second · 1080p HEVC · 10.5 GiB" {
+	if l := b[1].Label(); l != "second (Alt) · 1080p HEVC · 10.5 GiB" {
 		t.Error(l)
 	}
-	if f := b[2].Flaws(); !slices.Equal(f, []string{"something in it is broken"}) {
+	if f := b[2].Flaws(); !slices.Equal(f, []string{"something in it is broken", "VFR"}) {
 		t.Error(f)
 	}
 	if ts := u.List[0].Targets(2); !slices.Equal(ts, []string{"remote:gdrive:2167-0.tar.enc|Charlie", "nyaa:https://nyaa.si/view/charlie", "nyaa:https://nyaa.si/view/second"}) {

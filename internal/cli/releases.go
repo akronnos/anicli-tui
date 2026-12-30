@@ -20,6 +20,7 @@ import (
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/releases"
+	"anicli-tui/internal/seadex"
 	"anicli-tui/internal/seasons"
 	"anicli-tui/internal/watch"
 )
@@ -56,9 +57,9 @@ func newReleasesCmd() *cobra.Command {
 		Use:   "releases",
 		Short: i18n.T("Wait for the BD of a season or a film, and tell when it is out"),
 		Long: i18n.T("A list of what you are waiting for: the BD of a season, or of a film. aniCLI looks\n" +
-			"on Nyaa and AnimeTosho, every 6 hours with the TUI open (L), or with `check`. Only a\n" +
-			"complete BD with English or Portuguese subtitles counts as out; volumes, discs and the\n" +
-			"rest are shown with the reason why they won't do.\n" +
+			"on Nyaa, AnimeTosho and SeaDex, every 6 hours with the TUI open (L), or with `check`.\n" +
+			"Only a complete BD with English or Portuguese subtitles counts as out; volumes, discs and\n" +
+			"the rest are shown with the reason why they won't do.\n" +
 			"\n" +
 			"  anicli releases                          the list, first what is out\n" +
 			"  anicli releases add mushoku tensei 3     waits (looks the name up on AniList)\n" +
@@ -188,8 +189,8 @@ func newReleasesCmd() *cobra.Command {
 	check := &cobra.Command{
 		Use:   i18n.T("check [n|name]"),
 		Short: i18n.T("Look now for what is out, and tell what is new"),
-		Long: i18n.T(`Looks now, on Nyaa and AnimeTosho, for what you are waiting for, and tells what came out
-since the last time, with a sound (in Termux, a notification). Without a name, it also
+		Long: i18n.T(`Looks now, on Nyaa, AnimeTosho and SeaDex, for what you are waiting for, and tells what
+came out since the last time, with a sound (in Termux, a notification). Without a name, it also
 tells what SeaDex got that is clearly better than what is in the backup, as it was read
 last ("anicli backup upgrades" lists all of it). With no news it writes nothing to its
 output: good for cron, or for Termux's scheduler.`),
@@ -441,16 +442,17 @@ func gotReleases(out io.Writer, targets []string) {
 // writeReleases writes the list for other programs.
 func writeReleases(out io.Writer, list []releases.Wait) error {
 	type release struct {
-		Title   string    `json:"title"`
-		Target  string    `json:"target"`
-		Site    string    `json:"site"`
-		Kind    string    `json:"kind"`
-		Size    int64     `json:"size,omitempty"`
-		Seeders int       `json:"seeders"`
-		Date    time.Time `json:"date,omitzero"`
-		SeaDex  bool      `json:"seadex,omitempty"`
-		New     bool      `json:"new,omitempty"`
-		WhyNot  string    `json:"why_not,omitempty"`
+		Title   string       `json:"title"`
+		Target  string       `json:"target"`
+		Site    string       `json:"site"`
+		Kind    string       `json:"kind"`
+		Size    int64        `json:"size,omitempty"`
+		Seeders int          `json:"seeders"`
+		Date    time.Time    `json:"date,omitzero"`
+		SeaDex  bool         `json:"seadex,omitempty"`
+		Says    *seadex.Says `json:"seadex_says,omitempty"`
+		New     bool         `json:"new,omitempty"`
+		WhyNot  string       `json:"why_not,omitempty"`
 	}
 	type wait struct {
 		Name     string    `json:"name"`
@@ -477,7 +479,7 @@ func writeReleases(out io.Writer, list []releases.Wait) error {
 		}
 		fresh := w.New()
 		for _, r := range w.Found {
-			x.Releases = append(x.Releases, release{Title: r.Title, Target: r.Target, Site: r.Site, Kind: r.Facts().Label(), Size: r.Size, Seeders: r.Seeders, Date: r.Date, SeaDex: r.SeaDex,
+			x.Releases = append(x.Releases, release{Title: r.Title, Target: r.Target, Site: r.Site, Kind: r.Facts().Label(), Size: r.Size, Seeders: r.Seeders, Date: r.Date, SeaDex: r.SeaDex, Says: r.Says,
 				New: slices.ContainsFunc(fresh, func(n releases.Release) bool { return n.Key == r.Key }), WhyNot: w.Why(r)})
 		}
 		all = append(all, x)

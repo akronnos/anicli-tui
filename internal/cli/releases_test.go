@@ -9,6 +9,7 @@ import (
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/releases"
 	"anicli-tui/internal/releases/releasestest"
+	"anicli-tui/internal/seadex/seadextest"
 	"anicli-tui/internal/seasons"
 	"anicli-tui/internal/seasons/seasonstest"
 	"anicli-tui/internal/tosho"
@@ -27,6 +28,7 @@ func newRelCLI(t *testing.T) *relCLI {
 		t.Setenv(env, t.TempDir())
 	}
 	seasonstest.Serve(t, &seasons.APIURL)
+	seadextest.Serve(t)
 	r := &relCLI{t: t, sites: releasestest.Serve(t, releasestest.Addresses{Feed: &tosho.FeedURL, Arm: &releases.ArmURL, AniZip: &releases.AniZipURL})}
 	s := config.DefaultSettings()
 	s.NyaaBaseURL = r.sites.URL

@@ -14,14 +14,21 @@ import (
 )
 
 // Summary says where a release is and how big: "Nyaa · 22.9 GiB · 139
-// seeders · SeaDex".
+// seeders · SeaDex: Best".
 func (f Found) Summary() string {
 	parts := []string{f.Site}
 	if f.Size > 0 {
 		parts = append(parts, transfer.FormatBytes(f.Size))
 	}
-	parts = append(parts, fmt.Sprintf("%d seeders", f.Seeders))
-	if f.SeaDex {
+	if f.Seeders != Unknown {
+		parts = append(parts, fmt.Sprintf("%d seeders", f.Seeders))
+	}
+	switch {
+	case f.Says != nil && f.For != "":
+		parts = append(parts, i18n.F("%s for %s", f.Says, f.For))
+	case f.Says != nil:
+		parts = append(parts, f.Says.String())
+	case f.SeaDex:
 		parts = append(parts, "SeaDex")
 	}
 	switch {
@@ -308,10 +315,11 @@ func suggest(sources []Source, group []int) Pick {
 
 // pictures are the sources with the best picture of each episode, of those that
 // lack something and all of them the same, the one with the most episodes first.
-// best is the one with the best picture of all.
+// best is the one with the best picture of all. What SeaDex says goes before the
+// score, which goes by the numbers of the file: people compared the pictures.
 func pictures(sources []Source, group []int) (best int, videos []int) {
 	better := func(a, b int) int {
-		return cmp.Or(sources[b].videoScore()-sources[a].videoScore(), sources[b].Info.Score.Total-sources[a].Info.Score.Total)
+		return cmp.Or(sources[a].preferred()-sources[b].preferred(), sources[b].videoScore()-sources[a].videoScore(), sources[b].Info.Score.Total-sources[a].Info.Score.Total)
 	}
 	best = slices.MinFunc(group, better)
 	videos = []int{best}

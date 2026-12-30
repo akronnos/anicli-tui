@@ -13,6 +13,8 @@ import (
 	"anicli-tui/internal/filelock"
 	"anicli-tui/internal/releases"
 	"anicli-tui/internal/releases/releasestest"
+	"anicli-tui/internal/seadex"
+	"anicli-tui/internal/seadex/seadextest"
 	"anicli-tui/internal/seasons"
 	"anicli-tui/internal/seasons/seasonstest"
 	"anicli-tui/internal/tosho"
@@ -30,6 +32,7 @@ type world struct {
 	*testing.T
 	sites   *releasestest.Sites
 	aniList *seasonstest.Server
+	seaDex  *seadextest.Server
 	store   *releases.Store
 	dir     string
 	now     time.Time
@@ -42,9 +45,16 @@ func newWorld(t *testing.T) *world {
 	w := &world{T: t, dir: t.TempDir(), now: time.Date(2027, 2, 1, 12, 0, 0, 0, time.UTC)}
 	w.aniList = seasonstest.Serve(t, &seasons.APIURL)
 	w.sites = releasestest.Serve(t, releasestest.Addresses{Feed: &tosho.FeedURL, Arm: &releases.ArmURL, AniZip: &releases.AniZipURL})
+	w.recommends()
 	w.store = releases.New(filepath.Join(w.dir, "releases.json"))
 	w.store.SetNow(func() time.Time { return w.now })
 	return w
+}
+
+// recommends has SeaDex know entries, from now on.
+func (w *world) recommends(entries ...seadex.Entry) {
+	w.Helper()
+	w.seaDex = seadextest.Serve(w.T, entries...)
 }
 
 // wait puts an anime on the list, as the window does.

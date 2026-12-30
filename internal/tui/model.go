@@ -1861,9 +1861,11 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case msgTrashEmptied:
 		return m, m.handleTrashEmptied(msg)
 
+	case msgCompareSeaDex:
+		return m, m.handleCompareSeaDex(msg)
+
 	case msgCompareFound:
-		m.handleCompareFound(msg)
-		return m, nil
+		return m, m.handleCompareFound(msg)
 
 	case msgRemoteRoom:
 		if msg.seq == m.remotes.seq {

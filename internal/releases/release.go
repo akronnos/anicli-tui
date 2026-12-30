@@ -11,6 +11,7 @@ import (
 
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/i18n"
+	"anicli-tui/internal/seadex"
 )
 
 // Release is a torrent that has what is waited for, or part of it.
@@ -24,11 +25,14 @@ type Release struct {
 	Files   int       `json:"files,omitempty"` // 0: untold
 	Seeders int       `json:"seeders,omitempty"`
 	Date    time.Time `json:"date,omitzero"`
-	SeaDex  bool      `json:"seadex,omitempty"` // one of the best, as SeaDex says
-	Subs    Subs      `json:"subs,omitempty"`
-	Sure    bool      `json:"sure,omitempty"` // AnimeTosho files it under this very anime
-	Fit     Fit       `json:"fit"`
-	First   time.Time `json:"first,omitzero"` // when it was found
+	SeaDex  bool      `json:"seadex,omitempty"` // it is on SeaDex
+	// Says is what SeaDex says of it, when SeaDex itself was asked: AnimeTosho
+	// only tells that it is there.
+	Says  *seadex.Says `json:"seadex_says,omitempty"`
+	Subs  Subs         `json:"subs,omitempty"`
+	Sure  bool         `json:"sure,omitempty"` // AnimeTosho files it under this very anime
+	Fit   Fit          `json:"fit"`
+	First time.Time    `json:"first,omitzero"` // when it was found
 }
 
 // Subs tells which subtitles a release has, as far as the site says.
@@ -63,7 +67,8 @@ func (r Release) Facts() Title {
 }
 
 // better puts first what is whole, then what can be watched as it comes,
-// then what SeaDex recommends, and then what has more seeders.
+// then what SeaDex recommends, what has flaws last, and then what has more
+// seeders.
 func (r Release) better(b Release) int {
 	watchable := func(r Release) bool { return r.Subs == Readable && !r.Facts().Disc }
 	first := func(yes, other bool) int {
@@ -75,14 +80,30 @@ func (r Release) better(b Release) int {
 		}
 		return 1
 	}
-	return cmp.Or(cmp.Compare(b.Fit, r.Fit), first(watchable(r), watchable(b)), first(r.SeaDex, b.SeaDex),
+	return cmp.Or(cmp.Compare(b.Fit, r.Fit), first(watchable(r), watchable(b)), cmp.Compare(r.place(), b.place()),
 		cmp.Compare(b.Seeders, r.Seeders), b.Date.Compare(r.Date), strings.Compare(r.Key, b.Key))
+}
+
+// place is where it goes by what SeaDex says of it: its best, others that it has,
+// those that it doesn't, and what it warns of.
+func (r Release) place() int {
+	switch {
+	case r.Says != nil && r.Says.Flawed():
+		return 3
+	case r.Says != nil:
+		return r.Says.Place()
+	case r.SeaDex:
+		return 1
+	}
+	return 2
 }
 
 // Why tells why a release isn't what the user waits for, "" when it is.
 func (w Wait) Why(r Release) string {
 	t := r.Facts()
 	switch {
+	case r.Says != nil && r.Says.Incomplete():
+		return i18n.T("incomplete")
 	case r.Fit != All:
 		if why := t.part(r.Files); why != "" {
 			return why
@@ -151,7 +172,7 @@ func (r Release) has(word string) bool {
 	case "bdmv", "disco":
 		return t.Disc
 	case "dual", "dualaudio", "multi", "multiaudio":
-		return t.Dual
+		return t.Dual || r.Says != nil && r.Says.Dual
 	case "ptbr", "br", "portugues", "portuguese":
 		return t.Portuguese
 	case "hevc", "h265", "x265", "265":

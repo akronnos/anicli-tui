@@ -164,7 +164,7 @@ func TestReleasesCheckTellsOfBetterOnes(t *testing.T) {
 	if len(r.rang) != 0 {
 		t.Errorf("rang %q", r.rang)
 	}
-	r.says("Better release: "+third+"\n  720p → 1080p · 400.0 MiB → 1.0 GiB per ep.\n  newer · 1080p HEVC · 16.0 GiB\n  anicli download \"nyaa:https://nyaa.si/view/2\"\n", "check")
+	r.says("Better release: "+third+"\n  720p → 1080p · 400.0 MiB → 1.0 GiB per ep.\n  newer (Alt) · 1080p HEVC · 16.0 GiB\n  anicli download \"nyaa:https://nyaa.si/view/2\"\n", "check")
 	r.says("", "check")
 	if len(r.rang) != 1 || r.rang[0] != "Better release: "+third {
 		t.Errorf("rang %q", r.rang)

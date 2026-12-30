@@ -76,7 +76,10 @@ func (r Release) About(now time.Time) string {
 	if !r.Date.IsZero() {
 		out = append(out, watch.Ago(r.Date, now))
 	}
-	if r.SeaDex {
+	switch {
+	case r.Says != nil:
+		out = append(out, "★ "+r.Says.String())
+	case r.SeaDex:
 		out = append(out, "★ SeaDex")
 	}
 	return strings.Join(out, " · ")

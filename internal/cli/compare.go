@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -39,12 +40,14 @@ World Cloud, Nyaa, AnimeTosho, .tar.enc, local folders and rclone remotes.
 
 --search looks for the anime on Nyaa and AnimeTosho by the name of the first source, and
 --query by the given text; the best releases found join the comparison (--top says how
-many; with 0 they are only listed).
+many; with 0 they are only listed). What SeaDex recommends for the season of the sources
+comes first, also when the search doesn't find it.
 A folder, torrent or container with several releases counts as several sources, one for
 each release, with all of the seasons it has there. To compare only some of them, give
 their own folders.
-At the end it suggests a mux: the best video with the Portuguese audio and subtitles of
-another source, where it lacks them.`),
+At the end it suggests a mux: the best video, which is what SeaDex has as the best if
+that is there, or else the best scored, with the Portuguese audio and subtitles of another
+source, where it lacks them.`),
 		Example: `  anicli compare "Animes/Letra S/Sousou no Frieren" nyaa:1234567 tosho:654321
   anicli compare "Animes/Letra S/Sousou no Frieren" --search
   anicli compare --query "Sousou no Frieren" --top 5`,
@@ -67,39 +70,71 @@ another source, where it lacks them.`),
 			if err != nil {
 				return err
 			}
-			targets := append([]string(nil), args...)
+			status := newStatusLine(os.Stderr)
+			read := func(targets []string) ([]compare.Source, error) {
+				if len(targets) == 0 {
+					return nil, nil
+				}
+				opts, err := compareOptions(ctx, settings, targets, askPassword, passwordStdin)
+				if err != nil {
+					return nil, err
+				}
+				status.Set(i18n.F("Reading %d source(s)...", len(targets)))
+				defer status.Clear()
+				sources := compare.ReadAll(ctx, targets, opts, func(read, all int, s compare.Source) {
+					status.Set(i18n.F("Read %d of %d source(s): %s", read, all, s.Label))
+				})
+				return sources, ctx.Err()
+			}
+			// What is there comes first: its files tell the season that SeaDex is
+			// asked about.
+			sources, err := read(args)
+			if err != nil {
+				return err
+			}
+			var says *compare.SeaDex
+			if len(sources) > 0 {
+				if says, err = compare.AskSeaDex(ctx, sources, matchingEntries(ctx, false)); err != nil {
+					i18n.Fprintf(os.Stderr, "Warning: %s\n", i18n.F("SeaDex couldn't be asked what it recommends: %s", err))
+				}
+			}
 			if query != "" {
-				found, warnings, err := compare.Search(ctx, query, compare.SearchOptions{NyaaBaseURL: settings.NyaaBaseURL, Seasons: seasons})
+				find := compare.SearchOptions{NyaaBaseURL: settings.NyaaBaseURL, Seasons: seasons}
+				found, warnings, err := compare.Search(ctx, query, find)
 				if err != nil {
 					return i18n.Errorf("search %q: %w", query, err)
 				}
 				for _, w := range warnings {
 					i18n.Fprintf(os.Stderr, "Warning: %s\n", w)
 				}
+				says.LookUp(ctx, found, find)
+				found = says.First(found)
 				printFound(os.Stdout, query, found, top)
-				for i := 0; i < len(found) && i < top; i++ {
-					targets = append(targets, found[i].Target)
+				if says != nil {
+					for _, note := range says.Notes {
+						fmt.Println(note)
+					}
 				}
-				if len(targets) == 0 {
+				var others []string
+				for i := 0; i < len(found) && i < top; i++ {
+					if !slices.Contains(args, found[i].Target) {
+						others = append(others, found[i].Target)
+					}
+				}
+				if len(args)+len(others) == 0 {
 					if len(found) > 0 {
 						return nil // --top 0: only the list was asked for
 					}
 					return i18n.Errorf("nothing found for %q", query)
 				}
+				more, err := read(others)
+				if err != nil {
+					return err
+				}
+				sources = append(sources, more...)
 			}
-
-			opts, err := compareOptions(ctx, settings, targets, askPassword, passwordStdin)
-			if err != nil {
-				return err
-			}
-			status := newStatusLine(os.Stderr)
-			status.Set(i18n.F("Reading %d source(s)...", len(targets)))
-			sources := compare.ReadAll(ctx, targets, opts, func(read, all int, s compare.Source) {
-				status.Set(i18n.F("Read %d of %d source(s): %s", read, all, s.Label))
-			})
-			status.Clear()
-			if err := ctx.Err(); err != nil {
-				return err
+			for i := range sources {
+				says.Mark(&sources[i])
 			}
 			pick := compare.Suggest(sources)
 			if asJSON {
@@ -223,6 +258,9 @@ func printComparison(w io.Writer, sources []compare.Source, width int) {
 			if note := compare.EditionNote(sources, i); note != "" {
 				fmt.Fprintf(w, "%d: %s\n", i+1, note)
 			}
+			if s.Says != nil {
+				fmt.Fprintf(w, "%d: %s\n", i+1, s.Says)
+			}
 		}
 		return
 	}
@@ -245,6 +283,9 @@ func printComparison(w io.Writer, sources []compare.Source, width int) {
 		i18n.Fprintf(w, "   audio:     %s\n", s.AudioLine())
 		i18n.Fprintf(w, "   subtitles: %s\n", s.SubsLine())
 		i18n.Fprintf(w, "   score:     %d/100 (%s) %s\n", s.Info.Score.Total, s.Info.Score.Grade, star(i))
+		if s.Says != nil {
+			fmt.Fprintf(w, "   %s\n", s.Says)
+		}
 		i18n.Fprintf(w, `   read:      %s
 
 `, s.Sample)

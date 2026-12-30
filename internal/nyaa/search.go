@@ -666,9 +666,78 @@ func downloadBytes(ctx context.Context, hc *http.Client, targetURL string) ([]by
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, statusError(resp.StatusCode)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+}
+
+type statusError int
+
+func (e statusError) Error() string { return fmt.Sprintf("HTTP %d", int(e)) }
+
+// ErrNoPage is for a torrent that Nyaa doesn't have, or not any more.
+var ErrNoPage = i18n.Error("Nyaa has no page for it")
+
+// Page reads what the page of a torrent says of it. source is anything that
+// names one with a page: its number, or the address.
+func Page(ctx context.Context, source string, opts MetaOptions) (TorrentItem, error) {
+	spec, err := ParseSource(source, opts.BaseURL)
+	if err != nil {
+		return TorrentItem{}, err
+	}
+	if spec.ViewURL == "" {
+		return TorrentItem{}, ErrNoPage
+	}
+	raw, err := downloadBytes(ctx, opts.HTTPClient, spec.ViewURL)
+	if err == statusError(http.StatusNotFound) {
+		return TorrentItem{}, ErrNoPage
+	}
+	if err != nil {
+		return TorrentItem{}, err
+	}
+	doc, err := html.Parse(bytes.NewReader(raw))
+	if err != nil {
+		return TorrentItem{}, err
+	}
+	it := TorrentItem{ViewURL: spec.ViewURL}
+	label := "" // of the box that comes next
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		switch {
+		case n.Type != html.ElementNode:
+		case n.Data == "h3" && hasClass(n, "panel-title") && it.Title == "":
+			it.Title = strings.TrimSpace(textContent(n))
+		case n.Data == "div" && hasClass(n, "col-md-1"):
+			label = strings.TrimSpace(textContent(n))
+			return
+		case n.Data == "div" && hasClass(n, "col-md-5") && label != "":
+			text := strings.TrimSpace(textContent(n))
+			switch label {
+			case "Date:":
+				if at, err := strconv.ParseInt(getAttr(n, "data-timestamp"), 10, 64); err == nil {
+					it.Date = time.Unix(at, 0).UTC()
+				}
+			case "Seeders:":
+				it.Seeders, _ = strconv.Atoi(text)
+			case "Leechers:":
+				it.Leechers, _ = strconv.Atoi(text)
+			case "File size:":
+				it.SizeText, it.SizeBytes = text, ParseSizeText(text)
+			case "Info hash:":
+				it.InfoHash = strings.ToLower(text)
+			}
+			label = ""
+			return
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+	if it.Title == "" || it.InfoHash == "" {
+		return TorrentItem{}, ErrNoPage
+	}
+	return it, nil
 }
 
 func scrapeMagnetFromViewPage(ctx context.Context, hc *http.Client, viewURL string) (magnet, title string, err error) {

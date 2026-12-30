@@ -61,10 +61,10 @@ type Made struct {
 // Better is a release for an Upgrade.
 type Better struct {
 	Made
-	Group  string
-	Best   bool
-	Tags   []string // SeaDex's: "Broken"
-	Target string
+	Group string
+	seadex.Says
+	Hash   string
+	Target string // "" when it takes an account
 	Total  int64
 	Files  []seadex.File
 	New    bool // it wasn't there when the user could last see what is (better.go)
@@ -117,7 +117,11 @@ func FindUpgrades(ctx context.Context, r *backup.Report, anew bool) (*Upgrades, 
 	defer upgradesMu.Unlock()
 	groups, scores := ofReport(r)
 	known := loadNumbered()
-	err := learn(ctx, groups, known, anew)
+	ids := make([]int64, len(groups))
+	for i, g := range groups {
+		ids[i] = g.MALID
+	}
+	err := learn(ctx, ids, known, anew)
 	if err != nil && !slices.ContainsFunc(groups, func(g *backup.Group) bool { return !known[g.MALID].At.IsZero() }) {
 		return nil, err
 	}
@@ -148,13 +152,14 @@ func ofReport(r *backup.Report) (groups []*backup.Group, scores map[int64]int) {
 	return slices.DeleteFunc(groups, func(g *backup.Group) bool { return dropped[g] }), scores
 }
 
-// learn fills known with what is missing there of groups, or is old.
-func learn(ctx context.Context, groups []*backup.Group, known map[int64]numbered, anew bool) error {
+// learn fills known with what is missing there of the anime with those MAL IDs,
+// or is old.
+func learn(ctx context.Context, ids []int64, known map[int64]numbered, anew bool) error {
 	now := time.Now()
 	var old []int64
-	for _, g := range groups {
-		if k := known[g.MALID]; anew || now.Sub(k.At) > seaDexLasts || k.At.After(now) {
-			old = append(old, g.MALID)
+	for _, id := range ids {
+		if k := known[id]; anew || now.Sub(k.At) > seaDexLasts || k.At.After(now) {
+			old = append(old, id)
 		}
 	}
 	if len(old) == 0 {
@@ -232,7 +237,7 @@ func against(groups []*backup.Group, scores map[int64]int, known map[int64]numbe
 		}
 		switch {
 		case len(up.To) > 0:
-			slices.SortStableFunc(up.To, func(a, b Better) int { return cmp.Compare(a.place(), b.place()) })
+			slices.SortStableFunc(up.To, func(a, b Better) int { return cmp.Compare(a.Place(), b.Place()) })
 			out.List = append(out.List, up)
 		case closed:
 			out.Closed++
@@ -305,7 +310,7 @@ func howMade(files []backup.File) Made {
 // offer tells how a release was made, unless it has less than half of the
 // episodes that the backup has: a special, a volume.
 func offer(r seadex.Release, episodes int) (Better, bool) {
-	b := Better{Group: r.Group, Best: r.Best, Tags: r.Tags, Target: r.Target(), Files: r.Files}
+	b := Better{Group: r.Group, Says: r.Says(), Hash: strings.ToLower(r.Hash), Target: r.Target(), Files: r.Files}
 	files := make([]backup.File, len(r.Files))
 	for i, f := range r.Files {
 		files[i] = backup.File{Path: f.Name, Size: f.Size}
@@ -324,19 +329,6 @@ func offer(r seadex.Release, episodes int) (Better, bool) {
 		}
 	}
 	return b, true
-}
-
-// place is where a release goes among others: the favourites first, and what
-// has flaws last.
-func (b Better) place() int {
-	n := 0
-	if !b.Best {
-		n++
-	}
-	if slices.Contains(b.Tags, "Broken") || slices.Contains(b.Tags, "Incomplete") {
-		n += 2
-	}
-	return n
 }
 
 // clearlyWorse reports whether anyone would rather have o: its picture is
@@ -387,10 +379,13 @@ func (u Upgrade) Gain() string {
 }
 
 // Label tells a release from the others: "★ hchcsen · 1080p HEVC · 38.6 GiB".
+// The star is for SeaDex's best; others are "Alt".
 func (b Better) Label() string {
 	name := cmp.Or(b.Group, "?")
 	if b.Best {
 		name = "★ " + name
+	} else {
+		name += " (" + i18n.T("Alt##seadex") + ")"
 	}
 	out := []string{name}
 	var how []string
@@ -416,7 +411,7 @@ var flaws = map[string]i18n.Text{
 }
 
 // Flaws are what to know of a release before taking it: mostly the warnings
-// that SeaDex has.
+// that SeaDex has, and then its other tags.
 func (b Better) Flaws() (out []string) {
 	if s := b.smaller; s.count > 0 {
 		out = append(out, i18n.F("%d of its %d episodes are %dp", s.count, s.of, s.height))
@@ -424,6 +419,11 @@ func (b Better) Flaws() (out []string) {
 	for _, tag := range slices.Sorted(maps.Keys(flaws)) {
 		if slices.Contains(b.Tags, tag) {
 			out = append(out, flaws[tag].String())
+		}
+	}
+	for _, tag := range b.Tags {
+		if _, told := flaws[tag]; !told {
+			out = append(out, seadex.Tag(tag))
 		}
 	}
 	return out

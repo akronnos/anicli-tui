@@ -181,6 +181,7 @@ func (m *Model) compareOnly(target string, rels []compare.Release) tea.Cmd {
 		if !row.src.OK() {
 			row.src, row.reading = compare.Source{}, true
 		}
+		c.seaDex.Mark(&row.src)
 		rows = append(rows, row)
 	}
 	of := func(r compareRow) bool { return r.target == target }
@@ -211,7 +212,7 @@ func (m *Model) compareOnly(target string, rels []compare.Release) tea.Cmd {
 			cmds = append(cmds, m.cmdEpisodesOf(rels[0].Targets[:1]))
 		}
 	}
-	return tea.Batch(cmds...)
+	return tea.Batch(append(cmds, m.cmdAskSeaDex())...)
 }
 
 func (m *Model) handleReleasePickKey(key string) (tea.Model, tea.Cmd) {

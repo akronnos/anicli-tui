@@ -158,6 +158,10 @@ func (s *Sites) find(query, page string, bySize bool, keep func(Torrent) bool) (
 }
 
 func (s *Sites) nyaa(w http.ResponseWriter, r *http.Request) {
+	if id, ok := strings.CutPrefix(r.URL.Path, "/view/"); ok {
+		s.page(w, id)
+		return
+	}
 	if r.URL.Path != "/" { // the torrents themselves aren't here
 		http.NotFound(w, r)
 		return
@@ -181,6 +185,28 @@ func (s *Sites) nyaa(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `<ul class="pagination"><li class="next"><a href="/?p=2">Next</a></li></ul>`)
 	}
 	fmt.Fprint(w, `</body></html>`)
+}
+
+// page is that of a torrent.
+func (s *Sites) page(w http.ResponseWriter, id string) {
+	if !s.open(w, "page", id) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n, _ := strconv.Atoi(id)
+	if n -= 1000; n < 0 || n >= len(s.torrents) || s.torrents[n].Only == "tosho" {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	t := s.torrents[n]
+	fmt.Fprintf(w, `<html><body><h3 class="panel-title">
+	%s
+</h3><div class="panel-body"><div class="row"><div class="col-md-1">Date:</div><div class="col-md-5" data-timestamp="%d">x</div></div>
+<div class="row"><div class="col-md-1">Seeders:</div><div class="col-md-5"><span style="color: green;">%d</span></div></div>
+<div class="row"><div class="col-md-1">File size:</div><div class="col-md-5">%.1f GiB</div><div class="col-md-1">Leechers:</div><div class="col-md-5"><span>3</span></div></div>
+<div class="row"><div class="col-md-offset-6 col-md-1">Info hash:</div><div class="col-md-5"><kbd>%s</kbd></div></div></div>
+<h3 class="panel-title">File list</h3></body></html>`, html.EscapeString(t.Title), t.At.Unix(), t.Seeders, float64(t.Size)/(1<<30), t.Hash())
 }
 
 func (s *Sites) tosho(w http.ResponseWriter, r *http.Request) {

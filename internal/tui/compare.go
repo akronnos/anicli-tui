@@ -46,7 +46,14 @@ type compareState struct {
 	searching bool
 	searchErr string
 	warnings  []string
-	found     []compare.Found
+	searched  []compare.Found // what the search found
+	found     []compare.Found // with what SeaDex recommends before it
+
+	opened    []string // what the window was opened on
+	seaDex    *compare.SeaDex
+	seaDexOf  string // the rows, by their ids, that it was asked for
+	seaDexErr string
+	asking    bool // SeaDex, right now
 
 	seq       int // of the comparison: what older ones still read is dropped
 	searchSeq int
@@ -93,6 +100,14 @@ type msgCompareRead struct {
 
 // msgCompareWant says how many episodes the season has.
 type msgCompareWant struct{ seq, wantSeq, episodes int }
+
+// msgCompareSeaDex is what SeaDex recommends for the seasons of rows.
+type msgCompareSeaDex struct {
+	seq  int
+	of   string
+	says *compare.SeaDex
+	err  error
+}
 
 type msgCompareFound struct {
 	seq      int
@@ -275,14 +290,15 @@ func (m *Model) openCompare(targets []string) tea.Cmd {
 				m.pickReleases(c.rows[c.cur])
 			}
 		}
-		return nil
+		return m.askSeaDexAgain()
 	}
 
 	m.stopCompare()
 	c.ctx, c.cancel = context.WithCancel(once.With(m.ctx, &once.Memory{})) // a release is opened without listing it again
 	c.rows, c.cur, c.picked, c.role, c.covers = nil, 0, false, [muxRoles][]string{}, nil
-	c.found, c.warnings, c.searchErr, c.query, c.searching, c.seasons = nil, nil, "", "", false, nil
+	c.searched, c.found, c.warnings, c.searchErr, c.query, c.searching, c.seasons = nil, nil, nil, "", "", false, nil
 	c.want, c.pick, c.alone = 0, nil, len(targets) == 1
+	c.opened, c.seaDex, c.seaDexOf, c.seaDexErr, c.asking = targets, nil, "", "", false
 	c.in.SetValue("")
 	cmds := []tea.Cmd{m.cmdEpisodesOf(targets)}
 	for _, t := range targets {
@@ -299,7 +315,7 @@ func (m *Model) openCompare(targets []string) tea.Cmd {
 	default:
 		cmds = append(cmds, m.cmdCompareSearch(c.in.Value()))
 	}
-	return tea.Batch(cmds...)
+	return tea.Batch(append(cmds, m.cmdAskSeaDex())...) // what is compared may have been read before
 }
 
 // compareTitleOf is the title of a torrent seen before.
@@ -382,6 +398,7 @@ func (m *Model) addCompare(target string) tea.Cmd {
 	row := compareRow{target: target}
 	src, known := c.cache[target]
 	several := !known && compare.Several(c.rels[target])
+	c.seaDex.Mark(&src)
 	row.src, row.reading = src, !known && !several
 	c.rows = append(c.rows, row)
 	c.suggest()
@@ -488,6 +505,7 @@ func (m *Model) handleCompareRead(msg msgCompareRead) tea.Cmd {
 	var cmd tea.Cmd
 	if i := slices.IndexFunc(c.rows, func(r compareRow) bool { return r.id() == id }); i >= 0 {
 		c.rows[i].src, c.rows[i].reading = msg.src, false
+		c.seaDex.Mark(&c.rows[i].src)
 		c.covers = nil
 		if msg.src.Asks() {
 			cmd = m.severalIn(i)
@@ -503,7 +521,7 @@ func (m *Model) handleCompareRead(msg msgCompareRead) tea.Cmd {
 		}
 		m.setToast(ready, false)
 	}
-	return cmd
+	return tea.Batch(cmd, m.cmdAskSeaDex())
 }
 
 // cmdInspectTorrent reads one episode of a torrent for the inspect window.
@@ -533,11 +551,14 @@ func (m *Model) cmdCompareSearch(query string) tea.Cmd {
 	c := &m.compare
 	c.searchSeq++
 	if c.query != query { // else what is there stays until there is more
-		c.found = nil
+		c.searched, c.found = nil, c.seaDex.First(nil)
 	}
 	c.query, c.searching, c.searchErr, c.warnings = query, true, "", nil
 	if c.ctx == nil {
 		c.ctx, c.cancel = context.WithCancel(m.ctx)
+	}
+	if c.seaDexErr != "" { // it is asked again after the search
+		c.seaDexOf, c.seaDexErr = "", ""
 	}
 	seq, ctx, search := c.searchSeq, c.ctx, m.compareSearch
 	if search == nil {
@@ -581,23 +602,100 @@ func (m *Model) isFirstSeason(src compare.Source) bool {
 	return false
 }
 
-func (m *Model) handleCompareFound(msg msgCompareFound) {
+func (m *Model) handleCompareFound(msg msgCompareFound) tea.Cmd {
 	c := &m.compare
 	if msg.seq != c.searchSeq {
-		return
+		return nil
 	}
 	c.searching = false
-	if msg.err != nil && len(c.found) > 0 { // the first search found something
-		return
-	}
-	if msg.err != nil {
+	switch {
+	case msg.err != nil && len(c.searched) > 0: // the first search found something
+	case msg.err != nil:
 		c.searchErr = strings.ReplaceAll(msg.err.Error(), "\n", " · ") // of both sites
-		return
+	default:
+		c.searched, c.warnings = msg.found, msg.warnings
+		m.listFound()
 	}
+	return m.cmdAskSeaDex()
+}
+
+// cmdAskSeaDex asks SeaDex about the seasons that the window was opened on, once
+// their files are known, and the search has told what needn't be looked up.
+func (m *Model) cmdAskSeaDex() tea.Cmd {
+	c := &m.compare
+	var of []compare.Source
+	var ids []string
+	for _, r := range c.rows {
+		if !slices.Contains(c.opened, r.target) {
+			continue
+		}
+		if r.reading || r.asks {
+			return nil
+		}
+		if r.src.OK() {
+			of, ids = append(of, r.src), append(ids, r.id())
+		}
+	}
+	key := strings.Join(ids, "\n\n")
+	if c.searching || c.asking || key == "" || key == c.seaDexOf || c.ctx == nil {
+		return nil
+	}
+	c.asking, c.seaDexErr = true, ""
+	seq, ctx, entries, found := c.seq, c.ctx, m.backupEntries(), c.searched
+	missing := !m.catLoaded // as when aniCLI has just opened, or is used without a login
+	opts := compare.SearchOptions{NyaaBaseURL: m.settings.NyaaBaseURL}
+	return func() tea.Msg {
+		known := entries()
+		if missing {
+			cat, err := catalog.LoadOrFetch(ctx, false, nil)
+			if err != nil {
+				return msgCompareSeaDex{seq: seq, of: key, err: err}
+			}
+			known = catalog.MergeEntries(cat, known)
+		}
+		says, err := compare.AskSeaDex(ctx, of, known)
+		says.LookUp(ctx, found, opts)
+		return msgCompareSeaDex{seq: seq, of: key, says: says, err: err}
+	}
+}
+
+// askSeaDexAgain is for when the window opens again and SeaDex didn't answer the
+// last time.
+func (m *Model) askSeaDexAgain() tea.Cmd {
+	if m.compare.seaDexErr == "" {
+		return nil
+	}
+	m.compare.seaDexOf = ""
+	return m.cmdAskSeaDex()
+}
+
+func (m *Model) handleCompareSeaDex(msg msgCompareSeaDex) tea.Cmd {
+	c := &m.compare
+	if msg.seq != c.seq {
+		return nil
+	}
+	c.asking, c.seaDexOf, c.seaDex = false, msg.of, msg.says
+	if msg.err != nil {
+		c.seaDexErr = i18n.F("SeaDex couldn't be asked what it recommends: %s", msg.err)
+	}
+	for i := range c.rows {
+		c.seaDex.Mark(&c.rows[i].src)
+	}
+	c.suggest()
+	c.covers = nil
+	m.listFound()
+	return m.cmdAskSeaDex() // others may have been chosen meanwhile
+}
+
+// listFound shows what was found, and before it what SeaDex recommends.
+func (m *Model) listFound() {
+	c := &m.compare
 	_, on := c.focus()
-	c.found, c.warnings = msg.found, msg.warnings
+	c.found = c.seaDex.First(c.searched)
 	for _, f := range c.found {
-		m.cacheNyaaTitle(f.Target, f.Title)
+		if f.Seeders != compare.Unknown { // else the title is ours
+			m.cacheNyaaTitle(f.Target, f.Title)
+		}
 	}
 	if on != nil { // stays on the same release
 		if i := slices.IndexFunc(c.others(), func(f compare.Found) bool { return f.Target == on.Target }); i >= 0 {
@@ -902,13 +1000,24 @@ func (m *Model) viewCompareModal(w, h, boxW, innerW int) string {
 		lines = append(lines, styleCyan.Render("  "+m.spin())+styleMuted.Render(i18n.T(" Searching…")))
 	case c.searchErr != "":
 		lines = append(lines, styleRed.Render("  "+glyphErr+" "+c.searchErr))
+	case c.asking && len(c.found) == 0:
+		lines = append(lines, styleCyan.Render("  "+m.spin())+styleMuted.Render(i18n.T(" Asking SeaDex…")))
 	case c.query != "" && len(c.found) == 0:
 		lines = append(lines, styleMuted.Render(i18n.T("  Nothing found.")))
 	case len(others) > 0:
 		lines = append(lines, styleDim.Render(i18n.T("  Enter puts a release into the comparison.")))
 	}
-	for _, warn := range c.warnings {
+	warnings := c.warnings
+	if c.seaDexErr != "" {
+		warnings = append(slices.Clone(warnings), c.seaDexErr)
+	}
+	for _, warn := range warnings {
 		lines = append(lines, styleAmber.Render("  "+warn))
+	}
+	if c.seaDex != nil {
+		for _, note := range c.seaDex.Notes {
+			lines = append(lines, styleMuted.Render("  "+note))
+		}
 	}
 	for i, f := range others {
 		if c.cur == len(c.rows)+1+i {
@@ -960,6 +1069,9 @@ func (m *Model) compareCard(r compareRow, best bool, edition string) []string {
 		styleMuted.Render("    " + s.VideoLine() + " · " + transfer.FormatBytes(s.PerEpisode()) + "/ep"),
 		styleMuted.Render(i18n.F("    Audio: %s", s.AudioLine())),
 		styleMuted.Render(i18n.F("    Subs: %s", s.SubsLine())),
+	}
+	if s.Says != nil {
+		out = slices.Insert(out, 1, styleCyan.Render("    "+s.Says.String()))
 	}
 	if edition != "" {
 		out = slices.Insert(out, 1, styleAmber.Render("    ≠ "+edition))

@@ -4,8 +4,8 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"net"
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -17,6 +17,7 @@ import (
 	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/nyaa"
 	"anicli-tui/internal/paths"
+	"anicli-tui/internal/seadex"
 	"anicli-tui/internal/seasons"
 	"anicli-tui/internal/tosho"
 )
@@ -111,6 +112,7 @@ func (s *Store) Check(ctx context.Context, opts Options) ([]News, error) {
 	slices.SortStableFunc(which, func(a, b Wait) int { return a.Checked.Compare(b.Checked) })
 
 	c := &checker{opts: opts, nyaa: site{name: "Nyaa"}, tosho: site{name: "AnimeTosho"}}
+	c.askSeaDex(ctx, which)
 	var news []News
 	for i, w := range which {
 		if opts.OnStep != nil {
@@ -119,7 +121,7 @@ func (s *Store) Check(ctx context.Context, opts Options) ([]News, error) {
 		first := w.Checked.IsZero()
 		had := make(map[string]bool, len(w.Found))
 		for _, r := range w.Found {
-			had[r.Key] = true
+			had[r.Key] = r.Says == nil || !r.Says.Incomplete() // it may have been completed
 		}
 		c.check(ctx, &w)
 		if err := ctx.Err(); err != nil {
@@ -165,6 +167,59 @@ func (s *Store) keep(w Wait) (kept Wait, err error) {
 type checker struct {
 	opts        Options
 	nyaa, tosho site
+
+	seaDex    map[int64]seadex.Entry // by AniList's numbers
+	seaDexErr error
+}
+
+// askSeaDex asks at once about all that is waited for: a search by name misses
+// some of what it has.
+func (c *checker) askSeaDex(ctx context.Context, waits []Wait) {
+	var ids []int64
+	for _, w := range waits {
+		if id := w.Anime.AniList; id != 0 && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	c.seaDex, c.seaDexErr = seadex.Find(ctx, ids)
+}
+
+// picks are the releases that SeaDex has for w and anyone can get, nil if it
+// wasn't told.
+func (c *checker) picks(w *Wait) []Better {
+	e, ok := c.seaDex[w.Anime.AniList]
+	if !ok && c.seaDexErr != nil || w.Anime.AniList == 0 {
+		return nil
+	}
+	out := []Better{}
+	for _, r := range e.Releases {
+		if b := pickOf(r); b.Target != "" && b.Hash != "" {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// pages reads those of the picks that weren't found, for their titles, their
+// seeders and their dates.
+func (c *checker) pages(ctx context.Context, w *Wait, picks []Better, found map[string]bool) map[string]nyaa.TorrentItem {
+	out := make(map[string]nyaa.TorrentItem)
+	for _, b := range picks {
+		_, id, ok := strings.Cut(b.Target, "/view/")
+		if !ok || found[keyOf(b.Hash)] || !w.Web && b.Source != BD && b.Source != Untold {
+			continue
+		}
+		_ = c.nyaa.ask(ctx, c.opts.Pause, func() error { // without it, what SeaDex tells has to do
+			it, err := nyaa.Page(ctx, id, nyaa.MetaOptions{BaseURL: c.opts.NyaaURL, HTTPClient: c.opts.HTTPClient})
+			if err == nil {
+				out[keyOf(b.Hash)] = it
+			} else if errors.Is(err, nyaa.ErrNoPage) {
+				return nil // the site did answer
+			}
+			return err
+		})
+	}
+	return out
 }
 
 // check learns what there is of w by now.
@@ -198,13 +253,25 @@ func (c *checker) check(ctx context.Context, w *Wait) {
 	for _, f := range []struct {
 		site string
 		err  error
-	}{{c.nyaa.name, nyaaErr}, {c.tosho.name, toshoErr}} {
+	}{{c.nyaa.name, nyaaErr}, {c.tosho.name, toshoErr}, {"SeaDex", c.seaDexErr}} {
 		if f.err != nil {
 			trouble = append(trouble, f.site+" "+brief(f.err))
 		}
 	}
 	w.Trouble = strings.Join(trouble, "; ")
-	w.sort(ny, to, now)
+
+	picks := c.picks(w)
+	found := make(map[string]bool)
+	for _, r := range w.Found {
+		found[r.Key] = !r.Date.IsZero() // else its page couldn't be read the last time
+	}
+	for _, it := range ny {
+		found[keyOf(it.InfoHash)] = true
+	}
+	for _, it := range to {
+		found[keyOf(it.InfoHash)] = true
+	}
+	w.sort(ny, to, picks, c.pages(ctx, w, picks, found), now)
 }
 
 // refresh asks AniList about the anime again now and then: how many episodes
@@ -308,10 +375,14 @@ func (w *Wait) byName() string {
 }
 
 // sort takes in what the sites answered, and leaves out what isn't of this
-// anime.
-func (w *Wait) sort(ny []nyaa.TorrentItem, to []tosho.Item, now time.Time) {
+// anime. picks are SeaDex's, nil if it didn't answer, and pages what Nyaa has of
+// some of them, by their keys.
+func (w *Wait) sort(ny []nyaa.TorrentItem, to []tosho.Item, picks []Better, pages map[string]nyaa.TorrentItem, now time.Time) {
 	at := make(map[string]int, len(w.Found))
 	for i, r := range w.Found {
+		if picks != nil && r.Says != nil { // it may not be there any more
+			w.Found[i].SeaDex, w.Found[i].Says = false, nil
+		}
 		at[r.Key] = i
 	}
 	take := func(hash string, r Release) {
@@ -346,14 +417,41 @@ func (w *Wait) sort(ny []nyaa.TorrentItem, to []tosho.Item, now time.Time) {
 		take(it.InfoHash, r)
 	}
 
+	regular := make(map[string]int) // how many episodes the picks have
+	for _, b := range picks {
+		key, says := keyOf(b.Hash), b.Says
+		regular[key] = b.smaller.of
+		i, known := at[key]
+		if !known {
+			take(b.Hash, Release{Target: b.Target, Site: "Nyaa", Size: b.Total, Title: b.Name(w.Name())})
+			i = at[key]
+		}
+		r := &w.Found[i]
+		if it, ok := pages[key]; ok {
+			r.Title, r.Seeders, r.Date = it.Title, it.Seeders, it.Date
+		}
+		r.SeaDex, r.Sure, r.Says, r.Files = true, true, &says, len(b.Files)
+		if r.Facts().Source == Untold && b.Source != Untold { // the files tell what the title doesn't
+			r.Title = b.Name(w.Name())
+		}
+	}
+
 	j := newJudge(&w.Anime)
+	fit := func(r Release) Fit {
+		f := j.judge(r.Facts(), r.Files, r.Size, r.Date, r.Sure)
+		if n, picked := regular[r.Key]; picked && f == None { // people put it under this very anime, whatever its title says
+			if f = All; n < w.Anime.Episodes {
+				f = Some
+			}
+		}
+		return f
+	}
 	w.Found = slices.DeleteFunc(w.Found, func(r Release) bool {
 		t := r.Facts()
-		return t.Source == Cam || t.Source != BD && !w.Web || j.judge(t, r.Files, r.Size, r.Date, r.Sure) == None
+		return t.Source == Cam || t.Source != BD && !w.Web || fit(r) == None
 	})
 	for i := range w.Found {
-		r := &w.Found[i]
-		r.Fit = j.judge(r.Facts(), r.Files, r.Size, r.Date, r.Sure)
+		w.Found[i].Fit = fit(w.Found[i])
 	}
 	// Of what came from the web, the episodes that come out every week
 	// aren't waited for.
@@ -436,7 +534,12 @@ func (s *site) ask(ctx context.Context, pause time.Duration, get func() error) e
 // asked at is long, and tells nothing.
 func brief(err error) string {
 	var answer *tosho.HTTPError
-	var request *url.Error
+	var request net.Error // also when it isn't one of net/http's
+	var other *seadex.HTTPError
+	if errors.As(err, &other) {
+		answer = &tosho.HTTPError{Code: other.Code}
+		err = answer
+	}
 	switch {
 	case errors.As(err, &answer) && answer.Code == http.StatusTooManyRequests:
 		return i18n.T("refused, as it was asked too much")

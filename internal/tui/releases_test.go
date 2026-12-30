@@ -20,6 +20,7 @@ import (
 	"anicli-tui/internal/queue"
 	"anicli-tui/internal/releases"
 	"anicli-tui/internal/releases/releasestest"
+	"anicli-tui/internal/seadex/seadextest"
 	"anicli-tui/internal/seasons"
 	"anicli-tui/internal/seasons/seasonstest"
 	"anicli-tui/internal/tosho"
@@ -49,6 +50,7 @@ func newRelTest(t *testing.T, w, h int) *relTest {
 	tosho.ResetCache()
 	r := &relTest{Model: muxTestModel(t, w, h), t: t, file: filepath.Join(t.TempDir(), "releases.json")}
 	r.aniList = seasonstest.Serve(t, &seasons.APIURL)
+	seadextest.Serve(t)
 	r.sites = releasestest.Serve(t, releasestest.Addresses{Feed: &tosho.FeedURL, Arm: &releases.ArmURL, AniZip: &releases.AniZipURL})
 	r.sites.Number(61316, 19000, 4)
 	r.settings.NyaaBaseURL = r.sites.URL

@@ -20,6 +20,7 @@ import (
 	"anicli-tui/internal/mux"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
+	"anicli-tui/internal/seadex"
 	"anicli-tui/internal/transfer"
 )
 
@@ -34,6 +35,7 @@ type Source struct {
 	Sample   string            `json:"sample"`   // the episode read
 	Info     inspect.VideoInfo `json:"info"`
 	Err      string            `json:"error,omitempty"`
+	Says     *seadex.Says      `json:"seadex,omitempty"` // what SeaDex says of the release its episodes are of
 
 	// Of a target with several releases, which one this is.
 	Release string   `json:"release,omitempty"`

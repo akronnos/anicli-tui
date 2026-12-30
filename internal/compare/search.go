@@ -21,6 +21,7 @@ import (
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/player"
 	"anicli-tui/internal/releases"
+	"anicli-tui/internal/seadex"
 	"anicli-tui/internal/tosho"
 )
 
@@ -78,13 +79,21 @@ type Found struct {
 	Size    int64     `json:"size"`
 	Seeders int       `json:"seeders"`
 	Date    time.Time `json:"date"`
-	SeaDex  bool      `json:"seadex,omitempty"` // marked a best release on SeaDex
+	SeaDex  bool      `json:"seadex,omitempty"` // it is on SeaDex
+	// Says is what SeaDex says of it, known only of what it has for the seasons
+	// that are compared, and For the season, when they are several.
+	Says *seadex.Says `json:"seadex_says,omitempty"`
+	For  string       `json:"for,omitempty"`
 	// Loose is 0 for a complete release; for one episode, how many episodes
 	// of the same release were found, this one standing for them.
 	Loose int `json:"loose_episodes,omitempty"`
 
 	elsewhere bool // of other seasons, or of another anime
+	hash      string
 }
+
+// Unknown is in place of the seeders when no site told them.
+const Unknown = -1
 
 // SearchOptions says where to search.
 type SearchOptions struct {
@@ -251,6 +260,7 @@ func merge(ny []nyaa.TorrentItem, to []tosho.Item, elsewhere func(title string) 
 		if hash != "" {
 			byHash[hash] = len(all)
 		}
+		f.hash = hash
 		all = append(all, f)
 	}
 	for _, it := range ny {
