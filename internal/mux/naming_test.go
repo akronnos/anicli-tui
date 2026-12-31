@@ -116,6 +116,8 @@ func TestRenameFolders(t *testing.T) {
 		{"not all with two", []*Job{job("Anime/"+release+"/[OZR] 01.mkv", 1, "jpn"), job("Anime/"+release+"/[OZR] 02.mkv", 1, "jpn", "por")},
 			[]string{"Anime/Show S01 (BD 1080p) [Dual-Audio] [Me]/[Me] 01.mkv", "Anime/Show S01 (BD 1080p) [Dual-Audio] [Me]/[Me] 02 [Dual-Audio].mkv"}, false},
 		{"release folder first", []*Job{job(release+"/[OZR] 01.mkv", 0, "jpn")}, []string{"Show S01 (BD 1080p) [Me]/[Me] 01.mkv"}, true},
+		{"a folder without a group", []*Job{job("Show S01 (BD 1080p)/01.mkv", 0, "jpn")}, []string{"Show S01 (BD 1080p)/[Me] 01.mkv"}, false},
+		{"one that tells its audio", []*Job{job("Show S01 (BD 1080p FLAC)/01.mkv", 0, "jpn")}, []string{"Show S01 (BD 1080p FLAC)/[Me] 01.mkv"}, true},
 		{"chosen folder", []*Job{job(release+"/[G] Extras/[OZR] 01.mkv", 1, "jpn")}, []string{release + "/[Me] Extras/[Me] 01.mkv"}, false},
 		{"chosen file", []*Job{job("Show/[OZR] 01v2.mkv", 2, "jpn")}, []string{"Show/[OZR] 01v2.mkv"}, false},
 	} {
@@ -169,6 +171,21 @@ func TestOwnOutputs(t *testing.T) {
 			"/d/[X] y/Anime/Show (v2) (1080p) [OZR]/S1/[Me] 01 [Dual-Audio] [CCCCCCCC].mkv": true,
 			"/d/[X] y/Anime 2/Show (1080p) [Me]/S1/[Me] 01 [BBBBBBBB].mkv":                  false,
 		}},
+		// The audio of a merge may be another than its video's.
+		{"Me", map[string]bool{
+			"[G] Show (1080p FLACx2) [Dual-Audio]/[G] Show - 01 (1080p FLACx2) [AAAAAAAA].mkv": false,
+			"[Me] Show (1080p FLAC)/[Me] Show - 01 (1080p FLAC) [BBBBBBBB].mkv":                true,
+			"[Me] Show (1080p FLACx2)/[Me] Show - 01 (1080p FLACx2) [BBBBBBBB].mkv":            true,
+			"[Me] Show (1080p FLAC AAC)/[Me] Show - 01 (1080p AAC) [CCCCCCCC].mkv":             true,
+			"[Me] Show (1080p AAC)/[Me] Show - 02 (1080p AAC) [CCCCCCCC].mkv":                  false,
+			"[Me] Show (720p AAC)/[Me] Show - 01 (720p AAC) [CCCCCCCC].mkv":                    false,
+			"[H] Show (1080p Opus)/[H] Show - 01 (1080p Opus) [DDDDDDDD].mkv":                  false,
+			// No merge without a tag said another audio, while there is a tag.
+			"Show (1080p AAC)/Show - 01 (1080p AAC) [EEEEEEEE].mkv": false,
+		}},
+		{"", map[string]bool{"[G] Show - 01 (FLACx2).mkv": false, "Show - 01 (AAC).mkv": true, "Show - 02 (AAC).mkv": false}},
+		{"Me", map[string]bool{"[G] Show - 01 [BD FLAC].mp4": false, "[G] Show - 01 [BD AAC].mkv": false, "[Me] Show - 01 [BD AAC].mkv": true, "[Me] Show - 01 [BD Opus].mkv": true}},
+		{"G", map[string]bool{"[G] Show - 01 [BD FLAC].mkv": false, "[G] Show - 01 [BD AAC].mkv": false}},
 		// Only the checksum tells these apart: neither is taken for the other's result.
 		{"G", map[string]bool{"[G] Show - 01 [AAAAAAAA].mkv": false, "[G] Show - 01 [BBBBBBBB].mkv": false, "[G] Show - 01 [CCCCCCCC] [mux].mkv": true}},
 	} {
@@ -186,15 +203,15 @@ func TestOwnOutputs(t *testing.T) {
 }
 
 // The checksum in a merged file's name is its own, and does not keep it from
-// being found again.
+// being found again. Neither does the audio, which is one of the two of its video.
 func TestMergedNames(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	dir := t.TempDir()
 	shows, subs := filepath.Join(dir, "Show"), filepath.Join(dir, "subs")
-	const original = "[OZR] Show - 01v2 (BD 1080p) [Dual-Audio] [DF94E169].mkv"
+	const original = "[OZR] Show - 01v2 (BD 1080p FLACx2) [Dual-Audio] [DF94E169].mkv"
 	video := makeVideo(t, filepath.Join(shows, original), "30", "jpn", "eng")
-	makeVideo(t, filepath.Join(shows, "[OZR] Show - 02 (BD 1080p) [Dual-Audio] [0A1B2C3D].mkv"), "35", "jpn", "eng")
+	makeVideo(t, filepath.Join(shows, "[OZR] Show - 02 (BD 1080p FLACx2) [Dual-Audio] [0A1B2C3D].mkv"), "35", "jpn", "eng")
 	for _, n := range []string{"1", "2"} {
 		write(t, filepath.Join(subs, "ep0"+n+".por.srt"), strings.ReplaceAll(srt, "%", "hi"))
 	}
@@ -244,8 +261,8 @@ func TestMergedNames(t *testing.T) {
 		}
 		return res
 	}
-	sources := []string{"[OZR] Show - 01v2 (BD 1080p) [Dual-Audio] [DF94E169].mkv", "[OZR] Show - 02 (BD 1080p) [Dual-Audio] [0A1B2C3D].mkv"}
-	want := append([]string{"[Me] Show - 01 (BD 1080p) [right].mkv", "[Me] Show - 02 (BD 1080p) [right].mkv"}, sources...)
+	sources := []string{"[OZR] Show - 01v2 (BD 1080p FLACx2) [Dual-Audio] [DF94E169].mkv", "[OZR] Show - 02 (BD 1080p FLACx2) [Dual-Audio] [0A1B2C3D].mkv"}
+	want := append([]string{"[Me] Show - 01 (BD 1080p FLAC) [right].mkv", "[Me] Show - 02 (BD 1080p FLAC) [right].mkv"}, sources...)
 	first := merge(false, "Me") // into the folder of the sources
 	if got := list(shows); !slices.Equal(got, want) {
 		t.Fatalf("after merging:\n%s", strings.Join(got, "\n"))
@@ -272,7 +289,7 @@ func TestMergedNames(t *testing.T) {
 	for range 2 {
 		merge(true, "OZR")
 	}
-	want = []string{"[OZR] Show - 01 (BD 1080p) [Dual-Audio] [right].mkv", sources[0], sources[1], "[OZR] Show - 02 (BD 1080p) [Dual-Audio] [right] [mux].mkv"}
+	want = []string{"[OZR] Show - 01 (BD 1080p FLACx2) [Dual-Audio] [right].mkv", sources[0], sources[1], "[OZR] Show - 02 (BD 1080p FLACx2) [Dual-Audio] [right] [mux].mkv"}
 	slices.Sort(want)
 	if got := list(shows); !slices.Equal(got, want) {
 		t.Errorf("with the group's own tag:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -326,7 +343,7 @@ func TestMergedNames(t *testing.T) {
 		sum := crc32.NewIEEE()
 		_, err = io.Copy(sum, rc)
 		_ = rc.Close()
-		if want := fmt.Sprintf("Show/[OZR] Show - 0%d (BD 1080p) [Dual-Audio] [%08X].mkv", i+1, sum.Sum32()); err != nil || it.Path != want {
+		if want := fmt.Sprintf("Show/[OZR] Show - 0%d (BD 1080p FLACx2) [Dual-Audio] [%08X].mkv", i+1, sum.Sum32()); err != nil || it.Path != want {
 			t.Errorf("uploaded as %q, want %q (%v)", it.Path, want, err)
 		}
 	}

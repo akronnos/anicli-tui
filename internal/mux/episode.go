@@ -51,7 +51,7 @@ var (
 	reCRC      = regexp.MustCompile(`(?i)[\[(][0-9a-f]{8}[\])]`)
 	reBrackets = regexp.MustCompile(`\[[^\]]*\]|\([^)]*\)|\{[^}]*\}|【[^】]*】`)
 	reHalfEp   = regexp.MustCompile(`(\d)\.5(\D|$)`)
-	reTech     = regexp.MustCompile(`(?i)\b(?:\d{3,4}x\d{3,4}|\d{3,4}[pi]|[48]k|x26[45]|h[ .]?26[45]|hevc|avc|av1|hi10p?|(?:8|10|12)-?bits?|(?:aac|ac3|eac3|e-ac-3|ddp?|dts|flac|opus|truehd)(?:[ .-]?[1257]\.?[01])?|[1257]\.[01]|\d{2}(?:\.\d+)?fps|(?:19|20)\d{2})\b`)
+	reTech     = regexp.MustCompile(`(?i)\b(?:\d{3,4}x\d{3,4}|\d{3,4}[pi]|[48]k|x26[45]|h[ .]?26[45]|hevc|avc|av1|hi10p?|(?:8|10|12)-?bits?|(?:aac|ac3|eac3|e-ac-3|ddp?|dts(?:-hd)?(?:[ .-]ma)?|flac|opus|truehd|l?pcm|mp3|vorbis)(?:[ .-]?[1257]\.?[01])?|[1257]\.[01]|\d{2}(?:\.\d+)?fps|(?:19|20)\d{2})\b`)
 	// Season markers, so that their number is not taken for the episode's.
 	reSeasonMark = regexp.MustCompile(`(?i)\b(?:(?:season|temporada|part|parte|cour)[ ._-]*\d{1,2}|\d{1,2}(?:st|nd|rd|th|[ªaº])[ ._-]*(?:season|temporada|cour|part|parte)|[st]\d{1,2})\b`)
 

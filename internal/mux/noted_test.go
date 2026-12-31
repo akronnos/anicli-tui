@@ -67,8 +67,8 @@ func TestMergeOfAReleaseToDeband(t *testing.T) {
 	if got := relsOf(p); got[0] != noted+ep1 || got[1] != noted+ep2 || strings.Contains(got[2], "Deband") {
 		t.Fatalf("%q", got)
 	}
-	if p.Jobs[0].former[0] != bare+ep1 || p.Jobs[2].former[0] != "" {
-		t.Errorf("without the note: %q, %q", p.Jobs[0].former[0], p.Jobs[2].former[0])
+	if p.Jobs[0].former[0] != bare+ep1 || len(p.Jobs[2].names()) != 1 {
+		t.Errorf("without the note: %q, %q", p.Jobs[0].former[0], p.Jobs[2].names())
 	}
 
 	// Without an answer there is no note, and a warning.

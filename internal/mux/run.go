@@ -256,6 +256,14 @@ func (p *Plan) layout() paths.Plan {
 	}
 	if plan.CommonDirName == "" {
 		plan.CommonDirPath = ""
+		return plan
+	}
+	for _, j := range p.Jobs { // a container may be called after the folder as it was
+		for _, rel := range j.names()[1:] {
+			if root, _, _ := strings.Cut(rel, "/"); root != plan.CommonDirName && !slices.Contains(plan.FormerDirNames, root) {
+				plan.FormerDirNames = append(plan.FormerDirNames, root)
+			}
+		}
 	}
 	return plan
 }

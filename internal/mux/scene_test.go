@@ -52,8 +52,8 @@ func TestMergedNamesOfReleasesWithDots(t *testing.T) {
 		{"x/Show.S01E01.1080p.x265-G.[ABCDEF12].mkv", "Me", 1, "x/Show.S01E01.1080p.x265-G.[CRC32]-Me.mkv"},
 		{"x/1080p.x265.10bit.mkv", "Me", 1, "x/1080p.x265.10bit-Me.mkv"},
 	} {
-		languages := func(string) int { return tc.langs }
-		got := mergedRel(tc.rel, 1, tc.tag, false, languages)
+		of := func(string) audio { return audio{languages: tc.langs} }
+		got := mergedRel(tc.rel, 1, tc.tag, naming{}, of)
 		if got != tc.want {
 			t.Errorf("%s:\n%s\nwant\n%s", tc.rel, got, tc.want)
 		}
@@ -61,7 +61,7 @@ func TestMergedNamesOfReleasesWithDots(t *testing.T) {
 		if a, b := parseEpisode(tc.rel), parseEpisode(got); a.season != b.season || a.ep != b.ep || a.kind != b.kind {
 			t.Errorf("%s: %v became %v", tc.rel, a, b)
 		}
-		if again := mergedRel(got, 1, tc.tag, false, languages); again != got && !strings.Contains(got, "1080p.") {
+		if again := mergedRel(got, 1, tc.tag, naming{}, of); again != got && !strings.Contains(got, "1080p.") {
 			t.Errorf("%s: then %s", got, again)
 		}
 		if a, b := showIn(path.Base(tc.rel)), showIn(path.Base(got)); a != b && !strings.HasPrefix(tc.rel, "x/") {

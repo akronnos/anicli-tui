@@ -101,6 +101,8 @@ type Plan struct {
 	// CommonDirName is the leaf folder name of CommonDirPath (e.g. "Re-Zero"),
 	// still preserved inside the tar archive even when the outer container uses initials.
 	CommonDirName string
+	// FormerDirNames are what earlier versions would have called it.
+	FormerDirNames []string
 	// EmptyDirs lists optional explicit slash-separated empty directories to create.
 	EmptyDirs []string
 	// Items are naturally sorted by RelPath.
@@ -189,13 +191,15 @@ func underscored(title string) string {
 // latest first: that of the whole name of the folder, season and all, unless it is
 // still the default, and that with its spaces kept (e.g. "No Game No Life.tar.enc").
 // Uploads use them to recognize containers those versions uploaded.
-func (p Plan) FormerContainerNames() []string {
-	name := p.sourceName()
-	spaced := ContainerFilename("", name)
-	if whole := underscored(name); whole != spaced && whole != p.DefaultContainerName() {
-		return []string{whole, spaced}
+func (p Plan) FormerContainerNames() (out []string) {
+	for i, name := range append([]string{p.sourceName()}, p.FormerDirNames...) {
+		spaced := ContainerFilename("", name)
+		if whole := underscored(name); whole != spaced && (i > 0 || whole != p.DefaultContainerName()) {
+			out = append(out, whole)
+		}
+		out = append(out, spaced)
 	}
-	return []string{spaced}
+	return out
 }
 
 // ContainerFilename builds a safe ".tar.enc" container name. If custom is set,

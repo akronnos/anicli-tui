@@ -140,7 +140,7 @@ type Job struct {
 	Rel string
 	Err error // why it can't be merged (set by Analyze)
 
-	former [formerNames]string // the other paths that an earlier merge may have given it
+	former [len(formerNaming)]string // the paths that it has by formerNaming: an earlier merge may be there
 	pair   pair
 	reading
 	spec    transfer.MuxSpec
@@ -149,8 +149,6 @@ type Job struct {
 	remarks []string
 	lacks   []lack
 	cut     string // why no single delay puts a source in step
-
-	languages int // how many the audio has
 }
 
 // reading is what was read of a job's sources.

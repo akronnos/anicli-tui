@@ -97,6 +97,7 @@ type foundTrack struct {
 	remark string // to show when the track is taken
 	sole   bool   // nothing tells its language, but it is all the file has
 	synced bool   // its delay was measured from the audio
+	made   string // the codec that it is encoded again in, if it is
 }
 
 // sourcesOf returns the job's files for one kind of track, and what to take from
@@ -403,7 +404,7 @@ func (b *specBuilder) add(kind transfer.MuxTrackKind, src TrackSource, chosen *k
 			mt.Channels, mt.SampleRate = t.channel, t.rate
 			mt.Language, mt.Title = t.lang, t.title // a track that is made anew has none
 			if to := transfer.RecodedAs(t.codec); to != t.codec {
-				t.codec += " → " + to
+				t.codec, t.made = t.codec+" → "+to, to
 			}
 		}
 		if t.relabel {

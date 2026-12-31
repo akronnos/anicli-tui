@@ -61,8 +61,10 @@ func TestDefaultContainerNames(t *testing.T) {
 	}{
 		"a release":        {Plan{CommonDirName: "[Me] Show Time S03 (BD 1080p)"}, "Show_Time.tar.enc", []string{"[Me]_Show_Time_S03_(BD_1080p).tar.enc", "[Me] Show Time S03 (BD 1080p).tar.enc"}},
 		"one that is said": {Plan{CommonDirName: "Show Time"}, "Show_Time.tar.enc", []string{"Show Time.tar.enc"}},
-		"one word":         {Plan{CommonDirName: "Show"}, "Show.tar.enc", []string{"Show.tar.enc"}},
-		"a file":           {Plan{Items: one("[G] Show Time - 01 (1080p).mkv")}, "Show_Time.tar.enc", []string{"[G]_Show_Time_-_01_(1080p).tar.enc", "[G] Show Time - 01 (1080p).tar.enc"}},
+		"one of a merge": {Plan{CommonDirName: "[Me] Show Time (BD FLAC)", FormerDirNames: []string{"[Me] Show Time (BD FLACx2)", "Show"}}, "Show_Time.tar.enc",
+			[]string{"[Me]_Show_Time_(BD_FLAC).tar.enc", "[Me] Show Time (BD FLAC).tar.enc", "[Me]_Show_Time_(BD_FLACx2).tar.enc", "[Me] Show Time (BD FLACx2).tar.enc", "Show.tar.enc"}},
+		"one word": {Plan{CommonDirName: "Show"}, "Show.tar.enc", []string{"Show.tar.enc"}},
+		"a file":   {Plan{Items: one("[G] Show Time - 01 (1080p).mkv")}, "Show_Time.tar.enc", []string{"[G]_Show_Time_-_01_(1080p).tar.enc", "[G] Show Time - 01 (1080p).tar.enc"}},
 		// A folder of Anitsu's is one anime, and others are called almost the same.
 		"of Anitsu's":          {Plan{CommonDirPath: "Animes/Letra S/Show 2nd Season", CommonDirName: "Show 2nd Season"}, "Show_2nd_Season.tar.enc", []string{"Show 2nd Season.tar.enc"}},
 		"of the World Cloud":   {Plan{CommonDirPath: "Show/Show 2nd Season [BD]", CommonDirName: "Show 2nd Season [BD]"}, "Show.tar.enc", []string{"Show_2nd_Season_[BD].tar.enc", "Show 2nd Season [BD].tar.enc"}},
