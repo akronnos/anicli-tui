@@ -1221,7 +1221,7 @@ func (m *Model) viewWindow(w, h int) string {
 		m.streamPassIn.Width = max(12, innerW-3)
 
 		lbl := func(idx int, text string) string {
-			row := tapRow(idx, streamKey(idx))
+			row := tapRow(idx, m.streamKey(idx))
 			if m.streamFocus == idx {
 				return row + styleAccent.Render("› "+text)
 			}
@@ -1268,7 +1268,11 @@ func (m *Model) viewWindow(w, h int) string {
 		}
 		lblStart := len(lines)
 		container := containerView(m.streamContainerIn, m.autoContainer())
-		lines = append(lines, lbl(0, m.containerLabel()))
+		label := lbl(0, m.containerLabel())
+		if m.streamFocus == 0 {
+			label += editHint(m.streamContainerIn, m.autoContainer(), m.containerLabel(), innerW)
+		}
+		lines = append(lines, label)
 		lines = append(lines, container...)
 		lines = append(lines,
 			lbl(1, m.destinationLabel()),

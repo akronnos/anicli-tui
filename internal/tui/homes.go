@@ -238,7 +238,7 @@ func (m *Model) muxHome() tea.Cmd {
 func (m *Model) muxTo(req *muxRequest) {
 	name, remote := m.mux.in[mfContainer], m.mux.in[mfRemote]
 	req.to = fieldsNow(name, remote)
-	req.upload.ContainerName = req.to[0]
+	req.upload.ContainerName = typedName(*name, m.mux.put)
 	req.upload.Automatic = m.oneContainer(m.mux.src[muxVideo]).Container
 	req.upload.RemoteDir, req.upload.RemoteChosen = m.destination(*remote)
 }

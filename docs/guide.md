@@ -737,11 +737,12 @@ size
 One container has all the seasons of an anime, so it is called after the anime. The box shows the name that it gets by itself, in the upload window and in the merge window (`M`, with `Output: send .tar.enc`):
 
 ```
-Container (automatic):
+Container (automatic): → edits it
 > Dr._Stone
 ```
 
 - **To choose another**, type it. When you clear the box, the automatic one is back.
+- **To change a part of it**, press `→` in the empty box, or tap the name twice: it goes into the box, with the cursor at its end. While you change nothing, it still counts as the automatic one.
 - **What it comes from**: the folders and names of what you send, without the season, the group and the quality: `[Me] Show S03 (BD 1080p)` gives `Show`. The names of releases are looked up in the catalog too, also with the words of the title in another order: `When They Cry Higurashi S03` gives `Higurashi_no_Naku_Koro_Ni`, so that its seasons don't go to a container each. Folders like `Season 1` or `Extras` go by the anime's folder above them.
 - **What stays as it is**: the names of Anitsu's own folders, and those that say nothing of a release, such as one that you made. If nothing tells the anime, the name is that of the folder.
 - **Containers that you have** under the names that earlier versions gave them (`Show_S03_[BD].tar.enc`) are found, and what is new is added to them. The box shows that name as soon as it was looked up.

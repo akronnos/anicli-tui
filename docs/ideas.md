@@ -15,7 +15,6 @@ Suggested next: **137**, then **78** and **146**, both small, then **99**.
 - **156 · Say what the trash has of a container.** When a container is in the trash with episodes that the one of the same name lacks, as after a rename or a deletion on the website, only the window of the trash tells. `6 Remote` or `D` could.
 - **113 · Uploads that keep the new folders.** After a folder of a container was renamed, new episodes sent from the cloud still go to the folder with the old name. They could follow the others.
 - **114 · Don't send again what was deleted.** An upload of the whole anime brings back what was deleted inside its container. The upload window could say so, and offer to leave it out.
-- **153 · Edit the automatic name.** The box of the container shows it, but another one has to be typed whole. A key could put it into the box to change a part.
 - **78 · Name the new containers.** With several containers, the upload window only counts the new ones; it should say which they are. It matters more now that marked anime go apart by themselves.
 - **3 · `--dry-run` for `download` and `stream`.** Only `mux` and the sync have it. For uploads it is small, as `queue.PreviewUploads` already knows what would be sent.
 - **49 · Free space in the upload window.** Always show how much the remote has free, and not only whether the upload fits.
@@ -217,3 +216,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **160** the check of a merge keeps its `⚠` for what may be wrong: a dub that nobody has is one grey line above the list, and a merged file that would go without the original audio says so
 - **159** the check of what is stored also names the episodes that were damaged before they were sent, such as those merged from torrents before 157, with the time and the track; `anicli backup check` takes videos and folders of the device too
 - **152** the name of a merged file, and of its folder, says the audio that it has: `FLACx2` becomes `FLAC` with one of the two, and a dub in AAC adds `AAC`
+- **153** `→` puts the automatic name of the container into its box, to change a part of it, in the upload and merge windows

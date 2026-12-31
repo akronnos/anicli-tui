@@ -128,6 +128,7 @@ type muxState struct {
 	typeIn   textinput.Model
 	nameIn   textinput.Model
 	in       map[muxField]*textinput.Model
+	put      string         // what editAuto put into the container's field
 	keep     [muxRoles]bool // also keep the video's own tracks
 	stream   bool           // upload instead of saving
 	force    bool
@@ -1272,7 +1273,7 @@ func (m *Model) startMux() {
 	s.hand = nil
 	s.phase = muxForm
 	s.review = muxPlanView{}
-	s.force, s.ifExists = false, muxIfExists[0].value
+	s.force, s.ifExists, s.put = false, muxIfExists[0].value, ""
 	for _, f := range []muxField{mfAudioDelay, mfSubsDelay, mfContainer} { // they belong to these sources
 		s.in[f].SetValue("")
 	}
@@ -1342,6 +1343,9 @@ func (m *Model) handleMuxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if in := s.in[s.focus]; in != nil {
 		if s.focus == mfRemote && (key == "left" || key == "right") && cycleRemote(in, key, m.destinations()) {
+			return m, nil
+		}
+		if s.focus == mfContainer && key == editKey && editAuto(in, m.muxContainer(), &s.put) {
 			return m, nil
 		}
 		prev := *in
@@ -1916,7 +1920,11 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 			st, mark = styleAccent, "› "
 			keep.first, keep.last = len(lines), len(lines)
 		}
-		lines = append(lines, tapRow(int(f), f.tap())+st.Render(mark+text))
+		tap := f.tap()
+		if f == mfContainer && canEditAuto(*s.in[f], m.muxContainer()) {
+			tap = editKey
+		}
+		lines = append(lines, tapRow(int(f), tap)+st.Render(mark+text))
 	}
 	check := func(on bool, text string) string {
 		if on {
@@ -2064,7 +2072,11 @@ func (m *Model) viewMuxForm(w, h, boxW, innerW int) string {
 			}
 		case mfContainer:
 			auto := m.muxContainer()
-			add(f, containerLabel(*s.in[f], auto))
+			label := containerLabel(*s.in[f], auto)
+			add(f, label)
+			if s.focus == f {
+				lines[len(lines)-1] += editHint(*s.in[f], auto, label, innerW)
+			}
 			s.in[f].Width = max(12, innerW-3)
 			for _, l := range containerView(*s.in[f], auto) {
 				lines = append(lines, "  "+l)

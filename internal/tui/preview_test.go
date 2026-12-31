@@ -373,7 +373,7 @@ func TestUploadWindowOnNarrowScreens(t *testing.T) {
 					if hint := m.destinationHint(m.streamRemoteIn); focus == 1 && hint != "" {
 						want = hint
 					}
-					if size[0] < 50 && inEnglish() && !strings.Contains(v, want) {
+					if size[0] < 50 && inEnglish() && !strings.Contains(strings.Replace(v, " → edits it", "", 1), want) {
 						t.Errorf("%s at %v, row %d: want %q in\n%s", name, size, focus, want, screen(m))
 					}
 					if name == "long" && size == [2]int{42, 37} && (!strings.Contains(v, "…/Re_Zero") || strings.Contains(v, "Letra R")) {

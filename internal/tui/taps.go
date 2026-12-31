@@ -646,8 +646,11 @@ func (m *Model) downloadKey(i int) string {
 	return formKey(i, 0)
 }
 
-func streamKey(i int) string {
-	if i == 1 { // the remote, which goes through those there are
+func (m *Model) streamKey(i int) string {
+	switch {
+	case i == 0 && canEditAuto(m.streamContainerIn, m.autoContainer()):
+		return editKey
+	case i == 1: // the remote, which goes through those there are
 		return "right"
 	}
 	return formKey(i, 0, 2)

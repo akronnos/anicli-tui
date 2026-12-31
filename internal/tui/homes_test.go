@@ -113,6 +113,7 @@ func TestMuxReviewOffersWhereTheAnimeIs(t *testing.T) {
 		offer(true, "back")
 		checked(t, m, keys(m, homeLetter))
 
+		m.mux.put = "Typed" // as if → had put it into the box before
 		keys(m, "enter")
 		if snap := waitJob(t, m, m.jobs[0]); snap.Stage != transfer.StageDone || len(snap.Warnings) > 0 {
 			t.Fatalf("job = %+v", snap)
@@ -132,8 +133,8 @@ func TestMuxReviewOffersWhereTheAnimeIs(t *testing.T) {
 
 		// The next merge starts without it.
 		m.openMux(ModalNone, nil, false)
-		if v := m.mux.in[mfContainer].Value(); v != "" {
-			t.Errorf("the next one goes to %q", v)
+		if v := m.mux.in[mfContainer].Value(); v != "" || m.mux.put != "" {
+			t.Errorf("the next one goes to %q, and %q counts as automatic", v, m.mux.put)
 		}
 	})
 }

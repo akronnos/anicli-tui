@@ -402,6 +402,7 @@ type Model struct {
 	streamFromSelection bool
 	streamBatches       []backup.Batch // the targets by anime
 	streamAuto          string         // the name of the container, once it was looked up
+	streamPut           string         // what editAuto put into its field
 	apartMemo           apartMemo
 	streamApart         bool // each goes to a container of its own: see severalUploads
 	streamIfExists      archive.IfExists
@@ -4051,6 +4052,9 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 			}
 		case "left", "right":
+			if m.streamFocus == 0 && key == editKey && editAuto(&m.streamContainerIn, m.autoContainer(), &m.streamPut) {
+				return m, nil
+			}
 			if m.streamFocus == 1 && cycleRemote(&m.streamRemoteIn, key, m.destinations()) {
 				return m, nil
 			}
@@ -4207,6 +4211,7 @@ func (m *Model) openStreamModal(targets []string, apart bool) tea.Cmd {
 	m.streamFocus = 0
 	m.modalScroll = 0
 	m.streamContainerIn.SetValue("")
+	m.streamPut = ""
 	m.resetDestination(&m.streamRemoteIn)
 	m.streamPassIn.SetValue("")
 	switch {
@@ -4682,7 +4687,7 @@ func (m *Model) startStreamJobWithOpts(into []backup.Batch, remoteDir, password 
 // streamJobs is the uploads that this starts, one for each container.
 func (m *Model) streamJobs(into []backup.Batch, remoteDir string, includeCovers, includeOST bool, reencode transfer.ReencodeOptions) []queue.Job {
 	var jobs []queue.Job
-	typed := strings.TrimSpace(m.streamContainerIn.Value()) // for one container
+	typed := typedName(m.streamContainerIn, m.streamPut) // for one container
 	for _, b := range into {
 		name := nonEmptyStr(typed, b.Container)
 		if len(b.Targets) > 1 && typed == "" {

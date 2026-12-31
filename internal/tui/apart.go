@@ -111,15 +111,52 @@ func (m *Model) containerLabel() string {
 // containerLabel is over the field of a container that is called auto by itself, or
 // "" if nobody knows yet.
 func containerLabel(in textinput.Model, auto string) string {
-	if auto != "" && in.Value() == "" {
+	if canEditAuto(in, auto) {
 		return i18n.T("Container (automatic):")
 	}
 	return i18n.T("Container (optional):")
 }
 
+// editKey puts the name that a container gets by itself into its field, to change a
+// part of it.
+const editKey = "right"
+
+func canEditAuto(in textinput.Model, auto string) bool { return auto != "" && in.Value() == "" }
+
+// editAuto notes in put what it puts there.
+func editAuto(in *textinput.Model, auto string, put *string) bool {
+	if !canEditAuto(*in, auto) {
+		return false
+	}
+	in.SetValue(auto)
+	in.CursorEnd()
+	*put = auto
+	return true
+}
+
+// typedName is the name for the container that was typed, or "". What editKey put
+// there and nobody changed is still the automatic one: the container may be on the
+// remote under an earlier name, which only that one finds.
+func typedName(in textinput.Model, put string) string {
+	if name := strings.TrimSpace(in.Value()); name != put {
+		return name
+	}
+	return ""
+}
+
+// editHint tells of editKey next to label, which is over the field in focus, if there
+// is room for it.
+func editHint(in textinput.Model, auto, label string, w int) string {
+	hint := " " + i18n.T("→ edits it")
+	if !canEditAuto(in, auto) || ansi.StringWidth("› "+label+hint) > w {
+		return ""
+	}
+	return tapKey(editKey, styleDim.Render(hint))
+}
+
 // containerView is that field, in lines. While it is empty, it shows all of auto.
 func containerView(in textinput.Model, auto string) []string {
-	if auto == "" || in.Value() != "" {
+	if !canEditAuto(in, auto) {
 		return []string{inputView(in)}
 	}
 	names := wrapName(auto, in.Width-2) // as inputView has them

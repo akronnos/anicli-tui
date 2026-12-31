@@ -12,6 +12,7 @@ import (
 
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/catalog"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/queue"
 )
@@ -32,7 +33,7 @@ func TestContainerBoxShowsTheAutomaticName(t *testing.T) {
 	})
 	box := func(what, want string) {
 		t.Helper()
-		if v := flat(m); !strings.Contains(v, want) {
+		if v := strings.ReplaceAll(flat(m), " → edits it", ""); !strings.Contains(v, want) {
 			t.Errorf("%s: want %q in\n%s", what, want, screen(m))
 		}
 	}
@@ -144,7 +145,7 @@ func TestContainerBoxOfAMerge(t *testing.T) {
 	m.openMux(ModalNone, nil, false)
 	box := func(what, want string) {
 		t.Helper()
-		if v := flat(m); !strings.Contains(v, want) {
+		if v := strings.ReplaceAll(flat(m), " → edits it", ""); !strings.Contains(v, want) {
 			t.Errorf("%s: want %q in\n%s", what, want, screen(m))
 		}
 	}
@@ -232,4 +233,154 @@ func TestContainerBoxSaysWhatIsMade(t *testing.T) {
 	if all, _ := filepath.Glob(filepath.Join(remote, "*", "*")); len(all) != 7 { // the second of Cee is a part
 		t.Errorf("made %q", all)
 	}
+}
+
+// The right arrow puts the automatic name into the empty box, to change a part of it,
+// and so do two taps on it.
+func TestAutomaticNameIsEdited(t *testing.T) {
+	const hint = "→ edits it"
+	m := uploadModel(t, 42, 40, func(_ context.Context, jobs []queue.Job, _ queue.Env) (*queue.Preview, error) {
+		p := &queue.Preview{}
+		for _, j := range jobs {
+			name := j.Container
+			if name == "" {
+				name = "Aye_Old_Name"
+			}
+			p.Uploads = append(p.Uploads, with(ahead(2, 0, false), func(p *archive.UploadPreview) {
+				p.Name = name + ".tar.enc"
+				p.Place = "bk:Animes/Letra A/" + p.Name
+			}))
+		}
+		return p, nil
+	})
+	open := func(targets ...string) {
+		m.modal = ModalNone
+		keys(m, "f12")
+		m.openStreamModal(targets, true)
+	}
+	is := func(what, value string, told bool) {
+		t.Helper()
+		if got := m.streamContainerIn.Value(); got != value {
+			t.Errorf("%s: the box has %q, want %q", what, got, value)
+		}
+		if got := strings.Contains(flat(m), hint); got != told {
+			t.Errorf("%s: tells of the key: %v\n%s", what, got, screen(m))
+		}
+	}
+	sends := func(what, name string) {
+		t.Helper()
+		if jobs := m.previewJobs(); len(jobs) != 1 || jobs[0].Container != name {
+			t.Errorf("%s: sends %+v, want it to go to %q", what, jobs, name)
+		}
+	}
+	open(aye1)
+	is("at first", "", true)
+	keys(m, "right")
+	is("before it is looked up", "Aye", false)
+	sends("before it is looked up", "") // or a container under an earlier name would be left alone
+	found(t, m, sized(m))
+	if v := flat(m); !strings.Contains(v, "Letra A/Aye_Old_Name.tar.enc") {
+		t.Errorf("unchanged:\n%s", screen(m))
+	}
+	open(aye1)
+	found(t, m, sized(m))
+	keys(m, "right")
+	is("once it was looked up", "Aye_Old_Name", false)
+	sends("once it was looked up", "")
+	keys(m, "2", "left", "left", "right", "S")
+	is("changed", "Aye_Old_NameS2", false)
+	sends("changed", "Aye_Old_NameS2")
+	if v := flat(m); !strings.Contains(v, "Container (optional): > Aye_Old_NameS2") {
+		t.Errorf("after a change:\n%s", screen(m))
+	}
+	keys(m, "right", "right")
+	for range "Aye_Old_NameS2" {
+		keys(m, "backspace")
+	}
+	is("cleared", "", true)
+	if v := flat(m); !strings.Contains(v, "Container (automatic): "+hint+" > Aye_Old_Name") {
+		t.Errorf("cleared:\n%s", screen(m))
+	}
+	remote := m.streamRemoteIn.Value()
+	m.settings.ExtraRemotes = []string{"ex:Animes"}
+	keys(m, "left", "tab")
+	is("in the next field", "", false)
+	keys(m, "right")
+	is("in the next field, the key is of that one", "", false)
+	if m.streamRemoteIn.Value() == remote {
+		t.Error("the remote is still the same")
+	}
+
+	// By touch.
+	tapText(t, m, "Aye_Old_Name", 1)
+	is("one tap", "", true)
+	tapText(t, m, "Aye_Old_Name", 2)
+	is("two taps", "Aye_Old_Name", false)
+	tapText(t, m, "Aye_Old_Name", 2)
+	is("two taps on what is typed", "Aye_Old_Name", false)
+	open(aye1)
+	tapText(t, m, hint, 1)
+	is("a tap on the hint", "Aye", false)
+
+	// Typed by hand, it is another container than the one under the earlier name.
+	open(aye1)
+	keys(m, "A", "y", "e")
+	sends("typed", "Aye")
+
+	// There is no name to edit.
+	open("nyaa:1")
+	keys(m, "right")
+	is("a torrent of which nothing is known", "", false)
+	open(aye1, bee)
+	keys(m, "right")
+	is("a container for each", "", false)
+	if !m.severalUploads() {
+		t.Error("it goes to one container")
+	}
+}
+
+func TestAutomaticNameOfAMergeIsEdited(t *testing.T) {
+	inEveryLanguage(t, func(t *testing.T) {
+		for _, w := range []int{36, 42, 100} {
+			m := muxTestModel(t, w, 60)
+			m.mux = newMuxState(true)
+			m.settings.DefaultRemote = "bk:Animes"
+			m.openMux(ModalNone, nil, false)
+			in := m.mux.in[mfContainer]
+			m.mux.setFocus(mfContainer)
+			hint := i18n.T("→ edits it")
+			keys(m, "right")
+			if in.Value() != "" || strings.Contains(flat(m), hint) {
+				t.Errorf("%d: without a video, the box has %q\n%s", w, in.Value(), screen(m))
+			}
+			m.mux.src[muxVideo] = []string{"local:/x/[G] New Show S1 [BD]"}
+			if told := strings.Contains(flat(m), hint); told != (w > 36) {
+				t.Errorf("%d: tells of the key: %v\n%s", w, told, screen(m))
+			}
+			assertFits(t, m.View(), w, 60, "the merge")
+			keys(m, "right")
+			var req muxRequest
+			if m.muxTo(&req); in.Value() != "New_Show" || req.upload.ContainerName != "" {
+				t.Errorf("%d: %q goes to %q", w, in.Value(), req.upload.ContainerName)
+			}
+			keys(m, "2")
+			if in.Value() != "New_Show2" || strings.Contains(flat(m), hint) {
+				t.Errorf("%d: the box has %q\n%s", w, in.Value(), screen(m))
+			}
+			if m.muxTo(&req); req.upload.Called() != "New_Show2" {
+				t.Errorf("%d: sent to %q", w, req.upload.Called())
+			}
+			in.SetValue("")
+			m.mux.setFocus(mfTag)
+			tapText(t, m, "New_Show", 1)
+			tapText(t, m, "New_Show", 2)
+			if in.Value() != "New_Show" || m.mux.focus != mfContainer {
+				t.Errorf("%d: two taps give %q, at %d", w, in.Value(), m.mux.focus)
+			}
+			m.mux.setFocus(mfUploadPass)
+			if keys(m, "right"); m.mux.in[mfUploadPass].Value() != "" {
+				t.Errorf("%d: the password is now %q", w, m.mux.in[mfUploadPass].Value())
+			}
+		}
+	})
 }
