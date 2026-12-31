@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -108,7 +109,7 @@ more (--replace does it all the same).`),
 func newBackupCheckCmd() *cobra.Command {
 	var second, again, askPass, stdinPass bool
 	cmd := &cobra.Command{
-		Use:   i18n.T("check [file.tar.enc|folder]..."),
+		Use:   i18n.T("check [file.tar.enc|folder|video]..."),
 		Short: i18n.T("Read the backup's containers to their end, and tell which are damaged"),
 		Long: i18n.T(`Downloads each container without keeping anything, and checks that it opens, that all its
 files are there and whole, and that it is what the service says it has (MD5). Checks
@@ -116,9 +117,14 @@ them all if you don't say which, which may take days: you can stop with Ctrl+C, 
 same command goes on. What was checked and hasn't changed is skipped; --again reads it
 again, beginning with what was checked longest ago.
 
+It also looks through each MKV for damage that it had before it was sent, as merges of
+torrents could have, and names the episode and the time. A video or a folder of this
+device can be looked through too: ./episode.mkv, ~/Downloads/Anime.
+
 With --second it checks the second copy, and whether that is still like the backup.`),
 		Example: "  anicli backup check Frieren.tar.enc\n" +
-			"  anicli backup check --second --again",
+			"  anicli backup check --second --again\n" +
+			"  anicli backup check ~/Downloads/Frieren",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			settings, err := config.Load()
@@ -144,11 +150,17 @@ With --second it checks the second copy, and whether that is still like the back
 			if len(args) == 0 {
 				targets = []string{root}
 			}
-			return runLong(cmd, i18n.T("Check##title"), func(tracker *transfer.Tracker) error {
+			err = runLong(cmd, i18n.T("Check##title"), func(tracker *transfer.Tracker) error {
 				return archive.Check(ctx, targets, archive.CheckOptions{
 					DeleteOptions: queue.DeleteOptions(settings, false), Password: pass, Second: settings.SecondCopy, Again: again, Tracker: tracker,
 				})
 			})
+			for i, a := range args { // the backup has folders with names like these too, so it goes first
+				if st, serr := os.Stat(a); err != nil && serr == nil && st.IsDir() && archive.IsRcloneRemotePath(targets[i]) {
+					i18n.Fprintf(cmd.ErrOrStderr(), "%s was looked for in the backup. For the folder of this device: anicli backup check ./%s\n", a, a)
+				}
+			}
+			return err
 		},
 	}
 	cmd.Flags().BoolVar(&second, "second", false, i18n.T("Check the second copy instead of the backup"))
@@ -199,6 +211,7 @@ func printTrouble(w io.Writer, t *archive.Trouble) {
 		failed[i] = err.Error()
 	}
 	say(i18n.T("Damaged"), t.Damaged)
+	say(i18n.T("Damaged episodes, to be merged or downloaded again"), t.Videos)
 	say(i18n.T("No room for"), t.NoRoom)
 	say(i18n.T(archive.TooLarge), t.Large)
 	say(i18n.T("Stayed as they were in the second copy"), t.Stayed)
@@ -223,6 +236,12 @@ func printSecond(w io.Writer, s *backup.Second) {
 				where = i18n.T(", in the second copy")
 			}
 			fmt.Fprintf(w, "  %s%s: %s\n", d.Target, where, d.Defect)
+		}
+	}
+	if len(s.Videos) > 0 {
+		i18n.Fprintf(w, "\nDamaged episodes, to be merged or downloaded again: %d\n", len(s.Videos))
+		for _, v := range s.Videos {
+			fmt.Fprintf(w, "  %s · %s\n", v.Name, v.Video)
 		}
 	}
 	if s.Root == "" {
@@ -260,6 +279,19 @@ func damagedOf(s *backup.Second) []damagedJSON {
 	out := make([]damagedJSON, len(s.Damaged))
 	for i, d := range s.Damaged {
 		out[i] = damagedJSON{d.Target, d.Defect, d.Second}
+	}
+	return out
+}
+
+type damagedVideoJSON struct {
+	Container string `json:"container"`
+	archive.BadVideo
+}
+
+func damagedVideosOf(s *backup.Second) []damagedVideoJSON {
+	out := make([]damagedVideoJSON, len(s.Videos))
+	for i, v := range s.Videos {
+		out[i] = damagedVideoJSON{v.Target, v.Video}
 	}
 	return out
 }

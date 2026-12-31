@@ -64,6 +64,7 @@ var ErrAside = i18n.Error("let the other transfers go first")
 type Trouble struct {
 	Did     string   // what is done
 	Damaged []string // what was read of the backup, or of what was checked
+	Videos  []string // damaged ones in containers that are whole
 	NoRoom  []string
 	Large   []string // too large for the disk's file system
 	Stayed  []string // as they were at the second place
@@ -74,7 +75,7 @@ type Trouble struct {
 }
 
 func (t *Trouble) any() bool {
-	return len(t.Damaged)+len(t.NoRoom)+len(t.Large)+len(t.Stayed)+len(t.Failed) > 0
+	return len(t.Damaged)+len(t.Videos)+len(t.NoRoom)+len(t.Large)+len(t.Stayed)+len(t.Failed) > 0
 }
 
 func (t *Trouble) Error() string {
@@ -88,6 +89,7 @@ func (t *Trouble) Error() string {
 		}
 	}
 	say(i18n.F("damaged%s: ", t.where), t.Damaged)
+	say(i18n.T("damaged episodes: "), t.Videos)
 	say(i18n.T("no room for: "), t.NoRoom)
 	say(i18n.T(TooLarge)+": ", t.Large)
 	say(i18n.T("stayed as it was in the second copy: "), t.Stayed)
@@ -998,6 +1000,9 @@ func (s *seconder) file(ctx context.Context, g *going) error {
 		s.damaged(g.RemoteEntry, g.found.Defect)
 	} else if !g.found.Opens {
 		s.unseen++
+	}
+	for _, v := range g.found.Videos { // which is as it is in the backup: that it is copied is right
+		s.Tracker.Warn(v.String())
 	}
 	row := s.row(g.RemoteEntry)
 	s.Tracker.UpdateFile(row, g.Size, g.Size, "ok", "")

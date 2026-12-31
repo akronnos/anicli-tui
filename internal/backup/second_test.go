@@ -3,6 +3,7 @@ package backup
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -112,5 +113,33 @@ func TestSecond(t *testing.T) {
 	// Another place has nothing of it.
 	if s := r.Second("another:Folder"); len(s.Lacks) != len(all) || !s.At.IsZero() || len(s.Damaged) != 1 {
 		t.Errorf("at another place: %+v", s)
+	}
+
+	// Of videos that were damaged before, only those that a container still shows,
+	// under the names they have now.
+	keep("checked.json", map[string]any{
+		sign("gdrive:Animes/86.tar.enc", size("86")-1000): map[string]any{"at": at, "looked": true, "videos": []any{
+			map[string]any{"path": "was/a.mkv", "size": 11, "wrong": "damaged"}, map[string]any{"path": "b.mkv", "size": 12, "wrong": "damaged"}}},
+		sign("other:More/86.part2.tar.enc", 1000):      map[string]any{"at": at, "looked": true, "videos": []any{map[string]any{"path": "c.mkv", "size": 13, "wrong": "damaged"}}},
+		sign("gdrive:Animes/Old.tar.enc", size("Old")): map[string]any{"at": at, "looked": true, "videos": []any{map[string]any{"path": "d.mkv", "size": 14, "wrong": "damaged"}}},
+	})
+	r.inv.Containers = slices.Clone(r.inv.Containers)
+	for i := range r.inv.Containers {
+		switch c := &r.inv.Containers[i]; c.Name {
+		case "86.tar.enc":
+			c.Read, c.Files = true, []File{{"now/a.mkv", 11}, {"c.mkv", 13}, {"b.mkv", 99}}
+		case "Old.tar.enc":
+			c.Read, c.Files = false, nil // so nobody knows
+		}
+	}
+	videos := make(map[string]bool)
+	for _, v := range r.Second("").Videos {
+		videos[v.Name+" "+v.Video.String()] = true
+		if v.Name == "86.tar.enc" && v.Video.Size == 11 && v.Video.Path != "now/a.mkv" {
+			t.Errorf("it is told of as %s", v.Video.Path)
+		}
+	}
+	if want := map[string]bool{"86.tar.enc a.mkv: damaged": true, "86.tar.enc c.mkv: damaged": true, "Old.tar.enc d.mkv: damaged": true}; !maps.Equal(videos, want) {
+		t.Errorf("damaged videos: %v", videos)
 	}
 }

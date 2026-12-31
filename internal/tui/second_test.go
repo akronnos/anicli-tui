@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,13 +15,17 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/backup"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
+	"anicli-tui/internal/i18n"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/queue"
 	"anicli-tui/internal/transfer"
+	"anicli-tui/internal/transfer/mkvtest"
 )
 
 // newSecondTest is a backup of real containers, and a folder where a second
@@ -246,6 +251,50 @@ func TestSecondCopyInTheRemoteTab(t *testing.T) {
 	}
 }
 
+// An episode that was damaged before it came into a container isn't a damaged
+// container: that one is whole, and can be copied.
+func TestCheckNamesDamagedEpisodes(t *testing.T) {
+	inEveryLanguage(t, func(t *testing.T) {
+		d, to := newSecondTest(t)
+		d.settings.SecondCopy = to
+		var files []string
+		for ep := range 5 {
+			files = append(files, fmt.Sprintf("Merged/Merged - %02d.mkv", ep+1), string(mkvtest.Episode(20+ep, 3*ep+1)))
+		}
+		d.box("one:Letra O/Merged", files...)
+		d.openDir("one:Animes/Letra O")
+		d.remoteCur = d.remoteVisIndex("Merged.tar.enc")
+		d.press("C", "v")
+		d.wait()
+		d.tells("Merged - 01.mkv: "+i18n.F("damaged at %s: %s", "00:01", i18n.T("audio")+" jpn"), "✗")
+
+		d.modal = ModalNone
+		d.openDir("one:Animes/Letra O")
+		for _, size := range [][2]int{{120, 40}, {42, 37}, {42, 21}} {
+			d.width, d.height = size[0], size[1]
+			d.remoteCur = d.remoteVisIndex("Merged.tar.enc")
+			d.press("C")
+			said := ""
+			for range 60 { // to its end
+				view := screen(d.Model)
+				for line := range strings.Lines(view) {
+					if w := lipgloss.Width(strings.TrimRight(line, "\n")); w > size[0] {
+						t.Fatalf("a line of %d columns in %d:\n%s", w, size[0], view)
+					}
+				}
+				said += strings.Join(strings.Fields(strings.NewReplacer("│", "", "┃", "", "▌", "").Replace(view)), "")
+				d.press("down")
+			}
+			for _, want := range []string{"Merged-05.mkv:", "00:13", strings.Join(strings.Fields(i18n.F("✓ Checked %s: apart from that, all is whole.", i18n.T("now"))), "")} {
+				if !strings.Contains(said, want) {
+					t.Errorf("%v: no %q in\n%s", size, want, screen(d.Model))
+				}
+			}
+			d.press("esc")
+		}
+	})
+}
+
 // The window "Backup" tells what has no second copy, the best rated first, and
 // what a check found.
 func TestSecondCopyInTheBackupWindow(t *testing.T) {
@@ -288,6 +337,21 @@ func TestSecondCopyInTheBackupWindow(t *testing.T) {
 	d.openSecondSection()
 	d.secondTick()
 	d.tells("› 2nd copy ✓", "✓ All of the backup has a second copy", "r Read again · Esc")
+
+	// Damaged episodes are told by container, all of them for the one in focus.
+	seen := d.backup.second
+	box := func(name string) backup.Container {
+		return backup.Container{Name: name + ".tar.enc", Target: "one:Animes/" + name + ".tar.enc"}
+	}
+	d.backup.second = &backup.Second{Root: to, At: time.Now(), Have: 2}
+	for ep := range 5 {
+		for _, name := range []string{"A", "B"} {
+			d.backup.second.Videos = append(d.backup.second.Videos, backup.DamagedVideo{Container: box(name), Video: archive.BadVideo{Path: fmt.Sprintf("x/%s%d.mkv", name, ep+1), Wrong: "damaged at 00:08: video"}})
+		}
+	}
+	slices.SortStableFunc(d.backup.second.Videos, func(a, b backup.DamagedVideo) int { return strings.Compare(a.Name, b.Name) })
+	d.tells("› 2nd copy 2", "› ○ ! A 5 damaged episode(s): merge or download them again A1.mkv: damaged at 00:08: video A2.mkv", "A5.mkv: damaged at 00:08: video ○ ! B 5 damaged", "B2.mkv: damaged at 00:08: video … and 3 more")
+	d.backup.second = seen
 
 	// The disk changed something. Only reading it all again tells.
 	there := filepath.Join(to, "Letra S/SG.tar.enc")

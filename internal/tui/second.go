@@ -43,6 +43,7 @@ type secondFound struct {
 	whole   int       // containers
 	oldest  time.Time // when the first of them was checked
 	defects []string
+	videos  []string // damaged ones in containers that are whole
 
 	err     error // why nothing can be copied there now
 	gone    bool  // because what was there isn't any more
@@ -79,14 +80,14 @@ func (m *Model) openSecond(targets []string) tea.Cmd {
 	*s = secondState{seq: s.seq + 1, stop: stop, targets: targets}
 	m.modal, m.modalScroll = ModalSecond, 0
 	seq, ask, opts := s.seq, m.spaceFn(), queue.DeleteOptions(m.settings, false)
-	rep := m.backup.rep
+	rep, pass := m.backup.rep, m.effectiveRemotePassword("")
 	return func() tea.Msg {
 		defer stop()
-		return msgSecondFound{seq, findSecond(ctx, targets, rep, root, ask, opts)}
+		return msgSecondFound{seq, findSecond(ctx, targets, rep, root, pass, ask, opts)}
 	}
 }
 
-func findSecond(ctx context.Context, targets []string, rep *backup.Report, root string, ask func(context.Context, string) (archive.Space, error), opts archive.DeleteOptions) *secondFound {
+func findSecond(ctx context.Context, targets []string, rep *backup.Report, root, pass string, ask func(context.Context, string) (archive.Space, error), opts archive.DeleteOptions) *secondFound {
 	f := &secondFound{targets: targets, space: archive.Space{Free: -1, Total: -1, Used: -1, Trashed: -1}}
 	var (
 		wg    sync.WaitGroup
@@ -131,7 +132,7 @@ func findSecond(ctx context.Context, targets []string, rep *backup.Report, root 
 			lacks, whole := append([]archive.RemoteEntry{c}, c.Parts...), 1
 			for _, p := range lacks {
 				was, ok := checked(p)
-				if !ok || was.Defect != "" {
+				if !ok || was.Defect != "" || !was.Looked {
 					whole = 0
 				} else if f.oldest.IsZero() || was.At.Before(f.oldest) {
 					f.oldest = was.At
@@ -141,6 +142,9 @@ func findSecond(ctx context.Context, targets []string, rep *backup.Report, root 
 				}
 			}
 			f.whole += whole
+			for _, v := range archive.BadVideosIn(ctx, c, archive.PeekOptions{Password: pass, RcloneBin: opts.RcloneBin, RcloneFlags: opts.RcloneFlags, Once: true}) {
+				f.videos = append(f.videos, v.String())
+			}
 			if place != nil {
 				lacks = place.Lacks(c)
 			}
@@ -177,6 +181,8 @@ func (f *secondFound) known() string {
 		return ""
 	case f.whole < f.containers:
 		return i18n.F("%d checked before: v only reads the rest.", f.whole)
+	case len(f.videos) > 0:
+		return i18n.F("✓ Checked %s: apart from that, all is whole.", ago(time.Since(f.oldest)))
 	case f.containers == 1:
 		return i18n.F("✓ Checked %s: it is whole.", ago(time.Since(f.oldest)))
 	}
@@ -423,6 +429,12 @@ func (m *Model) viewSecondModal(w, h, boxW, innerW int) string {
 			}
 			add(styleRed.Render, "✗ "+d)
 		}
+		if len(f.videos) > 0 {
+			add(styleAmber.Render, i18n.F("! %d damaged episode(s), which were like that when they came into the container. Merge or download them again:", len(f.videos)))
+			for _, v := range f.videos {
+				add(styleAmber.Render, "  "+v)
+			}
+		}
 		if known := f.known(); known != "" {
 			add(fateStyle(known).Render, known)
 		}
@@ -511,8 +523,9 @@ func (m *Model) viewSecondModal(w, h, boxW, innerW int) string {
 // damaged, or a container that isn't there.
 type secondRow struct {
 	backup.Container
-	damaged string // what is wrong with it
-	there   bool   // at the second place
+	damaged string   // what is wrong with it
+	videos  []string // of it that are damaged, while it is whole
+	there   bool     // at the second place
 	lacks   *backup.Lacking
 }
 
@@ -522,6 +535,13 @@ func (b *backupState) secondRows() (out []secondRow) {
 	}
 	for _, d := range b.second.Damaged {
 		out = append(out, secondRow{Container: d.Container, damaged: d.Defect, there: d.Second})
+	}
+	for _, v := range b.second.Videos {
+		if n := len(out); n > 0 && len(out[n-1].videos) > 0 && out[n-1].Target == v.Target {
+			out[n-1].videos = append(out[n-1].videos, v.Video.String())
+		} else {
+			out = append(out, secondRow{Container: v.Container, videos: []string{v.Video.String()}})
+		}
 	}
 	if b.second.Root == "" {
 		return out
@@ -569,6 +589,19 @@ func (m *Model) drawSecond(add func(...string), row func(focused bool, c backup.
 			}
 			row(i == cur, r.Container, glyphErr+" "+name)
 			add(styleRed.Render("    " + where + ": " + r.damaged))
+			done(i == cur)
+			continue
+		}
+		if len(r.videos) > 0 {
+			row(i == cur, r.Container, "! "+name)
+			add(styleAmber.Render("    " + i18n.F("%d damaged episode(s): merge or download them again", len(r.videos))))
+			for j, v := range r.videos {
+				if i != cur && j == 2 && len(r.videos) > 3 {
+					add(styleDim.Render("    " + i18n.F("… and %d more", len(r.videos)-j)))
+					break
+				}
+				add(styleDim.Render("    " + v))
+			}
 			done(i == cur)
 			continue
 		}

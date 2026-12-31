@@ -6,7 +6,7 @@ What aniCLI could still get. In Claude Code, `/next 90` starts on one of these a
 - What gets built moves to [Done](#done), and what was looked at and dropped to [Set aside](#set-aside), with the reason.
 - It goes to GitHub with the code: no names of remotes, accounts or people.
 
-Suggested next: **159**, then **137**, **78** and **146**, the last two small, then **99**.
+Suggested next: **137**, then **78** and **146**, both small, then **99**.
 
 ## Backup and uploads
 
@@ -72,7 +72,8 @@ Suggested next: **159**, then **137**, **78** and **146**, the last two small, t
 - **148 · `compare --json` with a search.** The list of what was found is printed before the JSON, which a script can't read. Tiny.
 - **152 · What a merged name says of the audio.** The name comes from the video's release: `FLACx2` stays when one of the two tracks was left out, and `Opus2.0` when the audio comes from another source and is AAC. It could say what the file has.
 - **158 · Damaged seeders outside merges.** Since 157 merges only use what was checked. Inspecting, Compare sources and playing still take what comes at once, so with a damaged copy in the swarm they may show a track twice or none, or play a broken moment. Waiting for whole pieces costs up to some 30 MiB more per source when they have 16 MiB. Cheaper: wait only in torrents where a piece already failed its check, or check in the background and read again if it did.
-- **159 · Look for damage in what was merged.** Merges made from torrents before 157 may have wrong data in them, if a seeder had a damaged copy. Reading a merged file whole with FFmpeg would tell, on the disk or in a container, and which episodes to merge again.
+- **162 · Merge a damaged episode again.** The check names damaged episodes, but merging them again starts from nothing: find the releases, open Compare sources, pick. A key on such an episode in `D` could open the comparison of its anime with only those episodes chosen, and the new file would take the place of the old one.
+- **164 · The same subtitles from two sources.** A merge that keeps the subtitles of both sources often gets the same ones twice, under two names (`English [Full]` and `Full Subtitles / English`). The check could compare them and leave one out.
 - **25 · Check the sync of merged files.** Measure how far apart the tracks of a file are, or those of two releases, without merging.
 - **27 · Loose episodes as one source.** Take the twelve torrents of a weekly release as one source, to compare, download or merge.
 - **28 · Remember comparisons.** Keep what was read of each source, so that opening `F` again is instant.
@@ -104,6 +105,8 @@ Suggested next: **159**, then **137**, **78** and **146**, the last two small, t
 - **76 · Source in the heading of the selection.** Show `[Rem]` and the like once per folder instead of in each row. Tiny.
 - **6 · From AniGUI.** Favorites, shuffle, skip the opening, a CBZ reader and the Discord status. Each is an idea of its own.
 - **132 · Shortened names that keep the episode.** On a narrow screen, an episode with a subtitle file next to it is shown as `…FLAC].mkv` and `…FLAC].srt`: told apart from each other, but without saying which episode it is.
+- **161 · Look for damage from the Local tab.** `anicli backup check` takes videos and folders of the device, but in the interface `C` is only for containers. A key in `7 Local` could look through what is marked, for example before it is uploaded.
+- **163 · A page is a page.** `PgDn` moves a window by 8 lines. On a low screen, where a confirmation shows two or three lines above its buttons, it jumps over what was in between. Tiny.
 
 ## Tests
 
@@ -211,3 +214,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **154** renaming never replaces what is there, on a remote or on the disk, and tells how to put one container into another
 - **157** a merge doesn't take what a damaged copy in a torrent sends: tracks no longer go missing at the check (`has no audio track`, for a file that has one), nor does wrong data get into the merged file
 - **160** the check of a merge keeps its `⚠` for what may be wrong: a dub that nobody has is one grey line above the list, and a merged file that would go without the original audio says so
+- **159** the check of what is stored also names the episodes that were damaged before they were sent, such as those merged from torrents before 157, with the time and the track; `anicli backup check` takes videos and folders of the device too

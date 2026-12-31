@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,8 @@ import (
 	"anicli-tui/internal/queue"
 	"anicli-tui/internal/seasons"
 	"anicli-tui/internal/seasons/seasonstest"
+	"anicli-tui/internal/transfer"
+	"anicli-tui/internal/transfer/mkvtest"
 )
 
 func TestSecondCopyCommands(t *testing.T) {
@@ -120,6 +123,40 @@ func TestSecondCopyCommands(t *testing.T) {
 	}
 	says(false, []string{"1 checked before"}, "backup", "check", "Show.tar.enc")
 	says(false, []string{"1 whole file(s)"}, "backup", "check", "--again", "Show.tar.enc")
+
+	// An episode that was damaged before it was sent: the container is whole.
+	bad := filepath.Join(t.TempDir(), "Merged", "Merged - 02.mkv")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(bad), 0o755), os.WriteFile(bad, mkvtest.Episode(20, 8), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	const wrong = "Merged - 02.mkv: damaged at 00:08: audio jpn"
+	says(true, []string{"Damaged episodes, to be merged or downloaded again:\n  " + wrong + "\n"}, "backup", "check", filepath.Dir(bad))
+	says(true, []string{"Damaged episodes, to be merged or downloaded again:\n  " + wrong + "\n"}, "backup", "check", bad)
+	t.Chdir(filepath.Dir(filepath.Dir(bad)))
+	says(true, []string{"Merged was looked for in the backup. For the folder of this device: anicli backup check ./Merged\n"}, "backup", "check", "Merged")
+	says(true, []string{wrong}, "backup", "check", "./Merged")
+	plan, err := transfer.BuildLocalPlan([]string{filepath.Dir(bad)})
+	if err == nil {
+		_, err = archive.Upload(t.Context(), nil, plan, transfer.StreamOptions{RemoteDir: remote, ContainerName: "Merged", Password: "right", DriveChunkSize: "8M"}, archive.IfExistsAdd)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		says(true, []string{"Damaged episodes, to be merged or downloaded again:\n  Merged.tar.enc · " + wrong + "\n", "not everything worked: see above"}, "backup", "check", "Merged.tar.enc")
+	}
+	says(false, []string{"\nDamaged episodes, to be merged or downloaded again: 1\n  Merged.tar.enc · " + wrong + "\n"}, "backup")
+	var videos struct {
+		Damaged       []any
+		DamagedVideos []struct {
+			Container, Path, Wrong string
+			Size                   int64
+		} `json:"damaged_videos"`
+	}
+	if err := json.Unmarshal([]byte(says(false, nil, "backup", "--json")), &videos); err != nil || len(videos.Damaged) != 0 || len(videos.DamagedVideos) != 1 || videos.DamagedVideos[0].Container != remote+"/Letra M/Merged.tar.enc" || videos.DamagedVideos[0].Path != "Merged/Merged - 02.mkv" {
+		t.Errorf("%v: %+v", err, videos)
+	}
+	says(false, []string{"✓ 1 container(s) copied to " + to}, "backup", "copy", "Merged.tar.enc")
 
 	// A disk that isn't there, which isn't taken for an empty one.
 	if err := os.Rename(to, to+" outside"); err != nil {

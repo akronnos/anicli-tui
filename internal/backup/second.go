@@ -25,6 +25,9 @@ type Second struct {
 	// Damaged are those that a check found something wrong with, in the backup
 	// or at the second place.
 	Damaged []Damage
+	// Videos are those that were damaged before they came into a container: it is
+	// whole, but they have to be merged or downloaded again.
+	Videos []DamagedVideo
 }
 
 // Lacking is a container that the second place doesn't have as it is.
@@ -41,6 +44,12 @@ type Damage struct {
 	Container
 	Defect string
 	Second bool // it is the one at the second place
+}
+
+// DamagedVideo is a video that a check found something wrong with.
+type DamagedVideo struct {
+	Container
+	Video archive.BadVideo
 }
 
 var reSign = regexp.MustCompile(`(.+?)\|(-?\d+)\|(\d+)\|`)
@@ -108,6 +117,23 @@ func (r *Report) Second(root string) *Second {
 			continue
 		}
 		files := append([]archive.RemoteEntry{e}, e.Parts...)
+		var videos []archive.BadVideo
+		for _, f := range files {
+			was, _ := checked(f)
+			videos = append(videos, was.Videos...)
+		}
+		if c.Read { // else what it has isn't known
+			videos = archive.StillThere(videos, func(yield func(string, int64) bool) {
+				for _, f := range c.Files {
+					if !yield(f.Path, f.Size) {
+						return
+					}
+				}
+			})
+		}
+		for _, v := range videos {
+			s.Videos = append(s.Videos, DamagedVideo{c, v})
+		}
 		for _, f := range files {
 			if was, _ := checked(f); was.Defect != "" {
 				s.Damaged = append(s.Damaged, Damage{Container: c, Defect: was.Defect})

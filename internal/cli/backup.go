@@ -297,5 +297,7 @@ func backupJSON(r *backup.Report, remotes []string, second *backup.Second) any {
 		Unread   []unreadJSON      `json:"unread"`
 		Second   any               `json:"second_copy,omitempty"`
 		Damaged  []damagedJSON     `json:"damaged"`
-	}{remotes, r.Size, conv(r.Missing), conv(r.Partial), conv(r.Whole), copies, versions, unread, secondJSON(second), damagedOf(second)}
+
+		DamagedVideos []damagedVideoJSON `json:"damaged_videos"`
+	}{remotes, r.Size, conv(r.Missing), conv(r.Partial), conv(r.Whole), copies, versions, unread, secondJSON(second), damagedOf(second), damagedVideosOf(second)}
 }

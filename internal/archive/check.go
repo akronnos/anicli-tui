@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -33,8 +34,10 @@ var toCheck = purpose{verb: "check##verb", order: "check##order", anywhere: true
 
 // Check reads targets, containers or folders of a remote or of this device, to
 // their end: whether they open, every file in them is there, and nothing in them
-// changed, as far as a service knows their MD5. What is damaged ends in a *Trouble.
-// What was read is remembered, so that a check of everything can be stopped.
+// changed, as far as a service knows their MD5. Of videos, in containers or by
+// themselves on this device, it also tells whether they were damaged before.
+// What is damaged ends in a *Trouble. What was read of containers is remembered,
+// so that a check of everything can be stopped.
 func Check(ctx context.Context, targets []string, opts CheckOptions) error {
 	if opts.Tracker == nil {
 		opts.Tracker = transfer.NewTracker("", nil)
@@ -55,14 +58,17 @@ func Check(ctx context.Context, targets []string, opts CheckOptions) error {
 
 type checker struct {
 	CheckOptions
-	trouble             Trouble
-	whole, known, other int
+	trouble                     Trouble
+	whole, known, other, videos int
 }
 
 func (c *checker) did() string {
 	var out []string
 	if c.whole > 0 {
 		out = append(out, i18n.F("%d whole file(s)", c.whole))
+	}
+	if c.videos > 0 {
+		out = append(out, i18n.F("%d video(s) without damage", c.videos))
 	}
 	if c.known > 0 {
 		out = append(out, i18n.F("%d checked before", c.known))
@@ -78,9 +84,89 @@ func (c *checker) damaged(f RemoteEntry, defect string) {
 	c.Tracker.Warn(fmt.Sprintf("%s: %s", f.Name, defect))
 }
 
+// bad tells of videos in the container e that were damaged before they came
+// there, unless they aren't shown in it any more.
+func (c *checker) bad(ctx context.Context, e RemoteEntry, videos []BadVideo) {
+	for _, v := range stillIn(ctx, e, videos, PeekOptions{Password: c.Password, RcloneBin: c.RcloneBin, RcloneFlags: c.RcloneFlags, Once: true}) {
+		c.trouble.Videos = append(c.trouble.Videos, e.Name+" · "+v.String())
+		c.Tracker.Warn(v.String())
+	}
+}
+
+// loose returns the videos among targets, or in those that are folders of this
+// device, and what is left to look for containers in. What is at the second
+// place besides the copies isn't aniCLI's.
+func loose(targets []string, second string) (videos []RemoteEntry, rest []string) {
+	add := func(p string, st os.FileInfo) {
+		if transfer.IsVideoFile(p) {
+			videos = append(videos, RemoteEntry{Name: filepath.Base(p), RemotePath: p, Size: st.Size(), ModTime: st.ModTime()})
+		}
+	}
+	for _, target := range targets {
+		if IsRcloneRemotePath(target) {
+			rest = append(rest, target)
+			continue
+		}
+		if whole, err := filepath.Abs(target); err == nil { // "./Show" is listed as "Show"
+			target = whole
+		}
+		if second != "" && within(second, target) {
+			rest = append(rest, target)
+			continue
+		}
+		if real, err := filepath.EvalSymlinks(target); err == nil { // as Termux has for the phone's folders
+			target = real
+		}
+		st, err := os.Stat(target)
+		if err == nil && !st.IsDir() && transfer.IsVideoFile(target) {
+			add(target, st)
+			continue
+		}
+		rest = append(rest, target)
+		if err != nil || !st.IsDir() {
+			continue
+		}
+		_ = filepath.WalkDir(target, func(p string, d os.DirEntry, err error) error {
+			if err == nil && d.Type().IsRegular() {
+				if st, err := d.Info(); err == nil {
+					add(p, st)
+				}
+			}
+			return nil
+		})
+	}
+	return videos, rest
+}
+
+// video reads a video of this device to its end.
+func (c *checker) video(ctx context.Context, f RemoteEntry, row string) (v transfer.VideoLook, err error) {
+	file, err := os.Open(f.RemotePath)
+	if err != nil {
+		return v, err
+	}
+	defer file.Close()
+	in := &failing{r: ctxReader{ctx, io.TeeReader(file, &rowProgress{t: c.Tracker, name: row, size: f.Size})}}
+	v = transfer.LookThrough(in)
+	return v, in.err
+}
+
+// ctxReader ends with ctx.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r ctxReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.r.Read(p)
+}
+
 func (c *checker) run(ctx context.Context, targets []string) error {
 	t := c.Tracker
-	if c.Password == "" {
+	videos, targets := loose(targets, cleanPlace(c.Second))
+	if c.Password == "" && len(targets) > 0 {
 		return i18n.Error("without the containers' password nothing can be checked")
 	}
 	t.SetStage(transfer.StageScanning, i18n.T("Looking for what to check…"))
@@ -90,7 +176,7 @@ func (c *checker) run(ctx context.Context, targets []string) error {
 		}
 	}
 	var files []RemoteEntry
-	before, seen := CheckedFiles(), make(map[string]bool)
+	before, of := CheckedFiles(), make(map[string]RemoteEntry) // the containers of files, by their paths
 	for _, d := range find(ctx, targets, c.DeleteOptions, toCheck, false) {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -100,22 +186,26 @@ func (c *checker) run(ctx context.Context, targets []string) error {
 			continue
 		}
 		for _, e := range ContainersOf(d) {
+			var videos []BadVideo // told before
 			for _, f := range filesOf(e) {
-				if seen[f.RemotePath] {
+				if _, seen := of[f.RemotePath]; seen {
 					continue
 				}
-				seen[f.RemotePath] = true
+				of[f.RemotePath] = e
 				was, ok := before(f)
+				ok = ok && (was.Looked || was.Defect != "")
 				done := ok && !c.Since.IsZero() && was.At.After(c.Since)
 				switch {
 				case done && was.Defect != "" && was.At.After(c.Tried):
 					c.damaged(f, was.Defect)
 				case ok && was.Defect == "" && (done || !c.Again):
 					c.known++
+					videos = append(videos, was.Videos...)
 				default:
 					files = append(files, f)
 				}
 			}
+			c.bad(ctx, e, videos)
 		}
 	}
 	slices.SortStableFunc(files, func(a, b RemoteEntry) int { // so that all have their turn, even if this never gets to the end
@@ -123,6 +213,8 @@ func (c *checker) run(ctx context.Context, targets []string) error {
 		y, _ := before(b)
 		return x.At.Compare(y.At)
 	})
+	files = append(videos, files...)
+	folders := make(map[string][]looked) // of the videos
 	names, sizes, total := make([]string, len(files)), make([]int64, len(files)), int64(0)
 	rows := make(map[string]bool)
 	for i, f := range files {
@@ -143,7 +235,31 @@ func (c *checker) run(ctx context.Context, targets []string) error {
 			what = i18n.F("Checking %d of %d: %s", i+1, len(files), f.Name)
 		}
 		t.SetStage(transfer.StageRunning, what)
-		found, err := c.file(ctx, f, names[i])
+		var found Finding
+		var err error
+		if i < len(videos) {
+			var v transfer.VideoLook
+			if v, err = c.video(ctx, f, names[i]); err == nil {
+				dir := filepath.Dir(f.RemotePath)
+				folders[dir] = append(folders[dir], looked{f.RemotePath, f.Size, v})
+				switch wrong := v.Wrong(); {
+				case !v.Known:
+					t.UpdateFile(names[i], f.Size, f.Size, "skipped", i18n.T("only MKV and WebM can be looked through"))
+				case wrong != "":
+					t.UpdateFile(names[i], -1, 0, "error", wrong)
+				default:
+					t.UpdateFile(names[i], f.Size, f.Size, "ok", "")
+				}
+				failed = 0
+				t.IncDoneFiles()
+				if v.Known {
+					c.videos++
+				}
+				continue
+			}
+		} else {
+			found, err = c.file(ctx, f, names[i])
+		}
 		switch {
 		case ctx.Err() != nil:
 			return ctx.Err()
@@ -164,12 +280,18 @@ func (c *checker) run(ctx context.Context, targets []string) error {
 		default:
 			t.UpdateFile(names[i], f.Size, f.Size, "ok", "")
 			c.whole++
+			c.bad(ctx, of[f.RemotePath], found.Videos)
 		}
 		failed = 0
 		t.IncDoneFiles()
 		if err := noteChecked(f, found); err != nil {
 			t.Warn(err.Error())
 		}
+	}
+	for _, v := range badVideos(folders) {
+		c.trouble.Videos = append(c.trouble.Videos, v.String())
+		t.Warn(v.String())
+		c.videos--
 	}
 	if c.trouble.any() {
 		c.trouble.Did = c.did()
