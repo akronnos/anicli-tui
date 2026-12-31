@@ -727,6 +727,10 @@ func TestMuxWindowPreset(t *testing.T) {
 	if got, want := m.mux.review.chosen()[0].Tracks(), "video H.264 36p · audio jpn FLAC (of the video) · subtitle por SRT"; got != want {
 		t.Errorf("tracks = %q, want %q", got, want)
 	}
+	// That there is no dub is said once, and is nothing to look into.
+	if view := flat(m); strings.Count(view, "no audio in por to add: the video's own stays") != 1 || strings.Contains(view, "⚠") || strings.Contains(view, "has no audio") {
+		t.Errorf("without a dub:\n%s", screen(m))
+	}
 	if m.mux.review.rows[0].name != "Frieren/[Me] Frieren - 01.mkv" {
 		t.Errorf("the review does not show the new name:\n%s", screen(m))
 	}
@@ -915,7 +919,7 @@ func TestMuxReviewMeasuresTheSync(t *testing.T) {
 		t.Fatalf("no review: %s\n%s", m.mux.err, screen(m))
 	}
 	one, two, three := v.rows[0], v.rows[1], v.rows[2]
-	if one.off || one.sync != "+0.75 s" || two.off || two.sync != "same as the video, +2.00 s from 00:42 on" || !strings.Contains(strings.Join(two.notes, " "), "at 00:40 it lacks 2.0 s") {
+	if one.off || one.sync != "+0.75 s" || two.off || two.sync != "same as the video, +2.00 s from 00:42 on" || !strings.Contains(strings.Join(two.aside, " "), "at 00:40 it lacks 2.0 s") || len(two.notes) > 0 {
 		t.Fatalf("rows: %+v\n%+v", one, two)
 	}
 	if !three.off || !strings.Contains(strings.Join(three.notes, " "), "they were cut differently") {

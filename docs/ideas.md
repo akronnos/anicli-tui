@@ -210,3 +210,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **151** merges of releases named with dots get names like the others (`[Me] Dr. Stone - S01E01 (1080p …)`)
 - **154** renaming never replaces what is there, on a remote or on the disk, and tells how to put one container into another
 - **157** a merge doesn't take what a damaged copy in a torrent sends: tracks no longer go missing at the check (`has no audio track`, for a file that has one), nor does wrong data get into the merged file
+- **160** the check of a merge keeps its `⚠` for what may be wrong: a dub that nobody has is one grey line above the list, and a merged file that would go without the original audio says so

@@ -922,6 +922,7 @@ type muxRow struct {
 	tracks string
 	sync   string // delays measured from the audio
 	notes  []string
+	aside  []string              // what is only good to know
 	exists bool                  // already saved by an earlier merge
 	old    []crypto.TarEntryMeta // what it takes the place of in the container
 	off    bool                  // unmarked by the user, or left out for a different cut
@@ -951,11 +952,18 @@ func (f muxFrom) label() string {
 	return i18n.F("video: %s", "")
 }
 
+// muxLack is what the sources don't have, as told above the episodes.
+type muxLack struct {
+	says string
+	some bool // others have it, which makes it a warning
+}
+
 type muxPlanView struct {
 	rows     []muxRow
 	tracks   [2][]mux.TrackGroup // by transfer.MuxTrackKind
 	target   string              // folder or container the result goes to
 	warnings []string
+	lacks    []muxLack
 
 	// Of the container that is already on the remote, if any.
 	uploadedTo string                             // UploadTarget when it was looked for
@@ -1088,14 +1096,24 @@ func (v *muxPlanView) setRows(plan *mux.Plan, req muxRequest) {
 	for kind := range v.tracks {
 		v.tracks[kind] = plan.TrackGroups(transfer.MuxTrackKind(kind))
 	}
+	some := make(map[int]bool) // the episodes that lack what others have
+	for _, l := range plan.Lacks() {
+		v.lacks = append(v.lacks, muxLack{l.Tell(plan.Episodes(l.Jobs)), !l.Everywhere()})
+		for _, i := range l.Jobs {
+			some[i] = some[i] || !l.Everywhere()
+		}
+	}
 	for i, p := range plan.Pairs() {
 		j := plan.Jobs[i]
-		r := muxRow{job: j, id: j.ID(), file: p.Video, unread: !j.Checked(), missed: j.Missed(), byHand: plan.ByHand(j.ID()), name: p.Rel, ep: p.Episode, tracks: j.Tracks(), sync: j.Sync(), notes: j.Notes(), off: isOff(j), from: []muxFrom{{muxVideo, p.Video}}}
+		r := muxRow{job: j, id: j.ID(), file: p.Video, unread: !j.Checked(), missed: j.Missed(), byHand: plan.ByHand(j.ID()), name: p.Rel, ep: p.Episode, tracks: j.Tracks(), sync: j.Sync(), notes: j.Notes(), aside: j.Remarks(), off: isOff(j), from: []muxFrom{{muxVideo, p.Video}}}
 		for _, a := range p.Audio {
 			r.from = append(r.from, muxFrom{muxAudio, a})
 		}
 		for _, sub := range p.Subs {
 			r.from = append(r.from, muxFrom{muxSubs, sub})
+		}
+		if some[i] {
+			r.aside = append(j.Lacks(), r.aside...)
 		}
 		if j.Err != nil {
 			r.reason = j.Err.Error()
@@ -2177,6 +2195,13 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 	for _, warn := range v.warnings {
 		lines = append(lines, wrapped(styleAmber, "⚠ "+warn, innerW, 6)...)
 	}
+	for _, l := range v.lacks {
+		if l.some {
+			lines = append(lines, wrapped(styleAmber, "⚠ "+l.says, innerW, 6)...)
+		} else {
+			lines = append(lines, wrapped(styleMuted, "· "+l.says, innerW, 6)...)
+		}
+	}
 	unread := v.unread()
 	if unread > 0 {
 		lines = append(lines, wrapped(styleAmber, "? "+i18n.N(unread, "matched by hand: Enter checks it", "matched by hand: Enter checks them"), innerW, 0)...)
@@ -2303,6 +2328,11 @@ func (m *Model) viewMuxReview(w, h, boxW, innerW int) string {
 		}
 		for _, n := range r.notes {
 			block(styleAmber, "⚠", prose(n, 8))
+		}
+		if r.reason == "" { // which says it already
+			for _, n := range r.aside {
+				block(styleRowFocusedMuted, "·", prose(n, 8))
+			}
 		}
 		if r.exists {
 			what := i18n.T("exists already: will be skipped")

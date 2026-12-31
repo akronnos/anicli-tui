@@ -251,9 +251,9 @@ func (b *specBuilder) checkSync(kind transfer.MuxTrackKind, f *file) (held bool)
 	case !m.res.Measured():
 		j.note(i18n.F("couldn't measure the sync of %s: its audio didn't match the video's anywhere. It goes in without a delay", name))
 	case len(m.parts) > 0:
-		j.note(m.describeParts(name))
+		j.remark(m.describeParts(name))
 		if kind == transfer.MuxAudio && slices.ContainsFunc(m.parts, func(p transfer.MuxPart) bool { return p.Video }) {
-			j.note(i18n.T("the video's own audio plays where the source has nothing"))
+			j.remark(i18n.T("the video's own audio plays where the source has nothing"))
 		}
 		return true
 	case m.res.Change != nil:

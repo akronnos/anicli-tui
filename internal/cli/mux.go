@@ -517,10 +517,24 @@ func printMuxTracks(w io.Writer, plan *mux.Plan) {
 		}
 		fmt.Fprintf(w, "%3d. %s\n", i+1, path.Base(j.Rel))
 	}
+	for _, l := range plan.Lacks() {
+		numbers := make([]int, len(l.Jobs))
+		for i, at := range l.Jobs {
+			numbers[i] = at + 1
+		}
+		if l.Everywhere() {
+			i18n.Fprintf(w, "Note: %s\n", l.Tell(""))
+		} else {
+			i18n.Fprintf(w, "Warning: %s\n", l.Tell(formatRanges(numbers)))
+		}
+	}
 	for i, j := range plan.Jobs {
 		if j.Err != nil {
 			i18n.Fprintf(w, "Error (%d): %v\n", i+1, j.Err)
 			continue
+		}
+		for _, n := range j.Remarks() {
+			i18n.Fprintf(w, "Note (%d): %s\n", i+1, n)
 		}
 		for _, n := range j.Notes() {
 			i18n.Fprintf(w, "Warning (%d): %s\n", i+1, n)

@@ -94,7 +94,7 @@ type foundTrack struct {
 	kind   transfer.MuxTrackKind
 	from   *file
 	id     TrackID
-	note   string // to show when the track is taken
+	remark string // to show when the track is taken
 	sole   bool   // nothing tells its language, but it is all the file has
 	synced bool   // its delay was measured from the audio
 }
@@ -138,7 +138,7 @@ func (j *Job) found(kind transfer.MuxTrackKind, src TrackSource) []foundTrack {
 					ft.lang, ft.relabel = langs[0], true
 				}
 				if !f.standalone {
-					ft.note = i18n.F("the only track of %s doesn't say its language; used as %s", f.name(), strings.Join(langs, "/"))
+					ft.remark = i18n.F("the only track of %s doesn't say its language; used as %s", f.name(), strings.Join(langs, "/"))
 				}
 			}
 			ft.id = TrackID{Source: f.src, Lang: ft.lang, Title: ft.title, Forced: ft.forced}
@@ -180,11 +180,15 @@ func (j *Job) pick(kind transfer.MuxTrackKind, all []foundTrack, src TrackSource
 			missing = missingLang(f.file, kind, langs, have)
 		}
 	}
-	if len(out) == 0 && (external || len(langs) > 0) {
-		if !src.Optional {
-			return nil, missing
-		}
-		j.note(missing.Error())
+	lacks := len(out) == 0 && (external || len(langs) > 0)
+	switch {
+	case !lacks:
+	case !src.Optional:
+		return nil, missing
+	case external:
+		j.lacks = append(j.lacks, lack{kind: kind, langs: strings.Join(langs, "/"), why: missing.Error()})
+	default: // it is the video that hasn't what was to stay
+		j.note(wontHave(missing, kind, langs))
 	}
 	if len(langs) > 0 {
 		slices.SortStableFunc(out, func(a, b foundTrack) int {
@@ -192,10 +196,15 @@ func (j *Job) pick(kind transfer.MuxTrackKind, all []foundTrack, src TrackSource
 		})
 	}
 	if external && src.Keep {
-		out = append(out, j.keep(kind, all, src.keepLangs())...)
+		out = append(out, j.keep(kind, all, src.keepLangs(), out)...)
 	}
 	if len(out) == 0 { // an Optional source without them: better the video's than none
-		out = j.keep(kind, all, nil)
+		if out = j.keep(kind, all, nil, nil); len(out) == 0 && lacks {
+			j.note(wontHave(missing, kind, nil))
+			if external {
+				j.lacks[len(j.lacks)-1].none = true
+			}
+		}
 	}
 	if d := normLang(src.Default); d != "" {
 		slices.SortStableFunc(out, func(a, b foundTrack) int { return notLang(a, d) - notLang(b, d) })
@@ -210,8 +219,9 @@ func notLang(t foundTrack, lang string) int {
 	return 1
 }
 
-// keep returns the video's own tracks in langs, or all of them.
-func (j *Job) keep(kind transfer.MuxTrackKind, all []foundTrack, langs []string) []foundTrack {
+// keep returns the video's own tracks in langs, or all of them, to go next to
+// those of others.
+func (j *Job) keep(kind transfer.MuxTrackKind, all []foundTrack, langs []string, others []foundTrack) []foundTrack {
 	var (
 		out  []foundTrack
 		have []string
@@ -228,7 +238,12 @@ func (j *Job) keep(kind transfer.MuxTrackKind, all []foundTrack, langs []string)
 		}
 	}
 	if len(out) == 0 && len(langs) > 0 {
-		j.note(missingLang(j.pair.video, kind, langs, have).Error())
+		missing := missingLang(j.pair.video, kind, langs, have)
+		if slices.ContainsFunc(others, func(t foundTrack) bool { return slices.Contains(langs, t.lang) }) {
+			j.remark(missing.Error())
+		} else {
+			j.note(wontHave(missing, kind, langs))
+		}
 	}
 	return out
 }
@@ -254,7 +269,8 @@ func (p *Plan) build() {
 }
 
 func (j *Job) build(opts Options, choice Choice) error {
-	j.notes, j.tracks, j.spec, j.cut = slices.Clone(j.pair.notes), nil, transfer.MuxSpec{}, ""
+	j.notes, j.remarks, j.lacks = slices.Clone(j.pair.notes), nil, nil
+	j.tracks, j.spec, j.cut = nil, transfer.MuxSpec{}, ""
 	for _, f := range j.pair.guessed {
 		if m, ok := j.synced[f]; ok && m.err == nil {
 			continue
@@ -275,7 +291,14 @@ func (j *Job) build(opts Options, choice Choice) error {
 		return err
 	}
 	if choice == (Choice{}) && !slices.ContainsFunc(j.tracks, func(t foundTrack) bool { return t.id.Source > 0 }) {
-		return i18n.Errorf("the sources have nothing of what was asked for: %s", strings.Join(j.notes, "; "))
+		why := j.Lacks()
+		for _, n := range j.notes {
+			if !slices.ContainsFunc(why, func(l string) bool { return strings.HasPrefix(n, l) }) {
+				why = append(why, n)
+			}
+		}
+		j.notes = nil // there will be no merged file for them to be about
+		return i18n.Errorf("the sources have nothing of what was asked for: %s", strings.Join(why, "; "))
 	}
 	j.spec = b.spec
 	return nil
@@ -356,7 +379,7 @@ func (b *specBuilder) add(kind transfer.MuxTrackKind, src TrackSource, chosen *k
 		delay, parts, synced := j.syncDelay(t, src)
 		in := b.input(t.from, delay, parts)
 		t.synced = synced
-		j.note(t.note)
+		j.remark(t.remark)
 		if t.id.Source > 0 && !compared[t.from] {
 			compared[t.from] = true
 			if !b.checkSync(kind, t.from) {

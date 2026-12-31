@@ -143,10 +143,12 @@ type Job struct {
 	former [formerNames]string // the other paths that an earlier merge may have given it
 	pair   pair
 	reading
-	spec   transfer.MuxSpec
-	tracks []foundTrack // the output's, in order
-	notes  []string
-	cut    string // why no single delay puts a source in step
+	spec    transfer.MuxSpec
+	tracks  []foundTrack // the output's, in order
+	notes   []string
+	remarks []string
+	lacks   []lack
+	cut     string // why no single delay puts a source in step
 
 	languages int // how many the audio has
 }
@@ -165,8 +167,19 @@ func (j *Job) note(n string) {
 	}
 }
 
-// Notes lists what deserves a look before trusting the result.
+func (j *Job) remark(n string) {
+	if n != "" && !slices.Contains(j.remarks, n) {
+		j.remarks = append(j.remarks, n)
+	}
+}
+
+// Notes lists what deserves a look before trusting the result. What would be
+// said of nearly every merge isn't among it, or nobody would read the rest: that
+// goes into Remarks and Plan.Lacks.
 func (j *Job) Notes() []string { return j.notes }
+
+// Remarks tells how the merge gets by, where nothing is wrong with that.
+func (j *Job) Remarks() []string { return j.remarks }
 
 // files returns the distinct sources of the job.
 func (j *Job) files() []*file {
@@ -237,8 +250,9 @@ func Prepare(ctx context.Context, opts Options) (_ *Plan, err error) {
 		}
 	}
 	opened := make(map[string][]*file) // a source used twice is opened once
-	open := func(targets []string, role, wants string, optional bool, keep func(name string) bool) ([]*file, error) {
-		var out []*file
+	// open returns the files of targets that a role can use. Those of an optional
+	// one may have none, and nothing tells why.
+	open := func(targets []string, role, wants string, optional bool, keep func(name string) bool) (out []*file, nothing []string, err error) {
 		for _, raw := range targets {
 			src, _, _ := paths.TargetSourceOnly(raw)
 			key, group := player.SharedSource(raw), []string{raw}
@@ -250,7 +264,7 @@ func Prepare(ctx context.Context, opts Options) (_ *Plan, err error) {
 			files, ok := opened[key]
 			if !ok {
 				if files, err = p.open(ctx, group, res); err != nil {
-					return nil, fmt.Errorf("%s (%s): %w", role, src, err)
+					return nil, nil, fmt.Errorf("%s (%s): %w", role, src, err)
 				}
 				opened[key] = files
 			}
@@ -266,17 +280,17 @@ func Prepare(ctx context.Context, opts Options) (_ *Plan, err error) {
 			if !found {
 				err := i18n.Errorf("source of %s: there is no %s in %s", role, wants, src)
 				if !optional {
-					return nil, err
+					return nil, nil, err
 				}
-				p.Warnings = append(p.Warnings, err.Error())
+				nothing = append(nothing, err.Error())
 			}
 		}
-		return out, nil
+		return out, nothing, nil
 	}
 
 	var videos []*file
 	for _, raw := range opts.Video {
-		files, err := open([]string{raw}, i18n.T("video"), i18n.T("no video"), false, player.IsVideo)
+		files, _, err := open([]string{raw}, i18n.T("video"), i18n.T("no video"), false, player.IsVideo)
 		if err != nil {
 			return nil, err
 		}
@@ -285,19 +299,27 @@ func Prepare(ctx context.Context, opts Options) (_ *Plan, err error) {
 		p.place(files, paths.ParseTarget(raw))
 		videos = append(videos, files...)
 	}
+	var none []string
 	sources := func(kind transfer.MuxTrackKind, src TrackSource, wants string, keep func(string) bool) (role, error) {
 		r := role{name: kindName(kind), optional: src.Optional}
+		var nothing []string
 		for _, group := range Sources(src.Targets) {
-			files, err := open(group, r.name, wants, src.Optional, keep)
+			files, none, err := open(group, r.name, wants, src.Optional, keep)
 			if err != nil {
 				return r, err
 			}
+			nothing = append(nothing, none...)
 			if kind == transfer.MuxAudio {
 				files = videosFirst(files)
 			}
 			label := sourceLabel(group, files)
 			r.sources = append(r.sources, source{label, files})
 			p.labels[kind] = append(p.labels[kind], label)
+		}
+		if len(r.files()) > 0 {
+			p.Warnings = append(p.Warnings, nothing...)
+		} else { // which Lacks tells, if there is something of the other kind
+			none = append(none, nothing...)
 		}
 		return r, nil
 	}
@@ -311,7 +333,7 @@ func Prepare(ctx context.Context, opts Options) (_ *Plan, err error) {
 	}
 
 	if len(audio.files())+len(subs.files()) == 0 {
-		return nil, errors.New(strings.Join(p.Warnings, "; "))
+		return nil, errors.New(strings.Join(none, "; "))
 	}
 
 	p.videos, p.audio, p.subs = videos, audio, subs

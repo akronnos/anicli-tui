@@ -172,8 +172,20 @@ func narrowScreens(t *testing.T) []narrowScreen {
 				from:   []muxFrom{{muxVideo, "[BD] Bakemonogatari - 01.mkv"}, {muxAudio, "[gg]_Bakemonogatari_-_01_[CC0CF5D2].mkv"}},
 				tracks: "video HEVC 1080p · audio por AAC → Opus · audio jpn Opus (of the video)",
 				sync:   i18n.T("same as the video") + ", " + i18n.F("%s from %s on", "+90.04 s", "04:16") + ", " + i18n.F("%s from %s on", "+83.04 s", "15:00"),
-				notes: []string{i18n.F("%s was cut differently, and is put in step part by part: %s", "[gg]_Bakemonogatari_-_01_[CC0CF5D2].mkv", i18n.F("at %s it lacks %s", "02:46", "1 min 30 s")+"; "+i18n.F("at %s it has %s more, which are cut out", "15:00", "7.0 s")),
+				aside: []string{i18n.F("%s was cut differently, and is put in step part by part: %s", "[gg]_Bakemonogatari_-_01_[CC0CF5D2].mkv", i18n.F("at %s it lacks %s", "02:46", "1 min 30 s")+"; "+i18n.F("at %s it has %s more, which are cut out", "15:00", "7.0 s")),
 					i18n.T("the video's own audio plays where the source has nothing")},
+			}}}
+		}},
+		{"mux review, what is lacking", func(m *Model) {
+			m.openMux(ModalNone, []string{anime}, false)
+			m.mux.phase = muxReview
+			dub := i18n.F("%d of %d episodes have %s to add. Missing in: %s", 22, 24, i18n.F("%s in %s", i18n.T("audio"), "por/eng"), "S01E05, S01E09–S01E12, S01E17–S01E24")
+			m.mux.review = muxPlanView{target: "/home/x/Animes", lacks: []muxLack{{dub, true}, {i18n.F("no %s to add: the video's own stays", i18n.T("subtitles")), false}}, rows: []muxRow{{
+				job: &mux.Job{}, name: "K/[Me] Kage no Jitsuryokusha ni Naritakute! - 05 [CRC32].mkv", ep: "S01E05", off: true,
+				from:   []muxFrom{{muxVideo, "[BD] Kage - 05.mkv"}, {muxAudio, "[TV] Kage - 05.mkv"}},
+				tracks: "video HEVC 1080p · audio jpn Opus (of the video)",
+				notes:  []string{i18n.F("%v. The merged file won't have %s", i18n.Errorf("%s has no %s track", "[BD] Kage no Jitsuryokusha ni Naritakute! - 05 [1080p][HEVC][10bit][FLAC][63AB320D].mkv", i18n.T("audio")), i18n.F("%s in %s", i18n.T("audio"), "jpn"))},
+				aside:  []string{i18n.F("%s has no %s in %s (it has: %s)", "[TV] Kage no Jitsuryokusha ni Naritakute! - 05 (1080p).mkv", i18n.T("audio"), "por/eng", "jpn")},
 			}}}
 		}},
 		{"mux review, left out", func(m *Model) {

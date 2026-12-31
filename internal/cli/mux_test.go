@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -114,6 +115,65 @@ func TestMuxPresetsCommands(t *testing.T) {
 		if _, err := anicli(args...); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("anicli mux %q: %v, want %q", args, err, want)
 		}
+	}
+}
+
+// A dub that no episode has is a note for all of them. If only some lack it, that
+// is a warning, also a single one. The rest is about one episode.
+func TestMuxTellsWhatIsWrongFromWhatIsMissing(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg isn't available")
+	}
+	t.Setenv("ANICLI_CONFIG_DIR", t.TempDir())
+	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
+	dir := t.TempDir()
+	episode := func(folder string, n int, lang string) {
+		p := filepath.Join(dir, folder, "Show", fmt.Sprintf("Show - 0%d.mkv", n))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x36:r=5:d=1", "-f", "lavfi", "-i", "sine=d=1", "-i", filepath.Join(dir, "s.srt"),
+			"-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "flac", "-metadata:s:s:0", "language=por"}
+		if lang != "" {
+			args = append(args, "-metadata:s:a:0", "language="+lang)
+		}
+		if out, err := exec.Command("ffmpeg", append(args, p)...).CombinedOutput(); err != nil {
+			t.Fatalf("ffmpeg: %v\n%s", err, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "s.srt"), []byte("1\n00:00:00,100 --> 00:00:00,900\nOi\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for n := 1; n <= 3; n++ {
+		episode("bd", n, map[bool]string{true: "eng", false: "jpn"}[n == 3])
+		episode("raw", n, "jpn")
+		episode("dub", n, map[bool]string{true: "por", false: "jpn"}[n == 1])
+	}
+	said := func(other string) (out []string) {
+		var err error
+		all := printed(t, func() {
+			root := NewRootCmd(nil)
+			root.SetArgs([]string{"mux", "download", "--preset", "dual", "--video", "local:" + filepath.Join(dir, "bd"), "--subs", "local:" + filepath.Join(dir, other), "--audio-delay", "0", "--subs-delay", "0", "--dry-run", "--no-covers"})
+			root.SetOut(&strings.Builder{})
+			root.SetErr(&strings.Builder{})
+			err = root.Execute()
+		})
+		if err != nil {
+			t.Fatalf("%v\n%s", err, all)
+		}
+		for l := range strings.Lines(all) {
+			if strings.HasPrefix(l, "Note") || strings.HasPrefix(l, "Warning") {
+				out = append(out, strings.TrimSpace(l))
+			}
+		}
+		return out
+	}
+	lost := "Warning (3): Show - 03.mkv has no audio in jpn (it has: eng). The merged file won't have audio in jpn"
+	if got := said("raw"); !slices.Equal(got, []string{"Note: no audio in por to add: the video's own stays", lost}) {
+		t.Errorf("without a dub: %q", got)
+	}
+	if got := said("dub"); !slices.Equal(got, []string{"Warning: 1 of 3 episodes have audio in por to add. Missing in: 2–3", lost}) {
+		t.Errorf("with one in the first episode: %q", got)
 	}
 }
 

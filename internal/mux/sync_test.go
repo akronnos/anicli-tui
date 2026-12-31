@@ -73,7 +73,7 @@ func TestSyncFromTheAudio(t *testing.T) {
 	if two.Err != nil || two.DifferentCut() != "" || two.Sync() != "+1.00 s from 00:01 on, +3.00 s from 00:42 on" || !strings.Contains(two.Tracks(), "audio por “Dub” AAC → Opus") {
 		t.Errorf("episode 2: err %v, cut %q, sync %q, tracks %q", two.Err, two.DifferentCut(), two.Sync(), two.Tracks())
 	}
-	if n := two.Notes(); len(n) != 2 || n[0] != "[TV] Show - 02.mkv was cut differently, and is put in step part by part: at 00:00 it lacks 1.0 s; at 00:40 it lacks 2.0 s" || n[1] != "the video's own audio plays where the source has nothing" {
+	if n := two.Remarks(); len(two.Notes()) != 0 || len(n) != 2 || n[0] != "[TV] Show - 02.mkv was cut differently, and is put in step part by part: at 00:00 it lacks 1.0 s; at 00:40 it lacks 2.0 s" || n[1] != "the video's own audio plays where the source has nothing" {
 		t.Errorf("episode 2 notes %q", n)
 	}
 	for _, tr := range two.spec.Tracks {
@@ -87,8 +87,8 @@ func TestSyncFromTheAudio(t *testing.T) {
 		Subs:  TrackSource{Targets: []string{paths.FormatLocalTarget(filepath.Join(dubs, "[TV] Show - 02.mkv"))}},
 		Sync:  true,
 	})
-	if j := alone.Jobs[0]; j.Err != nil || len(j.Notes()) != 1 || !strings.Contains(j.Notes()[0], "part by part") {
-		t.Errorf("subtitles alone: %v, notes %q", j.Err, j.Notes())
+	if j := alone.Jobs[0]; j.Err != nil || len(j.Notes()) != 0 || len(j.Remarks()) != 1 || !strings.Contains(j.Remarks()[0], "part by part") {
+		t.Errorf("subtitles alone: %v, notes %q, remarks %q", j.Err, j.Notes(), j.Remarks())
 	}
 
 	// The merged file plays the dub and its subtitle 0.75 s later.

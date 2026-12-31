@@ -66,9 +66,15 @@ func TestDualPreset(t *testing.T) {
 		if j := p.Jobs[i]; j.Err != nil || j.Tracks() != "video H.264 90p · "+want {
 			t.Errorf("episode %d: %v\n%s\nwant\n%s", i+1, j.Err, j.Tracks(), want)
 		}
-		if n := strings.Join(p.Jobs[i].Notes(), "; "); (n == "") != (i == 0) || i > 0 && !strings.Contains(n, "por") {
-			t.Errorf("episode %d: notes %q", i+1, n)
+		if n := strings.Join(p.Jobs[i].Lacks(), "; "); (n == "") != (i == 0) || i > 0 && !strings.Contains(n, "has no audio in por") {
+			t.Errorf("episode %d: lacks %q", i+1, n)
 		}
+		if n := append(p.Jobs[i].Notes(), p.Jobs[i].Remarks()...); len(n) > 0 {
+			t.Errorf("episode %d: there is nothing wrong with it, and it says %q", i+1, n)
+		}
+	}
+	if says := lacks(p); !slices.Equal(says, []string{"⚠ 1 of 4 episodes have audio in por to add. Missing in: E02–E04", "⚠ 3 of 4 episodes have subtitles to add. Missing in: E04"}) {
+		t.Errorf("of all episodes: %q", says)
 	}
 	if err := p.Jobs[3].Err; err == nil || !strings.Contains(err.Error(), "have nothing of what was asked for") {
 		t.Errorf("a source with nothing to take: %v", err)
@@ -106,8 +112,74 @@ func TestDualPreset(t *testing.T) {
 		t.Errorf("with por by default: %s", p.Jobs[0].Tracks())
 	}
 	// None of the video's own in that language: said, and the rest goes on.
-	if audio.KeepLangs = []string{"fra"}; p.Retrack(audio, subs) != nil || strings.Contains(p.Jobs[0].Tracks(), "áudio jpn") || !strings.Contains(strings.Join(p.Jobs[0].Notes(), ";"), "fre") {
+	if audio.KeepLangs = []string{"fra"}; p.Retrack(audio, subs) != nil || strings.Contains(p.Jobs[0].Tracks(), "áudio jpn") || !strings.HasSuffix(strings.Join(p.Jobs[0].Notes(), ";"), "Show - 01.mkv has no audio in fre (it has: eng, jpn). The merged file won't have audio in fre") {
 		t.Errorf("keeping fra: %s, %q", p.Jobs[0].Tracks(), p.Jobs[0].Notes())
+	}
+}
+
+// lacks is what a check says above all episodes of what the sources don't have.
+func lacks(p *Plan) (out []string) {
+	for _, l := range p.Lacks() {
+		mark := "⚠ "
+		if l.Everywhere() {
+			mark = "· "
+		}
+		out = append(out, mark+l.Tell(p.Episodes(l.Jobs)))
+	}
+	return out
+}
+
+// Most anime have no dub, so that nobody has it isn't a warning. That the video
+// doesn't have what was to stay is one: the merged file goes without it.
+func TestWhatIsMissingAndWhatIsWrong(t *testing.T) {
+	dir := t.TempDir()
+	video, other, silent := filepath.Join(dir, "v"), filepath.Join(dir, "o"), filepath.Join(dir, "silent")
+	for _, n := range []string{"Show - 01.mkv", "Show - 02.mkv"} {
+		makeDub(t, filepath.Join(video, n), []string{"jpn"}, "eng/Full")
+		makeDub(t, filepath.Join(other, n), []string{"jpn"}, "por/Completa")
+	}
+	dubbed := filepath.Join(dir, "d", "Show - 01.mkv")
+	makeDub(t, dubbed, []string{"por"}, "por/Completa")
+	write(t, filepath.Join(silent, "Show - 01.mkv"), "")
+	ffmpeg(t, "-i", filepath.Join(video, "Show - 01.mkv"), "-map", "0:v", "-c", "copy", filepath.Join(silent, "Show - 01.mkv"))
+	bare := filepath.Join(dir, "bare", "Show - 01.mkv")
+	write(t, bare, "")
+	ffmpeg(t, "-i", dubbed, "-map", "0:v", "-map", "0:a", "-c", "copy", bare)
+
+	soundOnly := filepath.Join(dir, "sound", "Show - 01.mkv")
+	write(t, soundOnly, "")
+	ffmpeg(t, "-i", filepath.Join(video, "Show - 01.mkv"), "-map", "0:v", "-map", "0:a", "-c", "copy", soundOnly)
+
+	preset, _ := config.Settings{}.FindMuxPreset("dual")
+	check := func(video, other string) *Plan {
+		audio, subs := PresetSources(preset, nil, []string{other})
+		return prepared(t, t.Context(), Options{Video: []string{video}, Audio: audio, Subs: subs, Resolve: player.ResolveOptions{TempDir: t.TempDir()}})
+	}
+	for _, c := range []struct {
+		what, video, other string
+		lacks, notes       []string
+	}{
+		{"no dub anywhere", video, other, []string{"· no audio in por to add: the video's own stays"}, nil},
+		{"nothing to add", video, soundOnly, nil, nil}, // its error says it
+		{"the video without sound", silent, dubbed, nil, []string{"Show - 01.mkv has no audio track. The merged file won't have audio in jpn"}},
+		{"nobody has subtitles", silent, bare, nil,
+			[]string{"Show - 01.mkv has no audio track. The merged file won't have audio in jpn", "Show - 01.mkv has no subtitle track. The merged file won't have subtitles"}},
+	} {
+		p := check(c.video, c.other)
+		if says := lacks(p); !slices.Equal(says, c.lacks) {
+			t.Errorf("%s: lacks %q", c.what, says)
+		}
+		for _, j := range p.Jobs {
+			if c.what == "nothing to add" {
+				if j.Err == nil || strings.Count(j.Err.Error(), "Show - 01.mkv has no subtitle track") != 1 || strings.Contains(j.Err.Error(), "won't have") || len(j.Notes()) > 0 {
+					t.Errorf("%s: %v, notes %q", c.what, j.Err, j.Notes())
+				}
+				continue
+			}
+			if j.Err != nil || !slices.Equal(j.Notes(), c.notes) || len(j.Remarks()) > 0 {
+				t.Errorf("%s: %v, notes %q, remarks %q", c.what, j.Err, j.Notes(), j.Remarks())
+			}
+		}
 	}
 }
 
