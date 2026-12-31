@@ -20,7 +20,7 @@ func inside(idx *archive.ArchiveIndex, gone []crypto.TarEntryMeta, all []Contain
 	videos := func(entries []crypto.TarEntryMeta) (out []File) {
 		for _, e := range entries {
 			if !e.IsDir && transfer.IsVideoFile(e.Path) {
-				out = append(out, File{Path: e.Path, Size: e.Size})
+				out = append(out, File{Path: e.Path, Size: e.Size, Was: e.Was})
 			}
 		}
 		return out
@@ -39,11 +39,15 @@ func inside(idx *archive.ArchiveIndex, gone []crypto.TarEntryMeta, all []Contain
 	for _, c := range all {
 		if c.Target != idx.Target {
 			for _, f := range c.Files {
-				left[f.video()]++
+				for _, v := range f.known() {
+					left[v]++
+				}
 			}
 		}
 	}
-	only := len(slices.DeleteFunc(slices.Clone(going), func(f File) bool { return left[f.video()] > 0 }))
+	only := len(slices.DeleteFunc(slices.Clone(going), func(f File) bool {
+		return slices.ContainsFunc(f.known(), func(v video) bool { return left[v] > 0 })
+	}))
 	switch {
 	case only == 0:
 		return i18n.Pick(len(going), "✓ The backup has this video somewhere else too.", "✓ The backup has these videos somewhere else too."), false

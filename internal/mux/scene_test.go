@@ -143,6 +143,27 @@ func TestMergeGoesOnUnderFormerNames(t *testing.T) {
 	}
 }
 
+// What was renamed in the container is found by the path that it had, unless something
+// has the path that is looked for.
+func TestMergeFindsWhatWasRenamed(t *testing.T) {
+	const at, was = "Show/Season 1/One.mkv", "Show/[Me] Show S01 (1080p x265)/[Me] Show - S01E01 (1080p x265).mkv"
+	const dots = "Show/Show.S01.1080p.x265-Me/Show.S01E01.1080p.x265-Me.mkv"
+	for _, tc := range []struct {
+		there []crypto.TarEntryMeta
+		want  string
+	}{
+		{[]crypto.TarEntryMeta{{Path: at, Was: was}}, at},
+		{[]crypto.TarEntryMeta{{Path: at, Was: dots}}, at},
+		{[]crypto.TarEntryMeta{{Path: at, Was: was}, {Path: dots}}, dots},
+		{[]crypto.TarEntryMeta{{Path: at, Was: was, IsDir: true}, {Path: "Show/Two.mkv"}}, ""},
+	} {
+		j := dottedPlan().Jobs[0]
+		if got := j.UploadedAs(&archive.ArchiveIndex{Entries: tc.there}); got != tc.want {
+			t.Errorf("%+v: found %q, want %q", tc.there, got, tc.want)
+		}
+	}
+}
+
 // What was merged into the folder of its source is no source, called as merges do now
 // or as they did.
 func TestOwnOutputsOfReleasesWithDots(t *testing.T) {

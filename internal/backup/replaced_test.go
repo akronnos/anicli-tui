@@ -20,8 +20,8 @@ func replacedBy(old, now File) mux.Replaced {
 // where that one is "S00E01", and the old files are in others too.
 func upgraded() (cs []Container, rs []mux.Replaced) {
 	const show = "Elfen Lied/"
-	old := append(episodes(show+"Elfen Lied + OVA [Old] [BD 1080p]/Elfen Lied - %02d [Old].mkv", 1, 13), File{show + "Elfen Lied + OVA [Old] [BD 1080p]/Elfen Lied - 10.5 [Old].mkv", 777})
-	now := append(episodes(show+"Elfen.Lied.S01.1080p.BluRay.x265-Me/Elfen.Lied.S01E%02d.1080p.BluRay.x265-Me.mkv", 1, 13), File{show + "Elfen.Lied.S00E01.1080p.BluRay.x265-Me.mkv", 888})
+	old := append(episodes(show+"Elfen Lied + OVA [Old] [BD 1080p]/Elfen Lied - %02d [Old].mkv", 1, 13), File{Path: show + "Elfen Lied + OVA [Old] [BD 1080p]/Elfen Lied - 10.5 [Old].mkv", Size: 777})
+	now := append(episodes(show+"Elfen.Lied.S01.1080p.BluRay.x265-Me/Elfen.Lied.S01E%02d.1080p.BluRay.x265-Me.mkv", 1, 13), File{Path: show + "Elfen.Lied.S00E01.1080p.BluRay.x265-Me.mkv", Size: 888})
 	for i := range now {
 		now[i].Size += 5000
 		rs = append(rs, replacedBy(old[i], now[i]))
@@ -88,10 +88,23 @@ func TestLeftovers(t *testing.T) {
 		t.Errorf("with both in the container of the merge, left in %s", got)
 	}
 
+	// Those that were merged, or the old ones, may have got other names since.
+	better := func(p string) string { return strings.Replace(p, "Elfen.Lied.S", "[Me] Elfen Lied - S", 1) }
+	for _, i := range []int{0, 1} {
+		since := slices.Clone(cs)
+		since[i] = renamed(cs[i], func(p string) string { return strings.ReplaceAll(better(p), " [Old]", "") })
+		if got := left(since, rs); got != want {
+			t.Errorf("with the files of %s renamed, left in %s", since[i].Name, got)
+		}
+		if f := inventory(t, since).After([]string{old}, nil)[0]; f.Loses() {
+			t.Errorf("with the files of %s renamed: %s", since[i].Name, fates([]Fate{f}))
+		}
+	}
+
 	// One that also has something else that is nowhere else can't just go.
 	for what, f := range map[string]File{
-		"an opening": {"Elfen Lied/Extras/Elfen Lied - NCOP [Old].mkv", 90 << 20},
-		"an episode": {"Elfen Lied/Elfen Lied + OVA [Old] [BD 1080p]/Elfen Lied - 14 [Old].mkv", 1 << 20},
+		"an opening": {Path: "Elfen Lied/Extras/Elfen Lied - NCOP [Old].mkv", Size: 90 << 20},
+		"an episode": {Path: "Elfen Lied/Elfen Lied + OVA [Old] [BD 1080p]/Elfen Lied - 14 [Old].mkv", Size: 1 << 20},
 	} {
 		more := slices.Clone(cs)
 		more[1] = box("Elfen_Lied.tar.enc", cs[1].Files, []File{f})
@@ -119,7 +132,7 @@ func TestLeftovers(t *testing.T) {
 
 // An OVA by itself has no episodes to count.
 func TestAnExtraByItself(t *testing.T) {
-	one := []File{{"X/ova.mkv", 1 << 20}}
+	one := []File{{Path: "X/ova.mkv", Size: 1 << 20}}
 	if s := (&Share{extras: one, Size: 1 << 20}).describe(); s != "1 extra · 1.0 MiB" {
 		t.Error(s)
 	}
@@ -151,10 +164,10 @@ func TestSaysWhatIsLeftBehind(t *testing.T) {
 // What was merged again since still counts, and the notes of several aniCLIs add up.
 func TestReplacedAgain(t *testing.T) {
 	t.Setenv("ANICLI_DATA_DIR", t.TempDir())
-	a, b, c := File{"X/a - 10.5.mkv", 1}, File{"X/b - S00E01.mkv", 2}, File{"X/c - Special.mkv", 3}
+	a, b, c := File{Path: "X/a - 10.5.mkv", Size: 1}, File{Path: "X/b - S00E01.mkv", Size: 2}, File{Path: "X/c - Special.mkv", Size: 3}
 	var all sync.WaitGroup
 	for i := range 20 {
-		all.Go(func() { NoteReplaced([]mux.Replaced{replacedBy(File{fmt.Sprint(i), 1}, c)}) })
+		all.Go(func() { NoteReplaced([]mux.Replaced{replacedBy(File{Path: fmt.Sprint(i), Size: 1}, c)}) })
 	}
 	all.Go(func() { NoteReplaced([]mux.Replaced{replacedBy(a, b)}) })
 	all.Wait()
@@ -167,7 +180,7 @@ func TestReplacedAgain(t *testing.T) {
 	}
 	inv := &Inventory{Containers: []Container{box("New.tar.enc", []File{c})}}
 	anywhere := func(string) bool { return true }
-	if now, in := inv.replacements(anywhere)(File{"elsewhere/A - 10.5.mkv", 1}); now != c.video() || len(in) != 1 {
+	if now, in := inv.replacements(anywhere)(File{Path: "elsewhere/A - 10.5.mkv", Size: 1}); now != c.video() || len(in) != 1 {
 		t.Errorf("in place of the first: %v in %q", now, in)
 	}
 	if _, in := (&Inventory{}).replacements(anywhere)(a); in != nil {

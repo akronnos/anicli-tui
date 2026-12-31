@@ -64,10 +64,7 @@ type doubt struct {
 	inside
 }
 
-const (
-	headSize   = 128 << 10 // where Matroska tells its tracks
-	lookAtOnce = 3         // containers: each may be an rclone
-)
+const lookAtOnce = 3 // containers: each may be an rclone
 
 // worst is m if all that it doesn't tell were for the worse: a small picture,
 // in a codec that needs the most bits.
@@ -172,36 +169,20 @@ func lookInto(ctx context.Context, container string, files []backup.File, opts L
 	for i, f := range files {
 		names[i] = f.Path
 	}
-	var odd []backup.File
-	err := archive.Heads(ctx, container, names, headSize, archive.PeekOptions{Password: opts.Password, RcloneBin: opts.RcloneBin, RcloneFlags: opts.RcloneFlags, Once: true},
-		func(name string, head []byte, err error) {
-			f := files[slices.Index(names, name)]
-			if err != nil {
-				tell(inside{container, f}, header{}, err)
-				return
+	in := archive.RemoteInspectOptions{Password: opts.Password, FFprobeBin: opts.FFmpegBin, RcloneBin: opts.RcloneBin, RcloneFlags: opts.RcloneFlags}
+	err := archive.Headers(ctx, container, names, in,
+		func(info inspect.VideoInfo) bool { _, ok := headerOf(info); return ok },
+		func(name string, info inspect.VideoInfo, err error) {
+			h, ok := headerOf(info)
+			if err == nil && !ok {
+				err = i18n.Errorf("%q doesn't say how its picture is", name)
 			}
-			info, _ := inspect.ParseMKVHeader(head, f.Size)
-			if h, ok := headerOf(info); ok {
-				tell(inside{container, f}, h, nil)
-			} else { // it isn't Matroska, or tells its tracks further on
-				odd = append(odd, f)
-			}
+			tell(inside{container, files[slices.Index(names, name)]}, h, err)
 		})
 	if err != nil {
 		for _, f := range files {
 			tell(inside{container, f}, header{}, err)
 		}
-		return
-	}
-	var idx *archive.ArchiveIndex
-	for _, f := range odd {
-		info, now, err := archive.InspectRemoteEntry(ctx, container, f.Path, archive.RemoteInspectOptions{Password: opts.Password, Index: idx, FFprobeBin: opts.FFmpegBin, RcloneBin: opts.RcloneBin, RcloneFlags: opts.RcloneFlags})
-		idx = now
-		h, ok := headerOf(info)
-		if err == nil && !ok {
-			err = i18n.Errorf("%q doesn't say how its picture is", f.Path)
-		}
-		tell(inside{container, f}, h, err)
 	}
 }
 

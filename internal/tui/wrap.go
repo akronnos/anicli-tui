@@ -24,7 +24,7 @@ func wrapStyled(line string, w int) []string {
 	}
 	plain := []rune(ansi.Strip(line))
 	indent := 0
-	for indent < len(plain) && strings.ContainsRune(" >›»•↳⚠✗✓!?", plain[indent]) {
+	for indent < len(plain) && strings.ContainsRune(" >›»•→↳⚠✗✓!?", plain[indent]) {
 		indent++
 	}
 	if rest := string(plain[indent:]); strings.HasPrefix(rest, "[ ] ") || strings.HasPrefix(rest, "[✓] ") {

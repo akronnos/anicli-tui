@@ -178,6 +178,21 @@ type video struct {
 
 func (f File) video() video { return video{strings.ToLower(path.Base(f.Path)), f.Size} }
 
+// known is f as other containers may have it: a copy that was made before it was
+// renamed has the name that it had.
+func (f File) known() []video {
+	now, was := f.video(), File{Path: f.Was, Size: f.Size}.video()
+	if f.Was == "" || was == now {
+		return []video{now}
+	}
+	return []video{now, was}
+}
+
+// same reports whether f and o are copies of one file.
+func (f File) same(o File) bool {
+	return slices.ContainsFunc(f.known(), func(v video) bool { return slices.Contains(o.known(), v) })
+}
+
 // stem is its name without the extension. The tags stay: they may be all that
 // tells an extra from another.
 func (f File) stem() string {
@@ -196,7 +211,7 @@ func (inv *Inventory) versions() []Versions {
 			}
 			at := slices.IndexFunc(rels, func(r Release) bool {
 				return slices.ContainsFunc(r.files, func(f File) bool {
-					return slices.ContainsFunc(s.files, func(o File) bool { return o.video() == f.video() })
+					return slices.ContainsFunc(s.files, f.same)
 				})
 			})
 			if at < 0 {
@@ -259,7 +274,7 @@ const otherMatters = 50 << 20
 
 type index struct {
 	once sync.Once
-	in   map[video][]string // the containers that have each video
+	in   map[video][]string // the containers that have each video, by all the names it is known by
 }
 
 func (inv *Inventory) videos() map[video][]string {
@@ -267,7 +282,9 @@ func (inv *Inventory) videos() map[video][]string {
 		inv.in = make(map[video][]string)
 		for _, c := range inv.Containers {
 			for _, f := range c.Files {
-				inv.in[f.video()] = append(inv.in[f.video()], c.Target)
+				for _, v := range f.known() {
+					inv.in[v] = append(inv.in[v], c.Target)
+				}
 			}
 		}
 	})
@@ -289,9 +306,11 @@ func (inv *Inventory) After(gone, doubt []string) []Fate {
 	by, in := inv.byTarget(), inv.videos()
 	stays := func(t string) bool { return !slices.Contains(gone, t) && !slices.Contains(doubt, t) }
 	left := func(f File) (ts []string) { // the containers that still have this very file
-		for _, t := range in[f.video()] {
-			if stays(t) {
-				ts = append(ts, t)
+		for _, v := range f.known() {
+			for _, t := range in[v] {
+				if stays(t) && !slices.Contains(ts, t) {
+					ts = append(ts, t)
+				}
 			}
 		}
 		return ts

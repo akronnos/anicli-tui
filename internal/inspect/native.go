@@ -98,6 +98,9 @@ func parseMKVSegment(seg []byte, info *VideoInfo, timecodeScale, durationUnits *
 			parseMKVInfo(body, timecodeScale, durationUnits)
 		case 0x1654AE6B: // Tracks
 			parseMKVTracks(body, info)
+			if !unknown {
+				info.Missing = max(0, size-int64(avail))
+			}
 		case 0x1941A469: // Attachments
 			info.FontCount += countMKVAttachments(body)
 		case 0x1043A770: // Chapters

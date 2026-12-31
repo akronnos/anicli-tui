@@ -209,6 +209,13 @@ func keyScreens(t *testing.T) []keyScreen {
 	}
 	with("container, a folder in focus", func(m *Model) { contents(m, false) })
 	with("container, a file marked", func(m *Model) { contents(m, false); m.peekCur = 2; m.peekSelected["Ano/extra.mkv"] = true })
+	with("container, with a merged file", func(m *Model) {
+		contents(m, false)
+		m.settings.MuxTag = "Me"
+		m.peekIndex.Entries = append(m.peekIndex.Entries, crypto.TarEntryMeta{Path: "Ano/Ano.S03E01.1080p.FLAC.x265-Me.mkv", Size: 1 << 30})
+		m.edit.counted = nil
+		m.rebuildPeekRows()
+	})
 	with("container, filtered to nothing", func(m *Model) { contents(m, false); keys(m, "/", "z", "z", "z", "enter") })
 	with("torrent, a file marked", func(m *Model) { contents(m, true); m.peekCur = 2; m.peekSelected["Ano/extra.mkv"] = true })
 	with("release on a remote, a folder in focus", func(m *Model) { releaseOnScreen(m, "g:Animes/Letra A/Ano") })
@@ -371,7 +378,7 @@ func TestTheListTellsOfEveryKey(t *testing.T) {
 	// Those that only say why there is nothing for them to do aren't told of, nor
 	// what asks for a name to give to nothing, opens an empty window, or does as
 	// another key does.
-	why := []string{"They are the same files", "This source has a single release", "Connect MyAnimeList", "Nothing to update on MAL", "Keep at least 1 target", "Ano.tar.enc is a single file already", "there is nothing to undo", "Choose one of the releases", "Only what is in a .tar.enc"}
+	why := []string{"They are the same files", "This source has a single release", "Connect MyAnimeList", "Nothing to update on MAL", "Keep at least 1 target", "Ano.tar.enc is a single file already", "there is nothing to undo", "Choose one of the releases", "Only what is in a .tar.enc", "merged files are known by your tag"}
 	of := map[string]string{"layout": "W r m", "layout, from a download": "x", "selection of nothing": "F M", "mux, a source": "v a l", "mux, nothing": "v a l", "releases, suggestions": "+", "releases, one": "+"}
 	seen := map[string]bool{}
 	for i, sc := range keyScreens(t) {

@@ -47,6 +47,36 @@ func children(t *testing.T) int {
 	}
 }
 
+// What was renamed in a container is read with the path that it had, which is kept.
+func TestScanKnowsFormerNames(t *testing.T) {
+	if _, err := exec.LookPath("rclone"); err != nil {
+		t.Skip("rclone isn't available")
+	}
+	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
+	t.Setenv("RCLONE_CONFIG_BKONE_TYPE", "alias")
+	t.Setenv("RCLONE_CONFIG_BKONE_REMOTE", t.TempDir())
+	upload(t, "bkone:Animes", "right", "Alpha", "S1/01.mkv", "S1/02.mkv")
+	const target = "bkone:Animes/Letra A/Alpha.tar.enc"
+	idx, err := archive.Peek(t.Context(), target, archive.PeekOptions{Password: "right"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := archive.EditContainer(t.Context(), idx, archive.Edit{Move: []archive.MoveTo{{From: "Alpha/S1/01.mkv", To: "Alpha/S1/One.mkv"}}}, archive.EditOptions{Password: "right"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, refresh := range []bool{true, false} {
+		cs, _, err := Scan(t.Context(), Options{Remote: "bkone:Animes", Password: "right", Refresh: refresh})
+		if err != nil || len(cs) != 1 || len(cs[0].Files) != 2 {
+			t.Fatalf("%+v, %v", cs, err)
+		}
+		for _, f := range cs[0].Files {
+			if want := map[string]string{"Alpha/S1/One.mkv": "Alpha/S1/01.mkv", "Alpha/S1/02.mkv": ""}[f.Path]; f.Was != want {
+				t.Errorf("%s was %q, not %q", f.Path, f.Was, want)
+			}
+		}
+	}
+}
+
 func TestScan(t *testing.T) {
 	if _, err := exec.LookPath("rclone"); err != nil {
 		t.Skip("rclone isn't available")

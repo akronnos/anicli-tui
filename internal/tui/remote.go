@@ -304,6 +304,7 @@ func (m *Model) startRemotePeek(password string) tea.Cmd {
 func (m *Model) rebuildPeekRows() {
 	defer m.findPeekAlbums()
 	defer m.markAlike()
+	m.countMerged()
 	m.peekRows, m.peekWas = nil, nil
 	if m.peekIndex == nil {
 		return
@@ -959,6 +960,17 @@ func (m *Model) handleRemoteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// leavePeek closes the window with the contents, and stops what is read for it.
+func (m *Model) leavePeek() {
+	if m.peekCancel != nil {
+		m.peekCancel()
+		m.peekCancel = nil
+	}
+	m.peekLoading = false
+	m.stopRightNames()
+	m.goBack()
+}
+
 func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 
@@ -1017,14 +1029,10 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.modal = ModalNone
 		return m, nil
 	case "q":
-		if m.peekCancel != nil {
-			m.peekCancel()
-			m.peekCancel = nil
-		}
-		m.peekLoading = false
-		m.goBack()
+		m.leavePeek()
 		return m, nil
 	case "t":
+		m.stopRightNames()
 		m.modal = ModalNone
 		m.tab = TabTransfers
 		return m, nil
@@ -1099,6 +1107,8 @@ func (m *Model) handleRemotePeekModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.openPeekMove()
 	case "x":
 		m.deleteInPeek()
+	case "N":
+		return m, m.findRightNames()
 	case "Z":
 		m.undoInPeek()
 	case "J":
@@ -1314,6 +1324,9 @@ func (m *Model) peekKeys() [][2]string {
 		if some {
 			add("m", i18n.T("moves or renames what is marked, or in focus"))
 			add("x", i18n.T("deletes what is marked, or in focus"))
+		}
+		if m.edit.merged > 0 {
+			add("N", i18n.T("gives merged files the names of today"))
 		}
 		if m.peekIndex.Changes() > 0 {
 			add("Z", i18n.T("undoes the last change"))

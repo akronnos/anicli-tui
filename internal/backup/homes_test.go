@@ -13,7 +13,7 @@ func TestHomesAmong(t *testing.T) {
 		return catalog.Entry{ID: id, Name: name, Path: "worldsub:Animes/Letra H", Title: name}
 	}
 	known := append(boxes(),
-		box("Mixed.tar.enc", episodes("Death Note/Death Note - %02d.mkv", 1, 5), []File{{"Tenki no Ko/Tenki no Ko [BD 720p].mkv", 9}}),
+		box("Mixed.tar.enc", episodes("Death Note/Death Note - %02d.mkv", 1, 5), []File{{Path: "Tenki no Ko/Tenki no Ko [BD 720p].mkv", Size: 9}}),
 		box("DN.tar.enc", episodes("Death Note/Death Note - %02d.mkv", 1, 3)),
 		box("DN_all.tar.enc", episodes("Death Note/Death Note - %02d.mkv", 1, 37)),
 		box("Kai.tar.enc", episodes(higu+"[2007.2] Higurashi no Naku Koro ni Kai [S2]/Higurashi no Naku Koro ni Kai - %02d [BD].mkv", 1, 1)),

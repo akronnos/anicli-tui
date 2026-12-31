@@ -73,6 +73,10 @@ type VideoInfo struct {
 	FolderTotalBytes  int64            `json:"folder_total_bytes,omitempty"`
 	FolderVideoCount  int              `json:"folder_video_count,omitempty"`
 	FolderFileCount   int              `json:"folder_file_count,omitempty"`
+
+	// Missing is how many bytes of the list of tracks are after what was read of the
+	// file (ParseMKVHeader). There may be more tracks in them than these.
+	Missing int64 `json:"-"`
 }
 
 var videoExts = map[string]struct{}{

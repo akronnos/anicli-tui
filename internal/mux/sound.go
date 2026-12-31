@@ -16,10 +16,11 @@ import (
 
 // sound is a codec that the audio of a merged file is in.
 type sound struct {
-	codec    string // as it is written, "FLAC"
-	channels []int  // of each track in it that tells
-	tracks   int    // of a file that are in it: the most, for a folder
-	added    bool   // some of them come from another file than the video
+	codec    string   // as it is written, "FLAC"
+	channels []int    // of each track in it that tells
+	tracks   int      // of a file that are in it: the most, for a folder
+	added    bool     // some of them come from another file than the video
+	langs    []string // of the tracks that tell theirs
 }
 
 // soundsOf is the audio of a merged file, or nil if there is any that names have no
@@ -36,6 +37,9 @@ func soundsOf(tracks []foundTrack, video *file) (out []sound) {
 		s := sound{codec: codec, tracks: 1, added: t.from != video}
 		if t.channel > 0 {
 			s.channels = []int{t.channel}
+		}
+		if t.lang != "" {
+			s.langs = []string{t.lang}
 		}
 		if at := slices.IndexFunc(out, s.like); at >= 0 {
 			s.tracks += out[at].tracks
@@ -59,7 +63,7 @@ func family(codec string) string {
 }
 
 func (s sound) with(o sound) sound {
-	s.channels = slices.Concat(s.channels, o.channels)
+	s.channels, s.langs = slices.Concat(s.channels, o.channels), slices.Concat(s.langs, o.langs)
 	s.tracks, s.added = max(s.tracks, o.tracks), s.added || o.added
 	return s
 }

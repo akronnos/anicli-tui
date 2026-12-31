@@ -33,7 +33,7 @@ func Older(ctx context.Context, idx *archive.ArchiveIndex, made []string, entrie
 	for _, e := range idx.Entries {
 		if !e.IsDir && transfer.IsVideoFile(e.Path) {
 			there[e.Path] = e
-			has.Files = append(has.Files, File{e.Path, e.Size})
+			has.Files = append(has.Files, File{Path: e.Path, Size: e.Size})
 		}
 	}
 	comes := Container{Target: anew, Name: idx.Name, Read: true}

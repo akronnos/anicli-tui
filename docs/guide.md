@@ -309,6 +309,7 @@ ANICLI_PASSWORD="your-password" ./anicli stream "Animes/Letra R/Re-Zero"
 ./anicli remote edit Frieren.tar.enc --move "Frieren/S1 => Frieren/Season 1"
 ./anicli remote edit Frieren.tar.enc --move "*NCOP* => Frieren/Extras/" --delete "Frieren/Samples" --dry-run
 ./anicli remote edit Frieren.tar.enc --undo                     # takes back the last change
+./anicli remote edit Frieren.tar.enc --fix-names --dry-run      # the names of today for what was merged before
 
 # Delete containers, with all their parts: it says what is nowhere else, and asks
 ./anicli remote delete Frieren.tar.enc --dry-run
@@ -667,7 +668,7 @@ The **Upgrades** section of `D`, or `anicli backup upgrades`, shows the seasons 
   - **When saving**: the songs come after the episodes, and those that are in the folder already aren't downloaded again. If some don't come, a warning says so and the episodes stay.
   - **When sending**: they go straight from the cloud into the container, without passing through the disk. Those that it has already don't go again, and if only songs are missing, only they are added: that is also a way to give an OST to a container without one.
   - **Covers**: with *Include covers*, the albums get [theirs](#cover-of-each-album) too.
-- **Names of the files**: they come from the video, without what is no longer true after the merge. The group's tag gives way to yours (`Tag in the name` in the TUI, which remembers it, `--tag Me` or `anicli config set mux_tag Me`; without a tag, the group's just goes), `v2` goes away, `[Dual-Audio]`/`[Multi-Audio]` follows the audio languages that the file really has, what the name says of the audio [is put right](#audio-in-names), and the checksum, when the name has one, is worked out again. E.g. `[OZR] Kage - S01E01 (v2) (BD 1080p) [Dual-Audio] [DF94E169].mkv` with just the Japanese audio becomes `[Me] Kage - S01E01 (BD 1080p) [1A2B3C4D].mkv` (at the check, `[CRC32]` marks its place). The release's folders follow the same rules: `Kage S01 (v2) (BD 1080p) [Dual-Audio] [OZR]` becomes `Kage S01 (BD 1080p) [Me]`, and keeps `[Dual-Audio]` if some episode has both audios. The anime's folder, those of the seasons and what you choose with `=> destination` stay as they are.
+- <a id="names-of-the-files"></a>**Names of the files**: they come from the video, without what is no longer true after the merge. The group's tag gives way to yours (`Tag in the name` in the TUI, which remembers it, `--tag Me` or `anicli config set mux_tag Me`; without a tag, the group's just goes), `v2` goes away, `[Dual-Audio]`/`[Multi-Audio]` follows the audio languages that the file really has, what the name says of the audio [is put right](#audio-in-names), and the checksum, when the name has one, is worked out again. E.g. `[OZR] Kage - S01E01 (v2) (BD 1080p) [Dual-Audio] [DF94E169].mkv` with just the Japanese audio becomes `[Me] Kage - S01E01 (BD 1080p) [1A2B3C4D].mkv` (at the check, `[CRC32]` marks its place). The release's folders follow the same rules: `Kage S01 (v2) (BD 1080p) [Dual-Audio] [OZR]` becomes `Kage S01 (BD 1080p) [Me]`, and keeps `[Dual-Audio]` if some episode has both audios. The anime's folder, those of the seasons and what you choose with `=> destination` stay as they are.
   - <a id="audio-in-names"></a>**The audio in the name** is what the merged file has:
 
     | The release says | The merge has | The name says |
@@ -682,7 +683,7 @@ The **Upgrades** section of `D`, or `anicli backup upgrades`, shows the seasons 
     - Audio that is [encoded again](#episodes-cut-differently) counts as what it becomes.
     - **What was merged before** names told the audio isn't merged again, and its season goes on under the names that it has. So an episode that is there under the release's own words counts as merged, even if you now choose other audio: *Do merged ones again* (`--force`) redoes it in a folder.
   - <a id="names-with-dots"></a>**Releases named with dots** get names like all the others, so that the seasons of an anime look alike and are together in a list: `Dr.STONE.S01E01.1080p.BluRay.Opus2.0.x265-FLE.mkv` becomes `[Me] Dr. Stone - S01E01 (1080p BluRay Opus2.0 x265).mkv`, and its folder `[Me] Dr. Stone S01 (1080p BluRay Opus2.0 x265)`. The title is written as in the anime's folder, if there is one.
-  - **What was merged before** with dots in its name isn't merged again, and a season that was begun that way goes on that way. A container keeps the names that it has: `m` in its contents [changes them](#moving-and-deleting-inside-a-container).
+  - **What was merged before** with dots in its name isn't merged again, and a season that was begun that way goes on that way. A container keeps the names that it has: `N` in its contents [gives it those of today](#names-of-earlier-merges).
 - **Order inside the file**: each source is read by an FFmpeg of its own and `anicli` interleaves the tracks by time, so that each subtitle is next to the scene where it shows. (FFmpeg alone delays one of the sources when the other has a subtitle with long silences, such as one of signs; the player lists the subtitle, but doesn't show it.)
 - **Download**: audio and subtitles are interleaved with the picture inside the original file, so each source is read whole, even when only its audio is wanted. If a source drops midway, the episode is tried once more and, if it fails again, discarded, instead of coming out with its audio cut.
 
@@ -823,10 +824,11 @@ Open a container in `6 Remote` (`Enter` or `p`). In the list of what it has:
 |---|---|
 | `m` | Moves or renames the marked files and folders, or the one in focus. A single one shows its whole path, to be corrected; several ask for the folder to put them in. `Tab`/`↑↓`, or a tap, goes through the folders that are there; one that doesn't exist is made |
 | `x` | Deletes them. It asks first, and says whether the videos are anywhere else in the backup |
+| `N` | Gives what was merged by earlier versions [the names of today](#names-of-earlier-merges) |
 | `Z` | Undoes the last change, and then the one before it |
 | `J` | [Joins the container](#joining-into-a-single-file), which frees the space of what was deleted |
 
-In the command line, it is `anicli remote edit`, with `--move "from => to"`, `--delete` and `--undo`; `--dry-run` shows what would happen. In there, a destination that ends in `/` is a folder to put things in, and `*` and `?` stand for anything in the names of files.
+In the command line, it is `anicli remote edit`, with `--move "from => to"`, `--delete`, `--undo` and `--fix-names`; `--dry-run` shows what would happen. In there, a destination that ends in `/` is a folder to put things in, and `*` and `?` stand for anything in the names of files.
 
 - **Nothing is sent again**: the container stays as it is, and what changed is written down in a file of some KB beside it (`Frieren.part2.tar.enc`). It takes a few seconds, whatever the size of the container.
 - **The space of what was deleted** is only freed by joining, as a file on Drive can't be cut. The window says how much that is. Joining also makes the changes final: from then on there is nothing to undo.
@@ -835,6 +837,16 @@ In the command line, it is `anicli remote edit`, with `--move "from => to"`, `--
 - **What it refuses**: to put a file over another one, to delete everything (`x` in `6 Remote` deletes the container itself) or what is playing, to change a container that has a damaged part, and one that another device changed since you opened it.
 - **On a full account**, the small file goes to another remote of the backup.
 - **Outside of aniCLI**, or with a version from before 12/2026, the container shows as it was before the changes until it is joined.
+
+### Names of earlier merges
+
+What was merged by earlier versions keeps the name that it got then: with the dots of the release, or telling of audio that was left out (`FLACx2` with a single track). `N` in the contents of the container, or `anicli remote edit <container> --fix-names`, gives all of it the names that [merges get today](#names-of-the-files). A line above the list offers it where there are names with dots.
+
+- **How it goes**: aniCLI reads how each merged file begins, to know its audio, which takes some seconds. Then it shows the new names of the folders and of some files, and asks once (`--dry-run` lists all of them, and `--yes` doesn't ask). It is one change like the others above: nothing is sent again, and `Z` or `--undo` takes all of it back until you join the container.
+- **Which files**: those with your tag (`mux_tag`) where a release has its group: `[Me] Show - 01.mkv`, `Show - 01 [Me].mkv` or `Show.S01E01-Me.mkv`. The releases of others, extras and songs stay as they are. What was merged under another tag is found with `--tag Another`, only in the command line, and what was merged without a tag can't be told from the rest.
+- **What changes**: only what merges change today. The checksum in the name stays, as the file is the same, and so do the folder of the anime and those of its seasons. Subtitles beside an episode, under its name, go along with it.
+- **Audio from other releases**: the file doesn't say which track came from where. A language that the name doesn't tell of counts as added by the merge, and its codec goes into the name: `[1080p Opus]` with an added dub in AAC becomes `[1080p Opus AAC]`.
+- **When it stops**: if one of the files can't be read, nothing is renamed, and it says which. A file or folder whose new name is already taken by another one keeps its own.
 
 ## Checked uploads
 

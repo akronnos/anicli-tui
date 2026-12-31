@@ -118,6 +118,32 @@ type audio struct {
 	sounds    []sound
 }
 
+// audioOf is the audio of a merged file with tracks. video is the file that it has its
+// picture from.
+func audioOf(tracks []foundTrack, video *file) audio {
+	langs := make(map[string]bool)
+	for _, t := range tracks {
+		if t.kind == transfer.MuxAudio {
+			langs[t.lang] = true
+		}
+	}
+	return audio{len(langs), soundsOf(tracks, video)}
+}
+
+// folders is the audio of the files in each folder, all together. There are as many
+// languages as in the file with the most.
+type folders map[string]audio
+
+// add has a file at rel, with the audio of, in the folders of its path.
+func (f folders) add(rel string, of audio) {
+	for at := range rel {
+		if rel[at] == '/' {
+			in := f[rel[:at]]
+			f[rel[:at]] = audio{max(in.languages, of.languages), allSounds(in.sounds, of.sounds)}
+		}
+	}
+}
+
 // mergedRel returns the path of the file merged from the video at rel. The
 // first keep names of the path stay as they are. tag takes the place of the
 // release's group, which just goes when tag is empty. of tells what the audio is
@@ -129,19 +155,22 @@ func mergedRel(rel string, keep int, tag string, as naming, of func(part string)
 	for i, seg := range segs {
 		at += len(seg)
 		if i >= keep {
-			folder := i < len(segs)-1
-			in := of(rel[:at])
-			if !as.written {
-				seg = bracketed(seg, segs[:i], folder)
-			}
-			if !as.told {
-				seg = sounding(seg, in.sounds)
-			}
-			out[i] = mergedName(seg, tag, in.languages, folder)
+			out[i] = as.of(seg, segs[:i], tag, of(rel[:at]), i < len(segs)-1)
 		}
 		at++
 	}
 	return strings.Join(out, "/")
+}
+
+// of is what a merge gives name, which is in the folders above, when what it has is in.
+func (as naming) of(name string, above []string, tag string, in audio, folder bool) string {
+	if !as.written {
+		name = bracketed(name, above, folder)
+	}
+	if !as.told {
+		name = sounding(name, in.sounds)
+	}
+	return mergedName(name, tag, in.languages, folder)
 }
 
 // mergedName is mergedRel for one name of the path. Folders only change where
@@ -154,14 +183,10 @@ func mergedName(full, tag string, languages int, folder bool) string {
 	if !folder {
 		name = strings.TrimSuffix(name, ".mkv")
 	}
-	if crcs := reCRC.FindAllStringIndex(name, -1); len(crcs) > 0 {
-		if at := crcs[len(crcs)-1]; !reDateTag.MatchString(name[at[0]:at[1]]) {
-			mark := crcMark
-			if folder {
-				mark = "[" + gapMark + "]"
-			}
-			name = name[:at[0]] + mark + name[at[1]:]
-		}
+	if folder {
+		name = withCRC(name, "["+gapMark+"]")
+	} else {
+		name = withCRC(name, crcMark)
 	}
 	name = reVersionTag.ReplaceAllString(name, "${1}"+gapMark+"${2}")
 	name = reVersionAfter.ReplaceAllString(name, "$1$2")
@@ -239,6 +264,25 @@ func mergedName(full, tag string, languages int, folder bool) string {
 		name += ".mkv"
 	}
 	return name
+}
+
+// crcOf is the checksum in a name, brackets included, or "".
+func crcOf(name string) string {
+	crcs := reCRC.FindAllString(name, -1)
+	if len(crcs) == 0 || reDateTag.MatchString(crcs[len(crcs)-1]) {
+		return ""
+	}
+	return crcs[len(crcs)-1]
+}
+
+// withCRC is name with another one, if it has one.
+func withCRC(name, to string) string {
+	crc := crcOf(name)
+	if crc == "" {
+		return name
+	}
+	at := strings.LastIndex(name, crc)
+	return name[:at] + to + name[at+len(crc):]
 }
 
 // maxName is how long a name may be for paths.SafeName to leave it whole,
@@ -351,28 +395,14 @@ func cleanTag(tag string) string {
 
 // rename names every job's file, and its folders, after what is in them now.
 func (p *Plan) rename() {
-	// A folder has as many languages as the episode in it with the most.
-	folders, files := make(map[string]audio), make(map[*Job]audio)
+	in, files := make(folders), make(map[*Job]audio)
 	for _, j := range p.Jobs {
 		if j.Err != nil {
 			continue
 		}
-		langs := make(map[string]bool)
-		for _, t := range j.tracks {
-			if t.kind == transfer.MuxAudio {
-				langs[t.lang] = true
-			}
-		}
-		of := audio{len(langs), soundsOf(j.tracks, j.pair.video)}
-		for _, rel := range []string{j.pair.video.rel, j.pair.video.bare} {
-			for at := range rel {
-				if rel[at] == '/' {
-					in := folders[rel[:at]]
-					folders[rel[:at]] = audio{max(in.languages, of.languages), allSounds(in.sounds, of.sounds)}
-				}
-			}
-		}
-		files[j] = of
+		files[j] = audioOf(j.tracks, j.pair.video)
+		in.add(j.pair.video.rel, files[j])
+		in.add(j.pair.video.bare, files[j])
 	}
 	name := func(j *Job, as naming, taken map[string]bool) string {
 		rel := j.pair.video.rel
@@ -384,7 +414,7 @@ func (p *Plan) rename() {
 				if part == rel {
 					return files[j]
 				}
-				return folders[part]
+				return in[part]
 			})
 		}
 		return uniqueRel(rel, taken)

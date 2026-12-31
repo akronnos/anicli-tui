@@ -14,7 +14,9 @@ import (
 	"anicli-tui/internal/backup"
 	"anicli-tui/internal/catalog"
 	"anicli-tui/internal/config"
+	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/transfer"
+	"anicli-tui/internal/transfer/mkvtest"
 )
 
 // remoteTest runs `anicli remote` on the remotes account:, account2: and another:,
@@ -222,6 +224,73 @@ func TestRemoteEdit(t *testing.T) {
 	r.run("", "✓ 1 file(s) deleted in Show.tar.enc", "edit", "Show.tar.enc", "--delete", "*ep3*", "--yes")
 	r.run("", "is now a single file", "join", "Show.tar.enc")
 	r.run("nothing to undo", "", "edit", "Show.tar.enc", "--undo")
+}
+
+// What earlier versions merged gets the names of today, after they were shown.
+func TestRemoteFixNames(t *testing.T) {
+	r := newRemoteTest(t)
+	t.Setenv(config.EnvPasswordVar, "")
+	r.save(config.Settings{DefaultPassword: "secret", MuxTag: "Me"}, "account:Animes")
+	const dir = "Show/Show.S01.1080p.FLACx2.x265-Me"
+	src, room := t.TempDir(), 0
+	for _, name := range []string{dir + "/Show.S01E01.1080p.FLACx2.x265-Me.mkv", dir + "/Show.S01E02.1080p.FLACx2.x265-Me.mkv", "Show/[Old] Show - 03 (FLACx2) [0A1B2C3D].mkv", "Show/[Old] Show - 03 (FLAC) [0A1B2C3D].mkv"} {
+		p := filepath.Join(src, filepath.FromSlash(name))
+		room++
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, mkvtest.Video(room, "jpn A_FLAC"), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan, err := transfer.BuildLocalPlan([]string{filepath.Join(src, "Show")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := archive.Upload(t.Context(), nil, plan, transfer.StreamOptions{RemoteDir: "account:Animes", Password: "secret"}, archive.IfExistsAdd); err != nil {
+		t.Fatal(err)
+	}
+	edit := func(args ...string) []string { return append([]string{"edit", "Show.tar.enc"}, args...) }
+	const list = "account/Animes/Letra S/Show.part2.tar.enc"
+	untouched := func() {
+		t.Helper()
+		r.gone(list)
+	}
+	r.run("--fix-names goes alone", "", edit("--fix-names", "--delete", "Show/x")...)
+	r.run("--undo goes alone", "", edit("--fix-names", "--undo")...)
+	r.run("--tag goes with --fix-names", "", edit("--undo", "--tag", "You")...)
+	r.run("nothing in Show.tar.enc has your tag: [You]", "", edit("--fix-names", "--tag", "You")...)
+	r.run("merged files are known by your tag, and there is none (mux_tag)", "", edit("--fix-names", "--tag", "")...)
+
+	const names = `Show/
+    Show.S01.1080p.FLACx2.x265-Me/
+  → [Me] Show S01 (1080p FLAC x265)/
+Show/Show.S01.1080p.FLACx2.x265-Me/
+    Show.S01E01.1080p.FLACx2.x265-Me.mkv
+  → [Me] Show - S01E01 (1080p FLAC x265).mkv
+    Show.S01E02.1080p.FLACx2.x265-Me.mkv
+  → [Me] Show - S01E02 (1080p FLAC x265).mkv
+`
+	r.run("", names+"Nothing was changed (--dry-run).\n", edit("--fix-names", "--dry-run")...)
+	for _, r.in = range []string{"", "n\n"} {
+		r.run("", names+"Give 3 file(s) and folder(s) in Show.tar.enc new names? [y/N] ", edit("--fix-names")...)
+		untouched()
+	}
+	r.in = "y\n"
+	r.run("", "✓ the names in Show.tar.enc are right now (--undo takes it back)\n", edit("--fix-names")...)
+	r.has(list)
+	r.in = ""
+	r.run("", "The names of the merged files are right already.\n", edit("--fix-names")...)
+	idx, err := archive.Peek(t.Context(), "account:Animes/Letra S/Show.tar.enc", archive.PeekOptions{Password: "secret"})
+	if err != nil || !slices.ContainsFunc(idx.Entries, func(e crypto.TarEntryMeta) bool {
+		return e.Path == "Show/[Me] Show S01 (1080p FLAC x265)/[Me] Show - S01E02 (1080p FLAC x265).mkv"
+	}) {
+		t.Errorf("err %v, has %+v", err, idx)
+	}
+	r.run("", "✓ the last change of Show.tar.enc was undone", edit("--undo")...)
+	untouched()
+	r.run("", "✓ the names in Show.tar.enc are right now", edit("--fix-names", "--yes")...)
+	r.has(list)
+
+	// With another tag. What has the new name of something stays, and so does that.
+	r.run("", "Show/[Old] Show - 03 (FLACx2) [0A1B2C3D].mkv stays, as something else there has its new name.\nNothing was changed.\n", edit("--fix-names", "--tag", "Old")...)
 }
 
 // inShow sends files of the anime Show to a container of a remote.

@@ -29,7 +29,7 @@ type keptReplaced struct {
 	NewSize int64  `json:"new_size"`
 }
 
-func (k keptReplaced) old() video { return File{k.Old, k.OldSize}.video() }
+func (k keptReplaced) old() video { return File{Path: k.Old, Size: k.OldSize}.video() }
 
 func replacedFile() string { return filepath.Join(config.DataDir(), "replaced.json") }
 
@@ -78,23 +78,26 @@ func (inv *Inventory) replacements(stays func(target string) bool) func(File) (n
 	newer := sync.OnceValue(func() map[video]video {
 		out := make(map[video]video)
 		for _, k := range loadReplaced() {
-			out[k.old()] = File{k.New, k.NewSize}.video()
+			out[k.old()] = File{Path: k.New, Size: k.NewSize}.video()
 		}
 		return out
 	})
 	return func(f File) (video, []string) {
-		seen := map[video]bool{f.video(): true}
-		// What took its place may have been merged again since.
-		for v, ok := newer()[f.video()]; ok && !seen[v]; v, ok = newer()[v] {
-			seen[v] = true
-			var in []string
-			for _, t := range inv.videos()[v] {
-				if stays(t) && !slices.Contains(in, t) {
-					in = append(in, t)
+		seen := make(map[video]bool)
+		for _, was := range f.known() {
+			seen[was] = true
+			// What took its place may have been merged again since.
+			for v, ok := newer()[was]; ok && !seen[v]; v, ok = newer()[v] {
+				seen[v] = true
+				var in []string
+				for _, t := range inv.videos()[v] {
+					if stays(t) && !slices.Contains(in, t) {
+						in = append(in, t)
+					}
 				}
-			}
-			if len(in) > 0 {
-				return v, in
+				if len(in) > 0 {
+					return v, in
+				}
 			}
 		}
 		return video{}, nil
@@ -105,7 +108,7 @@ func (inv *Inventory) replacements(stays func(target string) bool) func(File) (n
 func (inv *Inventory) shareWith(v video, target string) *Share {
 	for _, g := range inv.Groups {
 		for _, s := range g.Shares {
-			if s.Container == target && slices.ContainsFunc(slices.Concat(s.files, s.extras), func(f File) bool { return f.video() == v }) {
+			if s.Container == target && slices.ContainsFunc(slices.Concat(s.files, s.extras), func(f File) bool { return slices.Contains(f.known(), v) }) {
 				return s
 			}
 		}
@@ -127,8 +130,8 @@ func (inv *Inventory) Leftovers(rs []mux.Replaced) (out []Leftover) {
 	by, in := inv.byTarget(), inv.videos()
 	old := make(map[string]map[video]bool)
 	for _, r := range rs {
-		was := File{r.Old.Path, r.Old.Size}.video()
-		now := in[File{r.New.Path, r.New.Size}.video()]
+		was := File{Path: r.Old.Path, Size: r.Old.Size}.video()
+		now := in[File{Path: r.New.Path, Size: r.New.Size}.video()]
 		if len(now) == 0 {
 			continue
 		}

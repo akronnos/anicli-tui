@@ -1,28 +1,44 @@
 package tui
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+
 	"anicli-tui/internal/archive"
 	"anicli-tui/internal/config"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/i18n"
+	"anicli-tui/internal/mux"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/transfer"
+	"anicli-tui/internal/transfer/mkvtest"
 )
 
 // send makes the container Show on one:, with files as big as their names.
 func (d *deleteTest) send(names ...string) {
 	d.t.Helper()
-	src := filepath.Join(d.t.TempDir(), "Show")
+	files := make(map[string][]byte)
 	for _, name := range names {
+		files[name] = []byte(name)
+	}
+	d.sendFiles(files)
+}
+
+func (d *deleteTest) sendFiles(files map[string][]byte) {
+	d.t.Helper()
+	src := filepath.Join(d.t.TempDir(), "Show")
+	for name, has := range files {
 		p := filepath.Join(src, filepath.FromSlash(name))
-		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(name), 0o644)); err != nil {
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, has, 0o644)); err != nil {
 			d.t.Fatal(err)
 		}
 	}
@@ -204,6 +220,236 @@ func TestJoinFromTheContentsOfAContainer(t *testing.T) {
 	}
 }
 
+const (
+	mergedDir  = "Show.S01.1080p.BluRay.Opus2.0.x265-Me"
+	mergedDir2 = "[Me] Show S02 (BDRip 1080p x264 FLACx2)"
+	rightDir   = "[Me] Show S01 (1080p BluRay Opus2.0 x265)"
+	rightDir2  = "[Me] Show S02 (BDRip 1080p x264 FLAC)"
+)
+
+// newNamesTest is in a container with seasons that were merged by earlier versions, one
+// with dots and one that tells of a track that was left out.
+func newNamesTest(t *testing.T) *deleteTest {
+	t.Setenv(config.EnvPasswordVar, "")
+	d := newDeleteTest(t, "", map[string][]string{"one:Letra S/SG": steins("[Blue]")})
+	d.settings.DefaultPassword, d.settings.MuxTag = "secret", "Me"
+	files := map[string][]byte{"[G] Show - 01 (1080p FLACx2).mkv": mkvtest.Video(9, "jpn A_FLAC"), "readme.txt": []byte("1")}
+	for i := 1; i <= 5; i++ {
+		files[fmt.Sprintf("%s/Show.S01E%02d.1080p.BluRay.Opus2.0.x265-Me.mkv", mergedDir, i)] = mkvtest.Video(10+i, "jpn A_OPUS")
+		files[fmt.Sprintf("%s/[Me] Show - S02E%02d (BDRip 1080p x264 FLACx2) [0A1B2C%02d].mkv", mergedDir2, i, i)] = mkvtest.Video(20+i, "jpn A_FLAC")
+	}
+	d.sendFiles(files)
+	d.openDir("one:Animes/Letra S")
+	d.remoteCur = d.remoteVisIndex("Show.tar.enc")
+	d.press("enter", "enter")
+	return d
+}
+
+func namesOf(right bool) (out []string) {
+	for i := 1; i <= 5; i++ {
+		if right {
+			out = append(out, fmt.Sprintf("%s/[Me] Show - S01E%02d (1080p BluRay Opus2.0 x265).mkv", rightDir, i), fmt.Sprintf("%s/[Me] Show - S02E%02d (BDRip 1080p x264 FLAC) [0A1B2C%02d].mkv", rightDir2, i, i))
+		} else {
+			out = append(out, fmt.Sprintf("%s/Show.S01E%02d.1080p.BluRay.Opus2.0.x265-Me.mkv", mergedDir, i), fmt.Sprintf("%s/[Me] Show - S02E%02d (BDRip 1080p x264 FLACx2) [0A1B2C%02d].mkv", mergedDir2, i, i))
+		}
+	}
+	out = append(out, "[G] Show - 01 (1080p FLACx2).mkv", "readme.txt")
+	slices.Sort(out)
+	return out
+}
+
+// What earlier versions merged gets the names of today with one question, and Z takes
+// all of it back.
+func TestRightNamesInTheContents(t *testing.T) {
+	d := newNamesTest(t)
+	const target = "one:Animes/Letra S/Show.tar.enc"
+	d.shows("5 merged file(s) named as earlier versions did: N renames them")
+	d.selected = map[string]bool{paths.FormatRemotePartialTarget(target, "Show/"+mergedDir+"/Show.S01E03.1080p.BluRay.Opus2.0.x265-Me.mkv"): true}
+	d.focusPeek("Show/" + mergedDir)
+
+	reading := keys(d.Model, "N")
+	d.shows("Reading the audio of the merged files (10)…")
+	if d.edit.busy != "" || keys(d.Model, "N") != nil {
+		t.Error("it is being changed, or read twice")
+	}
+	follow(d.Model, reading)
+	d.shows("Give 10 files new names?",
+		"• "+mergedDir2+"/ → "+rightDir2+"/", "• [Me] Show - S02E01 (BDRip 1080p x264 FLACx2) [0A1B2C01].mkv → [Me] Show - S02E01 (BDRip 1080p x264 FLAC) [0A1B2C01].mkv and 4 more",
+		"→ "+rightDir+"/", "→ [Me] Show - S01E01 (1080p BluRay Opus2.0 x265).mkv and 4 more",
+		"Nothing is sent again, and Z undoes it until you join the container (J).")
+	d.press("n")
+	d.has(namesOf(false)...)
+
+	d.press("N", "y")
+	if d.modal != ModalRemotePeek || d.statusMsg != "the names in Show.tar.enc are right now · Z undoes it" {
+		t.Fatalf("modal %d, %q", d.modal, d.statusMsg)
+	}
+	d.has(namesOf(true)...)
+	d.shows("1 change: Z undoes the last")
+	if d.edit.dotted != 0 || d.edit.merged != 10 {
+		t.Errorf("still offered for %d of %d:\n%s", d.edit.dotted, d.edit.merged, screen(d.Model))
+	}
+	if row, _ := d.focusedPeekRow(); row.Path != "Show/"+rightDir {
+		t.Errorf("%q is in focus", row.Path)
+	}
+	if want := []string{paths.FormatRemotePartialTarget(target, "Show/"+rightDir+"/[Me] Show - S01E03 (1080p BluRay Opus2.0 x265).mkv")}; !slices.Equal(d.selectedList(), want) {
+		t.Errorf("chosen: %q, want %q", d.selectedList(), want)
+	}
+	d.press("N")
+	if d.modal != ModalRemotePeek || d.statusMsg != "The names of the merged files are right already" {
+		t.Errorf("modal %d, %q", d.modal, d.statusMsg)
+	}
+	d.press("Z", "y")
+	d.has(namesOf(false)...)
+	d.shows("5 merged file(s) named as earlier versions did")
+}
+
+// What is read comes back to the container that it is of, and never as a question in the
+// middle of something else.
+func TestRightNamesThatComeLate(t *testing.T) {
+	d := newNamesTest(t)
+	for what, c := range map[string]struct{ open, back []string }{
+		"where to move":  {[]string{"m"}, []string{"esc"}},
+		"the filter":     {[]string{"/"}, []string{"esc"}},
+		"another window": {[]string{"I"}, []string{"esc"}},
+	} {
+		reading := keys(d.Model, "N")
+		keys(d.Model, c.open...)
+		follow(d.Model, reading)
+		if d.modal == ModalConfirm || d.statusMsg != "The new names are ready: N shows them" {
+			t.Fatalf("%s: modal %d, %q", what, d.modal, d.statusMsg)
+		}
+		keys(d.Model, c.back...)
+		if cmd := keys(d.Model, "N"); cmd != nil || d.modal != ModalConfirm {
+			t.Fatalf("%s: modal %d, read again: %v", what, d.modal, cmd != nil)
+		}
+		keys(d.Model, "n")
+		d.stopRightNames()
+	}
+
+	// Something else was changed meanwhile, and the names may be others.
+	reading := keys(d.Model, "N")
+	d.focusPeek("Show/readme.txt")
+	d.press("x", "y")
+	d.statusMsg = ""
+	if follow(d.Model, reading); d.modal != ModalRemotePeek || d.statusMsg != "" || d.edit.naming != nil {
+		t.Errorf("after another change: modal %d, %q", d.modal, d.statusMsg)
+	}
+
+	d.leavePeek()
+	for _, leave := range []string{"esc", "q", "t"} {
+		d.openDir("one:Animes/Letra S")
+		d.remoteCur = d.remoteVisIndex("Show.tar.enc")
+		d.press("enter")
+		if reading = keys(d.Model, "N"); reading == nil {
+			t.Fatalf("%s: not read", leave)
+		}
+		keys(d.Model, leave)
+		if d.modal != ModalNone {
+			t.Fatalf("%s leaves modal %d:\n%s", leave, d.modal, screen(d.Model))
+		}
+		d.statusMsg = ""
+		if msg := reading().(msgRightNames); !errors.Is(msg.err, context.Canceled) {
+			t.Errorf("%s: goes on reading: %v", leave, msg.err)
+		} else if d.Update(msg); d.modal != ModalNone || d.statusMsg != "" {
+			t.Errorf("%s: modal %d, %q", leave, d.modal, d.statusMsg)
+		}
+	}
+}
+
+func TestRightNamesThatCantBe(t *testing.T) {
+	d := newNamesTest(t)
+	d.settings.MuxTag = "You"
+	d.press("N")
+	if d.modal != ModalRemotePeek || d.statusMsg != "nothing in Show.tar.enc has your tag: [You]" {
+		t.Errorf("modal %d, %q", d.modal, d.statusMsg)
+	}
+	d.settings.MuxTag = ""
+	d.press("N")
+	if d.modal != ModalRemotePeek || d.statusMsg != "merged files are known by your tag, and there is none (mux_tag)" {
+		t.Errorf("modal %d, %q", d.modal, d.statusMsg)
+	}
+}
+
+// The question shows each folder, and of its files those that change in another way.
+func TestLinesOfRightNames(t *testing.T) {
+	names := &mux.RightNames{List: []mux.Renamed{{Path: "S/A.S01-Me", To: "[Me] A S01", Folder: true}}}
+	for i := range 30 {
+		names.List = append(names.List, mux.Renamed{Path: fmt.Sprintf("S/A.S01-Me/A.S01E%02d-Me.mkv", i), To: fmt.Sprintf("[Me] A - S01E%02d.mkv", i)})
+	}
+	for _, x := range []string{"NCOP", "NCED", "PV", "CM"} {
+		names.List = append(names.List, mux.Renamed{Path: "S/A.S01-Me/A." + x + "1-Me.mkv", To: "[Me] A - " + x + "1.mkv"})
+	}
+	names.List = append(names.List, mux.Renamed{Path: "S/B-Me.mkv", To: "[Me] B.mkv"})
+	names.Taken = []string{"S/1.mkv", "S/2.mkv", "S/3.mkv", "S/4.mkv", "S/5.mkv"}
+	want := `• A.S01-Me/
+→ [Me] A S01/
+
+• A.S01E00-Me.mkv
+→ [Me] A - S01E00.mkv
+
+• A.NCOP1-Me.mkv
+→ [Me] A - NCOP1.mkv
+
+• A.NCED1-Me.mkv
+→ [Me] A - NCED1.mkv
+  and 31 more
+
+• B-Me.mkv
+→ [Me] B.mkv
+
+⚠ 1.mkv stays, as something else there has its new name
+⚠ 2.mkv stays, as something else there has its new name
+⚠ 3.mkv stays, as something else there has its new name
+  and 2 more
+
+Nothing is sent again, and Z undoes it until you join the container (J).`
+	if got := strings.Join(nameLines(names), "\n"); got != want {
+		t.Errorf("%s\nwant\n%s", got, want)
+	}
+}
+
+// Nothing is wider than the phone's screen or cut, the offer goes where the list needs
+// the room, and the question keeps its buttons.
+func TestRightNamesOnNarrowScreens(t *testing.T) {
+	inEveryLanguage(t, func(t *testing.T) {
+		d := newNamesTest(t)
+		for _, h := range []int{37, 21} {
+			d.Update(tea.WindowSizeMsg{Width: 42, Height: h})
+			fits := func(what string) {
+				t.Helper()
+				lines := strings.Split(screen(d.Model), "\n")
+				if len(lines) > h {
+					t.Errorf("%d rows: %s has %d", h, what, len(lines))
+				}
+				for _, l := range lines {
+					if ansi.StringWidth(l) > 42 {
+						t.Errorf("%d rows: %s has a line of %d: %s", h, what, ansi.StringWidth(l), l)
+					}
+				}
+				if testing.Verbose() {
+					t.Logf("%s\n%s", what, screen(d.Model))
+				}
+			}
+			fits("the offer")
+			if offered := strings.Contains(strings.Join(strings.Fields(screen(d.Model)), " "), i18n.F("%d merged file(s) named as earlier versions did: N renames them", 5)[:12]); offered != (h > 30) {
+				t.Errorf("%d rows: offered %v:\n%s", h, offered, screen(d.Model))
+			}
+			reading := keys(d.Model, "N")
+			fits("the reading")
+			follow(d.Model, reading)
+			if d.modal != ModalConfirm {
+				t.Fatalf("modal %d", d.modal)
+			}
+			fits("the question")
+			if !strings.Contains(screen(d.Model), i18n.T("Rename")) {
+				t.Errorf("%d rows: no buttons:\n%s", h, screen(d.Model))
+			}
+			keys(d.Model, "n")
+		}
+	})
+}
+
 // While something is being saved nothing else is begun, and what comes back
 // then is of its own container, whatever is on screen.
 func TestEditOneAtATime(t *testing.T) {
@@ -212,7 +458,7 @@ func TestEditOneAtATime(t *testing.T) {
 	keys(d.Model, "x")
 	saving := keys(d.Model, "y")
 	d.shows("Saving the change…")
-	for _, k := range []string{"x", "m", "Z", "J"} {
+	for _, k := range []string{"x", "m", "Z", "J", "N"} {
 		keys(d.Model, k)
 		if d.modal != ModalRemotePeek || d.edit.typing || !strings.Contains(d.statusMsg, "still being saved") {
 			t.Fatalf("%s: modal %d, typing %v, %q", k, d.modal, d.edit.typing, d.statusMsg)
@@ -251,8 +497,10 @@ func TestEditNotInATorrent(t *testing.T) {
 	idx := &archive.ArchiveIndex{Target: "nyaa:12", Entries: []crypto.TarEntryMeta{{Path: "A/1.mkv", Size: 1}, {Path: "A/2.mkv", Size: 1}}}
 	m.modal, m.peekOf, m.nyaaPeekSource, m.peekTarget, m.peekIndex, m.peekSelected = ModalRemotePeek, peekTorrent, "nyaa:12", "nyaa:12", idx, map[string]bool{}
 	m.rebuildPeekRows()
-	for _, k := range []string{"x", "m", "Z", "J"} {
-		keys(m, k)
+	for _, k := range []string{"x", "m", "Z", "J", "N"} {
+		if cmd := keys(m, k); k == "N" && cmd != nil {
+			t.Error("it is read for the names of what is in it")
+		}
 		if m.modal != ModalRemotePeek || m.edit.typing {
 			t.Fatalf("%s: modal %d, typing %v", k, m.modal, m.edit.typing)
 		}

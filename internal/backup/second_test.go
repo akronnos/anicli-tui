@@ -127,7 +127,7 @@ func TestSecond(t *testing.T) {
 	for i := range r.inv.Containers {
 		switch c := &r.inv.Containers[i]; c.Name {
 		case "86.tar.enc":
-			c.Read, c.Files = true, []File{{"now/a.mkv", 11}, {"c.mkv", 13}, {"b.mkv", 99}}
+			c.Read, c.Files = true, []File{{Path: "now/a.mkv", Size: 11}, {Path: "c.mkv", Size: 13}, {Path: "b.mkv", Size: 99}}
 		case "Old.tar.enc":
 			c.Read, c.Files = false, nil // so nobody knows
 		}

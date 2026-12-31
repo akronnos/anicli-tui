@@ -243,7 +243,7 @@ func TestMergeGoesOnUnderTheAudioAsItWas(t *testing.T) {
 				t.Errorf("%s: the second was found as %q", name, got)
 			}
 			p.settle(func(rel string) bool {
-				return slices.ContainsFunc(idx.Entries, func(e crypto.TarEntryMeta) bool { return isResult(e, rel) })
+				return slices.ContainsFunc(idx.Entries, func(e crypto.TarEntryMeta) bool { return isResult(e.Path, rel) })
 			})
 			for i, j := range p.Jobs {
 				if want := nth(tc.want, i+1); j.Rel != want {

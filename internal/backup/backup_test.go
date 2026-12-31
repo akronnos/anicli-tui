@@ -62,20 +62,20 @@ func boxes() []Container {
 	higu := "Higurashi no Naku Koro Ni/"
 	return []Container{
 		box("Re_Zero_Directors_Cut[SOURCE].tar.enc", episodes("[OZR] ReZero kara Hajimeru Isekai Seikatsu - Shin Henshuu-ban [BDRip 1920x1080 HEVC FLAC]/[OZR] ReZero kara Hajimeru Isekai Seikatsu - Shin Henshuu-ban - %02d [BDRip].mkv", 1, 13)),
-		box("Re_Zero_Memory_Snow.tar.enc", []File{{"[FLE] Re ZERO Starting Life in Another World - Memory Snow (2018) (BD 1080p HEVC FLAC) [Dual Audio] [287D999E].mkv", 5}}),
+		box("Re_Zero_Memory_Snow.tar.enc", []File{{Path: "[FLE] Re ZERO Starting Life in Another World - Memory Snow (2018) (BD 1080p HEVC FLAC) [Dual Audio] [287D999E].mkv", Size: 5}}),
 		box("86.tar.enc", episodes("86 Eighty-Six/[Anitsu] 86 Eighty Six S01 [BD 1080p x265 Opus] [DUAL]/[Anitsu] 86 - Eighty-Six - S01E%02d [BD 1080p].mkv", 1, 23)),
 		box("When_They_Cry.tar.enc",
 			episodes(higu+"[2006] Higurashi no Naku Koro ni [S1]/Higurashi no Naku Koro ni - %02d [BD].mkv", 1, 26),
 			episodes(higu+"[2007.2] Higurashi no Naku Koro ni Kai [S2]/Higurashi no Naku Koro ni Kai - %02d [BD].mkv", 1, 20)),
 		box("Higurashi_1.tar.enc", episodes(higu+"[2006] Higurashi no Naku Koro ni [S1]/Higurashi no Naku Koro ni - %02d [BD].mkv", 1, 1)),
-		box("KJ.tar.enc", []File{{"Kodomo no Jikan/Lolicons Anônimos/Kodomo_no_Jikan_1st_-_Abertura_[V1].mkv", 1}, {"Kodomo no Jikan/Lolicons Anônimos/Kodomo_no_Jikan_2nd_OVA_01_[V1].mkv", 1}},
+		box("KJ.tar.enc", []File{{Path: "Kodomo no Jikan/Lolicons Anônimos/Kodomo_no_Jikan_1st_-_Abertura_[V1].mkv", Size: 1}, {Path: "Kodomo no Jikan/Lolicons Anônimos/Kodomo_no_Jikan_2nd_OVA_01_[V1].mkv", Size: 1}},
 			episodes("Kodomo no Jikan/Lolicons Anônimos/Kodomo_no_Jikan_1st_%02d_[V1][DVD-480P][FE4F7855].mkv", 1, 12)),
-		box("Yosuga.tar.enc", []File{{"Yosuga_no_Sora_- [Group][BD-1080P]/Yosuga_no_Sora_01_BASE_[V1].mkv", 1}, {"Yosuga_no_Sora_- [Group][BD-1080P]/Yosuga_no_Sora_02_KAZUHA_e_AKIRA_02_[V1].mkv", 1},
-			{"Yosuga_no_Sora_- [Group][BD-1080P]/Yosuga_no_Sora_03_KAZUHA_03_[V1].mkv", 1}, {"Yosuga_no_Sora_- [Group][BD-1080P]/Yosuga_no_Sora_04_AKIRA_03_[V1].mkv", 1}}),
-		box("TNK.tar.enc", []File{{"Tenki no Ko/Tenki no Ko [BD 1080p].mkv", 9000}}),
-		box("Weathering_with_You.tar.enc", []File{{"Tenki no Ko/Tenki no Ko [BD 1080p].mkv", 9000}}),
+		box("Yosuga.tar.enc", []File{{Path: "Yosuga_no_Sora_- [Group][BD-1080P]/Yosuga_no_Sora_01_BASE_[V1].mkv", Size: 1}, {Path: "Yosuga_no_Sora_- [Group][BD-1080P]/Yosuga_no_Sora_02_KAZUHA_e_AKIRA_02_[V1].mkv", Size: 1},
+			{Path: "Yosuga_no_Sora_- [Group][BD-1080P]/Yosuga_no_Sora_03_KAZUHA_03_[V1].mkv", Size: 1}, {Path: "Yosuga_no_Sora_- [Group][BD-1080P]/Yosuga_no_Sora_04_AKIRA_03_[V1].mkv", Size: 1}}),
+		box("TNK.tar.enc", []File{{Path: "Tenki no Ko/Tenki no Ko [BD 1080p].mkv", Size: 9000}}),
+		box("Weathering_with_You.tar.enc", []File{{Path: "Tenki no Ko/Tenki no Ko [BD 1080p].mkv", Size: 9000}}),
 		box("Chuu.tar.enc", episodes("Chuunibyou demo Koi ga Shitai/2 Temporada/[Infinite] Chuunibyou demo Koi ga Shitai! Ren - %02d [BD].mkv", 1, 12),
-			[]File{{"Chuunibyou demo Koi ga Shitai/Filmes/Filme 2/Chuunibyou demo Koi ga Shitai! Movie - Take On Me [BD].mkv", 2}, {"Chuunibyou demo Koi ga Shitai/Filmes/Filme 2/Chuunibyou demo Koi ga Shitai! Movie - Take On Me - Especial 1 [BD].mkv", 2}}),
+			[]File{{Path: "Chuunibyou demo Koi ga Shitai/Filmes/Filme 2/Chuunibyou demo Koi ga Shitai! Movie - Take On Me [BD].mkv", Size: 2}, {Path: "Chuunibyou demo Koi ga Shitai/Filmes/Filme 2/Chuunibyou demo Koi ga Shitai! Movie - Take On Me - Especial 1 [BD].mkv", Size: 2}}),
 		{Target: "gdrive:Animes/Old.tar.enc", Name: "Old.tar.enc", Size: 7, Err: "another password"},
 	}
 }
@@ -240,9 +240,9 @@ func TestTwoOVAsInOneEntry(t *testing.T) {
 	t.Setenv("ANICLI_CACHE_DIR", t.TempDir())
 	seasonstest.Serve(t, &seasons.APIURL)
 	const rz = "Animes/Letra X/Re-Zero kara Hajimeru Isekai Seikatsu"
-	snow := []File{{"[FLE] Re ZERO Starting Life in Another World - Memory Snow (2018) (BD 1080p HEVC FLAC) [287D999E].mkv", 5}}
-	bond := []File{{"Re-Zero kara Hajimeru Isekai Seikatsu/[2019] Re Zero kara Hajimeru Isekai Seikatsu - Hyouketsu no Kizuna/[Anitsu] Re Zero - Hyouketsu no Kizuna [BD].mkv", 6}}
-	frozen := []File{{"Re-Zero kara Hajimeru Isekai Seikatsu/[Group] Re ZERO -Starting Life in Another World- The Frozen Bond [BD].mkv", 7}}
+	snow := []File{{Path: "[FLE] Re ZERO Starting Life in Another World - Memory Snow (2018) (BD 1080p HEVC FLAC) [287D999E].mkv", Size: 5}}
+	bond := []File{{Path: "Re-Zero kara Hajimeru Isekai Seikatsu/[2019] Re Zero kara Hajimeru Isekai Seikatsu - Hyouketsu no Kizuna/[Anitsu] Re Zero - Hyouketsu no Kizuna [BD].mkv", Size: 6}}
+	frozen := []File{{Path: "Re-Zero kara Hajimeru Isekai Seikatsu/[Group] Re ZERO -Starting Life in Another World- The Frozen Bond [BD].mkv", Size: 7}}
 	ovas := append(list(), english(item(38414, "Re:Zero kara Hajimeru Isekai Seikatsu - Hyouketsu no Kizuna", "completed", 1, 2019, 7, "ova"), "Re:ZERO -Starting Life in Another World- The Frozen Bond"))
 	dirs := []string{"[2018] Re Zero kara Hajimeru Isekai Seikatsu - Memory Snow", "[2019] Re Zero kara Hajimeru Isekai Seikatsu - Hyouketsu no Kizuna"}
 	for name, c := range map[string]struct {

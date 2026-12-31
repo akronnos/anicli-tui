@@ -99,7 +99,7 @@ func TestMergeGoesOnWhereItWas(t *testing.T) {
 			t.Errorf("%s: the second was uploaded as %q", name, got)
 		}
 		p.settle(func(rel string) bool {
-			return slices.ContainsFunc(idx.Entries, func(e crypto.TarEntryMeta) bool { return isResult(e, rel) })
+			return slices.ContainsFunc(idx.Entries, func(e crypto.TarEntryMeta) bool { return isResult(e.Path, rel) })
 		})
 		if got := relsOf(p); got[0] != c.want+ep1 || got[1] != c.want+ep2 {
 			t.Errorf("%s: goes to %q, want %q", name, got, c.want)

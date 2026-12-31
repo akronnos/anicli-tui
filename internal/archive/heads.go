@@ -9,6 +9,7 @@ import (
 
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/i18n"
+	"anicli-tui/internal/inspect"
 )
 
 // Heads reads how each of the files named names, inside the container target,
@@ -37,6 +38,53 @@ func Heads(ctx context.Context, target string, names []string, n int64, opts Pee
 		})
 	}
 	wg.Wait()
+	return nil
+}
+
+// Matroska tells its tracks at the start of a file. Subtitles with their styles may make
+// that some hundreds of KB long.
+const (
+	headerSize = 128 << 10
+	headerMost = 4 << 20
+)
+
+// Headers reads what each of the videos named names, inside the container target,
+// says of its tracks. Their beginnings tell, as Heads reads them, and are read again
+// where they end too soon. Those that then aren't enough are looked into one after the
+// other, which takes longer. An error is about the container, and on is told of each
+// file, one at a time.
+func Headers(ctx context.Context, target string, names []string, opts RemoteInspectOptions, enough func(inspect.VideoInfo) bool, on func(name string, info inspect.VideoInfo, err error)) error {
+	var odd []string // they aren't Matroska, or tell their tracks further on
+	for n := int64(headerSize); len(names) > 0; {
+		var short []string
+		need := int64(0)
+		err := Heads(ctx, target, names, n, PeekOptions{Password: opts.Password, RcloneBin: opts.RcloneBin, RcloneFlags: opts.RcloneFlags, Once: true},
+			func(name string, head []byte, err error) {
+				if err != nil {
+					on(name, inspect.VideoInfo{}, err)
+					return
+				}
+				info, err := inspect.ParseMKVHeader(head, 0)
+				all := n + info.Missing
+				switch {
+				case err == nil && enough(info):
+					on(name, info, nil)
+				case info.Missing > 0 && n == headerSize && all <= headerMost:
+					short, need = append(short, name), max(need, all)
+				default:
+					odd = append(odd, name)
+				}
+			})
+		if err != nil {
+			return err
+		}
+		names, n = short, need
+	}
+	for _, name := range odd {
+		info, idx, err := InspectRemoteEntry(ctx, target, name, opts)
+		opts.Index = idx
+		on(name, info, err)
+	}
 	return nil
 }
 

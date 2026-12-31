@@ -456,7 +456,7 @@ func (p *Plan) Stream(ctx context.Context, opts StreamOptions) (transfer.StreamR
 		}
 		uploaded = c.Index
 		p.settle(func(rel string) bool {
-			return slices.ContainsFunc(uploaded.Entries, func(e crypto.TarEntryMeta) bool { return isResult(e, rel) })
+			return slices.ContainsFunc(uploaded.Entries, func(e crypto.TarEntryMeta) bool { return !e.IsDir && isResult(e.Path, rel) })
 		})
 		if opts.IfExists == archive.IfExistsUpgrade {
 			var warning string

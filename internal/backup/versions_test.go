@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"anicli-tui/internal/archive"
+	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/seasons"
 	"anicli-tui/internal/seasons/seasonstest"
 )
@@ -31,11 +32,11 @@ func again() []Container {
 			episodes(higu+"[2006] Higurashi no Naku Koro ni [Green] [DVD 480p]/Higurashi no Naku Koro ni - %02d [DVD].mkv", 1, 26),
 			// Numbered on from the first season.
 			episodes(higu+"[2007.2] Higurashi no Naku Koro ni Kai [Green] [DVD 480p]/Higurashi no Naku Koro ni Kai - %02d [DVD].mkv", 27, 50)),
-		box("Letra D/Death_Note.tar.enc", episodes("Death Note/Death Note [Blue]/Death Note - %02d.mkv", 1, 13), []File{{"Death Note/Death Note [Blue]/Death Note 14 Especial [BD].mkv", 1}}),
-		box("Death_Note.tar.enc", episodes("Death Note [Green] [BD]/[Green] Death Note - %02d [BD].mkv", 1, 13), []File{{"Death Note [Green] [BD]/[Green] Death Note - 14 OVA [BD].mkv", 1}}),
-		box("TNK.tar.enc", []File{{"Tenki no Ko/Tenki no Ko [BD 1080p].mkv", 9000}}),
-		box("Weathering_with_You.tar.enc", []File{{"Tenki no Ko/Tenki no Ko [BD 1080p].mkv", 9000}}),
-		box("WWY.tar.enc", []File{{"Weathering with You (2019) [Green][WEB 720p]/Weathering with You.mkv", 5000}}),
+		box("Letra D/Death_Note.tar.enc", episodes("Death Note/Death Note [Blue]/Death Note - %02d.mkv", 1, 13), []File{{Path: "Death Note/Death Note [Blue]/Death Note 14 Especial [BD].mkv", Size: 1}}),
+		box("Death_Note.tar.enc", episodes("Death Note [Green] [BD]/[Green] Death Note - %02d [BD].mkv", 1, 13), []File{{Path: "Death Note [Green] [BD]/[Green] Death Note - 14 OVA [BD].mkv", Size: 1}}),
+		box("TNK.tar.enc", []File{{Path: "Tenki no Ko/Tenki no Ko [BD 1080p].mkv", Size: 9000}}),
+		box("Weathering_with_You.tar.enc", []File{{Path: "Tenki no Ko/Tenki no Ko [BD 1080p].mkv", Size: 9000}}),
+		box("WWY.tar.enc", []File{{Path: "Weathering with You (2019) [Green][WEB 720p]/Weathering with You.mkv", Size: 5000}}),
 		box("KJ_1.tar.enc", episodes("Kodomo no Jikan/A/Kodomo no Jikan - %02d.mkv", 1, 3)), // half of it here and half there isn't twice
 		box("KJ_2.tar.enc", episodes("Kodomo no Jikan/B/Kodomo no Jikan - %02d.mkv", 4, 7)),
 	}
@@ -226,7 +227,7 @@ func TestLoose(t *testing.T) {
 		there[cs[i].Target] = entryOf(&cs[i])
 	}
 	mine := archive.RemoteEntry{RemotePath: "/downloads", Name: "downloads", Size: 300 << 20, IsDir: true}
-	files := slices.Concat(episodes("Death Note/[Blue] Death Note - %02d.mkv", 12, 15), []File{{"Tenki no Ko/Tenki no Ko [BD 1080p].mkv", 9000}, {"Holidays.mp4", 7}})
+	files := slices.Concat(episodes("Death Note/[Blue] Death Note - %02d.mkv", 12, 15), []File{{Path: "Tenki no Ko/Tenki no Ko [BD 1080p].mkv", Size: 9000}, {Path: "Holidays.mp4", Size: 7}})
 	inv := inventory(t, append(cs, Loose(mine, files)))
 	look := func([]string) map[string]archive.RemoteEntry { return there }
 	fs, doubt := inv.Fates([]archive.RemoteEntry{mine}, look)
@@ -294,15 +295,15 @@ func TestExtrasThatStay(t *testing.T) {
 	const dn = "Death Note/Death Note [Blue]/"
 	extra := func(size int64, names ...string) (fs []File) {
 		for _, n := range names {
-			fs = append(fs, File{dn + n, size})
+			fs = append(fs, File{Path: dn + n, Size: size})
 		}
 		return fs
 	}
 	cs := []Container{
 		box("All.tar.enc", episodes(dn+"Death Note - %02d.mkv", 1, 13), extra(9, "Extras/NCOP.mkv", "Extras/[Blue] Menu [01].mkv")),
-		box("Extras.tar.enc", []File{{"Extras/NCOP.mkv", 9}, {"Extras/[Blue] Menu [01].mkv", 9}}),
+		box("Extras.tar.enc", []File{{Path: "Extras/NCOP.mkv", Size: 9}, {Path: "Extras/[Blue] Menu [01].mkv", Size: 9}}),
 		box("Original.tar.enc", episodes(dn+"Death Note - %02d.mkv", 1, 13), extra(70, "Extras/NCOP.mp4", "Extras/[Blue] Menu [01].mkv", "Extras/[Blue] Menu [02].mkv")),
-		box("From_another.tar.enc", []File{{"Steins;Gate/Extras/NCOP.mkv", 50}, {"Steins;Gate/Extras/NCED.mkv", 50}}),
+		box("From_another.tar.enc", []File{{Path: "Steins;Gate/Extras/NCOP.mkv", Size: 50}, {Path: "Steins;Gate/Extras/NCED.mkv", Size: 50}}),
 	}
 	for i := range cs[2].Files { // another version
 		cs[2].Files[i].Size += 500
@@ -404,5 +405,58 @@ func TestShareTarget(t *testing.T) {
 	some := []File{file("Show/01.mkv"), file("Show/01.ass"), file("Show/Extras/Making of.mkv"), file("Show/NCOP1.mkv"), file("Show/02.mkv")}
 	if got := Regular(some); len(got) != 2 || got[1].Path != "Show/02.mkv" || len(some) != 5 || some[1].Path != "Show/01.ass" {
 		t.Errorf("the episodes among them: %v", got)
+	}
+}
+
+// renamed is c with its videos under other names, as the names that they had tell.
+func renamed(c Container, name func(string) string) Container {
+	c.Files = slices.Clone(c.Files)
+	for i, f := range c.Files {
+		c.Files[i] = File{Path: name(f.Path), Size: f.Size, Was: f.Path}
+	}
+	return c
+}
+
+// A copy of what was renamed is still a copy of it, whichever of the two is renamed.
+func TestCopiesOfWhatWasRenamed(t *testing.T) {
+	const old = "Show/Show.S01.1080p.x265-Me/Show.S01E%02d.1080p.x265-Me.mkv"
+	better := func(p string) string {
+		return "Show/[Me] Show S01 (1080p x265)/[Me] Show - S01E" + strings.TrimPrefix(path.Base(p), "Show.S01E")[:2] + " (1080p x265).mkv"
+	}
+	again := func(p string) string { return strings.Replace(better(p), "1080p", "BD", 1) }
+	one, two := box("One.tar.enc", episodes(old, 1, 12)), box("Two.tar.enc", episodes(old, 1, 12))
+	plain := inventory(t, []Container{one, two})
+	for what, cs := range map[string][]Container{
+		"the first":            {renamed(one, better), two},
+		"the second":           {one, renamed(two, better)},
+		"both":                 {renamed(one, better), renamed(two, better)},
+		"both, in another way": {renamed(one, better), renamed(two, again)},
+	} {
+		inv := inventory(t, cs)
+		r := inv.Report(nil, nil)
+		if len(r.Copies) != 1 || len(r.Copies[0].Containers) != 2 || !r.Copies[0].Whole || len(r.Versions) != 0 {
+			t.Errorf("%s: copies %+v, versions %+v", what, r.Copies, r.Versions)
+		}
+		for i, c := range cs {
+			// It is this very copy that stays, and not another version.
+			if got, want := fates(inv.After([]string{c.Target}, nil)), fates(plain.After([]string{c.Target}, nil)); got != want {
+				t.Errorf("%s, without %s:\n%s\nwant\n%s", what, c.Name, got, want)
+			}
+			idx := &archive.ArchiveIndex{Target: c.Target}
+			for _, f := range c.Files {
+				idx.Entries = append(idx.Entries, crypto.TarEntryMeta{Path: f.Path, Size: f.Size, Was: f.Was})
+			}
+			if says, loses := inside(idx, idx.Entries, cs); loses {
+				t.Errorf("%s, without what is in %d: %s", what, i, says)
+			}
+		}
+	}
+	// Others with the size of one, or the name, are no copies.
+	other := renamed(two, better)
+	for i := range other.Files {
+		other.Files[i].Was = "Show/another.mkv"
+	}
+	if r := inventory(t, []Container{one, other}).Report(nil, nil); len(r.Copies) != 0 {
+		t.Errorf("copies %+v", r.Copies)
 	}
 }

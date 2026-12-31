@@ -416,10 +416,18 @@ func (inv *Inventory) assign(matched []mal.MatchedAnime, items map[int64]Item) m
 // copies finds the videos that are in more than one container.
 func copies(cs []Container) []Copy {
 	in := make(map[video][]int)
+	called := make(map[video]video) // by any name that a video is known by, the one in the others
 	var order []video
 	for i, c := range cs {
 		for _, f := range c.Files {
-			v := f.video()
+			names := f.known()
+			v := names[0]
+			if at := slices.IndexFunc(names, func(n video) bool { _, ok := called[n]; return ok }); at >= 0 {
+				v = called[names[at]]
+			}
+			for _, n := range names {
+				called[n] = v
+			}
 			if at := in[v]; len(at) == 0 {
 				order = append(order, v)
 			} else if at[len(at)-1] == i {

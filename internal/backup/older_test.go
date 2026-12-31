@@ -33,8 +33,8 @@ func TestOlder(t *testing.T) {
 		ova  = "Death Note/Death.Note.S00E01.1080p.BluRay.Opus2.0.x265-Me.mkv"
 		me2  = higu + "Higurashi no Naku Koro ni Kai [BD 1080p] [Me]/[Me] Higurashi no Naku Koro ni Kai - %02d [BD 1080p].mkv"
 	)
-	both := indexOf(episodes(s1, 1, 26), episodes(nc, 1, 2), episodes(s2, 27, 50), []File{{higu + "cover.jpg", 1}, {higu + "OST/01.flac", 1}, {strings.ReplaceAll(fmt.Sprintf(s1, 7), ".mkv", ".ass"), 1}})
-	film := []File{{"Weathering with You (2019) [Green][WEB 720p]/Weathering with You.mkv", 5}, {"Weathering with You (2019) [Green][WEB 720p]/Trailer.mkv", 1}}
+	both := indexOf(episodes(s1, 1, 26), episodes(nc, 1, 2), episodes(s2, 27, 50), []File{{Path: higu + "cover.jpg", Size: 1}, {Path: higu + "OST/01.flac", Size: 1}, {Path: strings.ReplaceAll(fmt.Sprintf(s1, 7), ".mkv", ".ass"), Size: 1}})
+	film := []File{{Path: "Weathering with You (2019) [Green][WEB 720p]/Weathering with You.mkv", Size: 5}, {Path: "Weathering with You (2019) [Green][WEB 720p]/Trailer.mkv", Size: 1}}
 	shorts := indexOf(episodes(s1, 1, 26), episodes(higu+"Higurashi no Naku Koro ni [Blue] [DVD 480p]/[Blue] Higurashi no Naku Koro ni - Kitchen Talk - %02d.mkv", 1, 6))
 	for name, c := range map[string]struct {
 		in   *archive.ArchiveIndex
@@ -49,13 +49,13 @@ func TestOlder(t *testing.T) {
 		"numbered on, only here":      {indexOf(episodes(me2, 1, 24)), episodes(s2, 27, 50), episodes(me2, 1, 24)},
 		"a season that isn't there":   {indexOf(episodes(s1, 1, 26)), episodes(me2, 1, 24), nil},
 		"an episode that isn't there": {indexOf(episodes(s1, 1, 5)), episodes(me1, 6, 6), nil},
-		"openings":                    {both, []File{{higu + "Higurashi no Naku Koro ni [BD 1080p] [Me]/NC/[Me] Higurashi no Naku Koro ni - NCOP1.mkv", 0}}, nil},
-		"a film":                      {indexOf(film), []File{{"Tenki no Ko/[Me] Tenki no Ko [BD 1080p].mkv", 0}}, film[:1]},
+		"openings":                    {both, []File{{Path: higu + "Higurashi no Naku Koro ni [BD 1080p] [Me]/NC/[Me] Higurashi no Naku Koro ni - NCOP1.mkv", Size: 0}}, nil},
+		"a film":                      {indexOf(film), []File{{Path: "Tenki no Ko/[Me] Tenki no Ko [BD 1080p].mkv", Size: 0}}, film[:1]},
 		"beside shorts":               {shorts, episodes(me1, 1, 26), episodes(s1, 1, 26)},
 		"another anime":               {indexOf(film, episodes(s1, 1, 26)), episodes("Death Note/[Me] Death Note - %02d.mkv", 1, 13), nil},
 		"dots for spaces":             {indexOf(episodes(note, 1, 37)), episodes(dots, 1, 37), episodes(note, 1, 37)},
 		"dots for spaces, there":      {indexOf(episodes(dots, 1, 37)), episodes(note, 3, 4), episodes(dots, 3, 4)},
-		"an OVA with dots":            {indexOf(episodes(note, 1, 37)), []File{{ova, 0}}, nil},
+		"an OVA with dots":            {indexOf(episodes(note, 1, 37)), []File{{Path: ova, Size: 0}}, nil},
 		"nothing there":               {indexOf(), episodes(me1, 1, 2), nil},
 	} {
 		t.Run(name, func(t *testing.T) {

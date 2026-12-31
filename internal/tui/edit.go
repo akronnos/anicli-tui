@@ -1,8 +1,11 @@
 package tui
 
 import (
+	"cmp"
+	"context"
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -13,6 +16,7 @@ import (
 	"anicli-tui/internal/backup"
 	"anicli-tui/internal/crypto"
 	"anicli-tui/internal/i18n"
+	"anicli-tui/internal/mux"
 	"anicli-tui/internal/paths"
 	"anicli-tui/internal/queue"
 	"anicli-tui/internal/transfer"
@@ -30,14 +34,29 @@ type editState struct {
 	err    string
 
 	busy string // the container that is being changed, one at a time
+
+	counted        *archive.ArchiveIndex // whose files these are, and the tag they were looked for by
+	countedTag     string
+	merged, dotted int                   // the files merged with the user's tag, and those of them named with dots
+	naming         *archive.ArchiveIndex // whose merged files are being read for their names
+	stopNaming     context.CancelFunc
+	names          *msgRightNames // what came of it while another window was open
 }
 
 type msgEdited struct {
 	target, name string
 	done         *archive.Edited
 	focus        string // the name that something got
+	says         string // in place of what was moved and deleted
 	undo         bool
 	err          error
+}
+
+// msgRightNames is what the merged files of idx should be called.
+type msgRightNames struct {
+	idx   *archive.ArchiveIndex
+	names *mux.RightNames
+	err   error
 }
 
 func newEditInput() textinput.Model {
@@ -203,7 +222,7 @@ func (m *Model) handleEditKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if len(plan.Moved) > 0 {
 			focus = path.Base(plan.Moved[0].To)
 		}
-		return m, m.changeContainer(e, focus)
+		return m, m.changeContainer(e, focus, "")
 	default:
 		var cmd tea.Cmd
 		s.in, cmd = s.in.Update(msg)
@@ -287,7 +306,7 @@ func (m *Model) deleteInPeek() {
 	}
 	m.openConfirm(confirmState{
 		title: title, lines: lines, yesLabel: i18n.T("Delete"), danger: true,
-		onYes: func() tea.Cmd { return m.changeContainer(e, "") },
+		onYes: func() tea.Cmd { return m.changeContainer(e, "", "") },
 	})
 }
 
@@ -312,12 +331,165 @@ func (m *Model) undoInPeek() {
 	}
 	m.openConfirm(confirmState{
 		title: i18n.T("Undo the last change?"), lines: lines, yesLabel: i18n.T("Undo"),
-		onYes: func() tea.Cmd { return m.changeContainer(e, "") },
+		onYes: func() tea.Cmd { return m.changeContainer(e, "", "") },
 	})
 }
 
-// changeContainer does e to the container on screen.
-func (m *Model) changeContainer(e archive.Edit, focus string) tea.Cmd {
+// --- Right names ---
+
+// countMerged looks, by their names, for merged files in the container that is open. It
+// is asked for at each folder, and only looks once.
+func (m *Model) countMerged() {
+	s, tag := &m.edit, m.settings.MuxTag
+	switch {
+	case m.peekIndex == nil || m.peekOf != peekContainer:
+		s.counted, s.merged, s.dotted = nil, 0, 0
+	case s.counted != m.peekIndex || s.countedTag != tag:
+		s.counted, s.countedTag = m.peekIndex, tag
+		s.merged, s.dotted, _ = mux.Merged(m.peekIndex, tag)
+	}
+}
+
+// findRightNames reads what audio the merged files of the container have, for the names
+// that they would get today.
+func (m *Model) findRightNames() tea.Cmd {
+	if !m.editing() || m.edit.naming == m.peekIndex {
+		return nil
+	}
+	if m.edit.names != nil && m.edit.names.idx == m.peekIndex {
+		m.askRightNames(m.edit.names.names)
+		return nil
+	}
+	idx, tag := m.peekIndex, m.settings.MuxTag
+	if _, _, err := mux.Merged(idx, tag); err != nil {
+		m.setToast(err.Error(), true)
+		return nil
+	}
+	m.stopRightNames()
+	var ctx context.Context
+	ctx, m.edit.stopNaming = context.WithCancel(m.ctx)
+	m.edit.naming = idx
+	opts := archive.RemoteInspectOptions{
+		Password: m.effectiveRemotePassword(""), FFprobeBin: m.settings.FFmpegBin, RcloneBin: m.settings.RcloneBin, RcloneFlags: slices.Clone(m.settings.RcloneFlags),
+	}
+	return func() tea.Msg {
+		names, err := mux.FindRightNames(ctx, idx, tag, opts)
+		return msgRightNames{idx, names, err}
+	}
+}
+
+func (m *Model) stopRightNames() {
+	if m.edit.stopNaming != nil {
+		m.edit.stopNaming()
+	}
+	m.edit.naming, m.edit.names, m.edit.stopNaming = nil, nil, nil
+}
+
+func (m *Model) handleRightNames(msg msgRightNames) {
+	if msg.idx != m.edit.naming {
+		return // stopped
+	}
+	m.stopRightNames()
+	switch {
+	case m.modal == ModalNone || m.peekIndex != msg.idx: // the user went on to something else
+	case msg.err != nil:
+		m.setToast(msg.err.Error(), true)
+	case m.modal != ModalRemotePeek || m.more.open || m.edit.typing || m.peekFilterMode: // no question comes between
+		m.edit.names = &msg
+		m.setToast(i18n.T("The new names are ready: N shows them"), false)
+	default:
+		m.askRightNames(msg.names)
+	}
+}
+
+// askRightNames shows what would be renamed in the container on screen, and asks.
+func (m *Model) askRightNames(names *mux.RightNames) {
+	switch {
+	case len(names.List) == 0 && len(names.Taken) == 0:
+		m.setToast(i18n.T("The names of the merged files are right already"), false)
+		return
+	case len(names.List) == 0:
+		m.setToast(i18n.F("%s stays, as something else there has its new name", path.Base(names.Taken[0])), true)
+		return
+	}
+	e, focus := names.Edit(), ""
+	if row, ok := m.focusedPeekRow(); ok {
+		for _, it := range names.List {
+			if it.Path == row.Path {
+				focus = it.To
+			}
+		}
+	}
+	title := i18n.F("Give %s new names?", nFiles(names.Files))
+	if names.Files == 0 {
+		title = i18n.T("Give the folder of a merge a new name?")
+	}
+	m.openConfirm(confirmState{
+		title: title, lines: nameLines(names), yesLabel: i18n.T("Rename"),
+		onYes: func() tea.Cmd {
+			return m.changeContainer(e, focus, i18n.F("the names in %s are right now", m.peekName))
+		},
+	})
+}
+
+var reNumber = regexp.MustCompile(`\d+`)
+
+// nameLines show what is renamed: the folders, and of the files in each some that aren't
+// like each other.
+func nameLines(names *mux.RightNames) (lines []string) {
+	const most = 3
+	add := func(from, to string) {
+		if len(lines) > 0 {
+			lines = append(lines, "")
+		}
+		lines = append(lines, "• "+from, "→ "+to)
+	}
+	more := 0
+	seen := make(map[string]bool)
+	rest := func() {
+		if more > 0 {
+			lines = append(lines, i18n.F("  and %d more", more))
+		}
+		more = 0
+		clear(seen)
+	}
+	in := ""
+	for _, it := range names.List {
+		if dir := path.Dir(it.Path); dir != in || it.Folder {
+			rest()
+			in = dir
+		}
+		name := path.Base(it.Path)
+		if it.Folder {
+			add(name+"/", it.To+"/")
+			continue
+		}
+		// Episodes that get the same change only differ in their numbers.
+		like := reNumber.ReplaceAllString(mux.WithoutCRC(name)+"/"+mux.WithoutCRC(it.To), "0")
+		if seen[like] || len(seen) == most {
+			more++
+			continue
+		}
+		seen[like] = true
+		add(name, it.To)
+	}
+	rest()
+	for i, p := range names.Taken {
+		if i == 0 {
+			lines = append(lines, "")
+		}
+		if i == most {
+			lines = append(lines, i18n.F("  and %d more", len(names.Taken)-most))
+			break
+		}
+		lines = append(lines, i18n.F("⚠ %s stays, as something else there has its new name", path.Base(p)))
+	}
+	return append(lines, "", i18n.T("Nothing is sent again, and Z undoes it until you join the container (J)."))
+}
+
+// changeContainer does e to the container on screen. It says what was moved and deleted
+// if says is "".
+func (m *Model) changeContainer(e archive.Edit, focus, says string) tea.Cmd {
 	if !m.editing() { // it was asked before something else was begun
 		return nil
 	}
@@ -325,7 +497,7 @@ func (m *Model) changeContainer(e archive.Edit, focus string) tea.Cmd {
 	opts := archive.EditOptions{DeleteOptions: queue.DeleteOptions(m.settings, false), Password: m.effectiveRemotePassword("")}
 	m.edit.busy = m.peekTarget
 	m.deleting++
-	msg := msgEdited{target: m.peekTarget, name: name, focus: focus, undo: e.Undo}
+	msg := msgEdited{target: m.peekTarget, name: name, focus: focus, says: says, undo: e.Undo}
 	return func() tea.Msg {
 		msg.done, msg.err = archive.EditContainer(ctx, idx, e, opts)
 		return msg
@@ -340,7 +512,7 @@ func (m *Model) handleEdited(msg msgEdited) {
 		return
 	}
 	idx := msg.done.Index
-	says := msg.done.Says(msg.name)
+	says := cmp.Or(msg.says, msg.done.Says(msg.name))
 	if !msg.undo {
 		says += i18n.T(" · Z undoes it")
 	}
@@ -406,15 +578,27 @@ func (m *Model) editLines(innerW int) (out []string) {
 	if m.edit.busy != "" && m.edit.busy == m.peekTarget && m.peekOf == peekContainer {
 		return wrapped(styleAmber, i18n.T("Saving the change…"), innerW, 2)
 	}
+	if m.edit.naming != nil && m.edit.naming == m.peekIndex {
+		return wrapped(styleAmber, i18n.F("Reading the audio of the merged files (%d)…", m.edit.merged), innerW, 2)
+	}
 	n := m.peekIndex.Changes()
 	if n == 0 {
-		return nil
+		return m.namesLines(innerW)
 	}
 	says := i18n.F("%s: Z undoes the last", i18n.N(n, "change", "changes"))
 	if free := m.peekIndex.Unused(); free > 0 {
 		says += i18n.F(" · J frees %s", transfer.FormatBytes(free))
 	}
-	return wrapped(styleMuted, says, innerW, 3)
+	return append(wrapped(styleMuted, says, innerW, 3), m.namesLines(innerW)...)
+}
+
+// namesLines offer to rename what was merged by earlier versions, where there is room for
+// it above the list.
+func (m *Model) namesLines(innerW int) []string {
+	if m.edit.dotted == 0 || m.height < 30 || !m.canEdit() {
+		return nil
+	}
+	return wrapped(styleMuted, i18n.F("%d merged file(s) named as earlier versions did: N renames them", m.edit.dotted), innerW, 2)
 }
 
 func (m *Model) viewPeekMove(w, h, boxW, innerW int) string {

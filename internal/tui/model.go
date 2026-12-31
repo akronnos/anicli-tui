@@ -1843,6 +1843,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.handleEdited(msg)
 		return m, nil
 
+	case msgRightNames:
+		m.handleRightNames(msg)
+		return m, nil
+
 	case msgMoveFound:
 		m.handleMoveFound(msg)
 		return m, nil
@@ -3812,12 +3816,7 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if m.peekFilterMode || m.peekFilter != "" || m.edit.typing {
 				return m.handleRemotePeekModalKey(msg)
 			}
-			if m.peekCancel != nil {
-				m.peekCancel()
-				m.peekCancel = nil
-			}
-			m.peekLoading = false
-			m.goBack()
+			m.leavePeek()
 			return m, nil
 		}
 		if m.modal == ModalSkipCodecs {

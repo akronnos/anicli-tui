@@ -28,6 +28,7 @@ import (
 type File struct {
 	Path string `json:"p"`
 	Size int64  `json:"s"`
+	Was  string `json:"w,omitempty"` // where it was before it was moved inside the container
 }
 
 // Container is a .tar.enc of the backup.
@@ -258,7 +259,7 @@ func read(ctx context.Context, target string, size int64, alone bool, opts Optio
 	files := []File{}
 	for _, e := range idx.Entries {
 		if !e.IsDir && transfer.IsVideoFile(e.Path) {
-			files = append(files, File{Path: strings.Trim(strings.ReplaceAll(e.Path, "\\", "/"), "/"), Size: e.Size})
+			files = append(files, File{Path: strings.Trim(strings.ReplaceAll(e.Path, "\\", "/"), "/"), Size: e.Size, Was: e.Was})
 		}
 	}
 	return files, nil
