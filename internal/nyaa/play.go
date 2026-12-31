@@ -70,6 +70,11 @@ type PlaybackOptions struct {
 	// Until it does, only what is read comes, plus a little ahead: for files that
 	// are looked at first, several at once, and read whole later.
 	Whole func() bool
+	// Checked is for who keeps what is read, or tells something by it: only what
+	// was checked is given. Some seeds have a damaged copy and don't know it, and
+	// what they send is found out once its piece is there. Players would rather
+	// have it at once than wait for whole pieces.
+	Checked bool
 }
 
 // PlaybackFile is one selected torrent file that can be read with seeking.
@@ -108,7 +113,8 @@ type PlaybackFile struct {
 
 // Open returns a new, independent seekable reader (one per HTTP request).
 // Reads return as soon as the requested chunks arrive, so player seeks cost
-// one chunk round-trip instead of a whole verified piece.
+// one chunk round-trip instead of a whole verified piece, unless only what was
+// checked is wanted.
 func (pf *PlaybackFile) Open(ctx context.Context) (io.ReadSeekCloser, error) {
 	if pf == nil || pf.f == nil || pf.sess == nil {
 		return nil, i18n.Error("the torrent's file isn't available")
@@ -120,7 +126,9 @@ func (pf *PlaybackFile) Open(ctx context.Context) (io.ReadSeekCloser, error) {
 	// A reader blocked on a piece the stage can no longer store (disk full)
 	// ends with that error instead of stalling the player forever.
 	r.ctx, r.sessionReader = ctx, pf.sess.newSessionReader(ctx, pf.f)
-	r.SetResponsive()
+	if !pf.pb.checked {
+		r.SetResponsive()
+	}
 	r.SetReadaheadFunc(r.readahead)
 	r.why = pf.pb.stuck
 	r.onClose = func() { pf.releaseReader(r) }
@@ -329,8 +337,8 @@ type Playback struct {
 	jumps     chan struct{} // tells of a jump (jump.go)
 	takes     atomic.Int64  // counts when takeBack begins, and when it ends
 
-	headersOnly, mustFit, browsed bool
-	whole                         func() bool // see PlaybackOptions
+	headersOnly, mustFit, browsed, checked bool
+	whole                                  func() bool // see PlaybackOptions
 
 	parts bool // the disk gives back parts of files, so a stretch of one can be played
 
@@ -384,7 +392,7 @@ func OpenPlayback(ctx context.Context, groups []GroupedTarget, opts PlaybackOpti
 		return nil, err // stage dir already removed
 	}
 	pb := &Playback{
-		sess: sess, headersOnly: opts.HeadersOnly, mustFit: opts.MustFit, browsed: opts.Browsed, whole: opts.Whole,
+		sess: sess, headersOnly: opts.HeadersOnly, mustFit: opts.MustFit, browsed: opts.Browsed, checked: opts.Checked, whole: opts.Whole,
 		parts: !opts.HeadersOnly && freesParts(sess.StageDir),
 		done:  make(chan struct{}), look: make(chan struct{}, 1), jumps: make(chan struct{}, 1),
 		came: make(map[*torrent.Torrent]int64), taken: make(map[*torrent.Torrent]time.Time),

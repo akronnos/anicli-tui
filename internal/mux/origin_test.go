@@ -2,6 +2,7 @@ package mux
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -281,5 +282,96 @@ func TestTheCheckFetchesOnlyWhatItReads(t *testing.T) {
 	res, err := p.Download(t.Context(), DownloadOptions{DestDir: t.TempDir()})
 	if err != nil || len(res.Files) != 1 || !p.resolveOptions().Whole() {
 		t.Errorf("merged %+v, %v, whole files %v", res, err, p.resolveOptions().Whole())
+	}
+}
+
+// A seed may have a damaged copy and not know it. What it sends is noticed once a
+// piece is whole, and until then nothing is told by it, nor merged.
+func TestADamagedSeed(t *testing.T) {
+	dir := t.TempDir()
+	release, local := filepath.Join(dir, "[BD] Show"), filepath.Join(dir, "dub", "Show - 01.mkv")
+	makeRelease(t, filepath.Join(release, "Show - 01.mkv"), "anull")
+	makeRelease(t, local, "anull")
+	torrentFile, good, _ := seedPieces(t, release, 512<<10)
+	_, bad, _ := seedPieces(t, release, 512<<10)
+	holes := 0
+	err := filepath.WalkDir(bad.StageDir, func(p string, e os.DirEntry, err error) error {
+		if err != nil || filepath.Ext(p) != ".mkv" {
+			return err
+		}
+		st, err := os.Stat(p)
+		if err != nil {
+			return err
+		}
+		holes++
+		return os.WriteFile(p, make([]byte, st.Size()), 0o644)
+	})
+	if err != nil || holes != 1 {
+		t.Fatalf("%d files damaged, %v", holes, err)
+	}
+	peers := append(bad.PeerInfo(), good.PeerInfo()...)
+	peers[0].Addr.(*net.TCPAddr).IP = net.IPv4(127, 0, 0, 2) // who is found out is banned by its address
+	p := prepared(t, t.Context(), Options{
+		Video:   []string{"nyaa:" + torrentFile},
+		Audio:   TrackSource{Targets: []string{paths.FormatLocalTarget(filepath.Dir(local))}, Langs: []string{"por"}, Keep: true},
+		Resolve: player.ResolveOptions{TempDir: t.TempDir(), TorrentPeers: peers, DisableTorrentNet: true},
+		Sync:    true,
+	})
+	j := p.Jobs[0]
+	if j.Err != nil || j.Sync() != "same as the video" || len(j.Notes()) > 0 || len(j.info[j.pair.video].Audio) != 2 {
+		t.Fatalf("%v, sync %q, notes %q, of the video: %+v", j.Err, j.Sync(), j.Notes(), j.info[j.pair.video])
+	}
+	res, err := p.Download(t.Context(), DownloadOptions{DestDir: t.TempDir()})
+	if err != nil || len(res.Files) != 1 {
+		t.Fatalf("merged %+v, %v", res, err)
+	}
+	for _, stream := range []string{"v:0", "a:1"} { // the Portuguese comes first
+		was := strings.Replace(stream, "a:1", "a:0", 1)
+		if streamMD5(t, res.Files[0], stream) != streamMD5(t, filepath.Join(release, "Show - 01.mkv"), was) {
+			t.Errorf("%s isn't what the release has", stream)
+		}
+	}
+}
+
+// A slow torrent takes a while for a single piece, and nothing can be read before
+// that. It is waited for all the same.
+func TestASlowPieceIsWaitedFor(t *testing.T) {
+	waitsFor(t, time.Second, time.Minute)
+	dir := t.TempDir()
+	release := filepath.Join(dir, "[Dub] Show")
+	font := write(t, filepath.Join(dir, "font.ttf"), strings.Repeat("a font", 1<<20))
+	clip := shortClip(t)
+	if err := os.MkdirAll(release, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ffmpeg(t, "-i", clip, "-attach", font, "-metadata:s:t", "mimetype=font/ttf", "-map", "0:v", "-map", "0:a", "-c", "copy", filepath.Join(release, "Show - 01.mkv"))
+	torrentFile, seeder, st := seedPieces(t, release, 4<<20)
+	st.SetRateLimiters(nil, rate.NewLimiter(2<<20, 16<<10))
+	start := time.Now()
+	p := prepared(t, t.Context(), Options{
+		Video:   []string{paths.FormatLocalTarget(clip)},
+		Audio:   TrackSource{Targets: []string{"nyaa:" + torrentFile}},
+		Resolve: player.ResolveOptions{TempDir: t.TempDir(), TorrentPeers: seeder.PeerInfo(), DisableTorrentNet: true},
+	})
+	if took := time.Since(start); took < 2*readIdle {
+		t.Fatalf("read in %s: that tells nothing", took)
+	}
+	if j := p.Jobs[0]; j.Err != nil || j.Missed() {
+		t.Errorf("given up: %v", j.Err)
+	}
+}
+
+// Who has a part of a piece gives something.
+func TestAPartOfAPieceIsSomething(t *testing.T) {
+	there := int64(0)
+	o := &origin{there: []func() int64{func() int64 { return 0 }, func() int64 { return there }}}
+	why := context.DeadlineExceeded
+	o.silent.Store(&why)
+	if o.gaveUp() == nil {
+		t.Error("nothing came, and it is waited for")
+	}
+	there = 16 << 10
+	if err := o.gaveUp(); err != nil {
+		t.Errorf("something came, and it was given up: %v", err)
 	}
 }

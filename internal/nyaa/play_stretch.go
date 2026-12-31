@@ -106,10 +106,11 @@ func (r *playReader) rest() {
 }
 
 // goesTo tells the client that r reads at r.pos, before anything is asked for.
-// Callers hold pb.mu or r.busy.
+// A piece of which a part is skipped can't be checked. Callers hold pb.mu or
+// r.busy.
 func (r *playReader) goesTo(how skipping) error {
 	pf := r.pf
-	if r.pos >= pf.Size || pf.f.Torrent().PieceState(int((pf.f.Offset()+r.pos)/pf.piece)).Complete {
+	if pf.pb.checked || r.pos >= pf.Size || pf.f.Torrent().PieceState(int((pf.f.Offset()+r.pos)/pf.piece)).Complete {
 		how = skipNone
 	}
 	r.rests.Store(false)

@@ -339,11 +339,12 @@ func (p *Plan) tempOptions() transfer.ReencodeOptions {
 }
 
 // resolveOptions adapts the caller's options to reading whole files as fast
-// as the source gives them.
+// as the source gives them. What a merge reads stays in a file, so it is what
+// the torrent says it should be.
 func (p *Plan) resolveOptions() player.ResolveOptions {
 	res := p.opts.Resolve
 	res.OnStatus = p.opts.OnStatus
-	res.Whole = p.begun.Load
+	res.Whole, res.Checked = p.begun.Load, true
 	res.Pick = func(names []string) []int {
 		var out []int
 		for i, n := range names {

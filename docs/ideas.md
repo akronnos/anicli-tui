@@ -6,7 +6,7 @@ What aniCLI could still get. In Claude Code, `/next 90` starts on one of these a
 - What gets built moves to [Done](#done), and what was looked at and dropped to [Set aside](#set-aside), with the reason.
 - It goes to GitHub with the code: no names of remotes, accounts or people.
 
-Suggested next: **137**, then **78** and **146**, both small, then **99**.
+Suggested next: **159**, then **137**, **78** and **146**, the last two small, then **99**.
 
 ## Backup and uploads
 
@@ -71,6 +71,8 @@ Suggested next: **137**, then **78** and **146**, both small, then **99**.
 - **145 · A season whose name is that of another.** The catalog has one number per anime, and for some it is that of the second season (`Gochuumon wa Usagi desu ka??`). Compare sources now tells them apart by the year, or shows both; the backup window and Upgrades still take a folder with the plain name for that season.
 - **148 · `compare --json` with a search.** The list of what was found is printed before the JSON, which a script can't read. Tiny.
 - **152 · What a merged name says of the audio.** The name comes from the video's release: `FLACx2` stays when one of the two tracks was left out, and `Opus2.0` when the audio comes from another source and is AAC. It could say what the file has.
+- **158 · Damaged seeders outside merges.** Since 157 merges only use what was checked. Inspecting, Compare sources and playing still take what comes at once, so with a damaged copy in the swarm they may show a track twice or none, or play a broken moment. Waiting for whole pieces costs up to some 30 MiB more per source when they have 16 MiB. Cheaper: wait only in torrents where a piece already failed its check, or check in the background and read again if it did.
+- **159 · Look for damage in what was merged.** Merges made from torrents before 157 may have wrong data in them, if a seeder had a damaged copy. Reading a merged file whole with FFmpeg would tell, on the disk or in a container, and which episodes to merge again.
 - **25 · Check the sync of merged files.** Measure how far apart the tracks of a file are, or those of two releases, without merging.
 - **27 · Loose episodes as one source.** Take the twelve torrents of a weekly release as one source, to compare, download or merge.
 - **28 · Remember comparisons.** Keep what was read of each source, so that opening `F` again is instant.
@@ -207,3 +209,4 @@ What each one does is in the [guide](guide.md), and how it was made in `git log`
 - **150** the box of the container shows the name that it gets by itself, in the upload and merge windows
 - **151** merges of releases named with dots get names like the others (`[Me] Dr. Stone - S01E01 (1080p …)`)
 - **154** renaming never replaces what is there, on a remote or on the disk, and tells how to put one container into another
+- **157** a merge doesn't take what a damaged copy in a torrent sends: tracks no longer go missing at the check (`has no audio track`, for a file that has one), nor does wrong data get into the merged file

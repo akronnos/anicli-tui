@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/bencode"
 	"github.com/anacrolix/torrent/metainfo"
 
@@ -159,7 +160,14 @@ func anitsuFiles(remote, dir string) http.Handler {
 // seedTorrent seeds the folder dir on loopback and returns its .torrent.
 func seedTorrent(t *testing.T, dir string) (torrentFile string, seeder *nyaa.Session) {
 	t.Helper()
-	info := metainfo.Info{PieceLength: 16 * 1024}
+	torrentFile, seeder, _ = seedPieces(t, dir, 16<<10)
+	return torrentFile, seeder
+}
+
+// seedPieces does so with pieces that are piece long.
+func seedPieces(t *testing.T, dir string, piece int64) (torrentFile string, seeder *nyaa.Session, st *torrent.Torrent) {
+	t.Helper()
+	info := metainfo.Info{PieceLength: piece}
 	if err := info.BuildFromFilePath(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -186,14 +194,14 @@ func seedTorrent(t *testing.T, dir string) (torrentFile string, seeder *nyaa.Ses
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { seeder.Close(false) })
-	st, err := seeder.Client.AddTorrent(&mi)
+	st, err = seeder.Client.AddTorrent(&mi)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := st.VerifyDataContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	return torrentFile, seeder
+	return torrentFile, seeder, st
 }
 
 func prepared(t *testing.T, ctx context.Context, opts Options) *Plan {

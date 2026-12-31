@@ -589,6 +589,54 @@ func readAnywhere(t *testing.T, pb *nyaa.Playback, files []int64, rnd *rand.Rand
 	}
 }
 
+// A seed whose copy is damaged sends what isn't in the file. Only the check of a
+// whole piece tells, which a player doesn't wait for. Who asks for what was
+// checked never gets it, nor an error, wherever it reads.
+func TestADamagedSeed(t *testing.T) {
+	files := []int64{3*mib + 12345, 20*mib + 4321, 20 * mib}
+	for _, whole := range []bool{false, true} {
+		t.Run(fmt.Sprintf("whole files %v", whole), func(t *testing.T) {
+			peers := farPeers(3, 20*mib, time.Millisecond, 20*time.Millisecond)
+			peers[1].holes = true
+			s := newFarSwarm(t, mib, files, peers...)
+			pb := playFar(t, nyaa.PlaybackOptions{Checked: true, Whole: func() bool { return whole }}, s)
+			var wg sync.WaitGroup
+			for i := 1; i < len(files); i++ {
+				off := files[0]
+				if i == 2 {
+					off += files[1]
+				}
+				wg.Go(func() {
+					r := openFile(t, pb, i)
+					defer r.Close()
+					for _, at := range []int64{0, files[i] - 300<<10, 9*mib + 4567, 14*mib + 900<<10 - off%mib, 1000} { // one late in its piece
+						b, want := make([]byte, 300<<10), make([]byte, 300<<10)
+						farData(want, off+at)
+						if _, err := r.Seek(at, io.SeekStart); err != nil {
+							t.Error(err)
+						}
+						n, err := r.Read(b[:1])
+						if k := pb.Skipped(); k > 0 {
+							t.Errorf("file %d at %d: %d chunks are skipped, of a piece that can't be checked then", i+1, at, k)
+						}
+						if err == nil {
+							n, err = io.ReadFull(r, b[1:])
+							n++
+						}
+						if err != nil || !bytes.Equal(b, want) {
+							t.Errorf("file %d at %d: read %d bytes, right: %v, error: %v", i+1, at, n, bytes.Equal(b[:n], want[:n]), err)
+						}
+					}
+				})
+			}
+			wg.Wait()
+			if pb.Failed() == 0 {
+				t.Error("nothing damaged came: that tells nothing")
+			}
+		})
+	}
+}
+
 // Files that are looked at before they are read whole, several at once, get what
 // is read and a little ahead. Once they are to be read whole, all of it comes, also
 // of the one that was looked at last.

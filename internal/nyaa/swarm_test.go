@@ -28,6 +28,7 @@ type farPeer struct {
 	rate  float64       // bytes a second
 	delay time.Duration // each way
 	ahead time.Duration // how much of what it sends it has given to the network already
+	holes bool          // its disk lost what it had, which it doesn't know: it sends zeros
 
 	ln      net.Listener
 	mu      sync.Mutex
@@ -271,7 +272,9 @@ func (p *farPeer) serve(c net.Conn, s *farSwarm) {
 				r := queue[0]
 				note(func() { queue = queue[1:] })
 				b := make([]byte, r.Length)
-				farData(b, int64(r.Index)*s.info.PieceLength+int64(r.Begin))
+				if !p.holes {
+					farData(b, int64(r.Index)*s.info.PieceLength+int64(r.Begin))
+				}
 				free = later(free, time.Now()).Add(time.Duration(float64(len(b)) / p.rate * float64(time.Second)))
 				send(pp.Message{Type: pp.Piece, Index: r.Index, Begin: r.Begin, Piece: b})
 				mu.Unlock()
