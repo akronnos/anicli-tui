@@ -511,7 +511,7 @@ func breakEntry(t *testing.T, box, name string) {
 	for at := 0; at+512 <= len(plain); at += 512 {
 		if b := plain[at : at+512]; string(b[257:262]) == "ustar" && strings.HasSuffix(strings.TrimRight(string(b[:100]), "\x00"), name) {
 			st, err := os.Stat(box)
-			raw[crypto.HeaderSize+at+200] ^= 1
+			raw[crypto.HeaderSize+at+150] ^= 1 // in its checksum: elsewhere, one in 700 still adds up
 			if err := errors.Join(err, os.WriteFile(box, raw, 0o644), os.Chtimes(box, st.ModTime(), st.ModTime())); err != nil {
 				t.Fatal(err)
 			}
